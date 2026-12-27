@@ -34,7 +34,7 @@ pub struct Need {
     /// The footprint the sheet names, which no library has.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub missing: String,
-    /// The part came from Altium, and only the built-in library has a footprint of the name
+    /// The part came from Altium or KiCad, and only the built-in library has a footprint of the name
     /// `missing`: it can have other pads than the design's.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub same_name: bool,
@@ -53,9 +53,9 @@ pub(super) fn built_in(p: &Part) -> bool {
     coppercraft_parts::starter().iter().any(|q| q.footprint == p.footprint)
 }
 
-/// Of the parts with a footprint of one name, those a design from Altium can mean by it: the
+/// Of the parts with a footprint of one name, those a design from Altium or KiCad can mean by it: the
 /// project library's (true), else those of the libraries added to it (false), never a built-in one.
-pub(super) fn for_altium<'a>(s: &Session, named: &[&'a Part]) -> (bool, Vec<&'a Part>) {
+pub(super) fn for_import<'a>(s: &Session, named: &[&'a Part]) -> (bool, Vec<&'a Part>) {
     let own = |p: &&Part| s.project_parts.contains(&p.id) || s.footprints.iter().any(|f| f.library == "Project" && std::ptr::eq(&f.part, *p));
     let (own, others): (Vec<&Part>, Vec<&Part>) = named.iter().copied().filter(|p| !built_in(p)).partition(own);
     if own.is_empty() { (false, others) } else { (true, own) }
@@ -65,8 +65,8 @@ pub(super) fn for_altium<'a>(s: &Session, named: &[&'a Part]) -> (bool, Vec<&'a 
 pub(super) struct Lands<'a> {
     s: &'a Session,
     names: OnceCell<HashMap<String, Vec<&'a Part>>>,
-    /// The design came from Altium: a footprint's name does not make the built-in one its own.
-    altium: bool,
+    /// The design came from Altium or KiCad: a footprint's name does not make the built-in one its own.
+    imported: bool,
     /// The parts its boards came with, by the name of their footprint, and what that is.
     came: OnceCell<HashMap<String, Vec<&'a pcb::Component>>>,
     placed: OnceCell<HashMap<String, Option<Part>>>,
@@ -74,7 +74,7 @@ pub(super) struct Lands<'a> {
 
 impl<'a> Lands<'a> {
     pub fn new(s: &'a Session) -> Self {
-        Self { s, names: OnceCell::new(), altium: s.came_from_altium(), came: OnceCell::new(), placed: OnceCell::new() }
+        Self { s, names: OnceCell::new(), imported: s.came_from_altium() || s.came_from_kicad(), came: OnceCell::new(), placed: OnceCell::new() }
     }
 
     fn named(&self, name: &str) -> &[&'a Part] {
@@ -100,8 +100,8 @@ impl<'a> Lands<'a> {
         match self.s.library.get(&c.lib_ref) {
             Some(own) if own.symbol_only() => None,
             Some(own) => (names.peek().is_none() || names.any(|n| n.eq_ignore_ascii_case(&own.footprint.name) || !self.named(n).is_empty())).then_some(own),
-            None if self.altium => {
-                let found = names.find_map(|n| match for_altium(self.s, self.named(n)) {
+            None if self.imported => {
+                let found = names.find_map(|n| match for_import(self.s, self.named(n)) {
                     (false, _) if !self.came_with(n).is_empty() => Some(vec![]),
                     (_, found) => Some(found).filter(|f| !f.is_empty()),
                 })?;
@@ -112,6 +112,13 @@ impl<'a> Lands<'a> {
                 (super::footprint::by_pads(found).len() == 1).then(|| found[found.len() - 1])
             }
         }
+    }
+
+    /// Is `c` on the board with the footprint it names, in an imported design whose library parts
+    /// are not here? The board has all there is to know of it then.
+    pub fn placed(&self, board: usize, c: &sch::Component) -> bool {
+        let on = self.s.project.boards.get(board).and_then(|b| b.components.iter().find(|k| k.designator == c.designator));
+        on.is_some_and(|k| k.origin.is_some() && self.by_name_only(c).is_some_and(|mut names| names.any(|n| n.eq_ignore_ascii_case(&k.footprint.name))))
     }
 
     /// The parts the design's boards came with, by the name of their footprint.
@@ -151,7 +158,7 @@ impl<'a> Lands<'a> {
 
     /// The footprints `c` names, when their names are all there is to go by in a design from Altium.
     fn by_name_only<'c>(&self, c: &'c sch::Component) -> Option<impl Iterator<Item = &'c str>> {
-        (self.altium && chosen_id(c).is_none() && self.s.library.get(&c.lib_ref).is_none()).then(|| c.footprints.iter().map(|f| f.trim()).filter(|f| !f.is_empty()))
+        (self.imported && chosen_id(c).is_none() && self.s.library.get(&c.lib_ref).is_none()).then(|| c.footprints.iter().map(|f| f.trim()).filter(|f| !f.is_empty()))
     }
 
     /// The footprint `c` names that only the built-in library has, in a design from Altium.
@@ -211,27 +218,28 @@ pub fn needs(s: &Session) -> Vec<Need> {
     }).collect()
 }
 
-/// What Update PCB says of the parts from Altium it is about to add to `board` that share only a
+/// What Update PCB says of the imported parts it is about to add to `board` that share only a
 /// name with the built-in library: a footprint's (not added), or a part's (added, as the part may
 /// have been linked to it on purpose).
 pub(super) fn same_names(s: &Session, board: usize, lands: &Lands, wanted: &[sch::Component]) -> Vec<String> {
-    let from_altium: HashSet<&str> = s.project.sheets.iter().flat_map(|sheet| &sheet.items).filter(|i| i.origin.is_some()).filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.as_str()) } else { None }).collect();
+    let from_file: HashSet<&str> = s.project.sheets.iter().flat_map(|sheet| &sheet.items).filter(|i| i.origin.is_some()).filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.as_str()) } else { None }).collect();
     let on: HashSet<&str> = s.project.boards.get(board).into_iter().flat_map(|b| &b.components).map(|c| c.designator.as_str()).collect();
     let (mut left, mut added) = (vec![], vec![]);
-    for c in wanted.iter().filter(|c| lands.altium && c.attrs.kind.on_board() && !on.contains(c.designator.as_str())) {
+    for c in wanted.iter().filter(|c| lands.imported && c.attrs.kind.on_board() && !on.contains(c.designator.as_str())) {
         if lands.same_name(c).is_some() {
             left.push(c.designator.clone());
-        } else if chosen_id(c).is_none() && super::replace::mark(&c.params).is_none() && from_altium.contains(super::channels::drawn(&s.project, &c.designator).as_str()) && s.library.get(&c.lib_ref).is_some_and(|p| !p.symbol_only() && coppercraft_parts::starter().contains(p)) {
+        } else if chosen_id(c).is_none() && super::replace::mark(&c.params).is_none() && from_file.contains(super::channels::drawn(&s.project, &c.designator).as_str()) && s.library.get(&c.lib_ref).is_some_and(|p| !p.symbol_only() && coppercraft_parts::starter().contains(p)) {
             added.push(c.designator.clone());
         }
     }
     let few = super::footprint::few;
     let mut out = vec![];
+    let (program, import) = if s.came_from_kicad() { ("KiCad", "library.import.kicad with the design's .pretty folder") } else { ("Altium", "library.import.altium with the design's .PcbLib or .PcbDoc") };
     if let Some(first) = left.first() {
-        out.push(format!("{} not added: the footprints they name are not in this project, and the built-in ones with the same names may have other pads. Import them (project.save, then library.import.altium with the design's .PcbLib or .PcbDoc), or, if the built-in one is right, choose it: sch.tools.footprint_manager.set {{\"designators\": [\"{first}\"], \"footprint\": its name}}", few(&left)));
+        out.push(format!("{} not added: the footprints they name are not in this project, and the built-in ones with the same names may have other pads. Import them (project.save, then {import}), or, if the built-in one is right, choose it: sch.tools.footprint_manager.set {{\"designators\": [\"{first}\"], \"footprint\": its name}}", few(&left)));
     }
     if !added.is_empty() {
-        out.push(format!("{} came from Altium and got the footprints of the built-in parts with the same names, which may have other pads: compare them with the design's own library", few(&added)));
+        out.push(format!("{} came from {program} and got the footprints of the built-in parts with the same names, which may have other pads: compare them with the design's own library", few(&added)));
     }
     out
 }

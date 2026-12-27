@@ -146,7 +146,7 @@ impl Shell {
         self.st.selected_entry = None;
         self.opts.drag_refused = None;
         // What is selected under the press drags (`press_hit`); otherwise the first thing there.
-        // A selected wire's vertex grip drags that vertex alone.
+        // A selected item's point grip drags that point alone.
         self.opts.drag_text = self.grip_at(start, tol).or_else(|| self.segment_at(start, tol));
         if self.opts.drag_text.is_none() && let Some(sh) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) {
             self.opts.drag_text = view::sch_label_at(sh, start, tol);

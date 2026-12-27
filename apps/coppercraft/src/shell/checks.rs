@@ -9,8 +9,8 @@ use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, Project, pcb, sch};
-use egui::{Color32, Pos2, Stroke, pos2, vec2};
-use std::collections::HashMap;
+use egui::{Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use std::collections::{HashMap, HashSet};
 use serde_json::json;
 
 /// What a finished DRC shows besides Messages.
@@ -96,6 +96,25 @@ pub(super) struct DrcMarker {
     at: Point,
     style: MarkStyle,
     messages: Vec<String>,
+    area: Vec<Vec<Point>>,
+}
+
+fn parse_point(q: &serde_json::Value) -> Option<Point> {
+    if let Some([x, y]) = q.as_array().map(Vec::as_slice) {
+        return Some(Point { x: x.as_i64()?, y: y.as_i64()? });
+    }
+    Some(Point { x: q["x"].as_i64()?, y: q["y"].as_i64()? })
+}
+
+fn parse_area(v: &serde_json::Value) -> Vec<Vec<Point>> {
+    let mut areas = Vec::new();
+    for poly in v["area"].as_array().into_iter().flatten() {
+        let Some(pts) = poly.as_array().and_then(|points| points.iter().map(parse_point).collect::<Option<Vec<_>>>()) else { continue };
+        if pts.len() >= 3 {
+            areas.push(pts);
+        }
+    }
+    areas
 }
 
 /// Keep every finding in the report, but stack findings at the same board position in one badge.
@@ -107,8 +126,9 @@ pub(super) fn drc_markers(drc: &serde_json::Value) -> Vec<DrcMarker> {
         let at = Point { x, y };
         let style = MarkStyle::from_kind(v["kind"].as_str().unwrap_or_default());
         let message = v["message"].as_str().unwrap_or_default();
+        let area = parse_area(v);
         let index = *by_position.entry(at).or_insert_with(|| {
-            markers.push(DrcMarker { at, style, messages: vec![] });
+            markers.push(DrcMarker { at, style, messages: vec![], area: vec![] });
             markers.len() - 1
         });
         let m = &mut markers[index];
@@ -116,6 +136,7 @@ pub(super) fn drc_markers(drc: &serde_json::Value) -> Vec<DrcMarker> {
         if !m.messages.iter().any(|s| s == message) {
             m.messages.push(message.to_owned());
         }
+        m.area.extend(area);
     }
     markers
 }
@@ -144,42 +165,239 @@ fn draw_connection_badge(p: &egui::Painter, at: Pos2, style: MarkStyle) -> Pos2 
     c
 }
 
-pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: &[DrcMarker], hover: Option<Pos2>) {
-    let generic = Stroke::new(2.0, Color32::from_rgb(0x30, 0xFF, 0x70));
-    let mut hovered = None;
-    for m in marks {
-        let at = xf.p(m.at);
-        if !p.clip_rect().expand(24.0).contains(at) {
+/// A set of rule markers drawn as one diamond.
+#[derive(Debug)]
+struct MarkGroup {
+    at: Pos2,
+    members: Vec<usize>,
+    count: usize,
+}
+
+/// Group markers that would overlap on the screen: each joins the first group within reach of it, so
+/// a dense row stays a row of diamonds. A grid keeps a large board cheap.
+fn group_marks(points: &[(Pos2, usize)]) -> Vec<MarkGroup> {
+    const REACH: f32 = 20.0;
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    let mut groups: Vec<MarkGroup> = Vec::new();
+    for (i, &(at, count)) in points.iter().enumerate() {
+        let (cx, cy) = ((at.x / REACH).floor() as i32, (at.y / REACH).floor() as i32);
+        let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (cx + dx, cy + dy)));
+        let found = near.filter_map(|cell| grid.get(&cell)).flatten().copied().filter(|&g| groups[g].at.distance_sq(at) < REACH * REACH).min();
+        if let Some(g) = found {
+            groups[g].members.push(i);
+            groups[g].count += count;
+        } else {
+            grid.entry((cx, cy)).or_default().push(groups.len());
+            groups.push(MarkGroup { at, members: vec![i], count });
+        }
+    }
+    groups
+}
+
+/// The crosshatch of `poly`: lines both ways, 6 points apart, cut to its edges. The pattern moves
+/// with the polygon, and only lines that can cross `clip` are made.
+fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
+    let mut out = Vec::new();
+    if poly.len() < 3 {
+        return out;
+    }
+    let r = Rect::from_points(poly).intersect(clip);
+    let (min_x, max_x, min_y, max_y) = (r.left(), r.right(), r.top(), r.bottom());
+    if min_x > max_x || min_y > max_y {
+        return out;
+    }
+    let step = 6.0 * std::f32::consts::SQRT_2;
+    let n = poly.len();
+    for (nx, ny) in [(1.0_f32, -1.0_f32), (1.0, 1.0)] {
+        let c_of = |x: f32, y: f32| x * nx + y * ny;
+        let c_min = c_of(min_x, min_y).min(c_of(min_x, max_y)).min(c_of(max_x, min_y)).min(c_of(max_x, max_y));
+        let c_max = c_of(min_x, min_y).max(c_of(min_x, max_y)).max(c_of(max_x, min_y)).max(c_of(max_x, max_y));
+        let origin = c_of(poly[0].x, poly[0].y);
+        let mut k = ((c_min - origin) / step).ceil() as i64;
+        while origin + (k as f32) * step <= c_max {
+            let c = origin + (k as f32) * step;
+            let mut hits = Vec::new();
+            for (i, &a) in poly.iter().enumerate() {
+                let b = poly[(i + 1) % n];
+                let da = a.x * nx + a.y * ny - c;
+                let db = b.x * nx + b.y * ny - c;
+                if (da < 0.0) != (db < 0.0) {
+                    hits.push(a.lerp(b, da / (da - db)));
+                }
+            }
+            hits.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for pair in hits.chunks_exact(2) {
+                out.push([pair[0], pair[1]]);
+            }
+            k += 1;
+        }
+    }
+    out
+}
+
+fn is_convex(poly: &[Pos2]) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut turn = 0.0_f32;
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % n];
+        let c = poly[(i + 2) % n];
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross.abs() <= 1e-3 {
             continue;
         }
-        let c = if m.style == MarkStyle::Rule {
-            p.circle_stroke(at, 9.0, generic);
-            p.line_segment([at + vec2(-4.0, -4.0), at + vec2(4.0, 4.0)], generic);
-            p.line_segment([at + vec2(-4.0, 4.0), at + vec2(4.0, -4.0)], generic);
-            at
-        } else {
-            draw_connection_badge(p, at, m.style)
-        };
+        if turn * cross < 0.0 {
+            return false;
+        }
+        turn = cross;
+    }
+    true
+}
+
+fn screen_polys(m: &DrcMarker, xf: &view::Xf) -> Vec<Vec<Pos2>> {
+    m.area.iter().map(|poly| poly.iter().map(|q| xf.p(*q)).collect()).collect()
+}
+
+fn draw_rule_marker(p: &egui::Painter, at: Pos2, count: usize) {
+    let diamond = |r: f32| vec![at + vec2(0.0, -r), at + vec2(r, 0.0), at + vec2(0.0, r), at + vec2(-r, 0.0)];
+    p.add(Shape::convex_polygon(diamond(9.5), Color32::from_rgb(22, 27, 34), Stroke::NONE));
+    p.add(Shape::closed_line(diamond(9.5), Stroke::new(2.0, Color32::from_rgb(0x30, 0xFF, 0x70))));
+    p.add(Shape::closed_line(diamond(11.25), Stroke::new(1.5, Color32::WHITE)));
+    let label = match count {
+        0 | 1 => "!".to_string(),
+        2..=99 => count.to_string(),
+        _ => "99+".to_string(),
+    };
+    p.text(at, Align2::CENTER_CENTER, label, FontId::proportional(11.0), Color32::WHITE);
+}
+
+fn draw_rule_area(p: &egui::Painter, polys: &[Vec<Pos2>], clip: Rect) {
+    let dark = Color32::from_rgb(22, 27, 34);
+    let green = Color32::from_rgb(0x30, 0xFF, 0x70);
+    let fill = Color32::from_rgba_unmultiplied(0, 0, 0, 120);
+    let good: Vec<&[Pos2]> = polys.iter().map(Vec::as_slice).filter(|poly| poly.len() >= 3).collect();
+    for poly in good.iter().copied() {
+        if is_convex(poly) {
+            p.add(Shape::convex_polygon(poly.to_vec(), fill, Stroke::NONE));
+        }
+    }
+    for poly in good.iter().copied() {
+        for [a, b] in hatch_lines(poly, clip) {
+            p.line_segment([a, b], Stroke::new(1.2, green));
+        }
+    }
+    for (width, color) in [(4.0, dark), (1.8, Color32::WHITE)] {
+        for poly in &good {
+            p.add(Shape::closed_line(Vec::from(*poly), Stroke::new(width, color)));
+        }
+    }
+}
+
+enum Hovered {
+    Marker(usize, Pos2, f32),
+    Group(usize, Pos2, f32),
+}
+
+impl Hovered {
+    fn dist(&self) -> f32 {
+        match self {
+            Self::Marker(_, _, d) | Self::Group(_, _, d) => *d,
+        }
+    }
+}
+
+fn open_tooltip(p: &egui::Painter, id: egui::Id, at: Pos2, title: &str, messages: &[&str], more: usize) {
+    egui::Tooltip::always_open(p.ctx().clone(), p.layer_id(), id, at + vec2(0.0, 10.0)).show(|ui| {
+        ui.strong(title);
+        for message in messages {
+            ui.label(*message);
+        }
+        if more > 0 {
+            ui.label(format!("and {more} more"));
+        }
+    });
+}
+
+pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: &[DrcMarker], hover: Option<Pos2>) {
+    let clip = p.clip_rect();
+    let mut hovered: Option<Hovered> = None;
+    let mut points = Vec::new();
+    let mut rule_marks = Vec::new();
+    for (i, m) in marks.iter().enumerate() {
+        let at = xf.p(m.at);
+        // The area can be in view when its middle is not.
+        let polys = if m.style == MarkStyle::Rule { screen_polys(m, xf) } else { vec![] };
+        let bounds = polys.iter().fold(Rect::NOTHING, |r, poly| r.union(Rect::from_points(poly)));
+        let large = !polys.is_empty() && bounds.size().max_elem() >= 12.0;
+        if !(if large { clip.intersects(bounds.expand(4.0)) } else { clip.expand(24.0).contains(at) }) {
+            continue;
+        }
+        if m.style == MarkStyle::Rule {
+            if large {
+                draw_rule_area(p, &polys, clip);
+                if let Some(q) = hover {
+                    let world = xf.world(q);
+                    if m.area.iter().any(|poly| view::inside(poly, world)) {
+                        let d = q.distance_sq(at);
+                        if hovered.as_ref().is_none_or(|h| d < h.dist()) {
+                            hovered = Some(Hovered::Marker(i, q, d));
+                        }
+                    }
+                }
+                continue;
+            }
+            points.push((at, m.messages.len()));
+            rule_marks.push(i);
+            continue;
+        }
+        let c = draw_connection_badge(p, at, m.style);
         if let Some(q) = hover {
             let d = q.distance_sq(c);
-            if d <= 100.0 && hovered.as_ref().is_none_or(|(_, _, closest)| d < *closest) {
-                hovered = Some((m, c, d));
+            if d <= 100.0 && hovered.as_ref().is_none_or(|h| d < h.dist()) {
+                hovered = Some(Hovered::Marker(i, c, d));
             }
         }
     }
-    if let Some((m, c, _)) = hovered {
-        let id = egui::Id::new(("pcb-drc-marker", board, m.at));
-        let title = match m.style {
-            MarkStyle::Rule => "Design rule violation",
-            MarkStyle::Thermal => "Thermal relief",
-            MarkStyle::Open => "Open connection",
-        };
-        egui::Tooltip::always_open(p.ctx().clone(), p.layer_id(), id, c + vec2(0.0, 10.0)).show(|ui| {
-            ui.strong(title);
-            for message in &m.messages {
-                ui.label(message);
+    let groups = group_marks(&points);
+    for (gi, g) in groups.iter().enumerate() {
+        draw_rule_marker(p, g.at, g.count);
+        if let Some(q) = hover {
+            let d = q.distance_sq(g.at);
+            if d <= 144.0 && hovered.as_ref().is_none_or(|h| d < h.dist()) {
+                hovered = Some(Hovered::Group(gi, g.at, d));
             }
-        });
+        }
+    }
+    let Some(h) = hovered else { return };
+    match h {
+        Hovered::Marker(i, at, _) => {
+            let m = &marks[i];
+            let title = match m.style {
+                MarkStyle::Rule => "Design rule violation",
+                MarkStyle::Thermal => "Thermal relief",
+                MarkStyle::Open => "Open connection",
+            };
+            let id = egui::Id::unique(("pcb-drc-marker", board, m.at));
+            let messages: Vec<&str> = m.messages.iter().map(String::as_str).collect();
+            open_tooltip(p, id, at, title, &messages, 0);
+        }
+        Hovered::Group(gi, at, _) => {
+            let g = &groups[gi];
+            let first = rule_marks[g.members[0]];
+            let id = egui::Id::unique(("pcb-drc-marker", board, marks[first].at));
+            if g.members.len() == 1 {
+                let messages: Vec<&str> = marks[first].messages.iter().map(String::as_str).collect();
+                open_tooltip(p, id, at, "Design rule violation", &messages, 0);
+            } else {
+                let mut told = HashSet::new();
+                let mut messages: Vec<&str> = g.members.iter().flat_map(|&i| &marks[rule_marks[i]].messages).map(String::as_str).filter(|m| told.insert(*m)).collect();
+                let more = messages.len().saturating_sub(8);
+                messages.truncate(8);
+                open_tooltip(p, id, at, "Design rule violation", &messages, more);
+            }
+        }
     }
 }
 
@@ -198,7 +416,7 @@ impl Shell {
 
     fn drc_then(&mut self, board: usize, show: Show, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let seen = Seen::of(&self.session);
-        self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
+        self.engine_job("pcb.drc", json!({"board": board, "areas": true}), move |shell, v| {
             if let Some(v) = &v {
                 shell.keep_check(Some(board), seen, v);
                 shell.drc_done(board, v);
@@ -605,5 +823,94 @@ mod tests {
         assert_eq!((doc.kind, doc.index), (DocKind::Schematic, sheet));
         assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
         assert!(doc.zoom >= 3.0 && doc.fit.is_none());
+    }
+
+    #[test]
+    fn rule_markers_group_when_near_and_keep_the_total_count() {
+        let points = [(pos2(0.0, 0.0), 1), (pos2(10.0, 0.0), 2), (pos2(100.0, 100.0), 3), (pos2(105.0, 100.0), 1)];
+        let groups = group_marks(&points);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].at, pos2(0.0, 0.0));
+        assert_eq!(groups[0].members, [0, 1]);
+        assert_eq!(groups[0].count, 3);
+        assert_eq!(groups[1].at, pos2(100.0, 100.0));
+        assert_eq!(groups[1].members, [2, 3]);
+        assert_eq!(groups[1].count, 4);
+    }
+
+    #[test]
+    fn a_dense_row_of_markers_stays_a_row() {
+        let row: Vec<_> = (0..100).map(|i| (pos2(i as f32 * 10.0, 0.0), 1)).collect();
+        let groups = group_marks(&row);
+        assert_eq!(groups.len(), 50);
+        assert!(groups.iter().all(|g| g.count == 2));
+    }
+
+    #[test]
+    fn the_hatch_moves_with_its_area() {
+        let clip = Rect::from_min_max(pos2(-500.0, -500.0), pos2(500.0, 500.0));
+        let square = [pos2(0.0, 0.0), pos2(50.0, 0.0), pos2(50.0, 50.0), pos2(0.0, 50.0)];
+        let by = vec2(3.0, 1.0);
+        let (still, moved) = (hatch_lines(&square, clip), hatch_lines(&square.map(|p| p + by), clip));
+        assert_eq!(still.len(), moved.len());
+        assert!(still.iter().zip(&moved).all(|(a, b)| (a[0] + by).distance(b[0]) < 0.01 && (a[1] + by).distance(b[1]) < 0.01));
+    }
+
+    #[test]
+    fn rule_markers_across_a_grid_border_still_group() {
+        let groups = group_marks(&[(pos2(19.9, 5.0), 1), (pos2(20.1, 5.0), 1)]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members, [0, 1]);
+        assert_eq!(groups[0].count, 2);
+    }
+
+    #[test]
+    fn hatch_segments_stay_inside_a_square() {
+        let square = [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(100.0, 100.0), pos2(0.0, 100.0)];
+        let clip = Rect::from_min_max(pos2(-10.0, -10.0), pos2(110.0, 110.0));
+        let segs = hatch_lines(&square, clip);
+        assert!(!segs.is_empty());
+        for [a, b] in segs {
+            for p in [a, b] {
+                assert!((-0.01..=100.01).contains(&p.x) && (-0.01..=100.01).contains(&p.y), "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hatch_segments_skip_the_gap_of_a_concave_u() {
+        let u = [pos2(0.0, 0.0), pos2(30.0, 0.0), pos2(30.0, 30.0), pos2(20.0, 30.0), pos2(20.0, 10.0), pos2(10.0, 10.0), pos2(10.0, 30.0), pos2(0.0, 30.0)];
+        let clip = Rect::from_min_max(pos2(-5.0, -5.0), pos2(35.0, 35.0));
+        let segs = hatch_lines(&u, clip);
+        assert!(!segs.is_empty());
+        for [a, b] in segs {
+            for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                let p = a.lerp(b, t);
+                let in_gap = (10.01..19.99).contains(&p.x) && (10.01..29.99).contains(&p.y);
+                assert!(!in_gap, "segment {a:?} to {b:?} crosses the gap");
+            }
+        }
+    }
+
+    #[test]
+    fn rule_areas_are_read_and_bad_polygons_dropped() {
+        let findings = json!({"violations": [
+            {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Too close", "area": [
+                [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}],
+                [{"x": 0, "y": 0}, {"x": 10, "y": 0}],
+                [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": "bad", "y": 10}],
+                "not a polygon"
+            ]},
+            {"kind": "clearance", "at": {"x": 10, "y": 20}, "message": "Also close", "area": [[{"x": 5, "y": 5}, {"x": 6, "y": 5}, {"x": 6, "y": 6}]]},
+            {"kind": "clearance", "at": {"x": 30, "y": 40}, "message": "No area"}
+        ]});
+        let marks = drc_markers(&findings);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].area, vec![
+            vec![Point { x: 0, y: 0 }, Point { x: 10, y: 0 }, Point { x: 10, y: 10 }],
+            vec![Point { x: 5, y: 5 }, Point { x: 6, y: 5 }, Point { x: 6, y: 6 }],
+        ]);
+        assert!(marks[1].area.is_empty());
+        assert_eq!(marks[1].messages, ["No area"]);
     }
 }

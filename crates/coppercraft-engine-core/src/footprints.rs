@@ -123,4 +123,12 @@ impl Session {
         self.project.sheets_from_altium()
             || self.project.boards.iter().any(|b| b.imported > 0 || b.items.iter().any(|i| altium(&i.origin)) || b.components.iter().any(|c| altium(&c.origin)))
     }
+
+    /// Whether any sheet or board came from a KiCad file.
+    pub fn came_from_kicad(&self) -> bool {
+        let p = &self.project;
+        let sheets = p.sheets.iter().flat_map(|s| s.items.iter()).map(|i| &i.origin);
+        let boards = p.boards.iter().flat_map(|b| b.items.iter().map(|i| &i.origin).chain(b.components.iter().map(|c| &c.origin)));
+        sheets.chain(boards).flatten().any(coppercraft_model::Origin::is_kicad)
+    }
 }

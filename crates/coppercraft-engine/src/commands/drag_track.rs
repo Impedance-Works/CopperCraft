@@ -1,10 +1,11 @@
 //! Dragging one track, or the two halves of a differential pair: it slides square to itself, the
 //! tracks at its ends stretch and shrink along their own lines, and one that is used up makes way
-//! for a straight piece to the pad (or the next corner) at 45 degrees to the dragged track.
+//! for a straight piece to the pad (or the next corner) at 45 degrees to the dragged track. A rounded
+//! corner at an end goes along whole.
 
 use coppercraft_model::{
     Id,
-    geom::{Point, pt},
+    geom::{Arc, Point, pt},
     pcb,
 };
 use serde_json::json;
@@ -12,6 +13,7 @@ use serde_json::json;
 use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_segment, wiring};
 use crate::{Error, Result, Session, commands::board_mut};
 
+mod corner;
 mod joint;
 mod loose;
 mod pair;
@@ -38,6 +40,7 @@ struct Slide<'a> {
     wiring: Vec<usize>,
     lands: Vec<&'a Port>,
     met: [Met; 2],
+    corners: [Option<corner::Corner>; 2],
     /// The run it stands for, when that has bumps or is the half of a pair with some: then `ends`
     /// are the ends of the run, and all of it moves.
     run: Option<&'a Run>,
@@ -76,12 +79,17 @@ struct Plan {
     slid: Vec<usize>,
     off: Point,
     trim: Vec<(usize, Point, Point)>,
+    /// Arcs that change, and new ones with their widths.
+    bent: Vec<(usize, Arc)>,
+    curves: Vec<(Arc, i64)>,
+    /// The straight pieces inside split half turns, as wide as their arcs.
+    straight: Vec<(Line, i64)>,
 }
 
 impl Plan {
     /// Whatever would meet at `from` meets at `to`.
     fn rejoin(&mut self, from: Point, to: Point) {
-        for p in self.moved.iter_mut().map(|m| &mut m.2).chain(self.add.iter_mut().flat_map(|l| [&mut l.0, &mut l.1])) {
+        for p in self.moved.iter_mut().map(|m| &mut m.2).chain(self.add.iter_mut().chain(self.straight.iter_mut().map(|s| &mut s.0)).flat_map(|l| [&mut l.0, &mut l.1])) {
             if *p == from { *p = to }
         }
     }
@@ -108,12 +116,13 @@ impl<'a> Slide<'a> {
         let pcb::Kind::Track { layer, a, b: e, width } = b.items[i].kind else { return None };
         let net = b.items[i].net;
         let [a, e] = run.map_or([a, e], |r| r.ends);
-        let mut s = Slide { b, i, layer, width, ends: [a, e], wiring: wiring(b, layer, net), lands: all.iter().filter(|p| p.reaches(layer, net)).collect(), met: Default::default(), run };
+        let mut s = Slide { b, i, layer, width, ends: [a, e], wiring: wiring(b, layer, net), lands: all.iter().filter(|p| p.reaches(layer, net)).collect(), met: Default::default(), corners: [None, None], run };
         if let Some(run) = run {
             let own: std::collections::HashSet<usize> = run.items.iter().copied().collect();
             s.wiring.retain(|j| !own.contains(j));
         }
         s.met = [a, e].map(|q| s.met_at(q, &[i]));
+        s.corners = corner::corners(&s);
         (a != e).then_some(s)
     }
 
@@ -150,6 +159,9 @@ impl<'a> Slide<'a> {
         let foot = from + off;
         if self.run.is_some_and(|r| r.stuck[k]) {
             return Side::From(from, self.ahead(k));
+        }
+        if let Some(c) = &self.corners[k] {
+            return Side::At(c.sharp(from, off));
         }
         if !self.layer.is_copper() {
             // Drawing never gains a piece: what met this end comes with it.
@@ -273,6 +285,7 @@ impl<'a> Slide<'a> {
                 }
             };
         }
+        self.bend(off, &mut plan)?;
         if along(plan.ends[1]) - along(plan.ends[0]) < -TOUCH as f64 {
             return None;
         }
@@ -295,7 +308,7 @@ impl<'a> Slide<'a> {
         let [a, e] = self.ends;
         let mid = |q: Point| self.layer.is_copper() && q != a && q != e && on_segment(q, (a, e));
         let mut tees: Vec<(Point, Option<(usize, Point)>)> = self.lands.iter().filter(|p| mid(p.at)).map(|p| (p.at, None)).collect();
-        for &j in self.wiring.iter().filter(|j| **j != self.i) {
+        for &j in self.wiring.iter().filter(|j| **j != self.i && !self.corners.iter().flatten().any(|c| c.arc == **j)) {
             match &self.b.items[j].kind {
                 pcb::Kind::Track { a, b, .. } => tees.extend([(*a, *b), (*b, *a)].into_iter().filter(|t| mid(t.0)).map(|(q, far)| (q, Some((j, far))))),
                 pcb::Kind::Arc { arc, .. } => tees.extend([arc.start_point(), arc.end_point()].into_iter().filter(|&q| mid(q)).map(|q| (q, None))),
@@ -425,10 +438,11 @@ fn half(own: Own, net: Option<pcb::NetId>) -> Option<(pcb::NetId, i64)> {
 /// What is in the way of the track or the two halves `s` of a pair where `plans` puts them. `room` is
 /// the copper round them, looked up when first asked for; `own` the pair whose gap is kept.
 fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<coppercraft_route::Room>, check: Check, own: Own) -> Option<Stop> {
-    let gone = plans.iter().flat_map(|p| p.slid.iter().chain(&p.gone).copied().chain(p.moved.iter().map(|m| m.0)).chain([p.item])).map(|j| b.items[j].id).collect();
+    let gone = plans.iter().flat_map(|p| p.slid.iter().chain(&p.gone).copied().chain(p.moved.iter().map(|m| m.0)).chain(p.bent.iter().map(|m| m.0)).chain([p.item])).map(|j| b.items[j].id).collect();
     let nets: Vec<_> = s.iter().filter_map(|s| b.items[s.i].net).chain(own.into_iter().flat_map(|o| o.0)).collect();
-    // Two halves beside each other at an odd angle turn a little against what stays of them.
-    let rounding = if s.len() == 2 && s[0].run.is_none() { 400.0 } else { pair::SLACK };
+    // Two halves beside each other at an odd angle turn a little against what stays of them,
+    // and the lines a changed arc is checked as are not quite those it had.
+    let rounding = if s.len() == 2 && s[0].run.is_none() || s.iter().any(Slide::bends) { 400.0 } else { pair::SLACK };
     s.iter().zip(plans).find_map(|(s, plan)| {
         let copper = |push: bool| {
             let mut was = pair::lines(s, None, push);
@@ -516,14 +530,15 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
             }
         }
     }
-    let tell = short && (whole.is_some() || matches!(stop, Stop::Item(_)));
+    let tell = short && (whole.is_some() || slides.iter().any(Slide::bends) || matches!(stop, Stop::Item(_)));
     let why = match stop {
         Stop::Item(it) => in_the_way(b, it.as_ref()),
         Stop::Room if whole.is_some() => "a corner of the pair is right at a length matching bump or has no straight track left to move along: drag the other way, or make the bump narrower".into(),
         Stop::Room => NO_ROOM.into(),
     };
     let Some(plans) = found else { return still(why) };
-    let (mut gone, mut new) = (vec![], vec![]);
+    let (mut gone, mut new, mut curves) = (vec![], vec![], vec![]);
+    let bends = slides.iter().any(Slide::bends);
     let kinds: Vec<_> = slides.iter().map(|s| (s.b.items[s.i].net, s.layer, s.width)).collect();
     drop(slides);
     let ids: Vec<Id> = cuts.iter().map(|_| s.project.new_id()).collect();
@@ -559,8 +574,14 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
         for (j, was, to) in plan.moved.into_iter().chain(plan.trim) {
             set(j, Some(was), [to, to]);
         }
+        for (j, to) in plan.bent {
+            if let pcb::Kind::Arc { arc, .. } = &mut items[j].kind { *arc = to }
+        }
+        curves.extend(plan.curves.into_iter().map(|c| (kind, c)));
         gone.extend(plan.gone.iter().map(|&j| items[j].id));
-        new.extend(plan.add.into_iter().filter(|l| l.0 != l.1).map(|l| (kind, l)));
+        let (net, layer, width) = kind;
+        let add = plan.add.into_iter().map(|l| (l, width)).chain(plan.straight);
+        new.extend(add.filter(|(l, _)| l.0 != l.1).map(|(l, width)| ((net, layer, width), l)));
     }
     items.retain(|i| !gone.contains(&i.id));
     let added = new.len() + cuts.len();
@@ -568,7 +589,14 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
         let id = s.project.new_id();
         board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a, b, width } }.into());
     }
+    for ((net, layer, _), (arc, width)) in curves {
+        let id = s.project.new_id();
+        board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer, arc, width } }.into());
+    }
     let mut out = json!({"moved": moved, "tracks_added": added});
+    if bends {
+        out["round_corners"] = json!(true);
+    }
     if tell {
         out["note"] = json!(format!("stopped short: {why}"));
     }

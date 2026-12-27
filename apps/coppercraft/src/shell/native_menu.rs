@@ -447,6 +447,75 @@ mod tests {
         }
     }
 
+    /// Draw the board's View menu in `screen`, returning its text, outer rect, widest row and frame width.
+    fn draw_view_menu(screen: egui::Rect) -> (Vec<(String, egui::Rect)>, egui::Rect, f32, f32) {
+        let shell = Shell::new(&egui::Context::default(), None);
+        let menu = shell.menus_of(MenuSet::Pcb).iter().find(|n| n.label == "View").unwrap();
+        let ctx = egui::Context::default();
+        let (mut frame_rect, mut widest, mut margin) = (egui::Rect::NOTHING, 0.0_f32, 0.0_f32);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let frame = egui::Frame::menu(ui.style()).show(ui, |ui| {
+                margin = egui::Frame::menu(ui.style()).total_margin().sum().x;
+                let shortcut = |c: &str, path: Option<&str>| shell.keys.column(c, Context::Pcb, path);
+                let built = |c: &str| soon::works(c, Context::Pcb);
+                for e in &menu.children {
+                    let w = match &e.command {
+                        Some(c) => soon::row_width(ui, &e.label, shortcut(c, e.attr("path")).as_deref(), built(c)),
+                        None => soon::row_width(ui, &e.label, None, true),
+                    };
+                    widest = widest.max(w);
+                }
+                super::super::show_entries(ui, &menu.children, &mut None, &shell.keys, Context::Pcb, &shell.open_panels);
+            });
+            frame_rect = frame.response.rect;
+        });
+        out.textures_delta.clear();
+        (super::super::popout::fake::text(&out.shapes), frame_rect, widest, margin)
+    }
+
+    #[test]
+    fn board_view_menu_rows_line_up_and_fit_their_widest_row() {
+        let (text, frame, widest, margin) = draw_view_menu(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 2400.0)));
+        assert!(frame.width() <= widest + margin + 1.0, "menu is {} wide, widest row {widest} plus frame {margin}", frame.width());
+        let shell = Shell::new(&egui::Context::default(), None);
+        let rows = &shell.menus_of(MenuSet::Pcb).iter().find(|n| n.label == "View").unwrap().children;
+        let (mut left, mut last_y) = (None::<f32>, None::<f32>);
+        for e in rows {
+            if e.separator {
+                last_y = None;
+                continue;
+            }
+            let (_, r) = text.iter().find(|(t, _)| t == &e.label).unwrap_or_else(|| panic!("{} not drawn", e.label));
+            if let Some(x) = left {
+                assert!((r.left() - x).abs() < 0.01, "{} starts at {}, not {x}", e.label, r.left());
+            } else {
+                left = Some(r.left());
+            }
+            if let Some(y) = last_y {
+                assert!((r.top() - y - 22.0).abs() < 0.01, "{} row is {} high", e.label, r.top() - y);
+            }
+            last_y = Some(r.top());
+        }
+    }
+
+    #[test]
+    fn a_short_window_scrolls_the_board_view_menu() {
+        let (_, short, _, _) = draw_view_menu(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 400.0)));
+        assert!(short.top() >= 0.0 && short.bottom() <= 400.0 + 1.0, "menu {short:?} leaves the 400 point window");
+        let (_, tall, _, _) = draw_view_menu(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 2400.0)));
+        assert!(tall.height() > short.height() + 100.0, "a menu that fits keeps its full height");
+    }
+
+    #[test]
+    fn named_keys_show_as_people_read_them() {
+        let keys = Keys::altium();
+        assert_eq!(keys.column("view.zoom_in", Context::Pcb, None).as_deref(), Some("Page Up"));
+        assert_eq!(keys.shortcut("view.zoom_in", Context::Pcb).as_deref(), Some("Page Up"));
+        assert_eq!(keys.column("view.zoom_out", Context::Pcb, None).as_deref(), Some("Page Down"));
+        assert_eq!(keys.column("edit.delete", Context::Pcb, None).as_deref(), Some("Delete"));
+        assert_eq!(keys.column("app.cancel", Context::Pcb, None).as_deref(), Some("Esc"));
+    }
+
     #[test]
     fn a_release_has_no_soon_in_the_native_menu() {
         let _view = soon::release_view::set();

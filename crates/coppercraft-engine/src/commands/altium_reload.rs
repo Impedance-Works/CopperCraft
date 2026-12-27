@@ -138,18 +138,18 @@ pub fn keep_originals(s: &Session) -> Option<String> {
 /// about saving go by this too.
 pub const OVER_ORIGINALS: bool = false;
 
-cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which, and project.find_altium says where they are). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
+cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which, and project.find_altium says where they are). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `asks` lists each object made here that may be one Altium's files have elsewhere, with what it is and its place here and there: project.reload_altium needs `from_export` for those. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| changes(s));
 
 /// What project.altium_changes says.
 fn changes(s: &Session) -> crate::Result<Value> {
     let Some(link) = &s.project.altium else {
-        return Ok(json!({"state": "none", "next": "project.import_altium opens an Altium project"}));
+        return Ok(json!({"state": "none", "asks": [], "next": "project.import_altium opens an Altium project"}));
     };
     let files = match differs(link) {
-        Err(why) => return Ok(json!({"state": "missing", "path": link.path, "why": why, "next": find(link)})),
-        Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "warnings": Vec::from_iter(keep_originals(s))})),
+        Err(why) => return Ok(json!({"state": "missing", "path": link.path, "why": why, "asks": [], "next": find(link)})),
+        Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "asks": [], "warnings": Vec::from_iter(keep_originals(s))})),
         Ok(f) => f,
     };
     let look = Look::at(&s.project, link, s.altium_originals.as_deref(), None)?;
@@ -159,7 +159,8 @@ fn changes(s: &Session) -> crate::Result<Value> {
         _ if look.asks() => FROM_EXPORT,
         _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
     };
-    Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "why": look.why, "next": next}))
+    let asks: Vec<Value> = look.sides.as_ref().map_or_else(Vec::new, |(s, _)| s.asks.iter().map(|a| json!({"object": a.object.as_str(), "here": a.here.as_str(), "there": a.there.as_str()})).collect());
+    Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "asks": asks, "why": look.why, "next": next}))
 }
 
 /// Keep where the originals were said to be. What to say when it does not last without a save.
@@ -244,7 +245,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_altium::pcb::PcbDoc;
+    use coppercraft_altium::pcb::{PcbDoc, Primitive};
     use coppercraft_model::impedance::{BASIS, Source, sources};
     use coppercraft_model::pcb::{Board, Kind, PadClass, PairClass, PolygonClass, StackKind, Text, TextBox};
     use coppercraft_model::rules::{Rule, RuleKind};
@@ -638,6 +639,31 @@ mod tests {
             let (now, least) = settings(s);
             assert!(least == Some(1_612_900_000_000) && name.is_none_or(|n| n == now), "{now} {least:?}");
         }
+    }
+
+    /// A design imported before tracks with settings of their own were noted gets them, and that is
+    /// no change that anybody made.
+    #[test]
+    fn tracks_with_settings_of_their_own_come_in() {
+        let b = Bench::new("own-settings");
+        let mut s = b.open();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "35mm"], ["15mm", "35mm"]], "width": "0.25mm"})).unwrap();
+        b.to_altium(&mut s, false);
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        let t = doc.tracks_mut().iter_mut().find(|t| t.component().is_none() && t.layer_id() == 1).unwrap();
+        t.set_flags(t.flags() & !4);
+        doc.to_compound().write(&file).unwrap();
+        let mut s = b.open();
+        let own = s.project.boards[0].own_settings.clone();
+        assert_eq!(own.len(), 1);
+        s.project.boards[0].own_settings.clear();
+        s.project.boards[0].imported = coppercraft_altium_import::OWN_REV - 1;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R2"), &s.project.boards[0].own_settings), ((25, 10), &own));
     }
 
     /// Before revision 13 a pad was read at its own place, not where its copper is. Only the files

@@ -150,17 +150,6 @@ pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool)
     k
 }
 
-pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
-    match k {
-        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => *layer,
-        pcb::Kind::Via(_) => pcb::Layer::MultiLayer,
-        pcb::Kind::Pad(p) => p.layer,
-        pcb::Kind::Text(t) => t.layer,
-        pcb::Kind::Pour(p) => p.layer,
-        pcb::Kind::Dimension(d) => d.layer,
-    }
-}
-
 pub(super) fn bottom_side(l: pcb::Layer) -> bool {
     matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder | pcb::Layer::BOTTOM_COURTYARD)
 }

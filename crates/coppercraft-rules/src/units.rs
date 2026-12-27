@@ -25,14 +25,6 @@ impl Length {
         Length((mm * 1_000_000.0).round() as i64)
     }
 
-    pub fn as_mil(self) -> f64 {
-        self.0 as f64 / NM_PER_MIL as f64
-    }
-
-    pub fn as_mm(self) -> f64 {
-        self.0 as f64 / 1_000_000.0
-    }
-
     /// Altium text form: mil with up to four decimals (its internal resolution), `10mil`.
     pub fn to_altium(self) -> String {
         format_length(self.0)

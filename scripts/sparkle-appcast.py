@@ -37,6 +37,8 @@ for package in args.packages:
     ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = bundle["CFBundleShortVersionString"]
     if system == "macos":
         ET.SubElement(item, f"{{{SPARKLE}}}minimumSystemVersion").text = bundle["LSMinimumSystemVersion"]
+        if path.name.endswith("-macos-arm64.zip"):  # a Mac with an Intel processor is not offered this one
+            ET.SubElement(item, f"{{{SPARKLE}}}hardwareRequirements").text = "arm64"
     ET.SubElement(item, "pubDate").text = format_datetime(datetime.now(timezone.utc))
     ET.SubElement(
         item, "enclosure",

@@ -6,12 +6,15 @@ use coppercraft_model::pcb::TextFont;
 
 /// Draw the picker for `now` (one Font row, then Bold and Italic for TrueType). Returns the font the
 /// user picked when it differs from `now`. `stroke` is what [`TextFont::Stroke`] is called: a
-/// schematic calls it "Default" (the sheet's own font on screen, stroke letters in PDF).
-pub fn picker_as(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: &str) -> Option<TextFont> {
+/// schematic calls it "Default" (the sheet's own font on screen, stroke letters in PDF). `label` is
+/// the word before the list, empty where the row has one of its own.
+pub fn picker_as(ui: &mut egui::Ui, id: &str, label: &str, now: &TextFont, stroke: &str) -> Option<TextFont> {
     let mut out = now.clone();
     ui.horizontal(|ui| {
-        ui.label("Font");
-        egui::ComboBox::from_id_salt(id).selected_text(name(now, stroke)).show_ui(ui, |ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        egui::ComboBox::from_id_salt(id).selected_text(name(now, stroke)).height(420.0).show_ui(ui, |ui| {
             if let Some(f) = choices(ui, Some(now), stroke) {
                 out = f;
             }

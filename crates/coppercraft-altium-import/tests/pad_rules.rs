@@ -67,7 +67,7 @@ fn pads_and_vias_have_the_values_of_the_rules_that_apply_to_them() {
         rule(RuleKind::PasteMaskExpansion, "Paste", 1, "All", &[("EXPANSION", "-1mil")]),
     ];
     let own = Expansion { mask: Some(127_000), paste: Some(-50_800), ..Default::default() };
-    let open = ViaMask { open: Sides { top: true, bottom: true }, expansion: Some(50_800) };
+    let open = ViaMask { open: Sides { top: true, bottom: true }, expansion: Some(50_800), protection: None };
     let doc = written(vec![pad(1, Some(true), Some(NetId(0)), Expansion::default()), pad(2, None, Some(NetId(1)), own), via(3, Some(NetId(0)), ViaMask::default()), via(4, Some(NetId(1)), ViaMask::default()), via(5, Some(NetId(0)), open)], rules);
     let pads: Vec<&[u8]> = doc.pads().iter().map(|p| p.prim().sub(4)).collect();
     assert_eq!(pad_values(pads[0]), [15, 2, 11, 12, 13, -1, 3]);

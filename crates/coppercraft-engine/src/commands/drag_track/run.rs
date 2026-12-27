@@ -378,9 +378,7 @@ impl Run {
                     out.push(((end(*a), end(*b)), *width));
                 }
                 pcb::Kind::Arc { arc, width, .. } => {
-                    let slack = if push { super::ARC_SLACK } else { 0 };
-                    let path = arc.flatten(coppercraft_route::ARC_TOLERANCE.max(slack));
-                    out.extend(path.windows(2).map(|w| ((w[0] + off, w[1] + off), *width + 2 * slack)));
+                    out.extend(super::corner::chords(arc, *width, push).map(|((p, q), w)| ((p + off, q + off), w)));
                 }
                 _ => {}
             }

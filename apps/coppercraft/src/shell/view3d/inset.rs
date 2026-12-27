@@ -78,7 +78,7 @@ impl Inset {
             ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
         }
         let rs = st().rs.clone();
-        self.picture.paint(ui, rect, rs, &Draw { b3, cam, rev: self.rev, lit: &[], bodies: true, rough: moving || scroll, wait: false, wait_new: false, time: false, reselect: false });
+        self.picture.paint(ui, rect, rs, &Draw { b3, cam, rev: self.rev, lit: &[], bodies: true, rough: moving || scroll, wait: false, time: false, reselect: false });
         p.text(rect.left_bottom() + vec2(10.0, -8.0), Align2::LEFT_BOTTOM, "Drag to turn, scroll to zoom", FontId::proportional(11.0), Color32::from_gray(0xB8));
     }
 
@@ -86,7 +86,7 @@ impl Inset {
         let Some((key, job)) = &mut self.job else { return };
         let Some(Update::Done(result)) = job.poll() else { return };
         match result {
-            Ok(SceneBuild::Complete { scene, cache, .. }) => {
+            Ok(SceneBuild { scene, cache, .. }) => {
                 let fit = coppercraft_3d::camera(&scene, "", aspect).unwrap_or_default();
                 // The same side and zoom as before, on a footprint that may have grown.
                 let cam = self.cam.take().map_or(fit, |(old, was)| Camera {

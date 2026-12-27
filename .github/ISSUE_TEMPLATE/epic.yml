@@ -1,0 +1,46 @@
+name: Propose an epic
+description: A bigger goal that needs several issues. For one change, ask for a feature instead.
+title: "Epic: "
+labels: [enhancement, epic, triage]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What will people be able to do?
+      description: The goal in a few sentences, who it is for, and what they do today without it.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: What has to be agreed first?
+      description: Open choices, such as a file format, a licence, a new dependency or how it looks.
+      value: |
+        - [ ] 
+  - type: textarea
+    id: steps
+    attributes:
+      label: The steps
+      description: One line for each piece that could be its own issue, in order. A rough list is fine.
+      value: |
+        - [ ] 
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How we can tell that the whole goal is reached.
+    validations:
+      required: true
+  - type: dropdown
+    id: lead
+    attributes:
+      label: Do you want to lead it?
+      options:
+        - "No, it is an idea for someone else"
+        - "I can take some of the issues"
+        - "Yes, I want to lead it"
+    validations:
+      required: true

@@ -3,6 +3,7 @@ name = "coppercraft-pour"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Polygon pour (copper fill) for a Coppercraft board"
 
 [dependencies]
@@ -11,6 +12,7 @@ coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
 # Threads only split up its sorting and its search for crossings; the result is the same.
 i_overlay = { version = "9.3", features = ["allow_multithreading"] }
+rayon = "1.12"
 
 [dev-dependencies]
 coppercraft-drc = { path = "../coppercraft-drc" }

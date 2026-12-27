@@ -25,10 +25,6 @@ impl Body {
         self.props().get("MODELID")
     }
 
-    pub fn model_name(&self) -> Option<String> {
-        self.props().get("MODEL.NAME")
-    }
-
     pub fn identifier(&self) -> Option<String> {
         self.props().get("IDENTIFIER")
     }

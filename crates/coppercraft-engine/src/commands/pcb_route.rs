@@ -101,19 +101,13 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
     let ids: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
     let refill = s.refill_pours;
     let b = board_mut(s, board)?;
-    // Tracks cut through pours; those the route puts out of date repour around it.
-    let mut area = coppercraft_model::geom::Rect::EMPTY;
-    let moved = ch.moved.iter().flat_map(|m| if let coppercraft_route::Moved::Line { path, .. } = m { path.clone() } else { vec![] });
-    for p in ch.tracks.iter().flat_map(|t| [t.a, t.b]).chain(ch.vias.iter().map(|v| v.at)).chain(moved) {
-        area.add(p);
-    }
+    let was = b.clone();
     let new = ch.apply(b, &mut ids.into_iter());
     // Without the new pieces of the tracks it pushed.
     let own: Vec<Id> = b.items.iter().filter(|i| i.net == net && new.contains(&i.id)).map(|i| i.id).collect();
     let old = if replace { super::routeclean::auto::replaced(s, board, &own)? } else { Default::default() };
     let b = board_mut(s, board)?;
-    let areas: Vec<_> = std::iter::once(area).chain(old.ran).collect();
-    let pours = repour_crossed(b, &areas, refill)?;
+    let pours = repour_crossed(b, &was, refill)?;
     let net = net.and_then(|n| b.net_name(n));
     Ok(json!({
         "replaced": old.ids,
@@ -133,26 +127,21 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
     let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
     let refill = s.refill_pours;
     let b = board_mut(s, board)?;
-    let mut area = coppercraft_model::geom::Rect::EMPTY;
-    for p in t.replace.iter().flat_map(|(_, p)| p).flat_map(|p| p.chords(nm_of_mm(0.01))) {
-        area.add(p);
-    }
+    let was = b.clone();
     let new = t.apply(b, &mut ids.into_iter());
-    let pours = repour_crossed(b, &[area], refill)?;
+    let pours = repour_crossed(b, &was, refill)?;
     Ok(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-/// The out-of-date pours whose outline comes near one of `areas` (new copper cuts through them, or
-/// old copper no longer does), repoured when `refill` says so. Pours that this puts out of date in
-/// turn are named as such.
-fn repour_crossed(b: &mut pcb::Board, areas: &[coppercraft_model::geom::Rect], refill: bool) -> Result<super::pour::Touched> {
-    let near = |o: coppercraft_model::geom::Rect| areas.iter().any(|a| o.intersects(&a.inflate(nm_of_mm(1.0))));
-    let stale = coppercraft_pour::stale(b);
+/// The out-of-date pours that what was done since `was` changed the surroundings of, repoured when
+/// `refill` says so, else named in `stale`. One out of date for its own reasons is in neither list.
+fn repour_crossed(b: &mut pcb::Board, was: &pcb::Board, refill: bool) -> Result<super::pour::Touched> {
+    let new = coppercraft_pour::stale_since(b, was);
     let mut ids = coppercraft_pour::pour_ids(b);
-    ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if near(p.outline.iter().copied().collect()))));
+    ids.retain(|id| new.contains(id));
     let mut done = super::pour::touch(b, ids, refill)?;
     if !done.repoured.is_empty() {
-        done.stale = coppercraft_pour::stale_of(b, &|id| !stale.contains(&id)).iter().map(|i| i.0).collect();
+        done.stale = coppercraft_pour::stale_since(b, was).iter().map(|i| i.0).collect();
     }
     Ok(done)
 }
@@ -401,6 +390,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         }
         let gap: Coord = a.gap.map_or(nm_of_mm(0.25), |g| g.0);
         let mut work = b.clone();
+        let was = work.clone();
         let mut ids = vec![];
         let mut fanned = vec![];
         let mut skipped = vec![];
@@ -484,19 +474,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         if fanned.is_empty() {
             return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, skipped.iter().map(|x| format!("{} ({})", x["pad"].as_str().unwrap_or(""), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))));
         }
-        // The new vias go through the pours around them.
-        let mut area = coppercraft_model::geom::Rect::EMPTY;
-        for i in work.items.iter().filter(|i| ids.contains(&i.id.0)) {
-            match i.kind {
-                pcb::Kind::Track { a, b, .. } => {
-                    area.add(a);
-                    area.add(b);
-                }
-                pcb::Kind::Via(ref v) => area.add(v.at),
-                _ => {}
-            }
-        }
-        let pours = repour_crossed(&mut work, &[area], s.refill_pours)?;
+        let pours = repour_crossed(&mut work, &was, s.refill_pours)?;
         *board_mut(s, a.board)? = work;
         Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
@@ -569,19 +547,13 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         let opts = coppercraft_route::PairOptions { width: a.width.map(|w| w.0), gap: a.gap.map(|g| g.0), layer: a.layer.as_ref().map(|l| layer(b, l)).transpose()?, through: a.through.iter().map(|p| p.pt()).collect() };
         let r = coppercraft_route::route_pair(b, &pair, &ea, &eb, &opts).map_err(Error::Refused)?;
         let mut work = b.clone();
+        let was = work.clone();
         let ids: Vec<Id> = (0..r.ids_needed()).map(|_| s.project.new_id()).collect();
-        let mut area = coppercraft_model::geom::Rect::EMPTY;
-        for p in r.pos.iter().chain(&r.neg) {
-            area.add(*p);
-        }
         let mut new = r.apply(&mut work, &mut ids.into_iter());
         let mut ties = vec![];
         if a.join_duplicates != Some(false) {
             for des in [a.from.part(), a.to.part()] {
                 let t = coppercraft_route::join_duplicates(&work, &r.pair, des, r.layer, r.width).map_err(Error::Refused)?;
-                for p in t.points() {
-                    area.add(p);
-                }
                 let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
                 new.extend(t.apply(&mut work, &mut ids.into_iter()));
                 let name = |n| work.net_name(n).unwrap_or("?").to_string();
@@ -591,7 +563,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         *b = work;
-        let pours = repour_crossed(b, &[area], refill)?;
+        let pours = repour_crossed(b, &was, refill)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
         let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();

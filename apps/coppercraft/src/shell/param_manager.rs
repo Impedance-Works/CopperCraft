@@ -1,6 +1,6 @@
 //! Tools > Parameter Manager: Parameter Editor Options, then the Parameter Table Editor. Cells are
 //! edited freely; Accept Changes shows the change order (old to new per cell) and applies it in one
-//! undo step through sch.parameters.apply. Doc: https://www.altium.com/documentation/altium-designer/parameters
+//! undo step through sch.parameters.apply.
 
 use super::dialog::{Part, Popup, Size, button, button_when, main_button, take_enter};
 use super::Shell;

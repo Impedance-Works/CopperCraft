@@ -394,8 +394,8 @@ struct List<'a> {
     todo: &'a mut Option<Do>,
 }
 
-fn row_id(key: impl std::hash::Hash + std::fmt::Debug) -> Id {
-    Id::unique(("pn_project_row", key))
+fn row_id(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug) -> Id {
+    prop_rows::window_id(ui, Id::unique(("pn_project_row", key)))
 }
 
 impl List<'_> {
@@ -430,7 +430,7 @@ impl List<'_> {
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
         let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
-        let r = row.show(ui, row_id(&n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
+        let r = row.show(ui, row_id(ui, &n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
         if r.clicked() && line.outside && Row::on_note(&r) {
             *self.todo = Some(Do::Altium);
         } else if r.clicked() {
@@ -552,7 +552,7 @@ impl List<'_> {
             Group::Parts => "The parts of this library. Each links to a footprint",
             Group::Footprints => "The footprints of this library. Several parts can link to one",
         };
-        let r = Row { depth: line.depth, fold: line.fold, note: &n.to_string(), ..Row::new(None, group.title()) }.show(ui, row_id(&key), || tip().into());
+        let r = Row { depth: line.depth, fold: line.fold, note: &n.to_string(), ..Row::new(None, group.title()) }.show(ui, row_id(ui, &key), || tip().into());
         if r.clicked() && line.fold != Fold::Leaf && self.shell.pn.find.trim().is_empty() {
             *self.todo = Some(Do::Fold(key, line.fold == Fold::Shut));
         }
@@ -574,7 +574,7 @@ impl List<'_> {
         let note = if line.fold == Fold::Open { "" } else { linked };
         let row = Row { depth: line.depth, fold: line.fold, selected: picked || self.in_front(&part.id), dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
         let tip = || format!("{}{}{}\nDouble-click to open its symbol; right-click for the rest", part.id, if linked.is_empty() { String::new() } else { format!(": {linked}") }, if part.dirty { " (not saved)" } else { "" });
-        let r = row.show(ui, row_id(&key), tip);
+        let r = row.show(ui, row_id(ui, &key), tip);
         self.pick(ui, &r, &key, picked);
         let mut ask = r.double_clicked().then(|| LibDo::Open(part.id.clone(), DocKind::Schematic));
         if r.clicked() && ask.is_none() && Row::on_fold(&r, line.depth) {
@@ -593,7 +593,7 @@ impl List<'_> {
             DocKind::Pcb => (Glyph::Footprint, part.footprint.as_str(), "Link", "Double-click to open the footprint it links to"),
         };
         let key = self.libs[lib].row_key(Group::Parts, &part.id);
-        let r = Row { depth, note, ..Row::new(glyph, label) }.show(ui, row_id((key, label)), || tip.into());
+        let r = Row { depth, note, ..Row::new(glyph, label) }.show(ui, row_id(ui, (key, label)), || tip.into());
         self.ask(r.double_clicked().then(|| LibDo::Open(part.id.clone(), kind)));
     }
 
@@ -603,7 +603,7 @@ impl List<'_> {
         let key = l.row_key(Group::Footprints, &f.name);
         let picked = self.shell.pn.tree.selected.contains(&key);
         let row = Row { depth, selected: picked || self.in_front(&footprint::id_of(&f.name)), dirty: f.dirty, note: &project_libs::used(f), ..Row::new(Glyph::Footprint, &f.name) };
-        let r = row.show(ui, row_id((&key, i)), || match f.parts.is_empty() {
+        let r = row.show(ui, row_id(ui, (&key, i)), || match f.parts.is_empty() {
             true => format!("{}: no part links to it\nDouble-click to open it", f.name),
             false => format!("{} to {}\nDouble-click to open it", parts_text(&f.parts, "links", "link"), f.name),
         });
@@ -631,7 +631,7 @@ impl List<'_> {
     fn found(&mut self, ui: &mut Ui, i: usize) {
         let Some(h): Option<&Hit> = self.shell.pn.found.as_ref().and_then(|f| f.1.get(i)) else { return };
         let row = Row { depth: 1, note: &h.note, ..Row::new(if h.net { Glyph::Net } else { Glyph::Part }, &h.name) };
-        let r: Response = row.show(ui, row_id(("found", i)), || "Click to select it and zoom to it".into());
+        let r: Response = row.show(ui, row_id(ui, ("found", i)), || "Click to select it and zoom to it".into());
         if r.clicked() {
             *self.todo = Some(Do::Found(i));
         }

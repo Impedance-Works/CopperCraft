@@ -1,5 +1,5 @@
 //! Parameter Manager data: the Parameter Table Editor's rows and columns for the chosen objects, and
-//! Accept Changes as one change order. Doc: https://www.altium.com/documentation/altium-designer/parameters
+//! Accept Changes as one change order.
 
 use super::sheets::{canonical, set_param};
 use super::Error;

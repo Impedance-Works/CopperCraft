@@ -3,6 +3,7 @@ name = "coppercraft-shapes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Board objects as exact copper shapes, and board text as strokes and outlines"
 
 [dependencies]

@@ -9,6 +9,7 @@
 //! up the pair, and drag an output's port onto another card to make it write there.
 
 use super::dialog::{Part, Popup, Size, button, keep_focus, main_button};
+use super::recovery::Confirm;
 use super::{DocKind, Shell, icons, jobs::Job, panels::PART_DOC};
 use coppercraft_outjob::{Container, Kind, OutJob, Output};
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
@@ -30,6 +31,9 @@ pub(super) use words::category;
 /// sheets or boards mistakes one for a document of the project.
 pub(super) const OUTJOB_DOC: usize = PART_DOC + PART_DOC / 2;
 const _: () = assert!(OUTJOB_DOC > PART_DOC);
+
+/// The Confirm command that saves the project before adding an output job; `confirm_window` handles it.
+pub(super) const SAVE_FIRST: &str = "outjob.save_first";
 
 /// Where the problems of a readiness check are listed when you click it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,9 +85,19 @@ struct Config {
 /// What a readiness check is of: the edit count, the board and the variant (empty for the base design).
 type Checked = (u64, usize, String);
 
+/// An output job waiting for the project to be saved before it can be added.
+#[derive(Clone, Debug, PartialEq)]
+enum Pending {
+    Default,
+    Template { kind: String, name: String, board: usize },
+    Custom,
+}
+
 /// The open Output Job tabs, by file, and what the last run wrote.
 struct State {
     open: Vec<PathBuf>,
+    /// The job waiting for the project to be saved first.
+    pending: Option<Pending>,
     /// The name being typed for a new Custom output job.
     naming: Option<String>,
     board: usize,
@@ -109,7 +123,7 @@ struct State {
     layers: Option<((u64, usize), Vec<String>)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, checking: None, config: None, naming: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], pending: None, board: 0, log: vec![], done: None, ready: None, checking: None, config: None, naming: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -128,6 +142,12 @@ pub(super) fn forget() {
 /// The project's folder: beside its .ccprj (or the folder it was saved as).
 pub(super) fn project_dir(path: Option<&Path>) -> Option<PathBuf> {
     path.map(|p| if p.is_dir() { p.to_path_buf() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() })
+}
+
+/// The job file a template refusal names as already there, when that is why it refused.
+fn refused_existing(error: &str) -> Option<PathBuf> {
+    let path = Path::new(error.strip_suffix(" already exists and differs from the template: rename or delete it first")?);
+    path.is_file().then(|| path.to_path_buf())
 }
 
 /// The .ccoutjob files in the project's folder, sorted by name.
@@ -211,30 +231,101 @@ impl Shell {
         }
     }
 
+    /// Output Job from Template (`template.<kind>.<name>`): add the job, or for Custom ask its name.
+    pub(super) fn oj_template(&mut self, kind: &str, name: &str, board: usize) {
+        if name == "custom" {
+            self.oj_ask_name();
+        } else {
+            self.oj_add(Pending::Template { kind: kind.to_string(), name: name.to_string(), board });
+        }
+    }
+
     /// File > New > Output Job File: write the default job (fabrication zip, assembly, documentation)
     /// as `<project>.ccoutjob` beside the project, numbered if that name is taken, and open it.
     pub(super) fn new_outjob(&mut self) {
-        let Some(dir) = project_dir(self.session.path.as_deref()) else {
-            self.messages.push("Save the project first: an Output Job is a file in the project folder".into());
+        self.oj_add(Pending::Default);
+    }
+
+    /// Output Job from Template > Custom: ask what to call it.
+    pub(super) fn oj_ask_name(&mut self) {
+        self.oj_add(Pending::Custom);
+    }
+
+    /// Add an output job, asking to save the project first when it has no file yet.
+    fn oj_add(&mut self, job: Pending) {
+        if project_dir(self.session.path.as_deref()).is_none() {
+            state(|s| s.pending = Some(job));
+            self.confirm(Confirm {
+                title: "Save the Project First?",
+                text: "An output job is a file in the project's folder.".into(),
+                yes: "Save",
+                run: (SAVE_FIRST, json!({})),
+                reload: None,
+            });
             return;
-        };
+        }
+        self.oj_make(job);
+    }
+
+    /// The Save of "Save the Project First?": save the project (asking where on its first save),
+    /// then add the job only when that worked.
+    pub(super) fn oj_save_then(&mut self) {
+        let Some(job) = state(|s| s.pending.take()) else { return };
+        self.save_design(false, move |shell, saved| {
+            if saved {
+                shell.oj_make(job);
+            }
+        });
+    }
+
+    /// The question about saving was cancelled: nothing is waiting any more.
+    pub(super) fn oj_cancel_pending(&mut self) {
+        state(|s| s.pending = None);
+    }
+
+    /// Create the waiting job now that the project has a folder.
+    fn oj_make(&mut self, job: Pending) {
+        match job {
+            Pending::Default => self.oj_write_default(),
+            Pending::Template { kind, name, board } => self.oj_add_command("project.add_template", json!({"kind": kind, "name": name, "board": board})),
+            Pending::Custom => state(|s| s.naming = Some("Custom".into())),
+        }
+    }
+
+    /// Write the default job and open it, or say why in a popup too.
+    fn oj_write_default(&mut self) {
+        let Some(dir) = project_dir(self.session.path.as_deref()) else { return };
         match OutJob::create_default_in(&dir, &self.session.project.name) {
             Ok(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.open_outjob(path);
                 self.messages.push(format!("  {name} added to the project: press Generate All to write the files to Project Outputs"));
             }
-            Err(e) => self.messages.push(format!("could not write the Output Job in {}: {e}", dir.display())),
+            Err(e) => {
+                let text = format!("could not write the Output Job in {}: {e}", dir.display());
+                self.messages.push(text.clone());
+                self.oj_refused(text);
+            }
         }
     }
 
-    /// Output Job from Template > Custom: ask what to call it.
-    pub(super) fn oj_ask_name(&mut self) {
-        if project_dir(self.session.path.as_deref()).is_none() {
-            self.messages.push("Save the project first: an Output Job is a file in the project folder".into());
-            return;
+    /// Run a command that adds an output job: open what it made, the existing job it would not
+    /// overwrite, or say why in a popup and in Messages.
+    fn oj_add_command(&mut self, command: &'static str, params: Value) {
+        if let Some(v) = self.engine(command, params) {
+            self.opened_template(&v);
+        } else {
+            let error = self.messages.last().cloned().unwrap_or_default();
+            match refused_existing(&error) {
+                Some(path) => self.open_outjob(path),
+                None => self.oj_refused(error),
+            }
         }
-        state(|s| s.naming = Some("Custom".into()));
+    }
+
+    /// Show a refusal in the Confirm popup style, as well as in Messages.
+    fn oj_refused(&mut self, text: String) {
+        self.confirm(Confirm { title: "Could Not Add the Output Job", text, yes: "OK", run: ("", json!({})), reload: None });
     }
 
     pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
@@ -262,8 +353,8 @@ impl Shell {
         });
         ok |= shown.enter;
         state(|s| s.naming = (!ok && !cancel && !shown.close).then(|| name.clone()));
-        if ok && let Some(v) = self.engine("template.outjob.custom", json!({"name": name})) {
-            self.opened_template(&v);
+        if ok {
+            self.oj_add_command("template.outjob.custom", json!({"name": name}));
         }
     }
 
@@ -418,10 +509,26 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use super::super::popout::fake;
     use super::*;
+
+    /// These tests share the open job tabs and the pending job.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Click `label` in the question that is open.
+    fn pick(ctx: &egui::Context, s: &mut Shell, label: &str) {
+        let frame = |s: &mut Shell, events| fake::pass(ctx, events, |ui| s.confirm_window(ui.ctx())).0;
+        frame(s, vec![]);
+        let text = frame(s, vec![]);
+        let at = text.iter().find(|t| t.0 == label).expect("the button").1.center();
+        for events in fake::click(at) {
+            frame(s, events);
+        }
+    }
 
     #[test]
     fn outjobs_are_listed_from_the_project_folder_and_their_tabs_close_with_the_file() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("cc-outjob-list-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["B.ccoutjob", "A.ccoutjob", "Main.ccsch"] {
@@ -527,5 +634,76 @@ mod tests {
         }
         let c = changed(&f);
         assert_eq!(Value::Object(c), json!({"units": "mil", "columns": ["Designator", "Layer"]}));
+    }
+
+    /// An unsaved project asks to save first, from the File menu and the Projects panel alike.
+    #[test]
+    fn an_unsaved_project_asks_to_save_before_adding_an_output_job() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = fake::context();
+        for command in ["app.new.output_job_file", "project.add_new_to_project.output_job_file"] {
+            state(|s| s.pending = None);
+            let mut s = Shell::new(&ctx, None);
+            s.dispatch(command);
+            assert_eq!(s.asking(), Some("Save the Project First?"), "{command}");
+            assert!(state(|st| st.pending.is_some()), "{command}");
+            assert!(!s.job_running() && s.session.path.is_none(), "{command}");
+            assert!(s.docs.iter().all(|d| d.index < OUTJOB_DOC), "{command}");
+        }
+        state(|s| s.pending = None);
+    }
+
+    /// After Save As saves the project, the job is written beside it and its tab is open.
+    #[test]
+    fn saving_first_adds_the_output_job_and_opens_its_tab() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("template.outjob.pcbway");
+        assert_eq!(s.asking(), Some("Save the Project First?"));
+        pick(&ctx, &mut s, "Save");
+        assert_eq!(s.asking(), None);
+        assert!(s.session.path.is_some(), "the project was saved");
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let job = dir.join("PCBWay.ccoutjob");
+        assert!(job.is_file(), "{}", job.display());
+        assert_eq!(s.oj_active(), Some(job), "the job's tab is active");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A job the template would not overwrite is opened instead, and its content is kept.
+    #[test]
+    fn an_existing_job_is_opened_unchanged_when_the_template_would_refuse() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = fake::context();
+        let dir = std::env::temp_dir().join(format!("cc-outjob-existing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(&ctx, None);
+        s.engine_now("project.save", json!({"path": dir.join("P.ccprj")})).unwrap();
+        let dir = project_dir(s.session.path.as_deref()).expect("the project folder");
+        let job = dir.join("PCBWay.ccoutjob");
+        let content = "the job I edited\n";
+        std::fs::write(&job, content).unwrap();
+        s.dispatch("template.outjob.pcbway");
+        assert_eq!(s.asking(), None, "an existing job is opened, not refused in a popup");
+        assert_eq!(s.oj_active(), Some(job.clone()));
+        assert_eq!(std::fs::read_to_string(&job).unwrap(), content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancel leaves nothing waiting to be added.
+    #[test]
+    fn cancel_leaves_no_pending_output_job() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.dispatch("project.add_new_to_project.output_job_file");
+        assert_eq!(s.asking(), Some("Save the Project First?"));
+        pick(&ctx, &mut s, "Cancel");
+        assert_eq!(s.asking(), None);
+        assert!(state(|st| st.pending.is_none()));
+        assert!(s.session.path.is_none());
+        assert!(s.docs.iter().all(|d| d.index < OUTJOB_DOC));
     }
 }

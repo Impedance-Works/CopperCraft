@@ -1,6 +1,5 @@
 //! The Messages panel: a list of problems beside the canvas, and Altium's table (Class, Document,
 //! Source, Message, Time, Date, No.) in the bottom dock.
-//! Doc: https://www.altium.com/documentation/altium-designer/messages-panel
 
 use super::Shell;
 use super::dialog::Kept;

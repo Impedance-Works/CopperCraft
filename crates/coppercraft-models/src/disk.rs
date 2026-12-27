@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 /// The mesher and its settings: part of every key. Change it with the SolidCraft rev or the
 /// mesh quality, or when `mesh_of_step` changes what it keeps.
 const MESHER: &str = "solidcraft feb7a6c standard v2";
+/// The same for the meshes that are only drawn: change it with the quick reader too.
+const DRAWN: &str = "quick 1, solidcraft feb7a6c standard v2";
 const MAGIC: &[u8; 8] = b"CCMESH\x01\x00";
 
 /// The cache folder, or none when the cache is off or there is no home folder.
@@ -39,20 +41,21 @@ pub fn dir() -> Option<PathBuf> {
 /// Viewport-quality meshes (`display`) are kept apart from the ones checks and exports read.
 pub fn mesh(step: &[u8], display: bool, make: impl FnOnce(&[u8]) -> Option<Mesh>) -> Option<Mesh> {
     match dir() {
-        Some(d) => mesh_in(&if display { d.join("display") } else { d }, step, make),
+        Some(d) if display => mesh_in(&d.join("display"), DRAWN, step, make),
+        Some(d) => mesh_in(&d, MESHER, step, make),
         None => make(step),
     }
 }
 
-pub(crate) fn mesh_in(dir: &Path, step: &[u8], make: impl FnOnce(&[u8]) -> Option<Mesh>) -> Option<Mesh> {
-    let path = dir.join(key(step));
+pub(crate) fn mesh_in(dir: &Path, mesher: &str, step: &[u8], make: impl FnOnce(&[u8]) -> Option<Mesh>) -> Option<Mesh> {
+    let path = dir.join(key(mesher, step));
     if let Some(hit) = std::fs::read(&path).ok().and_then(|b| decode(&b)) {
         return hit;
     }
     let m = make(step);
     // A cache that cannot be written is only slower, never an error.
     if std::fs::create_dir_all(dir).is_ok() {
-        let tmp = dir.join(format!(".{}.{}", key(step), std::process::id()));
+        let tmp = dir.join(format!(".{}.{}", key(mesher, step), std::process::id()));
         if std::fs::write(&tmp, encode(m.as_ref())).is_ok() && std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -60,9 +63,9 @@ pub(crate) fn mesh_in(dir: &Path, step: &[u8], make: impl FnOnce(&[u8]) -> Optio
     m
 }
 
-fn key(step: &[u8]) -> String {
+fn key(mesher: &str, step: &[u8]) -> String {
     let mut h = Sha256::new();
-    h.update(MESHER.as_bytes());
+    h.update(mesher.as_bytes());
     h.update([0]);
     h.update(step);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() + ".mesh"
@@ -146,11 +149,11 @@ mod tests {
             made.set(made.get() + 1);
             Some(tri())
         };
-        let a = mesh_in(&d, b"step a", make).unwrap();
-        let b = mesh_in(&d, b"step a", make).unwrap();
+        let a = mesh_in(&d, MESHER, b"step a", make).unwrap();
+        let b = mesh_in(&d, MESHER, b"step a", make).unwrap();
         assert_eq!(made.get(), 1, "the second read is a cache hit");
         assert_eq!((a.positions, a.normals, a.triangles, a.tri_face), (b.positions, b.normals, b.triangles, b.tri_face));
-        mesh_in(&d, b"step b", make);
+        mesh_in(&d, MESHER, b"step b", make);
         assert_eq!(made.get(), 2, "different bytes are a different entry");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -163,15 +166,15 @@ mod tests {
             made.set(made.get() + 1);
             None
         };
-        assert!(mesh_in(&d, b"bad", none).is_none());
-        assert!(mesh_in(&d, b"bad", none).is_none());
+        assert!(mesh_in(&d, MESHER, b"bad", none).is_none());
+        assert!(mesh_in(&d, MESHER, b"bad", none).is_none());
         assert_eq!(made.get(), 1);
         // A truncated entry is not trusted: it is made again and rewritten.
-        let path = d.join(key(b"good"));
+        let path = d.join(key(MESHER, b"good"));
         let mut bytes = encode(Some(&tri()));
         bytes.truncate(bytes.len() - 3);
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(mesh_in(&d, b"good", |_| Some(tri())).unwrap().triangles, [[0, 1, 2]]);
+        assert_eq!(mesh_in(&d, MESHER, b"good", |_| Some(tri())).unwrap().triangles, [[0, 1, 2]]);
         assert_eq!(decode(&std::fs::read(&path).unwrap()).unwrap().unwrap().tri_face, [7]);
         let _ = std::fs::remove_dir_all(&d);
     }

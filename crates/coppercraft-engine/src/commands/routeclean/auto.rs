@@ -9,7 +9,7 @@ use super::{Graph, Near, Node, Pads, Touching, find, graph, joins_of, links, loo
 use crate::commands::board_mut;
 use crate::{Result, Sel, Session};
 use coppercraft_drc::world::World;
-use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment};
+use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, distance_to_segment};
 use coppercraft_model::{Id, Shared, copper, pcb};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -17,8 +17,32 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// A split point this close to the line of the track it is on counts as on it.
 const ON_LINE: f64 = 1_000.0;
 
-/// What a track became: the pieces of it that are left, in order. None is all of it.
-pub(super) type Cuts = BTreeMap<Id, Vec<[Point; 2]>>;
+/// A piece of a track or arc left after a cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Cut {
+    Line([Point; 2]),
+    Arc(Arc),
+}
+
+impl Cut {
+    /// Add the next piece on to this one, if they meet end to end.
+    fn extend(&mut self, next: Cut) -> bool {
+        match (self, next) {
+            (Cut::Line(last), Cut::Line([a, b])) if last[1] == a => {
+                last[1] = b;
+                true
+            }
+            (Cut::Arc(last), Cut::Arc(next)) if last.centre == next.centre && last.radius == next.radius && (last.end_angle() - next.start).abs() <= 1e-6 => {
+                last.sweep += next.sweep;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a track or arc became: the pieces of it that are left, in order. None is all of it.
+pub(super) type Cuts = BTreeMap<Id, Vec<Cut>>;
 
 /// What a new route replaces.
 pub(super) struct Plan {
@@ -35,8 +59,6 @@ pub(in crate::commands) struct Replaced {
     pub ids: Vec<u64>,
     /// Whether they were all kept because a net could have been left with more unrouted connections.
     pub kept: bool,
-    /// Where they ran, each in a box of its own.
-    pub ran: Vec<Rect>,
 }
 
 /// Take out of board `board` the older routing the route `new` replaces.
@@ -46,10 +68,6 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
         return Ok(Replaced { kept: true, ..Default::default() });
     }
     let (gone, cuts) = plan.gone;
-    let ran = s.project.boards[board].items.iter().filter(|i| gone.contains(&i.id) || cuts.contains_key(&i.id)).filter_map(|i| match &i.kind {
-        pcb::Kind::Via(v) => Some(Rect::new(v.at, v.at).inflate(v.diameter / 2)),
-        k => line_box(k),
-    }).collect();
     let extra: usize = cuts.values().map(|p| p.len() - 1).sum();
     let mut ids: Vec<Id> = (0..extra).map(|_| s.project.new_id()).collect();
     let b = board_mut(s, board)?;
@@ -57,10 +75,12 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
     for i in &mut b.items {
         let Some(left) = cuts.get(&i.id) else { continue };
         let item = pcb::Item::clone(i);
-        for (k, at) in left.iter().enumerate() {
+        for (k, cut) in left.iter().enumerate() {
             let mut piece = item.clone();
-            if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
-                [*a, *b] = *at;
+            match (&mut piece.kind, cut) {
+                (pcb::Kind::Track { a, b, .. }, Cut::Line([x, y])) => (*a, *b) = (*x, *y),
+                (pcb::Kind::Arc { arc, .. }, Cut::Arc(part)) => *arc = *part,
+                _ => {}
             }
             if k == 0 {
                 *i = piece.into();
@@ -74,7 +94,7 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
     b.items.extend(more);
     b.items.retain(|i| !gone.contains(&i.id));
     s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && gone.contains(&Id(*id))));
-    Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false, ran })
+    Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false })
 }
 
 /// What the route `new` replaces, if anything.
@@ -87,7 +107,8 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     // Only this net matters: its copper, and the pads its tracks may end in.
     let mut work = b.clone();
     work.items.retain(|i| i.net == Some(net) || matches!(i.kind, pcb::Kind::Pad(_)));
-    only_near(&mut work, net);
+    let near = Near::new(work.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
+    only_near(&mut work, Some(net), &near);
     let pieces = split(&mut work, net, &fresh);
     // The graph is of tracks, vias and pads. Laying out a ground net's pours takes far longer, so that
     // waits until a loop is found.
@@ -121,19 +142,8 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
     let opens = opens(&whole, net, &without) || leans_on_unsure_pours(b, &work, &whole, net, &without, &fresh);
-    let mut cuts = Cuts::new();
-    let mut whole = BTreeSet::new();
-    for (e, x) in g.edges.iter().zip(&gone) {
-        let (Some(id), Some(at)) = (pieces.get(&e.0), e.2) else { continue };
-        let left = cuts.entry(*id).or_default();
-        match left.last_mut() {
-            _ if *x => { whole.insert(*id); }
-            Some(last) if last[1] == at[0] => last[1] = at[1],
-            _ => left.push(at),
-        }
-    }
-    out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
-    cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
+    let (cuts, empty) = cut_left(&g.edges, &gone, &pieces);
+    out.extend(empty);
     Some(Plan { gone: (out, cuts), opens })
 }
 
@@ -141,7 +151,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
 /// of it cannot be counted on: its fill is out of date, or a pour of another net can take copper
 /// from it when that is filled again. So could another net, where `gone` held a pour off that can
 /// take copper from one of that net. Nothing is filled here to find out.
-fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
+pub(super) fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
     let own: HashSet<Id> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.net.or(i.net) == Some(net))).map(|i| i.id).collect();
     let these = |items: &[Shared<pcb::Item>], ids: &dyn Fn(Id) -> bool| items.iter().filter(|i| ids(i.id)).cloned().collect::<Vec<_>>();
     let rivals = coppercraft_pour::rivals(b, net, &these(&work.items, &|id| gone.contains(&id)), &these(&b.items, &|id| fresh.contains(&id)));
@@ -188,7 +198,7 @@ fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: 
 }
 
 /// The box around a track or arc.
-fn line_box(k: &pcb::Kind) -> Option<Rect> {
+pub(super) fn line_box(k: &pcb::Kind) -> Option<Rect> {
     match k {
         pcb::Kind::Track { a, b, width, .. } => Some(Rect::new(*a, *b).inflate(*width)),
         pcb::Kind::Arc { arc, width, .. } => Some(Rect::new(arc.centre, arc.centre).inflate(arc.radius + width)),
@@ -196,12 +206,12 @@ fn line_box(k: &pcb::Kind) -> Option<Rect> {
     }
 }
 
-/// Leave of the parts only copper of `net` and pads near its routing, and leave out the rules: most
+/// Leave of the parts only copper of `net` and pads `near` the routing, and leave out the rules: most
 /// of a big board is neither, and laying it all out takes longer than all the rest.
-fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
-    let near = Near::new(b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
-    let counts = |c: &pcb::Component, i: &pcb::Item| i.net == Some(net) || match &i.kind {
-        pcb::Kind::Pad(p) => p.net == Some(net) || {
+pub(super) fn only_near(b: &mut pcb::Board, net: Option<pcb::NetId>, near: &Near) {
+    let own = |n: Option<pcb::NetId>| n.is_some() && n == net;
+    let counts = |c: &pcb::Component, i: &pcb::Item| own(i.net) || match &i.kind {
+        pcb::Kind::Pad(p) => own(p.net) || {
             // Its corners however it is turned, on any layer, and a hole wider than it.
             let sizes = [Some(p.size), p.bottom.map(|s| s.1), p.mid.map(|s| s.1)];
             let reach = sizes.into_iter().flatten().map(|s| s.x + s.y).max().unwrap_or(0) + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
@@ -221,10 +231,63 @@ fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
     b.rules.clear();
 }
 
+/// The pieces of the split tracks and arcs that stay, and the originals whose pieces all go.
+pub(super) fn cut_left(edges: &[(u64, [usize; 2], Option<[Point; 2]>)], gone: &[bool], pieces: &BTreeMap<u64, (Id, Cut)>) -> (Cuts, BTreeSet<Id>) {
+    let mut cuts = Cuts::new();
+    let mut whole = BTreeSet::new();
+    for (e, x) in edges.iter().zip(gone) {
+        let Some((id, cut)) = pieces.get(&e.0) else { continue };
+        let left = cuts.entry(*id).or_default();
+        if *x {
+            whole.insert(*id);
+        } else if !left.last_mut().is_some_and(|last| last.extend(*cut)) {
+            left.push(*cut);
+        }
+    }
+    let empty = cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0).collect();
+    cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
+    (cuts, empty)
+}
+
+/// How far along an arc a point within a micron of it lies, from 0 at its start to 1 at its end.
+pub(super) fn on_arc(arc: Arc, p: Point) -> Option<f64> {
+    let (dx, dy) = ((p.x - arc.centre.x) as f64, (p.y - arc.centre.y) as f64);
+    if (dx == 0.0 && dy == 0.0) || arc.sweep == 0.0 {
+        return None;
+    }
+    if (dx.hypot(dy) - arc.radius as f64).abs() > ON_LINE {
+        return None;
+    }
+    let angle = dy.atan2(dx).to_degrees();
+    let along = if arc.sweep > 0.0 { (angle - arc.start).rem_euclid(360.0) } else { (arc.start - angle).rem_euclid(360.0) };
+    let u = along / arc.sweep.abs();
+    (u > 0.0 && u < 1.0).then_some(u)
+}
+
+/// Where a straight track crosses an arc inside both.
+pub(super) fn hits_arc(a: Point, b: Point, arc: Arc) -> Vec<Point> {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let (fx, fy) = ((a.x - arc.centre.x) as f64, (a.y - arc.centre.y) as f64);
+    let (qa, qb) = (dx * dx + dy * dy, 2.0 * (fx * dx + fy * dy));
+    let qc = fx * fx + fy * fy - (arc.radius as f64) * (arc.radius as f64);
+    if qa == 0.0 {
+        return vec![];
+    }
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc <= 0.0 {
+        return vec![];
+    }
+    let root = disc.sqrt();
+    [-qb - root, -qb + root].into_iter().filter_map(|k| {
+        let t = k / (2.0 * qa);
+        (t > 0.0 && t < 1.0).then(|| Point { x: a.x + (dx * t).round() as Coord, y: a.y + (dy * t).round() as Coord })
+    }).collect()
+}
+
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
 /// so that a route that leaves one there replaces only the rest of it. Returns the track each
 /// piece came from by the piece's own id.
-fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, Id> {
+fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, (Id, Cut)> {
     let mut stops: Vec<(Option<pcb::Layer>, Point)> = crate::commands::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer.filter(|l| *l != pcb::Layer::MultiLayer), p.pad?.centre()))).collect();
     let mut lines = vec![];
     for i in b.items.iter().filter(|i| i.net == Some(net)) {
@@ -245,35 +308,66 @@ fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<
     let mut id = u64::MAX;
     let mut out = Vec::with_capacity(b.items.len());
     for i in std::mem::take(&mut b.items) {
-        let pcb::Kind::Track { layer, a, b, .. } = i.kind else {
-            out.push(i);
-            continue;
-        };
         if i.net != Some(net) || fresh.contains(&i.id) {
             out.push(i);
             continue;
         }
-        let area = Rect::new(a, b).inflate(2 * ON_LINE as i64);
-        let crossed = near_lines.touching(area).into_iter().map(|l| &lines[l]).filter(|l| l.0 == layer).filter_map(|l| super::crossing(a, b, l.1, l.2));
-        let on = |p: &Point| !super::near(*p, a) && !super::near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
-        let mut at: Vec<Point> = near_stops.touching(area).into_iter().map(|s| stops[s]).filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
-        at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
-        at.dedup_by(|p, q| super::near(*p, *q));
-        if at.is_empty() {
-            out.push(i);
+        if let pcb::Kind::Track { layer, a, b, .. } = i.kind {
+            let area = Rect::new(a, b).inflate(2 * ON_LINE as i64);
+            let crossed = near_lines.touching(area).into_iter().map(|l| &lines[l]).filter(|l| l.0 == layer).filter_map(|l| super::crossing(a, b, l.1, l.2));
+            let on = |p: &Point| !super::near(*p, a) && !super::near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
+            let mut at: Vec<Point> = near_stops.touching(area).into_iter().map(|s| stops[s]).filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
+            at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
+            at.dedup_by(|p, q| super::near(*p, *q));
+            if at.is_empty() {
+                out.push(i);
+                continue;
+            }
+            let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
+            for w in ends.windows(2) {
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Line([w[0], w[1]])));
+                id -= 1;
+                if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
+                    (*a, *b) = (w[0], w[1]);
+                }
+                out.push(piece.into());
+            }
             continue;
         }
-        let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
-        for w in ends.windows(2) {
-            let mut piece = pcb::Item::clone(&i);
-            piece.id = Id(id);
-            from.insert(id, i.id);
-            id -= 1;
-            if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
-                (*a, *b) = (w[0], w[1]);
+        if let pcb::Kind::Arc { layer, arc, .. } = i.kind {
+            let mut points: Vec<Point> = near_stops.touching(arc.bbox().inflate(ON_LINE as i64 + 1)).into_iter().map(|s| stops[s]).filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).collect();
+            points.extend(near_lines.touching(arc.bbox().inflate(1)).into_iter().map(|l| &lines[l]).filter(|l| l.0 == layer).flat_map(|l| hits_arc(l.1, l.2, arc)));
+            let mut at: Vec<(f64, Point)> = points.into_iter().filter_map(|p| {
+                if super::near(p, arc.start_point()) || super::near(p, arc.end_point()) {
+                    return None;
+                }
+                on_arc(arc, p).map(|u| (u, Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * u)))
+            }).collect();
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            at.dedup_by(|a, b| super::near(a.1, b.1));
+            if at.is_empty() {
+                out.push(i);
+                continue;
             }
-            out.push(piece.into());
+            let mut start_angle = arc.start;
+            for u in at.iter().map(|x| x.0).chain(std::iter::once(1.0)) {
+                let next_angle = if u == 1.0 { arc.end_angle() } else { arc.start + arc.sweep * u };
+                let part = Arc { centre: arc.centre, radius: arc.radius, start: start_angle, sweep: next_angle - start_angle };
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Arc(part)));
+                id -= 1;
+                if let pcb::Kind::Arc { arc, .. } = &mut piece.kind {
+                    *arc = part;
+                }
+                out.push(piece.into());
+                start_angle = part.end_angle();
+            }
+            continue;
         }
+        out.push(i);
     }
     b.items = out;
     from
@@ -367,7 +461,7 @@ fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool], around: &dyn Fn
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::geom::Point;
+    use coppercraft_model::geom::{Arc, Point, pt};
     use coppercraft_model::pcb;
     use serde_json::{Value, json};
 
@@ -399,6 +493,13 @@ mod tests {
         s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>()})).unwrap()
     }
 
+    fn arc(s: &mut Session, centre: [i64; 2], radius: i64, start: f64, sweep: f64) {
+        let id = s.project.new_id();
+        let net = s.project.boards[0].net("N");
+        let arc = Arc { centre: pt(centre[0] * 1000, centre[1] * 1000), radius: radius * 1000, start, sweep };
+        s.project.boards[0].items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: 250_000 } }.into());
+    }
+
     fn unrouted(s: &mut Session) -> usize {
         let r = s.run("pcb.drc", json!({})).unwrap();
         r["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unrouted").count()
@@ -406,8 +507,21 @@ mod tests {
 
     /// The length of all the tracks, in micrometres.
     fn copper(s: &Session) -> i64 {
+        length(s, false)
+    }
+
+    /// The length of all the tracks and arcs, in micrometres.
+    fn copper_with_arcs(s: &Session) -> i64 {
+        length(s, true)
+    }
+
+    fn length(s: &Session, arcs: bool) -> i64 {
         let len = |p: Point, q: Point| p.distance(q);
-        (s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some(len(a, b)) } else { None }).sum::<f64>() / 1000.0).round() as i64
+        (s.project.boards[0].items.iter().filter_map(|i| match i.kind {
+            pcb::Kind::Track { a, b, .. } => Some(len(a, b)),
+            pcb::Kind::Arc { arc, .. } if arcs => Some(arc.radius as f64 * arc.sweep.abs().to_radians()),
+            _ => None,
+        }).sum::<f64>() / 1000.0).round() as i64
     }
 
     fn long(pts: &[[i64; 2]]) -> i64 {
@@ -454,6 +568,108 @@ mod tests {
         let r = route(&mut s, &round);
         assert_eq!(unrouted(&mut s), 0, "{r}");
         assert_eq!(copper(&s), 2000 + 3000 + 5000 + 7000 + long(&round), "{r}");
+    }
+
+    #[test]
+    fn a_new_route_cuts_a_rounded_bump_arc_at_its_top() {
+        let mut s = board(&[[15000, 20000], [15000, 18000]]);
+        arc(&mut s, [14000, 18000], 1000, 0.0, 180.0);
+        line(&mut s, 0, &[[13000, 18000], [10000, 12000]]);
+        let was = s.project.clone();
+        let new = [[15000, 20000], [14000, 19000]];
+        let r = route(&mut s, &new);
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+        let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
+        assert_eq!(arcs.len(), 1, "{r}");
+        let arc = arcs[0];
+        assert!(arc.centre.distance(pt(14_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!((arc.radius - 1_000_000).abs() <= 1_000, "{r}: {arc:?}");
+        assert!(arc.start_point().distance(pt(14_000_000, 19_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!(arc.end_point().distance(pt(13_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        let rest = long(&[[13000, 18000], [10000, 12000]]);
+        let expected = long(&new) + rest + (1000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+        assert!((copper_with_arcs(&s) - expected).abs() <= 2, "{r}: {} vs {expected}", copper_with_arcs(&s));
+        s.undo();
+        assert!(s.project == was, "one undo step brings the old route back");
+    }
+
+    #[test]
+    fn a_new_route_cuts_a_rounded_bump_arc_drawn_the_other_way_at_its_top() {
+        let mut s = board(&[[15000, 20000], [15000, 18000]]);
+        arc(&mut s, [14000, 18000], 1000, 180.0, -180.0);
+        line(&mut s, 0, &[[13000, 18000], [10000, 12000]]);
+        let was = s.project.clone();
+        let new = [[15000, 20000], [14000, 19000]];
+        let r = route(&mut s, &new);
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+        let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
+        assert_eq!(arcs.len(), 1, "{r}");
+        let arc = arcs[0];
+        assert!(arc.centre.distance(pt(14_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!((arc.radius - 1_000_000).abs() <= 1_000, "{r}: {arc:?}");
+        assert!(arc.start_point().distance(pt(13_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!(arc.end_point().distance(pt(14_000_000, 19_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        let rest = long(&[[13000, 18000], [10000, 12000]]);
+        let expected = long(&new) + rest + (1000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+        assert!((copper_with_arcs(&s) - expected).abs() <= 2, "{r}: {} vs {expected}", copper_with_arcs(&s));
+        s.undo();
+        assert!(s.project == was, "one undo step brings the old route back");
+    }
+
+    #[test]
+    fn a_new_route_to_the_corner_of_a_square_bump_leaves_no_short_piece() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        pad(&mut s, "J", [10000, 20000]);
+        pad(&mut s, "R", [40000, 20000]);
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [um([10000, 20000]), um([40000, 20000])], "width": "0.2mm", "net": "N"})).unwrap();
+        s.run("pcb.route.tune_length", json!({"net": "N", "target": 30_200_000, "style": "accordion", "corners": "square"})).unwrap();
+        let old: Vec<u64> = s.project.boards[0].items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect();
+        let r_pad = pt(40_000_000, 20_000_000);
+        let (last, corner) = s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, b, .. } if *a == r_pad => Some((i.id.0, *b)),
+            pcb::Kind::Track { a, b, .. } if *b == r_pad => Some((i.id.0, *a)),
+            _ => None,
+        }).unwrap();
+        let at = [corner.x / 1000, corner.y / 1000];
+        let new = [[10000, 20000], [10000, 10000], [at[0], 10000], at];
+        let r = route(&mut s, &new);
+        let stayed: Vec<u64> = s.project.boards[0].items.iter().filter(|i| old.contains(&i.id.0)).map(|i| i.id.0).collect();
+        assert_eq!(stayed, vec![last], "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+        for i in &s.project.boards[0].items {
+            if let pcb::Kind::Track { a, b, width, .. } = i.kind {
+                assert!(a.distance(b) > width as f64, "{r}: short piece {} left", i.id.0);
+            }
+        }
+        let rest = long(&[at, [40000, 20000]]);
+        assert_eq!(copper(&s), long(&new) + rest, "{r}");
+    }
+
+    #[test]
+    fn a_new_route_keeps_an_arc_way_to_a_branch() {
+        let mut s = board(&[[15000, 20000], [15000, 18000]]);
+        arc(&mut s, [14000, 18000], 1000, 0.0, 270.0);
+        line(&mut s, 0, &[[14000, 17000], [10000, 12000]]);
+        pad(&mut s, "T", [6000, 18000]);
+        line(&mut s, 0, &[[13000, 18000], [6000, 18000]]);
+        let new = [[15000, 20000], [14000, 19000]];
+        let r = route(&mut s, &new);
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+        let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
+        assert_eq!(arcs.len(), 1, "{r}");
+        let arc = arcs[0];
+        assert!(arc.centre.distance(pt(14_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!((arc.radius - 1_000_000).abs() <= 1_000, "{r}: {arc:?}");
+        assert!(arc.start_point().distance(pt(14_000_000, 19_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!(arc.end_point().distance(pt(14_000_000, 17_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        let (y, t) = (pt(13_000_000, 18_000_000), pt(6_000_000, 18_000_000));
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { a, b, .. } if (*a == y && *b == t) || (*a == t && *b == y))), "{r}");
+        let rest = long(&[[14000, 17000], [10000, 12000]]);
+        let branch = long(&[[13000, 18000], [6000, 18000]]);
+        let expected = long(&new) + rest + branch + (1000.0 * std::f64::consts::PI).round() as i64;
+        assert!((copper_with_arcs(&s) - expected).abs() <= 2, "{r}: {} vs {expected}", copper_with_arcs(&s));
     }
 
     #[test]

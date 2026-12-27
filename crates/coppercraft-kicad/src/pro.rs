@@ -4,6 +4,7 @@ use crate::util::mm;
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Board, RuleKind};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// A library table that lists our library. `existing` is the table already in the folder: its
 /// other libraries are kept, and an entry of ours from an earlier export is replaced. The second
@@ -92,7 +93,7 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
 }
 
 /// The project file for board `bi`: KiCad keeps a board's net classes and minimums in its project.
-pub fn project_json(project: &Project, bi: usize, filename: &str) -> Value {
+pub fn project_json(project: &Project, bi: usize, filename: &str, names: &HashMap<String, String>) -> Value {
     let b = project.boards.get(bi).map(|b| &**b);
     let d = defaults(b);
     let mut classes = vec![class("Default", &d, d.clearance, d.track)];
@@ -103,7 +104,8 @@ pub fn project_json(project: &Project, bi: usize, filename: &str) -> Value {
             let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH").unwrap_or(d.track);
             classes.push(class(&c.name, &d, cl, tw));
             for n in &c.nets {
-                patterns.push(json!({"netclass": c.name, "pattern": n}));
+                let pattern = names.get(n).cloned().unwrap_or_else(|| n.clone());
+                patterns.push(json!({"netclass": c.name, "pattern": pattern}));
             }
         }
     }

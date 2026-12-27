@@ -310,7 +310,7 @@ def clippy_counts(stream):
 def api(method, path, data=None):
     base = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"]
     req = urllib.request.Request(f"{base}/{path}", method=method, data=json.dumps(data).encode() if data is not None else None,
-                                 headers={"Authorization": "token " + os.environ["SERVER_TOKEN"], "Content-Type": "application/json"})
+                                 headers={"Authorization": "token " + os.environ["API_TOKEN"], "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read() or "null")
 
@@ -326,7 +326,7 @@ def post(md, pr=None, issue=None, alert=""):
     if old:
         api("PATCH", f"issues/{old['number']}", {"body": md, "state": "open"})
     else:
-        old = api("POST", "issues", {"title": issue, "body": md, "assignees": LIMITS["alert_assignees"]})
+        old = api("POST", "issues", {"title": issue, "body": md, "assignees": os.environ.get("ALERT_ASSIGNEES", "").split()})
     if alert:
         api("POST", f"issues/{old['number']}/comments", {"body": alert})
 

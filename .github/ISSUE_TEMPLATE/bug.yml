@@ -1,0 +1,29 @@
+name: Report a bug
+description: Something is wrong, or CopperCraft crashed.
+labels: [bug, triage]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What went wrong?
+      description: What you did, step by step, what happened, and what you expected. Issues are public, so leave out private designs.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CopperCraft version
+      description: It is in the About window.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows, macOS, Linux]
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Pictures or a small file that shows it

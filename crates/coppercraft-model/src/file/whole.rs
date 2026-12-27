@@ -169,11 +169,19 @@ fn beside(path: &Path, what: &str) -> PathBuf {
     path.with_file_name(format!(".{name}.{what}{}", std::process::id()))
 }
 
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `tail` is the number part of an old file's name: `<pid>` or `<pid>-<n>`.
+fn old_tail(tail: &str) -> bool {
+    tail.split_once('-').map_or_else(|| digits(tail), |(pid, again)| digits(pid) && digits(again))
+}
+
 /// Whether `name` is one that a save or an export gives a file while it writes, so a file with it
 /// was left behind when that was stopped: `.Main.ccsch.old4711`, `.p.cclib.tmp4711`. Only for the
 /// kinds of file written that way, as `.notes.old2` can be a user's own.
 pub fn is_leftover(name: &str) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some((inner, tail)) = name.strip_prefix('.').and_then(|n| n.rsplit_once('.')) else { return false };
     let Some((stem, ext)) = inner.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) else { return false };
     let ext = ext.to_ascii_lowercase();
@@ -187,12 +195,49 @@ pub fn is_leftover(name: &str) -> bool {
         _ => false,
     };
     let made = |tail: &str| match (tail.strip_prefix("old"), tail.strip_prefix("tmp")) {
-        (Some(n), _) => n.split_once('-').map_or(digits(n), |(pid, again)| digits(pid) && digits(again)),
+        (Some(n), _) => old_tail(n),
         // A library saved on its own ends in six letters and digits.
         (_, Some(n)) => digits(n) || ext == "cclib" && n.len() == 6 && n.bytes().all(|b| b.is_ascii_alphanumeric()),
         _ => false,
     };
     ours && made(tail)
+}
+
+/// The file a hidden old copy's name belongs to: `.X.ccprj.old123` is `X.ccprj`.
+fn old_file(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix('.')?;
+    let (file, tail) = rest.rsplit_once(".old")?;
+    (!file.is_empty() && old_tail(tail)).then_some(file)
+}
+
+/// The hidden old copies a stopped save left in `dir`, newest first: each with the file it is a
+/// copy of and the copy's own path.
+pub(super) fn old_copies(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !is_leftover(&name) {
+            return None;
+        }
+        let file = old_file(&name)?.to_string();
+        let path = e.path();
+        if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let at = path.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        Some((at, file, path))
+    }).collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+    found.into_iter().map(|(_, file, path)| (file, path)).collect()
+}
+
+/// Put the old file `copy` back at `path`, unless something is there already. Returns whether it
+/// moved it.
+pub(super) fn put_back(path: &Path, copy: &Path) -> io::Result<bool> {
+    if there(path) {
+        return Ok(false);
+    }
+    std::fs::rename(copy, path)?;
+    Ok(true)
 }
 
 /// A free name for the old file of `path`: one that is there could be all that is left of an

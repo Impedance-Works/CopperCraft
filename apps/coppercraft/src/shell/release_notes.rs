@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 pub(super) const TEXT: &str = include_str!("../../release-notes.toml");
 
-/// What an item can be about, in the order they are listed. The last three are for checks.
+/// What an item can be about, in the order they are listed.
 const TOPICS: [&str; 8] = ["Altium in and out", "Board and fabrication", "Schematic", "Parts", "The app", IMPORTED, "Files you make for Altium", "While you design"];
 pub const IMPORTED: &str = "Boards you have or import";
 
@@ -14,8 +14,6 @@ pub struct Item {
     pub title: String,
     pub about: String,
     pub topic: String,
-    /// Something to check or do, not a feature.
-    pub check: bool,
     /// The short line of a feature that has a step of its own in What's New.
     pub headline: Option<String>,
     /// The name of its picture, and what that shows.
@@ -30,58 +28,20 @@ pub struct Release {
 }
 
 impl Release {
-    pub fn features(&self) -> impl Iterator<Item = &Item> {
-        self.items.iter().filter(|i| !i.check)
-    }
-
     /// The features with a step of their own; none when the release has no pictures, and is one plain page.
     pub fn headlines(&self) -> Vec<&Item> {
         let all: Vec<_> = self.items.iter().filter(|i| i.headline.is_some()).collect();
         if all.iter().any(|i| i.picture.is_some()) { all } else { vec![] }
     }
 
-    /// The features or the `checks`, by topic.
-    pub fn groups(&self, checks: bool) -> Vec<(&'static str, Vec<&Item>)> {
-        by_topic(&self.items.iter().filter(|i| i.check == checks))
+    /// Every item, by topic.
+    pub fn groups(&self) -> Vec<(&'static str, Vec<&Item>)> {
+        by_topic(&self.items.iter())
     }
 }
 
 fn by_topic<'a>(items: &(impl Iterator<Item = &'a Item> + Clone)) -> Vec<(&'static str, Vec<&'a Item>)> {
     TOPICS.into_iter().map(|t| (t, items.clone().filter(|i| i.topic == t).collect::<Vec<_>>())).filter(|g| !g.1.is_empty()).collect()
-}
-
-/// A release as someone sees it who comes from an older one: also what to check of those between.
-#[derive(Clone)]
-pub struct News {
-    pub release: &'static Release,
-    /// The release that runs, newer than `release` when it has no steps itself.
-    pub running: &'static str,
-    /// What to check of every release since the one before the update, the newest first.
-    pub checks: Vec<&'static Item>,
-}
-
-impl News {
-    /// `release` in `version`, updated from `from`: None on a new install, which has only its own things to check.
-    pub fn new(all: &'static [Release], release: &'static Release, from: Option<&str>, version: &str) -> News {
-        let own = find(all, version).map_or(release, |(r, _)| r);
-        let span = match from.map(|from| since(all, from, version)) {
-            Some(span) if !span.is_empty() => span,
-            _ => std::slice::from_ref(own),
-        };
-        News { release, running: &own.version, checks: span.iter().flat_map(|r| &r.items).filter(|i| i.check).collect() }
-    }
-
-    /// How many steps it has: one per headline, and one for what there is to check.
-    pub fn steps(&self) -> usize {
-        match self.release.headlines().len() {
-            0 => 1,
-            n => n + usize::from(!self.checks.is_empty()),
-        }
-    }
-
-    pub fn groups(&self) -> Vec<(&'static str, Vec<&'static Item>)> {
-        by_topic(&self.checks.iter().copied())
-    }
 }
 
 pub(super) fn parse(text: &str) -> Result<Vec<Release>, String> {
@@ -99,13 +59,8 @@ pub(super) fn parse(text: &str) -> Result<Vec<Release>, String> {
                 .map(|i| {
                     let i = i.as_table().ok_or("release-notes.toml: an item is a table")?;
                     let title = text_of(i, "title")?;
-                    let check = match maybe(i, "kind")?.as_deref() {
-                        None | Some("feature") => false,
-                        Some("check") => true,
-                        Some(kind) => return Err(format!("release-notes.toml: \"{title}\" is a feature or a check, not a `{kind}`")),
-                    };
                     let picture = maybe(i, "picture")?.map(|p| Ok::<_, String>((p, text_of(i, "picture_text")?))).transpose()?;
-                    Ok(Item { title, about: text_of(i, "about")?, topic: text_of(i, "topic")?, check, headline: maybe(i, "headline")?, picture })
+                    Ok(Item { title, about: text_of(i, "about")?, topic: text_of(i, "topic")?, headline: maybe(i, "headline")?, picture })
                 })
                 .collect::<Result<_, String>>()?;
             Ok(Release { version: text_of(r, "version")?, date: text_of(r, "date")?, title: text_of(r, "title")?, items })
@@ -163,23 +118,30 @@ mod tests {
         assert!(!all().is_empty());
     }
 
-    /// Everything has a topic of the list and is shown once; a headline is a feature with a line of
-    /// its own, and only a headline has a picture.
+    /// Everything has a topic of the list and is shown once; a headline has a line of its own,
+    /// and only a headline has a picture.
     #[test]
-    fn every_entry_has_a_topic_and_no_check_is_a_headline() {
+    fn every_entry_has_a_topic_and_only_a_headline_has_a_picture() {
         for r in all() {
             for i in &r.items {
                 assert!(TOPICS.contains(&i.topic.as_str()), "{}: no topic called {}", i.title, i.topic);
-                assert!(!(i.check && i.headline.is_some()), "{}: a check is not a headline", i.title);
                 assert!(i.headline.is_some() || i.picture.is_none(), "{}: only a headline has a picture", i.title);
-                assert_eq!(i.check, TOPICS[5..].contains(&i.topic.as_str()), "{}: the last three topics are for checks", i.title);
             }
-            let shown: usize = [true, false].iter().flat_map(|c| r.groups(*c)).map(|g| g.1.len()).sum();
+            let shown: usize = r.groups().into_iter().map(|g| g.1.len()).sum();
             assert_eq!(shown, r.items.len(), "{}", r.version);
             assert!(r.headlines().len() <= 5, "{} has too many steps", r.version);
         }
-        let wrong = TEXT.replacen("kind = \"check\"", "kind = \"warning\"", 1);
-        assert!(parse(&wrong).err().unwrap().contains("a feature or a check"));
+    }
+
+    #[test]
+    fn no_item_has_a_kind() {
+        let doc: toml::Table = TEXT.parse().unwrap();
+        for r in doc.get("release").and_then(|v| v.as_array()).unwrap() {
+            for i in r.as_table().unwrap().get("item").and_then(|v| v.as_array()).unwrap() {
+                let i = i.as_table().unwrap();
+                assert!(!i.contains_key("kind"), "{}", i.get("title").and_then(|v| v.as_str()).unwrap_or_default());
+            }
+        }
     }
 
     /// Notes with pictures show once after an update, also when a release in between was skipped.

@@ -1,6 +1,7 @@
 //! Excellon drill files.
 
 use coppercraft_geom::Coord;
+use coppercraft_model::pcb::ViaProtection;
 use coppercraft_shapes::{Drill, span_name};
 use std::fmt::Write;
 
@@ -22,22 +23,31 @@ pub(crate) fn local_stamp() -> String {
 }
 
 fn file(drills: &[&Drill], function: &str) -> String {
-    let mut dias: Vec<Coord> = drills.iter().map(|d| d.dia).collect();
-    dias.sort_unstable();
-    dias.dedup();
+    let mut tools: Vec<(Coord, Option<ViaProtection>)> = drills.iter().map(|d| (d.dia, d.protection)).collect();
+    tools.sort_unstable();
+    tools.dedup();
     // The local date and time the file was written, with its UTC offset, as KiCad and Altium stamp theirs.
     let date = local_stamp();
     let mut s = format!("M48\n; DRILL file {{CopperCraft}} date {date}\n; FORMAT={{-:-/ absolute / metric / decimal}}\n");
     let _ = writeln!(s, "; #@! TF.FileFunction,{function}");
     // Absolute coordinates are a header setting (gerbonara and CAM tools read G90 there).
     s.push_str("FMAT,2\nMETRIC\nG90\n");
-    for (i, d) in dias.iter().enumerate() {
-        let _ = writeln!(s, "T{}C{}", i + 1, mm(*d));
+    let (kind, span_kind) = (function.split(',').next().unwrap_or(""), function.rsplit(',').next().unwrap_or(""));
+    for (i, (dia, protection)) in tools.iter().enumerate() {
+        if let Some(p) = protection {
+            // The Gerber format has one VI for both sides and for one.
+            let code = if matches!(p, ViaProtection::VIa | ViaProtection::VIb) { "VI" } else { p.code() };
+            let _ = writeln!(s, "; #@! TA.AperFunction,{kind},{span_kind},ViaDrill,{code}");
+        }
+        let _ = writeln!(s, "T{}C{}", i + 1, mm(*dia));
+        if protection.is_some() {
+            s.push_str("; #@! TD.AperFunction\n");
+        }
     }
     s.push_str("%\nG05\n");
-    for (i, dia) in dias.iter().enumerate() {
+    for (i, (dia, protection)) in tools.iter().enumerate() {
         let _ = writeln!(s, "T{}", i + 1);
-        for d in drills.iter().filter(|d| d.dia == *dia) {
+        for d in drills.iter().filter(|d| d.dia == *dia && d.protection == *protection) {
             match d.slot {
                 None => {
                     let _ = writeln!(s, "X{}Y{}", mm(d.at.x), mm(d.at.y));

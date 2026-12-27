@@ -3,6 +3,7 @@
 //! board cutouts and polygons, and shelving polygon pours.
 
 use super::board::{LayerArg, layer, net_id};
+use super::convert::picked;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
@@ -203,6 +204,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, a: P, b: P, text: String, layer: Option<LayerArg>, height: Option<Len>, margin: Option<Len>, frame: Option<bool> }
         let a: A = params("pcb.place.text_frame", v)?;
         let r = Rect::new(a.a.pt(), a.b.pt());
@@ -299,14 +301,6 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
     });
 
 // ---- convert selected primitives
-
-/// Ids to work on: `items` if given, else the selection on `board`.
-fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
-    match items {
-        Some(v) => v.clone(),
-        None => s.selection.iter().filter_map(|x| if let Sel::Board { board: b, id } = x { (*b == board).then_some(*id) } else { None }).collect(),
-    }
-}
 
 /// The closed outline made by chaining selected tracks and arcs end to end (or the one region or
 /// fill selected), with its layer and the net they share.
@@ -660,6 +654,8 @@ mod tests {
         }
         let e = s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["22mm", "4mm"], "text": "Type", "margin": "0.5mm"})).err();
         assert!(e.is_some_and(|e| e.to_string().contains("taller")));
+        let e = s.run("pcb.place.text_frame", json!({"a": ["2mm", "2mm"], "b": ["22mm", "14mm"], "text": "Type", "hieght": "1mm"})).unwrap_err().to_string();
+        assert!(e.contains("hieght"), "{e}");
     }
 
     #[test]

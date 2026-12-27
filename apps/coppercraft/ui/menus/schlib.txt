@@ -33,6 +33,8 @@ Tools
     Normal                                      schlib.tools.mode.normal
     Add                                         schlib.tools.mode.add
   Preferences...                                app.preferences
+  ---
+  Search Tools...                               app.search_tools
 Reports
   Component                                     schlib.reports.component
   Library                                       schlib.reports.library

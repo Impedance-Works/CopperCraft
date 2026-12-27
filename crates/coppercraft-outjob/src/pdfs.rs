@@ -607,7 +607,7 @@ fn kind_bbox(k: &pcb::Kind) -> Rect {
 /// designators. The bottom is drawn as seen from below (mirrored left to right).
 fn assembly_side(p: &mut Page, area: (f32, f32, f32, f32), b: &Board, bottom: bool, fitted: &dyn Fn(&str) -> bool) {
     let copper = b.stack.copper_count().max(2);
-    let extent = coppercraft_render::board_extent(b).inflate(1_000_000);
+    let extent = coppercraft_render::outline_extent(b).inflate(1_000_000);
     let outline = coppercraft_render::outline_points(b);
     let cutouts = coppercraft_render::cutout_points(b);
     let mut v = View::fit(p, extent, area, false, bottom);

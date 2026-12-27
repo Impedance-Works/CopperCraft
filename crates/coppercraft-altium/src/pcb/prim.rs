@@ -178,6 +178,16 @@ pub trait Primitive: Sized {
         self.set_flags(if v { self.flags() | 0x200 } else { self.flags() & !0x200 });
     }
 
+    /// It cannot be moved by hand: bit 2 of the flags is off.
+    fn is_locked(&self) -> bool {
+        self.flags() & 0x04 == 0
+    }
+
+    /// The number of the union it is in.
+    fn union(&self) -> Option<u32> {
+        self.main().get(9..13).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|&n| n != 0 && n != u32::MAX)
+    }
+
     /// Solder mask covers a pad or via on the board's (top, bottom): bits 5 and 6 of the flags.
     fn tented(&self) -> (bool, bool) {
         (self.flags() & 0x20 != 0, self.flags() & 0x40 != 0)

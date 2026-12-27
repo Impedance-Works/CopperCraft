@@ -4,10 +4,11 @@
 
 use super::dialog::{Part, Popup, Size, button, chip, field, main_button, take_enter};
 use super::jobs::Job;
-use super::{Shell, prefs};
+use super::{Shell, font_pick, prefs};
 use coppercraft_connect::erc_options::{Check, ErcOptions, KINDS, Level, SLOT_NAMES, SLOTS, UNCONNECTED, kind, slot, slot_named};
 use coppercraft_connect::{HIGHER_PARAM, NUMBERS_PARAM, POWER_PARAM, naming_option};
 use coppercraft_engine::Session;
+use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch::PinType;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Map, Value, json};
@@ -27,7 +28,7 @@ const GROUPS: [(&str, &str); 8] = [
     ("Drawing", "Drawing (CopperCraft only, off by default)"),
 ];
 
-const SCOPES: [&str; 5] = ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"];
+const SCOPES: [&str; 6] = ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global", "KiCad"];
 
 /// The options for net names: the parameter, what `sch.set_net_naming` calls it, the text of its
 /// box and what it does.
@@ -83,6 +84,8 @@ pub(super) struct Draft {
     now: ErcOptions,
     start_scope: String,
     scope: String,
+    start_font: TextFont,
+    font: TextFont,
     /// The options of [`NAMING`], as they were and as they are now.
     start_naming: [bool; 3],
     naming: [bool; 3],
@@ -187,6 +190,8 @@ impl Draft {
             now,
             start_scope: scope.clone(),
             scope,
+            start_font: session.project.font.clone(),
+            font: session.project.font.clone(),
             start_naming: naming,
             naming,
             search: String::new(),
@@ -267,6 +272,9 @@ impl Draft {
         }
         if self.scope != self.start_scope {
             out.push(("sch.set_net_scope", json!({"scope": self.scope})));
+        }
+        if self.font != self.start_font {
+            out.push(("project.font", Value::Object(font_pick::params(&self.font, ""))));
         }
         let naming: Map<String, Value> = (0..NAMING.len()).filter(|&i| self.naming[i] != self.start_naming[i]).map(|i| (NAMING[i].1.into(), json!(self.naming[i]))).collect();
         if !naming.is_empty() {
@@ -515,6 +523,14 @@ fn options(ui: &mut Ui, session: &Session, d: &mut Draft) {
         egui::ComboBox::from_id_salt("net_scope").selected_text(&d.scope).show_ui(ui, |ui| {
             for o in SCOPES {
                 ui.selectable_value(&mut d.scope, o.to_string(), o);
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.label("Project Font");
+        ui.vertical(|ui| {
+            if let Some(f) = font_pick::picker_as(ui, "project_options_font", "", &d.font, "Default") {
+                d.font = f;
             }
         });
     });

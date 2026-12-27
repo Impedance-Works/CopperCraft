@@ -84,7 +84,7 @@ fn a_hidden_pin_number_is_not_drawn_on_the_canvas() {
     use coppercraft_model::sch::{Component, Pin, PinType, Symbol};
     let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
     let drawn = |hide_number| {
-        let pin = Pin { number: "7".into(), name: String::new(), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = Pin { number: "7".into(), name: String::new(), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number, hide_name: true, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         let symbol = Symbol { pins: vec![pin], ..Default::default() };
         let c = Component { designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         scene(|p| component_ghost(p, &xf, &c, &Default::default())).len()
@@ -257,6 +257,23 @@ fn text_on_pins_100_mil_apart_fits_between_them() {
     // A No ERC cross has no text; the cross itself stays in its own half of the gap.
     let cross = sch::no_erc_box(Point::ZERO);
     assert!(cross.max.y < 50 * mil && cross.min.y > -50 * mil);
+}
+
+#[test]
+fn a_blanket_is_picked_by_its_flag_and_inside() {
+    let mil = 25_400;
+    let b = sch::Blanket {
+        points: vec![pt(1000 * mil, 800 * mil), pt(3000 * mil, 800 * mil), pt(3000 * mil, 2000 * mil), pt(1000 * mil, 2000 * mil)],
+        name: "HighSpeed".into(),
+        ..Default::default()
+    };
+    let flag = coppercraft_model::sch_look::blanket(&b).unwrap();
+    let place = sch::LabelPlace { text: b.name.clone(), at: flag.label, anchor: flag.anchor, size: coppercraft_model::sch_look::TEXT_H, angle: 0.0, flipped: false };
+    let label = label_box(&pcb::TextFont::Stroke, &place);
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(7), origin: None, style: Default::default(), kind: sch::Kind::Blanket(b) }]);
+    assert_eq!(pick_sheet(&sheet, flag.circle.0, 0), Some(7), "the flag's circle picks the blanket");
+    assert_eq!(pick_sheet(&sheet, label.centre(), 0), Some(7), "its name picks the blanket");
+    assert_eq!(pick_sheet(&sheet, pt(2000 * mil, 1400 * mil), 0), Some(7), "inside away from the edge still picks it");
 }
 
 #[test]

@@ -3,6 +3,7 @@ name = "coppercraft-mcp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Coppercraft's MCP server: every engine command as a tool, headless screenshots, bundled guides"
 
 [dependencies]

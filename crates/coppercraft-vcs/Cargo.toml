@@ -3,6 +3,7 @@ name = "coppercraft-vcs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Coppercraft revisions: git built in (gitoxide), and object-level diffs between two projects"
 
 [dependencies]

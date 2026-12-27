@@ -6,7 +6,7 @@
 //! out, and is starved when less than half its spokes are left, as Altium's planes are.
 
 use super::*;
-use coppercraft_model::rules::values::Joins;
+use coppercraft_model::rules::values::{self, Joins};
 use coppercraft_pour::Connect;
 
 /// Samples per spoke width along the ring, enough to see a spoke without sampling forever.
@@ -145,6 +145,9 @@ impl Ctx<'_> {
                     (coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), what), 0)
                 };
                 let Connect::Relief { spokes, angle, conductor_width, air_gap } = connect else { continue };
+                // The rule may be content with fewer spokes than the pour makes, or with none.
+                let least = rule.filter(|_| !plane).and_then(|r| values::PolygonConnect::read(r).min_entries).map(|n| n.clamp(0, i64::from(spokes)) as usize);
+                let asked = least.unwrap_or(spokes as usize);
                 let c = o.geo.core;
                 let at = pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2);
                 if spokes == 0 || closer.iter().any(|q| q.contains(at)) || !seen.insert((o.owner, item.id)) || !bounds.inflate(start + air_gap + conductor_width).intersects(&o.geo.bbox) {
@@ -158,14 +161,21 @@ impl Ctx<'_> {
                 }
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
                 let good = spokes_at_least(&inside, step, conductor_width);
-                if good >= spokes as usize || plane && 2 * good >= spokes as usize {
+                if good >= asked || plane && 2 * good >= asked || least.is_some() && inside.iter().all(|&b| b) {
+                    continue;
+                }
+                // Such a rule is KiCad's: it leaves a pad the pour does not reach to the check for
+                // unrouted nets, and counts the net's tracks and vias on the pad as spokes.
+                let routed = |q: &&Obj| q.layer == pos && q.net == o.net && q.owner != o.owner && matches!(self.infos[q.info].kind, ObjectKind::Track | ObjectKind::Arc | ObjectKind::Via)
+                    && q.geo.bbox.intersects(&o.geo.bbox) && distance(&q.geo, &o.geo).0 <= 0.0;
+                if least.is_some() && (good == 0 || good + self.objs.iter().filter(routed).count() >= asked) {
                     continue;
                 }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
-                // can be moved. One spoke at least is always asked for.
+                // can be moved. One spoke at least is always asked for. KiCad makes no such allowance.
                 let gap = |o: &Obj| s.clearance.max(world::copper_clearance(self.rules, &me, &self.infos[o.info]));
-                let blocked = if plane { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, gap) };
-                if good >= (spokes as usize).saturating_sub(blocked).max(1) {
+                let blocked = if plane || least.is_some() { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, gap) };
+                if good >= asked.min((spokes as usize).saturating_sub(blocked)).max(1) {
                     continue;
                 }
                 let net_name = info.net.clone().unwrap_or_default();
@@ -174,7 +184,7 @@ impl Ctx<'_> {
                 let message = if inside.iter().all(|&b| b) {
                     format!("{rule}: {} on {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
                 } else {
-                    format!("{rule}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {spokes}; clear room around the pad, or relax the rule's entries",
+                    format!("{rule}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {asked}; clear room around the pad, or relax the rule's entries",
                         o.key, mm_str(conductor_width))
                 };
                 found.push(Violation { kind: Kind::PolygonConnect, message, at, items: vec![o.key.clone(), ItemRef::Item(item.id)] });
@@ -301,6 +311,36 @@ mod tests {
         assert!(connects(&b).is_empty());
     }
 
+    /// A rule with `MINIMUMENTRIES` is KiCad's: tracks on the pad count, and no spoke is no finding.
+    #[test]
+    fn a_rule_content_with_fewer_spokes_counts_the_tracks_on_the_pad() {
+        let mut b = board();
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Kept", 1);
+        r.set("RELIEFENTRIES", "4");
+        r.set("RELIEFCONDUCTORWIDTH", "0.254mm");
+        r.set("AIRGAPWIDTH", "0.254mm");
+        b.rules.push(r);
+        let track = |id, net, a: (f64, f64), z: (f64, f64)| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(a.0), mm(a.1)), b: pt(mm(z.0), mm(z.1)), width: mm(0.25) } };
+        // Tracks of another net take all but the spoke to the right.
+        b.items.push(track(3, 1, (7.0, 10.8), (13.0, 10.8)).into());
+        b.items.push(track(4, 1, (7.0, 9.2), (13.0, 9.2)).into());
+        b.items.push(track(5, 1, (9.2, 9.2), (9.2, 10.8)).into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b)[0].message.contains("with 1 thermal"), "{:?}", connects(&b));
+        for (least, told) in [("1", 0), ("2", 1)] {
+            b.rules[0].set("MINIMUMENTRIES", least);
+            assert_eq!(connects(&b).len(), told, "{least}: {:?}", connects(&b));
+        }
+        b.items.push(track(6, 0, (10.0, 10.0), (10.0, 10.2)).into());
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        b.items.pop();
+        b.items.push(track(6, 1, (10.8, 9.2), (10.8, 10.8)).into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        b.rules[0].remove("MINIMUMENTRIES");
+        assert!(connects(&b)[0].message.contains("with 0 thermal"), "{:?}", connects(&b));
+    }
+
     /// Turns the pad into part `U1`: pad 1 on the pour's net, and pads of net B at `others`,
     /// 0.4 mm clear of it.
     fn part(b: &mut Board, others: &[(f64, f64)]) {
@@ -326,6 +366,12 @@ mod tests {
         part(&mut b, &[(1.4, 0.0)]);
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        // KiCad asks for its least number of spokes all the same.
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Kept", 1);
+        r.set("RELIEFENTRIES", "4");
+        r.set("MINIMUMENTRIES", "4");
+        b.rules.push(r);
+        assert!(connects(&b).len() == 1 && connects(&b)[0].message.contains("asks for 4"), "{:?}", connects(&b));
         // The same pad belonging to another part is something the designer can move.
         let mut c = board();
         part(&mut c, &[]);

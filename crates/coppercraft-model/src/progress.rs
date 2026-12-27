@@ -26,6 +26,11 @@ pub fn sink() -> Option<Sink> {
     SINK.with_borrow(Clone::clone)
 }
 
+/// [`report`] for work that ends with an error when it may stop.
+pub fn go_on(step: &str, done: usize, total: usize) -> Result<(), String> {
+    if report(step, done, total) { Ok(()) } else { Err("cancelled".into()) }
+}
+
 /// `step` begins, with `done` of `total` pieces behind it. False when the work may stop.
 pub fn report(step: &str, done: usize, total: usize) -> bool {
     sink().is_none_or(|to| to(step, done, total))

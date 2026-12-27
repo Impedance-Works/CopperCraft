@@ -3,6 +3,7 @@
 //! unverified, and say where they came from.
 
 use crate::sexpr::{self, Node};
+use crate::util::read_text;
 use coppercraft_model::Param;
 use coppercraft_model::geom::{Arc, Point, Polygon, mm, pt};
 use coppercraft_model::pcb::{Body, Footprint, Hole, Item, Kind, Layer, ModelPlacement, Pad, PadShape, RegionKind};
@@ -37,23 +38,23 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
 }
 
-fn num(n: &Node, i: usize) -> f64 {
+pub(crate) fn num(n: &Node, i: usize) -> f64 {
     n.arg(i).and_then(|s| s.parse().ok()).unwrap_or(0.0)
 }
 
 /// The value of a `(name value)` child.
-fn child_text<'a>(n: &'a Node, name: &'a str) -> Option<&'a str> {
+pub(crate) fn child_text<'a>(n: &'a Node, name: &'a str) -> Option<&'a str> {
     n.find(name).and_then(|c| c.arg(0))
 }
 
-fn pin_hidden(n: &Node) -> bool {
+pub(crate) fn pin_hidden(n: &Node) -> bool {
     match n {
         Node::List(v) => v.iter().any(|c| matches!(c, Node::Atom(a) if a == "hide") || (c.head() == Some("hide") && c.arg(0).is_none_or(|v| v == "yes" || v == "true"))),
         _ => false,
     }
 }
 
-fn stroke_of(n: &Node) -> f64 {
+pub(crate) fn stroke_of(n: &Node) -> f64 {
     n.find("stroke").and_then(|s| child_text(s, "width")).or_else(|| child_text(n, "width")).and_then(|s| s.parse().ok()).unwrap_or(0.0)
 }
 
@@ -63,11 +64,11 @@ fn width_of(n: &Node) -> i64 {
 }
 
 /// KiCad fill types: `outline` (stroke colour), `background` (the body colour), `none`.
-fn fill_type(n: &Node) -> &str {
+pub(crate) fn fill_type(n: &Node) -> &str {
     n.find("fill").and_then(|f| child_text(f, "type").or_else(|| f.arg(0))).unwrap_or("none")
 }
 
-fn filled(n: &Node) -> bool {
+pub(crate) fn filled(n: &Node) -> bool {
     !matches!(fill_type(n), "none" | "no")
 }
 
@@ -76,7 +77,7 @@ fn norm(a: f64) -> f64 {
 }
 
 /// An arc through three points, as KiCad stores it (start, mid, end), in a Y-up frame.
-fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
+pub(crate) fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
     let d = 2.0 * (s.0 * (m.1 - e.1) + m.0 * (e.1 - s.1) + e.0 * (s.1 - m.1));
     if d.abs() < 1e-9 {
         return None;
@@ -84,18 +85,23 @@ fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
     let sq = |p: (f64, f64)| p.0 * p.0 + p.1 * p.1;
     let ux = (sq(s) * (m.1 - e.1) + sq(m) * (e.1 - s.1) + sq(e) * (s.1 - m.1)) / d;
     let uy = (sq(s) * (e.0 - m.0) + sq(m) * (s.0 - e.0) + sq(e) * (m.0 - s.0)) / d;
+    let radius = (s.0 - ux).hypot(s.1 - uy);
+    // So wide an arc is a line.
+    if radius >= 10_000.0 {
+        return None;
+    }
     let ang = |p: (f64, f64)| (p.1 - uy).atan2(p.0 - ux).to_degrees();
     let (a0, am, a1) = (ang(s), ang(m), ang(e));
     let ccw = norm(a1 - a0);
     let sweep = if norm(am - a0) <= ccw { ccw } else { ccw - 360.0 };
-    Some(Arc { centre: pt(mm(ux), mm(uy)), radius: mm(((s.0 - ux).powi(2) + (s.1 - uy).powi(2)).sqrt()), start: a0, sweep })
+    Some(Arc { centre: pt(mm(ux), mm(uy)), radius: mm(radius), start: a0, sweep })
 }
 
-fn xy_list(n: &Node) -> Vec<(f64, f64)> {
+pub(crate) fn xy_list(n: &Node) -> Vec<(f64, f64)> {
     n.find("pts").map(|p| p.find_all("xy").map(|q| (num(q, 0), num(q, 1))).collect()).unwrap_or_default()
 }
 
-fn p2(n: &Node, name: &str) -> (f64, f64) {
+pub(crate) fn p2(n: &Node, name: &str) -> (f64, f64) {
     n.find(name).map(|c| (num(c, 0), num(c, 1))).unwrap_or((0.0, 0.0))
 }
 
@@ -106,7 +112,7 @@ struct Def<'a> {
     parent: Option<&'a str>,
 }
 
-fn pin_type(t: &str) -> PinType {
+pub(crate) fn pin_type(t: &str) -> PinType {
     match t {
         "input" => PinType::Input,
         "output" => PinType::Output,
@@ -126,7 +132,7 @@ fn small(pts: &[Point]) -> bool {
     span(|p| p.x).max(span(|p| p.y)) <= mm(2.54)
 }
 
-fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
+pub(crate) fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
     let (w, kind) = (width_of(n), fill_type(n));
     let p = |q: (f64, f64)| pt(mm(q.0), mm(q.1));
     match n.head() {
@@ -167,8 +173,8 @@ fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
     }
 }
 
-fn symbol_pin(n: &Node) -> Pin {
-    let (x, y) = (num(n.find("at").unwrap_or(n), 0), num(n.find("at").unwrap_or(n), 1));
+pub(crate) fn symbol_pin(n: &Node) -> Pin {
+    let (x, y) = n.find("at").map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
     let ka = n.find("at").map_or(0.0, |a| num(a, 2));
     let len = mm(child_text(n, "length").and_then(|s| s.parse().ok()).unwrap_or(0.0));
     let hot = pt(mm(x), mm(y));
@@ -194,16 +200,16 @@ fn symbol_pin(n: &Node) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0, hidden_net: None,
+        name_size: 0, hidden_net: None, no_connect: kind == "no_connect", own_name: None,
     }
 }
 
 /// The most units a symbol may have. Units that are missing are made too, so one absurd number
 /// would fill the memory.
-const MAX_UNITS: u32 = 1000;
+pub(crate) const MAX_UNITS: u32 = 1000;
 
 /// `Name_unit_style` of a sub-symbol.
-fn unit_style(name: &str) -> Option<(u32, u32)> {
+pub(crate) fn unit_style(name: &str) -> Option<(u32, u32)> {
     let mut it = name.rsplitn(3, '_');
     let style = it.next()?.parse().ok()?;
     let unit = it.next()?.parse().ok()?;
@@ -215,7 +221,7 @@ fn unit_style(name: &str) -> Option<(u32, u32)> {
 pub fn parse_symbols(text: &str, lib: &str) -> Result<(Vec<(Imported, String)>, Vec<(String, String)>), String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad symbol library: {e}"))?;
     if root.head() != Some("kicad_symbol_lib") {
-        return Err("not a KiCad symbol library (no kicad_symbol_lib)".into());
+        return Err("not a KiCad symbol library (no kicad_symbol_lib); open and save it in KiCad, or get a new copy".into());
     }
     let mut defs: HashMap<&str, Def> = HashMap::new();
     let mut order = vec![];
@@ -371,7 +377,7 @@ pub struct ParsedFootprint {
 }
 
 /// KiCad footprints are Y down; ours are Y up.
-fn fp(p: (f64, f64)) -> Point {
+pub(crate) fn fp(p: (f64, f64)) -> Point {
     pt(mm(p.0), mm(-p.1))
 }
 
@@ -446,26 +452,36 @@ fn rule_area(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<
     items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline, holes: vec![] }, kind }));
 }
 
-/// One `(model ...)` of a footprint: its file, and where KiCad puts it: sized, then turned
-/// clockwise about X, Y and Z, then moved. None, with a warning, for one that cannot be shown.
-fn model(c: &Node, footprint: &str, warnings: &mut Vec<String>) -> Option<(String, ModelPlacement)> {
-    let path = c.arg(0).filter(|p| !p.is_empty())?.to_string();
+/// One `(model ...)` of a footprint, or why it cannot be shown.
+pub(crate) fn model_or_why(c: &Node) -> Result<Option<(String, ModelPlacement)>, (String, &'static str)> {
+    let Some(path) = c.arg(0).filter(|p| !p.is_empty()).map(str::to_string) else { return Ok(None) };
     let xyz = |name: &str, none: f64| c.find(name).and_then(|n| n.find("xyz")).map_or([none; 3], |n| [0, 1, 2].map(|i| num(n, i)));
     let scale = xyz("scale", 1.0);
-    let why = if pin_hidden(c) {
-        "it is hidden in KiCad"
-    } else if path.starts_with("kicad-embed:") {
-        "it is embedded in the KiCad file, which is not read yet; export it from Embedded Files in KiCad and attach it with part.model.set"
-    } else if scale.contains(&0.0) {
-        "its scale is 0"
-    } else {
-        // `offset` is in mm; the `at` of older files is in inches.
-        let at = if c.find("offset").is_some() { xyz("offset", 0.0) } else { xyz("at", 0.0).map(|v| v * 25.4) };
-        // 0 minus the angle, so no angle is 0 and not -0.
-        return Some((path, ModelPlacement { offset: pt(mm(at[0]), mm(at[1])), angle: 0.0, rotation: xyz("rotate", 0.0).map(|v| 0.0 - v), dz: mm(at[2]), scale }));
-    };
-    warnings.push(format!("3D model {path} of footprint {footprint} was left out: {why}"));
-    None
+    if pin_hidden(c) {
+        return Err((path, "it is hidden in KiCad"));
+    }
+    if path.starts_with("kicad-embed:") {
+        return Err((path, "it is embedded in the KiCad file, which is not read yet; export it from Embedded Files in KiCad and attach it with part.model.set"));
+    }
+    if scale.contains(&0.0) {
+        return Err((path, "its scale is 0"));
+    }
+    // `offset` is in mm; the `at` of older files is in inches.
+    let at = if c.find("offset").is_some() { xyz("offset", 0.0) } else { xyz("at", 0.0).map(|v| v * 25.4) };
+    // 0 minus the angle, so no angle is 0 and not -0.
+    Ok(Some((path, ModelPlacement { offset: pt(mm(at[0]), mm(at[1])), angle: 0.0, rotation: xyz("rotate", 0.0).map(|v| 0.0 - v), dz: mm(at[2]), scale })))
+}
+
+/// One `(model ...)` of a footprint: its file, and where KiCad puts it: sized, then turned
+/// clockwise about X, Y and Z, then moved. None, with a warning, for one that cannot be shown.
+pub(crate) fn model(c: &Node, footprint: &str, warnings: &mut Vec<String>) -> Option<(String, ModelPlacement)> {
+    match model_or_why(c) {
+        Ok(model) => model,
+        Err((path, why)) => {
+            warnings.push(format!("3D model {path} of footprint {footprint} was left out: {why}"));
+            None
+        }
+    }
 }
 
 /// Put `models` on a footprint: the first is the part's own model (returned), and each further
@@ -481,7 +497,7 @@ fn place_models(footprint: &mut Footprint, models: Vec<(String, ModelPlacement)>
 /// Read a `.kicad_mod` file, with the model paths that KiCad takes from the project's folder
 /// (`${KIPRJMOD}/...`, or relative) made whole.
 pub fn read_footprint(path: &Path) -> Result<ParsedFootprint, String> {
-    let mut p = parse_footprint(&read(path)?)?;
+    let mut p = parse_footprint(&read_text(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
     let project = std::path::absolute(path).ok().and_then(|f| f.ancestors().skip(1).find(|d| holds_project(d)).map(Path::to_path_buf));
     for m in std::iter::once(&mut p.model3d).chain(p.footprint.bodies.iter_mut().map(|b| &mut b.file)).filter(|m| !m.is_empty()) {
         let own = m.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
@@ -503,7 +519,7 @@ fn holds_project(dir: &Path) -> bool {
 pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad footprint: {e}"))?;
     if !matches!(root.head(), Some("footprint" | "module")) {
-        return Err("not a KiCad footprint (no footprint node)".into());
+        return Err("not a KiCad footprint (no footprint node); open and save it in KiCad, or get a new copy".into());
     }
     let mut warnings = vec![];
     let mut ids = Ids(0);
@@ -753,7 +769,7 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
 
 /// A pad's outline grown by `grow`, empty when nothing is left: each corner is an arc of the
 /// shape's corner radius (none for a rectangle, one straight cut for an octagon).
-fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow: i64) -> Vec<Point> {
+pub(crate) fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow: i64) -> Vec<Point> {
     let (w, h) = (size.x + 2 * grow, size.y + 2 * grow);
     if w <= 0 || h <= 0 {
         return vec![];
@@ -782,10 +798,6 @@ fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow: i64) -> Ve
 
 // ------------------------------------------------------------------ import
 
-fn read(p: &Path) -> Result<String, String> {
-    std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
-}
-
 fn find_footprint(dirs: &[PathBuf], reference: &str) -> Option<PathBuf> {
     let (lib, name) = reference.split_once(':').map_or((None, reference), |(l, n)| (Some(l), n));
     let file = format!("{name}.kicad_mod");
@@ -799,9 +811,9 @@ fn find_footprint(dirs: &[PathBuf], reference: &str) -> Option<PathBuf> {
 /// Import a symbol library. `footprints` are `.pretty` folders (or single `.kicad_mod` files).
 pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<Report, String> {
     let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
-    let text = read(symbols)?;
+    let text = read_text(symbols)?;
     let mut report = Report::default();
-    let (all, skipped) = parse_symbols(&text, &lib)?;
+    let (all, skipped) = parse_symbols(&text, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     report.skipped = skipped.into_iter().filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n)).collect();
     let mut cache: HashMap<PathBuf, Result<ParsedFootprint, String>> = HashMap::new();
     for (mut imp, fp_ref) in all {
@@ -841,7 +853,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
 /// One symbol of a `.kicad_sym` file bound to one `.kicad_mod` file, whatever footprint the symbol names.
 pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, String> {
     let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
-    let (all, _) = parse_symbols(&read(symbols)?, &lib)?;
+    let (all, _) = parse_symbols(&read_text(symbols)?, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     let have: Vec<String> = all.iter().map(|(i, _)| i.part.source.rsplit(':').next().unwrap_or("").to_string()).collect();
     let (mut imp, _) = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(name)).ok_or_else(|| format!("no symbol `{name}` in {} (it has {} symbols, such as {})", symbols.display(), have.len(), have.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))?;
     let p = read_footprint(footprint)?;

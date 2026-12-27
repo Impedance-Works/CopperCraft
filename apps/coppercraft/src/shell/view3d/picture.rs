@@ -31,9 +31,8 @@ pub(super) struct Draw<'a> {
     pub bodies: bool,
     /// The view moves: a quick picture will do.
     pub rough: bool,
-    /// Wait for the GPU to finish: every frame, and only for a new scene (timing runs).
+    /// Wait for the GPU to finish (timing runs).
     pub wait: bool,
-    pub wait_new: bool,
     /// Log what each stage costs, and the highlight.
     pub time: bool,
     pub reselect: bool,
@@ -66,7 +65,7 @@ impl Picture {
             let (w, h) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
             backdrop(&p, rect);
             // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
-            let id = g.draw(d.b3, d.cam, [w, h], d.bodies, d.wait || (d.wait_new && fresh));
+            let id = g.draw(d.b3, d.cam, [w, h], d.bodies, d.wait);
             p.image(id, rect, whole, Color32::WHITE);
             return ("gpu", fresh);
         }

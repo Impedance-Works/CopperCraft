@@ -530,7 +530,9 @@ fn rules(b: &Board, rules: &[Rule], doc: &mut PcbDoc, file: &str, report: &mut R
         if super::setup::by_boundary(&r) {
             unwritten.push((r.name().into(), super::setup::BOUNDARY_LOST.into()));
         }
-        r.remove(super::setup::BOUNDARY);
+        if super::setup::unchecked(&r) {
+            unwritten.push((r.name().into(), super::setup::UNCHECKED.into()));
+        }
         doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
     report.lost(file, "the design rules", unwritten);

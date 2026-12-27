@@ -34,7 +34,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         // The pin is stored by its body end, `length` back from the electrical end.
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         let index = on_unit(p, a.unit, |u| {
             let index = u.pins.len();
             u.pins.push(pin);

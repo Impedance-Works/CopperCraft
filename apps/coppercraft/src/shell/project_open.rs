@@ -1,4 +1,4 @@
-//! Opening a project, or importing an Altium one, without freezing the window: the files are read
+//! Opening a project, or importing an Altium or KiCad one, without freezing the window: the files are read
 //! into a new session as a background task (shell/jobs.rs), whose popup says "Opening <name>". The
 //! project on screen stays as it is until the new one is ready, and Cancel keeps it.
 
@@ -10,12 +10,20 @@ use std::path::Path;
 /// The session a file was read into and what the command that read it said.
 pub(super) type Read = Result<(Session, Value), String>;
 
-/// An Altium project or document, which is imported.
-fn is_altium(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()))
+/// The files a KiCad project is opened by.
+pub(super) const KICAD: [&str; 3] = ["kicad_pro", "kicad_pcb", "kicad_sch"];
+
+/// The command that imports this file and its title, for the files of other tools.
+fn importer(path: &Path) -> Option<(&'static str, &'static str)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match &*ext {
+        "prjpcb" | "schdoc" | "pcbdoc" => Some(("project.import_altium", "Import Altium Project")),
+        e if KICAD.contains(&e) => Some(("project.import_kicad", "Import KiCad Project")),
+        _ => None,
+    }
 }
 
-/// Read a project, a lone document, an Altium design or a command script into a new session.
+/// Read a project, a lone document, a design of another tool or a command script into a new session.
 pub(super) fn read(path: &Path) -> Read {
     let mut s = coppercraft_engine::session();
     if path.extension().is_some_and(|e| e == "json") {
@@ -26,7 +34,7 @@ pub(super) fn read(path: &Path) -> Read {
         return Ok((s, Value::Null));
     }
     // File > Save Project As keeps an import.
-    let command = if is_altium(path) { "project.import_altium" } else { "project.open" };
+    let command = importer(path).map_or("project.open", |(command, _)| command);
     let said = s.run(command, json!({"path": path})).map_err(|e| e.to_string())?;
     Ok((s, said))
 }
@@ -52,7 +60,7 @@ impl Shell {
         let title = title(&path);
         let work = move |w: &super::jobs::Worker<Read>| {
             w.step("Reading the files");
-            read(&from)
+            w.watch(|| read(&from))
         };
         self.run_job(&title, true, work, move |shell, got| shell.project_open_ready(&path, import, edits, got.and_then(|read| read)));
     }
@@ -81,7 +89,7 @@ impl Shell {
         match read {
             Ok((s, said)) => {
                 self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
-                self.transfer_warnings("Imported", "Import Altium Project", &said);
+                self.transfer_warnings("Imported", importer(path).map_or("Import Altium Project", |(_, title)| title), &said);
             }
             Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
         }
@@ -103,7 +111,7 @@ impl Shell {
                 // A folder opens its .ccprj; Recent lists the file.
                 self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
                 // project.open answers with `recovery`; an import does not.
-                let (done, source) = if opened.get("recovery").is_some() { ("Opened", "Open Project") } else { ("Imported", "Import Altium Project") };
+                let (done, source) = if opened.get("recovery").is_some() { ("Opened", "Open Project") } else { ("Imported", importer(path).map_or("Open Project", |(_, title)| title)) };
                 self.transfer_warnings(done, source, &opened);
             }
             Err(e) => {
@@ -111,19 +119,19 @@ impl Shell {
                 if self.docs.is_empty() && !self.home.active {
                     self.new_project();
                 }
-                // Opening an Altium design is an import.
-                if is_altium(path) {
-                    self.transfer_failed("Import Altium Project", &e);
+                // Opening another tool's design is an import.
+                if let Some((_, title)) = importer(path) {
+                    self.transfer_failed(title, &e);
                 }
             }
         }
     }
 }
 
-/// "Opening <name>", or "Importing <name>" for an Altium design.
+/// "Opening <name>", or "Importing <name>" for the design of another tool.
 fn title(path: &Path) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    format!("{} {name}", if is_altium(path) { "Importing" } else { "Opening" })
+    format!("{} {name}", if importer(path).is_some() { "Importing" } else { "Opening" })
 }
 
 #[cfg(test)]
@@ -136,7 +144,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-project-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}.json"));
-        std::fs::write(&path, json!([{"command": "project.new", "params": {"name": name}}, {"command": "sch.sheet.add", "params": {"name": "Main"}}]).to_string()).unwrap();
+        std::fs::write(&path, json!([{"command": "project.new", "params": crate::shell::prefs::new_project(name)}, {"command": "sch.sheet.add", "params": {"name": "Main"}}]).to_string()).unwrap();
         path
     }
 
@@ -190,6 +198,22 @@ mod tests {
         assert_eq!(shell.session.project.name, before);
         assert!(shell.session.project.sheets.iter().any(|s| s.name == "FromAnAgent"));
         assert!(shell.messages.last().is_some_and(|m| m.contains("changed meanwhile")));
+    }
+
+    #[test]
+    fn a_kicad_board_is_imported_and_says_what_is_not_read() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-project-open-kicad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Thing.kicad_pcb");
+        assert_eq!(title(&path), "Importing Thing.kicad_pcb");
+        std::fs::write(&path, r#"(kicad_pcb (version 20260206) (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "e")))"#).unwrap();
+        shell.open_reporting(&path);
+        finish(&ctx, &mut shell);
+        assert_eq!((shell.session.project.name.as_str(), shell.session.project.boards.len()), ("Thing", 1));
+        assert!(shell.messages.last().is_some_and(|m| m.starts_with("Imported with")));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

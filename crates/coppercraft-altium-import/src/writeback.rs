@@ -576,6 +576,15 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let board = remade.as_ref().unwrap_or(board);
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
+    // One of these joined to another has lost what the file says of it, or has it for longer.
+    if board.imported < crate::pcb::OWN_REV {
+        let long = |i: &Item| if let Kind::Track { a, b, .. } = i.kind { a.distance(b) } else { 0.0 };
+        let own: BTreeSet<_> = reference.own_settings.iter().map(|o| o.id).collect();
+        let n = old.iter().filter(|(k, (i, _))| own.contains(&i.id) && cur.get(*k).is_none_or(|(now, _)| long(now) > long(i) + 1_000.0)).count();
+        if n > 0 {
+            warn(report, format!("{n} track(s) that have a solder mask or paste opening, a lock or a union of their own in the Altium file were made longer or removed here. An older CopperCraft imported this board without noting them, so they could be joined to other tracks: check their openings in Altium, or import the board again"));
+        }
+    }
     // While the records are as the import found them.
     if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
         warn(report, w);

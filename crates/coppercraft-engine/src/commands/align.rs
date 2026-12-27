@@ -24,9 +24,10 @@ pub(super) fn grid(g: Option<Len>, default: Coord) -> crate::Result<Coord> {
 }
 
 /// Move each object by the step that puts its anchor (a part's origin, a via's centre, a track's
-/// first end) on the grid. Locked parts are left where they are.
-fn to_grid(s: &mut Session, items: &[Sel], g: Coord) -> crate::Result<(usize, Vec<String>)> {
-    let (mut moved, mut locked) = (0, vec![]);
+/// first end) on the grid. Locked parts are left where they are. Returns how many moved, were on
+/// the grid already, had no anchor and were locked.
+fn to_grid(s: &mut Session, items: &[Sel], g: Coord) -> crate::Result<(usize, usize, usize, Vec<String>)> {
+    let (mut moved, mut on_grid, mut no_anchor, mut locked) = (0, 0, 0, vec![]);
     for &sel in items {
         if let Sel::Board { board, id } = sel
             && let Some(c) = s.project.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id))
@@ -39,14 +40,19 @@ fn to_grid(s: &mut Session, items: &[Sel], g: Coord) -> crate::Result<(usize, Ve
             locked.push(name);
             continue;
         }
-        let Some(at) = anchor(s, sel) else { continue };
+        let Some(at) = anchor(s, sel) else {
+            no_anchor += 1;
+            continue;
+        };
         let d = land(at, Point::ZERO, g);
         if d != Point::ZERO {
             transform(s, sel, &|p| p + d, 0.0)?;
             moved += 1;
+        } else {
+            on_grid += 1;
         }
     }
-    Ok((moved, locked))
+    Ok((moved, on_grid, no_anchor, locked))
 }
 
 cmd!(EDIT_ALIGN_TO_GRID, "edit.align.align_to_grid", "Align To Grid", "Move `items` (or the selection) onto the `grid` (default 0.25 mm): each part's origin, via, pad or text anchor, or a track's first end, goes to the nearest grid point and the rest of the object follows. Locked parts stay put.", edits: true,
@@ -57,8 +63,8 @@ cmd!(EDIT_ALIGN_TO_GRID, "edit.align.align_to_grid", "Align To Grid", "Move `ite
         let a: A = params("edit.align.align_to_grid", v)?;
         let g = grid(a.grid, coppercraft_model::geom::mm(0.25))?;
         let items = targets(s, a.t)?;
-        let (moved, locked) = to_grid(s, &items, g)?;
-        Ok(json!({"moved": moved, "locked": locked}))
+        let (moved, on_grid, no_anchor, locked) = to_grid(s, &items, g)?;
+        Ok(json!({"moved": moved, "on_grid": on_grid, "no_anchor": no_anchor, "locked": locked, "grid": g}))
     });
 
 cmd!(EDIT_ORIGINS_TO_GRID, "edit.align.move_all_components_origin_to_grid", "Move All Components Origin To Grid", "Put the origin of every part on the board onto the `grid` (default 0.25 mm), so later moves stay on grid. Locked parts stay put.", edits: true,
@@ -70,8 +76,8 @@ cmd!(EDIT_ORIGINS_TO_GRID, "edit.align.move_all_components_origin_to_grid", "Mov
         let a: A = params("edit.align.move_all_components_origin_to_grid", v)?;
         let g = grid(a.grid, coppercraft_model::geom::mm(0.25))?;
         let items: Vec<Sel> = board_mut(s, a.board)?.components.iter().map(|c| Sel::Board { board: a.board, id: c.id.0 }).collect();
-        let (moved, locked) = to_grid(s, &items, g)?;
-        Ok(json!({"moved": moved, "locked": locked}))
+        let (moved, on_grid, no_anchor, locked) = to_grid(s, &items, g)?;
+        Ok(json!({"moved": moved, "on_grid": on_grid, "no_anchor": no_anchor, "locked": locked, "grid": g}))
     });
 
 /// Where a text goes around its part, as a column (-1 left, 0 centre, 1 right) and a row (-1 below, 0 middle, 1 above).
@@ -224,9 +230,23 @@ mod tests {
         let mut s = board();
         let r = s.run("edit.align.move_all_components_origin_to_grid", json!({"board": 0, "grid": "0.5mm"})).unwrap();
         assert_eq!(r["moved"], 1, "{r:#}");
+        assert_eq!((r["on_grid"].as_u64(), r["no_anchor"].as_u64()), (Some(1), Some(0)), "{r:#}");
+        assert_eq!(r["grid"].as_i64(), Some(mm(0.5)), "{r:#}");
         let c = &s.project.boards[0].components[0];
         assert_eq!((c.placement.at.x, c.placement.at.y), (mm(10.0), mm(5.0)));
         assert!(s.run("edit.align.align_to_grid", json!({"items": [], "grid": 0})).is_err());
+    }
+
+    #[test]
+    fn align_to_grid_counts_moved_on_grid_and_locked() {
+        let mut s = board();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["15.1mm", "5mm"], "designator": "R3"})).unwrap();
+        s.run("pcb.component.set", json!({"board": 0, "designator": "R3", "locked": true})).unwrap();
+        let items: Vec<_> = s.project.boards[0].components.iter().map(|c| json!({"in": "board", "board": 0, "id": c.id.0})).collect();
+        let r = s.run("edit.align.align_to_grid", json!({"items": items, "grid": "0.5mm"})).unwrap();
+        assert_eq!((r["moved"].as_u64(), r["on_grid"].as_u64(), r["no_anchor"].as_u64()), (Some(1), Some(1), Some(0)), "{r:#}");
+        assert_eq!(r["locked"], json!(["R3"]), "{r:#}");
+        assert_eq!(r["grid"].as_i64(), Some(mm(0.5)), "{r:#}");
     }
 
     #[test]

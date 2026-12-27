@@ -1,5 +1,5 @@
 //! PCB List and SCH List, one design: a table of the objects of a board or sheet whose cells run
-//! engine commands when edited. Doc: https://www.altium.com/documentation/altium-designer/pcb/list-panel
+//! engine commands when edited.
 
 use super::{Ui, len_number, view};
 use crate::shell::Shell;

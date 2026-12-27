@@ -11,7 +11,7 @@ use coppercraft_model::{Id, Param, Project};
 use std::path::PathBuf;
 
 fn pin(number: &str, part: u32) -> Pin {
-    Pin { number: number.into(), name: format!("P{number}"), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part, number_size: 0, name_size: 0, hidden_net: None }
+    Pin { number: number.into(), name: format!("P{number}"), at: pt(0, 0), length: 5_080_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None }
 }
 
 /// Unit `part` of a part with `units`: its own pins, and pin 14, which every unit shares.

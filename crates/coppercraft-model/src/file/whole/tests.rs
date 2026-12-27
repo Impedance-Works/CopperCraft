@@ -1,6 +1,6 @@
 use super::fault;
 use crate::file::tests::{sample, scratch, tree};
-use crate::file::{Error, Library, Seen, missing_pictures, open, save, save_mirror, save_own_with, save_replacing, save_replacing_with};
+use crate::file::{Error, Library, Seen, missing_pictures, open, restore_old, save, save_mirror, save_own_with, save_replacing, save_replacing_with};
 use crate::{Id, Model, Project, sch};
 use coppercraft_geom::pt;
 use std::cell::RefCell;
@@ -256,4 +256,82 @@ fn a_missing_logo_or_picture_leaves_the_project_open_and_named() {
     let text = std::fs::read_to_string(&to).unwrap();
     std::fs::write(&to, text.replace("logo.png", "art/logo.png")).unwrap();
     assert!(open(&to).unwrap_err().to_string().contains("logo.png"));
+}
+
+/// A project opened without its logo does not take the logo of the project it is saved over.
+#[test]
+fn a_missing_logo_is_not_taken_from_a_project_saved_over() {
+    let p = after();
+    let (a, to_a) = saved("whole-logo-a", &p, "A.ccprj");
+    std::fs::remove_file(a.0.join("logo.png")).unwrap();
+    let bare = open(&to_a).unwrap();
+    assert!(missing_pictures(&bare).contains_key("logo.png"));
+    let (b, to_b) = saved("whole-logo-b", &before(), "B.ccprj");
+    assert!(b.0.join("logo.png").is_file());
+    save_replacing(&bare, &to_b).unwrap();
+    assert!(!b.0.join("logo.png").exists(), "the other project's logo must not be taken as ours");
+    let back = open(&to_b).unwrap();
+    assert!(back.logo.is_empty());
+    assert!(missing_pictures(&back).contains_key("logo.png"));
+}
+
+/// A save killed while it replaces the `.ccprj` leaves only a hidden old copy: opening says where
+/// it is, never puts it back by itself, and restoring puts it back.
+#[test]
+fn a_missing_project_names_the_hidden_copy_and_restores_it_only_when_asked() {
+    let p = before();
+    let (dir, to) = saved("whole-killed", &p, "Demo.ccprj");
+    let hidden = super::old_name(&to);
+    for name in [".Demo.ccprj.old", ".Demo.ccprj.older", ".Demo.ccprj.old1.bak", ".Demo.ccprj.old-2", ".Demo.ccprj.tmp1", "Demo.ccprj.old1"] {
+        std::fs::write(dir.0.join(name), "lookalike").unwrap();
+    }
+    std::fs::rename(&to, &hidden).unwrap();
+    let copy = hidden.file_name().unwrap().to_string_lossy().into_owned();
+    for path in [&to, &dir.0] {
+        let said = open(path).unwrap_err().to_string();
+        assert!(said.contains(&copy) && said.contains("restore"), "{said}");
+        assert!(!to.exists() && hidden.exists(), "opening restores nothing by itself");
+    }
+    assert_eq!(restore_old(&to).unwrap(), Some(to.clone()));
+    assert!(to.is_file() && !hidden.exists());
+    assert_eq!(open(&to).unwrap(), p);
+    std::fs::rename(&to, &hidden).unwrap();
+    assert_eq!(restore_old(&dir.0).unwrap(), Some(to.clone()));
+    assert_eq!(open(&dir.0).unwrap(), p);
+}
+
+/// The newest copy is offered and restored, only copies of the named file count, and a file that
+/// is there is never replaced.
+#[test]
+fn the_newest_copy_is_offered_and_restoring_never_replaces_a_file_that_is_there() {
+    let p = before();
+    let (dir, to) = saved("whole-newest", &p, "Demo.ccprj");
+    let bytes = std::fs::read(&to).unwrap();
+    let old = dir.0.join(".Demo.ccprj.old100");
+    let newer = dir.0.join(".Demo.ccprj.old200-2");
+    let other = dir.0.join(".Other.ccprj.old999");
+    let look = dir.0.join(".Demo.ccprj.old999.bak");
+    std::fs::write(&old, "old bytes").unwrap();
+    std::fs::write(&newer, &bytes).unwrap();
+    std::fs::write(&other, "other bytes").unwrap();
+    std::fs::write(&look, "lookalike").unwrap();
+    let set = |path: &Path, secs: u64| std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    set(&old, 1_000_000);
+    set(&newer, 1_000_002);
+    set(&other, 1_000_003);
+    set(&look, 1_000_004);
+    std::fs::remove_file(&to).unwrap();
+    let said = open(&to).unwrap_err().to_string();
+    assert!(said.contains("Demo.ccprj.old200-2"), "{said}");
+    assert!(!said.contains("Demo.ccprj.old100") && !said.contains("Other.ccprj") && !said.contains(".bak"), "{said}");
+    assert_eq!(restore_old(&to).unwrap(), Some(to.clone()));
+    assert_eq!(std::fs::read(&to).unwrap(), bytes);
+    assert!(!newer.exists() && old.exists() && other.exists() && look.exists());
+    let again = dir.0.join(".Demo.ccprj.old300");
+    std::fs::write(&again, "newer still").unwrap();
+    set(&again, 1_000_005);
+    assert_eq!(restore_old(&to).unwrap(), None);
+    assert_eq!(std::fs::read(&to).unwrap(), bytes);
+    assert!(again.exists());
+    assert_eq!(open(&to).unwrap(), p);
 }

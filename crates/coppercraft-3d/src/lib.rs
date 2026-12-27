@@ -193,13 +193,6 @@ pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
     build_cached(b, models, &mut BodyCache::default())
 }
 
-/// The board outline and routed cutouts, shown while the detailed scene is prepared.
-pub fn preview(b: &pcb::Board) -> Board3d {
-    let t = board::thickness(b);
-    let piece = Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)));
-    assembled(vec![piece], vec![], t, 0, 0, 0)
-}
-
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
 pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
     build_scene(b, models, cache, false)

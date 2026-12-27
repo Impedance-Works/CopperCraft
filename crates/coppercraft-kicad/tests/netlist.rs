@@ -21,18 +21,43 @@ fn differences(cli: &Path, project: &Project, tag: &str) -> Option<String> {
         .map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>())
         .filter(|g| g.len() > 1)
         .collect();
-    let theirs: Groups = netlist(cli, &files.root_sheet, &dir.join("demo.net"))
+    let theirs = netlist(cli, &files.root_sheet, &dir.join("demo.net"));
+    let renamed = other_names(project, &theirs);
+    let theirs: Groups = theirs
         .iter()
         .map(|(_, pins)| pins.iter().filter(|(r, _)| !r.starts_with('#')).map(|(r, p)| format!("{r}.{p}")).collect::<BTreeSet<_>>())
         .filter(|g| g.len() > 1)
         .collect();
     std::fs::remove_dir_all(&dir).ok();
     if ours == theirs {
+        if !renamed.is_empty() {
+            return Some(format!("{tag}\n  the same nets, but other names: {}\n", renamed.join(", ")));
+        }
         let false_alarm = files.warnings.iter().find(|w| ["signal harness", "KiCad joins", "hidden pins joined"].iter().any(|k| w.contains(k)));
         return false_alarm.map(|w| format!("{tag}\n  the same nets, but warned: {w}\n"));
     }
     let only = |a: &Groups, b: &Groups| a.difference(b).map(|g| format!("{g:?}")).collect::<Vec<_>>().join(" ");
     Some(format!("{tag}\n  only ours:  {}\n  only KiCad: {}\n", only(&ours, &theirs), only(&theirs, &ours)))
+}
+
+/// The nets with only one drawn name that KiCad calls something else, where names reach every sheet. The
+/// board, the net classes and the design rules all use our name.
+fn other_names(project: &Project, theirs: &[(String, Vec<(String, String)>)]) -> Vec<String> {
+    let drawn: BTreeSet<&str> = (project.sheets.iter().flat_map(|s| &s.items))
+        .filter_map(|i| match &i.kind { Kind::NetLabel(l) => Some(l.text.as_str()), Kind::Port(p) => Some(&p.name), Kind::PowerPort(p) => Some(&p.net), _ => None })
+        .collect();
+    let named = |r: &str, pin: &str| theirs.iter().find(|n| n.1.iter().any(|p| p.0 == r && p.1 == pin)).map_or("none", |n| &n.0);
+    let ours = coppercraft_connect::netlist(project);
+    let expected = coppercraft_kicad::kicad_net_names(project);
+    // A net that Global scope makes of several names is still called after another one of them.
+    let global = coppercraft_connect::net_scope(project) == coppercraft_connect::NetScope::Global;
+    let several = |n: &str| global && ours.warnings.iter().any(|w| w.starts_with(&format!("net {n} also named")));
+    ours.nets.iter().filter(|n| (drawn.contains(n.name.as_str()) || expected.contains_key(&n.name)) && !several(&n.name)).filter_map(|n| {
+        let p = n.pins.first()?;
+        let name = named(&p.designator, &p.pin);
+        let want = expected.get(&n.name).map_or(n.name.as_str(), String::as_str);
+        (name != want).then(|| format!("{} is {name}", n.name))
+    }).collect()
 }
 
 struct Draw(Sheet);
@@ -696,6 +721,99 @@ fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
                 wrong += &format!("{tag}: KiCad differs: {d:?}\n");
             }
         }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Designs whose labels must stay where they are, or stay global, for KiCad to have our nets.
+fn kept_labels() -> Vec<(&'static str, Project)> {
+    let two = |a: &dyn Fn(&mut Draw), b: &dyn Fn(&mut Draw)| {
+        let (mut x, mut y) = (Draw::new(1, "A"), Draw::new(2, "B"));
+        a(&mut x);
+        b(&mut y);
+        project(vec![x, y])
+    };
+    // R1 and R2 on wires that cross at (120, 100), with only the label there to join them.
+    let crossing = |d: &mut Draw| {
+        d.r("R1", 100.0, 100.0).wire(&[(105.08, 100.0), (140.0, 100.0)]).r("R2", 125.08, 80.0).wire(&[(120.0, 80.0), (120.0, 120.0)]).label(120.0, 100.0, "CR");
+    };
+    let elsewhere = |d: &mut Draw| { d.r("R3", 100.0, 100.0).label(105.08, 100.0, "CR"); };
+    // A bus drawn first, over the label of the wire between R1 and R2.
+    let under_bus = |d: &mut Draw| {
+        d.add(item(1, Kind::Bus { points: vec![pt(mm(120.0), mm(80.0)), pt(mm(120.0), mm(120.0))], style: Default::default() }));
+        d.r("R1", 100.0, 100.0).r("R2", 150.0, 100.0).wire(&[(105.08, 100.0), (144.92, 100.0)]).label(120.0, 100.0, "CR");
+    };
+    vec![
+        ("crossing", two(&crossing, &elsewhere)),
+        ("under-bus", two(&under_bus, &elsewhere)),
+        // VCC has a power port of the name elsewhere on the sheet, and another name on its own net.
+        ("beside-power", two(&|d| { d.pair("R1", "R2", 100.0).label(115.0, 100.0, "VCC").power(120.0, 100.0, "AAA"); d.pair("R3", "R4", 60.0).power(120.0, 60.0, "VCC"); }, &|d| { d.r("R9", 100.0, 100.0); })),
+        ("beside-port", two(&|d| { d.pair("R1", "R2", 100.0).label(112.0, 100.0, "AB").port(120.0, 100.0, "ZZ"); d.pair("R3", "R4", 60.0).power(120.0, 60.0, "AB"); }, &|d| { d.r("R9", 100.0, 100.0); })),
+    ]
+}
+
+#[test]
+fn a_label_that_joins_or_names_a_net_still_does_in_kicad() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p) in kept_labels() {
+        let dir = temp_dir(tag);
+        coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        let written = joined_on_sheet(&dir.join("A.kicad_sch"));
+        std::fs::remove_dir_all(&dir).ok();
+        let ours: Groups = coppercraft_connect::netlist(&p).nets.iter().map(|n| n.pins.iter().filter(|p| p.designator != "R3" || !matches!(tag, "crossing" | "under-bus")).map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>()).filter(|g| g.len() > 1).collect();
+        if ours != written {
+            wrong += &format!("{tag}\n  ours:    {ours:?}\n  written: {written:?}\n");
+        }
+        wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Two top sheets, so KiCad's root is one we add, with a port and a label on one net of each and a
+/// slash in the names.
+fn two_tops() -> Project {
+    let draw = |id: u64, name: &str, a: &str, b: &str| {
+        let mut d = Draw::new(id, name);
+        d.pair(a, b, 100.0).port(120.0, 100.0, &format!("PORT{id}")).label(115.0, 100.0, "A/B");
+        d
+    };
+    project(vec![draw(1, "One", "R1", "R2"), draw(2, "My/Leaf", "R3", "R4")])
+}
+
+#[test]
+fn a_net_kicad_names_by_its_own_rules_has_that_name_on_the_board() {
+    // The pins of each net, and KiCad's name for it.
+    let named = |p: &Project| {
+        let names = coppercraft_kicad::kicad_net_names(p);
+        coppercraft_connect::netlist(p).nets.into_iter().map(|n| (n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<Vec<_>>().join(" "), names.get(&n.name).cloned().unwrap_or(n.name))).collect::<BTreeSet<_>>()
+    };
+    let has = |p: &Project, pin: &str, want: &str| {
+        let nets = named(p);
+        assert!(nets.iter().any(|(pins, n)| pins.split(' ').any(|p| p == pin) && n == want), "{pin} is not {want}: {nets:?}");
+    };
+    has(&children(), "R1.2", "/A/SIG");
+    has(&children(), "R5.2", "/A/LOC");
+    has(&scoped(two_tops(), "Hierarchical"), "R3.2", "/My{slash}Leaf/A{slash}B");
+    has(&scoped(two_tops(), "Global"), "R1.2", "A{slash}B");
+}
+
+#[test]
+fn a_design_read_from_kicad_goes_out_with_the_names_it_came_with() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p) in [("back-children", children()), ("back-twice", twice()), ("back-repeat", repeated()), ("back-nested", nested()), ("back-tops", scoped(two_tops(), "Hierarchical")), ("back-flat", flat())] {
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+        std::fs::remove_dir_all(&dir).ok();
+        let names = coppercraft_kicad::kicad_net_names(&back);
+        let twice: Vec<_> = names.iter().filter(|(ours, k)| **ours != k.replace("{slash}", "/")).collect();
+        if !twice.is_empty() {
+            wrong += &format!("{tag}: {twice:?}\n");
+        }
+        wrong += &cli.as_ref().and_then(|c| differences(c, &back, tag)).unwrap_or_default();
+        wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
     }
     assert!(wrong.is_empty(), "{wrong}");
 }

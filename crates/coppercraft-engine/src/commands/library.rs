@@ -400,7 +400,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                 let from = |id: &str, what: &str| s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library to take the {what} from (library.search finds ids), and it is not a `file.kicad_sym:Name` or a .kicad_mod file")));
                 let mut part = match sym_file {
                     Some((f, n)) => {
-                        let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(Error::Refused)?;
+                        let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(|e| Error::Refused(format!("{f}: {e}")))?;
                         let imp = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0;
                         warnings.extend(imp.warnings);
                         imp.part

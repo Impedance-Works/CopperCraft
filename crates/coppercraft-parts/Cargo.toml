@@ -3,6 +3,7 @@ name = "coppercraft-parts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Coppercraft parts: parts and single-file .cclib libraries (symbol, footprint, MPN, parameters)"
 
 [dependencies]

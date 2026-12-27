@@ -1,6 +1,6 @@
-//! The window shell, laid out the way Altium users expect: menus, document tabs, Projects on the
+//! The window shell, with menus, document tabs, Projects on the
 //! left, Properties on the right, Messages below, the Active Bar over the canvas and, in a PCB
-//! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
+//! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
 mod agents;
@@ -19,6 +19,7 @@ mod stack_doc;
 mod back_annotate;
 mod board_open;
 mod clean_check;
+mod closing;
 mod board_panel;
 mod project_open;
 mod param_manager;
@@ -43,6 +44,8 @@ mod part_wizard;
 mod recovery;
 mod compare;
 mod export_anyway;
+mod export_run;
+mod export_window;
 mod file_menu;
 mod control;
 mod guide;
@@ -64,6 +67,7 @@ mod sheet_frame;
 mod sheet_panel;
 mod prop_rows;
 mod props;
+mod route_props;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -107,6 +111,7 @@ mod boardpaste;
 mod stitching;
 mod dimtool;
 mod trackedit;
+mod tool_search;
 mod pad_array;
 mod selmore;
 mod aligndlg;
@@ -119,7 +124,6 @@ mod size_pick;
 mod pour_mgr;
 mod stale_pours;
 mod blocked_pours;
-mod pair_offer;
 mod pick_list;
 mod panelize;
 mod outputs;
@@ -127,10 +131,12 @@ mod cover;
 mod cross;
 mod live_route;
 mod help;
+mod report;
 mod home;
 mod jobs;
 mod release_notes;
 mod whats_new;
+mod set_up;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
@@ -355,6 +361,8 @@ pub struct Shell {
     dock_requests: Vec<docking::Request>,
     tool: tools::Tool,
     opts: tools::Opts,
+    /// The S box that finds and runs a tool, while it is open.
+    tool_search: Option<tool_search::Search>,
     /// Where a select-tool drag began (nm).
     drag: Option<coppercraft_model::geom::Point>,
     /// The drag's snapped offset and the project as it would be after it, for the live view.
@@ -441,8 +449,12 @@ pub struct Shell {
     jobs: jobs::Jobs,
     /// An export that was stopped, while the window that asks about it is open.
     stopped: Option<export_anyway::Stopped>,
+    /// The export window while it is open.
+    export: Option<export_window::ExportWindow>,
     updates: updates::Updates,
     whats_new: whats_new::State,
+    set_up: set_up::State,
+    report: report::State,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -496,6 +508,7 @@ impl Shell {
             dock_requests: vec![],
             tool: tools::Tool::Select,
             opts: tools::Opts::default(),
+            tool_search: None,
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
@@ -548,8 +561,11 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
             stopped: None,
+            export: None,
             updates: Default::default(),
             whats_new: Default::default(),
+            set_up: Default::default(),
+            report: Default::default(),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -575,12 +591,25 @@ impl Shell {
         if self.job_running() && command != "app.exit" {
             return;
         }
+        if command == "app.search_tools" {
+            return self.search_open();
+        }
+        self.note_recent(command);
+        // Another command ends Align's wait for its reference point; zooming and changing layer do not.
+        if command != "app.cancel" && !command.starts_with("view.") {
+            self.align_reference_cancel();
+        }
         self.opts.pick_list = None;
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.
         if command == "app.cancel" && net_pick::active() {
             return net_pick::cancel();
+        }
+        // Esc while Zoom Area, Highlight Nets and the like wait for a click stops them and nothing else.
+        if command == "app.cancel" && viewcmds::stop() {
+            self.two = Default::default();
+            return;
         }
         // Esc with the button down on a shape drops the shape and keeps the tool.
         if command == "app.cancel" && self.two_drop() {
@@ -618,7 +647,10 @@ impl Shell {
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
-        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
+        let board = self.board_index().or_else(|| {
+            let doc = self.docs.get(self.active)?;
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.index.checked_sub(drc_doc::DRC_DOC)?).map(|r| r.board)).flatten()
+        }).unwrap_or(0);
         match command {
             // An Output Job tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
@@ -646,7 +678,10 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
-            "help.release_notes" => return self.whats_new_show(false),
+            "help.release_notes" => return self.whats_new_show(),
+            "help.set_up" => return self.set_up_show(),
+            "help.report_bug" => return self.report_show(report::Kind::Bug),
+            "help.request_feature" => return self.report_show(report::Kind::Feature),
             "app.preferences" => return self.prefs_show(),
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "help.about" => return crate::splash::request_about(),
@@ -677,14 +712,14 @@ impl Shell {
                 self.pn.classes_open = true;
                 return;
             }
-            "template.outjob.custom" => return self.oj_ask_name(),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
-                if let Some((kind, name)) = c["template.".len()..].split_once('.')
-                    && let Some(v) = self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}))
-                    && kind == "outjob"
-                {
-                    self.opened_template(&v);
+                if let Some((kind, name)) = c["template.".len()..].split_once('.') {
+                    if kind == "outjob" {
+                        self.oj_template(kind, name, board);
+                    } else {
+                        self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}));
+                    }
                 }
                 return;
             }
@@ -692,12 +727,7 @@ impl Shell {
             "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
             "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
-            "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
-                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
-                    self.engine_start("export.gerbers", json!({"board": board, "dir": dir}));
-                }
-                return;
-            }
+            "app.export.gerber_files" | "pcb.fabrication.gerber_files" => return self.export_open(&export_window::KINDS[1], json!({"board": board})),
             "app.export.altium" => {
                 // Only a design that came from Altium is written over its originals; one made
                 // here is written from scratch.
@@ -910,6 +940,12 @@ fn soon_heading(ui: &mut egui::Ui, label: &str) {
     ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
+/// Height a menu may take below the cursor without leaving the window, with room for its frame.
+pub(super) fn menu_room(ui: &egui::Ui) -> f32 {
+    let bottom = ui.ctx().content_rect().bottom() - egui::Frame::menu(ui.style()).total_margin().bottom;
+    (bottom - ui.cursor().top()).max(0.0)
+}
+
 /// The rows of a menu, for the editor `context` stands for. The panels in `open` have a tick.
 fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, keys: &keys::Keys, context: coppercraft_keymap::Context, open: &[String]) {
     // Submenu rows are flat like item rows, with their label where item labels start.
@@ -922,34 +958,38 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
         .iter()
         .map(|e| match &e.command {
             Some(c) => soon::row_width(ui, &e.label, shortcut(c, e.attr("path")).as_deref(), built(c)),
-            None => soon::row_width(ui, &e.label, None, true) + 16.0,
+            None => soon::row_width(ui, &e.label, None, true),
         })
-        .fold(200.0, f32::max);
-    for e in entries {
-        if e.separator {
-            ui.separator();
-        } else if !e.children.is_empty() {
-            ui.scope(|ui| {
-                ui.spacing_mut().button_padding = vec2(26.0, 3.0);
-                ui.set_min_width(width);
-                let label = accel::job(&e.label, e.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
-                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, keys, context, open)).response;
-                let (c, x) = (r.rect.center().y, r.rect.left() + width - 14.0);
-                let ink = solidcraft_theme::Tokens::get().form_dim;
-                ui.painter().line(vec![pos2(x - 3.0, c - 4.0), pos2(x + 1.0, c), pos2(x - 3.0, c + 4.0)], Stroke::new(1.2, ink));
-            });
-        } else if let Some(c) = &e.command {
-            let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-            if open.contains(c) {
-                let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
-                ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
+        .fold(0.0, f32::max);
+    let room = menu_room(ui);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_width(width);
+        ui.set_max_height(room);
+        egui::ScrollArea::vertical().id_salt("menu_entries").min_scrolled_height(0.0).max_height(room).show(ui, |ui| {
+            ui.set_width(width);
+            for e in entries {
+                if e.separator {
+                    ui.separator();
+                } else if !e.children.is_empty() {
+                    let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, None, true);
+                    let (tip, cy) = (row.rect.right() - 8.0, row.rect.center().y);
+                    ui.painter().line(vec![pos2(tip - 4.0, cy - 4.0), pos2(tip, cy), pos2(tip - 4.0, cy + 4.0)], Stroke::new(1.2, solidcraft_theme::Tokens::get().form_dim));
+                    let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
+                } else if let Some(c) = &e.command {
+                    let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
+                    if open.contains(c) {
+                        let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
+                        ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
+                    }
+                    if row.clicked() {
+                        *chosen = Some(c.clone());
+                        ui.close();
+                    }
+                }
             }
-            if row.clicked() {
-                *chosen = Some(c.clone());
-                ui.close();
-            }
-        }
-    }
+        });
+    });
 }
 
 impl eframe::App for Shell {
@@ -988,6 +1028,8 @@ impl eframe::App for Shell {
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
         self.whats_new_window(&ctx);
+        self.set_up_window(&ctx);
+        self.report_window(&ctx);
         self.clean_keys(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
@@ -1051,6 +1093,7 @@ impl eframe::App for Shell {
         self.close_documents_window(&ctx);
         self.pick_place_window(&ctx);
         self.bom_export_window(&ctx);
+        self.export_window(&ctx);
         self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
@@ -1078,6 +1121,7 @@ impl eframe::App for Shell {
         self.windows_show(&ctx);
         self.update_card(&ctx, docking::bar_area(work));
         self.clean_popup(&ctx, work);
+        self.search_window(&ctx);
         self.finish_key_save(&ctx);
     }
 }
@@ -1166,6 +1210,20 @@ mod sheet_cache_tests {
         // Values typed for the old project's parts are not kept for the new one's.
         assert!(shell.param_manager.is_none());
         assert!(!shell.rules_ed.open);
+    }
+
+    #[test]
+    fn rules_from_a_drc_report_tab_open_the_reported_board() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("pcb.board.add", json!({"name": "Second"})).unwrap();
+        shell.session.run("pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        shell.rebuild_docs();
+        let drc = shell.session.run("pcb.drc", json!({"board": 1})).unwrap();
+        let report = shell.drc_report(1, &drc);
+        shell.add_check_report(report);
+        assert!(shell.dr_is(shell.active) && shell.board_index().is_none(), "the report tab is in front");
+        shell.dispatch("pcb.rules");
+        assert!(shell.rules_ed.open, "Design > Rules opens on the board the report is about");
     }
 
     #[test]

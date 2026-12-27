@@ -216,12 +216,14 @@ fn a_component_boundary_check_is_reported_and_not_written() {
     let d = Dir::new("boundary");
     let mut imp = import(&d.source()).unwrap();
     let mut r = Rule::new(RuleKind::ComponentClearance, "Parts", 1);
-    r.set("CC_BOUNDARYCHECK", "TRUE");
+    const OURS: [&str; 5] = ["CC_BOUNDARYCHECK", "MINIMUMENTRIES", "OVERPOUR", "CHECKBODIES", "DRCCHECK"];
+    OURS.iter().for_each(|k| r.set(k, if *k == "DRCCHECK" { "FALSE" } else { "TRUE" }));
     rules(&mut imp).push(r);
     let (r, file) = d.export(&imp, "out");
     assert_eq!(r.added.get("Rules6"), Some(&1));
     assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
-    assert!(PcbDoc::read(&file).unwrap().rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+    let clean = |doc: &PcbDoc| doc.rules().iter().all(|r| OURS.iter().all(|k| r.get(k).is_none()));
+    assert!(clean(&PcbDoc::read(&file).unwrap()));
     // The same for a file written from nothing.
     let to = d.0.join("new");
     std::fs::create_dir_all(&to).unwrap();
@@ -230,7 +232,8 @@ fn a_component_boundary_check_is_reported_and_not_written() {
     let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
     let doc = PcbDoc::read(&pcb).unwrap();
     assert!(doc.rules().iter().any(|r| r.get("NAME").as_deref() == Some("Parts")));
-    assert!(doc.rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+    assert!(clean(&doc));
+    assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("batch check")), "{:?}", r.unwritten);
 }
 
 /// The warnings about nets that are not on the board.

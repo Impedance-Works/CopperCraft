@@ -133,21 +133,68 @@ pub fn pad_outline(at: Point, angle: f64, shape: pcb::PadShape, size: Point) -> 
     pad_ring(at, angle, shape, size, Corners::Inside(8))
 }
 
-/// The area a board drawing covers: its outline, else what is on it.
-pub fn board_extent(b: &pcb::Board) -> Rect {
-    let mut extent: Rect = outline_points(b).into_iter().collect();
-    if extent.is_empty() {
-        for c in &b.components {
-            extent.add(c.placement.at);
-        }
-        for k in &b.items {
-            if let pcb::Kind::Track { a, b, .. } = k.kind {
-                extent.add(a);
-                extent.add(b);
+/// A footprint's pads and lines on the board.
+pub fn footprint_box(c: &pcb::Component) -> Rect {
+    let mut r = Rect::new(c.placement.at, c.placement.at);
+    for i in &c.footprint.items {
+        match &i.kind {
+            pcb::Kind::Pad(p) => {
+                let half = p.size.x.max(p.size.y) / 2;
+                r = r.union(Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(half));
             }
+            pcb::Kind::Track { a, b, .. } => {
+                r.add(c.placement.apply(*a));
+                r.add(c.placement.apply(*b));
+            }
+            _ => {}
         }
     }
-    extent
+    r
+}
+
+/// The corners of a board text's box. Outline fonts are taken as one text height a character.
+fn text_corners(t: &pcb::Text) -> [Point; 4] {
+    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing()) as f64 } else { t.height as f64 * t.text.chars().count() as f64 };
+    let len = wide * if t.mirror { -1.0 } else { 1.0 };
+    let (s, c) = t.angle.to_radians().sin_cos();
+    let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
+    let above = |h: i64| coppercraft_model::geom::pt((-(h as f64) * s).round() as i64, (h as f64 * c).round() as i64);
+    let (up, low) = (above(t.height), above(if t.font.is_stroke() { -coppercraft_model::stroke_font::depth(&t.text, t.height) } else { 0 }));
+    [t.at + low, t.at + along + low, t.at + up, t.at + along + up]
+}
+
+/// The area a board drawing covers: its outline plus its parts, free tracks and text, and its tables.
+pub fn board_extent(b: &pcb::Board) -> Rect {
+    let mut r: Rect = outline_points(b).into_iter().collect();
+    for c in &b.components {
+        let fb = footprint_box(c);
+        if fb.is_empty() {
+            r.add(c.placement.at);
+        } else {
+            r.add(fb.min);
+            r.add(fb.max);
+        }
+    }
+    // Free tracks and text (dimensions and notes reach past the board), and the drill and layer
+    // stack tables.
+    let tables = coppercraft_shapes::table::board_kinds(b);
+    for k in b.items.iter().map(|i| &i.kind).chain(&tables) {
+        match k {
+            pcb::Kind::Track { a, b, .. } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            pcb::Kind::Text(t) => text_corners(t).into_iter().for_each(|p| r.add(p)),
+            _ => {}
+        }
+    }
+    r
+}
+
+/// The area of the board itself: its outline, or all that is on it when it has none.
+pub fn outline_extent(b: &pcb::Board) -> Rect {
+    let r: Rect = outline_points(b).into_iter().collect();
+    if r.is_empty() { board_extent(b) } else { r }
 }
 
 /// Which layers to draw: `None` for the default set.
@@ -315,3 +362,19 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
 }
 
 // ---- schematic
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_extent_without_an_outline_holds_its_free_text() {
+        let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(5_000_000, 2_000_000), text: "NOTE".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+        let item = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Text(text.clone()) };
+        let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
+        let extent = board_extent(&board);
+        let strokes = coppercraft_shapes::font::board_text(&text);
+        assert!(!strokes.is_empty());
+        assert!(strokes.into_iter().flat_map(|(a, b)| [a, b]).all(|p| extent.contains(p)), "{extent:?} must hold the free text");
+    }
+}

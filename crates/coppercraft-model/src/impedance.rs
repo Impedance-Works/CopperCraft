@@ -472,6 +472,11 @@ pub fn sources(rule: &Rule, stack: &LayerStack, profiles: &[ImpedanceProfile]) -
     signal_layers(stack).into_iter().map(|(_, l)| (l, of(l))).collect()
 }
 
+/// A profile name not yet on the board: `base`, then `base 2`, `base 3`...
+pub fn fresh_name(profiles: &[ImpedanceProfile], base: &str) -> String {
+    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| !profiles.iter().any(|p| p.name.eq_ignore_ascii_case(n))).unwrap_or_default()
+}
+
 /// Parse a target such as `50`, `"90R"`, `"90 ohm"` or `"100Ω"`.
 pub fn parse_target(s: &str) -> Option<f64> {
     let t = s.trim().to_ascii_lowercase();

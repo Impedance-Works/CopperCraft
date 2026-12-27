@@ -251,6 +251,11 @@ values!(
         entries: i64 = "RELIEFENTRIES",
         angle: f64 = "POLYGONRELIEFANGLE",
         air_gap: Length = "AIRGAPWIDTH",
+        // Ours: the check asks for this many spokes, where the pour makes `entries`.
+        min_entries: i64 = "MINIMUMENTRIES",
+        // Ours: it holds even where the pour itself says how pads join. What it leaves out is as
+        // the pour says.
+        over_pour: bool = "OVERPOUR",
     }
 );
 
@@ -340,6 +345,8 @@ values!(
         vertical_gap: Length = "VERTICALGAP",
         check_mode: String = "COLLISIONCHECKMODE",
         show_distances: bool = "SHOWDISTANCES",
+        // Ours: FALSE compares courtyards as they are drawn, and neither 3D bodies nor parts without one.
+        bodies: bool = "CHECKBODIES",
     }
 );
 values!(Height { min: Length = "MINHEIGHT", max: Length = "MAXHEIGHT", preferred: Length = "PREFHEIGHT" });

@@ -316,11 +316,11 @@ fn pouring_together_gives_what_pouring_one_at_a_time_gives_at_any_thread_count()
     }
     for threads in [1, 2, 7] {
         let mut many = b.clone();
-        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap(), pour_ids(&b));
+        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, Some(threads)).unwrap(), pour_ids(&b));
         assert!(poured(&many) == poured(&one), "{threads} threads gave other fills");
         assert_eq!(stale(&many), []);
         // Over fills that are already there, too.
-        repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap();
+        repour_on(&mut many, &pour_ids(&b), &s, false, Some(threads)).unwrap();
         assert!(poured(&many) == poured(&one), "{threads} threads gave other fills the second time");
     }
 }
@@ -700,6 +700,38 @@ fn add_via(b: &mut Board, x: f64, net: u32) {
     b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
 }
 
+/// Copper of either net stays whole on a layer a blind via does not reach.
+#[test]
+fn a_blind_via_cuts_only_the_layers_it_is_drilled_through() {
+    // A drill of the pour's own net is never cut out of it, so only another net tells the two apart.
+    for (net, to, whole) in [(0, 1, true), (1, 1, true), (1, 2, false)] {
+        let mut b = plane_board();
+        // Top, an inner signal layer, the plane, bottom: the plane is third.
+        let mut inner = b.stack.layers[0].clone();
+        inner.layer = Some(Layer::Copper(1));
+        b.stack.layers.insert(1, inner);
+        let plane = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        let bottom = add_pour(&mut b, Layer::Copper(2), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, net);
+        let mut at = pt(0, 0);
+        if let Kind::Via(v) = &mut b.items.last_mut().unwrap().kind {
+            at = v.at;
+            v.to = if to == 1 { Layer::Copper(1) } else { Layer::Copper(2) };
+        }
+        // Nothing joins the pours, so none of their copper may go as an island.
+        for it in b.items.iter_mut() {
+            if let Kind::Pour(p) = &mut it.kind {
+                p.remove_islands = false;
+            }
+        }
+        repour_all(&mut b).unwrap();
+        for id in [plane, bottom] {
+            // The centre of the drill: bare where the via is drilled, copper where it is not.
+            assert_eq!(inside(stored(&b, id), at), whole, "net {net}, to {to}, {id:?}");
+        }
+    }
+}
+
 /// A split of a plane belongs to its own net whichever pour fills first: the plane around it stays
 /// out of the split and never touches the split net's holes, by relief or directly.
 #[test]
@@ -877,6 +909,23 @@ fn a_polygon_rule_joins_through_hole_pads_smd_pads_and_vias_apart() {
     assert_eq!(joined("All", 0.1, &[("CONNECTSTYLE", "Relief")]), [false, false, true], "one value for the whole board leaves vias direct");
 }
 
+/// A rule with `OVERPOUR` is a pad's own word, as in KiCad: it goes before the pour's setting,
+/// which decides what the rule leaves open.
+#[test]
+fn a_rule_over_the_pour_goes_before_its_own_setting() {
+    let relief = PourConnect::Relief { spokes: 4, angle: 0.0, width: mm(0.3), air_gap: mm(0.3) };
+    let pour = |pads| coppercraft_model::pcb::PourSettings { pads: Some(pads), ..Default::default() };
+    let joins = |values: &[(&str, &str)], pads| {
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Pad", 1);
+        values.iter().for_each(|(k, v)| r.set(k, *v));
+        matches!(polygon_connection(&Settings::default().with_pour(&pour(pads)), &pour(pads), Some(&r), coppercraft_model::rules::values::Joins::Pad), Connect::Direct)
+    };
+    assert!(!joins(&[("CONNECTSTYLE", "Direct")], relief));
+    assert!(joins(&[("CONNECTSTYLE", "Direct"), ("OVERPOUR", "TRUE")], relief));
+    assert!(!joins(&[("CONNECTSTYLE", "Relief"), ("OVERPOUR", "TRUE")], PourConnect::Direct));
+    assert!(joins(&[("AIRGAPWIDTH", "0.5mm"), ("OVERPOUR", "TRUE")], PourConnect::Direct));
+}
+
 /// A plane rule for a net class reaches a hole through its net's class, so putting the net in
 /// the class makes the plane out of date. A class no plane rule names does not.
 #[test]
@@ -957,4 +1006,41 @@ fn a_partial_refill_keeps_to_the_values_for_vias() {
             assert_eq!(stale(&b), [], "{via:?} {net:?}");
         }
     }
+}
+
+/// Traced artwork and halftone dots, whose rings are all edges far shorter than the clearance.
+#[test]
+fn dense_artwork_is_poured_round_quickly() {
+    let mut b = Board::default();
+    let dot = |x: i64, y: i64, r: f64, n: i32| (0..n).map(|i| {
+        let a = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+        let r = r + r * 0.3 * (5.0 * a).sin() + f64::from(i % 3) * 200.0;
+        pt(x + (r * a.cos()) as i64, y + (r * a.sin()) as i64)
+    }).collect::<Vec<_>>();
+    let art = |b: &mut Board, outline: Vec<Point>| {
+        let id = next_id(b);
+        b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: outline.into(), holes: vec![] }, kind: RegionKind::Copper } }.into());
+    };
+    for i in 0..60 {
+        for j in 0..60 {
+            art(&mut b, dot(i * 250_000, j * 250_000, 80_000.0, 200));
+        }
+    }
+    art(&mut b, dot(20_000_000, 7_000_000, 1_000_000.0, 16_000));
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(-2_000_000, -2_000_000), pt(24_000_000, 17_000_000));
+    b.items.iter_mut().for_each(|i| if let Kind::Pour(p) = &mut i.kind { p.remove_islands = false });
+    let s = Settings::from_board(&b);
+    let t = std::time::Instant::now();
+    let fill = pour(&b, id, &s).unwrap();
+    println!("dense artwork: {:?}, {} pieces", t.elapsed(), fill.len());
+    let least = f64::from(s.clearance as i32);
+    let ends = edges(&fill);
+    for c in flat::flatten(&b, 5_000).iter().filter(|c| matches!(&c.geo, Geo::Poly(_)) && c.item != b.items.iter().position(|i| i.id == id)).step_by(7) {
+        let Geo::Poly(rings) = &c.geo else { continue };
+        for p in rings[0].iter().step_by(5) {
+            assert!(ends.iter().all(|(a, b)| coppercraft_geom::distance_to_segment(*p, *a, *b) >= least), "too close at {p:?}");
+        }
+    }
+    assert!(inside(&fill, pt(-1_500_000, 0)));
+    assert!(!inside(&fill, pt(7_625_000, 7_625_000)));
 }

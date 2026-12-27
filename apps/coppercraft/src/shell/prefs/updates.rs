@@ -1,5 +1,5 @@
-//! Preferences > General > Updates: the channel, this version, and what is known about a newer one
-//! (docs/mockups/updates). The channel is a setting like the others, used from OK or Apply on.
+//! Preferences > General > Updates: the channel, this version, and what is known about a newer one.
+//! The channel is a setting like the others, used from OK or Apply on.
 
 use super::super::Shell;
 use super::super::dialog::{button, either_or, main_button};

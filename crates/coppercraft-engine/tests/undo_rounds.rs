@@ -55,8 +55,20 @@ fn aim(s: &Session, r: &mut Rng, v: &mut Value) {
 
 type State = (Project, Vec<coppercraft_parts::Part>);
 
+/// The design as it is, without the change orders that were undone: those stay in the history.
 fn state(s: &Session) -> State {
-    (s.project.clone(), s.editing.clone())
+    let mut project = s.project.clone();
+    if project.change_orders.iter().any(|o| o.undone) {
+        project.change_orders.retain(|o| !o.undone);
+    }
+    (project, s.editing.clone())
+}
+
+/// The first lines that differ, so that a failure says what an undo left behind.
+fn apart(now: &State, want: &State) -> String {
+    let (now, want) = (format!("{now:#?}"), format!("{want:#?}"));
+    let lines: Vec<_> = now.lines().zip(want.lines()).enumerate().filter(|(_, (a, b))| a != b).take(8).map(|(n, (a, b))| format!("  {n}: {} instead of {}", a.trim(), b.trim())).collect();
+    format!("{} lines instead of {}\n{}", now.lines().count(), want.lines().count(), lines.join("\n"))
 }
 
 #[test]
@@ -92,7 +104,7 @@ fn every_edit_undoes_and_redoes_exactly() {
             ran.insert(c.id);
             assert_eq!(s.history().0.len(), trail.len(), "{}", at("one edit is one undo step"));
             s.undo();
-            assert!(state(&s) == *before, "{}", at("undo does not give the design from before"));
+            assert!(state(&s) == *before, "{}\n{}", at("undo does not give the design from before"), apart(&state(&s), before));
             // One in three stays undone, so later edits also start from an undone design.
             if r.below(3) == 0 { continue }
             s.redo();

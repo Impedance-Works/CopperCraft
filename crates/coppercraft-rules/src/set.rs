@@ -36,11 +36,6 @@ impl RuleSet {
         RuleSet { rules }
     }
 
-    /// From PcbDoc Rules6 records (each given as its ordered pairs).
-    pub fn from_records<'a>(records: impl IntoIterator<Item = &'a [(String, String)]>) -> RuleSet {
-        RuleSet { rules: records.into_iter().map(Rule::from_props).collect() }
-    }
-
     pub fn from_rul(f: &RulFile) -> RuleSet {
         RuleSet { rules: f.rules().cloned().collect() }
     }
@@ -207,6 +202,7 @@ impl RuleSet {
                 entries: Some(4),
                 angle: Some(90.0),
                 air_gap: Some(mil(10)),
+                ..Default::default()
             })),
         );
         let testpoint = || {
@@ -284,6 +280,7 @@ impl RuleSet {
                 vertical_gap: Some(mil(10)),
                 check_mode: Some("FullCheck".into()),
                 show_distances: Some(false),
+                ..Default::default()
             })),
         );
         add(

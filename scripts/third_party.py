@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """python3 scripts/third_party.py <folder> [target...]
 
-Writes THIRD-PARTY.txt, which every installer must carry: the licence of each crate, font and other
-part in the program that is not ours. Name the targets the program was built for, or leave them out
-for all. Fails if something in the program has no licence."""
+Writes what every installer must carry: LICENSE.txt and COPYRIGHT.txt, which are ours, and
+THIRD-PARTY.txt, the licence of each crate, font and other part in the program that is not ours.
+Name the targets the program was built for, or leave them out for all. Fails if something in the
+program has no licence."""
 import html, json, os, re, subprocess, sys
 from pathlib import Path
 
@@ -106,8 +107,8 @@ def notices(packages, extra):
 
     rule = "\n\n" + "=" * 80 + "\n"
     listing = "\n".join(f"{p['name']} {p['version']}  ({p['license']})  {p['repository'] or ''}".rstrip() for p in packages)
-    head = ("Other people's work in CopperCraft\n\nCopperCraft is built with the software and fonts below, which keep "
-            "their own licences.\nThank you to everyone who made them.\n\n"
+    head = ("Other people's work in CopperCraft\n\nCopperCraft is under the GNU General Public License, version 3 or later. "
+            "It is built with the\nsoftware and fonts below, which keep their own licences. Thank you to everyone who made them.\n\n"
             + listing + "\n" + "\n".join(name for name, _ in extra))
     return rule.join([head] + ["\n".join(texts[k][1]) + "\n" + "-" * 80 + "\n" + texts[k][0] for k in order]) + "\n"
 
@@ -119,7 +120,7 @@ def fonts(folders):
         for font in sorted(p for p in folder.rglob("*") if p.suffix.lower() in FONT):
             if {"tests", "examples", "benches"} & set(font.relative_to(folder).parts):
                 continue
-            beside = [font.with_name(FONT_LICENCE[font.name])] if font.name in FONT_LICENCE else sorted(font.parent.glob(font.stem.rsplit("-", 1)[0] + "*.txt"))
+            beside = [font.with_name(FONT_LICENCE[font.name])] if font.name in FONT_LICENCE else sorted(font.parent.glob(font.stem.rsplit("-", 1)[0] + "-*.txt"))
             if not beside or not beside[0].is_file():
                 raise SystemExit(f"{font.name} has no licence beside it")
             for text in map(read, beside):
@@ -153,6 +154,9 @@ def main(folder, *targets):
         raise SystemExit("cargo named no dependencies")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    # GitHub does not recognise the GPL when a file beside LICENSE is called COPYRIGHT, so ours is NOTICE.
+    for name, ours in ("LICENSE", "LICENSE"), ("COPYRIGHT", "NOTICE"):
+        (folder / f"{name}.txt").write_bytes((ROOT / ours).read_bytes())
     (folder / "THIRD-PARTY.txt").write_text(notices(packages, extras(packages, targets)), encoding="utf-8")
     print(f"licences of {len(packages)} crates written to {folder}")
 

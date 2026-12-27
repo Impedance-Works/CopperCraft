@@ -114,13 +114,6 @@ fn outline_shape(b: &pcb::Board) -> Shapes {
     geo::minus(&geo::union(&edge), &geo::union(&cut))
 }
 
-/// Laminate silhouette for the view shown while the detailed surface is being built.
-pub(crate) fn preview_mesh(b: &pcb::Board, thickness: f64) -> Mesh {
-    let mut mesh = Builder::default();
-    mesh.display_prism(&outline_shape(b), 0.0, thickness);
-    mesh.mesh
-}
-
 /// The contours a primitive covers on its layer, `grow` wider all round.
 fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
     let g = grow as f64;

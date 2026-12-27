@@ -234,9 +234,9 @@ impl Shell {
 
 /// What the import could not hold, and what to do.
 fn copper(ui: &mut egui::Ui, held: &[String]) {
-    ui.label("Nothing was written yet. The Altium import could not hold these, so the copper or holes would be wrong:");
+    ui.label("Nothing was written yet. The import could not hold these, so the copper or holes would be wrong:");
     held.iter().for_each(|w| problem(ui, w));
-    ui.label("Make these files in Altium, from the original project.");
+    ui.label("Make these files in Altium or KiCad, from the original project.");
 }
 
 /// One thing that is wrong, with its red mark.

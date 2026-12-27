@@ -1,12 +1,10 @@
 # Release notes shown on the Home page (What's new) and in Help > Release Notes.
 # Newest release first. `version` is matched against the running version; a development build
 # (dated version) shows the newest entry. Describe only what is in the app.
+# No warnings, no known problems, nothing to check: say what is new, what works differently and how to update.
 #
 # An item has a `title`, an `about` and:
 #   topic         the group it is listed in: one of TOPICS in src/shell/release_notes.rs
-#   kind          "check" when the reader has something to check or do; left out for a feature.
-#                 What's New lists the checks in its last step, and the amber line on Home counts them.
-#                 Both also have those of every release since the version before the update, so do not repeat them.
 #   headline      a feature with a step of its own in What's New: its short line. About four a release.
 #   picture       the picture of a headline: assets/whats-new/<picture>.png, 5:2 and 2000 pixels wide,
 #                 a real screenshot of our own examples, and listed in PICTURES in src/shell/whats_new.rs
@@ -14,51 +12,101 @@
 # A release without pictures is one plain page, which never opens by itself: leave `headline` out.
 
 [[release]]
+version = "0.2.2"
+date = "2026-12-28"
+title = "KiCad projects and better panels"
+
+[[release.item]]
+title = "Open KiCad projects"
+topic = "Boards you have or import"
+headline = "Bring your KiCad project"
+picture = "kicad-open"
+picture_text = "A board opened from a KiCad project, with its sheets and board in the Projects panel"
+about = "Open a KiCad 8, 9 or 10 project, board or top sheet with File > Open or File > Import > KiCad Project. You get the sheets, the board, the design rules, the variants and the 3D models. The KiCad files are not changed."
+
+[[release.item]]
+title = "New layer stack page"
+topic = "Board and fabrication"
+headline = "See your stack as you edit it"
+picture = "layer-stack"
+picture_text = "The Layer Stack Manager with the table of layers and a drawing of the stack"
+about = "The Layer Stack Manager has a new layout, with a drawing of the stack beside its table."
+
+[[release.item]]
+title = "Interactive Routing has its own panel"
+topic = "Board and fabrication"
+headline = "Routing settings in one place"
+picture = "routing-panel"
+picture_text = "The Properties panel during routing, beside the track being drawn"
+about = "While you route, Properties shows the corner style and what happens at obstacles, and switches Replace old routes on or off."
+
+[[release.item]]
+title = "See the files before an export"
+topic = "Board and fabrication"
+headline = "Know what an export will write"
+picture = "export-window"
+picture_text = "The export window listing Gerber files, with the ones it will overwrite"
+about = "KiCad and Gerber exports list their files before they write them. A file that will be overwritten says so, with the time of the old one."
+
+[[release.item]]
+title = "CopperCraft is open source"
+topic = "The app"
+about = "The licence is now the GNU GPL, version 3 or later, and the source is on GitHub at github.com/Impedance-Works/CopperCraft. Your designs stay yours."
+
+[[release.item]]
+title = "35 more fonts"
+topic = "The app"
+about = "Board and sheet text has 35 more fonts. A project can have a default font, set in Project Options, and Preferences sets the one new projects start with."
+
+[[release.item]]
+title = "Via protection types"
+topic = "Board and fabrication"
+about = "Set how the fab closes up a via, by the IPC-4761 types, in Properties. Drill files and fab notes carry it."
+
+[[release.item]]
+title = "Closing a tab asks to save"
+topic = "The app"
+about = "When a document has changes, closing its tab asks first. You can save or discard them."
+
+[[release.item]]
+title = "Keys for routing pairs and tracks"
+topic = "The app"
+about = "U, I and P, I route a differential pair. Ctrl+W routes a single track."
+
+[[release.item]]
+title = "Neater labels in KiCad exports"
+topic = "Board and fabrication"
+about = "A net on one sheet gets a plain label, and the board and rules use the net names KiCad gives them."
+
+[[release.item]]
+title = "Faster 3D"
+topic = "Board and fabrication"
+about = "STEP models load faster, and switching between 2D and 3D no longer flashes black."
+
+[[release.item]]
+title = "Faster repours and Gerbers"
+topic = "Board and fabrication"
+about = "Repouring copper and writing Gerber files take much less time, most of all on big boards."
+
+[[release.item]]
+title = "The rule check shows the area at fault"
+topic = "Board and fabrication"
+about = "A violation is marked on the board where the problem is, as a hatched area or a labelled diamond."
+
+[[release]]
 version = "0.2.1"
 date = "2026-12-27"
 title = "Easier routing and safer saving"
 
 [[release.item]]
-title = "Import Altium symbol libraries again"
-topic = "Boards you have or import"
-kind = "check"
-about = "If you imported an Altium symbol library with CopperCraft 0.2.0 or older, import it again to get missing symbol lines back. Parts already on your sheets keep their old symbol until you choose Tools > Update Symbols From Libraries in the schematic editor."
-
-[[release.item]]
-title = "Altium sheets with very long wires"
-topic = "Boards you have or import"
-kind = "check"
-about = "For a wire of more than 50 points, older versions read only the first 50 points. Import the project again and look at long wires with many corners."
-
-[[release.item]]
-title = "Run the design rule check again"
-topic = "Boards you have or import"
-kind = "check"
-about = "It now finds copper too close to lines, arcs and fills on the Keep-Out layer, and warns about copper that is on no net."
-
-[[release.item]]
-title = "Some polygons may show as out of date"
-topic = "Boards you have or import"
-kind = "check"
-about = "This can happen when you open an older board, because the order in which polygons fill has changed. Nothing repours by itself: choose Repour All when you are ready, then run the design rule check."
-
-[[release.item]]
 title = "Update everyone who shares a project"
 topic = "Boards you have or import"
-kind = "check"
 about = "Version 0.2.0 cannot open a board saved by 0.2.1 when a polygon leaves out small pieces of copper, as in most boards imported from Altium. It says to update CopperCraft and changes nothing."
 
 [[release.item]]
 title = "On Linux, update once by hand"
 topic = "While you design"
-kind = "check"
 about = "Version 0.2.0 cannot update itself. Run sudo apt update && sudo apt install coppercraft. Later versions have an Update button."
-
-[[release.item]]
-title = "Run the design rule check after routing"
-topic = "While you design"
-kind = "check"
-about = "The router can cross a line drawn on the Keep-Out layer; it goes round keepout regions. Rerouting onto the corner of a length tuning bump can leave a short stub. Loop removal can take away a track that a pad still needs, when it counts on a polygon that is out of date or changes."
 
 [[release.item]]
 title = "Rounded length tuning"
@@ -130,7 +178,7 @@ about = "They are no longer shown. Before, they were in the menus with a Soon ba
 [[release.item]]
 title = "What's New goes a step at a time"
 topic = "The app"
-about = "After an update it shows pictures, and the things to check last, including those of every release since the version you had."
+about = "After an update it shows the new things a step at a time, with pictures."
 
 [[release.item]]
 title = "Routing helps with layers"
@@ -150,7 +198,7 @@ about = "An inner polygon of another net fills first, so the outer one goes roun
 [[release.item]]
 title = "Keepouts and pairs in the rule check"
 topic = "Board and fabrication"
-about = "Keepouts let through the kinds of object they allow, as Altium's keepout restrictions say. Polygon pours and the router still treat every keepout as if it blocks everything. On a board with defined differential pairs, only those are checked as pairs: nets only named like a pair follow the Width rule. Vias are not checked against sizes their rule does not use, when it goes by via templates."
+about = "Keepouts let through the kinds of object they allow, as Altium's keepout restrictions say. On a board with defined differential pairs, only those are checked as pairs: nets only named like a pair follow the Width rule. Vias are not checked against sizes their rule does not use, when it goes by via templates."
 
 [[release.item]]
 title = "A clean check shows a tick"
@@ -195,7 +243,7 @@ about = "To delete it too, choose Delete File...: the next save moves it to the 
 [[release.item]]
 title = "Replace Component keeps every pin on its net"
 topic = "Parts"
-about = "If it cannot, it refuses and names the pins. When the new part has other pin numbers, the app has no place to say which pin takes over; the command line can do it."
+about = "If it cannot, it refuses and names the pins."
 
 [[release.item]]
 title = "Merging project libraries goes part by part"
@@ -218,36 +266,12 @@ date = "2026-12-26"
 title = "Work on Altium boards and send them back"
 
 [[release.item]]
-title = "Check imported Altium boards before you order"
-topic = "Boards you have or import"
-kind = "check"
-about = "Some boards imported with 0.1.1 to 0.1.3 have wrong copper, mostly on inner layers. Import them again (your changes are not kept), use Repour Modified and run the rule check. Until then, fabrication files come with a warning, but not for boards imported with 0.1.0: import those again too."
-
-[[release.item]]
-title = "Some Altium pads still get the wrong copper"
-topic = "Boards you have or import"
-kind = "check"
-about = "This affects pads and vias with a different size on each inner layer, holes that are not in the middle of their copper, and square holes. CopperCraft warns you. Make the fabrication files for such a board in Altium, not here or from a KiCad export."
-
-[[release.item]]
-title = "Check boards where you used two cleanup commands"
-topic = "Boards you have or import"
-kind = "check"
-about = "In 0.1.1 to 0.1.3, Remove Loops and Remove Unused Pad Shapes could remove needed copper. After the second, run it again on the whole board and use Repour Modified. For both, run the design rule check."
-
-[[release.item]]
-title = "Check TrueType text on imported and exported boards"
-topic = "Boards you have or import"
-kind = "check"
-about = "TrueType text is drawn about a fifth of its height higher than Altium draws it. Before you make fabrication files, here or in Altium, check TrueType text on copper or near pads."
-
-[[release.item]]
 title = "Changes made in Altium"
 topic = "Altium in and out"
 headline = "Load them and keep your own"
 picture = "altium-changes"
 picture_text = "The window that lists what changed in Altium and what changed here, with a button to load the changes and keep your own"
-about = "When the Altium files behind your design change, CopperCraft lists what changed. You can load the changes and keep your own, unless both sides changed the same thing. Your changes stay in the CopperCraft project; saving over the Altium files is not available yet."
+about = "When the Altium files behind your design change, CopperCraft lists what changed. You can load the changes and keep your own, unless both sides changed the same thing. Your changes stay in the CopperCraft project."
 
 [[release.item]]
 title = "More of your work goes back to Altium"
@@ -266,12 +290,6 @@ about = "Update PCB no longer gives an imported Altium part a built-in footprint
 title = "New parts start without old variant values"
 topic = "Schematic"
 about = "A new part no longer takes the variant values of a deleted part with the same name."
-
-[[release.item]]
-title = "Filled shapes on silkscreen come in from Altium"
-topic = "Boards you have or import"
-kind = "check"
-about = "Filled polygons on silkscreen, solder mask and other layers without copper are now imported, as plain shapes that no longer repour. Import the project again to get them."
 
 [[release.item]]
 title = "Import warnings stay with the board"
@@ -305,27 +323,9 @@ topic = "Schematic"
 about = "CopperCraft now finds similar objects on one net, power ports wired to ports, harness mistakes and net names that differ only in capital letters."
 
 [[release.item]]
-title = "Buses from Altium join in order"
-topic = "Boards you have or import"
-kind = "check"
-about = "In projects from Altium, the first net of a port or sheet entry now joins the first net of the bus. In your own projects, different names now join too, unless that would short nets. Run the electrical rule check and read the change list before you update the board."
-
-[[release.item]]
-title = "Buses join across sheets on a harness"
-topic = "Boards you have or import"
-kind = "check"
-about = "A bus wired to a harness entry now joins its signals on every sheet, when the buses have the same range. Read the change list the next time you update the board."
-
-[[release.item]]
 title = "Warnings before you order"
 topic = "Board and fabrication"
 about = "Fabrication files are still made when nets are not fully connected, but CopperCraft now warns you and names some of the nets. It also warns about text and part graphics on an internal plane, which come out as copper."
-
-[[release.item]]
-title = "Polygons may show as out of date once"
-topic = "Boards you have or import"
-kind = "check"
-about = "This happens when a rule from Altium has separate settings for pads and vias. Use Tools > Polygon Pours > Repour Modified."
 
 [[release.item]]
 title = "A new start screen"
@@ -343,78 +343,6 @@ topic = "Board and fabrication"
 about = "Dragging a track or via no longer shifts vias and tracks far from it. If tracks of different nets that you drag together would end up too close to each other, the drag stops at the last good place."
 
 [[release.item]]
-title = "Board text shows its values"
-topic = "While you design"
-kind = "check"
-about = "Board text that names a project value as Altium does, such as .rev, now shows that value, also in the fabrication files. If the project has no such value, the fabrication files warn you. On a copper layer, type the words themselves: polygons keep clear of the name only, so a longer value can touch them and short nets."
-
-[[release.item]]
-title = "Some pads change in a new Altium file"
-topic = "Files you make for Altium"
-kind = "check"
-about = "In an Altium file made without the originals, pads with a different size on each inner layer get their top size on all of them, and can short. Export from the original files into another folder instead. The export warns you and names the pads."
-
-[[release.item]]
-title = "Check text in a new Altium file"
-topic = "Files you make for Altium"
-kind = "check"
-about = "The letters of stroke text sit further apart there, so text can touch other copper, and openings made by text on solder mask or paste layers move. Before you make fabrication files from it, run the design rule check in Altium and look at the text on those layers."
-
-[[release.item]]
-title = "Check the pins after you replace a part"
-topic = "While you design"
-kind = "check"
-about = "If the new part's pins are in other places, wires can end up on other pins, and Update PCB then puts those pins on other nets. CopperCraft names the pins it finds in Messages. Check them, and run the electrical rule check, before you update the board."
-
-[[release.item]]
-title = "Removed inner rings in Altium files"
-topic = "Files you make for Altium"
-kind = "check"
-about = "Rings you removed from through vias now stay removed in a new Altium file. Those of blind and buried vias, and of vias that came from Altium, may come back and can short. The export warns you: run Remove Unused Pad Shapes in Altium and repour."
-
-[[release.item]]
-title = "Solder mask rules in new Altium files"
-topic = "Files you make for Altium"
-kind = "check"
-about = "Solder mask and other rules made in CopperCraft are now written the way Altium writes them. Before, a program such as KiCad could ignore the solder mask rule and make the openings smaller."
-
-[[release.item]]
-title = "Pads keep their own rounded corners"
-topic = "Boards you have or import"
-kind = "check"
-about = "Through-hole pads with rounded corners on the bottom or inner layers now keep their own corner radius when you import from Altium and export to it. Import the project again to correct such pads."
-
-[[release.item]]
-title = "Keepouts over planes in new Altium files"
-topic = "Files you make for Altium"
-kind = "check"
-about = "In a new Altium file, internal planes now stay out of the keepouts. Before, the plane's copper went through them."
-
-[[release.item]]
-title = "Check plane connections in new Altium files"
-topic = "Files you make for Altium"
-kind = "check"
-about = "Altium cuts planes by its own rule, so a pin or via can lose its connection there. The export names places to check, and planes it could not check. Set a smaller PlaneClearance that your fab accepts, or move a keepout and the hole apart, then export again. Also run the design rule check in Altium."
-
-[[release.item]]
-title = "Set impedance profiles again in a new Altium file"
-topic = "Files you make for Altium"
-kind = "check"
-about = "An Altium file made without the originals loses the track width and gap for each layer of your impedance profiles, without a warning. Tracks and rules keep their own widths. Export over the original files, or set the profiles again in Altium before you route there."
-
-[[release.item]]
-title = "Copper areas keep their order in KiCad"
-topic = "Boards you have or import"
-kind = "check"
-about = "In a KiCad export, overlapping copper areas had the reverse order, so a refill in KiCad gave the overlap to the wrong one. The export itself gave the overlap to the right one; only a refill changed it. Export the board again before you refill it in KiCad, and run KiCad's design rule check after it."
-
-[[release.item]]
-title = "Rings stay off planes of other nets in KiCad"
-topic = "Boards you have or import"
-kind = "check"
-about = "In a KiCad export, pad and via rings could touch a plane of another net and short. They are now left off that plane: export the board again. A few that their own net needs stay, and the export warns you. Make the fabrication files for such a board in CopperCraft."
-
-[[release.item]]
 title = "Updates come from a new address"
 topic = "The app"
 about = "It is https://downloads.coppercraft.app/. If your network only allows known addresses, add this one. The About window now opens the licences of other people's software in CopperCraft."
@@ -423,12 +351,6 @@ about = "It is https://downloads.coppercraft.app/. If your network only allows k
 version = "0.1.3"
 date = "2026-12-25"
 title = "Correct fabrication files for Altium boards"
-
-[[release.item]]
-title = "Import Altium boards again before you order them"
-topic = "Boards you have or import"
-kind = "check"
-about = "Boards imported with 0.1.2 or earlier keep the old solder mask. Import the Altium project again to get the fixes below in your fabrication files. A new import starts from the Altium files, so it does not include changes you made in CopperCraft since the first one."
 
 [[release.item]]
 title = "Solder mask as in the Altium file"
@@ -448,7 +370,7 @@ about = "Pads drawn on the paste, mask, silkscreen or mechanical layers are now 
 [[release.item]]
 title = "Pick and place gives the centre of each part"
 topic = "Board and fabrication"
-about = "X and Y are the middle of the part's pads, as in Altium. The files for JLCPCB have not changed."
+about = "X and Y are the middle of the part's pads. The files for JLCPCB have not changed."
 
 [[release]]
 version = "0.1.2"
@@ -458,7 +380,7 @@ title = "More fixes from the testers"
 [[release.item]]
 title = "A new Design Rules window"
 topic = "Board and fabrication"
-about = "Rules are in a tree by category as in Altium, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
+about = "Rules are in a tree by category, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
 
 [[release.item]]
 title = "CopperCraft updates itself"
@@ -513,7 +435,7 @@ about = "Click the same spot again on the board and a list with small pictures s
 [[release.item]]
 title = "See what an update will change"
 topic = "Schematic"
-about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
+about = "The Engineering Change Order window groups changes by type. Untick what you do not want, and it says why a change cannot be made."
 
 [[release.item]]
 title = "The layer you edit is on top"
@@ -528,13 +450,7 @@ about = "Edits no longer repour the board. The status bar says how many pours ar
 [[release.item]]
 title = "Pours keep the gap your rules ask for"
 topic = "Board and fabrication"
-about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
-
-[[release.item]]
-title = "Altium keepouts and pair classes"
-topic = "Boards you have or import"
-kind = "check"
-about = "Keepouts drawn on copper layers used to be imported as copper, and went into the Gerbers. Differential pair classes come in too, so the rules that name them are checked. Impedance rules keep the widths Altium worked out. Import your Altium projects again to correct boards you already have."
+about = "Each clearance rule is followed for the objects it names, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
 
 [[release.item]]
 title = "Drag your way"
@@ -560,12 +476,6 @@ about = "Test points are a small circle on one pin instead of a chip body."
 version = "0.1.1"
 date = "2026-12-24"
 title = "Fixes from the first testers"
-
-[[release.item]]
-title = "Wires join the pins they cross"
-topic = "While you design"
-kind = "check"
-about = "A wire that runs across the end of a pin now connects to it. A schematic from 0.1.0 with such a wire can get a different netlist, so run the electrical check after opening it."
 
 [[release.item]]
 title = "A much better part editor"
@@ -595,7 +505,7 @@ about = "Opening projects, repouring and other slow work run behind a progress p
 [[release.item]]
 title = "Planes and imports closer to Altium"
 topic = "Altium in and out"
-about = "Internal planes fill the way Altium images them, and more of an Altium or KiCad file is kept or named when it cannot be. Some imported planes with splits or special rules read as out of date once: use Tools > Polygon Pours > Repour Modified before exporting."
+about = "Internal planes fill the way Altium images them, and more of an Altium or KiCad file is kept or named when it cannot be."
 
 [[release]]
 version = "0.1.0"

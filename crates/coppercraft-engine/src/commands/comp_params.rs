@@ -100,6 +100,25 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     to_param_text(c, name, l)
 }
 
+/// Show or hide parameter text `name` on `c`, turning automatic labels into an explicit list and
+/// placing a newly shown text clear of other objects. `drawn` is where its automatic labels draw.
+pub(super) fn set_visible(room: &sch::LabelRoom, c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::LabelPlace>), name: &str, visible: bool) {
+    make_explicit(c, drawn);
+    if !visible {
+        if let Some(l) = &mut c.shown {
+            l.retain(|t| !t.name.eq_ignore_ascii_case(name));
+        }
+        return;
+    }
+    if c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(name))) {
+        return;
+    }
+    let t = next_place(room, c, name);
+    if let Some(l) = &mut c.shown {
+        l.push(t);
+    }
+}
+
 const BUILT_IN_HELP: &str = "Designator, Comment, Description and LibReference";
 
 /// Rename parameter `old` of `c` to `new`, with its text on the sheet. False when `c` has no `old`.
@@ -205,17 +224,11 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
                 }
                 placed_by_list(c, &name);
             }
-            make_explicit(c, drawn);
-            let shown_now = c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(&name)));
-            if a.visible == Some(false) {
-                c.shown.as_mut().unwrap().retain(|t| !t.name.eq_ignore_ascii_case(&name));
-            } else {
-                if !shown_now {
-                    let t = next_place(&room, c, &name);
-                    c.shown.as_mut().unwrap().push(t);
-                }
-                let placement = c.placement;
-                let t = c.shown.as_mut().unwrap().iter_mut().find(|t| t.name.eq_ignore_ascii_case(&name)).unwrap();
+            set_visible(&room, c, drawn, &name, a.visible.unwrap_or(true));
+            let placement = c.placement;
+            if a.visible != Some(false)
+                && let Some(t) = c.shown.as_mut().and_then(|l| l.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&name)))
+            {
                 if let Some(b) = a.show_name {
                     t.show_name = b;
                 }

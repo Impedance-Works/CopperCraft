@@ -1,0 +1,134 @@
+name: Tests
+
+# Every test of every package, Clippy and the code health limits, for pull requests and for staging.
+# Pull requests run here from strangers too: keep `pull_request` (never `pull_request_target`),
+# GitHub's own machines, read-only access and no secrets.
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging]
+
+# A newer push replaces the older run.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.96.0
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: '-C link-arg=-fuse-ld=lld'
+
+jobs:
+  tests:
+    name: All tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make room, and set up Rust
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          scripts/ci/gate-tools.sh native
+
+      # Only staging saves, below. A pull request reads what staging saved and cannot change it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &cached |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+          key: tests-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: tests-${{ env.RUSTUP_TOOLCHAIN }}-
+
+      - name: Tests of the scripts
+        run: |
+          python3 -m unittest discover -s scripts/quality
+          python3 -m unittest discover -s scripts/ci
+          python3 -m unittest discover -s scripts/bench
+
+      # KiCad is not installed and there are no private design files, so those comparisons skip.
+      - name: Every test of every package
+        shell: bash
+        env:
+          NO_KICAD: '1'
+        run: scripts/ci/full-tests.sh -- --show-output 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Tests that skipped something
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/skipped_tests.py "$RUNNER_TEMP/tests.log"
+
+      # The test programs are most of the size, and cargo links them again when it needs them.
+      - if: github.event_name == 'push'
+        run: find target/debug/deps -maxdepth 1 -type f -perm -u=x ! -name '*.so' -delete
+
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *cached
+          key: tests-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+
+  clippy:
+    name: Clippy and limits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          scripts/ci/gate-tools.sh native
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &cached_clippy |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+          key: clippy-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: clippy-${{ env.RUSTUP_TOOLCHAIN }}-
+
+      # HEAD^1 is the base branch in a pull request's merge commit, and the previous staging after a merge.
+      - name: Clippy and the other code health limits, which can only go down
+        shell: bash
+        run: |
+          scripts/ci/cargo-retry.sh scripts/quality/clippy.sh clippy.json
+          status=0
+          python3 scripts/quality/quality.py compare --base HEAD^1 --head HEAD --clippy clippy.json --md clippy.md || status=$?
+          test ! -f clippy.md || cat clippy.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Dependencies, when they changed or the request is into main
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "$GITHUB_BASE_REF" != main ] && git diff --quiet HEAD^1 HEAD -- Cargo.lock deny.toml; then
+            echo "Cargo.lock and deny.toml are unchanged: nothing to check."
+          else
+            scripts/ci/dependencies.sh
+          fi
+
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *cached_clippy
+          key: clippy-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}

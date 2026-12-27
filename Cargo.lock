@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bytemuck",
  "coppercraft-3d",
@@ -816,6 +816,7 @@ dependencies = [
  "jiff",
  "muda",
  "objc2-app-kit 0.3.2",
+ "rayon",
  "rfd",
  "rstar",
  "serde",
@@ -833,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-3d"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cad-mesh",
  "cad-values",
@@ -854,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-agent"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nix 0.30.1",
  "serde_json",
@@ -862,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-altium"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cfb",
  "serde_json",
@@ -871,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-altium-import"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-altium",
  "coppercraft-connect",
@@ -891,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-bench"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-engine",
@@ -902,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-engine",
@@ -915,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-commands-reports"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-drc",
@@ -929,7 +930,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-connect"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-model",
  "coppercraft-parts",
@@ -938,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-drc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-engine",
  "coppercraft-geom",
@@ -951,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-3d",
  "coppercraft-altium",
@@ -969,6 +970,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-shapes",
  "coppercraft-vcs",
  "i_overlay",
  "jiff",
@@ -983,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-engine-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-model",
@@ -995,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-geom"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1003,12 +1005,13 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-gerber"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-model",
  "coppercraft-shapes",
  "jiff",
+ "rayon",
  "serde_json",
  "thiserror 2.0.21",
  "zip",
@@ -1016,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-keymap"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1025,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-kicad"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-drc",
@@ -1035,13 +1038,14 @@ dependencies = [
  "coppercraft-parts",
  "coppercraft-pour",
  "coppercraft-shapes",
+ "image",
  "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "coppercraft-mcp"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-3d",
  "coppercraft-engine",
@@ -1055,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-model"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-rules",
@@ -1069,19 +1073,20 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-models"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cad-mesh",
  "cad-values",
  "coppercraft-3d",
  "coppercraft-model",
+ "earcutr",
  "sha2 0.10.9",
  "solidcraft-kernel",
 ]
 
 [[package]]
 name = "coppercraft-outjob"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cad-mesh",
  "coppercraft-3d",
@@ -1102,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-parts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-drc",
  "coppercraft-model",
@@ -1116,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-pour"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-drc",
  "coppercraft-engine",
@@ -1125,12 +1130,13 @@ dependencies = [
  "coppercraft-model",
  "coppercraft-shapes",
  "i_overlay",
+ "rayon",
  "serde_json",
 ]
 
 [[package]]
 name = "coppercraft-render"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-connect",
  "coppercraft-gerber",
@@ -1143,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-route"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-drc",
  "coppercraft-geom",
@@ -1155,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-rules"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-altium",
  "serde",
@@ -1164,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-shapes"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-model",
@@ -1174,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-update"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cc",
  "ed25519-dalek",
@@ -1184,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-vcs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "coppercraft-model",
  "coppercraft-parts",

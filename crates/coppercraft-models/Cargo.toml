@@ -3,9 +3,11 @@ name = "coppercraft-models"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Part 3D models: STEP files read and tessellated with SolidCraft's reader, for the 3D view and the STEP export"
 
 [dependencies]
+earcutr = "0.4"
 coppercraft-3d = { path = "../coppercraft-3d" }
 coppercraft-model = { path = "../coppercraft-model" }
 # SolidCraft's kernel (its STEP reader and mesher) and the mesh type, at the same pinned rev as the UI

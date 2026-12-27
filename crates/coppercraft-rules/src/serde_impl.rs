@@ -106,6 +106,7 @@ impl LegacyRule {
                     entries: Some(i64::from(spokes)),
                     angle: Some(90.0),
                     air_gap: l(air_gap),
+                    ..Default::default()
                 }),
             ),
             LegacyKind::SolderMaskExpansion { expansion } => (RuleKind::SolderMaskExpansion, RuleValues::SolderMaskExpansion(Expansion { expansion: l(expansion) })),

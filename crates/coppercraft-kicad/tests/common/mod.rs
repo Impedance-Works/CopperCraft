@@ -39,7 +39,7 @@ pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0, hidden_net: None,
+        name_size: 0, hidden_net: None, no_connect: false, own_name: None,
     }
 }
 
@@ -80,9 +80,18 @@ pub fn label(id: u64, at: Point, text: &str) -> sch::Item {
     item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }))
 }
 
+/// kicad-cli with a home of its own, so it neither reads nor writes the settings of whoever runs it.
+pub fn cli_command(cli: &Path) -> Command {
+    let home = std::env::temp_dir().join("coppercraft-kicad-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut c = Command::new(cli);
+    c.env("HOME", home);
+    c
+}
+
 /// Run kicad-cli and return its output, panicking on spawn failure only.
 pub fn run(cli: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(cli).args(args).output().expect("spawn kicad-cli")
+    cli_command(cli).args(args).output().expect("spawn kicad-cli")
 }
 
 pub fn out_text(o: &std::process::Output) -> String {
@@ -108,19 +117,20 @@ pub fn netlist(cli: &Path, sch: &Path, out: &Path) -> Vec<(String, Vec<(String, 
         .collect()
 }
 
-/// Run kicad-cli with a deadline; `None` when it did not finish (some installs hang on `sch erc`).
-pub fn run_deadline(cli: &Path, args: &[&str], secs: u64) -> Option<std::process::Output> {
-    use std::process::Stdio;
-    let mut child = Command::new(cli).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn kicad-cli");
+/// KiCad's own electrical check of `sch`. kicad-cli 10 writes the report and then can hang while it
+/// quits, so it is stopped once the report is whole.
+pub fn erc_report(cli: &Path, sch: &Path, out: &Path) -> serde_json::Value {
+    let _ = std::fs::remove_file(out);
+    let args = ["sch", "erc", "--format", "json", "--severity-all", "-o", out.to_str().unwrap(), sch.to_str().unwrap()];
+    let mut child = cli_command(cli).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().expect("spawn kicad-cli");
     let start = std::time::Instant::now();
     loop {
-        if child.try_wait().expect("wait").is_some() {
-            return child.wait_with_output().ok();
-        }
-        if start.elapsed().as_secs() >= secs {
+        let ended = child.try_wait().expect("wait").is_some();
+        let report = std::fs::read_to_string(out).ok().and_then(|t| serde_json::from_str(&t).ok());
+        if report.is_some() || ended || start.elapsed().as_secs() > 120 {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return report.unwrap_or_else(|| panic!("kicad-cli gave no report on {}", sch.display()));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

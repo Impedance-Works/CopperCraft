@@ -1,4 +1,4 @@
-# cargo deny check, run by .ci/workflows/quality.yml
+# cargo deny check, run by scripts/ci/dependencies.sh
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"]
 
@@ -12,16 +12,20 @@ ignore = [
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing, only through pgp" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 on nightly Rust only, only through pgp" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained but has no known fault; skrifa is the replacement" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fixed version yet; we only use it as a client on the user's own session, for file dialogs and accessibility" },
 ]
 
 [licenses]
-# All of these let us ship a closed or open product as long as their notices go with it. OFL and
-# Ubuntu-font cover the fonts built into egui. Ask before adding a copyleft licence (GPL, LGPL, MPL).
+# For what we build with. CopperCraft itself is GPL-3.0-or-later. All of these fit that, and also let us
+# offer it under another licence, as long as their notices go with it (scripts/third_party.py). A GPL,
+# LGPL or MPL dependency could take that second choice away, so ask before adding one. OFL and
+# Ubuntu-font cover the fonts built into egui.
 allow = [
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "ISC", "OFL-1.1",
     "Ubuntu-font-1.0", "Unicode-3.0", "Zlib",
 ]
 confidence-threshold = 0.9
+private = { ignore = true } # our own crates, which are never published to crates.io
 
 [bans]
 multiple-versions = "allow"

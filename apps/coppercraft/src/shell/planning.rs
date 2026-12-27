@@ -70,6 +70,13 @@ pub(super) fn is_on(index: usize) -> bool {
     st().on.contains_key(&index)
 }
 
+/// Turn Board Planning Mode off for every board, when another project replaces the open one.
+pub(super) fn forget() {
+    let mut s = st();
+    s.on.clear();
+    s.name = None;
+}
+
 const BOARD: Color32 = Color32::from_rgb(0x2E, 0x6B, 0x3A);
 const LIT: Color32 = Color32::from_rgb(0x3F, 0x8F, 0x4E);
 const EDGE: Color32 = Color32::from_rgb(0xE8, 0xD4, 0x4D);

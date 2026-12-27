@@ -2,9 +2,10 @@
 
 use super::*;
 
+#[derive(Default)]
 pub(super) struct Uf(pub(super) Vec<usize>);
 impl Uf {
-    fn add(&mut self) -> usize {
+    pub(super) fn add(&mut self) -> usize {
         self.0.push(self.0.len());
         self.0.len() - 1
     }
@@ -47,6 +48,9 @@ pub fn netlist(project: &Project) -> Netlist {
 
 /// The netlist of an expanded design, with sheet indexes into `design.project`.
 pub fn netlist_of(design: &channels::Design) -> Netlist {
+    if net_scope(&design.project) == NetScope::KiCad {
+        return kicad::netlist_of(design);
+    }
     let project = &*design.project;
     let mut psets: Vec<(usize, Vec<coppercraft_model::Param>)> = vec![];
     let mut pset_items: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
@@ -225,46 +229,15 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 uf.join(a, b);
             }
         }
-        // Wire ends, pins, labels and ports onto what they touch, corners onto corners, and
-        // junctions on crossings.
-        let ends = |lines: &[(usize, &[Point])]| -> Vec<(usize, Point)> { lines.iter().flat_map(|(n, l)| [l.first(), l.last()].into_iter().flatten().map(|p| (*n, *p))).collect() };
-        let contacts = Contacts::new(sheet, wires.iter().copied(), &points);
-        let mut join = |a: usize, b: usize, at: Point| {
+        let joints::Joints { contacts, names_net, corner_on_side: sides, wires: is_wire } = joints::on_sheet(sheet, &wires, &points, &junctions, |a, b, at| {
             uf.join(a, b);
             touches.push(ties::Touch { sheet: si, at, a, b });
-        };
-        for (n, e) in ends(&wires) {
-            contacts.touching(n, e, true).into_iter().for_each(|(m, at)| join(n, m, at));
-        }
-        // What is not a net label or a directive, or meets something that is not: it names a net.
-        let mut names_net: HashMap<Point, bool> = HashMap::new();
-        for &(_, p, note) in &points {
-            *names_net.entry(p).or_default() |= !note;
-        }
-        let mut named = vec![];
-        let is_wire: HashSet<usize> = wires.iter().map(|w| w.0).collect();
-        for &(n, p, note) in &points {
-            for (m, at) in contacts.touching(n, p, false) {
-                join(n, m, at);
-                if is_wire.contains(&m) || names_net[&at] {
-                    named.push(p);
-                } else if !note {
-                    named.push(at);
-                }
-            }
-        }
-        names_net.extend(named.into_iter().map(|p| (p, true)));
-        for &j in &junctions {
-            let hit: Vec<usize> = contacts.wires.through(j).collect();
-            hit.windows(2).for_each(|w| join(w[0], w[1], j));
-        }
-        for (n, at, m, part) in contacts.wires.corners() {
-            if part == Part::Side { corner_on_side.push((si, at, n, m)) } else { join(n, m, at) }
-        }
+        });
+        corner_on_side.extend(sides.into_iter().map(|(at, n, m)| (si, at, n, m)));
         wire_nodes.extend(is_wire);
         // Buses join the same way, apart from wires.
         let buses_at = Lines::new(buses.iter().copied());
-        for (n, e) in ends(&buses) {
+        for (n, e) in joints::ends(&buses) {
             buses_at.joined(e, Some(n)).into_iter().for_each(|m| uf.join(n, m));
         }
         // Harness entries: whether each is on a bus, and what that is called.
@@ -539,20 +512,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         out.push(Net { name: unique, pins });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    // One pin number is one piece of metal: a pin shared by every unit of a part can only be on one
-    // net. Parts not numbered yet (`U?`) are different parts.
-    let mut on: BTreeMap<&PinRef, BTreeSet<&str>> = BTreeMap::new();
-    for net in &out {
-        for pin in &net.pins {
-            on.entry(pin).or_default().insert(&net.name);
-        }
-    }
-    for (pin, nets) in on.into_iter().filter(|(p, n)| n.len() > 1 && !p.designator.ends_with('?')) {
-        let first = nets.first().unwrap_or(&"").to_string();
-        let (d, p) = (&pin.designator, &pin.pin);
-        warnings.push(format!("pin {d}.{p} is on {} nets, {}, but it is one pin and the board gives it only one of them; wire it the same on every unit of {d} (if two different parts are both called {d}, rename one)", nets.len(), nets.into_iter().collect::<Vec<_>>().join(" and ")));
-        about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::SplitPin, first));
-    }
+    joints::split_pins(&out, &mut warnings, &mut about);
     about.extend(noted.into_iter().filter_map(|(w, issue, n)| Some((w, (issue, root_name.get(&uf.find(n))?.clone())))));
     let entries = entry_nodes.into_iter().map(|(key, n)| {
         let root = uf.find(n);
@@ -593,14 +553,5 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let mut said = HashSet::new();
         warnings.retain(|w| said.insert(w.clone()));
     }
-    // A drawn sheet's own index holds its first channel.
-    let mut first_channel = BTreeMap::new();
-    for (k, _) in design.instances.iter().enumerate().filter(|(k, i)| *k == i.sheet && !i.suffix.is_empty()) {
-        for item in &project.sheets[k].items {
-            if let Kind::Component(c) = &item.kind && let Some(d) = design.drawn.get(&c.designator) {
-                first_channel.insert(d.clone(), c.designator.clone());
-            }
-        }
-    }
-    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names(), places, unsure, altium_differs }
+    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, bus_directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel: joints::first_channels(design), drawn_names: design.drawn_names(), places, unsure, altium_differs }
 }

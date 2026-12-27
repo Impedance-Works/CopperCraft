@@ -5,8 +5,8 @@ use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive};
 use coppercraft_model::expansion::Expansions;
 use coppercraft_model::geom::{Coord, Polygon};
 use coppercraft_model::outline::fill_ring;
-use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Layer, NetId, RegionKind, Rule, RuleKind, Sides, ViaMask};
-use std::collections::BTreeMap;
+use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Layer, NetId, OwnSettings, RegionKind, Rule, RuleKind, Sides, ViaMask};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where Altium keeps the mask and paste settings of regions, fills, tracks and arcs.
 pub(crate) const OPENINGS: &str = "ExtendedPrimitiveInformation";
@@ -15,7 +15,7 @@ const MODES: [&str; 2] = ["SOLDERMASKEXPANSIONMODE", "PASTEMASKEXPANSIONMODE"];
 
 pub(crate) fn of_via(v: &ap::Via) -> ViaMask {
     let (top, bottom) = v.tented();
-    ViaMask { open: Sides { top: !top, bottom: !bottom }, expansion: (v.mask_from_rule() == Some(false)).then(|| nm(v.mask_expansion().0)) }
+    ViaMask { open: Sides { top: !top, bottom: !bottom }, expansion: (v.mask_from_rule() == Some(false)).then(|| nm(v.mask_expansion().0)), protection: None }
 }
 
 /// What the solder mask settings of `d` have that a board here cannot hold.
@@ -134,6 +134,19 @@ fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
     let of = r.get("PRIMITIVEOBJECTID")?;
     let stream = ["Regions6", "Fills6", "Tracks6", "Arcs6"].into_iter().find(|s| crate::writeback::object_id(s).eq_ignore_ascii_case(&of))?;
     Some((stream, r.get_i64("PRIMITIVEINDEX")?.try_into().ok()?))
+}
+
+/// The free copper tracks of `b`, just read from `d`, that the file has more to say of than a track
+/// here holds: a solder mask or paste opening, being locked, or a union or polygon it is part of.
+pub(crate) fn own_settings(d: &PcbDoc, b: &Board) -> Vec<OwnSettings> {
+    let plain = |r: &ap::PropRecord| r.get("TYPE").as_deref() == Some("Mask") && MODES.iter().all(|m| r.get(m).is_none_or(|m| m.eq_ignore_ascii_case("None")));
+    let set: BTreeSet<u32> = records(d).iter().filter(|r| !plain(r)).filter_map(target).filter(|t| t.0 == "Tracks6").map(|t| t.1).collect();
+    let own = |i: &Item| {
+        let o = i.origin.as_ref().filter(|o| o.stream == "Tracks6")?;
+        let t = d.tracks().get(o.index as usize)?;
+        Some(set.contains(&o.index) || t.is_locked() || t.union().is_some() || t.polygon().is_some())
+    };
+    b.items.iter().filter(|i| matches!(i.kind, Kind::Track { layer: Layer::Copper(_), .. }) && own(i) == Some(true)).map(|i| OwnSettings { id: i.id }).collect()
 }
 
 /// An opening to add: its part, origin index, net and shape.

@@ -3,6 +3,7 @@ name = "coppercraft-model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Coppercraft's native design model: projects, schematics, boards, and their .ccprj/.ccsch/.ccpcb files"
 
 [dependencies]

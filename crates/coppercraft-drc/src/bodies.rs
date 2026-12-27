@@ -108,7 +108,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], closest: Closest, fou
             let (ia, ib) = (info(ca), info(cb));
             let rule = applicable(&rules, &RuleKind::ComponentClearance, &ia, Some(&ib));
             let gap = rule.and_then(|r| r.length("GAP")).map_or(0, |l| l.0);
-            if gap < 0 {
+            if gap < 0 || rule.is_some_and(|r| coppercraft_model::rules::values::ComponentClearance::read(r).bodies == Some(false)) {
                 continue;
             }
             // By their own shapes, else by those the 3D view shows.
@@ -316,6 +316,13 @@ mod tests {
             let v = left([Body, other], true, true);
             assert!(v.len() == 1 && v[0].contains("3D bodies of U1 and U2 touch"), "{v:?}");
         }
+        // Unless the rule tests no bodies at all.
+        let mut b = board(2);
+        b.rules.push(Rule::new(RuleKind::ComponentClearance, "Drawn", 1));
+        let shape = |component| BodyShape { component, hull: square(mm(10.0), mm(10.0), mm(2.0)), z: (mm(1.6), mm(2.0)), kind: Body };
+        assert_eq!(clashes(&b, &[shape(0), shape(1)]).len(), 1);
+        b.rules[0].set("CHECKBODIES", "FALSE");
+        assert!(clashes(&b, &[shape(0), shape(1)]).is_empty());
         // A rule for courtyards, or a part with no body and no known height, keeps the courtyards.
         assert_eq!(left([Body, Body], false, false), ["courtyards"]);
         assert_eq!(left([Body, MadeUp], true, false), ["courtyards"]);

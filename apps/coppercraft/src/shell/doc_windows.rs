@@ -1,38 +1,82 @@
 //! Sheets and boards in windows of their own, so the schematic can be on one screen and the board
 //! on another. A tab dragged out of the main window opens its document where it is let go; closing
-//! that window puts the tab back. Every window works on the one session, so a change, the
+//! that window puts its tabs back. Every window works on the one session, so a change, the
 //! selection, undo and the unsaved marker show in all of them. The active document is the one of
-//! the window being worked in: it has the tools, the keyboard and the panels, which stay in the
-//! main window. The others are drawn as they are, and a press or a key in one makes it active.
+//! the window being worked in: it has the tools and the keyboard; the others are drawn as they are,
+//! and a press or a key in one makes it active. A window has its own tabs, tool bar and side
+//! panels, while the main window keeps its docking layout.
 
 use super::{DocKey, DocKind, Fit, Shell, docking, popout, tiles, tools};
 use egui::{Context, Event, Id, LayerId, Rect, Sense, Ui, Vec2, ViewportCommand, ViewportId, vec2};
 
+/// How wide a document window's Projects and Properties panels are until dragged, and the least
+/// they can be made.
+const PANEL_WIDTH: f32 = 260.0;
+const PANEL_MIN: f32 = 120.0;
+
+#[derive(Clone, Copy)]
+struct Side {
+    open: bool,
+    width: f32,
+}
+
+impl Default for Side {
+    fn default() -> Self {
+        Self { open: true, width: PANEL_WIDTH }
+    }
+}
+
 struct Win {
-    key: DocKey,
+    id: u64,
+    keys: Vec<DocKey>,
+    shown: DocKey,
     out: popout::Out,
     focused: bool,
+    projects: Side,
+    properties: Side,
 }
 
 #[derive(Default)]
 pub struct Windows {
     open: Vec<Win>,
+    next: u64,
     /// The document the main window shows while the active one is in a window of its own.
     main: Option<DocKey>,
     /// The document last known to be active: a command that shows another brings its window up.
     shown: Option<DocKey>,
     /// The main window waits for an answer: the Tab pause, or a dialog that blocks the rest.
     asks: bool,
-    /// A field of the main window had the keyboard when the frame began.
-    typing: bool,
-    /// End that edit at the start of the next frame.
-    end_edit: bool,
+    /// The window whose field has the keyboard, when one does.
+    editing: Option<ViewportId>,
+    /// End that window's edit at the start of its next pass.
+    end_edit: Option<ViewportId>,
     /// The document to turn to once the edit has ended.
     turn: Option<DocKey>,
+    /// Windows waiting to close until their field has committed.
+    closing: Vec<u64>,
 }
 
-fn id(key: &DocKey) -> Id {
-    Id::unique(("document_window", key))
+impl Windows {
+    /// `slot` when its window still exists: the main window always does.
+    fn live(&self, slot: Option<ViewportId>) -> Option<ViewportId> {
+        slot.filter(|&v| v == ViewportId::ROOT || self.open.iter().any(|w| viewport(w.id) == v))
+    }
+
+    /// Forget window `win`'s field and any close waiting for it.
+    fn forget_edit(&mut self, win: u64) {
+        let view = viewport(win);
+        self.editing = self.editing.filter(|&v| v != view);
+        self.end_edit = self.end_edit.filter(|&v| v != view);
+        self.closing.retain(|&w| w != win);
+    }
+}
+
+fn id(win: u64) -> Id {
+    Id::unique(("document_window", win))
+}
+
+fn viewport(win: u64) -> ViewportId {
+    ViewportId::from_hash_of(id(win))
 }
 
 /// The size of a new window beside the main one.
@@ -60,6 +104,32 @@ fn key_pressed(ctx: &Context) -> bool {
     ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })))
 }
 
+/// A side panel of a window: its title with a close button, then the panel's content in its own id
+/// scope so its copy in the main window keeps its own widget ids.
+fn panel_side(shell: &mut Shell, ui: &mut Ui, win: u64, (id, title): (&'static str, &str), side: egui::Panel, state: &mut Side, close: &mut bool) {
+    let resp = side.resizable(true).default_size(state.width).min_size(PANEL_MIN).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.strong(title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("x").on_hover_text(format!("Close {title}")).clicked() {
+                    *close = true;
+                }
+            });
+        });
+        ui.separator();
+        ui.push_id(("doc_window_panel", win, id), |ui| {
+            if id == "view.panel.projects" {
+                shell.panel_content(ui, id);
+            } else {
+                egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt(("doc_panel", win, id)).auto_shrink([false, false]).show(ui, |ui| shell.panel_content(ui, id));
+                });
+            }
+        });
+    });
+    state.width = resp.response.rect.width();
+}
+
 impl Shell {
     /// Fit document `i` to its new canvas. One in 3D keeps its place.
     pub(super) fn refit(&mut self, i: usize) {
@@ -69,9 +139,13 @@ impl Shell {
         }
     }
 
+    pub(super) fn win_index_of(&self, key: &DocKey) -> Option<usize> {
+        self.windows.open.iter().position(|w| w.keys.contains(key))
+    }
+
     /// Whether document `i` is in a window of its own.
     pub(super) fn is_out(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| self.windows.open.iter().any(|w| w.key == d.key))
+        self.docs.get(i).is_some_and(|d| self.win_index_of(&d.key).is_some())
     }
 
     fn doc_at(&self, key: &DocKey) -> Option<usize> {
@@ -89,33 +163,75 @@ impl Shell {
 
     /// Whether tab `i` can have a window of its own: a sheet or board, where there can be two windows.
     pub(super) fn can_leave(&self, ctx: &Context, i: usize) -> bool {
-        popout::possible(ctx) && matches!(self.docs[i].key, DocKey::Design(..)) && !self.is_out(i)
+        popout::possible(ctx) && matches!(self.docs[i].key, DocKey::Design(..))
+    }
+
+    /// Take document `key` out of the window that holds it, closing that window if it is left empty.
+    fn detach(&mut self, key: &DocKey) {
+        let Some(wi) = self.win_index_of(key) else { return };
+        self.windows.open[wi].keys.retain(|k| k != key);
+        if self.windows.open[wi].keys.is_empty() {
+            let win = self.windows.open.remove(wi).id;
+            self.windows.forget_edit(win);
+        } else if &self.windows.open[wi].shown == key {
+            let next = self.windows.open[wi].keys[0].clone();
+            self.windows.open[wi].shown = next;
+        }
     }
 
     /// Move document `i` to a window of its own.
     pub(super) fn window_open(&mut self, i: usize, out: popout::Out) {
         let Some(key) = self.docs.get(i).map(|d| d.key.clone()) else { return };
         self.refit(i);
-        self.windows.open.push(Win { key, out, focused: false });
+        self.detach(&key);
+        let win = self.windows.next;
+        self.windows.next += 1;
+        self.windows.open.push(Win { id: win, keys: vec![key.clone()], shown: key, out, focused: false, projects: Side::default(), properties: Side::default() });
         self.active = i;
         self.tool = tools::Tool::Select;
     }
 
-    /// Put the document back among the tabs. The main window keeps the one it shows.
-    fn window_close(&mut self, ctx: &Context, key: &DocKey) {
+    /// Put all of a window's documents back among the tabs. The main window keeps the one it shows.
+    /// A field being edited there commits first, on the next pass.
+    fn window_close(&mut self, ctx: &Context, win: u64) {
+        let owner = viewport(win);
+        if !self.windows.open.iter().any(|w| w.id == win) {
+            self.windows.forget_edit(win);
+            return;
+        }
+        if self.windows.live(self.windows.editing) == Some(owner) || self.windows.live(self.windows.end_edit) == Some(owner) {
+            self.end_edit(ctx, owner);
+            if !self.windows.closing.contains(&win) {
+                self.windows.closing.push(win);
+            }
+            return;
+        }
         let main = self.main_doc();
-        self.windows.open.retain(|w| w.key != *key);
-        let Some(i) = self.doc_at(key) else { return };
-        self.refit(i);
-        if i == self.active && !self.home.active {
-            self.work_in(ctx, main.unwrap_or(i));
+        let Some(pos) = self.windows.open.iter().position(|w| w.id == win) else { return };
+        let gone = self.windows.open.remove(pos);
+        self.windows.forget_edit(win);
+        for key in &gone.keys {
+            if let Some(i) = self.doc_at(key) {
+                self.refit(i);
+            }
+        }
+        let active_in = self.docs.get(self.active).is_some_and(|d| gone.keys.contains(&d.key));
+        if active_in && !self.home.active {
+            let target = main.unwrap_or(self.active);
+            if target < self.docs.len() {
+                self.work_in(ctx, target);
+            }
         }
     }
 
     /// The user turned to document `i`: it has the tools and the keyboard from here on.
     pub(super) fn work_in(&mut self, ctx: &Context, i: usize) {
         self.show_doc(i);
-        self.windows.shown = Some(self.docs[i].key.clone());
+        let key = self.docs[i].key.clone();
+        if let Some(w) = self.windows.open.iter_mut().find(|w| w.keys.contains(&key)) {
+            w.shown = key.clone();
+        }
+        self.windows.shown = Some(key);
         self.bring_board();
         // The selection carried over is there before the press that came with it.
         self.cross_frame();
@@ -125,8 +241,8 @@ impl Shell {
     /// Turn to document `i`, a frame later when a field is being edited: its panel must take what
     /// was typed while it still shows what the edit is for.
     fn turn_to(&mut self, ctx: &Context, i: usize) -> bool {
-        if self.windows.typing {
-            self.end_edit(ctx);
+        if let Some(owner) = self.windows.live(self.windows.editing) {
+            self.end_edit(ctx, owner);
             self.windows.turn = Some(self.docs[i].key.clone());
             return false;
         }
@@ -134,15 +250,49 @@ impl Shell {
         true
     }
 
-    /// Take the keyboard from the field of the main window, before its panel draws.
-    fn end_edit(&mut self, ctx: &Context) {
-        // In the main window the panels come after the document; another window is drawn after them.
-        if ctx.viewport_id() == ViewportId::ROOT {
+    /// Whether a field of any window has the keyboard.
+    pub(super) fn typing(&self) -> bool {
+        self.windows.live(self.windows.editing).is_some()
+    }
+
+    /// Take the keyboard from it at the start of its window's next pass, so its panel takes what
+    /// was typed.
+    pub(super) fn end_edit_next_frame(&mut self) {
+        self.windows.end_edit = self.windows.live(self.windows.editing);
+    }
+
+    pub(super) fn edit_ending(&self) -> bool {
+        self.windows.live(self.windows.end_edit).is_some()
+    }
+
+    /// Take the keyboard from the field of window `owner`, before its panel draws.
+    fn end_edit(&mut self, ctx: &Context, owner: ViewportId) {
+        if ctx.viewport_id() == owner {
             ctx.memory_mut(|m| m.stop_text_input());
+            if self.windows.live(self.windows.editing) == Some(owner) {
+                self.windows.editing = None;
+            }
         } else {
-            self.windows.end_edit = true;
+            self.windows.end_edit = Some(owner);
         }
-        ctx.request_repaint_of(ViewportId::ROOT);
+        ctx.request_repaint_of(owner);
+    }
+
+    /// Remember which window's field has the keyboard. At the start of a pass, `start`, also take
+    /// the keyboard from a field asked to end, before its panel draws.
+    fn sync_edit(&mut self, ctx: &Context, start: bool) {
+        let here = ctx.viewport_id();
+        self.windows.editing = self.windows.live(self.windows.editing);
+        self.windows.end_edit = self.windows.live(self.windows.end_edit);
+        if start && self.windows.end_edit == Some(here) {
+            ctx.memory_mut(|m| m.stop_text_input());
+            self.windows.end_edit = None;
+        }
+        if ctx.text_edit_focused() {
+            self.windows.editing = Some(here);
+        } else if self.windows.editing == Some(here) {
+            self.windows.editing = None;
+        }
     }
 
     /// The document to go to after the active one closed: `near` took its place among the tabs.
@@ -153,20 +303,108 @@ impl Shell {
     }
 
     fn window_of(&self, i: usize) -> ViewportId {
-        if self.is_out(i) { ViewportId::from_hash_of(id(&self.docs[i].key)) } else { ViewportId::ROOT }
+        match self.docs.get(i).and_then(|d| self.win_index_of(&d.key)) {
+            Some(wi) => viewport(self.windows.open[wi].id),
+            None => ViewportId::ROOT,
+        }
+    }
+
+    /// Other windows a tab showing `from` can move to: each menu label and a document in that window.
+    pub(super) fn window_moves(&self, from: &DocKey) -> Vec<(String, usize)> {
+        if !matches!(from, DocKey::Design(..)) {
+            return vec![];
+        }
+        let here = self.win_index_of(from);
+        let mut out = Vec::new();
+        if here.is_some() && let Some(i) = self.main_doc() {
+            out.push(("Move to Main Window".to_string(), i));
+        }
+        for (at, win) in self.windows.open.iter().enumerate() {
+            if here == Some(at) {
+                continue;
+            }
+            if let Some(i) = self.doc_at(&win.shown) {
+                out.push((format!("Move to Window {}", at + 2), i));
+            }
+        }
+        out
+    }
+
+    /// Move a tab `from` onto `target`'s tab row (before or after it), within a window, the main
+    /// window or from one to another.
+    pub(super) fn tabs_move(&mut self, from: &DocKey, target: &DocKey, after: bool) {
+        if from == target {
+            return;
+        }
+        let (Some(from_i), Some(target_i)) = (self.doc_at(from), self.doc_at(target)) else { return };
+        let (source, dest) = (self.win_index_of(from), self.win_index_of(target));
+        if dest.is_some() && !matches!(from, DocKey::Design(..)) {
+            return;
+        }
+        if source == dest {
+            if let Some(wi) = dest {
+                let win = &mut self.windows.open[wi];
+                if let (Some(fp), Some(tp)) = (win.keys.iter().position(|k| k == from), win.keys.iter().position(|k| k == target)) {
+                    let slot = tp + usize::from(after);
+                    let to = slot - usize::from(fp < slot);
+                    let key = win.keys.remove(fp);
+                    win.keys.insert(to.min(win.keys.len()), key);
+                }
+            } else {
+                self.dt_move(from_i, target_i, after);
+            }
+            return;
+        }
+        self.detach(from);
+        if let Some(wi) = self.win_index_of(target) {
+            let active_from = self.active == from_i;
+            let win = &mut self.windows.open[wi];
+            let pos = win.keys.iter().position(|k| k == target).unwrap_or(win.keys.len());
+            let at = (pos + usize::from(after)).min(win.keys.len());
+            if !win.keys.contains(from) {
+                win.keys.insert(at, from.clone());
+            }
+            if active_from {
+                win.shown = from.clone();
+            }
+        } else {
+            let (Some(from_i), Some(target_i)) = (self.doc_at(from), self.doc_at(target)) else { return };
+            self.dt_move(from_i, target_i, after);
+        }
     }
 
     /// Once a frame, before the keys: which window is being worked in, and which must come forward.
     pub(super) fn windows_frame(&mut self, ctx: &Context) {
         let (none, docs) = (self.pn_none_open(), &self.docs);
-        self.windows.open.retain(|w| !none && docs.iter().any(|d| d.key == w.key));
+        let mut gone = Vec::new();
+        self.windows.open.retain_mut(|w| {
+            if none {
+                gone.push(w.id);
+                return false;
+            }
+            w.keys.retain(|k| docs.iter().any(|d| k == &d.key));
+            if w.keys.is_empty() {
+                gone.push(w.id);
+                return false;
+            }
+            if !w.keys.contains(&w.shown) {
+                w.shown = w.keys[0].clone();
+            }
+            true
+        });
+        for win in gone {
+            self.windows.forget_edit(win);
+        }
         self.trim_panes(!self.windows.open.is_empty());
         self.bring_board();
-        if std::mem::take(&mut self.windows.end_edit) {
-            ctx.memory_mut(|m| m.stop_text_input());
+        self.sync_edit(ctx, true);
+        if (ctx.input(|i| i.pointer.any_pressed()) || key_pressed(ctx)) && let Some(owner) = self.windows.live(self.windows.editing).filter(|v| *v != ctx.viewport_id()) {
+            self.end_edit(ctx, owner);
         }
-        self.windows.typing = ctx.text_edit_focused();
         let Some(key) = self.docs.get(self.active).map(|d| d.key.clone()) else { return };
+        if let Some(w) = self.windows.open.iter_mut().find(|w| w.keys.contains(&key)) {
+            w.shown = key.clone();
+        }
         if self.windows.open.is_empty() {
             (self.windows.main, self.windows.shown) = (Some(key.clone()), Some(key));
             return;
@@ -182,8 +420,10 @@ impl Shell {
         // A key pressed in the main window is for the document it shows, or for a dialog over it.
         if self.is_out(self.active) && !asks && !popout::dialog_in_main(ctx) && !self.home.active && key_pressed(ctx) && !ctx.egui_wants_keyboard_input()
             && let Some(i) = self.main_doc()
+            && !self.turn_to(ctx, i)
         {
-            self.work_in(ctx, i);
+            // The field in the window being left commits first; skip the keys for this frame.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_))));
         }
         if !self.is_out(self.active) {
             self.windows.main = self.windows.shown.clone();
@@ -192,30 +432,104 @@ impl Shell {
 
     /// Draw the documents that are in windows of their own. Call in every frame, or they vanish.
     pub(super) fn windows_show(&mut self, ctx: &Context) {
+        self.sync_edit(ctx, false);
         let blocked = self.annotation.is_some() || self.job_running() || modal_up(ctx);
-        let open: Vec<_> = self.windows.open.iter().map(|w| (w.key.clone(), w.out)).collect();
-        for (key, out) in open {
+        let open: Vec<_> = self.windows.open.iter().map(|w| (w.id, w.shown.clone(), w.out)).collect();
+        for (win, key, out) in open {
+            if !self.windows.open.iter().any(|w| w.id == win) {
+                continue;
+            }
             let Some(doc) = self.doc_at(&key).map(|i| &self.docs[i]) else { continue };
             let title = format!("{}{}", doc.name, if self.document_changed(doc.kind, doc.index) { " *" } else { "" });
-            if popout::window(ctx, id(&key), &title, out, false, |ui| self.doc_window(ui, &key, blocked)) {
-                self.window_close(ctx, &key);
+            let closed = popout::window(ctx, id(win), &title, out, false, |ui| self.doc_window(ui, win, blocked));
+            if closed || self.windows.closing.contains(&win) {
+                self.window_close(ctx, win);
             }
+        }
+        // An edit asked to end after its window was drawn ends in the next frame.
+        if self.edit_ending() {
+            ctx.request_repaint_of(ViewportId::ROOT);
         }
     }
 
-    fn doc_window(&mut self, ui: &mut Ui, key: &DocKey, blocked: bool) {
+    /// The document a window shows.
+    fn window_shown_doc(&self, win: u64) -> Option<usize> {
+        let key = self.windows.open.iter().find(|w| w.id == win).map(|w| w.shown.clone())?;
+        self.doc_at(&key)
+    }
+
+    /// A window's row of document tabs, with buttons for its side panels.
+    fn window_tab_strip(&mut self, ui: &mut Ui, win: u64) {
+        self.update_document_changes();
+        let Some(win_state) = self.windows.open.iter().find(|w| w.id == win) else { return };
+        let (keys, shown, mut projects, mut properties) = (win_state.keys.clone(), win_state.shown.clone(), win_state.projects.open, win_state.properties.open);
+        let here: Vec<usize> = keys.iter().filter_map(|k| self.doc_at(k)).collect();
+        let on = self.doc_at(&shown);
+        let fill = self.dt_fill_for(on);
+        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
         let ctx = ui.ctx().clone();
+        let mut act = None;
+        egui::Panel::top(("doc_tabs", win)).frame(frame).show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.push_id(("doc_window_tabs", win), |ui| self.doc_tabs_row(ui, &here, on, fill, &mut act));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let _ = ui.toggle_value(&mut projects, "Projects").on_hover_text("Show or hide the Projects panel");
+                let _ = ui.toggle_value(&mut properties, "Properties").on_hover_text("Show or hide the Properties panel");
+            });
+        });
+        if let Some(w) = self.windows.open.iter_mut().find(|w| w.id == win) {
+            w.projects.open = projects;
+            w.properties.open = properties;
+        }
+        if let Some(act) = act {
+            self.tab_act(&ctx, act, Some(win));
+        }
+    }
+
+    /// The Projects and Properties panels of a window, each in a side panel of its own.
+    fn window_panels(&mut self, ui: &mut Ui, win: u64) {
+        let Some((mut projects, mut properties)) = self.windows.open.iter().find(|w| w.id == win).map(|w| (w.projects, w.properties)) else { return };
+        let (mut close_projects, mut close_properties) = (false, false);
+        if projects.open {
+            panel_side(self, ui, win, ("view.panel.projects", "Projects"), egui::Panel::left(("doc_panel", win, "projects")), &mut projects, &mut close_projects);
+        }
+        if properties.open {
+            panel_side(self, ui, win, ("view.panel.properties", "Properties"), egui::Panel::right(("doc_panel", win, "properties")), &mut properties, &mut close_properties);
+        }
+        if close_projects {
+            projects.open = false;
+        }
+        if close_properties {
+            properties.open = false;
+        }
+        if let Some(w) = self.windows.open.iter_mut().find(|w| w.id == win) {
+            (w.projects, w.properties) = (projects, properties);
+        }
+    }
+
+    fn doc_window(&mut self, ui: &mut Ui, win: u64, blocked: bool) {
+        let ctx = ui.ctx().clone();
+        self.sync_edit(&ctx, true);
         let focused = ctx.input(|i| i.viewport().focused) == Some(true);
-        let Some(win) = self.windows.open.iter_mut().find(|w| w.key == *key) else { return };
-        let gained = focused && !std::mem::replace(&mut win.focused, focused);
-        let Some(i) = self.doc_at(key) else { return };
+        let gained = self.windows.open.iter_mut().find(|w| w.id == win).is_some_and(|w| focused && !std::mem::replace(&mut w.focused, focused));
+        // A turn asked for a document in this window: show it.
+        let turn = self.windows.turn.clone();
+        let due_key = self.windows.open.iter().find(|w| w.id == win).and_then(|w| turn.as_ref().filter(|k| w.keys.contains(k)).cloned());
+        if let Some(k) = &due_key {
+            self.windows.turn = None;
+            if let Some(w) = self.windows.open.iter_mut().find(|w| w.id == win) {
+                w.shown = k.clone();
+            }
+        }
+        let due = due_key.is_some();
+        let Some(i) = self.window_shown_doc(win) else { return };
         let used = ctx.input(|i| i.pointer.any_pressed()) || key_pressed(&ctx);
+        if used && !blocked && let Some(owner) = self.windows.live(self.windows.editing).filter(|v| *v != ctx.viewport_id()) {
+            self.end_edit(&ctx, owner);
+        }
         let turn = if self.active == i { used && self.home.active } else { used || gained };
-        let due = self.windows.turn.take_if(|k| k == key).is_some();
         if (turn || due) && !blocked && !self.windows.asks {
             self.turn_to(&ctx, i);
-        } else if used && !blocked && self.windows.typing {
-            self.end_edit(&ctx);
         }
         if self.active == i && !self.home.active && !blocked {
             let mut events = ctx.input(|i| i.events.clone());
@@ -226,18 +540,31 @@ impl Shell {
             self.handle_keys(&ctx);
         }
         // The keys may have closed or moved the document.
-        let Some(i) = self.doc_at(key) else { return };
+        if self.window_shown_doc(win).is_none() {
+            return;
+        }
+        // Not `add_enabled_ui`: the strips and panels take their room from the ui they are given.
+        if blocked {
+            ui.disable();
+        }
+        self.window_tab_strip(ui, win);
+        let Some(i) = self.window_shown_doc(win) else { return };
         if self.docs[i].kind == DocKind::Pcb {
             self.layer_strip(ui, i);
         }
-        // No panels here: the whole window is free.
-        let panels = docking::set_uncovered(Some(ui.available_rect_before_wrap()));
+        self.window_panels(ui, win);
+        let Some(i) = self.window_shown_doc(win) else { return };
+        let free = ui.available_rect_before_wrap();
+        #[cfg(test)]
+        tests::CANVAS.set(free);
+        let panels = docking::set_uncovered(Some(free));
         if self.active == i && !self.home.active && !blocked {
             self.canvas(ui, false);
         } else {
             self.watch(ui, i, blocked);
         }
         docking::set_uncovered(panels);
+        self.sync_edit(&ctx, false);
     }
 
     /// The main window's document: the editor when it is the active one, or once it is pressed.
@@ -298,6 +625,11 @@ mod tests {
     use coppercraft_model::geom::{Point, pt};
     use egui::{Key, Modifiers, Pos2, pos2};
     use serde_json::{Value, json};
+
+    thread_local! {
+        /// The part of the last drawn document window its panels leave to the canvas.
+        pub(super) static CANVAS: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::NOTHING) };
+    }
 
     /// The LED board example, saved, with its sheet in the main window and its board in another.
     struct Rig {
@@ -435,7 +767,7 @@ mod tests {
     fn a_tab_dragged_out_opens_there_and_comes_back_when_closed() {
         let mut rig = Rig::new("drag");
         let name = rig.shell.docs[rig.board].name.clone();
-        let tab = |rig: &Rig| rig.text.iter().find(|t| t.0 == name && t.1.center().y < 40.0).map(|t| t.1);
+        let tab = |rig: &Rig| rig.text.iter().find(|t| t.0.as_str() == name && t.1.center().y < 40.0).map(|t| t.1);
         let to = pos2(fake::MAIN.right() + 400.0, 300.0);
         let from = tab(&rig).expect("the board's tab").center();
         fake::drag(from, to).into_iter().for_each(|e| rig.main(e));
@@ -774,6 +1106,19 @@ mod tests {
         serde_json::to_string(&rig.shell.session.project).unwrap().matches("QZX").count()
     }
 
+    /// Type "QZX" into the Comment of R1 in the board window's Properties, without committing it.
+    fn type_in_window(rig: &mut Rig) {
+        let (_, at) = rig.board_part("R1").unwrap();
+        rig.click(true, at, Modifiers::NONE);
+        (0..3).for_each(|_| rig.main(vec![]));
+        let label = rig.own[0].text.iter().find(|t| t.0 == "Comment").expect("the Comment field in the window's Properties").1;
+        let at = pos2(label.left() + 110.0, label.center().y);
+        for events in fake::click(at) {
+            rig.other(events);
+        }
+        rig.other(vec![Event::Text("QZX".into())]);
+    }
+
     #[test]
     fn a_press_in_another_window_keeps_what_was_being_typed() {
         // From the sheet to the board's window, in the window already worked in, and back to the main one.
@@ -971,5 +1316,211 @@ mod tests {
             }
             rig.shell.v3_reset();
         }
+    }
+
+    #[test]
+    fn a_second_document_moved_into_a_window_is_a_tab_and_closing_brings_both_back() {
+        let mut rig = Rig::apart("tabs");
+        let (sheet, board) = (rig.sheet, rig.board);
+        let (sheet_key, board_key) = (rig.shell.docs[sheet].key.clone(), rig.shell.docs[board].key.clone());
+        let (sheet_name, board_name) = (rig.shell.docs[sheet].name.clone(), rig.shell.docs[board].name.clone());
+        rig.shell.tabs_move(&sheet_key, &board_key, false);
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert!(rig.shell.is_out(sheet) && rig.shell.is_out(board) && rig.shell.windows.open.len() == 1, "both are in the window");
+        let tab = |rig: &Rig, name: &str| rig.own[0].text.iter().find(|t| t.0.as_str() == name && t.1.center().y < 40.0).map(|t| t.1);
+        assert!(tab(&rig, &sheet_name).is_some() && tab(&rig, &board_name).is_some(), "both are tabs: {:?}", rig.own[0].text);
+        let at = tab(&rig, &board_name).unwrap().center();
+        for events in fake::click(at) {
+            rig.other(events);
+        }
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert_eq!(rig.shell.active, board, "the clicked tab is shown");
+        assert_eq!(rig.shell.windows.open[0].shown, board_key);
+        fake::send(vec![], true);
+        rig.main(vec![]);
+        rig.main(vec![]);
+        assert!(rig.own.is_empty() && !rig.shell.is_out(sheet) && !rig.shell.is_out(board), "closing the window puts both back");
+        let main_tab = |rig: &Rig, name: &str| rig.text.iter().any(|t| t.0.as_str() == name && t.1.center().y < 40.0);
+        assert!(main_tab(&rig, &sheet_name) && main_tab(&rig, &board_name), "both tabs are in the main window: {:?}", rig.text);
+    }
+
+    #[test]
+    fn a_value_typed_in_the_windows_properties_changes_the_part() {
+        let mut rig = Rig::apart("window-props");
+        type_in_window(&mut rig);
+        let (_, c1) = rig.board_part("C1").unwrap();
+        rig.click(true, c1, Modifiers::NONE);
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert!(typed(&rig) > 0, "the part's value changed");
+    }
+
+    #[test]
+    fn the_tool_bar_is_in_the_document_window_when_it_is_active() {
+        let mut rig = Rig::apart("toolbar");
+        rig.shell.work_in(&rig.ctx, rig.board);
+        (0..3).for_each(|_| rig.main(vec![]));
+        let rect = rig.own[0].rect.expect("the window");
+        let own = rig.shell.window_of(rig.board);
+        let mut bar = None;
+        let mut input = egui::RawInput { viewport_id: own, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rect.size())), ..Default::default() };
+        input.viewports.insert(own, egui::ViewportInfo::default());
+        let mut out = rig.ctx.run_ui(input, |ui| bar = ui.ctx().memory(|m| m.area_rect(Id::unique(("active_bar", "pcb")))));
+        out.textures_delta.clear();
+        let bar = bar.expect("the tool bar");
+        assert!(bar.width() > 20.0 && bar.height() > 10.0, "{bar:?}");
+        assert!(bar.min.x >= PANEL_WIDTH && bar.max.x <= rect.width() - PANEL_WIDTH + 1.0, "{bar:?} is between the panels");
+        assert!(bar.min.y >= 20.0 && bar.max.y < rect.height() - 40.0, "{bar:?} is over the drawing");
+    }
+
+    #[test]
+    fn the_canvas_of_a_window_is_between_its_panels_and_strips() {
+        let mut rig = Rig::new("canvas-room");
+        for i in [rig.board, rig.sheet] {
+            rig.shell.window_open(i, beside(&rig.ctx));
+            (0..3).for_each(|_| rig.main(vec![]));
+            let (free, whole) = (CANVAS.get(), rig.own[0].rect.expect("the window"));
+            assert!(free.left() >= PANEL_WIDTH - 1.0 && free.right() <= whole.width() - PANEL_WIDTH + 1.0, "{free:?} is between the panels of {whole:?}");
+            assert!(free.width() > 200.0 && free.height() > whole.height() * 0.7, "{free:?} has room in {whole:?}");
+            let win = rig.shell.windows.open[0].id;
+            rig.shell.window_close(&rig.ctx.clone(), win);
+        }
+    }
+
+    #[test]
+    fn a_report_tab_stays_in_the_main_window() {
+        let mut rig = Rig::apart("report-stays");
+        rig.shell.bom_open();
+        (0..2).for_each(|_| rig.main(vec![]));
+        let report = rig.shell.docs.iter().map(|d| d.key.clone()).find(|k| !matches!(k, DocKey::Design(..))).expect("a tab that is no sheet or board");
+        assert!(rig.shell.window_moves(&report).is_empty(), "its menu offers no other window");
+        let board = rig.shell.docs[rig.board].key.clone();
+        rig.shell.tabs_move(&report, &board, true);
+        assert!(rig.shell.win_index_of(&report).is_none(), "dropping it on the window's tabs does nothing");
+    }
+
+    #[test]
+    fn two_windows_with_the_same_panels_have_no_id_clash() {
+        let mut rig = Rig::new("two-panels");
+        let (sheet, board) = (rig.sheet, rig.board);
+        rig.shell.window_open(board, beside(&rig.ctx));
+        rig.shell.window_open(sheet, beside(&rig.ctx));
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert_eq!(rig.own.len(), 2, "both windows are drawn");
+        let clash = |text: &[(String, Rect)]| text.iter().any(|t| t.0.contains('🔥') || t.0.contains("Double use") || t.0.contains("First use") || t.0.contains("Second use"));
+        assert!(!clash(&rig.text), "main: {:?}", rig.text);
+        for (at, own) in rig.own.iter().enumerate() {
+            assert!(!clash(&own.text), "window {at}: {:?}", own.text);
+            assert!(own.text.iter().any(|t| t.0 == "Projects" || t.0 == "Properties"), "panels are in window {at}");
+        }
+    }
+
+    #[test]
+    fn closing_a_window_while_typing_keeps_the_value_and_the_main_window_works() {
+        let mut rig = Rig::apart("close-typing");
+        type_in_window(&mut rig);
+        assert_eq!(typed(&rig), 0, "not committed yet");
+        fake::send(vec![], true);
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert!(rig.own.is_empty(), "the window closed");
+        assert!(typed(&rig) > 0, "the value typed is kept");
+        assert!(rig.shell.windows.editing.is_none() && rig.shell.windows.end_edit.is_none(), "the closed window is forgotten");
+        let (sheet_c1, at) = rig.sheet_part("C1");
+        rig.click(false, at, Modifiers::NONE);
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert!(rig.shell.session.selection.contains(&Sel::Sheet { sheet: 0, id: sheet_c1 }), "a click in the main window works");
+    }
+
+    #[test]
+    fn a_key_in_the_main_window_commits_the_windows_text() {
+        let mut rig = Rig::apart("key-commits");
+        type_in_window(&mut rig);
+        assert_eq!(typed(&rig), 0);
+        rig.main(press(Key::Delete, Modifiers::NONE));
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert!(typed(&rig) > 0, "the window's text is kept");
+        assert!(rig.board_part("R1").is_some(), "the key did not act on the board's window");
+        assert_eq!(rig.shell.active, rig.sheet, "the main window's document is active");
+    }
+
+    #[test]
+    fn a_modal_question_blocks_the_windows_properties() {
+        let mut rig = Rig::apart("modal-props");
+        rig.shell.engine("pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["12mm", "9mm"]})).unwrap();
+        let (_, at) = rig.board_part("R1").unwrap();
+        rig.click(true, at, Modifiers::NONE);
+        (0..3).for_each(|_| rig.main(vec![]));
+        let mut out = rig.ctx.run_ui(fake::main(vec![], true), |ui| draw(&mut rig.shell, ui));
+        out.textures_delta.clear();
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert!(rig.text.iter().any(|t| t.0 == "Save changes?"), "the main window asks");
+        let label = rig.own[0].text.iter().find(|t| t.0 == "Comment").expect("the Comment field in the window's Properties").1;
+        let at = pos2(label.left() + 110.0, label.center().y);
+        for events in fake::click(at) {
+            rig.other(events);
+        }
+        rig.other(vec![Event::Text("QZX".into())]);
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert_eq!(typed(&rig), 0, "the Properties field is disabled while the question is open");
+        assert!(rig.text.iter().any(|t| t.0 == "Save changes?"), "the question stays open");
+    }
+
+    #[test]
+    fn a_part_parameter_is_edited_in_the_main_window_while_the_window_shows_properties() {
+        let mut rig = Rig::apart("param-panels");
+        let (r1, _) = rig.sheet_part("R1");
+        rig.shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: r1 }]})).unwrap();
+        rig.shell.show_panel("view.panel.properties");
+        (0..3).for_each(|_| rig.main(vec![]));
+        for in_window in [false, true] {
+            let at = if in_window {
+                rig.own[0].text.iter().find(|t| t.0 == "Parameters").expect("the window's Parameters fold").1.center()
+            } else {
+                rig.text.iter().find(|t| t.0 == "Parameters").expect("the main window's Parameters fold").1.center()
+            };
+            for events in fake::click(at) {
+                if in_window {
+                    rig.other(events);
+                } else {
+                    rig.main(events);
+                }
+            }
+            (0..2).for_each(|_| rig.main(vec![]));
+        }
+        let has = |text: &[(String, Rect)]| text.iter().any(|t| t.0 == "Comment");
+        assert!(has(&rig.text) && has(&rig.own[0].text), "both Properties panels show the Comment parameter");
+        let label = rig.text.iter().find(|t| t.0 == "Comment").unwrap().1;
+        let at = pos2(label.left() + 110.0, label.center().y);
+        for events in fake::click(at) {
+            rig.main(events);
+        }
+        assert!(rig.ctx.text_edit_focused(), "the main window's parameter has the keyboard");
+        rig.main(vec![Event::Text("QZX".into())]);
+        for pressed in [true, false] {
+            rig.main(vec![Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+        }
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert!(typed(&rig) > 0, "the parameter is kept while the other window draws Properties");
+    }
+
+    #[test]
+    fn the_tab_menu_moves_a_tab_to_another_window() {
+        let mut rig = Rig::apart("menu-move");
+        let (sheet, board) = (rig.sheet, rig.board);
+        let sheet_name = rig.shell.docs[sheet].name.clone();
+        let tab = rig.text.iter().find(|t| t.0.as_str() == sheet_name && t.1.center().y < 40.0).expect("the sheet's tab").1.center();
+        rig.main(vec![Event::PointerMoved(tab)]);
+        rig.main(vec![fake::button(tab, egui::PointerButton::Secondary, true)]);
+        rig.main(vec![fake::button(tab, egui::PointerButton::Secondary, false)]);
+        (0..2).for_each(|_| rig.main(vec![]));
+        let item = rig.text.iter().find(|t| t.0 == "Move to Window 2").expect("the menu's move entry").1.center();
+        for events in fake::click(item) {
+            rig.main(events);
+        }
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert!(rig.shell.is_out(sheet), "the sheet moved into the window");
+        let sheet_key = rig.shell.docs[sheet].key.clone();
+        assert!(rig.shell.windows.open.iter().any(|w| w.keys.contains(&sheet_key)), "it is a tab in the window");
+        assert!(rig.shell.is_out(board), "the board stays in its window");
+        assert!(rig.own.iter().any(|own| own.text.iter().any(|t| t.0.as_str() == sheet_name && t.1.center().y < 40.0)), "its tab is in the window");
     }
 }

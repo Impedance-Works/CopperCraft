@@ -343,19 +343,17 @@ pub(super) fn sheet_items(
                 let mut ring: Vec<_> = bl.points.iter().map(|q| xf.p(*q)).collect();
                 ring.extend(ring.first().copied());
                 p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
-                if let Some(l) = look::blanket(bl) {
-                    p.add(Shape::closed_line(l.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
-                    if bl.name.is_empty() && bl.tag.is_none() {
-                        // Its directives are objects of their own.
-                    } else if bl.is_diff_pair() {
-                        for line in look::diff_pair(l.stem[0], bl.tag.map_or(90.0, |t| t.1)) {
-                            p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
-                        }
-                    } else {
-                        p.line_segment([xf.p(l.stem[0]), xf.p(l.stem[1])], Stroke::new(1.5 + glow_px(), c));
-                        p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), Stroke::new(1.5 + glow_px(), c));
-                        text(p, xf, l.circle.0, "i", look::TEXT_H, Align2::CENTER_CENTER, 0.0, c);
-                        text(p, xf, l.label, &bl.name, look::TEXT_H, align(l.anchor), 0.0, c);
+                if let Some(m) = super::find::blanket_flag(bl) {
+                    p.add(Shape::closed_line(m.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
+                    for line in &m.lines {
+                        p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
+                    }
+                    if let Some((at, radius)) = m.circle {
+                        p.circle_stroke(xf.p(at), xf.len(radius), Stroke::new(1.5 + glow_px(), c));
+                        text(p, xf, at, "i", look::TEXT_H, Align2::CENTER_CENTER, 0.0, c);
+                    }
+                    if let Some((at, anchor)) = m.label {
+                        text(p, xf, at, &bl.name, look::TEXT_H, align(anchor), 0.0, c);
                     }
                 }
             }

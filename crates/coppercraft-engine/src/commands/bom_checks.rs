@@ -65,7 +65,7 @@ pub(super) fn stop_both(not_held: &[String], findings: &[Finding], anyway: bool)
     if anyway || errors.is_empty() {
         return Ok(());
     }
-    let instead = if not_held.is_empty() { "" } else { "Make the files with copper or holes in Altium, from the original project. " };
+    let instead = if not_held.is_empty() { "" } else { "Make the files with copper or holes in Altium or KiCad, from the original project. " };
     Err(Error::Refused(format!("nothing was written, because it would build the wrong board:\n{}\n{instead}Or give `export_anyway: true` to write it as it is", errors.join("\n"))))
 }
 

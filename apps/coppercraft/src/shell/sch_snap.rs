@@ -13,7 +13,7 @@ use coppercraft_engine::Sel;
 use coppercraft_engine::commands::turn_point;
 use coppercraft_engine::sch_snap::{self, CORNERS, Hot};
 use coppercraft_model::Id;
-use coppercraft_model::geom::{Placement, Point};
+use coppercraft_model::geom::{Coord, Placement, Point};
 use egui::{Color32, Stroke, vec2};
 use serde_json::json;
 
@@ -73,21 +73,39 @@ impl Shell {
     /// [`Shell::sch_point`], with what it lined up with.
     pub(super) fn sch_line(&self, raw: Point) -> super::lining::Lined {
         let range = if self.electrical_tool() { prefs::elec_range() } else { 0 };
+        self.sch_line_range(raw, range).0
+    }
+
+    /// Where Measure Distance snaps on a sheet: the pins, wire ends and ports the electrical grid
+    /// reaches, else the grid (or a guide), and what it landed on.
+    pub(super) fn sch_measure_point(&self, raw: Point) -> (Point, Option<String>) {
+        let (at, hot) = self.sch_line_range(raw, prefs::elec_range());
+        let what = hot.map(|h| match h {
+            Hot::PinEnd => "Pin end",
+            Hot::WireEnd => "Wire end",
+            Hot::Wire => "Wire",
+            Hot::Object => "Object",
+        }.to_string());
+        (at.0, what)
+    }
+
+    /// [`Shell::sch_line`] with the electrical grid's range passed in.
+    fn sch_line_range(&self, raw: Point, range: Coord) -> (super::lining::Lined, Option<Hot>) {
         let sheet = self.snap_sheet();
         let (at, hot) = sch_snap::point(sheet, raw, viewcmds::sheet_step(), range);
         if matches!(self.st.tool, Some(SchTool::NoErc { .. }))
             && let Some(edge) = sheet.and_then(|sheet| sch_snap::blanket_edge(sheet, raw, range))
             && (hot.is_none() || edge.distance(raw) < at.distance(raw))
         {
-            return (edge, vec![]);
+            return ((edge, vec![]), None);
         }
         // Off a hot spot, a guide line in range wins over lining up with other objects.
         if let (None, Some(sheet)) = (hot, sheet) {
             let range = prefs::elec_range_setting();
             let on_guide = if self.ssnap.guides { sch_snap::guides(sheet, at, range) } else { at };
-            return if on_guide == at { self.sheet_line(sheet, raw, at) } else { (on_guide, vec![]) };
+            return (if on_guide == at { self.sheet_line(sheet, raw, at) } else { (on_guide, vec![]) }, None);
         }
-        (at, vec![])
+        ((at, vec![]), hot)
     }
 
     /// The rest of a wire or bus from `last` to `at` in the corner mode (the other corner if

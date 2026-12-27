@@ -1,4 +1,4 @@
-//! Reads the feeds `scripts/ci/sign_feed.sh` writes, as strictly as Sparkle does: nothing of a feed
+//! Reads the signed update feeds, as strictly as Sparkle does: nothing of a feed
 //! counts before its signature is checked, and a package only counts with its own signature.
 
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -121,7 +121,7 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// Written by `scripts/sparkle-appcast.py` and signed by Sparkle's own tool, with a key that is only in this test.
+    /// Written by our release script and signed by Sparkle's own tool, with a key that is only in this test.
     const FEED: &str = include_str!("../tests/feed.xml");
     const KEY: &str = "n0UFAezl7/YMNGvGCczgSxGoBO3LfFvligAzv0KmyGQ=";
     const OTHER: &str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";

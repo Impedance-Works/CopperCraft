@@ -7,7 +7,7 @@ impl Shell {
     pub(super) fn new_project(&mut self) {
         let mut s = coppercraft_engine::session();
         let steps = json!([
-            {"command": "project.new", "params": {"name": "Untitled"}},
+            {"command": "project.new", "params": prefs::new_project("Untitled")},
             {"command": "sch.sheet.add", "params": prefs::new_sheet("Sheet1")},
             {"command": "pcb.board.add", "params": {"name": "PCB1"}},
         ]);
@@ -72,6 +72,17 @@ impl Shell {
         self.session.altium_originals = originals();
         self.session.find_originals();
         self.reset_project_references();
+        self.forget_editing_session();
+    }
+
+    /// What belongs to the old project's editing session, cleared only when another project replaces it.
+    fn forget_editing_session(&mut self) {
+        self.net_hl = None;
+        self.cross.net = None;
+        (self.live, self.drag, self.drag_view) = (None, None, None);
+        self.tool = tools::Tool::Select;
+        planning::forget();
+        jump::forget();
     }
 
     fn reset_project_references(&mut self) {
@@ -116,6 +127,7 @@ impl Shell {
             if self.session.path.is_none() || self.session.path != self.pn.path {
                 self.pn_show_first();
             }
+            self.forget_editing_session();
         }
         if self.session.project_generation() != previous_generation {
             self.reset_project_references();

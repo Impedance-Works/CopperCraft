@@ -9,9 +9,9 @@ use coppercraft_model::pcb::Sides;
 
 /// A shape on the silk or solder mask layer of one side. Shapes of one `group` are one object
 /// (a footprint's silk, a pad) and are not checked against each other.
-struct Shape {
-    geo: Geo,
-    key: ItemRef,
+pub(crate) struct Shape {
+    pub(crate) geo: Geo,
+    pub(crate) key: ItemRef,
     info: Info,
     group: usize,
     /// The copper of a part's pad that shows through this mask opening.
@@ -20,9 +20,9 @@ struct Shape {
 
 /// Silk and mask shapes by side (0 top, 1 bottom, as seen in the world).
 #[derive(Default)]
-struct Outer {
-    silk: [Vec<Shape>; 2],
-    mask: [Vec<Shape>; 2],
+pub(crate) struct Outer {
+    pub(crate) silk: [Vec<Shape>; 2],
+    pub(crate) mask: [Vec<Shape>; 2],
 }
 
 /// Every pair of bounding boxes (by index) that come within `margin` of each other.
@@ -96,7 +96,7 @@ impl Ctx<'_> {
     /// The silk and solder mask shapes of both sides, as the Gerbers draw them: pad openings
     /// and those of vias left bare grow by their own mask expansion (else their SolderMaskExpansion
     /// rule's); a tented side has none.
-    fn outer(&self, board: &Board) -> Outer {
+    pub(crate) fn outer(&self, board: &Board) -> Outer {
         let expansions = coppercraft_model::expansion::Expansions::of(board);
         let mut out = Outer::default();
         let mut groups = 1;
@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn a_bare_via_and_no_tented_pad_is_an_opening_for_silk_to_mask() {
         let mut b = Board::default();
-        let via = |open| item(1, None, pcb::Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None } }));
+        let via = |open| item(1, None, pcb::Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None, protection: None } }));
         b.items = vec![via(Sides::default()).into(), silk(2, pt(mm(-1.0), 0), pt(mm(1.0), 0)).into()];
         assert!(kinds(&b).is_empty(), "a via is covered unless it says otherwise");
         for (open, found) in [(Sides { top: true, bottom: false }, 1), (Sides { top: false, bottom: true }, 0)] {

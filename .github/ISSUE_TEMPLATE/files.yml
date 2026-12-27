@@ -1,0 +1,19 @@
+name: Tell us about your files
+description: Which boards and libraries would you bring to CopperCraft?
+labels: [import-export, triage]
+body:
+  - type: input
+    id: source
+    attributes:
+      label: Which program and version made them?
+    validations:
+      required: true
+  - type: textarea
+    id: size
+    attributes:
+      label: What are the boards like?
+      description: Rough parts, layers and anything unusual. Do not attach private designs.
+  - type: textarea
+    id: out
+    attributes:
+      label: Which files do you need to get out?

@@ -1,6 +1,6 @@
 //! The Navigator: the documents, then the parts with their pins and the nets of the one that is
 //! open, all from `project.navigator` for a schematic; Interactive Navigation lists the net of the
-//! clicked object. Doc: https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel
+//! clicked object.
 
 use super::{DocKind, Shell, Ui, pcb_panel, query, view};
 use crate::shell::dialog::Kept;

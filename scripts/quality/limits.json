@@ -20,7 +20,6 @@
     }
   },
   "alert_min_change": 2,
-  "alert_assignees": ["impedanceworks"],
   "clippy": {
     "clippy::assign_op_pattern": 2,
     "clippy::cognitive_complexity": 26,
@@ -117,6 +116,7 @@
     "coppercraft-engine -> coppercraft-parts",
     "coppercraft-engine -> coppercraft-pour",
     "coppercraft-engine -> coppercraft-route",
+    "coppercraft-engine -> coppercraft-shapes",
     "coppercraft-engine -> coppercraft-vcs",
     "coppercraft-engine-core -> coppercraft-connect",
     "coppercraft-engine-core -> coppercraft-model",

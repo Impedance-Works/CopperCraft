@@ -165,6 +165,11 @@ impl Plan {
         }
         sides.into_iter().filter_map(|(name, (positive, negative))| Some(pcb::DiffPair { name, positive: positive?, negative: negative? })).collect()
     }
+
+    /// Whether the blanket's impedance target is for a differential pair.
+    pub fn diff_impedance(&self) -> bool {
+        self.diff_imp
+    }
 }
 
 /// Every blanket in the project, ready to apply to a board.

@@ -3,6 +3,7 @@ name = "coppercraft-kicad"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Writes Coppercraft projects as KiCad 10 projects, schematics, boards and libraries"
 
 [dependencies]
@@ -11,6 +12,7 @@ coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-pour = { path = "../coppercraft-pour" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
 serde_json.workspace = true
 thiserror.workspace = true
 

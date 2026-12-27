@@ -3,6 +3,7 @@
 use crate::sexpr::{Node, node};
 use coppercraft_model::geom::{Coord, Point};
 use std::collections::HashSet;
+use std::path::Path;
 
 pub const GENERATOR: &str = "coppercraft";
 pub const GENERATOR_VERSION: &str = "0.1";
@@ -10,6 +11,20 @@ pub const GENERATOR_VERSION: &str = "0.1";
 /// Nanometres to millimetres.
 pub fn mm(c: Coord) -> f64 {
     c as f64 / 1_000_000.0
+}
+
+/// Read a file as text, telling a folder or bytes that are not UTF-8 apart from a damaged file.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    if path.is_dir() {
+        return Err(format!("{}: it is a folder, not a file; move or rename it, then import again", path.display()));
+    }
+    std::fs::read_to_string(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidData {
+            format!("{}: it is not UTF-8 text, so it is damaged or of another kind; restore it from a backup, or open and save it in KiCad", path.display())
+        } else {
+            format!("{}: it could not be read ({e}); restore it from a backup, or check that it is there and readable", path.display())
+        }
+    })
 }
 
 /// A stable UUID derived from a seed, so re-exporting the same project gives the same files.

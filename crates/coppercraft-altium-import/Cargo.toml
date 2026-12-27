@@ -3,6 +3,7 @@ name = "coppercraft-altium-import"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Altium projects (PrjPcb, SchDoc, PcbDoc) into Coppercraft's native model, with each object's origin"
 
 [dependencies]

@@ -24,6 +24,11 @@ pub enum NetScope {
     /// As Hierarchical, but power ports stay on their sheet too; only ports and entries carry a
     /// net between sheets.
     StrictHierarchical,
+    /// As KiCad: labels stay on their sheet, ports join the sheet entries above them, off-sheet
+    /// connectors (global labels) and power ports join everywhere, and capital letters count.
+    /// Nets have KiCad's names, with the path of their sheet in front.
+    #[serde(rename = "KiCad")]
+    KiCad,
 }
 
 impl NetScope {
@@ -34,6 +39,7 @@ impl NetScope {
             "flat" => Some(NetScope::Flat),
             "hierarchical" => Some(NetScope::Hierarchical),
             "stricthierarchical" => Some(NetScope::StrictHierarchical),
+            "kicad" => Some(NetScope::KiCad),
             _ => None,
         }
     }
@@ -44,6 +50,7 @@ impl NetScope {
             NetScope::Hierarchical => "Hierarchical",
             NetScope::Flat => "Flat",
             NetScope::StrictHierarchical => "Strict Hierarchical",
+            NetScope::KiCad => "KiCad",
         }
     }
 }
@@ -92,6 +99,8 @@ fn no_symbols_but(project: &Project, port: fn(&Kind) -> bool) -> bool {
 pub fn altium_scope(project: &Project) -> NetScope {
     match net_scope(project) {
         NetScope::Automatic if no_symbols_but(project, |k| matches!(k, Kind::Port(_))) => NetScope::Global,
+        // Altium has no such choice; this one joins sheets the same way.
+        NetScope::KiCad => NetScope::Hierarchical,
         scope => scope,
     }
 }

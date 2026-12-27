@@ -3,7 +3,7 @@
 //! and Paste Array (linear or circular). Each paste is one engine command.
 
 use super::dialog::{Part, Popup, Size, button, main_button, problem};
-use super::tools::{Click, Tool, len};
+use super::tools::{Click, Ref, Tool, len};
 use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point, pt};
@@ -126,7 +126,7 @@ impl Shell {
                 Ok(v) => {
                     self.keys.to_system = Some(v["clipboard"].to_string());
                     self.keys.clip = Some(v["clipboard"].clone());
-                    self.tool = Tool::Reference { cut: command == "edit.cut" };
+                    self.tool = Tool::Reference { kind: if command == "edit.cut" { Ref::Cut } else { Ref::Copy } };
                     self.messages.push(format!("Copy: {} objects. Click the reference point (Esc uses the middle)", v["count"]));
                 }
                 Err(e) => self.messages.push(format!("edit.copy: {e}")),
@@ -140,14 +140,43 @@ impl Shell {
         true
     }
 
+    /// Start Align Horizontal or Vertical Centers: its next layout click picks the reference point.
+    pub(super) fn align_reference_start(&mut self, kind: Ref) {
+        if self.session.selection.is_empty() {
+            return self.messages.push(format!("{}: select what to line up first", kind.title()));
+        }
+        self.tool = Tool::Reference { kind };
+        self.messages.push(format!("{}: click the reference point (Esc cancels)", kind.title()));
+    }
+
+    /// Cancel an Align reference point in hand; the selection and design stay as they are.
+    pub(super) fn align_reference_cancel(&mut self) {
+        if matches!(&self.tool, Tool::Reference { kind } if kind.align_mode().is_some()) {
+            self.tool = Tool::Select;
+        }
+    }
+
+    /// What an Align reference click lines up on: the object under the pointer, else its grid point.
+    /// Inside a pour, away from its edge, counts as nothing, as it does for a drag.
+    fn align_reference_to(&self, raw: Point, tol: Coord) -> Value {
+        if let Some(sel) = self.press_hit(raw, tol) {
+            return json!(sel);
+        }
+        let p = super::board_props::snap().free(raw, super::board_props::step());
+        json!([p.x, p.y])
+    }
+
     /// The reference point is chosen (or Esc took the middle): finish the copy or cut.
     pub(super) fn reference_done(&mut self, at: Option<Point>) {
-        let Tool::Reference { cut } = std::mem::replace(&mut self.tool, Tool::Select) else { return };
+        let Tool::Reference { kind } = std::mem::replace(&mut self.tool, Tool::Select) else { return };
+        if kind.align_mode().is_some() {
+            return;
+        }
         if let (Some(at), Some(clip)) = (at, self.keys.clip.as_mut()) {
             clip["at"] = json!([at.x, at.y]);
             self.keys.to_system = Some(clip.to_string());
         }
-        if cut {
+        if kind == Ref::Cut {
             self.engine_start("edit.delete", json!({}));
         }
     }
@@ -195,14 +224,24 @@ impl Shell {
         }
     }
 
-    pub(super) fn bpaste_click(&mut self, at: Point, click: Click) -> bool {
+    pub(super) fn bpaste_click(&mut self, raw: Point, at: Point, click: Click, tol: Coord) -> bool {
         // A right click leaves the array tool, as Esc does.
         if matches!(click, Click::Right) && matches!(self.tool, Tool::Array { .. }) {
             self.tool = Tool::Select;
             return true;
         }
+        let reference = if let Tool::Reference { kind } = &self.tool { Some(*kind) } else { None };
+        if let Some(kind) = reference {
+            if let Some(mode) = kind.align_mode() {
+                let to = self.align_reference_to(raw, tol);
+                self.tool = Tool::Select;
+                self.engine_start("edit.align", json!({"mode": mode, "to": to}));
+            } else {
+                self.reference_done(Some(at));
+            }
+            return true;
+        }
         match &mut self.tool {
-            Tool::Reference { .. } => self.reference_done(Some(at)),
             Tool::Array { center, .. } if self.bpaste.circular && center.is_none() => {
                 *center = Some(at);
                 self.messages.push("Paste Array: now click where the first copy goes".into());
@@ -237,9 +276,14 @@ impl Shell {
         };
         let font = egui::FontId::proportional(11.0);
         match &self.tool {
-            Tool::Reference { cut } => {
+            Tool::Reference { kind } => {
                 mark(at, 10.0);
-                p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, if *cut { "Cut: reference point" } else { "Copy: reference point" }, font, navy);
+                let label = match kind {
+                    Ref::Copy => "Copy: reference point",
+                    Ref::Cut => "Cut: reference point",
+                    Ref::AlignH | Ref::AlignV => "Align: reference point",
+                };
+                p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, label, font, navy);
             }
             Tool::Array { center, clip } => {
                 if self.bpaste.circular && center.is_none() {
@@ -485,7 +529,7 @@ mod tests {
     /// pointer, off the grid as they are, and the marker is drawn there; elsewhere to the grid.
     #[test]
     fn copy_reference_and_paste_points_snap_to_objects() {
-        use super::super::tools::{Click, Tool};
+        use super::super::tools::{Click, Ref, Tool};
         let mut s = board_shell();
         let g = super::super::board_props::step();
         let (via, end, pad) = (pt(10_012_345, 10_023_456), pt(20_034_567, 10_045_678), pt(30 * g, 40 * g));
@@ -495,7 +539,7 @@ mod tests {
         // R1 is off the grid, so its copy would be nudged onto it unless the click was on an object.
         let part = s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [40_011_111, 40_022_222], "designator": "R1"})).unwrap()["id"].clone();
         let off = pt(90_000, -80_000);
-        for tool in [Tool::Reference { cut: false }, Tool::Array { clip: json!({}), center: None }, Tool::Paste { clip: json!({}) }] {
+        for tool in [Tool::Reference { kind: Ref::Copy }, Tool::Array { clip: json!({}), center: None }, Tool::Paste { clip: json!({}) }] {
             s.tool = tool;
             for at in [via, end, pad] {
                 assert_eq!(s.tool_point(at + off, 1_000), at, "{:?}", s.tool);
@@ -514,5 +558,81 @@ mod tests {
             let c = s.session.project.boards[0].components.iter().last().unwrap().placement.at;
             assert_eq!(c - at, pt(40_011_111, 40_022_222) - via, "the reference point lands on the object");
         }
+    }
+
+    /// #1212: Align Horizontal Centers asks for a reference point on a board, moves nothing until
+    /// the click, lines the selection up on the grid point, and undoes in one step.
+    #[test]
+    fn align_centers_take_a_grid_reference_point_in_one_undo_step() {
+        use super::super::tools::{Click, Ref, Tool};
+        use coppercraft_engine::Sel;
+        use coppercraft_model::geom::mm;
+        let mut s = board_shell();
+        let ids: Vec<u64> = [pt(mm(10.0), mm(10.0)), pt(mm(20.0), mm(15.0))].into_iter().map(|p| {
+            s.session.run("pcb.place.via", json!({"board": 0, "at": [p.x, p.y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap()
+        }).collect();
+        let pos = |s: &Shell, id: u64| match &s.session.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            coppercraft_model::pcb::Kind::Via(v) => v.at,
+            _ => panic!(),
+        };
+        s.session.selection = ids.iter().map(|&id| Sel::Board { board: 0, id }).collect();
+        let before: Vec<_> = ids.iter().map(|&id| pos(&s, id)).collect();
+        let edits = s.session.edits;
+        s.dispatch("edit.align.align_horizontal_centers");
+        assert!(matches!(s.tool, Tool::Reference { kind } if kind == Ref::AlignH));
+        assert!(s.messages.last().is_some_and(|m| m.contains("reference point")), "the prompt says to click the reference");
+        assert_eq!((s.session.edits, ids.iter().map(|&id| pos(&s, id)).collect::<Vec<_>>()), (edits, before.clone()), "nothing moves before the click");
+        let target = pt(mm(30.0), mm(12.0));
+        s.tool_click(target, Click::Left, 1_000);
+        assert_eq!(s.tool, Tool::Select);
+        assert!(ids.iter().all(|&id| pos(&s, id).x == target.x), "centers line up on the reference x");
+        assert!(ids.iter().zip(&before).all(|(&id, p)| pos(&s, id).y == p.y), "only x moves");
+        s.dispatch("edit.undo");
+        assert_eq!(ids.iter().map(|&id| pos(&s, id)).collect::<Vec<_>>(), before, "one undo puts them back");
+    }
+
+    /// #1212: a reference object in the selection stays put; Esc, right click and a new command cancel.
+    #[test]
+    fn align_reference_keeps_the_object_still_and_esc_cancels() {
+        use super::super::tools::{Click, Ref, Tool};
+        use coppercraft_engine::Sel;
+        use coppercraft_model::geom::mm;
+        let mut s = board_shell();
+        let place = |s: &mut Shell, x, y| s.session.run("pcb.place.via", json!({"board": 0, "at": [x, y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+        let (reference, other) = (place(&mut s, mm(10.0), mm(10.0)), place(&mut s, mm(20.0), mm(15.0)));
+        let pos = |s: &Shell, id: u64| match &s.session.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            coppercraft_model::pcb::Kind::Via(v) => v.at,
+            _ => panic!(),
+        };
+        s.session.selection = vec![Sel::Board { board: 0, id: reference }, Sel::Board { board: 0, id: other }];
+        let before = (pos(&s, reference), pos(&s, other));
+        // Esc cancels and moves nothing.
+        s.dispatch("edit.align.align_vertical_centers");
+        assert!(matches!(s.tool, Tool::Reference { kind } if kind == Ref::AlignV));
+        let edits = s.session.edits;
+        s.dispatch("app.cancel");
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!((s.session.edits, pos(&s, reference), pos(&s, other)), (edits, before.0, before.1));
+        // Right click does the same.
+        s.dispatch("edit.align.align_vertical_centers");
+        s.tool_click(pt(0, 0), Click::Right, 1_000);
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!((s.session.edits, pos(&s, reference), pos(&s, other)), (edits, before.0, before.1));
+        // Starting another command cancels it too.
+        s.dispatch("edit.align.align_vertical_centers");
+        s.dispatch("view.toggle_units");
+        assert_eq!(s.tool, Tool::Reference { kind: Ref::AlignV }, "changing the view keeps it waiting");
+        s.dispatch("edit.properties");
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!(s.session.edits, edits);
+        // Clicking the reference object lines the other up on its y and leaves it put; one undo.
+        s.dispatch("edit.align.align_vertical_centers");
+        s.tool_click(before.0, Click::Left, 1_000);
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!(pos(&s, reference), before.0, "the reference object does not move");
+        assert_eq!(pos(&s, other), pt(before.1.x, before.0.y), "the other lines up on its y");
+        assert_eq!(s.session.selection.len(), 2, "the selection stays");
+        s.dispatch("edit.undo");
+        assert_eq!((pos(&s, reference), pos(&s, other)), before);
     }
 }

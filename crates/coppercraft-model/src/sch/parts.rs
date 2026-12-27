@@ -96,6 +96,20 @@ pub struct PartAttrs {
     /// library reference.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub design_item_id: String,
+    /// What the part is in the other channels of a sheet used more than once, where each use has
+    /// its own designator, as in KiCad: by the key of the part there (the sheet symbols above it
+    /// and the part, by item id, as `12/40/7`). Without an entry a channel's part is named after the
+    /// drawn one.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub channels: std::collections::BTreeMap<String, ChannelPart>,
+}
+
+/// A part in one channel of a repeated sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ChannelPart {
+    pub designator: String,
+    /// Which part of a multi-part component it is there, from 1.
+    pub part: u32,
 }
 
 impl Component {
@@ -180,13 +194,20 @@ pub struct Pin {
     /// does nothing, so it is kept for export whatever `hidden` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_net: Option<String>,
+    /// KiCad's "unconnected" pin: with KiCad's net rules it stays alone, whatever is drawn to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_connect: bool,
+    /// The name in the library of a KiCad pin that is set to another of its functions, whose name
+    /// is then `name`. KiCad names nets by this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_name: Option<String>,
 }
 
 impl Pin {
     /// The net a hidden pin joins by name: its Connect To net, else its own name. None for a
     /// shown pin and for a hidden pin with neither, which connects to nothing.
     pub fn power_net(&self) -> Option<&str> {
-        if !self.hidden {
+        if !self.hidden || self.no_connect {
             return None;
         }
         Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())

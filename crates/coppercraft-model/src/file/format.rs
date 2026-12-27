@@ -8,18 +8,30 @@
 //! A new field on a saved type belongs here: add it to the newest number while no release writes
 //! that, and to a new number after.
 
-use super::{BOARD_FORMAT, SHEET_FORMAT};
-use crate::{pcb, sch};
+use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::{Project, pcb, sch};
+
+/// `ccprj 2`: the font new text starts with.
+pub(super) fn of_project(p: &Project) -> &'static str {
+    if p.font.is_default() { "ccprj 1" } else { PROJECT_FORMAT }
+}
 
 /// `ccsch 2`: a symbol whose other display modes have their own pins, and the
 /// types of a parameter set's parameters.
+///
+/// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
+/// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
+    let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
+    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
+        return SHEET_FORMAT;
+    }
     let newer = s.items.iter().any(|i| match &i.kind {
         sch::Kind::Component(c) => c.symbol.modes.is_some(),
         sch::Kind::ParameterSet(p) => !p.types.is_empty(),
         _ => false,
     });
-    if newer { SHEET_FORMAT } else { "ccsch 1" }
+    if newer { "ccsch 2" } else { "ccsch 1" }
 }
 
 /// `ccpcb 2`: solder mask on pads and vias, the chosen stackup, Altium's layer numbers, hidden
@@ -27,7 +39,13 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// what an import could not hold, and the scale and path of a 3D model.
 ///
 /// `ccpcb 3`: a polygon's smallest piece of copper, and dead copper taken out of one without a net.
+///
+/// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), and the fonts of [`for_fonts`].
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
+    let closed = |i: &crate::Shared<pcb::Item>| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
+    if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(closed) {
+        return BOARD_FORMAT;
+    }
     let item = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pad(p) => !p.expansion.tented.is_none(),
         pcb::Kind::Via(v) => !v.mask.is_tented(),
@@ -35,7 +53,7 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     };
     let pour = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Pour(p) if p.settings.min_island.is_some() || p.settings.remove_dead);
     if b.items.iter().chain(&b.shelved).any(|i| pour(i)) {
-        return BOARD_FORMAT;
+        return "ccpcb 3";
     }
     let body = |x: &pcb::Body| !x.file.is_empty() || x.placement.as_ref().is_some_and(|p| p.scaled());
     let newer = b.stackup.is_some()
@@ -50,3 +68,20 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         || b.components.iter().any(|c| c.footprint.items.iter().any(item) || c.footprint.bodies.iter().any(body));
     if newer { "ccpcb 2" } else { "ccpcb 1" }
 }
+
+/// The finished `doc`, with the number `newest` when a text in it is in a font 0.2.1 lacks: that
+/// version would draw it in Inter, on the board too. A text field saying the same has its quotes
+/// escaped, so it does not count.
+pub(super) fn for_fonts(mut doc: String, newest: &str) -> String {
+    let newer = &pcb::FONT_FAMILIES[pcb::FIRST_FAMILIES..];
+    let used = doc.match_indices(FAMILY).any(|(i, _)| {
+        let rest = &doc[i + FAMILY.len()..];
+        newer.iter().any(|f| rest.get(..f.len()).is_some_and(|s| s.eq_ignore_ascii_case(f)) && rest[f.len()..].starts_with('"'))
+    });
+    if used && let Some(rest) = doc.strip_prefix("{\"format\":\"") && let Some(end) = rest.find('"') {
+        doc = format!("{{\"format\":\"{newest}{}", &rest[end..]);
+    }
+    doc
+}
+
+const FAMILY: &str = "\"family\":\"";

@@ -272,7 +272,7 @@ mod tests {
             "clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []},
             "at": [0, 0], "count": 1, "columns": 3, "column_step": [i64::MAX, 0]
         })).unwrap_err();
-        assert!(error.to_string().contains("beyond the coordinate range"), "{error}");
+        assert!(error.to_string().contains("too far (100 m at most)"), "{error}");
     }
 
     #[test]
@@ -283,7 +283,7 @@ mod tests {
         let before = s.project.clone();
         let clipboard = json!({"kind": "sheet", "at": [0, 0], "sheet_items": before.sheets[0].items});
         let error = s.run("edit.paste_array", json!({"clipboard": clipboard, "at": [0, 0], "count": 1, "columns": 2, "column_step": [i64::MAX - 1, 0]})).unwrap_err();
-        assert!(error.to_string().contains("pasted object goes beyond the coordinate range"), "{error}");
+        assert!(error.to_string().contains("too far (100 m at most)"), "{error}");
         assert_eq!(s.project, before);
     }
 }

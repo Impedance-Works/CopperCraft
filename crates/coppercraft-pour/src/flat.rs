@@ -217,14 +217,18 @@ impl Flat<'_> {
             }
             Kind::Via(v) => {
                 let at = xf.p(v.at);
-                if let Some((a, b)) = self.copper.via(v, xf) {
+                let span = self.copper.via(v, xf);
+                if let Some((a, b)) = span {
                     let bare = self.removed.item(item.id);
                     for layer in a..=b {
                         let size = if bare.contains(&self.copper.0[layer]) { v.hole } else { v.diameter };
                         self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
                     }
                 }
-                for layer in 0..self.copper.count() {
+                // A blind or buried via is drilled through its own layers only; one that names a
+                // layer the stack does not have counts as drilled through all.
+                let (a, b) = span.unwrap_or((0, self.copper.count() - 1));
+                for layer in a..=b {
                     self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
                 }
             }

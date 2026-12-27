@@ -208,7 +208,8 @@ fn dist(a: Point, b: Point) -> f64 {
     ((b.x - a.x) as f64).hypot((b.y - a.y) as f64)
 }
 
-fn at(p: Point) -> String {
+/// A place in words: `(20.1, 14.0) mm`.
+pub fn at(p: Point) -> String {
     format!("({}, {}) mm", mm(p.x as f64), mm(p.y as f64))
 }
 

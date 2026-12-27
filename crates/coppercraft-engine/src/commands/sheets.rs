@@ -850,13 +850,13 @@ pub(crate) fn canonical(name: &str) -> String {
 
 // ---- net identifier scope
 
-cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Hierarchical when a sheet symbol has entries, Flat when the symbols have none but there are ports, otherwise Global. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
+cmd!(SCH_NET_SCOPE, "sch.set_net_scope", "Net Identifier Scope", "Choose how far net labels and ports reach, stored in the project. Automatic: Hierarchical when a sheet symbol has entries, Flat when the symbols have none but there are ports, otherwise Global. Global: labels and ports join by name on every sheet. Flat: labels stay on their sheet, ports join by name everywhere. Hierarchical: labels stay on their sheet and a port joins the sheet entry of the same name above it. Strict Hierarchical: as Hierarchical, and power ports stay on their sheet too. KiCad: as Hierarchical, with KiCad's own rules and net names, where capital letters count and a label's net has its sheet in front (/Power/EN); a KiCad project that you open is set to it. Power ports are global in every other scope. Hidden pins are global in all scopes.", edits: true,
     example: json!({"scope": "Hierarchical"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { scope: String }
         let a: A = params("sch.set_net_scope", v)?;
-        let scope = coppercraft_connect::NetScope::parse(&a.scope).ok_or_else(|| Error::Refused(format!("`{}` is not a scope (Automatic, Flat, Global, Hierarchical or Strict Hierarchical)", a.scope)))?;
+        let scope = coppercraft_connect::NetScope::parse(&a.scope).ok_or_else(|| Error::Refused(format!("`{}` is not a scope (Automatic, Flat, Global, Hierarchical, Strict Hierarchical or KiCad)", a.scope)))?;
         set_param(&mut s.project.params, coppercraft_connect::SCOPE_PARAM, scope.name().into());
         Ok(json!({"scope": scope.name()}))
     });

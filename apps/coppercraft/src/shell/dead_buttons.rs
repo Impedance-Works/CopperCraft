@@ -15,7 +15,7 @@ use std::time::Duration;
 const OUTWARD: &[&str] = &[
     "app.new.schematic", "app.new.pcb", "app.open", "app.open_project", "app.exit",
     "app.save", "app.save_as", "app.save_all", "app.save_project", "app.save_project_as", "app.save_copy_as",
-    "app.import.altium", "app.import.altium_library", "app.import.kicad_library", "app.import.kicad_folders",
+    "app.import.altium", "app.import.altium_library", "app.import.kicad_library", "app.import.kicad_folders", "app.import.kicad_project",
     "app.export.altium", "app.export.kicad", "app.export.gerber_files", "app.smart_pdf", "app.print", "app.print_preview",
     "app.fabrication_outputs.gerber_files", "app.fabrication_outputs.gerber_x2_files",
     "project.add_existing_to_project", "project.remove_from_project", "project.delete_file", "project.version_control.revert",
@@ -120,7 +120,7 @@ fn every_built_command_does_something() {
                     if fell && menu.contains(id) {
                         dead.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" }));
                     }
-                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs);
+                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs || s.export.is_some());
                 }
             }
         }

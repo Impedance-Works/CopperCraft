@@ -5,7 +5,7 @@ use coppercraft_model::pcb::{Rule, RuleKind};
 use coppercraft_model::rules::rule::{COMMON_KEYS, parse_bool};
 use coppercraft_model::rules::{Category, SiKind, parse_length};
 
-/// Altium's folders, in its order.
+/// The folders of the tree, in the order shown.
 pub const CATEGORIES: &[(Category, &str)] = &[
     (Category::Electrical, "Electrical"),
     (Category::Routing, "Routing"),

@@ -1,0 +1,364 @@
+//! Opening and running an export from the export window: looking first, then writing.
+
+use super::export_window::{Act, ExportWindow, Kind, State, listing};
+use super::jobs::Worker;
+use super::{Shell, dialog, export_anyway, outjob_doc, prefs};
+use coppercraft_engine::Error;
+use serde_json::{Value, json};
+use std::path::Path;
+
+const BUSY: &str = "Another task is still running. Wait for it to finish, then try again.";
+
+impl Shell {
+    pub(super) fn export_open(&mut self, kind: &'static Kind, params: Value) {
+        let key = self.export_key(kind);
+        let folder = key.as_deref().and_then(prefs::export_folder).or_else(|| outjob_doc::project_dir(self.session.path.as_deref()).map(|d| d.join(kind.folder)));
+        let project = self.project_file();
+        self.export = Some(ExportWindow::open(kind, project, folder, params));
+        self.export_look();
+    }
+
+    pub(super) fn export_window(&mut self, ctx: &egui::Context) {
+        let Some(mut win) = self.export.take() else { return };
+        let act = win.show(ctx);
+        self.export = Some(win);
+        if let Some(act) = act {
+            self.export_act(ctx, act);
+        }
+    }
+
+    fn export_key(&self, kind: &Kind) -> Option<String> {
+        self.session.path.as_ref().map(|p| format!("{} {}", kind.id, p.display()))
+    }
+
+    fn export_remember(&mut self, kind: &Kind, folder: &Path) {
+        if let Some(key) = self.export_key(kind)
+            && let Err(e) = prefs::set_export_folder(&key, folder)
+        {
+            self.messages.push(e);
+        }
+    }
+
+    fn export_act(&mut self, ctx: &egui::Context, act: Act) {
+        match act {
+            Act::Close => {
+                if self.export.as_ref().is_some_and(|w| w.folder.is_some() && matches!(&w.state, State::Looking)) {
+                    self.job_drop();
+                }
+                self.export = None;
+            }
+            Act::ChangeFolder => {
+                let Some((kind, title)) = self.export.as_ref().map(|w| (w.kind, folder_title(w.kind))) else { return };
+                let Some(dir) = dialog::FileDialog::new().set_title(title).pick_folder() else { return };
+                let Some(win) = self.export.as_mut() else { return };
+                win.folder = Some(dir.clone());
+                win.state = State::Looking;
+                self.export_remember(kind, &dir);
+                self.export_look();
+            }
+            Act::Export => self.export_start(false),
+            Act::ExportAnyway => self.export_start(true),
+            Act::Reveal => {
+                if let Some(folder) = self.export.as_ref().and_then(|w| w.folder.as_deref()) {
+                    outjob_doc::reveal(folder);
+                }
+            }
+            Act::CopyMessage => {
+                if let Some(State::Failed(msg)) = self.export.as_ref().map(|w| &w.state) {
+                    ctx.copy_text(msg.clone());
+                }
+            }
+            Act::TryAgain => self.export_look(),
+        }
+    }
+
+    fn export_look(&mut self) {
+        let Some(win) = self.export.as_ref() else { return };
+        let folder = win.folder.clone();
+        let (kind, base) = (win.kind, win.params.clone());
+        let Some(folder) = folder else {
+            if let Some(win) = self.export.as_mut() {
+                win.state = State::Looking;
+            }
+            return;
+        };
+        if self.export_busy() {
+            return;
+        }
+        let Some(run) = self.export.as_mut().map(|w| {
+            w.run += 1;
+            w.state = State::Looking;
+            w.run
+        }) else {
+            return;
+        };
+        let mut params = base;
+        params["dir"] = json!(folder.clone());
+        params["preview"] = json!(true);
+        self.export_job(kind, params, false, move |shell, got| shell.export_looked(run, &folder, got));
+    }
+
+    fn export_looked(&mut self, run: u64, folder: &Path, got: Result<Result<Value, Error>, String>) {
+        let Some(win) = self.export.as_mut() else { return };
+        if win.run != run || win.folder.as_deref() != Some(folder) {
+            return;
+        }
+        match got {
+            Ok(Ok(v)) => win.state = State::Ready(listing(&v)),
+            Ok(Err(e)) => win.state = failed(&e),
+            Err(why) => win.state = State::Failed(why),
+        }
+    }
+
+    fn export_start(&mut self, anyway: bool) {
+        let Some(win) = self.export.as_ref() else { return };
+        let Some(folder) = win.folder.clone() else { return };
+        let (kind, base) = (win.kind, win.params.clone());
+        if self.export_busy() {
+            return;
+        }
+        let since = self.jobs.ctx().input(|i| i.time);
+        let Some(run) = self.export.as_mut().map(|w| {
+            w.run += 1;
+            w.state = State::Running { since };
+            w.run
+        }) else {
+            return;
+        };
+        let mut params = base;
+        params["dir"] = json!(folder.clone());
+        if anyway {
+            params["export_anyway"] = json!(true);
+        }
+        let before = (self.session.project_generation(), self.session.project_replacement());
+        self.export_job(kind, params, true, move |shell, got| shell.export_exported(kind, run, &folder, before, got));
+    }
+
+    fn export_busy(&mut self) -> bool {
+        if !self.job_running() {
+            return false;
+        }
+        if let Some(win) = self.export.as_mut() {
+            win.run += 1;
+            win.state = State::Failed(BUSY.into());
+        }
+        true
+    }
+
+    fn export_job(&mut self, kind: &'static Kind, params: Value, writes: bool, then: impl FnOnce(&mut Shell, Result<Result<Value, Error>, String>) + 'static) {
+        if writes {
+            // As engine_job does: the copy may write them while undo takes them out here.
+            self.session.keep_ids();
+        }
+        let mut copy = self.session.clone();
+        let command = kind.command;
+        let work = move |worker: &Worker<Result<Value, Error>>| worker.watch(|| copy.run(command, params));
+        self.run_job_writing(kind.title, writes, work, then);
+    }
+
+    fn export_exported(&mut self, kind: &'static Kind, run: u64, folder: &Path, before: (u64, u64), got: Result<Result<Value, Error>, String>) {
+        let result = match got {
+            Ok(result) => result,
+            Err(why) => Err(Error::Refused(why)),
+        };
+        let outcome = match &result {
+            Ok(v) => Ok(listing(v)),
+            Err(e) => Err(failed(e)),
+        };
+        // Stopped is a question in the window, not a failure to report.
+        if !matches!(outcome, Err(State::Stopped { .. })) {
+            self.engine_done(kind.command, before, result);
+        }
+        let mut remember = false;
+        if let Some(win) = self.export.as_mut()
+            && win.run == run
+            && win.folder.as_deref() == Some(folder)
+        {
+            match outcome {
+                Ok(list) => {
+                    win.state = State::Done(list);
+                    remember = true;
+                }
+                Err(state) => win.state = state,
+            }
+        }
+        if remember {
+            self.export_remember(kind, folder);
+        }
+    }
+}
+
+/// What the window shows for an export that was refused: the question, if it can be written all the same.
+fn failed(e: &Error) -> State {
+    let said = e.to_string();
+    if export_anyway::asks(e) {
+        let why = coppercraft_engine::commands::export_problems(&said).into_iter().map(str::to_string).collect();
+        return State::Stopped { listing: None, why };
+    }
+    State::Failed(said)
+}
+
+fn folder_title(kind: &Kind) -> &'static str {
+    if kind.id == "kicad" { "Folder for the KiCad project" } else { "Folder for Gerber and drill files" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::export_window::{Act, ExportWindow, KINDS, State};
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    fn finish(ctx: &egui::Context, shell: &mut Shell) {
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the command never finished");
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                shell.jobs_frame(ui.ctx());
+                shell.export_window(ui.ctx());
+            }).textures_delta.clear();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn board(ctx: &egui::Context) -> Shell {
+        let mut shell = Shell::new(ctx, None);
+        shell.session.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        shell
+    }
+
+    fn open(shell: &mut Shell, kind: &'static Kind, folder: PathBuf, params: Value) {
+        shell.export = Some(ExportWindow::open(kind, "p".to_string(), Some(folder), params));
+        shell.export_look();
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else if let Ok(rel) = path.strip_prefix(base) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if dir.is_dir() {
+            walk(dir, dir, &mut out);
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn opening_a_kicad_export_looks_and_writes_nothing() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let dir = std::env::temp_dir().join(format!("cc-export-run-kicad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = shell.messages.len();
+        open(&mut shell, &KINDS[0], dir.clone(), json!({}));
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the window is open");
+        assert!(matches!(&win.state, State::Ready(_)), "the preview ended ready");
+        assert!(!dir.exists(), "the preview made the folder");
+        assert_eq!(shell.messages.len(), said, "the preview said nothing in Messages");
+    }
+
+    #[test]
+    fn export_writes_exactly_the_listed_files() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let dir = std::env::temp_dir().join(format!("cc-export-run-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        open(&mut shell, &KINDS[0], dir.clone(), json!({}));
+        finish(&ctx, &mut shell);
+        let mut listed: Vec<String> = match &shell.export.as_ref().expect("the window is open").state {
+            State::Ready(l) => l.files.iter().map(|f| f.name.replace('\\', "/")).collect(),
+            _ => panic!("the preview did not end ready"),
+        };
+        listed.sort();
+        shell.export_start(false);
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Done(_)), "the export finished");
+        assert_eq!(files_in(&dir), listed, "the files are those the listing named");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopped_board_writes_nothing_until_export_anyway() {
+        const HELD: &str = "L.PcbDoc: 1 pad with a square hole (J1.1)";
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.project.boards[0].not_held = vec![HELD.into()];
+        let dir = std::env::temp_dir().join(format!("cc-export-run-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = shell.messages.len();
+        open(&mut shell, &KINDS[1], dir.clone(), json!({"board": 0}));
+        finish(&ctx, &mut shell);
+        let state = &shell.export.as_ref().expect("the window is open").state;
+        assert!(matches!(state, State::Stopped { listing: None, why } if why == &vec![HELD.to_string()]), "the preview stopped with the reason");
+        assert!(!dir.exists() && shell.messages.len() == said, "nothing was written or said");
+        shell.export_act(&ctx, Act::Export);
+        finish(&ctx, &mut shell);
+        assert!(!dir.exists(), "Export alone wrote the wrong board");
+        assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Stopped { .. }) && shell.stopped.is_none(), "one window asks");
+        shell.export_act(&ctx, Act::ExportAnyway);
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Done(_)), "Export Anyway finished");
+        assert!(!files_in(&dir).is_empty(), "Export Anyway wrote the files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_is_a_file_fails_and_keeps_the_window_open() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let path = std::env::temp_dir().join(format!("cc-export-run-file-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, "not a folder").unwrap();
+        open(&mut shell, &KINDS[0], path.clone(), json!({}));
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the window stays open");
+        assert!(matches!(&win.state, State::Failed(_)), "the preview failed");
+        assert_eq!(win.folder.as_deref(), Some(path.as_path()));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn closing_ready_leaves_no_window_and_no_files() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let dir = std::env::temp_dir().join(format!("cc-export-run-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        open(&mut shell, &KINDS[0], dir.clone(), json!({}));
+        finish(&ctx, &mut shell);
+        assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Ready(_)));
+        shell.export_act(&ctx, Act::Close);
+        assert!(shell.export.is_none(), "the window is closed");
+        assert!(!dir.exists(), "closing wrote the files");
+    }
+
+    #[test]
+    fn an_older_result_does_not_change_a_window_whose_folder_changed() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let a = std::env::temp_dir().join(format!("cc-export-run-a-{}", std::process::id()));
+        let b = std::env::temp_dir().join(format!("cc-export-run-b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+        shell.jobs.wait_not_at_all();
+        open(&mut shell, &KINDS[0], a.clone(), json!({}));
+        assert!(shell.job_running(), "the preview is running");
+        if let Some(win) = shell.export.as_mut() {
+            win.folder = Some(b.clone());
+        }
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the window stays open");
+        assert_eq!(win.folder.as_deref(), Some(b.as_path()));
+        assert!(matches!(&win.state, State::Looking), "the older result changed the window");
+        assert!(!a.exists() && !b.exists());
+    }
+}

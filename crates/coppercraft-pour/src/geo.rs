@@ -1,12 +1,14 @@
 //! Polygon building blocks on i_overlay's i64 engine. Every curved shape is approximated from
 //! the outside (tangent polygons), so a grown obstacle is never smaller than the true one.
 
-use coppercraft_geom::{Point, pt};
+use coppercraft_geom::{Point, distance_to_segment, pt};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::relate::IntRelate;
+use i_overlay::core::solver::Solver;
 use i_overlay::i_float::int::point::IntPoint;
+use std::borrow::Cow;
 
 pub type Ip = IntPoint<i64>;
 pub type Contour = Vec<Ip>;
@@ -128,6 +130,37 @@ pub fn stroke_ring(c: &[Ip], r: f64, tol: f64, out: &mut Vec<Contour>) {
     }
 }
 
+/// How far a ring's points may be from the straight pieces [`thinned`] makes of it, in nanometres.
+pub const STRAY: f64 = 2000.0;
+
+/// Whether the ring has many edges far shorter than `r`, as traced artwork and halftone dots have.
+/// What is drawn round them all lies on each other.
+pub fn tiny_edges(c: &[Ip], r: f64) -> bool {
+    let n = c.len();
+    n >= 16 && (0..n).map(|i| point(c[i]).distance(point(c[(i + 1) % n]))).sum::<f64>() < n as f64 * r / 4.0
+}
+
+/// A clean ring less runs of points that the rest pass within [`STRAY`] of: grown by that much more, it
+/// holds all that the exact one does. For crowds of [`tiny_edges`]: a cut pays for every pair of
+/// edges that cross, and thousands on one spot take minutes.
+pub fn thinned(c: &[Ip]) -> Vec<Ip> {
+    const RUN: usize = 200;
+    let n = c.len();
+    let (mut out, mut i) = (vec![c[0]], 0);
+    while i < n {
+        let ok = |j: usize| (i + 1..j).all(|k| distance_to_segment(point(c[k]), point(c[i]), point(c[j % n])) <= STRAY);
+        let mut j = i + 1;
+        while j < n && j - i < RUN && ok(j + 1) {
+            j += 1;
+        }
+        if j < n {
+            out.push(c[j]);
+        }
+        i = j;
+    }
+    out
+}
+
 /// A counter-clockwise fan from `c` around the arc of radius `r` from angle `start` through
 /// `sweep`, its outer edges tangent to the circle so it contains the true sector.
 fn wedge(c: (f64, f64), r: f64, tol: f64, start: f64, sweep: f64) -> Contour {
@@ -146,6 +179,99 @@ fn wedge(c: (f64, f64), r: f64, tol: f64, start: f64, sweep: f64) -> Contour {
     pts
 }
 
+/// A ring moved by `r` to its right (`out`: a polygon grows, its holes shrink) or its left.
+///
+/// The result may cross itself, but winds round each point as often as `c` does, plus (out) or
+/// minus once for each edge or corner that comes within `r` of the point on that side. So rings of
+/// clean shapes moved together make the grown shapes by non-zero winding, and the shrunk ones by
+/// positive winding, with an edge for an edge: a fraction of what [`stroke_ring`] draws.
+pub fn offset(c: &[Ip], r: f64, tol: f64, out: bool) -> Contour {
+    let r = r + ROUND;
+    let side = if out { 1.0 } else { -1.0 };
+    let full = segments(r, tol, std::f64::consts::TAU) as f64;
+    let mut c = c.to_vec();
+    c.dedup();
+    if c.len() > 1 && c.first() == c.last() {
+        c.pop();
+    }
+    let n = c.len();
+    if n < 2 {
+        return vec![];
+    }
+    // Each edge's length, its direction and the angle of its side.
+    let edge = |i: usize| {
+        let (p, q) = (c[i % n], c[(i + 1) % n]);
+        let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
+        let len = dx.hypot(dy);
+        (len, dx / len, dy / len)
+    };
+    let mut pts = Vec::with_capacity(n + n / 2);
+    let mut before = edge(n - 1);
+    for (i, p) in c.iter().enumerate() {
+        let next = edge(i);
+        let ((l1, x1, y1), (l2, x2, y2)) = (before, next);
+        before = next;
+        let (x, y) = (p.x as f64, p.y as f64);
+        let mut turn = (x1 * y2 - y1 * x2).atan2(x1 * x2 + y1 * y2);
+        if turn.abs() > std::f64::consts::PI - 1e-9 {
+            // Straight back, as at the end of a track, is a gap on either side.
+            turn = std::f64::consts::PI * side;
+        }
+        let (n1, n2) = ((y1 * side, -x1 * side), (y2 * side, -x2 * side));
+        if turn * side >= 0.0 {
+            // A gap opens: an arc of edges that touch the circle. The first and last lie on the
+            // moved edges, so a slight turn takes one point.
+            let k = ((turn.abs() / std::f64::consts::TAU * full).ceil()).max(1.0);
+            let step = turn / k;
+            let (big, start) = (r / (step / 2.0).cos(), n1.1.atan2(n1.0));
+            pts.extend((0..k as usize).map(|j| {
+                let a = start + step * (j as f64 + 0.5);
+                ipf(x + big * a.cos(), y + big * a.sin())
+            }));
+            continue;
+        }
+        let back = r * (turn.abs() / 2.0).tan();
+        if back <= l1.min(l2) / 2.0 {
+            // The moved edges cross: up to there.
+            pts.push(ipf(x + r * n1.0 - back * x1, y + r * n1.1 - back * y1));
+        } else {
+            pts.extend([ipf(x + r * n1.0, y + r * n1.1), *p, ipf(x + r * n2.0, y + r * n2.1)]);
+        }
+    }
+    pts
+}
+
+/// Rings as clean ones, that neither cross nor touch themselves or each other.
+pub fn clean(rings: Vec<Contour>) -> Vec<Contour> {
+    match &rings[..] {
+        [one] if convex(one) => rings,
+        _ => union(&rings).into_iter().flatten().collect(),
+    }
+}
+
+fn convex(c: &Contour) -> bool {
+    let n = c.len();
+    // Turning left all the way, and round only once.
+    let side = |i: usize| (c[(i + 1) % n].x - c[i % n].x, c[(i + 1) % n].y - c[i % n].y);
+    let up = |d: (i64, i64)| d.1 > 0 || d.1 == 0 && d.0 > 0;
+    n > 2 && (0..n).all(|i| { let (a, b) = (side(i), side(i + 1)); i128::from(a.0) * i128::from(b.1) > i128::from(a.1) * i128::from(b.0) }) && (0..n).filter(|i| up(side(*i)) != up(side(i + 1))).count() == 2
+}
+
+/// Whether `p` lies between `a` and `b`, within `off` of the line.
+pub fn on_line(a: Ip, p: Ip, b: Ip, off: f64) -> bool {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+    let (len, along) = (dx.hypot(dy), px * dx + py * dy);
+    len > 0.0 && along >= 0.0 && along <= len * len && (px * dy - py * dx).abs() <= off * len
+}
+
+/// How far `p` is from the line from `a` to `b`.
+pub fn apart(a: Ip, b: Ip, p: Ip) -> f64 {
+    let (dx, dy, px, py) = ((b.x - a.x) as f64, (b.y - a.y) as f64, (p.x - a.x) as f64, (p.y - a.y) as f64);
+    let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+    (px - along * dx).hypot(py - along * dy)
+}
+
 /// Resolve loose contours into shapes. Contours combine by non-zero winding, so a clockwise
 /// hole only cancels the outline it sits in.
 pub fn union(contours: &[Contour]) -> Shapes {
@@ -159,52 +285,13 @@ pub fn union(contours: &[Contour]) -> Shapes {
     o.overlay(OverlayRule::Subject, FillRule::NonZero)
 }
 
-/// Cuts many contours out of an area, a batch at a time. Cutting them all at once holds each
-/// crossing of each pair of overlapping contours: gigabytes for a layer of a big board. Each batch
-/// is cut as drawn: joining batches first and then the results can lose a corner.
-pub struct Cutter {
-    batch: usize,
-    left: Shapes,
-    waiting: Vec<Contour>,
-    points: usize,
-}
-
-impl Cutter {
-    /// Cuts `area` whenever `batch` points are waiting.
-    pub fn new(area: Shapes, batch: usize) -> Cutter {
-        Cutter { batch, left: area, waiting: vec![], points: 0 }
-    }
-
-    /// Cut out the contours `draw` pushes. They stay in one batch, because a hole only cancels the
-    /// outline it is cut with.
-    pub fn cut(&mut self, draw: impl FnOnce(&mut Vec<Contour>)) {
-        let from = self.waiting.len();
-        draw(&mut self.waiting);
-        self.points += self.waiting[from..].iter().map(Vec::len).sum::<usize>();
-        if self.points >= self.batch {
-            self.flush();
-        }
-    }
-
-    fn flush(&mut self) {
-        if !self.left.is_empty() && !self.waiting.is_empty() {
-            let mut o: Overlay<i64> = Overlay::new(self.points + self.left.iter().flatten().map(Vec::len).sum::<usize>());
-            for c in self.left.iter().flatten() {
-                o.add_contour(c, ShapeType::Subject);
-            }
-            for c in &self.waiting {
-                o.add_contour(c, ShapeType::Clip);
-            }
-            self.left = o.overlay(OverlayRule::Difference, FillRule::NonZero);
-        }
-        self.waiting.clear();
-        self.points = 0;
-    }
-
-    pub fn finish(mut self) -> Shapes {
-        self.flush();
-        self.left
-    }
+/// Loose contours against others, both sides by `fill`. A list suits the small parts a pour is cut
+/// into, on a thread each, better than what i_overlay would choose.
+pub fn combine<'a>(a: impl IntoIterator<Item = &'a Contour>, b: &[Contour], rule: OverlayRule, fill: FillRule) -> Shapes {
+    let mut o: Overlay<i64> = Overlay::new_custom(b.iter().map(Vec::len).sum::<usize>() * 2, Default::default(), Solver::LIST);
+    a.into_iter().for_each(|c| o.add_contour(c, ShapeType::Subject));
+    b.iter().for_each(|c| o.add_contour(c, ShapeType::Clip));
+    o.overlay(rule, fill)
 }
 
 pub fn op(a: &Shapes, b: &Shapes, rule: OverlayRule) -> Shapes {
@@ -237,22 +324,28 @@ pub fn overlaps(a: &Shape, b: &Shapes) -> bool {
 /// Morphological opening by a disc of radius `r`: drops necks and slivers narrower than `2r`.
 /// The result never leaves `f`.
 pub fn open(f: &Shapes, r: f64, tol: f64) -> Shapes {
-    if r <= 0.0 || f.is_empty() {
-        return f.clone();
+    open_in(f, r, tol, None)
+}
+
+/// [`open`], of which only the part in the box `within` is wanted.
+pub fn open_in(f: &Shapes, r: f64, tol: f64, within: Option<&Bounds>) -> Shapes {
+    if f.is_empty() {
+        return vec![];
     }
-    let mut band = vec![];
-    for c in f.iter().flatten() {
-        stroke_ring(c, r, tol, &mut band);
+    // Winding round what is outside the box less than once drops it.
+    let outside = within.map(|w| w.around(&w.join(&bounds(f.iter().flatten().flatten())).grow(1000))).unwrap_or_default();
+    let mut limit: Vec<Contour> = f.iter().flatten().cloned().collect();
+    limit.extend(outside.into_iter().map(|mut c| { c.reverse(); c }));
+    if r <= 0.0 {
+        return if within.is_none() { f.clone() } else { combine(&limit, &[], OverlayRule::Subject, FillRule::Positive) };
     }
-    let eroded = op(f, &union(&band), OverlayRule::Difference);
+    let moved = |s: &Shapes, r: f64, out: bool| s.iter().flatten().map(|c| offset(c, r, tol, out)).collect::<Vec<_>>();
+    let eroded = combine(&moved(f, r, false), &[], OverlayRule::Subject, FillRule::Positive);
     if eroded.is_empty() {
         return vec![];
     }
-    let mut grown: Vec<Contour> = eroded.iter().flatten().cloned().collect();
-    for c in eroded.iter().flatten() {
-        stroke_ring(c, r, tol, &mut grown);
-    }
-    op(&union(&grown), f, OverlayRule::Intersect)
+    // A little wider than it was narrowed, so that where nothing goes the edge stays as it was.
+    combine(&moved(&eroded, r + 2.0 * ROUND, true), &limit, OverlayRule::Intersect, FillRule::Positive)
 }
 
 pub fn area(s: &Shape) -> f64 {
@@ -260,7 +353,7 @@ pub fn area(s: &Shape) -> f64 {
 }
 
 /// An axis-aligned box on the integer grid.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
     pub lo: Ip,
     pub hi: Ip,
@@ -284,6 +377,45 @@ impl Bounds {
     }
     pub fn has(&self, p: Ip) -> bool {
         self.lo.x <= p.x && p.x <= self.hi.x && self.lo.y <= p.y && p.y <= self.hi.y
+    }
+    /// Whether the line from `a` to `b` reaches the box, give or take rounding.
+    pub fn crossed(&self, a: Ip, b: Ip) -> bool {
+        let (mut from, mut to) = (0.0f64, 1.0f64);
+        for (a, b, lo, hi) in [(a.x, b.x, self.lo.x, self.hi.x), (a.y, b.y, self.lo.y, self.hi.y)] {
+            if a == b {
+                if a < lo || a > hi {
+                    return false;
+                }
+                continue;
+            }
+            let at = |v: i64| (v - a) as f64 / (b - a) as f64;
+            let (u, v) = (at(lo), at(hi));
+            (from, to) = (from.max(u.min(v)), to.min(u.max(v)));
+        }
+        from <= to + 1e-9
+    }
+    /// The box around both.
+    pub fn join(&self, o: &Bounds) -> Self {
+        Bounds { lo: IntPoint::new(self.lo.x.min(o.lo.x), self.lo.y.min(o.lo.y)), hi: IntPoint::new(self.hi.x.max(o.hi.x), self.hi.y.max(o.hi.y)) }
+    }
+    /// Four boxes that cover what of `all` is outside this one, counter-clockwise.
+    pub fn around(&self, all: &Bounds) -> Vec<Contour> {
+        let (a, b, lo, hi) = (all.lo, all.hi, self.lo, self.hi);
+        [(a.x, a.y, lo.x, b.y), (hi.x, a.y, b.x, b.y), (lo.x, a.y, hi.x, lo.y), (lo.x, hi.y, hi.x, b.y)].into_iter()
+            .filter(|(x, y, u, v)| x < u && y < v).map(|(x, y, u, v)| Bounds { lo: IntPoint::new(x, y), hi: IntPoint::new(u, v) }.contour()).collect()
+    }
+    /// The ring `c` without points that cannot matter in the box: of a run past one side of it,
+    /// only the ends stay. The edges that reach the box are untouched, and so is how often the
+    /// ring winds round each point in it.
+    pub fn keep<'a>(&self, c: &'a [Ip]) -> Cow<'a, [Ip]> {
+        let mut c = Cow::Borrowed(c);
+        for past in [&|p: &Ip| p.x < self.lo.x, &|p: &Ip| p.x > self.hi.x, &|p: &Ip| p.y < self.lo.y, &|p: &Ip| p.y > self.hi.y] as [&dyn Fn(&Ip) -> bool; 4] {
+            let n = c.len();
+            if c.iter().any(past) {
+                c = Cow::Owned((0..n).filter(|i| !(past(&c[*i]) && past(&c[(i + 1) % n]) && past(&c[(i + n - 1) % n]))).map(|i| c[i]).collect());
+            }
+        }
+        c
     }
     /// The box as a counter-clockwise contour.
     pub fn contour(&self) -> Contour {
@@ -358,23 +490,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cutting_in_batches_keeps_few_points_and_every_hole() {
-        let draw = |i: usize, out: &mut Vec<Contour>| {
-            let x = (i * 1000) as i64;
-            let square = |r: i64| vec![pt(x - r, -r), pt(x + r, -r), pt(x + r, r), pt(x - r, r)];
-            // Every tenth is a frame whose hole the small squares reach only in part.
-            if i.is_multiple_of(10) { out.extend(polygon(&[square(4000), square(3000)])) } else { out.extend(polygon(&[square(600)])) }
-        };
-        let area = vec![vec![Bounds { lo: ip(pt(-9000, -9000)), hi: ip(pt(1_009_000, 9000)) }.contour()]];
-        let mut all = vec![];
-        let mut cutter = Cutter::new(area.clone(), 100);
-        for i in 0..1000 {
-            draw(i, &mut all);
-            cutter.cut(|out| draw(i, out));
-            assert!(cutter.points < 100, "{} points wait", cutter.points);
+    fn a_line_crosses_a_box_only_where_it_reaches_it() {
+        let b = Bounds { lo: Ip::new(0, 0), hi: Ip::new(100, 100) };
+        for (a, z, crosses) in [((-50, 50), (150, 50), true), ((-10, 120), (120, -10), true), ((-10, 95), (95, 250), false), ((20, 20), (30, 30), true), ((101, 0), (101, 100), false), ((50, 50), (50, 50), true)] {
+            assert_eq!(b.crossed(Ip::new(a.0, a.1), Ip::new(z.0, z.1)), crosses, "{a:?} to {z:?}");
         }
-        let (whole, batched) = (op(&area, &union(&all), OverlayRule::Difference), cutter.finish());
-        assert!(whole.len() > 1, "the frames leave copper in their holes");
-        assert!(op(&whole, &batched, OverlayRule::Xor).is_empty(), "the same area either way");
+    }
+
+    #[test]
+    fn a_moved_ring_clears_as_much_as_a_drawn_one() {
+        let ring = |p: &[(i64, i64)]| p.iter().map(|(x, y)| Ip::new(x * 1000, y * 1000)).collect::<Contour>();
+        // Corners both ways, a slot narrower than the distance, and lines there and back.
+        for c in [ring(&[(0, 0), (900, 0), (900, 900), (500, 900), (500, 300), (420, 300), (420, 900), (0, 900)]), ring(&[(0, 0), (700, 0)]), ring(&[(0, 0), (-300, 800)])] {
+            for r in [30_000.0, 100_000.0, 400_000.0] {
+                let mut drawn = vec![c.clone()];
+                stroke_ring(&c, r, 1000.0, &mut drawn);
+                let left = op(&union(&drawn), &union(&[offset(&c, r, 1000.0, true)]), OverlayRule::Xor);
+                assert!(open(&left, 1100.0, 100.0).is_empty(), "{} points by {r}", c.len());
+            }
+        }
     }
 }

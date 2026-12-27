@@ -24,7 +24,7 @@ fn place(name: &str) -> [i32; 2] {
 
 fn part(id: usize, designator: String) -> Item {
     let [x, y] = place(&designator);
-    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None };
+    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
     let mut c = Component { designator, part: 1, part_count: 1, placement: Placement { at: pt(units_to_nm(x), units_to_nm(y)), ..Default::default() }, symbol: Default::default(), lib_ref: "TP".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.symbol.pins.push(pin);
     Item { id: Id(id as u64), origin: None, kind: Kind::Component(c), style: Default::default() }

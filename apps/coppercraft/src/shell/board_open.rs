@@ -55,6 +55,14 @@ impl BoardOpen {
         self.job.is_some() && self.asked + 1 >= frame(ctx)
     }
 
+    /// The board is still on screen in another view (3D): an edit to it is then prepared in the
+    /// frame that shows it in 2D again.
+    pub(super) fn keep(&mut self, board: u64, ctx: &egui::Context) {
+        if let Some((_, at)) = self.drawn.as_mut().filter(|d| d.0 == board) {
+            *at = frame(ctx);
+        }
+    }
+
     /// The board drawn last, by id.
     pub(super) fn last(&self) -> Option<u64> {
         self.drawn.map(|d| d.0)

@@ -3,6 +3,7 @@ name = "coppercraft-route"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Interactive routing for a Coppercraft board: walkaround, stop, push-and-shove, gloss"
 
 [dependencies]

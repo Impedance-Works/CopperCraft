@@ -1,9 +1,10 @@
 //! Tools menu items for pads, vias and outlines: Outline Selected Objects, Remove Unused Pad
 //! Shapes, Convert Via Style and Convert to Standard Via.
 
+use super::convert::picked;
 use super::nettools::{layer_label, layer_of};
 use super::{Len, board_mut};
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{Command, Error, Result, Session, params};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Copper as OnBoard, Shape, World, distance_within};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, distance_to_segment};
@@ -36,13 +37,6 @@ struct A {
     to: Option<Value>,
     diameter: Option<Len>,
     hole: Option<Len>,
-}
-
-fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
-    match items {
-        Some(v) => v.clone(),
-        None => s.selection.iter().filter_map(|x| if let Sel::Board { board: b, id } = x { (*b == board).then_some(*id) } else { None }).collect(),
-    }
 }
 
 // ---- outline

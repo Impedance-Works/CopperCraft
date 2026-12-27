@@ -196,7 +196,7 @@ impl Handle {
 }
 
 /// The file at an https address, of at most `limit` bytes. Never over plain HTTP, never from a cache
-/// (CI lets one keep the feed for six hours), and without any name, password or cookie. `news` gets
+/// (one may keep the feed for hours), and without any name, password or cookie. `news` gets
 /// the bytes so far, at the start and every [`STEP`].
 fn get(url: &str, limit: usize, stop: &dyn Fn() -> bool, news: &dyn Fn(usize)) -> Result<Vec<u8>, String> {
     let (host, path) = url.strip_prefix("https://").and_then(|u| u.split_once('/')).ok_or("updates only come over https")?;

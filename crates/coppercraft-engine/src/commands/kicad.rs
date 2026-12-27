@@ -1,18 +1,88 @@
-//! Export the whole project as a KiCad 10 project.
+//! Open a KiCad project, and export the whole project as a KiCad 10 project.
 
 use crate::{Command, Error, params};
+use super::contribute::clean::stock_model;
 use serde::Deserialize;
 use serde_json::json;
+use std::path::{Component, Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&EXPORT_KICAD]
+    vec![&PROJECT_IMPORT_KICAD, &EXPORT_KICAD]
 }
 
-cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of a board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: start from the original Altium project, or give `export_anyway: true` to write them as they are, with those in `warnings`. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
+/// Where to read the 3D model that a board in `dir` names. One relative to the project that leads out
+/// of its folder stays relative, which is not read.
+fn model_file(dir: &Path, file: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> String {
+    let own = file.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
+    if own.is_none() && file.starts_with("${") {
+        if let Some((name, rest)) = file.strip_prefix("${").and_then(|p| p.split_once('}')) {
+            if name != "KIPRJMOD" && !stock_model(file) {
+                if let Some(folder) = env(name).filter(|f| f.is_dir()) {
+                    let rest = rest.trim_start_matches(['/', '\\']).replace('\\', "/");
+                    let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+                    if inside {
+                        return folder.join(rest).to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
+        return file.into();
+    }
+    // A full path from Windows is not one on the other systems.
+    if own.is_none() && (Path::new(file).is_absolute() || file.as_bytes().get(1) == Some(&b':')) {
+        if Path::new(file).exists() {
+            return file.into();
+        }
+        let name = file.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+        let mut found = std::iter::once(dir.to_path_buf())
+            .chain(["3d", "3dmodels", "models", "packages3D", "libs"].map(|d| dir.join(d)))
+            .map(|d| d.join(name))
+            .filter(|p| p.is_file());
+        return match (found.next(), found.next()) {
+            (Some(p), None) => p.to_string_lossy().into_owned(),
+            _ => file.into(),
+        };
+    }
+    let rest = own.unwrap_or(file).replace('\\', "/");
+    let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if inside { dir.join(rest).to_string_lossy().into_owned() } else { format!("./{rest}") }
+}
+
+cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts its parts in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+    example: json!({"path": "/path/to/design.kicad_pro"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { path: std::path::PathBuf }
+        let a: A = params("project.import_kicad", v)?;
+        let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
+        // KiCad's own models are found by their variable; the others go with the design. One that is
+        // not there keeps its file name alone, as its folder tells of the computer it was on.
+        let dir = std::mem::take(&mut imp.dir);
+        fn name(file: &str) -> &str {
+            file.rsplit(['/', '\\', ':']).next().unwrap_or_default()
+        }
+        let env = |var: &str| std::env::var_os(var).map(PathBuf::from);
+        let missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)));
+        for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
+            if !stock_model(&body.file) {
+                body.file = name(&body.file).to_string();
+            }
+        }
+        if !missing.is_empty() {
+            let mut names: Vec<&str> = missing.iter().map(|f| name(f)).collect();
+            names.sort_unstable();
+            names.dedup();
+            let more = if names.len() > 5 { ", ..." } else { "" };
+            imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), names[..names.len().min(5)].join(", ")));
+        }
+        Ok(super::imported::show(s, imp.project, &imp.warnings, &imp.info))
+    });
+
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of a board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: start from the original Altium project, or give `export_anyway: true` to write them as they are, with those in `warnings`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { dir: std::path::PathBuf, #[serde(default)] name: String, #[serde(default)] export_anyway: bool }
+        struct A { dir: std::path::PathBuf, #[serde(default)] name: String, #[serde(default)] export_anyway: bool, #[serde(default)] preview: bool }
         let a: A = params("export.kicad", v)?;
         let dir = match (&s.path, a.dir.is_relative()) {
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.dir),
@@ -30,7 +100,10 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
         }
         let not_held: Vec<String> = s.project.boards.iter().flat_map(|b| b.not_held.iter().cloned()).collect();
         super::bom_checks::stop_copper(&not_held, a.export_anyway)?;
-        let mut f = coppercraft_kicad::write_project(&coppercraft_model::panel::with_text(&s.project, true), &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        let project = coppercraft_model::panel::with_text(&s.project, true);
+        let (mut f, list) = super::staged::export(&dir, &["sym-lib-table", "fp-lib-table"], a.preview, |out| {
+            coppercraft_kicad::write_project(&project, out, &name).map_err(|e| format!("could not write the KiCad project to {}: {e}", dir.display()))
+        })?;
         // KiCad has no embedded boards: a panel is written with its outline and rails alone.
         for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
             let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();
@@ -40,7 +113,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
         }
         f.warnings.extend(super::padvia::kicad_pads_warning(&s.project));
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(json!({
+        let mut out = json!({
             "dir": dir,
             "project": base(&f.project),
             "boards": f.boards.iter().map(|p| base(p)).collect::<Vec<_>>(),
@@ -48,12 +121,18 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             "rules": f.rules.as_deref().map(base),
             "unmapped_rules": f.unmapped_rules,
             "warnings": f.warnings,
-        }))
+            "list": list,
+        });
+        if a.preview {
+            out["preview"] = json!(true);
+        }
+        Ok(out)
     });
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn exports_a_board_and_reports_the_files() {
@@ -65,5 +144,513 @@ mod tests {
         assert_eq!(r["boards"][0], "Demo.kicad_pcb");
         assert!(dir.join("Demo.kicad_pcb").exists());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_kicad_project_opens_as_a_new_design_and_a_wrong_file_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-open-kicad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.step"), "ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        let model = |file: &str| format!("(model \"{file}\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\"))
+                (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"VIN\") (uuid \"c\")) {} {} {})
+              (segment (start 10 10) (end 12 10) (width 0.2) (layer \"F.Cu\") (net \"VIN\") (uuid \"d\"))
+              (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"e\")))",
+            model("${KIPRJMOD}/mine.step"), model("${KIPRJMOD}/gone.step"), model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        assert_eq!((&r["name"], &r["boards"], &r["board_components"], &r["tracks"], &r["nets"]), (&json!("Demo"), &json!(1), &json!(1), &json!(1), &json!(1)), "{r}");
+        assert!(s.dirty && s.path.is_none());
+        let bodies = &s.project.boards[0].components[0].footprint.bodies;
+        assert!(bodies[0].model.is_some() && bodies[0].file.is_empty() && s.project.models.len() == 1);
+        assert!(bodies[1].model.is_none() && bodies[1].file == "gone.step" && bodies[2].file.starts_with("${KICAD10_3DMODEL_DIR}"));
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("STEP")).collect();
+        assert!(said.len() == 1 && said[0].starts_with("1 3D models") && said[0].contains("gone.step"), "{said:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pcb")).unwrap(), board);
+
+        let text = serde_json::to_string(&s.project).unwrap();
+        assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "the design holds the folder it came from");
+        s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": s.path})).unwrap();
+        assert!(again.project.boards == s.project.boards, "a saved import opens as it was, with where each object came from");
+
+        let before = s.project.clone();
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board[..board.len() / 2]).unwrap();
+        for (file, says) in [("Demo.kicad_pro", "damaged"), ("none.kicad_pcb", "not there"), ("mine.step", ".kicad_pro")] {
+            let e = s.run("project.import_kicad", json!({"path": dir.join(file)})).unwrap_err().to_string();
+            assert!(e.contains(says), "{file}: {e}");
+            assert!(s.project == before, "{file}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A model that is read goes with the design; of one that is not, only the file name does.
+    #[test]
+    fn the_folders_of_3d_models_stay_out_of_the_design() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-models-{}", std::process::id()));
+        let dir = top.join("board");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["board/sub/a.step", "board/sub/b.step", "board/sub/c.step", "outside.step"] {
+            std::fs::write(top.join(f), format!("ISO-10303-21;\n/* {f} */\nEND-ISO-10303-21;\n")).unwrap();
+        }
+        let whole = dir.join("sub/c.step").to_string_lossy().replace('\\', "/");
+        let read = ["sub/a.step", "${KIPRJMOD}/sub/b.step", &whole];
+        let not = [
+            "/Users/ann/Private Client/m0.step", "C:\\Users\\ann\\Private Client\\m1.step", "\\\\server\\Private Client\\m2.step", "~/Private Client/m3.step",
+            "${ANNS_MODELS}/Private Client/m4.step", "${KICAD10_3DMODEL_DIR}/../Private Client/m5.step", "${KIPRJMOD}/Private Client/m6.step", "Private Client/m7.step",
+            "../outside.step", "${KIPRJMOD}/../outside.step", "sub/../../outside.step", "..\\outside.step",
+        ];
+        let models: String = read.iter().chain(&not).map(|f| format!("(model \"{}\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))", f.replace('\\', "\\\\"))).collect();
+        std::fs::write(dir.join("Demo.kicad_pcb"), format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\")) {models}))"
+        )).unwrap();
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pcb")})).unwrap();
+        let bodies = &s.project.boards[0].components[0].footprint.bodies;
+        assert!(bodies.len() == read.len() + not.len() && bodies[..read.len()].iter().all(|b| b.model.is_some() && b.file.is_empty()));
+        let names: Vec<&str> = bodies[read.len()..].iter().map(|b| b.file.as_str()).collect();
+        assert_eq!(names, ["m0.step", "m1.step", "m2.step", "m3.step", "m4.step", "m5.step", "m6.step", "m7.step", "outside.step", "outside.step", "outside.step", "outside.step"]);
+        assert!(bodies[read.len()..].iter().all(|b| b.model.is_none()));
+        s.run("project.save_as", json!({"path": top.join("ours")})).unwrap();
+        let saved = s.path.clone().unwrap();
+        let mut boards = 0;
+        for f in std::fs::read_dir(saved.parent().unwrap()).unwrap().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "ccpcb")) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            boards += 1;
+            for no in ["Private Client", "ann", "server", "ANNS_MODELS", "KIPRJMOD", "..", "coppercraft-kicad-models"] {
+                assert!(!text.contains(no), "{no} is in the saved board");
+            }
+        }
+        assert_eq!(boards, 1);
+        std::fs::remove_dir_all(top).ok();
+    }
+
+    /// A sheet with two resistors in a row, the second in another footprint.
+    fn two_resistors() -> String {
+        let pin = |n: u8, x: i32, turn: i32| format!("(pin passive line (at {x} 0 {turn}) (length 1.27) (name \"~\") (number \"{n}\"))");
+        let part = |r: &str, x: f64, footprint: &str| format!("(symbol (lib_id \"L:R\") (at {x} 50.8 0) (unit 1) (in_bom yes) (on_board yes) (dnp no) (uuid \"s{r}\") (property \"Reference\" \"{r}\" (at 0 0 0)) (property \"Value\" \"1k\" (at 0 0 0)) (property \"Footprint\" \"L:{footprint}\" (at 0 0 0)) (instances (project \"Demo\" (path \"/top\" (reference \"{r}\") (unit 1)))))");
+        let label = |x: f64, name: &str| format!("(global_label \"{name}\" (shape input) (at {x} 50.8 0) (uuid \"g{x}\"))");
+        format!(
+            "(kicad_sch (version 20260306) (generator \"eeschema\") (uuid \"top\") (paper \"A4\")
+              (lib_symbols (symbol \"L:R\" (in_bom yes) (on_board yes) (property \"Reference\" \"R\" (at 0 0 0)) (property \"Value\" \"R\" (at 0 0 0)) (symbol \"R_1_1\" {} {})))
+              {} {} {} {} {} (sheet_instances (path \"/\" (page \"1\"))))",
+            pin(1, 0, 0), pin(2, 10, 180), part("R1", 50.8, "R_0402"), part("R2", 60.8, "R_0603"), label(50.8, "VIN"), label(60.8, "MID"), label(70.8, "VIN")
+        )
+    }
+
+    #[test]
+    fn an_imported_board_already_matches_its_sheets() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-in-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = |r: &str, name: &str, x: i32, rest: &str| format!(
+            "(footprint \"L:{name}\" (layer \"F.Cu\") (uuid \"f{r}{x}\") (at {x} 10) {rest} (property \"Reference\" \"{r}\" (at 0 0) (layer \"F.SilkS\") (uuid \"r{r}{x}\")) (property \"Value\" \"1k\" (at 0 0) (layer \"F.Fab\") (uuid \"v{r}{x}\"))"
+        );
+        let pad = |n: u8, x: f64, net: &str| format!("(pad \"{n}\" smd rect (at {x} 0) (size 0.5 0.5) (layers \"F.Cu\") (net \"{net}\") (uuid \"p{n}{x}{net}\"))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              {} {} {}) {} {} {}) {} {}) {} (attr board_only exclude_from_pos_files exclude_from_bom)))",
+            part("R1", "R_0402", 5, "(path \"/sR1\")"), pad(1, -0.5, "VIN"), pad(2, 0.5, "MID"),
+            part("R2", "R_0603", 10, "(path \"/sR2\")"), pad(1, -0.8, "MID"), pad(2, 0.8, "VIN"),
+            part("H1", "Hole", 15, ""), pad(1, 0.0, "VIN"),
+            part("REF**", "Logo", 18, "")
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_sch"), two_resistors()).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        assert_eq!((&r["sheets"], &r["board_components"]), (&json!(1), &json!(4)), "{r}");
+        let up = s.run("pcb.update_from_schematic", json!({"preview": true})).unwrap();
+        assert_eq!((&up["changes"], &up["no_footprint"], &up["warnings"]), (&json!([]), &json!([]), &json!([])), "{up}");
+        let was = s.project.boards[0].clone();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(s.project.boards[0].components == was.components, "the hole and the logo stay, with their nets");
+
+        // KiCad's global labels are repeated, and their shape is not a direction.
+        let erc = s.run("sch.erc", json!({})).unwrap();
+        let kinds: Vec<&str> = erc["violations"].as_array().unwrap().iter().filter_map(|v| v["kind"].as_str()).collect();
+        assert!(!kinds.iter().any(|k| ["duplicate_ports", "similar_objects", "connection_problem"].contains(k)), "{kinds:?}");
+
+        // One symbol in two footprints is two parts of the project's library.
+        s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
+        s.run("sch.design.make_schematic_library", json!({})).unwrap();
+        let mut own: Vec<&str> = s.library.parts.iter().filter(|p| s.project_parts.contains(&p.id)).map(|p| p.footprint.name.as_str()).collect();
+        own.sort_unstable();
+        assert_eq!(own, ["R_0402", "R_0603"]);
+        s.run("project.save", json!({})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": s.path})).unwrap();
+        assert!(again.project.boards == s.project.boards && again.project.sheets == s.project.sheets);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn model_tag(file: &str, extra: &str) -> String {
+        format!("(model \"{file}\" {extra} (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))")
+    }
+
+    fn board_with_models(models: &[String]) -> String {
+        let parts: String = models.iter().enumerate().map(|(i, m)| format!(
+            "(footprint \"L:P{i}\" (layer \"F.Cu\") (uuid \"u{i}\") (at {} 10) (property \"Reference\" \"R{}\" (at 0 0) (layer \"F.SilkS\") (uuid \"v{i}\")) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p{i}\")) {m})",
+            10 * (i + 1), i + 1
+        )).collect();
+        format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)) {parts})")
+    }
+
+    #[test]
+    fn model_file_expands_variables_and_finds_files_in_the_project() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-model-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(dir.join("3d")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let env = |name: &str| (name == "MY_MODELS").then(|| elsewhere.clone());
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, "${MY_MODELS}/a.step", &env)), elsewhere.join("a.step"));
+        assert_eq!(super::model_file(&dir, "${MY_MODELS}/../a.step", &env), "${MY_MODELS}/../a.step");
+        assert_eq!(super::model_file(&dir, "${OTHER}/a.step", &env), "${OTHER}/a.step");
+        assert_eq!(super::model_file(&dir, "${KICAD8_3DMODEL_DIR}/R.3dshapes/R.step", &env), "${KICAD8_3DMODEL_DIR}/R.3dshapes/R.step");
+        let inside = dir.join("elsewhere/a.step").to_string_lossy().into_owned();
+        std::fs::write(dir.join("elsewhere/a.step"), "x").unwrap();
+        assert_eq!(super::model_file(&dir, &inside, &env), inside);
+        std::fs::write(dir.join("file.step"), "x").unwrap();
+        let not_folder = |name: &str| (name == "A_FILE").then(|| dir.join("file.step"));
+        assert_eq!(super::model_file(&dir, "${A_FILE}/a.step", &not_folder), "${A_FILE}/a.step");
+        std::fs::write(dir.join("3d/found.step"), "x").unwrap();
+        let gone = dir.join("missing/found.step").to_string_lossy().into_owned();
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, &gone, &env)), dir.join("3d/found.step"));
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, "C:\\Users\\me\\found.step", &env)), dir.join("3d/found.step"));
+        std::fs::write(dir.join("found.step"), "x").unwrap();
+        assert_eq!(super::model_file(&dir, &gone, &env), gone);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn hidden_and_embedded_models_are_said_once_by_reason() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-hidden-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let board = board_with_models(&[
+            model_tag("one.step", "(hide yes)"),
+            model_tag("two.step", "(hide yes)"),
+            model_tag("kicad-embed://in.step", ""),
+        ]);
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let why: Vec<&str> = said.iter().copied().filter(|w| w.contains("3D models were left out")).collect();
+        assert_eq!(why.len(), 2, "{why:?}");
+        let hidden = why.iter().copied().find(|w| w.contains("hidden")).unwrap();
+        assert!(hidden.contains("they are hidden in KiCad") && hidden.contains("one.step") && hidden.contains("two.step"), "{hidden}");
+        let embedded = why.iter().copied().find(|w| w.contains("embedded")).unwrap();
+        assert!(embedded.contains("they are embedded in the KiCad file") && embedded.contains("in.step"), "{embedded}");
+        assert!(!said.iter().any(|w| w.contains("could not be read as STEP")), "{said:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn models_outside_the_folder_stay_out_and_absolute_ones_are_found() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-model-search-{}", std::process::id()));
+        let dir = top.join("board");
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::create_dir_all(dir.join("3d")).unwrap();
+        let step = "ISO-10303-21;\nEND-ISO-10303-21;\n";
+        for f in ["board/lib/inside.step", "board/3d/found.step", "outside.step"] {
+            std::fs::write(top.join(f), step).unwrap();
+        }
+        let quoted = |p: &std::path::Path| p.to_string_lossy().replace('\\', "\\\\");
+        let inside = quoted(&dir.join("lib/inside.step"));
+        let gone = quoted(&top.join("nowhere/found.step"));
+        let abs_outside = quoted(&top.join("nowhere/outside.step"));
+        let board = board_with_models(&[
+            model_tag(&inside, ""),
+            model_tag(&gone, ""),
+            model_tag("../outside.step", ""),
+            model_tag(&abs_outside, ""),
+            model_tag(&quoted(&top.join("nowhere/zeta.step")), ""),
+            model_tag(&quoted(&top.join("nowhere/alpha.step")), ""),
+        ]);
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        for r in ["R1", "R2"] {
+            let b = s.project.boards[0].components.iter().find(|c| c.designator == r).unwrap().footprint.bodies.first().unwrap();
+            assert!(b.model.is_some() && b.file.is_empty(), "{r}");
+        }
+        let b = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().footprint.bodies.first().unwrap();
+        assert!(b.model.is_none() && b.file == "outside.step");
+        assert_eq!(s.project.models.len(), 2);
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].starts_with("4 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
+        std::fs::remove_dir_all(top).ok();
+    }
+
+    const FONT: &str = "(effects (font (size 1.27 1.27)))";
+
+    fn yn(v: bool) -> &'static str {
+        if v { "yes" } else { "no" }
+    }
+
+    fn pin(number: &str) -> String {
+        format!("(pin passive line (at 0 0 0) (length 1.27) (name \"~\" {FONT}) (number \"{number}\" {FONT}))")
+    }
+
+    fn library() -> String {
+        let fields = |name: &str| ["Reference", "Value", "Footprint", "Datasheet"].iter().map(|f| format!("(property \"{f}\" \"{name}\" (at 0 0 0) {FONT})")).collect::<String>();
+        format!("(symbol \"L:R\" (in_bom yes) (on_board yes) {} (symbol \"R_1_1\" {} {})) (symbol \"L:U\" (in_bom yes) (on_board yes) {} (symbol \"U_1_1\" {}) (symbol \"U_2_1\" {}))",
+            fields("R"), pin("1"), pin("2"), fields("U"), pin("1"), pin("2"))
+    }
+
+    fn part(id: &str, lib: &str, unit: u32, x: f64, y: f64, dnp: bool, in_bom: bool, value: &str, instances: &str) -> String {
+        format!("(symbol (lib_id \"L:{lib}\") (at {x} {y} 0) (unit {unit}) (exclude_from_sim no) (in_bom {}) (on_board yes) (dnp {}) (uuid \"{id}\") (property \"Reference\" \"R?\" (at {x} {y} 0) {FONT}) (property \"Value\" \"{value}\" (at {x} {y} 0) {FONT}) (property \"Footprint\" \"L:R_0402\" (at {x} {y} 0) {FONT}) {instances})", yn(in_bom), yn(dnp))
+    }
+
+    fn var(name: &str, dnp: Option<bool>, fields: &[(&str, &str)]) -> String {
+        let dnp = dnp.map_or_else(String::new, |yes| format!("(dnp {})", yn(yes)));
+        let fields: String = fields.iter().map(|(n, v)| format!("(field (name \"{n}\") (value \"{v}\"))")).collect();
+        format!("(variant (name \"{name}\") {dnp} {fields})")
+    }
+
+    fn inst(path: &str, reference: &str, unit: u32, variants: &str) -> String {
+        format!("(path \"{path}\" (reference \"{reference}\") (unit {unit}) {variants})")
+    }
+
+    fn instances(paths: &str) -> String {
+        format!("(instances (project \"Demo\" {paths}))")
+    }
+
+    fn sheet_inst(path: &str, page: &str, variants: &str) -> String {
+        format!("(instances (project \"Demo\" (path \"{path}\" (page \"{page}\") {variants})))")
+    }
+
+    fn sheet(id: &str, name: &str, file: &str, x: f64, y: f64, dnp: bool, in_bom: bool, instances: &str) -> String {
+        format!("(sheet (at {x} {y}) (size 4 6) (exclude_from_sim no) (in_bom {}) (on_board yes) (dnp {}) (stroke (width 0) (type solid)) (fill (color 0 0 0 0)) (uuid \"{id}\") (property \"Sheetname\" \"{name}\" (at {x} {y} 0) {FONT}) (property \"Sheetfile\" \"{file}\" (at {x} {y} 0) {FONT}) {instances})", yn(in_bom), yn(dnp))
+    }
+
+    fn page(id: &str, body: &str) -> String {
+        format!("(kicad_sch (version 20260306) (generator \"test\") (generator_version \"10.0\") (uuid \"{id}\") (paper \"A4\")\n(lib_symbols {})\n{body}\n(sheet_instances (path \"/\" (page \"1\"))) (embedded_fonts no))\n", library())
+    }
+
+    fn scratch(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-variants-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    fn footprint(d: &str, attrs: &str, variants: &str) -> String {
+        format!("(footprint \"L:R\" (layer \"F.Cu\") (uuid \"f{d}\") (at 10 10) (property \"Reference\" \"{d}\" (at 0 0) (layer \"F.SilkS\") (uuid \"r{d}\")) (attr {attrs}) {variants} (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p{d}\")))")
+    }
+
+    fn board_of(footprints: &str) -> String {
+        format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)) (gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"e\")) {footprints})")
+    }
+
+    #[test]
+    fn kicad_variants_dnp_and_bom_follow_the_schematic() {
+        let root = "00000000-0000-4000-8000-000000000001";
+        let (sa, sb, sc) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000c");
+        let (rp, a, b, c) = (format!("/{root}"), format!("/{root}/{sa}"), format!("/{root}/{sb}"), format!("/{root}/{sc}"));
+        let top = page(root, &[
+            part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, &var("Lite", None, &[("Value", "2k")])))),
+            part("p2", "R", 1, 20.0, 10.0, true, true, "10k", &instances(&inst(&rp, "R2", 1, &var("Lite", Some(false), &[])))),
+            part("p3", "R", 1, 30.0, 10.0, false, true, "3k", &instances(&inst(&rp, "R3", 1, &var("Solo", Some(true), &[])))),
+            part("p4", "R", 1, 40.0, 10.0, false, false, "4k", &instances(&inst(&rp, "R4", 1, ""))),
+            part("p6", "R", 1, 10.0, 20.0, false, true, "6k", &instances(&inst(&rp, "R6", 1, &var("Lite", None, &[("Footprint", "X")])))),
+            part("p7", "R", 1, 20.0, 20.0, false, true, "7k", &instances(&inst(&rp, "R7", 1, &var("Lite", None, &[("Footprint", "Y")])))),
+            part("u1", "U", 1, 10.0, 30.0, true, true, "U", &instances(&inst(&rp, "U1", 1, &var("Fit", Some(false), &[])))),
+            part("u2", "U", 2, 20.0, 30.0, false, true, "U", &instances(&inst(&rp, "U1", 2, &format!("{}{}", var("Fit", Some(false), &[]), var("Half", Some(false), &[]))))),
+            sheet(sa, "A", "ch.kicad_sch", 30.0, 20.0, false, true, &sheet_inst(&rp, "2", &var("SheetOff", Some(true), &[]))),
+            sheet(sb, "B", "ch.kicad_sch", 30.0, 30.0, true, true, &sheet_inst(&rp, "3", &var("Lite", Some(false), &[]))),
+            sheet(sc, "C", "bom.kicad_sch", 30.0, 40.0, false, false, &sheet_inst(&rp, "4", "")),
+        ].concat());
+        let ch = page("00000000-0000-4000-8000-000000000002", &[
+            part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&format!("{} {}",
+                inst(&a, "R10", 1, &var("Lite", None, &[("Value", "47k")])), inst(&b, "R20", 1, "")))),
+            part("c2", "R", 1, 10.0, 20.0, false, true, "20k", &instances(&format!("{} {}",
+                inst(&a, "R11", 1, ""), inst(&b, "R21", 1, "")))),
+        ].concat());
+        let bom = page("00000000-0000-4000-8000-000000000003", &part("c3", "R", 1, 10.0, 10.0, false, true, "30k", &instances(&inst(&c, "R30", 1, ""))));
+        let pro = r#"{"schematic": {"variants": [{"name": "Lite"}, {"name": "Fit"}, {"name": "Half"}]}}"#;
+        let dir = scratch("follow", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("bom.kicad_sch", &bom), ("Demo.kicad_pro", pro)]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = &s.project;
+        let names: Vec<&str> = p.variants.iter().map(|v| v.name.as_str()).collect();
+        for name in ["KiCad", "Lite", "Fit", "Half", "Solo", "SheetOff"] {
+            assert!(names.contains(&name), "{name} is missing: {names:?}");
+        }
+        assert!(p.variants.iter().find(|v| v.name == "KiCad").unwrap().active);
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let footprint: Vec<&str> = warnings.iter().copied().filter(|w| w.contains("Footprint")).collect();
+        assert!(footprint.len() == 1 && footprint[0].contains("R6") && footprint[0].contains("R7"), "{warnings:?}");
+        let off = |name: &str| -> BTreeSet<String> { p.variants.iter().find(|v| v.name == name).unwrap().not_fitted.iter().map(|r| r.was().to_string()).collect() };
+        let set = |items: &[&str]| -> BTreeSet<String> { items.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(off("KiCad"), set(&["R2", "R20", "R21", "U1"]));
+        assert_eq!(off("Lite"), set(&["U1"]));
+        assert_eq!(off("Fit"), set(&["R2", "R20", "R21"]));
+        assert_eq!(off("Half"), set(&["R2", "R20", "R21", "U1"]));
+        assert_eq!(off("Solo"), set(&["R2", "R3", "R20", "R21", "U1"]));
+        assert_eq!(off("SheetOff"), set(&["R2", "R10", "R11", "R20", "R21", "U1"]));
+        let overrides: BTreeSet<(String, String, String)> = p.variants.iter().find(|v| v.name == "Lite").unwrap().overrides.iter().map(|(r, q)| (r.was().to_string(), q.name.clone(), q.value.clone())).collect();
+        assert!(overrides.contains(&("R1".into(), "Value".into(), "2k".into())) && overrides.contains(&("R10".into(), "Value".into(), "47k".into())), "{overrides:?}");
+        let lines = |variant: &str| -> BTreeSet<(String, String)> {
+            let rows = coppercraft_outjob::Rows::build(p, None, Some(variant)).unwrap();
+            let mut warnings = vec![];
+            let (_, rows) = rows.bom(&coppercraft_outjob::BomSettings { group: false, columns: vec!["Designator".into(), "Value".into()], ..Default::default() }, &mut warnings);
+            rows.into_iter().map(|r| (r[0].clone(), r[1].clone())).collect()
+        };
+        let pairs = |items: &[(&str, &str)]| -> BTreeSet<(String, String)> { items.iter().map(|(d, v)| (d.to_string(), v.to_string())).collect() };
+        assert_eq!(lines(""), pairs(&[("R1", "1k"), ("R2", "10k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k"), ("R20", "10k"), ("R21", "20k"), ("U1", "U")]));
+        assert_eq!(lines("KiCad"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k")]));
+        assert_eq!(lines("Lite"), pairs(&[("R1", "2k"), ("R2", "10k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "47k"), ("R11", "20k"), ("R20", "10k"), ("R21", "20k")]));
+        assert_eq!(lines("Fit"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k"), ("U1", "U")]));
+        assert_eq!(lines("Half"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k")]));
+        assert_eq!(lines("Solo"), pairs(&[("R1", "1k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k")]));
+        assert_eq!(lines("SheetOff"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k")]));
+    }
+
+    #[test]
+    fn only_the_first_sheet_path_for_a_use_counts() {
+        let root = "00000000-0000-4000-8000-000000000011";
+        let child_id = "00000000-0000-4000-8000-000000000012";
+        let (rp, cp) = (format!("/{root}"), format!("/{root}/{child_id}"));
+        let paths = [
+            format!("(path \"{rp}\" (page \"2\") {})", var("V", Some(true), &[])),
+            format!("(path \"{rp}\" (page \"2\") {})", var("V", Some(false), &[])),
+            format!("(path \"{cp}\" (page \"2\") {})", var("V", Some(false), &[])),
+        ];
+        let twice = instances(&paths.concat());
+        let top = page(root, &sheet(child_id, "Sub", "ch.kicad_sch", 30.0, 20.0, false, true, &twice));
+        let ch = page("00000000-0000-4000-8000-000000000013", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&inst(&cp, "R1", 1, ""))));
+        let dir = scratch("paths", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        assert_eq!(v.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["R1"]);
+    }
+
+    #[test]
+    fn a_variant_field_fills_in_text_variables() {
+        let root = "00000000-0000-4000-8000-000000000014";
+        let rp = format!("/{root}");
+        let top = page(root, &part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, &var("V", None, &[("Value", "${RV}")])))));
+        let dir = scratch("vars", &[("Demo.kicad_sch", &top), ("Demo.kicad_pro", r#"{"text_variables": {"RV": "77k"}}"#)]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        assert!(v.overrides.iter().any(|(r, p)| r.was() == "R1" && p.name == "Value" && p.value == "77k"), "{:?}", v.overrides);
+    }
+
+    #[test]
+    fn a_variant_field_is_filled_in_for_each_use_of_a_sheet() {
+        let root = "00000000-0000-4000-8000-000000000017";
+        let (sa, sb) = ("00000000-0000-4000-8000-000000000018", "00000000-0000-4000-8000-000000000019");
+        let (rp, a, b) = (format!("/{root}"), format!("/{root}/{sa}"), format!("/{root}/{sb}"));
+        let top = page(root, &[
+            sheet(sa, "SA", "ch.kicad_sch", 30.0, 20.0, false, true, &sheet_inst(&rp, "2", "")),
+            sheet(sb, "SB", "ch.kicad_sch", 30.0, 30.0, false, true, &sheet_inst(&rp, "3", "")),
+        ].concat());
+        let v = var("V", None, &[("Value", "${REFERENCE} ${SHEETNAME} ${MPN}"), ("MPN", "M2")]);
+        let ch = page("00000000-0000-4000-8000-00000000001a", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&format!("{} {}", inst(&a, "R10", 1, &v), inst(&b, "R20", 1, &v)))));
+        let dir = scratch("each-use", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        let values: Vec<(&str, &str)> = v.overrides.iter().filter(|(_, p)| p.name == "Value").map(|(r, p)| (r.was(), p.value.as_str())).collect();
+        assert_eq!(values, [("R10", "R10 SA M2"), ("R20", "R20 SB M2")]);
+    }
+
+    #[test]
+    fn a_do_not_populate_part_with_a_shared_designator_is_fitted_and_told() {
+        let root = "00000000-0000-4000-8000-000000000015";
+        let rp = format!("/{root}");
+        let top = page(root, &[
+            part("p1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&inst(&rp, "R50", 1, ""))),
+            part("p2", "R", 1, 20.0, 10.0, true, true, "20k", &instances(&inst(&rp, "R50", 1, ""))),
+        ].concat());
+        let dir = scratch("shared-dnp", &[("Demo.kicad_sch", &top), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(warnings.iter().any(|w| w.contains("parts marked Do not populate share a designator with another part") && w.contains("R50")), "{warnings:?}");
+    }
+
+    #[test]
+    fn footprint_variants_leave_out_parts() {
+        let board = board_of(&[
+            footprint("H1", "smd", &var("V", None, &[("Value", "9k"), ("Footprint", "X")])),
+            footprint("H2", "smd", &var("V", Some(true), &[])),
+            footprint("R6", "smd dnp", ""),
+            footprint("R7", "smd dnp", "(variant (name \"V\") (dnp no) (in_bom no))"),
+        ].concat());
+        let dir = scratch("footprint-v", &[("Demo.kicad_pcb", &board), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pcb")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        let off: Vec<&str> = v.not_fitted.iter().map(|r| r.was()).collect();
+        assert_eq!(off, ["H2", "R6"]);
+        assert_eq!(v.overrides.iter().map(|(r, p)| (r.was(), p.name.as_str(), p.value.as_str())).collect::<Vec<_>>(), [("H1", "Value", "9k")]);
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(warnings.iter().any(|w| w.contains("R7") && w.contains("bill of materials")), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_board_only_do_not_populate_part_is_left_out_of_an_unknown_variant() {
+        let root = "00000000-0000-4000-8000-000000000016";
+        let rp = format!("/{root}");
+        let top = page(root, &part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, ""))));
+        // The symbol of R1 is fitted and its footprint is not, in every variant; the schematic has its fields.
+        let board = board_of(&[footprint("H9", "smd dnp", ""), footprint("R1", "smd dnp", &var("W", None, &[("Value", "9k")]))].concat());
+        let dir = scratch("board-only", &[("Demo.kicad_sch", &top), ("Demo.kicad_pcb", &board), ("Demo.kicad_pro", r#"{"schematic": {"variants": [{"name": "W"}]}}"#)]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = s.project.variants.iter().find(|v| v.name == "W").unwrap();
+        assert_eq!(w.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["H9", "R1"]);
+        assert!(w.overrides.is_empty(), "{:?}", w.overrides);
+    }
+
+    #[test]
+    fn a_designator_used_twice_is_one_part_and_one_note() {
+        let root = "00000000-0000-4000-8000-000000000004";
+        let (sa, sb) = ("00000000-0000-4000-8000-00000000000d", "00000000-0000-4000-8000-00000000000e");
+        let (rp, a, b) = (format!("/{root}"), format!("/{root}/{sa}"), format!("/{root}/{sb}"));
+        let top = page(root, &[
+            sheet(sa, "A", "same.kicad_sch", 30.0, 20.0, false, true, &sheet_inst(&rp, "2", "")),
+            sheet(sb, "B", "same.kicad_sch", 30.0, 30.0, false, true, &sheet_inst(&rp, "3", "")),
+        ].concat());
+        let same = page("00000000-0000-4000-8000-000000000005", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&format!("{} {}",
+            inst(&a, "R1", 1, &var("Lite", Some(true), &[])), inst(&b, "R1", 1, &var("Lite", Some(true), &[]))))));
+        let dir = scratch("twice", &[("Demo.kicad_sch", &top), ("same.kicad_sch", &same), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!s.project.variants.iter().any(|v| v.name == "KiCad"), "an empty KiCad variant was made");
+        let notes: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("same designator")).collect();
+        assert!(notes.len() == 1 && notes[0].contains("R1"), "{notes:?}");
+        let lite = s.project.variants.iter().find(|v| v.name == "Lite").unwrap();
+        let off: Vec<&str> = lite.not_fitted.iter().map(|r| r.was()).collect();
+        assert_eq!(off, ["R1"]);
     }
 }

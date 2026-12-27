@@ -129,9 +129,9 @@ fn synthetic_track_move_round_trips() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// The ultimate test: import the local project, move one track, export, and the board differs
+/// The ultimate test: import a local test project, move one track, export, and the board differs
 /// from the original in that track's record alone. With no edit every file is byte-identical.
-/// Runs in memory so no copy of the local files is written anywhere.
+/// Runs in memory so no copy of its files is written anywhere.
 #[test]
 fn corpus_track_move_round_trips() {
     let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };

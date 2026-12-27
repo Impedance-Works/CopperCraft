@@ -1,6 +1,5 @@
 //! PCB Rules and Violations: the classes of rule, the rules of the picked class and what breaks
 //! them. Rules are changed in the Rules Editor; a violation is waived here, with a reason.
-//! Doc: https://www.altium.com/documentation/altium-designer/pcb/pcb-rules-violations-panel
 
 use super::found::{Checked, length};
 use super::pcb_panel::pick_chips;

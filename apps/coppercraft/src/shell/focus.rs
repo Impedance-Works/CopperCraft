@@ -55,6 +55,7 @@ pub(super) mod tests {
                 s.auto_panels();
                 s.handle_keys(ui.ctx());
                 s.docks(ui, |s, ui, _, blocked| s.canvas(ui, blocked));
+                s.search_window(ui.ctx());
             });
             out.textures_delta.clear();
         }

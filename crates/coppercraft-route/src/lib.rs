@@ -391,9 +391,6 @@ impl InteractiveRoute {
     pub fn set_mode(&mut self, m: Mode) {
         self.opts.mode = m;
     }
-    pub fn set_corner(&mut self, c: Corner) {
-        self.opts.corner = c;
-    }
     pub fn set_width(&mut self, w: Coord) {
         self.width = w.max(1);
         self.opts.width = Some(self.width);

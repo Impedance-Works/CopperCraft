@@ -2,7 +2,7 @@
 //! control, folds with a summary at the right, switches, either/or and chips. A panel starts with
 //! [`body`] and draws everything else inside it.
 
-use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, ViewportId, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
 use super::eco::view::bold;
@@ -12,7 +12,7 @@ use super::panel_rows::TEXT;
 const PAD: f32 = 16.0;
 const LABEL: f32 = 84.0;
 const GAP: f32 = 10.0;
-const CONTROL: f32 = 34.0;
+pub const CONTROL: f32 = 34.0;
 /// A row that only says something is lower than one with a box.
 const SAID: f32 = 28.0;
 const FOLD: f32 = 44.0;
@@ -25,7 +25,7 @@ pub fn text_size(ui: &Ui) -> f32 {
 }
 
 /// The dim words beside [`text_size`]: units, summaries and notes.
-fn note_size(ui: &Ui) -> f32 {
+pub fn note_size(ui: &Ui) -> f32 {
     text_size(ui) - 1.0
 }
 
@@ -47,7 +47,7 @@ fn rule(ui: &Ui) {
     p.hline(x, ui.cursor().top() + 0.5, Stroke::new(1.0, Tokens::get().dialog_rule));
 }
 
-fn dim(text: &str, size: f32) -> RichText {
+pub fn dim(text: &str, size: f32) -> RichText {
     RichText::new(text).size(size).color(Tokens::get().text_dim)
 }
 
@@ -62,14 +62,16 @@ fn elided_font(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -
 }
 
 /// `text` from `left`, centred on the height of `rect`, cut with an ellipsis at `width`.
-fn write(ui: &Ui, rect: Rect, left: f32, text: &str, size: f32, colour: Color32, width: f32) {
-    write_font(ui, rect, left, text, FontId::proportional(size), colour, width);
+fn write(ui: &Ui, rect: Rect, left: f32, text: &str, size: f32, colour: Color32, width: f32) -> bool {
+    write_font(ui, rect, left, text, FontId::proportional(size), colour, width)
 }
 
-/// [`write`] in a font of its own, such as a medium weight.
-pub fn write_font(ui: &Ui, rect: Rect, left: f32, text: &str, font: FontId, colour: Color32, width: f32) {
+/// [`write`] in a font of its own, such as a medium weight. True when the text was cut.
+pub fn write_font(ui: &Ui, rect: Rect, left: f32, text: &str, font: FontId, colour: Color32, width: f32) -> bool {
     let galley = elided_font(ui, text, font, colour, width);
+    let cut = galley.elided;
     ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, colour);
+    cut
 }
 
 /// What the panel is about, a line under it, and an optional button. True when the button was clicked.
@@ -226,20 +228,25 @@ pub fn say(ui: &mut Ui, label: &str, tip: &str, text: &str, colour: Color32) -> 
 }
 
 fn row_in<R>(ui: &mut Ui, height: f32, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let hover = |r: Response| if tip.is_empty() { r } else { r.on_hover_text(tip) };
+    let hover = |r: Response, cut: bool| match (cut, tip.is_empty()) {
+        (true, true) => r.on_hover_text(label),
+        (true, false) => r.on_hover_text(format!("{label}\n{tip}")),
+        (false, true) => r,
+        (false, false) => r.on_hover_text(tip),
+    };
     if ui.available_width() < NARROW {
         return ui
             .vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                hover(ui.label(dim(label, text_size(ui))));
+                hover(ui.label(dim(label, text_size(ui))), false);
                 ui.horizontal(add).inner
             })
             .inner;
     }
     ui.horizontal(|ui| {
         let (rect, r) = ui.allocate_exact_size(vec2(LABEL, height), Sense::hover());
-        write(ui, rect, rect.left(), label, text_size(ui), Tokens::get().text_dim, LABEL);
-        hover(r);
+        let cut = write(ui, rect, rect.left(), label, text_size(ui), Tokens::get().text_dim, LABEL);
+        hover(r, cut);
         add(ui)
     })
     .inner
@@ -331,14 +338,26 @@ pub struct Shown<'a> {
     pub unit: &'a str,
 }
 
+/// `id` in the main window, or one of its own per window so copies do not share state.
+pub fn window_id(ui: &Ui, id: Id) -> Id {
+    let viewport = ui.ctx().viewport_id();
+    if viewport == ViewportId::ROOT { id } else { id.with(viewport) }
+}
+
+/// `key` in the main window, or one of its own per window so copies do not share state.
+pub fn window_key(ui: &Ui, key: String) -> String {
+    let viewport = ui.ctx().viewport_id();
+    if viewport == ViewportId::ROOT { key } else { format!("{key}@{viewport:?}") }
+}
+
 /// Put the keyboard in the [`field`] called `id`.
 pub fn focus_field(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug) {
-    ui.memory_mut(|m| m.request_focus(Id::unique(("prop-field", id)).with("edit")));
+    ui.memory_mut(|m| m.request_focus(window_id(ui, Id::unique(("prop-field", id))).with("edit")));
 }
 
 /// A one-line box `width` wide that returns the new text once typing ends with a change.
 pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown) -> Option<String> {
-    let id = Id::unique(("prop-field", id));
+    let id = window_id(ui, Id::unique(("prop-field", id)));
     let edit = id.with("edit");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.value.to_string());
     let focused = ui.memory(|m| m.has_focus(edit));
@@ -373,7 +392,8 @@ pub fn dropdown_in(ui: &mut Ui, size: egui::Vec2, now: &str, menu: impl FnOnce(&
     let width = size.x;
     egui::Popup::menu(&r).show(|ui| {
         ui.set_min_width(width);
-        menu(ui);
+        // A long list, like the fonts, scrolls.
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, menu);
     });
 }
 
@@ -507,4 +527,23 @@ pub fn chip_in(ui: &mut Ui, label: &str, tip: &str, on: bool) -> Response {
     ui.painter().rect(rect, 14.0, if on { t.accent_soft } else { Color32::TRANSPARENT }, Stroke::new(1.0, edge), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cut_name_is_marked_for_its_hover() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 100.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(84.0, 20.0), Sense::hover());
+            let short = write(ui, rect, rect.left(), "Width", 14.0, Color32::WHITE, 84.0);
+            let long = write(ui, rect, rect.left(), "Differential Pairs Routing", 14.0, Color32::WHITE, 84.0);
+            assert!(!short, "a short name fits");
+            assert!(long, "a long name is cut");
+        });
+        frame.textures_delta.clear();
+    }
 }

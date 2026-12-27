@@ -208,7 +208,7 @@ fn how_two_footprints_differ() {
 
 /// 15,000 invented footprints: a third linked to by parts, the rest in a library with none.
 /// Prints how long opening takes and the longest frame while typing. Only release numbers mean
-/// much, and a shared build machine is slow at times, so the limits here are loose.
+/// much, and a busy machine is slow at times, so the limits here are loose.
 #[test]
 fn fifteen_thousand_footprints_do_not_hold_up_the_window() {
     let mut b = Bench::new("many");

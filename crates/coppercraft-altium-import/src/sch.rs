@@ -1067,6 +1067,7 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
                     name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
                     // The Connect To net is a parameter owned by the pin, not a field of it.
                     hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
+                    no_connect: false, own_name: None,
                 });
             }
             Some(T::Designator) => {

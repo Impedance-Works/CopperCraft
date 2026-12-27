@@ -12,23 +12,25 @@ use coppercraft_model::frame::{self, Fields, Object, Prim, Style, Template};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch::justify_anchor;
 
+/// The template fields that KiCad has variables of their own for, and those variables.
+pub(crate) const VARS: [(&str, &str); 11] = [
+    ("Title", "TITLE"),
+    ("Revision", "REVISION"),
+    ("Date", "ISSUE_DATE"),
+    ("Company", "COMPANY"),
+    ("SheetNumber", "#"),
+    ("SheetTotal", "##"),
+    ("DocumentName", "FILENAME"),
+    ("ProjectName", "PROJECTNAME"),
+    ("DocumentNumber", "COMMENT1"),
+    ("DrawnBy", "COMMENT2"),
+    ("CheckedBy", "COMMENT3"),
+];
+
 /// The KiCad variable a template field reads.
 pub(crate) fn var(field: &str) -> String {
     let k = frame::key(field);
-    let v = match k.as_str() {
-        "title" => "TITLE",
-        "revision" => "REVISION",
-        "date" => "ISSUE_DATE",
-        "company" => "COMPANY",
-        "sheetnumber" => "#",
-        "sheettotal" => "##",
-        "documentname" => "FILENAME",
-        "projectname" => "PROJECTNAME",
-        "documentnumber" => "COMMENT1",
-        "drawnby" => "COMMENT2",
-        "checkedby" => "COMMENT3",
-        _ => return format!("${{{}}}", k.to_ascii_uppercase()),
-    };
+    let v = VARS.iter().find(|(f, _)| frame::key(f) == k).map_or_else(|| k.to_ascii_uppercase(), |(_, v)| (*v).to_string());
     format!("${{{v}}}")
 }
 
@@ -116,7 +118,7 @@ pub fn worksheet(project: &Project, t: &Template, size: Point) -> String {
         for j in 0..ny {
             let y0 = s + h * j / ny;
             let ym = s + (h * j + h * (j + 1)) / ny / 2;
-            let letter = zone_letter(j as usize);
+            let letter = frame::zone_letter(j as usize);
             for corner in ["ltcorner", "rtcorner"] {
                 if j > 0 {
                     root = root.child(line((0, y0), (tick, y0), corner, t.line_width));
@@ -206,12 +208,6 @@ fn column_worksheet(project: &Project, t: &Template, size: Point) -> String {
         };
     }
     root.to_text()
-}
-
-/// Zone letters down the side, as frame::draw names them: A at the top, skipping I and O.
-fn zone_letter(i: usize) -> String {
-    const L: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
-    if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
 }
 
 /// The logo as a KiCad bitmap centred on `c` and scaled to fit `size`, or `None` when there is no

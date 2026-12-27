@@ -123,6 +123,7 @@ fn board() -> Board {
         unions: vec![],
         stripped: vec![],
         keepout_kinds: vec![],
+        own_settings: vec![],
         fab: None,
         arrays: vec![],
         shelved: vec![],
@@ -265,17 +266,7 @@ fn kicad_cli_loads_the_project() {
     let pos = std::fs::read_to_string(dir.join("pos.csv")).unwrap();
     assert!(pos.contains("R1") && pos.contains("R2"), "{pos}");
 
-    erc(&cli, &files.root_sheet, &dir);
-}
-
-fn erc(cli: &Path, root: &Path, dir: &Path) {
-    let out = dir.join("erc.json");
-    let Some(o) = run_deadline(cli, &["sch", "erc", "--format", "json", "-o", out.to_str().unwrap(), root.to_str().unwrap()], 20) else {
-        eprintln!("kicad-cli sch erc did not finish in 20 s (it hangs on some installs), skipping its checks");
-        return;
-    };
-    check_ok(&o, "erc");
-    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let report = erc_report(&cli, &files.root_sheet, &dir.join("erc.json"));
     assert!(report.get("sheets").is_some(), "erc report: {report}");
 }
 

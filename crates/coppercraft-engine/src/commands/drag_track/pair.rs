@@ -6,6 +6,7 @@ use coppercraft_model::pcb;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use super::corner::chords;
 use super::joint::{Whole, joint};
 use super::{Line, Plan, Port, Side, Slide};
 
@@ -137,7 +138,8 @@ pub(super) fn plan(a: &Slide, b: &Slide, off: Point) -> Option<[Plan; 2]> {
     let plans = [a.plan(off, Some(leads[0]))?, b.plan(off, Some(leads[1]))?];
     let (was, now) = ([a, b].map(|s| lines(s, None, false)), [(a, &plans[0]), (b, &plans[1])].map(|(s, p)| lines(s, Some(p), false)));
     // Where they were closer than their run, as between two pads, they may still be.
-    (apart(&now) >= pitch.min(apart(&was)) - SLACK).then_some(plans)
+    let slack = if a.bends() || b.bends() { coppercraft_route::ARC_TOLERANCE as f64 } else { SLACK };
+    (apart(&now) >= pitch.min(apart(&was)) - slack).then_some(plans)
 }
 
 /// The least distance between the middles of the two halves.
@@ -153,10 +155,11 @@ pub(super) fn gap([a, b]: &[Vec<(Line, i64)>; 2]) -> f64 {
 /// The dragged track and what meets it with their widths, as they were or as planned; `push` as for
 /// [`Run::lines`](super::Run::lines).
 pub(super) fn lines(s: &Slide, plan: Option<&Plan>, push: bool) -> Vec<(Line, i64)> {
-    let mut near: Vec<usize> = s.met.iter().flat_map(|m| m.next.iter().map(|n| n.0)).collect();
+    let mut near: Vec<usize> = s.met.iter().flat_map(|m| m.next.iter().map(|n| n.0)).chain(s.corners.iter().flatten().map(|c| c.next)).collect();
     let Some(plan) = plan else {
         let own = s.run.map_or_else(|| vec![((s.ends[0], s.ends[1]), s.width)], |r| r.lines(s.b, None, push));
-        return near.into_iter().filter_map(|j| track(s, j)).chain(own).collect();
+        let arcs = s.corners.iter().flatten().flat_map(|c| chords(&c.was, c.width, push));
+        return near.into_iter().filter_map(|j| track(s, j)).chain(own).chain(arcs).collect();
     };
     near.extend(plan.moved.iter().map(|m| m.0));
     near.sort_unstable();
@@ -169,7 +172,9 @@ pub(super) fn lines(s: &Slide, plan: Option<&Plan>, push: bool) -> Vec<(Line, i6
         Some(((p, q), width))
     });
     let own = s.run.map_or_else(|| vec![((plan.ends[0], plan.ends[1]), s.width)], |r| r.lines(s.b, Some(plan), push));
-    left.chain(plan.add.iter().map(|l| (*l, s.width))).chain(own).collect()
+    let width = |j: usize| s.corners.iter().flatten().find(|c| c.arc == j).map_or(s.width, |c| c.width);
+    let arcs = plan.bent.iter().map(|(j, arc)| (*arc, width(*j))).chain(plan.curves.iter().copied()).flat_map(|(arc, w)| chords(&arc, w, push));
+    left.chain(arcs).chain(plan.add.iter().map(|l| (*l, s.width))).chain(plan.straight.iter().copied()).chain(own).collect()
 }
 
 pub(super) fn track(s: &Slide, j: usize) -> Option<(Line, i64)> {

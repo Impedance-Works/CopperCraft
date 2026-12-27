@@ -56,11 +56,11 @@ pub use whole::is_leftover;
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
-pub const PROJECT_FORMAT: &str = "ccprj 1";
-/// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
-/// holds: see [`format`].
-pub const SHEET_FORMAT: &str = "ccsch 2";
-pub const BOARD_FORMAT: &str = "ccpcb 3";
+/// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
+/// all it holds: see [`format`].
+pub const PROJECT_FORMAT: &str = "ccprj 2";
+pub const SHEET_FORMAT: &str = "ccsch 3";
+pub const BOARD_FORMAT: &str = "ccpcb 4";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -89,6 +89,8 @@ struct ProjectHeader {
     /// In the header, where a build that does not know it still opens the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     altium: Option<crate::AltiumLink>,
+    #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
+    font: pcb::TextFont,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,6 +258,7 @@ enum BoardLine {
     Union(pcb::Union),
     Stripped(pcb::Stripped),
     KeepoutKinds(pcb::KeepOutKinds),
+    OwnSettings(pcb::OwnSettings),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
     Impedance(crate::impedance::ImpedanceProfile),
@@ -305,7 +308,7 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     for item in items {
         doc.line("item", &item)?;
     }
-    Ok(doc.0)
+    Ok(format::for_fonts(doc.0, SHEET_FORMAT))
 }
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
@@ -380,6 +383,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for k in kinds {
         doc.line("keepout_kinds", k)?;
     }
+    let mut own: Vec<&pcb::OwnSettings> = board.own_settings.iter().collect();
+    own.sort_by_key(|o| o.id);
+    for o in own {
+        doc.line("own_settings", o)?;
+    }
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
     for i in shelved {
@@ -394,7 +402,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for p in &board.impedance {
         doc.line("impedance", p)?;
     }
-    Ok(doc.0)
+    Ok(format::for_fonts(doc.0, BOARD_FORMAT))
 }
 
 /// A file name from a user's name: anything that is not a letter, digit, space, `-`, `_`, `.`,
@@ -425,10 +433,15 @@ struct Previous {
     next_id: u64,
     /// The documents the project being saved never had: see [`Previous::set_apart`].
     kept: Vec<Entry>,
+    /// The file was missing or unreadable, so [`Previous::set_apart`] takes `known` for its list.
+    absent: bool,
 }
 
 fn read_previous(header: &Path) -> Previous {
-    std::fs::read(header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default()
+    match std::fs::read(header) {
+        Ok(b) => previous(&String::from_utf8_lossy(&b)),
+        Err(_) => Previous { absent: true, ..Default::default() },
+    }
 }
 
 /// What the `.ccprj` at `header` lists, as a save of `project` over it takes it.
@@ -441,7 +454,10 @@ fn listed_in(project: &Project, header: &Path) -> Previous {
 fn previous(header: &str) -> Previous {
     let mut out = Previous::default();
     let parsed: Result<(ProjectHeader, Vec<ProjectLine>), Error> = parse_doc(header, PROJECT_FORMAT, "");
-    let Ok((head, lines)) = parsed else { return out };
+    let Ok((head, lines)) = parsed else {
+        out.absent = true;
+        return out;
+    };
     out.next_id = head.next_id;
     for l in lines {
         match l {
@@ -545,7 +561,7 @@ struct Rendered {
 /// `local`: the files stay on this computer, so they may name its folders.
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }) })?;
+    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -719,6 +735,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
+            BoardLine::OwnSettings(v) => b.own_settings.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),
@@ -749,7 +766,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
-    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), ..Default::default() };
+    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
     for line in lines {
@@ -1027,8 +1044,12 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     let dir = dir_of(&header);
     let mut prev = read_previous(&header);
     let (own, keep_names) = (matches!(over, Over::Own(_)), !matches!(over, Over::Other));
+    let mut warnings = if own {
+        prev.set_apart(&project.left, &dir)
+    } else {
+        vec![]
+    };
     if own {
-        prev.set_apart(&project.left, &dir);
         prev.recall(project, &dir);
     }
     let fresh = Previous::default();
@@ -1056,14 +1077,16 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     // somebody else, cannot make a save delete anything else.
     let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
     let is_doc = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT);
-    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && !(own && is_doc(old))).filter(|old| !rendered.files.contains_key(*old) && !rendered.missing.contains(*old)).collect();
+    // A file this project is missing stays missing: over another project, that one's copy is not ours.
+    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && (!own || !is_doc(old))).filter(|old| !rendered.files.contains_key(*old) && (!keep_names || !rendered.missing.contains(*old))).collect();
     // An old name can still be a file just written, on a disk that ignores case or how
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
-    let (left, mut warnings) = match over {
+    let (left, more) = match over {
         Over::Own(trash) => removed::settle(project, &header, &prev, &written, trash),
         _ => Default::default(),
     };
+    warnings.extend(more);
     if own {
         let pictures: Vec<&String> = gone.iter().copied().filter(|p| p.starts_with("images/")).collect();
         let shown = removed::still_shown(&dir, &prev, &pictures);
@@ -1110,9 +1133,41 @@ fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<
     Ok(path.to_path_buf())
 }
 
+/// The hidden copy a stopped save left of the file at `path`, if any, newest first.
+fn newest_old(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    whole::old_copies(&dir_of(path)).into_iter().find(|(file, _)| file.as_str() == name.as_str()).map(|(_, copy)| copy)
+}
+
+/// The hidden old copy of a `.ccprj` in `dir`, if any, newest first: the file it belongs to and
+/// the copy.
+fn newest_project_old(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    whole::old_copies(dir).into_iter().find(|(file, _)| has_ext(Path::new(file.as_str()), PROJECT_EXT)).map(|(file, copy)| (dir.join(file), copy))
+}
+
+/// Put back the newest hidden copy a stopped save left of the project at `path` (a `.ccprj`, a
+/// lone document or a folder), unless the file is there already. Returns the file put back.
+pub fn restore_old(path: &Path) -> Result<Option<PathBuf>, Error> {
+    let (target, copy) = if path.is_dir() {
+        if !projects_in(path)?.is_empty() {
+            return Ok(None);
+        }
+        let Some((target, copy)) = newest_project_old(path) else { return Ok(None) };
+        (target, copy)
+    } else {
+        let target = path.to_path_buf();
+        let Some(copy) = newest_old(&target) else { return Ok(None) };
+        (target, copy)
+    };
+    Ok(whole::put_back(&target, &copy)?.then_some(target))
+}
+
 /// Open a `.ccprj`, a lone `.ccsch` or `.ccpcb`, or a folder holding one `.ccprj`. The file's format tag decides, not its extension.
 pub fn open(path: &Path) -> Result<Project, Error> {
     let file = locate(path)?;
+    if !file.is_file() && let Some(copy) = newest_old(&file) {
+        return Err(format_err(format!("{} is missing, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open with \"restore\": true", file.display(), copy.display(), file.file_name().unwrap_or_default().display())));
+    }
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
@@ -1138,7 +1193,12 @@ pub fn locate(path: &Path) -> Result<PathBuf, Error> {
     Ok(if path.is_dir() {
         match projects_in(path)?.as_slice() {
             [one] => one.clone(),
-            [] => return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display()))),
+            [] => {
+                if let Some((file, copy)) = newest_project_old(path) {
+                    return Err(format_err(format!("{} has no .{PROJECT_EXT} file, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open on the folder with \"restore\": true", path.display(), copy.display(), file.file_name().unwrap_or_default().display())));
+                }
+                return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display())));
+            }
             _ => return Err(format_err(format!("{} has several .{PROJECT_EXT} files; open one of them", path.display()))),
         }
     } else {

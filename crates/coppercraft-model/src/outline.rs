@@ -33,7 +33,7 @@ pub fn arc_band(arc: &Arc, r: Coord) -> Ring {
     let mut out: Ring = (0..=n).map(|i| at(i, outer)).collect();
     out.extend((1..12).map(|k| Point::polar(arc.end_point(), r, arc.end_angle() + sg * k as f64 * 15.0)));
     out.extend((0..=n).rev().map(|i| at(i, inner)));
-    out.extend((1..12).map(|k| Point::polar(arc.start_point(), r, arc.start + 180.0 - sg * k as f64 * 15.0)));
+    out.extend((1..12).map(|k| Point::polar(arc.start_point(), r, arc.start + 180.0 + sg * k as f64 * 15.0)));
     out
 }
 
@@ -165,4 +165,20 @@ pub fn component_near(c: &Component, q: Point, tol: Coord) -> bool {
         return q.distance(c.placement.at) <= tol as f64;
     }
     near(&hull(&rings), q, tol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_arc_band_is_round_at_both_ends() {
+        for sweep in [70.0, -70.0] {
+            let arc = Arc { centre: Point::ZERO, radius: 2_000_000, start: 20.0, sweep };
+            let band = arc_band(&arc, 300_000);
+            let back = if sweep > 0.0 { -90.0 } else { 90.0 };
+            assert!(contains(&band, Point::polar(arc.start_point(), 250_000, arc.start + back)), "start, {sweep}");
+            assert!(contains(&band, Point::polar(arc.end_point(), 250_000, arc.end_angle() - back)), "end, {sweep}");
+        }
+    }
 }

@@ -25,7 +25,7 @@ mod top;
 mod variants;
 mod wrapped;
 
-pub use pcb::{ISLANDS_REV, board};
+pub use pcb::{ISLANDS_REV, OWN_REV, board};
 pub use sch::sheet;
 
 #[derive(Debug, thiserror::Error)]
@@ -118,8 +118,8 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
-        // A comparison gives the pours of an older import what was not read.
-        pcb::ISLANDS_REV => None,
+        // A comparison gives the pours and tracks of an older import what was not read.
+        pcb::ISLANDS_REV | pcb::OWN_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -275,7 +275,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let mut special = vec![];
     let mut symbols = std::collections::HashMap::new();
     let names = document_names(path.parent().unwrap_or(Path::new("")), &docs);
-    for (d, name) in docs.into_iter().zip(names) {
+    let total = docs.len();
+    for (i, (d, name)) in docs.into_iter().zip(names).enumerate() {
+        coppercraft_model::progress::go_on(&format!("Reading {name}"), i, total).map_err(|msg| Error::Read { path: name.clone(), msg })?;
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
         let t = std::time::Instant::now();
         if ext(&d) == "schdoc" {

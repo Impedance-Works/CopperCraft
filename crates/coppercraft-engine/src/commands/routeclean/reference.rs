@@ -2,9 +2,10 @@
 //! tests hold the fast code to its answers. Nothing else uses it. It takes a pad for its upright
 //! box, so it is right only where the pads are rectangles square to the board.
 
+use super::auto::{Cut, Cuts, cut_left, hits_arc, on_arc};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Shape, World};
-use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment};
+use coppercraft_model::geom::{Arc, Coord, Point, Rect, distance_to_segment};
 use coppercraft_model::{Id, pcb};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -427,9 +428,6 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
 /// A split point this close to the line of the track it is on counts as on it.
 const ON_LINE: f64 = 1_000.0;
 
-/// What a track became: the pieces of it that are left, in order. None is all of it.
-pub(super) type Cuts = BTreeMap<Id, Vec<[Point; 2]>>;
-
 /// The older items that go, and the tracks of which only pieces are left.
 pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
     let fresh: BTreeSet<Id> = new.iter().copied().collect();
@@ -463,26 +461,15 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
     let bare: BTreeSet<u64> = g.loose.iter().filter(|&&n| !left(n) && joins.iter().any(|j| j.contains(&n))).filter_map(|&n| if let Node::Via(v) = g.nodes[n] { Some(v) } else { None }).collect();
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
-    let mut cuts = Cuts::new();
-    let mut whole = BTreeSet::new();
-    for (e, x) in g.edges.iter().zip(&gone) {
-        let (Some(id), Some(at)) = (pieces.get(&e.0), e.2) else { continue };
-        let left = cuts.entry(*id).or_default();
-        match left.last_mut() {
-            _ if *x => { whole.insert(*id); }
-            Some(last) if last[1] == at[0] => last[1] = at[1],
-            _ => left.push(at),
-        }
-    }
-    out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
-    cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
+    let (cuts, empty) = cut_left(&g.edges, &gone, &pieces);
+    out.extend(empty);
     Some((out, cuts))
 }
 
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
 /// so that a route that leaves one there replaces only the rest of it. Returns the track each
 /// piece came from by the piece's own id.
-fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, Id> {
+fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, (Id, Cut)> {
     let mut stops: Vec<(Option<pcb::Layer>, Point)> = super::super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer.filter(|l| *l != pcb::Layer::MultiLayer), p.pad?.centre()))).collect();
     let mut lines = vec![];
     for i in b.items.iter().filter(|i| i.net == Some(net)) {
@@ -500,34 +487,65 @@ fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<
     let mut id = u64::MAX;
     let mut out = Vec::with_capacity(b.items.len());
     for i in std::mem::take(&mut b.items) {
-        let pcb::Kind::Track { layer, a, b, .. } = i.kind else {
-            out.push(i);
-            continue;
-        };
         if i.net != Some(net) || fresh.contains(&i.id) {
             out.push(i);
             continue;
         }
-        let crossed = lines.iter().filter(|l| l.0 == layer).filter_map(|l| crossing(a, b, l.1, l.2));
-        let on = |p: &Point| !near(*p, a) && !near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
-        let mut at: Vec<Point> = stops.iter().filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
-        at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
-        at.dedup_by(|p, q| near(*p, *q));
-        if at.is_empty() {
-            out.push(i);
+        if let pcb::Kind::Track { layer, a, b, .. } = i.kind {
+            let crossed = lines.iter().filter(|l| l.0 == layer).filter_map(|l| crossing(a, b, l.1, l.2));
+            let on = |p: &Point| !near(*p, a) && !near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
+            let mut at: Vec<Point> = stops.iter().filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
+            at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
+            at.dedup_by(|p, q| near(*p, *q));
+            if at.is_empty() {
+                out.push(i);
+                continue;
+            }
+            let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
+            for w in ends.windows(2) {
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Line([w[0], w[1]])));
+                id -= 1;
+                if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
+                    (*a, *b) = (w[0], w[1]);
+                }
+                out.push(piece.into());
+            }
             continue;
         }
-        let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
-        for w in ends.windows(2) {
-            let mut piece = pcb::Item::clone(&i);
-            piece.id = Id(id);
-            from.insert(id, i.id);
-            id -= 1;
-            if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
-                (*a, *b) = (w[0], w[1]);
+        if let pcb::Kind::Arc { layer, arc, .. } = i.kind {
+            let mut points: Vec<Point> = stops.iter().filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).collect();
+            points.extend(lines.iter().filter(|l| l.0 == layer).flat_map(|l| hits_arc(l.1, l.2, arc)));
+            let mut at: Vec<(f64, Point)> = points.into_iter().filter_map(|p| {
+                if near(p, arc.start_point()) || near(p, arc.end_point()) {
+                    return None;
+                }
+                on_arc(arc, p).map(|u| (u, Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * u)))
+            }).collect();
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            at.dedup_by(|a, b| near(a.1, b.1));
+            if at.is_empty() {
+                out.push(i);
+                continue;
             }
-            out.push(piece.into());
+            let mut start_angle = arc.start;
+            for u in at.iter().map(|x| x.0).chain(std::iter::once(1.0)) {
+                let next_angle = if u == 1.0 { arc.end_angle() } else { arc.start + arc.sweep * u };
+                let part = Arc { centre: arc.centre, radius: arc.radius, start: start_angle, sweep: next_angle - start_angle };
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Arc(part)));
+                id -= 1;
+                if let pcb::Kind::Arc { arc, .. } = &mut piece.kind {
+                    *arc = part;
+                }
+                out.push(piece.into());
+                start_angle = part.end_angle();
+            }
+            continue;
         }
+        out.push(i);
     }
     b.items = out;
     from

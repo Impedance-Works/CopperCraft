@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// A new track on the local board is appended free (no component, no polygon) and, when the
+/// A new track on the local test board is appended free (no component, no polygon) and, when the
 /// file keeps unique ids for tracks, gets one that no other object has.
 #[test]
 fn corpus_new_track_gets_a_unique_id() {
@@ -258,7 +258,7 @@ fn corpus_through_hole_stacks_follow_the_side() {
     println!("through-hole stacks: {} pads (bottom part {}, top part {})", picks.len(), picks.iter().any(|p| p.1), picks.iter().any(|p| !p.1));
 }
 
-/// Pours on the local board: one vertex moved and the net changed, then a whole pour moved
+/// Pours on the local test board: one vertex moved and the net changed, then a whole pour moved
 /// (one with arc edges when the board has one). The Polygons6 record is rewritten, the fill
 /// regions keep their shape (taking the new net, or moving with the pour), the report asks for a
 /// repour in Altium, and re-importing gives the edited pour.

@@ -118,6 +118,16 @@ fn summaries(b: &pcb::Board, ids: &[Id]) -> Vec<Value> {
     ids.iter().map(|id| summary(b, *id, &blocked)).collect()
 }
 
+/// `out` with the `pours` just filled, and in `warnings` why any of them came out empty.
+fn with_warnings(mut out: Value, pours: &[Value]) -> Value {
+    let warnings: Vec<Value> = pours.iter().filter_map(|p| p.get("warning").cloned()).collect();
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
+    out["pours"] = json!(pours);
+    out
+}
+
 fn find_blocked(b: &pcb::Board) -> Vec<coppercraft_pour::Blocked> {
     #[cfg(test)]
     tests::SEARCHES.with(|n| n.set(n.get() + 1));
@@ -139,23 +149,31 @@ fn summary(b: &pcb::Board, id: Id, blocked: &Blocked) -> Value {
     v
 }
 
+/// The name of pour `id`, or its net, layer and id when it has none, as a KiCad zone.
+fn called(b: &pcb::Board, id: Id, p: &pcb::Pour) -> String {
+    if !p.name.is_empty() {
+        return p.name.clone();
+    }
+    format!("{} ({} on {})", id.0, p.net.and_then(|n| b.net_name(n)).unwrap_or("no net"), super::nettools::layer_label(b, p.layer))
+}
+
 /// Why pour `id` can never fill where it is in the pour order, if it cannot.
 fn blocked_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> Option<String> {
     let x = blocked.iter().find(|x| x.id == id)?;
-    Some(format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", p.name, super::pour_manage::labels(b, &x.by)))
+    Some(format!("pour {} will never pour: {} above it in the pour order covers all of it. Move it up with pcb.pour.unblock, then repour", called(b, id, p), super::pour_manage::labels(b, &x.by)))
 }
 
 /// Why pour `id` came out empty: islands all removed for want of copper on its net, or no room at all.
 fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> String {
     if coppercraft_model::geom::on_one_line(&p.outline) {
-        return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", p.name);
+        return format!("pour {} is empty: its outline encloses no area, so nothing can fill it. Delete it, or give it an outline with pcb.pour.set `points`", called(b, id, p));
     }
     if let Some(why) = blocked_reason(b, id, p, blocked) {
         return why;
     }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
     if net.is_none() && p.remove_islands && p.settings.remove_dead {
-        return format!("pour {} is empty: it is on no net and removes dead copper, which is all it could have. Give it a net, or set remove_islands false to fill it", p.name);
+        return format!("pour {} is empty: it is on no net and removes dead copper, which is all it could have. Give it a net, or set remove_islands false to fill it", called(b, id, p));
     }
     if let (Some(net), true) = (net, p.remove_islands) {
         let mut keep = b.clone();
@@ -166,10 +184,10 @@ fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> Str
         let kept = coppercraft_pour::repour(&mut keep, id, &st).is_ok()
             && keep.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(q) if !q.fill.is_empty()));
         if kept {
-            return format!("pour {} on {net}: no {net} copper inside, every island removed. Place or route {net} copper inside the outline and repour, pick another net, or set remove_islands false to keep the islands", p.name);
+            return format!("pour {} on {net}: no {net} copper inside, every island removed. Place or route {net} copper inside the outline and repour, pick another net, or set remove_islands false to keep the islands", called(b, id, p));
         }
     }
-    format!("pour {} came out empty: its outline is outside the board, or other nets' copper and keepouts cover all of it", p.name)
+    format!("pour {} came out empty: its outline is outside the board, or other nets' copper and keepouts cover all of it", called(b, id, p))
 }
 
 /// The board's net `name`. A pour that removes islands never makes a net: with no copper on it,
@@ -228,7 +246,7 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         Ok(said)
     });
 
-cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `id`, of the pours in `ids` (in pour order), or of every pour on the board (in pour order) when both are left out. Run it after moving or routing copper near a pour; pcb.drc lists stale pours.", edits: true,
+cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `id`, of the pours in `ids` (in pour order), or of every pour on the board (in pour order) when both are left out. Run it after moving or routing copper near a pour; pcb.drc lists stale pours. `warnings` names each pour that came out empty, and why.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -256,7 +274,8 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
                 coppercraft_pour::pour_ids(b)
             }
         };
-        Ok(json!({"pours": summaries(b, &ids)}))
+        let pours = summaries(b, &ids);
+        Ok(with_warnings(json!({}), &pours))
     });
 
 cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour.", edits: true,

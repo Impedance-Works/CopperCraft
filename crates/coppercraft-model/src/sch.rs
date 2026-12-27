@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
         let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         c.placement.rotation = 90.0;
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn a_crowded_chips_name_stands_at_a_corner_of_its_body() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         let pins = vec![pin(1, mil(0, 500), 90.0), pin(2, mil(100, 500), 90.0), pin(3, mil(0, -500), 270.0), pin(4, mil(600, 0), 0.0), pin(5, mil(-600, 0), 180.0)];
         let ends: Vec<Point> = pins.iter().map(Pin::hot).collect();
         let symbol = Symbol { pins, shapes: vec![Shape::Rect { a: mil(-600, 500), b: mil(600, -500), width: 254_000, filled: false }], ..Default::default() };

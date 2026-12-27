@@ -28,7 +28,9 @@ fn run(s: &mut Session, id: &str, v: Value) -> Value {
 impl Bench {
     /// Altium files in `v1`, and in `v2` as they are after an edit.
     fn new(name: &str) -> Bench {
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("cc-originals-{name}-{}", std::process::id()));
+        // Windows answers with `\\?\C:\...`, which the app never shows.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let root = PathBuf::from(temp.to_str().unwrap().trim_start_matches(r"\\?\")).join(format!("cc-originals-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let b = Bench(root);
         let mut s = b.session();

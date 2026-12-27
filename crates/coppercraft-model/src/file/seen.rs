@@ -152,6 +152,13 @@ impl Seen {
         self.files.iter().any(|(f, was)| hash(f).is_some_and(|h| h != *was))
     }
 
+    /// The files of the project at `path` that hold something else now, or that it never saw, as
+    /// far as it can tell: what was saved since.
+    pub fn newer(&self, path: &Path) -> Vec<PathBuf> {
+        let same = |f: &PathBuf, h: u64| self.files.iter().any(|(g, was)| g == f && *was == h);
+        own_files(path).into_iter().filter(|f| hash(f).is_some_and(|h| !same(f, h))).collect()
+    }
+
     /// The `.ccprj`, when what it holds itself (parameters, variants, libraries...) is something
     /// else now or may be, and not only the documents it lists.
     pub fn project_changed(&self) -> Option<&Path> {

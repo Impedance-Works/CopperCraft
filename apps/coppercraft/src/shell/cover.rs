@@ -6,8 +6,10 @@ use super::{Shell, prop_rows as rows, view};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{BlanketPlan as Plan, blanket_at};
 use coppercraft_model::geom::distance_to_segment;
+use coppercraft_model::impedance::parse_target;
 use coppercraft_model::{Id, sch};
-use egui::Ui;
+use egui::{CursorIcon, FontId, RichText, Role as WidgetType, Sense, Ui, WidgetInfo, pos2, vec2};
+use solidcraft_theme::Tokens;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -75,15 +77,33 @@ impl Shell {
                 rows::note(ui, "Covers no nets");
                 return;
             }
-            rows::row(ui, "Net Class", "", |ui| ui.label(plan.class.as_deref().unwrap_or("None")));
-            for pair in plan.pairs() {
-                rows::row(ui, "Differential Pair", &format!("{} and {}", pair.positive, pair.negative), |ui| ui.label(&pair.name));
+            let pairs = plan.pairs();
+            let pair_count = pairs.len();
+            let net_count = plan.nets.len();
+            let pairs_part = if pair_count == 0 { String::new() } else { format!("{pair_count} pair{}, ", if pair_count == 1 { "" } else { "s" }) };
+            rows::note(ui, &format!("{pairs_part}{net_count} net{}", if net_count == 1 { "" } else { "s" }));
+            for pair in &pairs {
+                let detail = format!("{} and {}", pair.positive, pair.negative);
+                if zoom_row(ui, &pair.name, &detail, "Zoom to this pair") {
+                    picked = Some(pair.positive.clone());
+                }
             }
-            rows::note(ui, &format!("{} net{}", plan.nets.len(), if plan.nets.len() == 1 { "" } else { "s" }));
-            picked = plan.nets.iter().filter(|net| ui.selectable_label(false, net.as_str()).on_hover_text("Zoom to this net").clicked()).last();
+            let paired: Vec<&str> = pairs.iter().flat_map(|p| [p.positive.as_str(), p.negative.as_str()]).collect();
+            for net in plan.nets.iter().filter(|n| !paired.contains(&n.as_str())) {
+                if zoom_row(ui, net, "", "Zoom to this net") {
+                    picked = Some(net.clone());
+                }
+            }
+            let target = plan.impedance.as_deref().and_then(impedance_target);
+            rows::heading(ui, "Update PCB will make");
+            rows::note(ui, &will_make(plan, pair_count, target));
+            if let Some(imp) = plan.impedance.as_deref().filter(|_| target.is_none()) {
+                let words = format!("Impedance \"{imp}\" can't be read, so no width rule is made. Write it like 90R diff or 50R.");
+                ui.add(egui::Label::new(RichText::new(words).size(rows::text_size(ui) - 1.0).color(Tokens::get().warning)).wrap());
+            }
         });
         if let Some(net) = picked {
-            self.cover_zoom(sheet, net);
+            self.cover_zoom(sheet, &net);
         }
     }
 
@@ -101,6 +121,57 @@ impl Shell {
         }
         self.nav_go(sheet, ids, false, true);
     }
+}
+
+/// A row that zooms to a net or pair: its `name`, an optional dim `detail` and a chevron. True when clicked.
+fn zoom_row(ui: &mut Ui, name: &str, detail: &str, tip: &str) -> bool {
+    let t = Tokens::get();
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    let lit = r.hovered() || r.has_focus();
+    if lit {
+        ui.painter().rect_filled(rect.expand2(vec2(4.0, 0.0)), 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let size = rows::text_size(ui);
+    let end = rect.right() - 22.0;
+    let font = FontId::proportional(size);
+    let name_w = ui.painter().layout_no_wrap(name.into(), font.clone(), t.text).size().x.min(end - rect.left());
+    rows::write_font(ui, rect, rect.left(), name, font, t.text, name_w + 0.5);
+    if !detail.is_empty() {
+        let left = rect.left() + name_w + 8.0;
+        if left < end {
+            rows::write_font(ui, rect, left, detail, FontId::proportional(size - 1.0), t.text_dim, end - left);
+        }
+    }
+    rows::chevron(ui, pos2(rect.right() - 10.0, rect.center().y), false, if lit { t.text } else { t.text_dim });
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// The ohms an impedance text asks for, when it can be read.
+fn impedance_target(text: &str) -> Option<f64> {
+    parse_target(text.split_whitespace().next().unwrap_or(""))
+}
+
+/// What Update PCB makes for the blanket, in one sentence.
+fn will_make(plan: &Plan, pairs: usize, target: Option<f64>) -> String {
+    let made = format!("{pairs} pair{}", if pairs == 1 { "" } else { "s" });
+    let Some(class) = plan.class.as_deref() else {
+        let what = if pairs == 0 { "Nothing" } else { &made };
+        return format!("{what}: give the directive a name or a net class{}.", if pairs == 0 { "" } else { " for a class and rules too" });
+    };
+    let mut parts = vec![format!("Net class {class}")];
+    if pairs > 0 {
+        parts.push(made);
+    }
+    if let Some(target) = target {
+        let ohms = format!("{target} Ω");
+        parts.push(if plan.diff_impedance() {
+            format!("a {ohms} pair profile and its width and gap rules")
+        } else {
+            format!("a {ohms} profile and its width rule")
+        });
+    }
+    format!("{}.", parts.join(", "))
 }
 
 /// The objects of `sheet` that belong with a blanket: itself, its directives, and the wires, labels
@@ -226,7 +297,7 @@ mod tests {
         let (mut s, bl, ..) = board();
         s.tool_click(EDGE_AT, Click::Left, 5 * MIL);
         let said = frame(&mut s, |s, ui| s.cover_props(ui, 0));
-        assert!(said.contains("Net Class\n") && said.contains("\nFast\n") && said.contains("2 nets") && said.contains("\nA\n") && !said.contains("EDGE"), "{said}");
+        assert!(said.contains("Covers\n") && said.contains("2 nets") && said.contains("Update PCB will make") && said.contains("Net class Fast.") && said.contains("\nA\n") && !said.contains("EDGE"), "{said}");
         let edits = s.session.edits;
         s.cover_zoom(0, "B");
         let centre = s.docs[s.active].centre;
@@ -236,5 +307,26 @@ mod tests {
         s.session.run("edit.select", json!({"items": [{"in": "sheet", "sheet": 0, "id": bare["id"]}]})).unwrap();
         assert!(frame(&mut s, |s, ui| s.cover_props(ui, 0)).contains("Covers no nets"));
         assert!(s.covered(0).unwrap().ids.is_empty(), "an empty blanket dims nothing");
+    }
+
+    #[test]
+    fn properties_lists_a_pair_once_and_says_what_update_pcb_will_make() {
+        let (mut s, ..) = board();
+        let mut run = |id: &str, v| s.session.run(id, v).unwrap()["id"].as_u64();
+        for (i, net) in ["D+", "D-", "S"].iter().enumerate() {
+            let y = format!("{}mil", 1000 + 500 * i);
+            for (x, r) in [("4000mil", 2 * i + 21), ("4700mil", 2 * i + 22)] {
+                run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, y], "designator": format!("R{r}")}));
+            }
+            run("sch.place.wire", json!({"sheet": 0, "points": [["4200mil", y], ["4500mil", y]]}));
+            run("sch.place.net_label", json!({"sheet": 0, "at": ["4200mil", y], "text": net}));
+        }
+        let bl = run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["3800mil", "800mil"], "b": ["4900mil", "2200mil"]})).unwrap();
+        run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["3800mil", "1000mil"], "params": {"ClassName": "USB", "DifferentialPairs": "True", "Impedance": "abc"}}));
+        s.session.run("edit.select", json!({"items": [{"in": "sheet", "sheet": 0, "id": bl}]})).unwrap();
+        let said = frame(&mut s, |s, ui| s.cover_props(ui, 0));
+        assert!(said.contains("1 pair, 3 nets") && said.contains("Update PCB will make") && said.contains("Net class USB, 1 pair."), "{said}");
+        assert!(said.contains("D+ and D-") && said.lines().any(|l| l == "S") && !said.lines().any(|l| l == "D+" || l == "D-"), "{said}");
+        assert!(said.contains("Impedance \"abc\" can't be read, so no width rule is made. Write it like 90R diff or 50R."), "{said}");
     }
 }

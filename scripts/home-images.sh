@@ -1,7 +1,6 @@
 #!/bin/sh
 # Regenerates the Home page example pictures (apps/coppercraft/assets/home/*.png) from the boards
-# in examples/. Needs a built coppercraft-cli (never run cargo from an agent worktree: ask the
-# shared build for one) and python3 with Pillow. No window opens: the pictures come from the
+# in examples/. Needs a built coppercraft-cli and python3 with Pillow. No window opens: the pictures come from the
 # headless 3D renderer behind the MCP screenshot tool.
 #   scripts/home-images.sh [path/to/coppercraft-cli]
 set -eu

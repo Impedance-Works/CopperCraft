@@ -1,5 +1,5 @@
 //! The Navigator panel's data: the document hierarchy, every component with its pins and nets, and the
-//! nets with their pins. Doc: https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel
+//! nets with their pins.
 
 use coppercraft_engine_core::{Command, Error};
 use coppercraft_model::sch;

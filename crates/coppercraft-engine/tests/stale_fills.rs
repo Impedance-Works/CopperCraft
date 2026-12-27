@@ -25,6 +25,32 @@ fn fills(s: &Session) -> Vec<(Id, String)> {
     }).collect()
 }
 
+/// How the fills of two sessions of one board differ: the pours in another number of pieces, and
+/// the thickness in nanometres of the thickest copper only one of them has.
+fn apart(a: &Session, b: &Session) -> (usize, f64) {
+    use i_overlay::core::{fill_rule::FillRule, overlay::Overlay, overlay_rule::OverlayRule};
+    use i_overlay::i_float::int::point::IntPoint;
+    let shapes = |s: &Session| -> Vec<Vec<Vec<Vec<IntPoint<i64>>>>> {
+        s.project.boards[0].items.iter().filter_map(|i| match &i.kind {
+            Kind::Pour(p) => Some(p.fill.iter().map(|f| std::iter::once(&f.outline).chain(&f.holes).map(|r| r.iter().map(|p| IntPoint::new(p.x, p.y)).collect()).collect()).collect()),
+            _ => None,
+        }).collect()
+    };
+    let (a, b) = (shapes(a), shapes(b));
+    let other = a.len().abs_diff(b.len()) + a.iter().zip(&b).filter(|(a, b)| a.len() != b.len()).count();
+    let thick = a.iter().zip(&b).flat_map(|(a, b)| Overlay::from_subj_and_clip(a, b).overlay(OverlayRule::Xor, FillRule::NonZero)).map(|shape| {
+        let (mut twice, mut round) = (0.0, 0.0);
+        for ring in &shape {
+            for (p, q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                twice += (p.x as i128 * q.y as i128 - q.x as i128 * p.y as i128) as f64;
+                round += ((p.x - q.x) as f64).hypot((p.y - q.y) as f64);
+            }
+        }
+        twice.abs() / f64::max(round, 1.0)
+    }).fold(0.0, f64::max);
+    (other, thick)
+}
+
 fn stale(s: &Session) -> Vec<u64> {
     coppercraft_pour::stale(&s.project.boards[0]).iter().map(|i| i.0).collect()
 }
@@ -162,7 +188,10 @@ fn fills_saved_by_0_1_3_round_unplated_holes_are_current_until_a_hole_changes() 
     // The pours are right, not only taken as right.
     let mut again = coppercraft_engine::session_with(s.project.clone());
     again.run("pcb.pour.repour", json!({"board": 0})).unwrap();
-    assert!(fills(&again) == before && stale(&again).is_empty());
+    // An arc is drawn in straight pieces, no further from it than the pour's tolerance, and
+    // where they start is not part of the format.
+    let ((off, gap), allowed) = (apart(&s, &again), coppercraft_pour::Settings::default().tolerance as f64);
+    assert!(off == 0 && gap < allowed && stale(&again).is_empty(), "{off} pours in other pieces, {gap} nm apart");
 
     let unplated = |s: &Session| s.project.boards[0].items.iter().position(|i| matches!(&i.kind, Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| !h.plated))).unwrap();
     let mut moved = coppercraft_engine::session_with(s.project.clone());

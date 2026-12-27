@@ -78,7 +78,7 @@ fn corpus_net_edits_round_trip() {
     println!("net edits: {} nets, {checked} records on the right net, {} warnings", z.len(), r.warnings.len());
 }
 
-/// Move one component of the local board by 10 mil: its Components6 record and every record
+/// Move one component of the local test board by 10 mil: its Components6 record and every record
 /// it owns (pads, regions, 3D bodies, hidden designator and comment texts) follow, nothing else
 /// changes, and re-importing the result gives the moved component with the same footprint.
 #[test]
@@ -256,7 +256,7 @@ fn corpus_component_flip_round_trips() {
     println!("component flip: {flipped} owned records changed, {checked} footprint objects checked, {} records reported", r.changed.values().sum::<usize>());
 }
 
-/// Delete a free track and one pad of a component from the local board: both records go, the
+/// Delete a free track and one pad of a component from the local test board: both records go, the
 /// records after them close up unchanged, Headers follow, and the per-primitive information
 /// streams drop the deleted ones and renumber the rest. Nothing else changes.
 #[test]

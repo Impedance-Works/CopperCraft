@@ -546,6 +546,39 @@ mod tests {
     }
 
     #[test]
+    fn project_font_is_the_starting_font_for_sheets_boards_and_text() {
+        let tt = |f: &str, b: bool, i: bool| pcb::TextFont::TrueType { family: f.into(), bold: b, italic: i };
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "Demo", "font": "Inter"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        assert_eq!(s.project.sheets[0].system_font.face, tt("Inter", false, false));
+        assert_eq!(s.project.boards[0].options.as_ref().unwrap().text_font, tt("Inter", false, false));
+        // A font given to sch.sheet.add wins over the project's.
+        s.run("sch.sheet.add", json!({"name": "Other", "font": "JetBrains Mono"})).unwrap();
+        assert_eq!(s.project.sheets[1].system_font.face, tt("JetBrains Mono", false, false));
+        // An unknown font is refused and changes nothing.
+        let before = s.project.clone();
+        let e = s.run("project.font", json!({"font": "Arial"})).unwrap_err().to_string();
+        assert!(e.contains("Inter"), "{e}");
+        assert_eq!(s.project, before);
+        // project.font changes every sheet and board, but not a text with a font of its own.
+        let t = s.run("pcb.place.text", json!({"at": [0, 0], "text": "A", "font": "JetBrains Mono"})).unwrap();
+        let r = s.run("project.font", json!({"font": "Roboto"})).unwrap();
+        assert_eq!((r["font"].as_str(), r["sheets"].as_u64(), r["boards"].as_u64()), (Some("Roboto"), Some(2), Some(1)));
+        assert_eq!(s.project.sheets[0].system_font.face, tt("Roboto", false, false));
+        assert_eq!(s.project.sheets[1].system_font.face, tt("Roboto", false, false));
+        assert_eq!(s.project.boards[0].options.as_ref().unwrap().text_font, tt("Roboto", false, false));
+        let pcb::Kind::Text(tx) = &s.project.boards[0].items.iter().find(|i| i.id.0 == t["id"].as_u64().unwrap()).unwrap().kind else { panic!() };
+        assert_eq!(tx.font, tt("JetBrains Mono", false, false));
+        // With no params it changes nothing and reports the font as it is.
+        let before = s.project.clone();
+        let r = s.run("project.font", json!({})).unwrap();
+        assert_eq!((r["font"].as_str(), r["sheets"].as_u64(), r["boards"].as_u64()), (Some("Roboto"), Some(0), Some(0)));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
     fn mirrored_text_uses_the_true_italic_face_advance() {
         let mut session = board();
         let family = "Liberation Serif";

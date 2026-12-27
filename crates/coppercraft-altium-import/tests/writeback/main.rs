@@ -1,5 +1,5 @@
 //! Altium write-back: import, edit, export, re-read. A synthetic PcbDoc covers it everywhere; the
-//! local corpus (skipped when absent) proves it on a real board. Prints counts and pass/fail
+//! local test designs (skipped when absent) prove it on a real board. Prints counts and pass/fail
 //! only, never names or contents.
 
 use coppercraft_altium::ole::Compound;

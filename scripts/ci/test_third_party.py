@@ -64,8 +64,18 @@ class ThirdParty(unittest.TestCase):
         self.assertEqual(third_party.plain("<head><title>x</title></head><h1>Notices</h1>\n<p>a &lt;b&gt;\n \n\n<pre>c\n  d</pre>"), "Notices\na <b>\n\nc\n  d")
 
     def test_our_fonts_have_their_licences(self):
-        self.assertEqual({name for name, _ in third_party.fonts([third_party.ROOT / "crates", third_party.ROOT / "apps"])},
-                         {f"The {name} font" for name in ("Inter", "JetBrainsMono", "LiberationSans", "LiberationSerif")})
+        ours = third_party.ROOT / "crates/coppercraft-shapes/fonts"
+        self.assertEqual(sorted(name for name, _ in third_party.fonts([third_party.ROOT / "crates", third_party.ROOT / "apps"])),
+                         sorted({f"The {third_party.STYLE.sub('', p.stem)} font" for p in ours.glob("*.ttf")}))
+
+    def test_a_font_does_not_get_the_licence_of_one_whose_name_starts_the_same(self):
+        self.package("fonts", {"Roboto-Regular.ttf": "", "Roboto-OFL.txt": "Sans", "RobotoSlab-Bold.ttf": "", "RobotoSlab-LICENSE.txt": "Slab"})
+        self.assertEqual(third_party.fonts([self.dir / "fonts"]), [("The Roboto font", "Sans"), ("The RobotoSlab font", "Slab")])
+
+    def test_our_own_licence_and_notice_go_into_the_installer(self):
+        self.assertTrue((third_party.ROOT / "LICENSE").read_text().lstrip().startswith("GNU GENERAL PUBLIC LICENSE"))
+        self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", (third_party.ROOT / "NOTICE").read_text())
+        self.assertFalse((third_party.ROOT / "COPYRIGHT").exists(), "GitHub would then not name the GPL")
 
     def test_each_font_of_a_crate_needs_its_own_licence(self):
         # The names in egui's epaint_default_fonts, where a licence for one font must not count for another.

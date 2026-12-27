@@ -34,13 +34,30 @@ pub struct Keeps {
 
 impl Previous {
     /// Set apart the documents this session never had: they are not its own to write or drop.
-    pub(super) fn set_apart(&mut self, left: &Left, dir: &Path) {
-        let Some(known) = left.known(dir) else { return };
-        let there = |e: &&Entry| super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
-        self.kept = self.order.iter().filter(|e| !known.contains(e)).filter(there).cloned().collect();
+    /// Returns a warning for each kept document whose file is not there.
+    pub(super) fn set_apart(&mut self, left: &Left, dir: &Path) -> Vec<String> {
+        let Some(known) = left.known(dir) else { return vec![] };
+        if self.absent {
+            // The list is missing or unreadable: the session's own entries stand for it.
+            self.order = known.iter().cloned().collect();
+            self.files = known.iter().map(|e| e.rel.clone()).collect();
+            let own = |sheet: bool| known.iter().rev().filter(|e| e.sheet == sheet).map(|e| (e.id, e.rel.clone())).collect();
+            (self.sheets, self.boards) = (own(true), own(false));
+            self.kept.clear();
+            return vec![];
+        }
+        let there = |e: &Entry| super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
+        self.kept = self.order.iter().filter(|e| !known.contains(e)).cloned().collect();
+        let warnings = self
+            .kept
+            .iter()
+            .filter(|e| !there(e))
+            .map(|e| format!("{} is missing: put it back, or take its line out of the .ccprj file", dir.join(&e.rel).display()))
+            .collect();
         // The first of two with one id, as `previous` has it.
         let own = |sheet: bool| self.order.iter().rev().filter(|e| e.sheet == sheet && known.contains(e)).map(|e| (e.id, e.rel.clone())).collect();
         (self.sheets, self.boards) = (own(true), own(false));
+        warnings
     }
 
     /// What goes with the documents set apart. One that cannot be read may show any of it.
@@ -109,6 +126,9 @@ fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTre
     let dir = dir_of(header);
     let had = |e: &Entry| {
         let file = dir.join(super::relative(&e.rel).ok()?);
+        if !file.exists() {
+            return Some(if e.sheet { project.sheets.iter().any(|s| s.id == e.id) } else { project.boards.iter().any(|b| b.id == e.id) });
+        }
         let text = std::fs::read_to_string(&file).ok()?;
         let (same, ours) = if e.sheet {
             let (now, ours) = (parse_sheet(&text, &e.rel).ok()?, project.sheets.iter().find(|s| s.id == e.id)?);

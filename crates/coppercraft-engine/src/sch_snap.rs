@@ -297,7 +297,7 @@ mod tests {
 
     /// A symbol whose origin is 30 mil off its pins (as imported symbols often are).
     fn odd_symbol() -> sch::Symbol {
-        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![], ..Default::default() }
     }
 

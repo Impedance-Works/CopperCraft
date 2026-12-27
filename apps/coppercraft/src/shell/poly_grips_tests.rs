@@ -150,6 +150,57 @@ fn corners_are_added_with_shift_and_removed_with_delete() {
 }
 
 #[test]
+fn a_command_click_on_an_edge_adds_a_corner_and_one_undo_takes_it_back() {
+    let (mut s, id) = shell();
+    let was = corners(&s, id);
+    let area = coppercraft_model::geom::ring_area(&was);
+    s.dev.ctrl = true;
+    drag(&mut s, at(13.0, 10.15), at(13.0, 10.15));
+    s.dev.ctrl = false;
+    let now = corners(&s, id);
+    assert_eq!(now, [at(10.0, 10.0), at(13.0, 10.0), at(30.0, 10.0), at(30.0, 20.0), at(10.0, 20.0)]);
+    assert_eq!(coppercraft_model::geom::ring_area(&now), area, "the shape does not change");
+    assert_eq!(s.session.selection, [Sel::Board { board: 0, id }], "still selected");
+    assert_eq!(s.session.undo.len(), 1, "one undo");
+    s.dispatch("edit.undo");
+    assert_eq!(corners(&s, id), was);
+}
+
+#[test]
+fn a_command_click_dragged_moves_the_new_corner() {
+    let (mut s, id) = shell();
+    s.dev.ctrl = true;
+    drag(&mut s, at(13.0, 10.0), at(14.0, 8.0));
+    s.dev.ctrl = false;
+    assert_eq!(corners(&s, id), [at(10.0, 10.0), at(14.0, 8.0), at(30.0, 10.0), at(30.0, 20.0), at(10.0, 20.0)]);
+    assert_eq!(s.session.undo.len(), 1);
+}
+
+#[test]
+fn a_command_click_on_a_corner_adds_nothing() {
+    let (mut s, id) = shell();
+    let was = corners(&s, id);
+    s.dev.ctrl = true;
+    drag(&mut s, at(30.0, 20.0), at(30.0, 20.0));
+    s.dev.ctrl = false;
+    assert_eq!((corners(&s, id), s.session.undo.len()), (was, 0));
+    assert_eq!(s.session.selection, [Sel::Board { board: 0, id }]);
+}
+
+#[test]
+fn a_command_click_away_from_the_border_still_changes_the_selection() {
+    let (mut s, id) = shell();
+    let pad = s.session.run("pcb.place.pad", json!({"board": 0, "at": ["45mm", "30mm"], "size": ["1mm", "1mm"], "hole": 0, "layer": 0})).unwrap()["id"].as_u64().unwrap();
+    select(&mut s, id);
+    let was = corners(&s, id);
+    s.dev.ctrl = true;
+    drag(&mut s, at(45.0, 30.0), at(45.0, 30.0));
+    s.dev.ctrl = false;
+    assert_eq!(s.session.selection, [Sel::Board { board: 0, id: pad }]);
+    assert_eq!(corners(&s, id), was);
+}
+
+#[test]
 fn a_pad_on_the_pour_is_still_picked_and_the_edge_off_its_grip_moves_it_whole() {
     let (mut s, id) = shell();
     let pad = s.session.run("pcb.place.pad", json!({"board": 0, "at": ["25mm", "10mm"], "size": ["1mm", "1mm"], "hole": 0, "layer": 0})).unwrap()["id"].as_u64().unwrap();

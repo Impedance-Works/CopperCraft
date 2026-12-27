@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 /// The commands whose sentence needs their params; the others are described from the result alone.
 pub fn wants_params(id: &str) -> bool {
-    matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "edit.spacing" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute" | "sch.place.wire" | "sch.place.net_label" | "sch.place.power_port")
+    matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "edit.align.align_to_grid" | "edit.align.move_all_components_origin_to_grid" | "edit.spacing" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute" | "sch.place.wire" | "sch.place.net_label" | "sch.place.power_port")
 }
 
 /// Add `message` to `v` unless it has one. `picked` is how many items the command acted on
@@ -49,6 +49,76 @@ fn len(v: &Value) -> String {
 
 fn text(v: &Value) -> String {
     v.as_str().map(String::from).unwrap_or_else(|| v.to_string())
+}
+
+/// A grid length with a space before its unit: "0.25 mm", "25 mil", in the unit the param gave.
+fn grid_len(v: &Value) -> String {
+    let s = len(v);
+    let s = s.trim();
+    match s.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) if i > 0 && !s[..i].ends_with(' ') => format!("{} {}", &s[..i], &s[i..]),
+        _ => s.to_string(),
+    }
+}
+
+/// "U1", "U1 and U2", "U1, U2 and U3", "U1, U2, U3 and 4 more".
+fn locked_names(v: &Value) -> String {
+    let names: Vec<String> = v.as_array().into_iter().flatten().map(text).collect();
+    let more = names.len().saturating_sub(3);
+    let shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+    let list = match shown.as_slice() {
+        [one] => one.to_string(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] if more == 0 => format!("{a}, {b} and {c}"),
+        [a, b, c] => format!("{a}, {b}, {c}"),
+        _ => String::new(),
+    };
+    if more > 0 { format!("{list} and {more} more") } else { list }
+}
+
+/// What Align To Grid moved, and why it did not move the rest.
+fn align_grid(v: &Value, p: &Value) -> String {
+    let (moved, on_grid, no_anchor, locked) = (num(&v["moved"]), num(&v["on_grid"]), num(&v["no_anchor"]), num(&v["locked"]));
+    let grid = match p.get("grid") {
+        Some(g) if g.is_string() || g.is_number() => grid_len(g),
+        _ => grid_len(&v["grid"]),
+    };
+    let anchor = match no_anchor {
+        0 => None,
+        1 => Some("1 has no anchor".to_string()),
+        k => Some(format!("{k} have no anchor")),
+    };
+    let locked = if locked == 0 {
+        None
+    } else {
+        Some(format!("{} {} locked", locked_names(&v["locked"]), if locked == 1 { "is" } else { "are" }))
+    };
+    if moved > 0 {
+        let mut parts = vec![format!("Moved {moved} onto the {grid} grid")];
+        if on_grid > 0 {
+            parts.push(format!("{on_grid} {} on it already", if on_grid == 1 { "was" } else { "were" }));
+        }
+        parts.extend(anchor);
+        parts.extend(locked);
+        return parts.join(". ");
+    }
+    if on_grid > 0 && no_anchor == 0 && locked.is_none() {
+        return match on_grid {
+            1 => format!("Nothing to move: 1 is on the {grid} grid already"),
+            k => format!("Nothing to move: all {k} are on the {grid} grid already"),
+        };
+    }
+    let mut parts = Vec::new();
+    if on_grid > 0 {
+        parts.push(format!("{on_grid} {} on the {grid} grid already", if on_grid == 1 { "is" } else { "are" }));
+    }
+    parts.extend(anchor);
+    parts.extend(locked);
+    if parts.is_empty() {
+        format!("Nothing moved on the {grid} grid")
+    } else {
+        format!("Nothing moved: {}", parts.join(". "))
+    }
 }
 
 fn check(what: &str, v: &Value) -> String {
@@ -94,6 +164,7 @@ fn describe(id: &str, p: &Value, picked: usize, v: &Value) -> Option<String> {
                 _ => format!("Aligned {k}"),
             }
         }
+        "edit.align.align_to_grid" | "edit.align.move_all_components_origin_to_grid" => align_grid(v, p),
         "edit.spacing" => {
             let k = items(num(&v["moved"]) + 1);
             match p["mode"].as_str().unwrap_or("") {
@@ -214,5 +285,18 @@ mod tests {
         // A command's own message stays; a query with nothing set says nothing.
         assert_eq!(d("vcs.commit", json!({}), json!({"message": "Move R1"})), "Move R1");
         assert_eq!(add("pcb.board.options", &json!({"board": 0}), 0, json!({"grid": 1})).get("message"), None);
+    }
+
+    #[test]
+    fn align_to_grid_says_what_it_did() {
+        let say = |moved: u64, on_grid: u64, no_anchor: u64, locked: &[&str]| {
+            align_grid(&json!({"moved": moved, "on_grid": on_grid, "no_anchor": no_anchor, "locked": locked, "grid": 250_000}), &json!({"grid": "0.25 mm"}))
+        };
+        assert_eq!(say(3, 0, 0, &[]), "Moved 3 onto the 0.25 mm grid");
+        assert_eq!(say(0, 4, 0, &[]), "Nothing to move: all 4 are on the 0.25 mm grid already");
+        assert_eq!(say(0, 0, 0, &["U1", "U2"]), "Nothing moved: U1 and U2 are locked");
+        assert_eq!(say(3, 2, 0, &["U1"]), "Moved 3 onto the 0.25 mm grid. 2 were on it already. U1 is locked");
+        assert_eq!(say(0, 0, 0, &["U1", "U2", "U3", "U4", "U5", "U6", "U7"]), "Nothing moved: U1, U2, U3 and 4 more are locked");
+        assert_eq!(say(0, 0, 2, &[]), "Nothing moved: 2 have no anchor");
     }
 }

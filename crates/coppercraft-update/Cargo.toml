@@ -3,7 +3,7 @@ name = "coppercraft-update"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+publish.workspace = true
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"

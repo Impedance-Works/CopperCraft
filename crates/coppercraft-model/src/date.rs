@@ -48,6 +48,12 @@ pub fn date_from_epoch_days(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// The calendar day (YYYY-MM-DD) of a Unix time in seconds, in UTC (add the zone's offset first
+/// for a local day).
+pub fn date_of(secs: i64) -> String {
+    date_from_epoch_days(secs.div_euclid(86400))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -66,6 +72,15 @@ mod tests {
     #[test]
     fn epoch_days() {
         assert_eq!(date_from_epoch_days(0), "1970-01-01");
+        assert_eq!(date_from_epoch_days(11_016), "2000-02-29");
         assert_eq!(date_from_epoch_days(19_782), "2024-02-29");
+        assert_eq!(date_from_epoch_days(20_814), "2026-12-27");
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date_of(0), "1970-01-01");
+        assert_eq!(date_of(1_798_156_800), "2026-12-25");
+        assert_eq!(date_of(951_782_400), "2000-02-29");
     }
 }

@@ -68,16 +68,16 @@ pub(super) fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &
             return Ok(Some(own));
         }
     }
-    let altium = s.came_from_altium();
-    if altium {
+    let imported = s.came_from_altium() || s.came_from_kicad();
+    if imported {
         let key = name.to_lowercase();
         let named = super::footprint::by_name(s, |n| n == key).remove(&key).unwrap_or_default();
-        let (_, found) = super::needs::for_altium(s, &named);
+        let (_, found) = super::needs::for_import(s, &named);
         if let (1, Some(p)) = (super::footprint::by_pads(&found).len(), found.last()) { return Ok(Some(p)) }
     }
     match super::footprint::named(s, name) {
         Named::None => Ok(None),
-        Named::One(p) if altium && super::needs::built_in(p) => Err(Unsure::SameName(p.id.clone())),
+        Named::One(p) if imported && super::needs::built_in(p) => Err(Unsure::SameName(p.id.clone())),
         Named::One(p) => Ok(Some(p)),
         Named::Several(ids) => Err(Unsure::Several(ids)),
     }

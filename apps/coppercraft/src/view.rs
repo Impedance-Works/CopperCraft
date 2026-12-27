@@ -20,18 +20,19 @@ use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape
 pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, power_port, sheet_cached};
 pub(crate) use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
-pub use layers::{board_layers, board_side, default_layer_color, layer_color, layer_name, layer_of, placed_kind, seen_kind};
-use board_draw::{bounds, drill, owners, prim, primitives, text_corners};
+pub use layers::{board_layers, board_side, default_layer_color, layer_color, layer_name, placed_kind, seen_kind};
+pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
+use board_draw::{bounds, drill, owners, prim, primitives};
 pub use board_draw::{board, board_cached};
 use find::wire_joints;
 #[cfg(test)]
 pub use find::pads;
-pub use find::{anchors, board_item_box, board_selected, component_box, footprint_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
+pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::flip::Flip;
-use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::geom::pt;
 use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
@@ -251,8 +252,9 @@ fn glow_text(p: &egui::Painter, xf: &Xf, of: impl FnOnce() -> coppercraft_model:
     }
 }
 
-/// A grip on a selected item `id`, at `at`: vertex `index` of a wire, bus or signal harness, or
-/// edge or corner `index` (in [`Handle::ALL`]) of a box such as a sheet symbol.
+/// A grip on a selected item `id`, at `at`: point `index` of an item with point grips (a wire,
+/// bus, signal harness, line, polyline, polygon, bezier or blanket), or edge or corner `index`
+/// (in [`Handle::ALL`]) of a box such as a sheet symbol.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -260,14 +262,48 @@ pub struct Grip {
     pub at: Point,
 }
 
-/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness,
-/// and on the corners and edges of a box, but not on top of an entry.
+/// The points of an item that moves by its vertices: a wire, bus or harness, a line, polyline,
+/// polygon or bezier, or a blanket that is not a plain rectangle.
+pub fn vertex_points(kind: &sch::Kind) -> Option<std::borrow::Cow<'_, [Point]>> {
+    match kind {
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.as_slice().into()),
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![*a, *b].into()),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.as_slice().into()),
+        sch::Kind::Blanket(blanket) if !plain_rect(&blanket.points) => Some(blanket.points.as_slice().into()),
+        _ => None,
+    }
+}
+
+/// Whether `points` are the four corners of one level, upright rectangle.
+fn plain_rect(points: &[Point]) -> bool {
+    if points.len() != 4 {
+        return false;
+    }
+    let r: Rect = points.iter().copied().collect();
+    if r.width() <= 0 || r.height() <= 0 {
+        return false;
+    }
+    let corners = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+    corners.iter().all(|c| points.contains(c))
+}
+
+/// The box of an item that has edge and corner grips: [`commands::frame`], except that a blanket
+/// only has a box when its outline is one plain rectangle.
+pub fn grip_frame(kind: &sch::Kind) -> Option<Rect> {
+    match kind {
+        sch::Kind::Blanket(blanket) if !plain_rect(&blanket.points) => None,
+        _ => commands::frame(kind),
+    }
+}
+
+/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, and
+/// on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
-        if let sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } = &i.kind {
+        if let Some(points) = vertex_points(&i.kind) {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
-        } else if let Some(r) = commands::frame(&i.kind) {
+        } else if let Some(r) = grip_frame(&i.kind) {
             let on = commands::edge_points(&i.kind);
             let spots = Handle::ALL.iter().enumerate().map(|(index, h)| Grip { id: i.id.0, index, at: h.0.at(r) });
             out.extend(spots.filter(|g| on.iter().all(|p| p.0 != g.at)));
@@ -594,48 +630,6 @@ pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape
         Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
     };
     Shape::Vec((0..ends.len()).map(run).collect())
-}
-
-pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
-    let mut pts = vec![];
-    for e in &b.outline {
-        match e {
-            pcb::Edge::Line { a, b } => {
-                pts.push(*a);
-                pts.push(*b);
-            }
-            pcb::Edge::Arc { arc } => pts.extend(arc.flatten(25_400)),
-        }
-    }
-    pts.dedup();
-    pts
-}
-
-pub fn board_extent(b: &pcb::Board) -> coppercraft_model::geom::Rect {
-    let mut r: coppercraft_model::geom::Rect = outline_points(b).into_iter().collect();
-    for c in &b.components {
-        let fb = footprint_box(c);
-        if fb.is_empty() {
-            r.add(c.placement.at);
-        } else {
-            r.add(fb.min);
-            r.add(fb.max);
-        }
-    }
-    // Free tracks and text (dimensions and notes reach past the board), and the drill and layer
-    // stack tables.
-    let tables = coppercraft_gerber::table::board_kinds(b);
-    for k in b.items.iter().map(|i| &i.kind).chain(&tables) {
-        match k {
-            pcb::Kind::Track { a, b, .. } => {
-                r.add(*a);
-                r.add(*b);
-            }
-            pcb::Kind::Text(t) => text_corners(t).into_iter().for_each(|p| r.add(p)),
-            _ => {}
-        }
-    }
-    r
 }
 
 type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);

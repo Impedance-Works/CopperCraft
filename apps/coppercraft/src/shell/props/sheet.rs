@@ -55,7 +55,7 @@ impl Shell {
             (v.title, v.under) = (c.designator.clone(), format!("{}, on sheet {}{unit}", c.design_item_id(), on.name));
             v.trust(coppercraft_model::param(&c.params, "Verified"));
             v.extra = Extra::Part { sheet, item };
-        } else if matches!(item.kind, sch::Kind::Blanket(_)) {
+        } else if self.covered(sheet).is_some() {
             v.extra = Extra::Cover { sheet };
         } else {
             self.sheet_netlist();

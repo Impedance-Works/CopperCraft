@@ -58,7 +58,7 @@ impl Fate {
                 Some("replaces the project's files with what is open here".to_string()),
                 part(&self.trashed, "moves", " to the Trash, as asked when it was removed here"),
                 part(&self.out, "takes", " out of the project (the files stay)"),
-                part(&self.kept, "keeps", " in the project, as it is not in what is open here (open the project again to see it)"),
+                part(&self.kept, "keeps", " in the project, though it is not open here (open the project again to see it)"),
             ].into_iter().flatten().collect::<Vec<_>>().join("; ");
         }
         let project = self.project.as_ref().map(|f| format!("replaces the {} in {f}, which changed on disk, with those open here", Self::PROJECT_HOLDS));

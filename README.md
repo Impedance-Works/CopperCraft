@@ -1,94 +1,78 @@
-![CopperCraft](docs/images/header.svg)
+<p align="center">
+  <img src="images/banner.png" alt="CopperCraft, with the AFC v4 board open in 3D" width="100%">
+</p>
 
-# CopperCraft
+<h1 align="center">CopperCraft™</h1>
 
-**A schematic and PCB editor, written in Rust, that people and AI agents use with the same tools.**
+<p align="center">
+  <b>The free PCB editor for complex boards.</b><br>
+  Schematics, routing, rule checks, 3D and fab files in one app, for people and AI agents.<br>
+  Written in Rust, for Windows, Mac and Linux.
+</p>
 
-[Quick start](#quick-start) · [Use it from an AI agent](#use-it-from-an-ai-agent) · [Desktop app](#the-desktop-app) · [What works today](#what-works-today) · [Contributing](CONTRIBUTING.md)
-
-- **For people:** a desktop editor with the menus, panels and shortcut chords Altium users know. `P,W` places a wire, `P,T` routes, `D,U` updates the PCB.
-- **For agents:** everything that changes a design is a named command with JSON parameters. An agent can build a board from a written spec, check it and make the fab files without opening a window.
-- **For teams:** design files are plain text with one object per line, so they diff cleanly and merge in git.
-
-![The USB hub example's schematic](docs/images/schematic.webp)
-
-![The USB hub example open in the PCB editor](docs/images/board.webp)
-
-This four-layer USB hub is one of the [examples](examples). It is built from start to finish by a [585-step command script](examples/usb-hub/design.json) and passes the design rule check with no problems. Here it is in 3D, drawn without a window:
-
-![The USB hub example in 3D](docs/images/board-3d.webp)
+<p align="center">
+  <a href="https://coppercraft.app/?from=github">Website</a> ·
+  <a href="https://coppercraft.app/features/?from=github">Features</a> ·
+  <a href="https://coppercraft.app/boards/?from=github">Boards</a> ·
+  <a href="https://coppercraft.app/why/?from=github">Why</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Help out</a>
+</p>
 
 > [!NOTE]
-> CopperCraft is early and moving fast. Check your fab files before you order. Features that are not built yet have a **Soon** badge in beta builds; a release leaves them out.
+> **CopperCraft is an open alpha.** Installers for Windows, Mac and Linux go on the [Releases page](../../releases), or you can [build it](#quick-start).
+> To hear about new versions, watch this repository: **Watch > Custom > Releases**.
+
+## Built for big boards
+
+![Kasli, top copper, drawn by CopperCraft](images/kasli.webp)
+
+Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,059 tracks on 6 layers. LimeSDR-USB, a 12-layer radio board, imports in under a second.
+
+## See it work
+
+| Route | Look at it in 3D |
+|:---:|:---:|
+| <img src="images/route.webp" alt="A track being routed around a flash chip" width="420"> | <img src="images/flip.webp" alt="A Pixhawk flight controller turning over in 3D" width="420"> |
+| **Pour and stitch** | **Make a panel** |
+| <img src="images/stitch.webp" alt="A chip on a ground pour, with a grid of vias around it" width="420"> | <img src="images/panel.webp" alt="Six Pixhawk boards in one panel with rails" width="420"> |
+
+## What it does
+
+| | |
+|---|---|
+| **Schematic** | Multi-sheet and hierarchical designs, buses and harnesses, electrical rule check, variants |
+| **Board** | Walkaround and push-and-shove routing, differential pairs, length tuning, copper pours, impedance profiles, design rule check, panels |
+| **3D** | The assembled board, and STEP export |
+| **Parts** | A starter library, symbol and footprint editors, footprint generators, supplier search |
+| **History** | Built-in git history, visual compare, and merging object by object |
+
+## Bring your projects with you
+
+| | |
+|---|---|
+| **Import** | KiCad 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards and libraries |
+| **Export** | A KiCad 10 project. An Altium project, or supported edits back into an imported one |
+| **Fab files** | Gerber X2, Excellon drill, IPC-2581 |
+| **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable output job |
+
+Exports go to a new folder, so your originals stay as they were.
 
 ## Quick start
 
-You need a recent stable [Rust](https://rustup.rs). The first build takes a while.
+You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
+
+- **Mac:** first run `xcode-select --install`.
+- **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
+- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
 
 ```sh
-cargo build --release
-
-# Build the LED board example from a 35-step script
-./target/release/coppercraft-cli run examples/led-board/design.json --save led/LED.ccprj
-
-# Check it against the design rules
-./target/release/coppercraft-cli do pcb.drc --open led/LED.ccprj
-
-# Make the fab files
-./target/release/coppercraft-cli do outjob.run '{"dir": "Project Outputs"}' --open led/LED.ccprj
-```
-
-`led/Project Outputs` now holds a zip of Gerber and drill files, a BOM, a pick-and-place file and a schematic PDF.
-
-A script is a list of commands. This one places a resistor and an LED, wires them together, then routes the track on a new board:
-
-```json
-[
-  {"command": "sch.sheet.add", "params": {"name": "Main"}},
-  {"command": "sch.place.part", "params": {"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "value": "1k"}},
-  {"command": "sch.place.part", "params": {"sheet": 0, "part": "LED-0603", "at": ["2000mil", "1000mil"]}},
-  {"command": "sch.tools.annotate", "params": {}},
-  {"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}},
-  {"command": "pcb.board.add", "params": {"name": "Main"}},
-  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["20mm", "10mm"]}},
-  {"command": "pcb.update_from_schematic", "params": {}},
-  {"command": "pcb.component.place", "params": {"board": 0, "designator": "R1", "at": ["5mm", "5mm"]}},
-  {"command": "pcb.component.place", "params": {"board": 0, "designator": "D1", "at": ["15mm", "5mm"], "rotation": 180}},
-  {"command": "pcb.route", "params": {"from": "R1.2", "to": "D1.2", "width": "0.25mm"}}
-]
-```
-
-`coppercraft-cli commands --json` lists every command (more than 400) with an example.
-
-## Use it from an AI agent
-
-Add the MCP server to Claude Code, using the full path to your build:
-
-```sh
-claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
-```
-
-Then describe the board you want. The agent gets:
-
-- **Every command as a tool**, or five core tools with `mcp --core`.
-- **`screenshot`**: a picture of any sheet or board, in 2D or 3D.
-- **Checks as data**: ERC and DRC results as JSON.
-- **Errors that name the problem**, such as `R1.1 is on VIN and D1.1 is on GND`. A failed command changes nothing.
-- **`skill_reference`**: guides to the workflow and units, with a worked example, and the rules for schematics, boards, symbols, footprints and libraries.
-
-To watch the agent work in the open app, and undo what it does, use `mcp --attach`.
-
-Or work with it inside the app: **View > Panels > Agents** talks to the Claude Code already installed and signed in on your
-computer. It sees the open document and selection, asks before it changes anything (you can change that), and everything it
-does for one request undoes as one step. The conversation, with the design data the agent reads, goes to your Claude Code provider.
-
-## The desktop app
-
-```sh
+git clone https://github.com/Impedance-Works/CopperCraft
+cd CopperCraft
 cargo run --release -p coppercraft
 ```
 
-Open an example from the Home page, or start a project:
+Open an example from the Home page, or start a project. Press the keys one after another:
 
 | Step | Menu | Keys |
 |---|---|---|
@@ -96,51 +80,68 @@ Open an example from the Home page, or start a project:
 | Place parts | Place > Part | `P,P` |
 | Wire them | Place > Wire | `P,W` |
 | Send the design to the board | Design > Update PCB Document | `D,U` |
-| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,B,D` |
+| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,S,F` |
 | Route | Route > Interactive Routing | `P,T` |
 | Pour copper | Place > Polygon Pour | `P,G` |
 | Check | Tools > Design Rule Check | `T,D,R` |
 
-Press the keys one after another. [Getting started](docs/getting-started.md) covers each step through to the fab files.
+[Getting started](docs/getting-started.md) covers each step through to the fab files.
 
-## What works today
+## Scripts and AI agents
 
-| Area | What you can do |
+Everything that changes a design is a named command, so a script or an agent can do what you can do in the app. This USB hub was built from start to finish by a [command script](examples/usb-hub/design.json):
+
+![The USB hub example in 3D](docs/images/board-3d.webp)
+
+Build the smaller LED board, check it and make its fab files without opening a window:
+
+```sh
+cargo build --release
+./target/release/coppercraft-cli run examples/led-board/design.json --save led/LED.ccprj
+./target/release/coppercraft-cli do pcb.drc --open led/LED.ccprj
+./target/release/coppercraft-cli do outjob.run '{"dir": "Project Outputs"}' --open led/LED.ccprj
+```
+
+A script is a list of commands such as `{"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}}`. `coppercraft-cli commands --json` lists all of them, each with an example.
+
+To design with an agent, add the MCP server to Claude Code, using the full path to your build, and describe the board you want:
+
+```sh
+claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
+```
+
+The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
+
+You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
+
+## Files made for git
+
+Design files are plain text with one object per line, so moving a part changes one line, and two people can merge their work.
+
+| File | What it holds |
 |---|---|
-| **Schematic** | Multi-sheet and hierarchical designs, buses and harnesses, directives, ERC, variants |
-| **PCB** | Walkaround and push-and-shove routing, differential pairs, length tuning, copper pours, impedance profiles, design rules and DRC, panels |
-| **3D** | View the assembled board, export STEP |
-| **Parts** | Built-in starter library, symbol and footprint editing, footprint generators, Altium and KiCad library import, supplier search |
-| **Outputs** | Gerber X2, Excellon drill, IPC-2581, BOM, pick-and-place, PDF, reusable output jobs |
-| **Altium** | Import projects, schematics and boards; write supported edits back to the original files |
-| **KiCad** | Export a project for KiCad 10 |
-| **Revisions** | Built-in git history, visual compare, object-level merge, push and pull |
+| `.ccprj` | Project: documents, variants, parameters |
+| `.ccsch` | Schematic sheet |
+| `.ccpcb` | Board |
+| `.cclib` | Library: parts with their symbols and footprints |
+| `.ccoutjob` | Output job |
+| `.ccrules` | Design rules |
 
-Known limits:
+## Good to know
 
-- STEP export uses simple bodies for parts, not their own 3D models.
-- Parts not checked against the manufacturer's datasheet are flagged as unverified, or as reference-checked if they were only compared with KiCad's library. Check both kinds before you order.
+This is alpha software. Check the fab files before you order a board.
 
-The [roadmap](docs/roadmap.md) says what comes next, and [benchmarks](docs/benchmarks.md) covers speed on large designs.
+- Some edits to imported Altium projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
+- STEP export uses simple bodies for parts.
 
-## Files
+## Help build it
 
-| File | What it holds | Altium equivalent |
-|---|---|---|
-| `.ccprj` | Project: documents, variants, parameters | `.PrjPcb` |
-| `.ccsch` | Schematic sheet | `.SchDoc` |
-| `.ccpcb` | Board | `.PcbDoc` |
-| `.cclib` | Library: parts with their symbols and footprints | None |
-| `.ccoutjob` | Output job | `.OutJob` |
-| `.ccrules` | Design rules | `.RUL` |
+- **Design a board.** Pick a [starter project](../../issues?q=is%3Aopen+label%3Astarter-project), and report every bug you meet. No code needed.
+- **Try a finished board** when the alpha opens, and tell us what broke.
+- **Tell us what you need** in an [issue](../../issues/new/choose).
+- **Write some Rust.** Pick a [`help-wanted`](../../issues?q=is%3Aopen+label%3Ahelp-wanted) issue and claim it.
 
-Schematics and boards have a header line, then one line of JSON per object, sorted by a stable id. Moving a part changes one line.
-
-Libraries are the one place CopperCraft does not follow Altium. A library is one text file in git, and you find parts by searching, for example by manufacturer part number.
-
-## Contributing
-
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which apply to people and agents alike. The [agent workflow](docs/agent-workflow.md) covers branches, reviews and checks.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an agent works on the code. A way to donate is coming soon. The [roadmap](ROADMAP.md) shows what comes next.
 
 <details>
 <summary>What each crate does</summary>
@@ -150,6 +151,8 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `apps/coppercraft` | Desktop app |
 | `apps/coppercraft-cli` | Command line |
 | `coppercraft-engine` | The session: every change is an undoable command |
+| `coppercraft-engine-core` | What a command is written against: the session, its history and the command type |
+| `coppercraft-commands-reports` | Report and query commands |
 | `coppercraft-model` | Design model and native files |
 | `coppercraft-geom` | Integer nanometre geometry |
 | `coppercraft-connect` | Schematic connectivity and netlists |
@@ -166,7 +169,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
 | `coppercraft-altium` | Altium file reading and writing |
 | `coppercraft-altium-import` | Altium designs into the native model |
-| `coppercraft-kicad` | KiCad project export |
+| `coppercraft-kicad` | KiCad projects: import and export |
 | `coppercraft-vcs` | Git revisions and object-level diffs |
 | `coppercraft-mcp` | MCP server for agents |
 | `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
@@ -175,10 +178,24 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 
 </details>
 
-The app uses the open-source UI crates from [SolidCraft](https://github.com/tangency-labs/solidcraft).
+## Licence
 
-## License
+CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence.
 
-GPL-3.0-or-later.
+## Credits
 
-Altium and Altium Designer are trademarks of Altium Limited. CopperCraft is not affiliated with or endorsed by Altium. KiCad is a trademark of the KiCad project.
+CopperCraft is inspired by [SolidCraft](https://github.com/tangency-labs/solidcraft), an open-source 3D CAD app in Rust, and builds on its code for the interface, the 3D view, STEP files and the tools that agents use. Thank you to the people who make it. CopperCraft is a separate project. It is not affiliated with or endorsed by SolidCraft.
+
+<details>
+<summary>Boards in the pictures</summary>
+
+- [AFC v4](https://github.com/uob-hep-cad/DUNE-Variant-AMC-FMC-Carrier-AFC) by Warsaw University of Technology and LNLS, in a variant by the University of Bristol. CERN OHL v1.1.
+- [Kasli](https://github.com/sinara-hw/Kasli) by the Sinara project. CERN OHL v1.2.
+- [LimeSDR-PCIe](https://github.com/myriadrf/LimeSDR-PCIe) by Lime Microsystems, in the routing clip, with copper pours removed. [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+- [Pixhawk FMUv3](https://github.com/PX4/Hardware) by the PX4 project, in the 3D clip and the panel. [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), and so are our pictures of it.
+
+</details>
+
+Altium and KiCad are trademarks of their owners, who do not endorse CopperCraft.
+
+Made by [Impedance Works](https://impedance.works/?from=github).

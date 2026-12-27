@@ -6,7 +6,8 @@
 //! frame's measures, then one line per title block object (`line`, `rect`, `text`, `logo`),
 //! sorted by id. Object coordinates are nanometres from the bottom right corner of the drawing
 //! border, so they are zero or negative in x and zero or positive in y.
-//! The optional header `block_bounds` reserves space without drawing an outline.
+//! The optional header `block_bounds` says where the title block is, in place of the lines and
+//! rectangles; it draws nothing.
 //! With the optional header `column` the title block is instead a band down the whole right edge of
 //! the paper, filled by `row` objects that stack and wrap ([`Column`], [`Row`]).
 //!
@@ -303,7 +304,10 @@ impl Template {
 
     /// The title block's extent, relative to the border's bottom right corner.
     pub fn block(&self) -> Rect {
-        let mut r = self.block_bounds.unwrap_or(Rect::EMPTY);
+        if let Some(bounds) = self.block_bounds {
+            return bounds;
+        }
+        let mut r = Rect::EMPTY;
         for o in &self.objects {
             match o {
                 Object::Line { a, b, .. } => {
@@ -548,7 +552,7 @@ fn zones(sheet: &Sheet, t: &Template, outer: Rect, inner: Rect) -> (Rect, usize,
 }
 
 /// Zone letters down the side: A at the top, skipping I and O.
-fn zone_letter(i: usize) -> String {
+pub fn zone_letter(i: usize) -> String {
     const L: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
     if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
 }
@@ -844,13 +848,6 @@ mod tests {
         for want in ["Title", "Size", "Number", "Revision", "Drawn By:", "Power supply", "A3", "DOC-7"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(date_of(0), "1970-01-01");
-        assert_eq!(date_of(1_798_156_800), "2026-12-25");
-        assert_eq!(date_of(951_782_400), "2000-02-29");
     }
 
     #[test]

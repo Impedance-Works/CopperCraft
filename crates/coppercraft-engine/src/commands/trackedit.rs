@@ -124,6 +124,7 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         }
         // A track squeezed to nothing goes.
         b.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { a, b, .. } if a == b));
+        moved.retain(|id| b.items.iter().any(|i| i.id.0 == *id));
         Ok(json!({"moved": moved, "from": [at.x, at.y], "to": [to.x, to.y]}))
     });
 

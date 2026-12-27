@@ -221,15 +221,13 @@ impl Shell {
         if self.edit_tool_props(ui) {
             return;
         }
-        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
             return;
         }
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
-            let (mut typed_width, mut layer) = (false, None);
-            let layers = self.route_layers();
-            let mut via = self.size_rows(true);
-            let posture = self.route_posture();
+            // Drawn under the grid, where a sentence wraps.
+            let mut hint = None;
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
                     Tool::Power { net, style } => {
@@ -269,7 +267,7 @@ impl Shell {
                         ui.end_row();
                         ui.label("");
                         ui.vertical(|ui| {
-                            if let Some(f) = super::super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default") {
+                            if let Some(f) = super::super::font_pick::picker_as(ui, "label_font", "Font", &self.opts.label_font, "Default") {
                                 self.opts.label_font = f;
                             }
                         });
@@ -281,43 +279,6 @@ impl Shell {
                         ui.label("Rotation");
                         ui.label(format!("{rotation:.0} (Space)"));
                     }
-                    Tool::Route { net, .. } => {
-                        ui.label("Width");
-                        if ui.text_edit_singleline(&mut self.opts.width).lost_focus() {
-                            typed_width = true;
-                        }
-                        ui.end_row();
-                        ui.label("Corners");
-                        ui.label(format!("{posture} (Shift+Space, Space)"));
-                        ui.end_row();
-                        ui.label("Mode");
-                        ui.label(format!("{} (Shift+R)", super::super::live_route::MODES[self.opts.route_mode as usize].2));
-                        ui.end_row();
-                        ui.label("Layer");
-                        let name = layers.1.iter().find(|l| Some(l.0) == layers.0).map_or("", |l| l.1);
-                        egui::ComboBox::from_id_salt("route_layer").selected_text(name).show_ui(ui, |ui| {
-                            for (n, name) in &layers.1 {
-                                if ui.selectable_label(Some(*n) == layers.0, *name).clicked() {
-                                    layer = Some(*n);
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Via");
-                        ui.horizontal(|ui| {
-                            if let Some((now, rows)) = &mut via {
-                                super::super::size_pick::size_combo(ui, now, rows, self.units_mm);
-                            } else if let Some(v) = self.opts.route_via {
-                                ui.weak(super::super::size_pick::via_text(v, self.units_mm));
-                            } else {
-                                ui.weak("Routing Via rule");
-                            }
-                            ui.weak("(Shift+V; * drops one)");
-                        });
-                        ui.end_row();
-                        ui.label("Net");
-                        ui.label(net.as_deref().unwrap_or("(from start pad)"));
-                    }
                     Tool::Via => {
                         ui.label("Diameter");
                         ui.text_edit_singleline(&mut self.opts.via_diameter);
@@ -326,13 +287,13 @@ impl Shell {
                         ui.text_edit_singleline(&mut self.opts.via_hole);
                     }
                     Tool::Track { op, from } => {
-                        ui.weak(op.prompt(from.is_some()));
+                        hint = Some(op.prompt(from.is_some()));
                     }
                     Tool::Lasso { points } => {
-                        ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
+                        hint = Some(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
                     }
                     Tool::Pick { area, corner } => {
-                        ui.weak(match (super::super::selmore::AREAS[*area].2, corner.is_some()) {
+                        hint = Some(match (super::super::selmore::AREAS[*area].2, corner.is_some()) {
                             (false, _) => "Click an object to select it or take it out of the selection",
                             (true, false) => "Click two opposite corners, or drag from one to the other",
                             (true, true) => "Click the opposite corner",
@@ -352,21 +313,15 @@ impl Shell {
                         ui.add(if ok { edit } else { edit.text_color(egui::Color32::LIGHT_RED) });
                     }
                     _ => {
-                        ui.weak("Click to place, Esc to finish");
+                        hint = Some("Click to place, Esc to finish");
                     }
                 }
                 ui.end_row();
             });
+            if let Some(hint) = hint {
+                super::super::prop_rows::note(ui, hint);
+            }
             ui.add_space(8.0);
-            if typed_width {
-                self.route_width_typed();
-            }
-            if let Some(n) = layer {
-                self.route_layer_picked(n);
-            }
-            if let Some((now, _)) = via {
-                self.route_via_picked(now);
-            }
         }
     }
 }

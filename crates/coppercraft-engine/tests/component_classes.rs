@@ -144,7 +144,7 @@ fn arrange_by_sheet_makes_the_class_its_rooms_use() {
     assert!(members(&s, &rooms[0]).is_empty() && violations(&mut s, "room").is_empty());
 }
 
-/// Customer corpus (skipped when absent; counts only): the classes Altium made for sheet rooms
+/// Local test designs (skipped when absent; counts only): the classes Altium made for sheet rooms
 /// come in, every room scoped to a class finds it, and Arrange By Sheet names its classes as
 /// Altium named them.
 #[test]

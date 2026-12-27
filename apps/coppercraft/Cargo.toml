@@ -3,7 +3,8 @@ name = "coppercraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+repository.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -42,6 +43,7 @@ toml.workspace = true
 rfd = "0.15"
 earcutr = "0.4"
 rstar = "0.12"
+rayon = "1.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

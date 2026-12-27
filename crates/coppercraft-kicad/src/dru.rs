@@ -4,6 +4,7 @@
 
 use crate::util::mm;
 use coppercraft_model::pcb::{Board, Rule, RuleKind};
+use std::collections::HashMap;
 
 pub struct Dru {
     pub text: String,
@@ -28,7 +29,7 @@ fn layer_name(altium: &str, b: &Board) -> Option<String> {
 }
 
 /// One side of a scope as a KiCad condition on `who` (`A` or `B`), or why not.
-fn scope(src: &str, who: &str, b: &Board) -> Result<Option<String>, String> {
+fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Result<Option<String>, String> {
     let s = src.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("all") {
         return Ok(None);
@@ -40,7 +41,11 @@ fn scope(src: &str, who: &str, b: &Board) -> Result<Option<String>, String> {
         let arg = || a.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(x, _)| x.trim().trim_matches('\'').to_string());
         parts.push(match lower.as_str() {
             l if l.starts_with("innetclass(") => format!("{who}.NetClass == '{}'", arg().ok_or("bad InNetClass")?),
-            l if l.starts_with("innet(") => format!("{who}.NetName == '{}'", arg().ok_or("bad InNet")?),
+            l if l.starts_with("innet(") => {
+                let net = arg().ok_or("bad InNet")?;
+                let net = names.get(&net).cloned().unwrap_or(net);
+                format!("{who}.NetName == '{net}'")
+            }
             "isvia" => format!("{who}.Type == 'Via'"),
             "ispad" => format!("{who}.Type == 'Pad'"),
             "istrack" => format!("{who}.Type == 'Track'"),
@@ -83,7 +88,7 @@ fn quote(s: &str) -> String {
     s.replace('"', "'")
 }
 
-pub fn build(b: &Board) -> Dru {
+pub fn build(b: &Board, names: &HashMap<String, String>) -> Dru {
     let mut text = String::from("(version 1)\n");
     let mut unmapped = vec![];
     // KiCad checks the last rule in the file first and stops at the first that matches, so the
@@ -101,7 +106,7 @@ pub fn build(b: &Board) -> Dru {
             unmapped.push(format!("{name} ({}): no KiCad rule of this kind", kind.name()));
             continue;
         };
-        let (a, bb) = match (scope(r.scope1(), "A", b), if kind.is_binary() { scope(r.scope2(), "B", b) } else { Ok(None) }) {
+        let (a, bb) = match (scope(r.scope1(), "A", b, names), if kind.is_binary() { scope(r.scope2(), "B", b, names) } else { Ok(None) }) {
             (Ok(a), Ok(bb)) => (a, bb),
             (Err(e), _) | (_, Err(e)) => {
                 unmapped.push(format!("{name} ({}): {e}", kind.name()));

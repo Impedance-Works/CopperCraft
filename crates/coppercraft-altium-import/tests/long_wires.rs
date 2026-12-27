@@ -36,7 +36,7 @@ fn outline(n: usize) -> Shape {
 
 /// A part whose one pin ends at `at`, with an outline of 120 points.
 fn part(id: u64, designator: &str, at: Point) -> Item {
-    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None };
+    let pin = Pin { number: "1".into(), name: "1".into(), at: pt(0, 0), length: STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_name: false, hide_number: false, part: 1, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
     let mut c = Component { designator: designator.into(), part: 1, part_count: 1, placement: Placement::default(), symbol: Default::default(), lib_ref: "TP".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.placement.at = at - pin.hot();
     c.symbol.pins.push(pin);

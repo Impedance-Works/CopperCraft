@@ -1,4 +1,4 @@
-//! Import checks against the local corpus (skipped when it is absent). Prints counts and
+//! Import checks against local test designs (skipped when it is absent). Prints counts and
 //! pass/fail only, never names or contents.
 
 use coppercraft_altium::pcb::{PcbDoc, Primitive};
@@ -173,7 +173,7 @@ fn pcb_counts_match_the_raw_records() {
         for x in &v {
             *by_kind.entry(format!("{:?}", x.kind)).or_default() += 1;
         }
-        // the local corpus passes Altium's batch DRC, so it must pass ours. Other sets
+        // The usual local test design passes Altium's batch DRC, so it must pass ours. Other sets
         // (COPPERCRAFT_CORPUS_DRC=report) are held to Altium's own report where one was saved.
         let altium = altium_drc(&f);
         let strict = std::env::var("COPPERCRAFT_CORPUS_DRC").map_or(true, |m| m != "report");
@@ -240,7 +240,7 @@ fn schematic_netlist_matches_the_board() {
             }
         }
         let pct = 100.0 * ok as f64 / pins.len().max(1) as f64;
-        // An unannotated schematic (R?, C?) cannot match a board; outside the local corpus
+        // An unannotated schematic (R?, C?) cannot match a board; outside the usual local test design
         // (COPPERCRAFT_CORPUS_DRC=report) it is reported, not failed.
         let unannotated = p.sheets.iter().flat_map(|s| &s.items).filter(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator.ends_with('?'))).count();
         let must = unannotated == 0 || std::env::var("COPPERCRAFT_CORPUS_DRC").map_or(true, |m| m != "report");
@@ -288,7 +288,7 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
 }
 
 /// The OutJob's named variant (Altium's VariantName) builds a BOM without exactly that variant's
-/// not-fitted parts: six in the local corpus's assembly variant. the local corpus must have such a
+/// not-fitted parts: six in the usual local test design's assembly variant. That design must have such a
 /// job; another project (COPPERCRAFT_CORPUS_DRC=report) whose jobs name none of its variants is
 /// skipped, and says so.
 #[test]
@@ -350,7 +350,7 @@ fn imported_sheet_text_does_not_overlap() {
                 a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
             }).collect();
             let n = hit.len();
-            // Which kinds of text meet (never the texts themselves: the corpus is customer data).
+            // Which kinds of text meet (never the texts themselves: the design may be private).
             let kind = |s: &coppercraft_model::sch::SheetText| match s.label {
                 1 => "designator",
                 2 => "value",

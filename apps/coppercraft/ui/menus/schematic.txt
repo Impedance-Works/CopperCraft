@@ -365,10 +365,13 @@ Tools
   Mark Differential Pair Nets                   sch.tools.mark_differential_pair_nets
   Set Net Class                                 sch.tools.set_net_class
   Generate Stackup From Template                sch.tools.generate_stackup_from_template
+  ---
+  Search Tools...                               app.search_tools
 Reports
   Bill of Materials                             reports.bill_of_materials
   Component Cross Reference                     reports.component_cross_reference
   Report Project Hierarchy                      reports.report_project_hierarchy
+  Measure Distance                              reports.measure_distance
   Report Single Pin Nets                        reports.report_single_pin_nets
   Simple BOM                                    reports.simple_bom
   Port Cross Reference
@@ -397,11 +400,14 @@ Window
 Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
+  Set Up CopperCraft...                         help.set_up
   ---
   CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation
   Check for Updates                             help.check_for_updates
+  Report a Bug...                               help.report_bug
+  Request a Feature...                          help.request_feature
   ---
   About...                                      help.about

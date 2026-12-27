@@ -22,6 +22,7 @@ pub use gbr::{Ap, Attr, Prim};
 pub use collect::Opener;
 pub use silkclip::{Cut, silk_cuts, silk_warnings};
 use std::path::{Path, PathBuf};
+use rayon::prelude::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -123,18 +124,17 @@ pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
         c.shift(pt(-o.x, -o.y));
     }
     let n = c.copper.len();
-    let mut files: Vec<Plot> = vec![];
     // The job file names a layer's kind only: "Copper" of "Copper,L1,Top".
     let gerber = |suffix: &str, text: String, function: &str, polarity: &'static str| Plot { name: format!("{stem}-{suffix}.gbr"), text, function: function.split(',').next().unwrap_or("").into(), polarity: Some(polarity) };
-    for (i, prims) in c.copper.iter().enumerate() {
+    let copper = || c.copper.par_iter().enumerate().map(|(i, prims)| {
         let (suffix, side) = match i {
             0 => ("F_Cu".to_string(), "Top"),
             i if i == n - 1 => ("B_Cu".to_string(), "Bot"),
             i => (format!("In{i}_Cu"), "Inr"),
         };
         let function = format!("Copper,L{},{side}", i + 1);
-        files.push(gerber(&suffix, layer_file(prims, &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]), &function, "Positive"));
-    }
+        gerber(&suffix, layer_file(prims, &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]), &function, "Positive")
+    }).collect::<Vec<_>>();
     let sides = ["F", "B"];
     let words = ["Top", "Bot"];
     let push = |files: &mut Vec<_>, suffix: &str, prims: &[Prim], function: String, pol: &'static str| {
@@ -142,29 +142,34 @@ pub fn plot(board: &Board, opts: &Options) -> Vec<Plot> {
         let text = layer_file(&plain(prims, func), &[format!("FileFunction,{function}"), format!("FilePolarity,{pol}")]);
         files.push(gerber(suffix, text, &function, pol));
     };
-    for s in 0..2 {
-        push(&mut files, &format!("{}_Mask", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
-        push(&mut files, &format!("{}_Paste", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
-        // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where).
-        let function = format!("Legend,{}", words[s]);
-        let text = silkclip::clipped_file(&c.silk[s], &c.mask[s], &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
-        files.push(gerber(&format!("{}_Silkscreen", sides[s]), text, &function, "Positive"));
-    }
-    push(&mut files, "Edge_Cuts", &c.edge, "Profile,NP".into(), "Positive");
-    // Mechanical layers in use, or the ones asked for. A panel's V-score lines (Mechanical 9)
-    // get the name the fab's scoring machine looks for.
-    for (n, prims) in &c.mech {
-        let wanted = match &opts.mechanical {
-            Some(l) => l.contains(n),
-            None => !NOT_FAB.contains(n) || (*n == 16 && c.free_mech.contains(n)),
-        };
-        if prims.is_empty() || !wanted {
-            continue;
+    let others = || {
+        let mut files = vec![];
+        for s in 0..2 {
+            push(&mut files, &format!("{}_Mask", sides[s]), &c.mask[s], format!("Soldermask,{}", words[s]), "Negative");
+            push(&mut files, &format!("{}_Paste", sides[s]), &c.paste[s], format!("Paste,{}", words[s]), "Positive");
+            // Silk is clipped off the mask openings, as a fab would do (silk_warnings says where).
+            let function = format!("Legend,{}", words[s]);
+            let text = silkclip::clipped_file(&c.silk[s], &c.mask[s], &[format!("FileFunction,{function}"), "FilePolarity,Positive".into()]);
+            files.push(gerber(&format!("{}_Silkscreen", sides[s]), text, &function, "Positive"));
         }
-        let (name, function) = if *n == 9 { ("V_Score".to_string(), "Other,V-Score".to_string()) } else { (format!("Mechanical_{n}"), format!("Other,Mechanical {n}")) };
-        push(&mut files, &name, prims, function, "Positive");
-    }
-
+        push(&mut files, "Edge_Cuts", &c.edge, "Profile,NP".into(), "Positive");
+        // Mechanical layers in use, or the ones asked for. A panel's V-score lines (Mechanical 9)
+        // get the name the fab's scoring machine looks for.
+        for (n, prims) in &c.mech {
+            let wanted = match &opts.mechanical {
+                Some(l) => l.contains(n),
+                None => !NOT_FAB.contains(n) || (*n == 16 && c.free_mech.contains(n)),
+            };
+            if prims.is_empty() || !wanted {
+                continue;
+            }
+            let (name, function) = if *n == 9 { ("V_Score".to_string(), "Other,V-Score".to_string()) } else { (format!("Mechanical_{n}"), format!("Other,Mechanical {n}")) };
+            push(&mut files, &name, prims, function, "Positive");
+        }
+        files
+    };
+    let (mut files, others) = rayon::join(copper, others);
+    files.extend(others);
     files.extend(drill::files(&c.drills, n).into_iter().map(|(suffix, function, text)| Plot { name: format!("{stem}-{suffix}.drl"), text, function: format!("{function},Drill"), polarity: None }));
     files
 }

@@ -3,6 +3,7 @@ name = "coppercraft-engine-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "What a Coppercraft command is written against: the session, its history, and the command type"
 
 [dependencies]

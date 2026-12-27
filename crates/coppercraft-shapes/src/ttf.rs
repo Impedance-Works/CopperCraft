@@ -17,7 +17,7 @@ use std::rc::Rc;
 /// The bundled families, in the order the font picker lists them. An unknown family draws in
 /// the first. Liberation Sans and Liberation Serif have Arial's and Times New Roman's metrics, so
 /// text imported from those keeps its width.
-pub const FAMILIES: [&str; 4] = ["Inter", "JetBrains Mono", "Liberation Sans", "Liberation Serif"];
+pub use coppercraft_model::pcb::FONT_FAMILIES as FAMILIES;
 
 static INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
 static INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-Bold.ttf");
@@ -33,6 +33,48 @@ static SERIF: [&[u8]; 4] = [
     include_bytes!("../fonts/LiberationSerif-Bold.ttf"),
     include_bytes!("../fonts/LiberationSerif-Italic.ttf"),
     include_bytes!("../fonts/LiberationSerif-BoldItalic.ttf"),
+];
+
+/// A family's regular face and, where it has one, its bold: PostScript name and file.
+type Faces = ((&'static str, &'static [u8]), Option<(&'static str, &'static [u8])>);
+
+/// The families after the first four, in the order of [`FAMILIES`]. None has an italic face here.
+static MORE: [Faces; FAMILIES.len() - 4] = [
+    (("ArchitectsDaughter-Regular", include_bytes!("../fonts/ArchitectsDaughter-Regular.ttf")), None),
+    (("Audiowide-Regular", include_bytes!("../fonts/Audiowide-Regular.ttf")), None),
+    (("Barlow-Regular", include_bytes!("../fonts/Barlow-Regular.ttf")), Some(("Barlow-Bold", include_bytes!("../fonts/Barlow-Bold.ttf")))),
+    (("BarlowCondensed-Regular", include_bytes!("../fonts/BarlowCondensed-Regular.ttf")), Some(("BarlowCondensed-Bold", include_bytes!("../fonts/BarlowCondensed-Bold.ttf")))),
+    (("BebasNeue-Regular", include_bytes!("../fonts/BebasNeue-Regular.ttf")), None),
+    (("BlackOpsOne-Regular", include_bytes!("../fonts/BlackOpsOne-Regular.ttf")), None),
+    (("ComicNeue-Regular", include_bytes!("../fonts/ComicNeue-Regular.ttf")), Some(("ComicNeue-Bold", include_bytes!("../fonts/ComicNeue-Bold.ttf")))),
+    (("CourierPrime-Regular", include_bytes!("../fonts/CourierPrime-Regular.ttf")), Some(("CourierPrime-Bold", include_bytes!("../fonts/CourierPrime-Bold.ttf")))),
+    (("EBGaramond-Regular", include_bytes!("../fonts/EBGaramond-Regular.ttf")), Some(("EBGaramond-Bold", include_bytes!("../fonts/EBGaramond-Bold.ttf")))),
+    (("Electrolize-Regular", include_bytes!("../fonts/Electrolize-Regular.ttf")), None),
+    (("Exo2-Regular", include_bytes!("../fonts/Exo2-Regular.ttf")), Some(("Exo2-Bold", include_bytes!("../fonts/Exo2-Bold.ttf")))),
+    (("FiraCode-Regular", include_bytes!("../fonts/FiraCode-Regular.ttf")), Some(("FiraCode-Bold", include_bytes!("../fonts/FiraCode-Bold.ttf")))),
+    (("FiraSans-Regular", include_bytes!("../fonts/FiraSans-Regular.ttf")), Some(("FiraSans-Bold", include_bytes!("../fonts/FiraSans-Bold.ttf")))),
+    (("IBMPlexMono-Regular", include_bytes!("../fonts/IBMPlexMono-Regular.ttf")), Some(("IBMPlexMono-Bold", include_bytes!("../fonts/IBMPlexMono-Bold.ttf")))),
+    (("Michroma-Regular", include_bytes!("../fonts/Michroma-Regular.ttf")), None),
+    (("Montserrat-Regular", include_bytes!("../fonts/Montserrat-Regular.ttf")), Some(("Montserrat-Bold", include_bytes!("../fonts/Montserrat-Bold.ttf")))),
+    (("OpenSans-Regular", include_bytes!("../fonts/OpenSans-Regular.ttf")), Some(("OpenSans-Bold", include_bytes!("../fonts/OpenSans-Bold.ttf")))),
+    (("Oswald-Regular", include_bytes!("../fonts/Oswald-Regular.ttf")), Some(("Oswald-Bold", include_bytes!("../fonts/Oswald-Bold.ttf")))),
+    (("Pacifico-Regular", include_bytes!("../fonts/Pacifico-Regular.ttf")), None),
+    (("PermanentMarker-Regular", include_bytes!("../fonts/PermanentMarker-Regular.ttf")), None),
+    (("PixelifySans-Regular", include_bytes!("../fonts/PixelifySans-Regular.ttf")), Some(("PixelifySans-Bold", include_bytes!("../fonts/PixelifySans-Bold.ttf")))),
+    (("Poppins-Regular", include_bytes!("../fonts/Poppins-Regular.ttf")), Some(("Poppins-Bold", include_bytes!("../fonts/Poppins-Bold.ttf")))),
+    (("PressStart2P-Regular", include_bytes!("../fonts/PressStart2P-Regular.ttf")), None),
+    (("Rajdhani-Regular", include_bytes!("../fonts/Rajdhani-Regular.ttf")), Some(("Rajdhani-Bold", include_bytes!("../fonts/Rajdhani-Bold.ttf")))),
+    (("Roboto-Regular", include_bytes!("../fonts/Roboto-Regular.ttf")), Some(("Roboto-Bold", include_bytes!("../fonts/Roboto-Bold.ttf")))),
+    (("RobotoCondensed-Regular", include_bytes!("../fonts/RobotoCondensed-Regular.ttf")), Some(("RobotoCondensed-Bold", include_bytes!("../fonts/RobotoCondensed-Bold.ttf")))),
+    (("RobotoMono-Regular", include_bytes!("../fonts/RobotoMono-Regular.ttf")), Some(("RobotoMono-Bold", include_bytes!("../fonts/RobotoMono-Bold.ttf")))),
+    (("RobotoSlab-Regular", include_bytes!("../fonts/RobotoSlab-Regular.ttf")), Some(("RobotoSlab-Bold", include_bytes!("../fonts/RobotoSlab-Bold.ttf")))),
+    (("Saira-Regular", include_bytes!("../fonts/Saira-Regular.ttf")), Some(("Saira-Bold", include_bytes!("../fonts/Saira-Bold.ttf")))),
+    (("SairaStencilOne-Regular", include_bytes!("../fonts/SairaStencilOne-Regular.ttf")), None),
+    (("ShareTechMono-Regular", include_bytes!("../fonts/ShareTechMono-Regular.ttf")), None),
+    (("Silkscreen-Regular", include_bytes!("../fonts/Silkscreen-Regular.ttf")), Some(("Silkscreen-Bold", include_bytes!("../fonts/Silkscreen-Bold.ttf")))),
+    (("SpaceMono-Regular", include_bytes!("../fonts/SpaceMono-Regular.ttf")), Some(("SpaceMono-Bold", include_bytes!("../fonts/SpaceMono-Bold.ttf")))),
+    (("StardosStencil-Regular", include_bytes!("../fonts/StardosStencil-Regular.ttf")), Some(("StardosStencil-Bold", include_bytes!("../fonts/StardosStencil-Bold.ttf")))),
+    (("VT323-Regular", include_bytes!("../fonts/VT323-Regular.ttf")), None),
 ];
 
 /// Slant of synthesised italics, in degrees (for the faces that carry no italic of their own).
@@ -117,7 +159,11 @@ fn resolve(family: &str, bold: bool, italic: bool, use_system: bool) -> Face {
                 None => (set[k], ps, true, true),
             }
         }
-        _ => unreachable!(),
+        _ => {
+            let (regular, bolder) = MORE[i - 4];
+            let (name, data) = bolder.filter(|_| bold).unwrap_or(regular);
+            (data, name, bolder.is_some(), false)
+        }
     };
     Face { family: FAMILIES[i], ps_name: name, data, synth_bold: bold && !has_bold, synth_italic: italic && !has_italic }
 }
@@ -257,10 +303,12 @@ fn system(serif: bool, k: usize) -> Option<(&'static [u8], &'static str)> {
     all[usize::from(serif)][k]
 }
 
-/// Whether the family has a bold face of its own. Only JetBrains Mono does not; its bold draws
-/// regular.
+/// Whether the family has a bold face of its own. The bold of one without draws regular.
 pub fn has_bold(family: &str) -> bool {
-    family_index(family) != 1
+    match family_index(family) {
+        1 => false,
+        i => i < 4 || MORE[i - 4].1.is_some(),
+    }
 }
 
 /// The TrueType file of the resolved face, for embedding in a PDF.
@@ -370,6 +418,11 @@ pub fn descent(font: &coppercraft_model::pcb::TextFont, height: Coord) -> Coord 
     (height as f64 * part).round() as Coord
 }
 
+/// The other character for the same sign: fonts have the ohm and micro signs, the Greek letters, or both.
+fn twin(c: char) -> Option<char> {
+    [('\u{2126}', '\u{3a9}'), ('\u{b5}', '\u{3bc}')].into_iter().find_map(|(a, b)| if c == a { Some(b) } else { (c == b).then_some(a) })
+}
+
 fn glyph(f: &Face, c: char) -> Rc<Glyph> {
     let key = (f.ps_name, c);
     GLYPHS.with(|g| {
@@ -377,7 +430,7 @@ fn glyph(f: &Face, c: char) -> Rc<Glyph> {
             .entry(key)
             .or_insert_with(|| {
                 let face = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
-                let id = face.glyph_index(c).or_else(|| face.glyph_index('?')).unwrap_or_default();
+                let id = face.glyph_index(c).or_else(|| face.glyph_index(twin(c)?)).or_else(|| face.glyph_index('?')).unwrap_or_default();
                 let mut f = Flatten { contours: Vec::new(), at: (0.0, 0.0) };
                 face.outline_glyph(id, &mut f);
                 f.contours.retain(|c| c.len() >= 3);
@@ -658,6 +711,25 @@ mod tests {
             }
         }
         assert!(advance("The quick brown fox", "Times New Roman", false, 1_000_000) < advance("The quick brown fox", "Arial", false, 1_000_000));
+    }
+
+    #[test]
+    fn every_listed_family_draws_in_its_own_file() {
+        for (i, fam) in FAMILIES.into_iter().enumerate() {
+            for bold in [false, true] {
+                let f = resolve(fam, bold, false, false);
+                let face = ttf_parser::Face::parse(f.data, 0).unwrap();
+                let named = |id| face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| n.to_string()).collect::<Vec<_>>();
+                assert!(named(1).iter().chain(&named(16)).any(|n| n == fam), "{fam}: {:?}", named(1));
+                assert!(i < 4 || named(6).iter().any(|n| n == f.ps_name), "{}: {:?}", f.ps_name, named(6));
+                assert!(f.synth_bold != (bold && has_bold(fam)) || !bold, "{fam}");
+                assert!(!outlines("R1 +5V", fam, bold, false, 1_000_000, false).is_empty(), "{fam}");
+                assert!(embeddable(f.data), "{fam} goes into a PDF");
+            }
+        }
+        assert_eq!(resolve("Roboto Condensed", true, false, false).ps_name, "RobotoCondensed-Bold");
+        // An ohm sign in a font with only the Greek letter, and the other way round.
+        assert_eq!((twin('\u{2126}'), twin('\u{3bc}'), twin('A')), (Some('\u{3a9}'), Some('\u{b5}'), None));
     }
 
     #[test]

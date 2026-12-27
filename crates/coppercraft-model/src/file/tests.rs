@@ -138,6 +138,20 @@ fn round_trips_through_files_beside_the_project() {
 }
 
 #[test]
+fn project_font_round_trips() {
+    let dir = scratch("font");
+    let mut p = sample();
+    p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let header = save(&p, &dir).unwrap();
+    assert_eq!(open(&header).unwrap(), p);
+    let text = std::fs::read_to_string(&header).unwrap();
+    assert!(text.contains(r#""font":{"kind":"true_type","family":"Roboto","bold":true}"#));
+    // 0.2.1 would drop the font on the next save: the format tells it to say so instead.
+    assert!(text.starts_with(r#"{"format":"ccprj 2","#), "{text}");
+    assert!(!render(&sample(), &Previous::default(), &[], &scratch("nofont"), false).unwrap().header.contains("\"font\""));
+}
+
+#[test]
 fn lines_are_one_per_object_and_canonical() {
     let r = render(&sample(), &Previous::default(), &[], &scratch("render"), false).unwrap();
     let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();
@@ -373,7 +387,7 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 3\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 4\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
     std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
@@ -396,8 +410,8 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
     let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
     let lost: [Edit; 14] = [
-        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
-        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
+        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
+        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
         &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
         &|b| b.components[0].footprint.bodies.push(body("${LIB}/a.step", [1.0; 3])),
         &|b| b.components[0].footprint.bodies.push(body("", [2.0; 3])),
@@ -411,7 +425,11 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
         &|b| b.not_held.push("w".into()),
     ];
-    for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).enumerate() {
+    let newest: [Edit; 2] = [
+        &|b| { b.not_held.push("w".into()); b.own_settings.push(pcb::OwnSettings { id: Id(900) }) },
+        &|b| b.items.push(via(pcb::ViaMask { protection: Some(pcb::ViaProtection::VII), ..Default::default() }).into()),
+    ];
+    for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).chain(newest.iter().map(|e| (e, "ccpcb 4"))).enumerate() {
         let mut b = board.clone();
         edit(&mut b);
         let text = board_text(&b).unwrap();
@@ -435,6 +453,29 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     s.items.push(sch::Item { id: Id(901), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(0, 0), angle: 0.0, name: String::new(), params: vec![], hidden: vec![], types: [("A".to_string(), sch::ParamType::Integer)].into() }) }.into());
     let text = sheet_text(&s).unwrap();
     assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 2".into(), text));
+
+    // 0.2.1 reads `ccsch 2`, and drops these from a part.
+    let edits: [&dyn Fn(&mut sch::Component); 3] = [
+        &|c| drop(c.attrs.channels.insert("12/40".into(), sch::ChannelPart { designator: "R7".into(), part: 1 })),
+        &|c| c.symbol.pins[0].no_connect = true,
+        &|c| c.symbol.pins[0].own_name = Some("PA0".into()),
+    ];
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+    };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
+    for (k, edit) in edits.iter().enumerate() {
+        let mut s = sheet.clone();
+        let mut c = part.clone();
+        edit(&mut c);
+        s.items.push(sch::Item { id: Id(902), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }.into());
+        let text = sheet_text(&s).unwrap();
+        assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
+    }
 }
 
 #[test]
@@ -513,6 +554,26 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().filter(|l| l.contains("\"font\"")).count() == 1, "stroke text writes no font: {lines:?}");
     assert!(lines.iter().any(|l| l.contains("true_type") && l.contains("JetBrains Mono") && !l.contains("bold")), "{lines:?}");
+}
+
+#[test]
+fn a_font_the_last_release_lacks_raises_the_format_number() {
+    let first = |s: &str| s.lines().next().unwrap().to_string();
+    let tt = |family: &str| pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false };
+    let mut p = sample();
+    let (sheet, board) = (first(&sheet_text(&p.sheets[0]).unwrap()), first(&board_text(&p.boards[0]).unwrap()));
+    for (family, newest) in [("Inter", false), ("Comic Sans MS", false), ("Roboto", true), ("orbitron", false), ("VT323", true)] {
+        p.sheets[0].system_font.face = tt(family);
+        p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
+        let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
+        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains(BOARD_FORMAT)), (newest, newest), "{family}");
+        assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
+    }
+    // Words that look like the setting are only words.
+    p.sheets[0].system_font = Default::default();
+    p.sheets[0].name = "\"family\":\"Roboto\"".into();
+    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
+    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains(BOARD_FORMAT));
 }
 
 #[test]
@@ -764,8 +825,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 4", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 4`") && e.contains("`ccpcb 3`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 5", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 5`") && e.contains("`ccpcb 4`"), "{e}");
 }
 
 /// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
@@ -948,4 +1009,122 @@ fn what_is_known_is_found_for_a_project_named_without_a_folder() {
     let mut left = Left::default();
     left.know(Path::new("none-here.ccprj"), &[]);
     assert!(left.known(Path::new("")).is_some() && left.known(Path::new(".")).is_some());
+}
+
+/// A saved project, opened in `dir` with its list known, and the files it has.
+fn saved_project(dir: &Path) -> (Project, PathBuf, BTreeMap<String, Vec<u8>>) {
+    let mut p = sample();
+    let header = save(&p, dir).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let files = tree(dir);
+    (p, header, files)
+}
+
+/// The `.ccprj`, sheet and board names in `files`.
+fn document_names(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    files.keys().filter(|k| [PROJECT_EXT, SHEET_EXT, BOARD_EXT].iter().any(|e| has_ext(Path::new(k.as_str()), *e))).cloned().collect()
+}
+
+#[test]
+fn a_missing_list_keeps_our_document_names() {
+    let dir = scratch("gone-list");
+    let (mut p, header, files) = saved_project(&dir);
+    std::fs::remove_file(&header).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let after = tree(&dir);
+    assert_eq!(document_names(&after), document_names(&files));
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn an_unreadable_list_keeps_our_document_names() {
+    let dir = scratch("bad-list");
+    let (mut p, header, files) = saved_project(&dir);
+    let text = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, format!("<<<<<<< HEAD\n{text}=======\n>>>>>>> other\n")).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let after = tree(&dir);
+    assert_eq!(document_names(&after), document_names(&files));
+    assert_eq!(open(&header).unwrap(), p);
+    assert!(!std::fs::read_to_string(&header).unwrap().contains("<<<<<<<"));
+}
+
+#[test]
+fn removing_a_sheet_after_a_missing_list_leaves_other_files() {
+    let dir = scratch("gone-list-remove");
+    let (mut p, header, _) = saved_project(&dir);
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    std::fs::remove_file(&header).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let removed = doc_names(&p, Some(&header)).sheets[0].clone();
+    let before = tree(&dir);
+    p.sheets.remove(0);
+    std::fs::remove_file(&header).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let after = tree(&dir);
+    let header_name = header.file_name().unwrap().to_string_lossy().into_owned();
+    for (name, bytes) in &before {
+        if name != &header_name {
+            assert_eq!(after.get(name), Some(bytes), "{name}");
+        }
+    }
+    assert!(!std::fs::read_to_string(&header).unwrap().contains(&format!("\"{removed}\"")));
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn a_kept_document_without_its_file_stays_listed_with_a_warning() {
+    let dir = scratch("kept-missing");
+    let (p, header, _) = saved_project(&dir);
+    let text = std::fs::read_to_string(&header).unwrap();
+    let ghost = "Ghost.ccsch";
+    std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":5000,\"path\":\"{ghost}\"}}}}\n")).unwrap();
+    let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    assert!(saved.warnings.iter().any(|w| w.contains(ghost) && w.contains("is missing") && w.contains(".ccprj") && w.contains("put it back")), "{:?}", saved.warnings);
+    assert!(std::fs::read_to_string(&header).unwrap().contains(&format!("\"path\":\"{ghost}\"")));
+    assert!(!dir.join(ghost).exists());
+}
+
+#[test]
+fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
+    let dir = scratch("recovered-missing-sheet");
+    let (mut p, header, files) = saved_project(&dir);
+    let sheet = doc_names(&p, Some(&header)).sheets[0].clone();
+    std::fs::remove_file(dir.join(&sheet)).unwrap();
+    let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+    p.left.knew(&header, known);
+    let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+    assert_eq!(document_names(&tree(&dir)), document_names(&files));
+    assert_eq!(std::fs::read_to_string(&header).unwrap().lines().filter(|l| l.contains(&format!("\"path\":\"{sheet}\""))).count(), 1);
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn a_save_to_a_new_folder_avoids_a_file_of_its_name() {
+    let mut p = Project::new("Demo");
+    let id = p.new_id();
+    p.sheets.push(sch::Sheet { id, name: "Main".into(), ..Default::default() }.into());
+    let from = scratch("new-folder-from");
+    let header = save(&p, &from).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let dir = scratch("new-folder-to");
+    std::fs::write(dir.join("Main.ccsch"), "someone else's").unwrap();
+    let header = save(&p, &dir).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("Main.ccsch")).unwrap(), "someone else's");
+    assert_eq!(doc_names(&p, Some(&header)).sheets, [format!("Main-{}.ccsch", id.0)]);
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn via_protection_types_are_read_and_say_what_the_mask_needs() {
+    use pcb::{Sides, ViaProtection as P};
+    for p in P::ALL {
+        assert_eq!((P::parse(p.code()), serde_json::to_value(p).unwrap()), (Some(p), p.code().into()));
+    }
+    assert_eq!(["type VI-b", "IPC-4761 Type VII", "ib", "VIII", "VIIa", ""].map(P::parse), [Some(P::VIb), Some(P::VII), Some(P::Ib), None, None, None]);
+    let both = Sides { top: true, bottom: true };
+    let below = Sides { top: false, bottom: true };
+    assert_eq!([P::IVb, P::Ia, P::V, P::VII].map(|p| p.openings(both)), [Sides::default(), below, both, both]);
+    assert_eq!(P::VIa.openings(Sides { top: true, bottom: false }), Sides { top: true, bottom: false }, "the open side is kept");
 }

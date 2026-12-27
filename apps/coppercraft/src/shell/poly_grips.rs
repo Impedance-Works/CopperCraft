@@ -36,6 +36,15 @@ pub(super) enum Grip {
 /// A line that shows what a grip lined up with, and what that is.
 type Lined = (Guide, Option<&'static str>);
 
+/// A new corner on an edge: where it starts, whether a click that goes nowhere still adds it, and
+/// whether a press on a round grip slides the edge when dragged.
+#[derive(Clone, Copy, Debug)]
+struct Split {
+    at: Point,
+    click: bool,
+    slide: bool,
+}
+
 /// A grip held down.
 pub(super) struct Held {
     board: usize,
@@ -44,8 +53,8 @@ pub(super) struct Held {
     start: Point,
     /// Where the pointer was last.
     now: Point,
-    /// Shift was down at the press: an edge gets a new corner there.
-    split: bool,
+    /// A new corner on an edge, instead of moving the held grip.
+    split: Option<Split>,
     /// What it last did, and why that cannot be.
     asked: Option<Change>,
     refused: Option<String>,
@@ -71,6 +80,37 @@ fn edge(ring: &[Point], n: usize) -> (Point, Point) {
 
 fn middle((a, b): (Point, Point)) -> Point {
     pt((a.x + b.x) / 2, (a.y + b.y) / 2)
+}
+
+/// The point of segment `(a, b)` nearest `at`, and how far it is.
+fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    if len2 == 0 {
+        return (a, at.distance(a));
+    }
+    let t = ((at - a).dot(ab) as f64 / len2 as f64).clamp(0.0, 1.0);
+    let q = a + pt((ab.x as f64 * t).round() as Coord, (ab.y as f64 * t).round() as Coord);
+    (q, q.distance(at))
+}
+
+/// The edge of `ring` nearest `at` within `tol`, and the point on it nearest `at`.
+fn nearest_on_ring(ring: &[Point], at: Point, tol: Coord) -> Option<(usize, Point)> {
+    (0..ring.len())
+        .filter_map(|i| {
+            let (q, d) = nearest_on_segment(at, edge(ring, i));
+            (d <= tol as f64).then_some((d, i, q))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, i, q)| (i, q))
+}
+
+/// The corner grip of `ring` at `at`, if one shows within `tol`.
+fn corner_grip(ring: &[Point], at: Point, tol: Coord) -> Option<usize> {
+    grips(ring, tol).into_iter().find_map(|(g, q)| match g {
+        Grip::Corner(i) if q.distance(at) <= tol as f64 => Some(i),
+        _ => None,
+    })
 }
 
 /// The grips of `ring` that show when a click reaches `tol`, corners last so they are on top.
@@ -124,10 +164,34 @@ impl Shell {
         self.poly.held.as_ref().filter(|h| h.dropped || self.drag.is_some())
     }
 
+    /// A click at `at`: a command-click on the border adds a corner without a drag.
+    pub(super) fn poly_click(&mut self, at: Point, tol: Coord) -> bool {
+        (self.opts.ctrl || self.dev.ctrl) && self.poly_begin(at, tol) && self.poly_end(at)
+    }
+
     /// A press at `start`: true when it took hold of a grip.
     pub(super) fn poly_begin(&mut self, start: Point, tol: Coord) -> bool {
-        let Some((grip, Sel::Board { board, id })) = self.poly_grip(start, tol).zip(self.poly_shown()) else { return false };
-        let split = matches!(grip, Grip::Edge(_)) && (self.opts.shift || self.dev.shift);
+        let Some(Sel::Board { board, id }) = self.poly_shown() else { return false };
+        let Some((ring, _)) = self.poly_one().and_then(|(_, _, item)| corners_of(&item.kind)) else { return false };
+        let shown = self.poly_grip(start, tol);
+        let (grip, split) = if self.opts.ctrl || self.dev.ctrl {
+            if let Some(i) = corner_grip(ring, start, tol) {
+                (Grip::Corner(i), None)
+            } else if let Some((i, at)) = nearest_on_ring(ring, start, tol) {
+                let slide = shown == Some(Grip::Edge(i));
+                (Grip::Edge(i), Some(Split { at, click: true, slide }))
+            } else {
+                let Some(grip) = shown else { return false };
+                (grip, None)
+            }
+        } else {
+            let Some(grip) = shown else { return false };
+            let split = match grip {
+                Grip::Edge(i) if self.opts.shift || self.dev.shift => Some(Split { at: middle(edge(ring, i)), click: false, slide: false }),
+                _ => None,
+            };
+            (grip, split)
+        };
         self.poly.held = Some(Held { board, id, grip, start, now: start, split, asked: None, refused: None, good: None, dropped: false });
         (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
         true
@@ -143,11 +207,12 @@ impl Shell {
         let (a, e) = edge(ring, index);
         let free = self.opts.ctrl || self.dev.ctrl;
         let grid = board_props::step();
-        let Some(n) = n.filter(|_| !h.split) else {
-            let from = if h.split { middle((a, e)) } else { a };
+        let sliding = h.split.is_some_and(|s| s.slide) && by != Point::ZERO;
+        let Some(n) = n.filter(|_| h.split.is_none() || sliding) else {
+            let from = h.split.map_or(a, |s| s.at);
             let (to, guides) = if free { (from + by, vec![]) } else { self.poly_corner(h, b, ring, index, from + by) };
-            let change = if h.split { Change::Split { edge: index, to } } else { Change::Move { corner: index, to } };
-            return (to != from).then_some((change, guides));
+            let change = if h.split.is_some() { Change::Split { edge: index, to } } else { Change::Move { corner: index, to } };
+            return (to != from || h.split.is_some_and(|s| s.click)).then_some((change, guides));
         };
         let d = by.x as f64 * n.0 + by.y as f64 * n.1;
         let (dx, dy) = ((e.x - a.x).abs(), (e.y - a.y).abs());
@@ -190,8 +255,8 @@ impl Shell {
         if let Some((at, _)) = onto.filter(|(at, _)| at.distance(raw) <= reach as f64) {
             return (at, vec![]);
         }
-        let beside = [if h.split { index } else { (index + n - 1) % n }, (index + 1) % n];
-        near.extend((0..n).filter(|i| h.split || *i != index).map(|i| (Rect::new(ring[i], ring[i]), "corner")));
+        let beside = [if h.split.is_some() { index } else { (index + n - 1) % n }, (index + 1) % n];
+        near.extend((0..n).filter(|i| h.split.is_some() || *i != index).map(|i| (Rect::new(ring[i], ring[i]), "corner")));
         let boxes: Vec<Rect> = near.iter().map(|x| x.0).collect();
         let rule = Rule { near: &boxes, reach, grid: board_props::step(), on_grid: false, pitch: false };
         let (at, guides) = rule.corner(raw, &Corner { hold: Hold::Any, ..Corner::default() });
@@ -291,7 +356,7 @@ impl Shell {
         let held = self.poly_held();
         let grip = match held {
             Some(h) if h.refused.is_some() => return Some(Action::Refused),
-            Some(h) if h.split => Grip::Corner(0),
+            Some(h) if h.split.is_some() => Grip::Corner(0),
             Some(h) => h.grip,
             None if self.drag.is_some() => return None,
             None => self.poly_grip(raw?, tol)?,
@@ -326,7 +391,7 @@ impl Shell {
         let hot = if held.is_none() { hover.and_then(|q| self.poly_grip(q, tol)) } else { None };
         for (grip, at) in grips(ring, tol) {
             // The held edge has the pointer's arrow on it.
-            if held.is_some_and(|h| h.grip == grip && !h.split && matches!(grip, Grip::Edge(_))) {
+            if held.is_some_and(|h| h.grip == grip && h.split.is_none() && matches!(grip, Grip::Edge(_))) {
                 continue;
             }
             let (c, rim) = (xf.p(at), Stroke::new(if hot == Some(grip) { 3.0 } else { 1.5 }, RIM));
@@ -369,7 +434,7 @@ impl Shell {
             _ => {
                 let (a, b) = edge(was, index);
                 p.extend(dashes(a, b));
-                let d = new.held[0] - middle((a, b));
+                let d = new.held[0] - h.split.map_or(middle((a, b)), |s| s.at);
                 format!("X {}, Y {}", signed(d.x), signed(d.y))
             }
         };

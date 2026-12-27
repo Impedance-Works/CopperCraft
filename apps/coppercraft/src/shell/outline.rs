@@ -100,7 +100,7 @@ fn split_fields(text: &str) -> Vec<String> {
 }
 
 /// A library editor's menu bar: the editor's File, Edit, View and Project, its own menus (Place, Tools,
-/// Reports), then Window and Help, in Altium's order.
+/// Reports), then Window and Help.
 fn library_menus(base: &[Node], own: Vec<Node>) -> Vec<Node> {
     let pick = |names: &[&str]| base.iter().filter(|n| names.contains(&n.label.as_str())).cloned().collect::<Vec<_>>();
     let mut out = pick(&["File", "Edit", "View", "Project"]);

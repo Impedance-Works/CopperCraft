@@ -14,7 +14,7 @@ From an empty project to files a board house can make. The same steps are in the
 4. **Send the design to the board.** Design > Update PCB Document (`D, U`). The footprints land
    beside the board, joined by thin lines (the ratsnest) that show what must connect.
 5. **Draw the board shape.** Open the board tab, then Design > Board Shape > Define from Rectangle
-   (`D, B, D`) and click two opposite corners. This outline is the board the fab cuts out.
+   (`D, S, F`) and click two opposite corners. This outline is the board the fab cuts out.
 6. **Place the parts on the board.** Drag each part inside the outline. To turn one, select it and
    press Space (Edit > Move > Rotate Selection). Short ratsnest lines make routing easier.
 7. **Route the tracks.** Route > Interactive Routing (`P, T`). Click a pad, click at

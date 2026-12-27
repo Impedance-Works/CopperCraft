@@ -47,6 +47,8 @@ Tools
   Polygon Pours
     Polygon Manager...                          pcb.tools.polygon_pours.polygon_manager
   Preferences...                                app.preferences
+  ---
+  Search Tools...                               app.search_tools
 Reports
   Component Rule Check...                       reports.component_rule_check
   Measure Distance                              reports.measure_distance

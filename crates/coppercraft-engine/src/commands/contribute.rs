@@ -5,7 +5,7 @@
 //! on only when it comes to the digest that was shown.
 
 mod address;
-mod clean;
+pub(super) mod clean;
 mod remote;
 mod step;
 mod words;

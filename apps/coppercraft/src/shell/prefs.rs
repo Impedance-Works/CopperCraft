@@ -1,9 +1,9 @@
-//! Tools > Preferences, laid out as in Altium: a category tree on the left, the page on the right,
+//! Tools > Preferences, with a category tree on the left, the page on the right,
 //! and OK / Cancel / Apply. Stored as prefs.json in the app data folder. Covers the default units,
 //! the schematic and PCB snap grids, the autosave interval, the dark or light theme, the keyboard
 //! preset (Altium, KiCad or the User preset, with a searchable, rebindable table), cross probing,
 //! the output folder, new sheets' paper and template, and the board layer colours. The Schematic
-//! branch has Altium's eight pages; settings not built yet show greyed with a Soon badge. Every setting
+//! branch has eight pages; settings not built yet show greyed with a Soon badge. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
 //! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
@@ -20,6 +20,7 @@ use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
 use coppercraft_model::frame;
 use coppercraft_model::geom::Coord;
+use coppercraft_model::pcb::TextFont;
 use egui::{Color32, RichText};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -49,19 +50,20 @@ pub struct Prefs {
     pub sheet_size: &'static str,
     pub sheet_portrait: bool,
     pub sheet_template: String,
+    /// The font new projects start with.
+    pub font: TextFont,
     /// Where fabrication outputs go: relative to the project folder, or an absolute path.
     pub output_dir: String,
     /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
     pub layer_colors: BTreeMap<String, u32>,
+    /// Folders remembered for exports, by "<kind.id> <project path>".
+    pub export_folders: BTreeMap<String, String>,
     /// Cross probing: parts selected in one editor are selected in the other, which shows them.
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
     pub cross_net: bool,
     /// A command run from a shortcut shows a brief pill on the canvas with its title and keys.
     pub key_feedback: bool,
-    /// Interactive Routing started on a differential pair asks once per session (Route as pair or
-    /// Single track) and keeps the answer; off asks every time.
-    pub pair_remember: bool,
     /// A finished route takes the place of the older routing it makes redundant. Off by default.
     pub remove_loops: bool,
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
@@ -81,8 +83,11 @@ pub struct Prefs {
     /// The newest release whose notes were shown, or were there on the first start.
     pub notes_seen: String,
     /// The version that ran before the last update, empty when it is not known; None on a new install.
-    /// What there is to check is that of every release since.
     pub notes_from: Option<String>,
+    /// The first-start setup screen was shown and closed.
+    pub set_up_done: bool,
+    /// The last tools used, newest first, listed by the tool search.
+    pub recent_tools: Vec<String>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -104,12 +109,13 @@ impl Default for Prefs {
             sheet_size: "A4",
             sheet_portrait: false,
             sheet_template: frame::NEW.into(),
+            font: TextFont::Stroke,
             output_dir: OUTPUTS.into(),
             layer_colors: BTreeMap::new(),
+            export_folders: BTreeMap::new(),
             cross_select: true,
             cross_net: true,
             key_feedback: true,
-            pair_remember: true,
             remove_loops: true,
             auto_primary: 1,
             auto_secondary: 1,
@@ -120,6 +126,8 @@ impl Default for Prefs {
             update_channel: None,
             notes_seen: String::new(),
             notes_from: None,
+            set_up_done: false,
+            recent_tools: vec![],
             sch: Default::default(),
         }
     }
@@ -198,6 +206,16 @@ pub fn sheet_grid() -> Coord {
 pub fn new_sheet(name: &str) -> serde_json::Value {
     let p = get();
     json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
+}
+
+/// The `project.new` params for a new project named `name`, with the default font when set.
+pub fn new_project(name: &str) -> serde_json::Value {
+    let p = get();
+    let mut v = json!({"name": name});
+    if !p.font.is_default() && let Some(o) = v.as_object_mut() {
+        o.extend(super::font_pick::params(&p.font, ""));
+    }
+    v
 }
 
 /// Remember the Page Setup.
@@ -314,6 +332,18 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     store(&p)
 }
 
+/// The folder remembered for an export key ("<kind.id> <project path>").
+pub fn export_folder(key: &str) -> Option<std::path::PathBuf> {
+    get().export_folders.get(key).map(std::path::PathBuf::from)
+}
+
+/// Remember the folder for an export key.
+pub fn set_export_folder(key: &str, dir: &std::path::Path) -> Result<(), String> {
+    let mut p = get();
+    p.export_folders.insert(key.to_string(), dir.display().to_string());
+    store(&p)
+}
+
 /// Keep that the notes of release `version` were shown.
 pub fn set_notes_seen(version: &str) -> Result<(), String> {
     let mut p = get();
@@ -325,6 +355,13 @@ pub fn set_notes_seen(version: &str) -> Result<(), String> {
 pub fn set_notes_from(version: &str) -> Result<(), String> {
     let mut p = get();
     p.notes_from = Some(version.into());
+    store(&p)
+}
+
+/// Keep that the first-start setup screen was seen.
+pub fn set_set_up_done(done: bool) -> Result<(), String> {
+    let mut p = get();
+    p.set_up_done = done;
     store(&p)
 }
 
@@ -384,12 +421,13 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_portrait: v["sheet_orientation"].as_str() == Some("portrait"),
         // The old key was saved with every other preference, so "Standard" there is as a rule only the default of the time.
         sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
+        font: serde_json::from_value(v["default_font"].clone()).unwrap_or(d.font),
         output_dir: text("output_dir", d.output_dir),
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
+        export_folders: v["export_folders"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
         cross_select: flag("cross_select", d.cross_select),
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
-        pair_remember: flag("remember_pair_route_choice", d.pair_remember),
         // Not the old keys `remove_loops` and `auto_remove_loops`: those saved the default of the time for everyone.
         remove_loops: flag("new_route_replaces_old", d.remove_loops),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
@@ -400,6 +438,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         agent_setting: text("agent_setting", d.agent_setting),
         notes_seen: text("release_notes_seen", d.notes_seen),
         notes_from: v["release_notes_from"].as_str().map(str::to_string),
+        set_up_done: flag("set_up_done", d.set_up_done),
+        recent_tools: v["recent_tools"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).map(str::to_string).collect()).unwrap_or_default(),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
@@ -407,11 +447,14 @@ fn from_json(v: &serde_json::Value) -> Prefs {
 
 fn to_json(p: &Prefs) -> serde_json::Value {
     let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
+    let folders: serde_json::Map<String, serde_json::Value> = p.export_folders.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
         "release_notes_seen": p.notes_seen,
         "release_notes_from": p.notes_from,
+        "set_up_done": p.set_up_done,
+        "recent_tools": p.recent_tools,
         "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
@@ -426,13 +469,14 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
         "new_sheet_template": p.sheet_template,
+        "default_font": serde_json::to_value(&p.font).unwrap_or_default(),
         "output_dir": p.output_dir,
         "layer_colors": colors,
+        "export_folders": folders,
         "cross_select": p.cross_select,
         "new_route_replaces_old": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
-        "remember_pair_route_choice": p.pair_remember,
         "auto_increment_primary": p.auto_primary,
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
@@ -475,7 +519,7 @@ enum Page {
     Outputs,
     /// Data Management > Device Sheets.
     DeviceSheets,
-    /// Schematic > one of Altium's eight schematic pages.
+    /// Schematic > one of its eight pages.
     Sch(SchPage),
     Pcb,
     Colors,
@@ -500,7 +544,7 @@ impl Page {
     }
 }
 
-/// Altium's schematic preference pages, in its order: (page, dev name, title).
+/// The schematic preference pages, in the order shown: (page, dev name, title).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SchPage {
     General,
@@ -588,7 +632,7 @@ impl Shell {
         self.prefs_ui.draft.is_some() && self.prefs_ui.cap.is_some()
     }
 
-    fn prefs_apply(&mut self, p: &Prefs) {
+    pub(super) fn prefs_apply(&mut self, p: &Prefs) {
         if p.keymap != get().keymap || self.prefs_ui.map_dirty {
             let map = match self.prefs_ui.map.take() {
                 Some((pr, m)) if pr == p.keymap => m,
@@ -761,6 +805,14 @@ impl Shell {
                     ui.label("");
                     ui.label(RichText::new("Built in: Standard, Compact and Border. A project's templates/*.ccsheet files are listed too; a sheet whose template the project lacks gets Standard.").color(t.form_dim).small());
                     ui.end_row();
+                    ui.label("Default Font");
+                    ui.vertical(|ui| {
+                        if let Some(f) = super::font_pick::picker_as(ui, "prefs-font", "", &p.font, "Default") {
+                            p.font = f;
+                        }
+                        ui.label(RichText::new("New projects start with this font. Change an open project's in Project Options.").color(t.form_dim).small());
+                    });
+                    ui.end_row();
                 });
             }
             Page::Sch(SchPage::Grids) => {
@@ -791,11 +843,7 @@ impl Shell {
                 });
                 ui.add_space(12.0);
                 title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
-                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
-                ui.add_space(12.0);
-                title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
-                ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
-                ui.label(RichText::new("Off asks every time a route starts on a pair.").color(t.form_dim).small());
+                ui.checkbox(&mut p.remove_loops, "Replace old routes").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
             }
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
@@ -1164,6 +1212,8 @@ mod tests {
             update_channel: Some(coppercraft_update::Channel::Main),
             notes_seen: "0.2.0".into(),
             notes_from: Some("0.1.3".into()),
+            set_up_done: true,
+            recent_tools: vec!["pcb.place.via".into()],
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
@@ -1178,13 +1228,14 @@ mod tests {
             sheet_size: "B",
             sheet_portrait: true,
             sheet_template: "Compact".into(),
+            font: TextFont::TrueType { family: "Inter".into(), bold: true, italic: true },
             output_dir: "/tmp/fab".into(),
             layer_colors: BTreeMap::from([("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)]),
+            export_folders: BTreeMap::from([("kicad /tmp/board.ccprj".to_string(), "/tmp/kicad".to_string())]),
             cross_select: false,
             cross_net: false,
             key_feedback: false,
             remove_loops: false,
-            pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
@@ -1206,6 +1257,17 @@ mod tests {
         for (old, now) in [("Standard", frame::NEW), ("Compact", "Compact")] {
             assert_eq!(from_json(&json!({"sheet_template": old})).sheet_template, now);
         }
+    }
+
+    #[test]
+    fn an_old_remember_pair_route_choice_still_loads() {
+        let dir = std::env::temp_dir().join(format!("cc-prefs-old-{}", std::process::id()));
+        let f = dir.join("prefs.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&f, r#"{"remember_pair_route_choice": false, "units": "mm", "board_grid_nm": 127000}"#).unwrap();
+        let p = load_from(&f);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(p.units_mm && p.board_grid == 127_000, "an old file with the removed key keeps its other settings");
     }
 
     #[test]

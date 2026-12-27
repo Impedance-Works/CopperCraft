@@ -1,0 +1,62 @@
+//! Pads and vias with `remove_unused_layers`: KiCad leaves out their copper on layers where nothing
+//! joins them, and works out which those are from the tracks and the stored fill.
+
+use super::board::Cx;
+use crate::import::{child_text, num};
+use crate::sexpr::Node;
+use coppercraft_model::Id;
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb::{NetId, Stripped};
+use std::collections::HashMap;
+
+/// A pad or via that may have no copper on the inner layers `free`.
+pub(super) struct Unused {
+    pub id: Id,
+    pub pad: Option<String>,
+    pub net: Option<NetId>,
+    pub at: Point,
+    /// What a track must end in to join it.
+    pub reach: Coord,
+    pub free: Vec<usize>,
+}
+
+/// The inner copper layers that `n` may have no copper on; None when it keeps them all.
+fn free(n: &Node, copper: &[String]) -> Option<Vec<usize>> {
+    let on = n.find("remove_unused_layers").is_some_and(|r| r.arg(0).is_none_or(|v| v == "yes"));
+    let kept = |name: &str| n.find("zone_layer_connections").is_some_and(|z| matches!(z, Node::List(v) if v.iter().skip(1).any(|c| c.text() == Some(name))));
+    on.then(|| (1..copper.len().saturating_sub(1)).filter(|i| !kept(&copper[*i])).collect())
+}
+
+/// Where tracks end, by copper layer and net.
+pub(super) type Ends = HashMap<(usize, NetId), Vec<Point>>;
+
+impl Cx<'_> {
+    pub fn may_be_unused(&mut self, n: &Node, pad: Option<String>, at: Point, reach: Coord, net: Option<NetId>, who: &str) -> Option<Unused> {
+        let free = free(n, &self.copper)?;
+        if child_text(n, "keep_end_layers") != Some("yes") && n.find("keep_end_layers").is_none_or(|k| k.arg(0).is_some()) {
+            self.notes.note("a pad or via that has no copper on the outer layers where nothing joins it has it here", who);
+        }
+        (!free.is_empty()).then_some(Unused { id: Id::default(), pad, net, at, reach, free })
+    }
+
+    /// The pads and vias with copper left out, once all tracks are read.
+    pub fn stripped(&self, tracks: &Ends) -> Vec<Stripped> {
+        let mut out: Vec<Stripped> = vec![];
+        for u in &self.unused {
+            let joined = |l: usize| u.net.and_then(|n| tracks.get(&(l, n))).is_some_and(|e| e.iter().any(|p| p.distance(u.at) <= u.reach as f64));
+            let layers: Vec<_> = u.free.iter().filter(|l| !joined(**l)).map(|l| coppercraft_model::pcb::Layer::Copper(*l as u8)).collect();
+            // Pads of one name in a part are told apart by nothing: they keep what any of them has.
+            match out.iter_mut().find(|s| u.pad.is_some() && s.id == u.id && s.pad == u.pad) {
+                Some(s) => s.layers.retain(|l| layers.contains(l)),
+                None => out.push(Stripped { id: u.id, pad: u.pad.clone(), layers }),
+            }
+        }
+        out.retain(|s| !s.layers.is_empty());
+        out
+    }
+}
+
+/// The point of an `(at x y)`, `(start x y)` or `(end x y)`.
+pub(super) fn point(n: &Node, name: &str) -> Point {
+    n.find(name).map_or(Point::ZERO, |p| crate::import::fp((num(p, 0), num(p, 1))))
+}

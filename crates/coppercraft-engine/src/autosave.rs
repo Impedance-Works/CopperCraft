@@ -239,6 +239,17 @@ fn outrun(path: &Path, dir: &Path, written: SystemTime) -> bool {
     }
 }
 
+/// The names of the files of the project at `path` that [`outrun`] the autosave in `dir`, sorted.
+pub fn newer_files(path: &Path, dir: &Path) -> Vec<String> {
+    let Some(written) = modified(&dir.join(PROJECT)) else { return vec![] };
+    let files = match noted(dir).zip(locate(path).ok()) {
+        Some((known, header)) => known.seen(&header).newer(&header),
+        None => coppercraft_model::file::own_files(path).into_iter().filter(|f| modified(f).is_some_and(|m| m >= written)).collect(),
+    };
+    let names: BTreeSet<_> = files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+    names.into_iter().collect()
+}
+
 /// The ids of the parts in `dir`'s `parts.json`.
 fn part_ids(dir: &Path) -> Vec<String> {
     read_parts(dir).map(|p| p.parts.into_iter().map(|p| p.id).collect()).unwrap_or_default()
@@ -458,6 +469,9 @@ pub struct Pending {
     /// them: it lacks that newer work, and a save after recovering it asks first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub older_than_files: bool,
+    /// The names of those files, sorted: changed or added since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub newer: Vec<String>,
 }
 
 /// When the autosave in `dir` was written.
@@ -478,7 +492,7 @@ fn pending_in(dir: &Path, over: Option<&Path>) -> Option<Pending> {
     let parts = part_ids(dir);
     let parts_at = modified(&dir.join(PARTS)).filter(|_| !parts.is_empty());
     let saved = project.as_ref().map(|p| p.1).max(parts_at)?;
-    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts, older_than_files: false })
+    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts, older_than_files: false, newer: vec![] })
 }
 
 /// When the files of the project at `path` were last saved.
@@ -489,7 +503,10 @@ fn files_saved(path: &Path) -> SystemTime {
 /// All that `dir`, an autosave folder of the project at `path`, holds, however old.
 fn whole(path: &Path, dir: &Path) -> Option<Pending> {
     let newer = pending_in(dir, Some(path)).is_some_and(|p| p.autosave.ends_with(PROJECT));
-    pending_in(dir, None).map(|p| Pending { older_than_files: !newer && p.autosave.ends_with(PROJECT), ..p })
+    pending_in(dir, None).map(|p| {
+        let older = !newer && p.autosave.ends_with(PROJECT);
+        Pending { older_than_files: older, newer: if older { newer_files(path, dir) } else { vec![] }, ..p }
+    })
 }
 
 /// The autosaved project in `dir` when it is older than the files at `path` and has work they lack.

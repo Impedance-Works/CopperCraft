@@ -324,6 +324,8 @@ struct Found {
     dy: f64,
 }
 
+// 2.718 mm is a place on a track, not Euler's number.
+#[expect(clippy::approx_constant)]
 const FOUND: [Found; 4] = [
     Found {
         seed: 632, width: 0.224, vias: &[], pick: (0, 1), dy: -0.749,

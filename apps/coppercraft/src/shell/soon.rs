@@ -9,6 +9,7 @@ use solidcraft_theme::Tokens;
 
 /// Commands the shell carries out today. Add an id here when its handler lands in `dispatch`.
 pub const BUILT: &[&str] = &[
+    "app.search_tools",
     "view.2d_layout_mode",
     "view.3d_layout_mode",
     "view.board_planning_mode",
@@ -19,6 +20,8 @@ pub const BUILT: &[&str] = &[
     "view.flip_board",
     "app.export.altium",
     "help.about",
+    "help.report_bug",
+    "help.request_feature",
     "app.smart_pdf",
     "app.new.output_job_file",
     "project.add_new_to_project.output_job_file",
@@ -399,6 +402,7 @@ pub const BUILT: &[&str] = &[
     "help.getting_started",
     "help.altium_help",
     "help.release_notes",
+    "help.set_up",
     "app.close",
     "app.close_project",
     "app.recent_projects.clear_recent_projects",
@@ -456,6 +460,7 @@ pub const BUILT: &[&str] = &[
     "edit.cycle_corner_mode",
     "view.grids.toggle_electrical_grid",
     "pcb.route.cycle_conflict_mode",
+    "pcb.route.replace_old",
     "pcb.route.choose_width",
     "pcb.route.choose_via_size",
     "pcb.route.arc_smaller",
@@ -582,6 +587,7 @@ pub const BUILT: &[&str] = &[
     "app.close_all_documents",
     "app.recent_documents.clear_recent_documents",
     "app.import.altium",
+    "app.import.kicad_project",
     "app.export.kicad",
 ];
 

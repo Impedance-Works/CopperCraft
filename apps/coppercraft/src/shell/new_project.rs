@@ -93,7 +93,7 @@ pub(super) fn session_from(script: &Value) -> Result<Session, String> {
 fn steps(name: &str, template: bool) -> Value {
     if !template {
         return json!([
-            {"command": "project.new", "params": {"name": name}},
+            {"command": "project.new", "params": super::prefs::new_project(name)},
             {"command": "sch.sheet.add", "params": super::prefs::new_sheet("Main")},
             {"command": "pcb.board.add", "params": {"name": name}},
         ]);

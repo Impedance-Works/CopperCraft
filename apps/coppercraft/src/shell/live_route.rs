@@ -380,11 +380,23 @@ impl Shell {
         format!("{name}, {lead}{arc}")
     }
 
-    /// Shift+R: walkaround, push obstacles, stop at the first obstacle, ignore obstacles.
-    pub(super) fn cycle_route_mode(&mut self) {
-        self.opts.route_mode = (self.opts.route_mode + 1) % MODES.len() as u8;
+    /// The corner style chosen in Properties, as Shift+Space cycles it.
+    pub(super) fn set_route_corner(&mut self, corner: u8) {
+        self.opts.corner = corner % super::boardtools::CORNERS.len() as u8;
+        self.messages.push(format!("Corner mode: {}", self.route_posture()));
+        self.live_restyle();
+    }
+
+    /// The conflict mode chosen in Properties, as Shift+R cycles it.
+    pub(super) fn set_route_mode(&mut self, mode: u8) {
+        self.opts.route_mode = mode % MODES.len() as u8;
         self.messages.push(format!("Routing conflict mode: {}", MODES[self.opts.route_mode as usize].2));
         self.live_restyle();
+    }
+
+    /// Shift+R: walkaround, push obstacles, stop at the first obstacle, ignore obstacles.
+    pub(super) fn cycle_route_mode(&mut self) {
+        self.set_route_mode((self.opts.route_mode + 1) % MODES.len() as u8);
     }
 
     /// The mode or corner style changed: route again from the start with the new options.

@@ -3,6 +3,7 @@ name = "coppercraft-3d"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "The 3D board: board, mask, copper, finish, silk and component bodies as meshes, drawn with SolidCraft's viewport camera and rasterizer"
 
 [dependencies]

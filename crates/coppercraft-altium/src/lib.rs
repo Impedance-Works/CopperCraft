@@ -33,12 +33,10 @@ pub fn read_unpacked(r: impl std::io::Read, what: &str, max: usize) -> Result<Ve
     if out.len() > max { Err(Error::TooLarge { what: what.into(), mb: max >> 20 }) } else { Ok(out) }
 }
 
-/// The Altium test corpus folder: `COPPERCRAFT_CORPUS`, or the folder coppercraft-corpus at home.
-/// Customer files are never copied into this repo; tests that need them skip when it is absent.
+/// The folder of local test designs that `COPPERCRAFT_CORPUS` names. They are never copied into this
+/// repo; tests that need them skip when it is not set.
 pub fn corpus_dir() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("COPPERCRAFT_CORPUS").map(std::path::PathBuf::from).or_else(|| {
-        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("coppercraft-corpus"))
-    })?;
+    let dir = std::env::var_os("COPPERCRAFT_CORPUS").map(std::path::PathBuf::from)?;
     dir.is_dir().then_some(dir)
 }
 

@@ -2,8 +2,7 @@
 //! with [`fetch`] on Windows. On Linux [`apt`] asks the system's package manager,
 //! which also checks the signatures and installs.
 
-/// An address under the one place updates come from. `packaging/downloads` answers there, and
-/// `DOWNLOADS_ADDRESS` in `.ci/workflows/beta.yml` is the same place for the scripts that publish.
+/// An address under the one place updates come from.
 macro_rules! downloads {
     ($path:literal) => {
         concat!("https://downloads.coppercraft.app/", $path)
@@ -42,7 +41,7 @@ impl Channel {
         Self::ALL.into_iter().find(|c| c.id() == id)
     }
 
-    /// The only addresses an update is looked for at. `scripts/ci/beta_release.py` writes them.
+    /// The only addresses an update is looked for at.
     pub const fn feed(self) -> &'static str {
         match self {
             Self::Staging => downloads!("staging.xml"),

@@ -2,7 +2,7 @@
 //! and what each file is.
 
 use coppercraft_geom::{Coord, Rect, to_mm};
-use coppercraft_model::pcb::{Board, Edge, Kind, StackKind};
+use coppercraft_model::pcb::{Board, Edge, Kind, StackKind, ViaProtection};
 use coppercraft_model::rules::RuleKind;
 use std::fmt::Write;
 
@@ -158,6 +158,19 @@ pub(crate) fn readme(board: &Board, drills: &[&coppercraft_gerber::Plot], files:
     }
     let total: usize = rows.iter().map(|r| r.3).sum();
     let _ = writeln!(o, "{:<6} {:<5} {:>9} {total:>6}", "Total", "", "");
+    let protections: Vec<(ViaProtection, usize)> = ViaProtection::ALL
+        .into_iter()
+        .filter_map(|p| {
+            let n = board.items.iter().filter(|i| matches!(&i.kind, Kind::Via(v) if v.mask.protection == Some(p))).count();
+            (n > 0).then_some((p, n))
+        })
+        .collect();
+    if !protections.is_empty() {
+        let _ = writeln!(o, "\nVia protection (IPC-4761)");
+        for (p, n) in protections {
+            let _ = writeln!(o, "Type {}, {}: {n} {}", p.code(), p.words().to_ascii_lowercase(), if n == 1 { "via" } else { "vias" });
+        }
+    }
     let _ = writeln!(o, "\nFILES");
     for name in files {
         let _ = writeln!(o, "{name:<40} {}", describe(name));

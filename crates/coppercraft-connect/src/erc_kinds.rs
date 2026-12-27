@@ -1,4 +1,4 @@
-//! Every kind of violation the electrical check reports, under Altium's own names and default levels.
+//! Every kind of violation the electrical check reports, with its name, group and default level.
 //!
 //! Names and groups: Altium Designer's "Design Validation" and CircuitStudio's "Violations
 //! Associated with ..." pages. Default levels: the CircuitStudio pages and the `TypeN=` lines that

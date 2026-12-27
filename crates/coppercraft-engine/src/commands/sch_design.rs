@@ -104,8 +104,17 @@ cmd!(GENERATE_NETLIST, "sch.design.generate_netlist", "Generate Netlist", "Make 
 /// A library part for every distinct library reference on the sheets.
 fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
     let mut out: Vec<coppercraft_parts::Part> = vec![];
+    // KiCad has one symbol for every resistor: with several footprints it is a part for each. Other
+    // sheets' parts keep the name the library updates look for.
+    let kicad: std::collections::HashSet<&str> = s.project.sheets.iter().flat_map(|sh| sh.items.iter()).filter(|i| i.origin.as_ref().is_some_and(coppercraft_model::Origin::is_kicad)).filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.lib_ref.as_str()) } else { None }).collect();
+    let named = |c: &sch::Component| c.footprints.first().cloned().unwrap_or_default();
+    let mut lands: std::collections::BTreeMap<&str, std::collections::BTreeSet<String>> = Default::default();
     for (_, c) in s.project.sch_components() {
-        if out.iter().any(|p| p.id == c.lib_ref) { continue }
+        lands.entry(&c.lib_ref).or_default().insert(named(c));
+    }
+    for (_, c) in s.project.sch_components() {
+        let id = if kicad.contains(c.lib_ref.as_str()) && s.library.get(&c.lib_ref).is_none() && lands[c.lib_ref.as_str()].len() > 1 { [c.lib_ref.clone(), named(c)].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("-") } else { c.lib_ref.clone() };
+        if out.iter().any(|p| p.id == id) { continue }
         let mut units: Vec<&sch::Component> = s.project.sch_components().map(|(_, k)| k).filter(|k| k.lib_ref == c.lib_ref && k.designator == c.designator).collect();
         units.sort_by_key(|k| k.part);
         let symbols: Vec<sch::Symbol> = units.iter().map(|k| k.symbol.clone()).collect();
@@ -118,7 +127,7 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
                 let fp = s.project.boards.iter().flat_map(|b| &b.components).find(|k| names.contains(&k.designator)).map(|k| k.footprint.clone()).unwrap_or_default();
                 let prefix: String = c.designator.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
                 coppercraft_parts::Part {
-                    id: c.lib_ref.clone(), mpn: coppercraft_model::param(&c.params, "MPN").unwrap_or("").into(), manufacturer: coppercraft_model::param(&c.params, "Manufacturer").unwrap_or("").into(),
+                    id, mpn: coppercraft_model::param(&c.params, "MPN").unwrap_or("").into(), manufacturer: coppercraft_model::param(&c.params, "Manufacturer").unwrap_or("").into(),
                     description: c.description.clone(), prefix, params: c.params.iter().filter(|p| ["Value", "Tolerance", "Datasheet"].iter().any(|n| p.name.eq_ignore_ascii_case(n))).cloned().collect(),
                     symbol: symbols[0].clone(), units: if symbols.len() > 1 { symbols.clone() } else { vec![] }, footprint: fp, source: format!("made from the sheet symbol of {}", c.designator), ..Default::default()
                 }
@@ -129,7 +138,7 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
     out
 }
 
-cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board). Needs a saved project. Returns the `added` ids and the `path`.", edits: false, effect: Files,
+cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board); a KiCad symbol placed with several footprints is a part for each, such as `R-R_0402`. Needs a saved project. Returns the `added` ids and the `path`.", edits: false, effect: Files,
     example: json!({}),
     run: |s, _| {
         let Some(path) = s.project_lib_path() else {
@@ -289,6 +298,32 @@ mod tests {
         assert_eq!(r["added"], json!(["RES-0603"]));
         let lib = coppercraft_parts::cclib::load(std::path::Path::new(r["path"].as_str().unwrap())).unwrap();
         assert!(lib.iter().any(|p| p.id == "RES-0603"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The parts of an Altium or a native design keep the sheet's name, which the updates look for.
+    #[test]
+    fn a_symbol_with_two_footprints_is_one_part_that_the_updates_find() {
+        let mut s = usb();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        for sheet in &mut s.project.sheets {
+            for item in &mut sheet.items {
+                if let super::sch::Kind::Component(c) = &mut item.kind {
+                    c.lib_ref = "Res_0402".into();
+                    c.footprints = vec![if c.designator == "R1" { "RESC1005_L" } else { "RESC1005_N" }.into()];
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("coppercraft-schlib-two-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        let r = s.run("sch.design.make_schematic_library", json!({})).unwrap();
+        assert_eq!(r["added"], json!(["Res_0402"]));
+        let r = s.run("pcb.tools.update_from_pcb_libraries", json!({})).unwrap();
+        assert_eq!(r["missing"], json!([]), "{r}");
+        let r = s.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!((&r["missing_parts"], r["count"].as_u64().unwrap() + r["up_to_date"].as_u64().unwrap()), (&json!([]), 2), "{r}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

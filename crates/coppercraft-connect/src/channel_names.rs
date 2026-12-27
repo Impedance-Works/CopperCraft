@@ -69,6 +69,9 @@ impl Channel {
 impl Instance {
     /// What the part drawn as `designator` is called on this sheet. Unnumbered parts stay as they are.
     pub fn name(&self, designator: &str) -> String {
+        if let Some(own) = self.names.get(designator) {
+            return own.clone();
+        }
         if self.suffix.is_empty() || designator.is_empty() || designator.ends_with('?') {
             return designator.to_string();
         }

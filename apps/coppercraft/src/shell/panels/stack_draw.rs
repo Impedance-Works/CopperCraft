@@ -393,10 +393,11 @@ fn paint_band(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Colo
     let (b, l) = (&lay.bands[i], &stack[i]);
     let r = Rect::from_min_max(pos2(lay.body.0, b.top), pos2(lay.body.1, b.top + b.height)).translate(o);
     if l.kind == StackKind::Overlay {
-        // Outlined, as white print on a light page or black on a dark one would not show.
+        // Outline print close to the page's brightness so it still shows.
+        let edge = if (c.rows[i].intensity() - c.page.intensity()).abs() < 0.25 { Stroke::new(1.0, c.dim) } else { Stroke::NONE };
         for (a, z) in PRINT {
             let ink = Rect::from_x_y_ranges(r.left() + r.width() * a..=r.left() + r.width() * z, r.y_range());
-            p.rect(ink, 0.0, c.rows[i], Stroke::new(1.0, c.dim.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+            p.rect(ink, 0.0, c.rows[i], edge, egui::StrokeKind::Inside);
         }
         return;
     }

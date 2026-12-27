@@ -44,11 +44,11 @@ enum Pick {
     AroundPoint,
     /// The point to centre on.
     Pan,
-    /// Nets to highlight, until right-click.
+    /// Nets to highlight, until Esc or a right click.
     Highlight,
-    /// Nets whose connection lines show (true) or hide, until right-click.
+    /// Nets whose connection lines show (true) or hide, until Esc or a right click.
     Net(bool),
-    /// Components whose nets' connection lines show (true) or hide, until right-click.
+    /// Components whose nets' connection lines show (true) or hide, until Esc or a right click.
     Component(bool),
 }
 
@@ -68,10 +68,19 @@ struct View {
     grid_text: String,
 }
 
+#[cfg(not(test))]
 static VIEW: LazyLock<Mutex<View>> = LazyLock::new(Default::default);
 
+// Tests running side by side keep their own.
+#[cfg(test)]
+thread_local!(static VIEW: &'static Mutex<View> = Box::leak(Box::default()));
+
 fn vw() -> MutexGuard<'static, View> {
-    VIEW.lock().unwrap_or_else(|e| e.into_inner())
+    #[cfg(test)]
+    let view = VIEW.with(|v| *v);
+    #[cfg(not(test))]
+    let view = &VIEW;
+    view.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether the waiting command, if it takes two points, has its first.
@@ -88,6 +97,13 @@ pub fn drop_first() {
 /// Whether Zoom Area, Pan, Highlight Nets and the like wait for a click on the canvas.
 pub fn picking() -> bool {
     vw().pick.is_some()
+}
+
+/// Stop waiting for clicks. False when nothing waited.
+pub fn stop() -> bool {
+    let mut v = vw();
+    v.first = None;
+    v.pick.take().is_some()
 }
 
 fn mils(p: Point) -> Pos2 {
@@ -122,7 +138,7 @@ impl Shell {
         let start = |pick: Pick, msgs: &mut super::msgs::Msgs, hint: &str| {
             let mut v = vw();
             (v.pick, v.first) = (Some(pick), None);
-            msgs.push(format!("{hint} (right-click to stop)"));
+            msgs.push(format!("{hint} (Esc or right-click to stop)"));
         };
         match command {
             "view.50" | "view.100" | "view.200" | "view.400" => {
@@ -261,11 +277,12 @@ impl Shell {
                     self.guard(After::Open(path));
                 }
             }
-            "app.export.kicad" => {
-                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
-                    self.engine_start("export.kicad", json!({"dir": dir}));
+            "app.import.kicad_project" => {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("KiCad project, board or top sheet to import").add_filter("KiCad project", &super::project_open::KICAD).pick_file() {
+                    self.guard(After::Open(path));
                 }
             }
+            "app.export.kicad" => self.export_open(&super::export_window::KINDS[0], json!({})),
             _ => return false,
         }
         true
@@ -315,8 +332,7 @@ impl Shell {
             self.canvas_drag(resp, &xf, raw, tol);
         }
         if self.right_clicked(resp) {
-            let mut v = vw();
-            (v.pick, v.first) = (None, None);
+            stop();
             return true;
         }
         let (pick, first) = {
@@ -516,6 +532,27 @@ mod tests {
         let elsewhere = dir.join("a copy/other.ccprj");
         assert_eq!(super::copy_destination(Some(&current), elsewhere.clone()), elsewhere);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn escape_stops_a_view_command_and_nothing_else() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            s.active = s.docs.iter().position(|d| d.kind == kind).unwrap();
+            for (command, clicked) in [("view.area", false), ("view.area", true), ("view.around_point", true)] {
+                s.dispatch(command);
+                assert!(picking(), "{command}");
+                if clicked {
+                    s.view_click(Point { x: 1_000_000, y: 1_000_000 }, 1);
+                    assert_eq!(two_point(), Some(true));
+                }
+                s.tool = super::super::tools::Tool::Route { points: vec![], net: None, layer: 0 };
+                s.dispatch("app.cancel");
+                assert!(!picking() && vw().first.is_none(), "{command}");
+                assert_ne!(s.tool, super::super::tools::Tool::Select, "the tool in hand stays");
+                s.tool = super::super::tools::Tool::Select;
+            }
+        }
     }
 
     #[test]

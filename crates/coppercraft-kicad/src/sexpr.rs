@@ -1,5 +1,9 @@
 //! A tiny s-expression builder and writer in KiCad's style: tab indentation, strings quoted and
-//! escaped, numbers without trailing zeros. A small parser exists for tests and tooling.
+//! escaped, numbers without trailing zeros. [`Doc`] reads a file and keeps its text.
+
+mod doc;
+
+pub use doc::{Doc, Edits, Ref, nanometres};
 
 /// One s-expression node.
 #[derive(Debug, Clone, PartialEq)]
@@ -161,75 +165,9 @@ fn quote(s: &str, out: &mut String) {
 /// The deepest nesting that is read. KiCad's own files stay under 20; far deeper overflows the stack.
 const MAX_DEPTH: usize = 128;
 
-/// Parse one s-expression (for tests and tools; the writer does not need it).
+/// Parse a file into nodes of their own. [`Doc`] keeps the text as well.
 pub fn parse(text: &str) -> Result<Node, String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    let n = parse_node(&chars, &mut i, 0)?;
-    skip_ws(&chars, &mut i);
-    if i < chars.len() {
-        return Err(format!("trailing input at {i}"));
-    }
-    Ok(n)
-}
-
-fn skip_ws(c: &[char], i: &mut usize) {
-    while *i < c.len() && c[*i].is_whitespace() {
-        *i += 1;
-    }
-}
-
-fn parse_node(c: &[char], i: &mut usize, depth: usize) -> Result<Node, String> {
-    skip_ws(c, i);
-    match c.get(*i) {
-        None => Err("unexpected end".into()),
-        Some('(') if depth >= MAX_DEPTH => Err(format!("its lists are nested more than {MAX_DEPTH} deep at character {i}, so the file is damaged: save it again in KiCad, or get a new copy")),
-        Some('(') => {
-            *i += 1;
-            let mut v = vec![];
-            loop {
-                skip_ws(c, i);
-                match c.get(*i) {
-                    None => return Err("unclosed list".into()),
-                    Some(')') => {
-                        *i += 1;
-                        return Ok(Node::List(v));
-                    }
-                    _ => v.push(parse_node(c, i, depth + 1)?),
-                }
-            }
-        }
-        Some(')') => Err(format!("unexpected ) at {i}")),
-        Some('"') => {
-            *i += 1;
-            let mut s = String::new();
-            while let Some(&ch) = c.get(*i) {
-                *i += 1;
-                match ch {
-                    '"' => return Ok(Node::Str(s)),
-                    '\\' => {
-                        let e = *c.get(*i).ok_or("bad escape")?;
-                        *i += 1;
-                        s.push(match e {
-                            'n' => '\n',
-                            'r' => '\r',
-                            't' => '\t',
-                            o => o,
-                        });
-                    }
-                    o => s.push(o),
-                }
-            }
-            Err("unclosed string".into())
-        }
-        Some(_) => {
-            let st = *i;
-            while *i < c.len() && !c[*i].is_whitespace() && c[*i] != '(' && c[*i] != ')' {
-                *i += 1;
-            }
-            Ok(Node::Atom(c[st..*i].iter().collect()))
-        }
-    }
+    Ok(Doc::parse(text)?.root().to_node())
 }
 
 #[cfg(test)]

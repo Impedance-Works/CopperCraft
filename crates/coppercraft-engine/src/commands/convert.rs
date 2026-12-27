@@ -26,7 +26,7 @@ struct A {
 }
 
 /// `items`, or the selection on `board`.
-fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
+pub(super) fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
     match items {
         Some(v) => v.clone(),
         None => s.selection.iter().filter_map(|x| if let Sel::Board { board: b, id } = x { (*b == board).then_some(*id) } else { None }).collect(),

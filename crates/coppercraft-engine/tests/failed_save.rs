@@ -166,3 +166,56 @@ fn a_failed_save_elsewhere_writes_nothing_and_works_the_next_time() {
     }
     assert!(files(&a.0) == original);
 }
+
+/// #1205: a save killed while it replaces the `.ccprj` leaves only a hidden old copy, named on
+/// open and put back only when asked.
+#[test]
+fn a_missing_project_left_as_a_hidden_copy_is_named_and_restored_on_request() {
+    let dir = temp("hidden-copy");
+    let (s, file) = design(&dir.0);
+    let hidden = dir.0.join(format!(".p.ccprj.old{}", std::process::id()));
+    std::fs::rename(&file, &hidden).unwrap();
+    let mut open = coppercraft_engine::session();
+    for path in [file.clone(), dir.0.clone()] {
+        let said = open.run("project.open", json!({"path": path})).unwrap_err().to_string();
+        assert!(said.contains(&format!(".p.ccprj.old{}", std::process::id())) && said.contains("restore"), "{said}");
+        assert!(!file.exists() && hidden.exists(), "opening restores nothing by itself");
+    }
+    run(&mut open, "project.open", json!({"path": file, "restore": true}));
+    assert!(file.is_file() && !hidden.exists());
+    assert_eq!((open.project.sheets.len(), open.project.boards.len()), (s.project.sheets.len(), s.project.boards.len()));
+    // A hidden copy beside a file that is there replaces nothing.
+    let bytes = std::fs::read(&file).unwrap();
+    let extra = dir.0.join(".p.ccprj.old777");
+    std::fs::write(&extra, "not the project").unwrap();
+    run(&mut open, "project.open", json!({"path": dir.0, "restore": true}));
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert!(extra.is_file());
+}
+
+/// #1205: a project opened without its logo does not take the logo of the project it is saved
+/// over, and still warns that its logo is missing.
+#[test]
+fn a_project_without_its_logo_does_not_take_the_logo_it_is_saved_over() {
+    let a = temp("logo-missing-from");
+    let (mut s, file) = design(&a.0);
+    let png = a.0.join("in.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0").unwrap();
+    run(&mut s, "project.logo", json!({"path": png}));
+    run(&mut s, "project.save", json!({}));
+    std::fs::remove_file(a.0.join("logo.png")).unwrap();
+    let mut bare = coppercraft_engine::session();
+    let said = run(&mut bare, "project.open", json!({"path": file}));
+    assert!(said["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("logo.png")), "{said}");
+    let b = temp("logo-missing-to");
+    let (mut other, to) = design(&b.0);
+    run(&mut other, "project.logo", json!({"path": png}));
+    run(&mut other, "project.save", json!({}));
+    assert!(b.0.join("logo.png").is_file());
+    run(&mut bare, "project.save_as", json!({"path": to, "overwrite": true}));
+    assert!(!b.0.join("logo.png").exists(), "the other project's logo must not become ours");
+    let mut back = coppercraft_engine::session();
+    let said = run(&mut back, "project.open", json!({"path": to}));
+    let warnings: Vec<&str> = said["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    assert!(warnings.iter().any(|w| w.contains("logo.png") && w.contains("project.logo")), "{warnings:?}");
+}

@@ -181,7 +181,16 @@ impl LabelRoom {
     /// Whether `r` (a text box of `c`) keeps clear of the wires, the other parts and their text,
     /// and the labels and texts of the sheet.
     pub fn clear(&self, c: &Component, r: coppercraft_geom::Rect) -> bool {
-        let (me, m) = (addr(c), shrink(r, 100_000));
+        self.clear_of_others(addr(c), r)
+    }
+
+    /// Whether `r` keeps clear of everything on the sheet, every part included.
+    pub fn free(&self, r: coppercraft_geom::Rect) -> bool {
+        self.clear_of_others(usize::MAX, r)
+    }
+
+    fn clear_of_others(&self, me: usize, r: coppercraft_geom::Rect) -> bool {
+        let m = shrink(r, 100_000);
         !self.boxes.any_candidate(m, |owner, bounds| owner != me && rects_meet(m, bounds))
     }
 
@@ -262,9 +271,15 @@ pub use crate::contact::junction_points;
 
 /// The designator as drawn: U1 for an ordinary part, U1A and U1B for the units of a multi-unit one.
 pub fn part_designator(c: &Component) -> String {
-    if c.part_count > 1 && c.part >= 1 && c.part <= 26 {
-        format!("{}{}", c.designator, (b'A' + (c.part - 1) as u8) as char)
-    } else {
-        c.designator.clone()
+    format!("{}{}", c.designator, unit_letters(c))
+}
+
+/// Which unit of its part `c` is: A, B, and AA after Z. Nothing for a part of one unit.
+pub fn unit_letters(c: &Component) -> String {
+    let (mut n, mut out) = (if c.part_count > 1 { c.part } else { 0 }, String::new());
+    while n > 0 {
+        out.insert(0, char::from(b'A' + ((n - 1) % 26) as u8));
+        n = (n - 1) / 26;
     }
+    out
 }

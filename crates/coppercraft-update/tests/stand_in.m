@@ -1,4 +1,4 @@
-// Stands in for the app in scripts/ci/test_mac_update.py: the real updater bridge without a window.
+// Stands in for the app in a test of the Mac updater: the real updater bridge without a window.
 //   stand-in <feed address> <seconds to run> [restart | <feed address to change to>]
 // Without arguments, as an update opens it, it leaves the file "reopened" beside the app and ends.
 #import <AppKit/AppKit.h>

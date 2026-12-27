@@ -202,8 +202,8 @@ pub(super) enum Act {
     Guide,
     /// Every release on Home, or only the running one again.
     Notes,
-    /// The What's New window, at the things to check or from the start.
-    News { checks: bool },
+    /// The What's New window.
+    News,
 }
 
 impl Shell {
@@ -301,7 +301,7 @@ impl Shell {
             }
             Some(Act::Guide) => self.dispatch("help.getting_started"),
             Some(Act::Notes) => self.home.all_notes = !self.home.all_notes,
-            Some(Act::News { checks }) => self.whats_new_show(checks),
+            Some(Act::News) => self.whats_new_show(),
             Some(Act::Recent(path)) => {
                 self.home_open_recent(path);
                 ui.ctx().request_repaint();

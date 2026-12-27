@@ -69,7 +69,7 @@ fn rows(rule: [Option<Size>; 3], common: impl Iterator<Item = Size>, now: Size, 
 }
 
 /// `rows` in mm and mil under a header, the unit in use first: the row clicked.
-fn size_list(ui: &mut egui::Ui, rows: &[(Size, &'static str)], sel: Option<usize>, mm: bool) -> Option<usize> {
+pub(super) fn size_list(ui: &mut egui::Ui, rows: &[(Size, &'static str)], sel: Option<usize>, mm: bool) -> Option<usize> {
     let via = matches!(rows.first(), Some((Size::Via(..), _)));
     ui.weak(if via { "Choose Via Size (diameter / hole)" } else { "Choose Width" });
     // Fixed-width text lines the columns up and keeps each row one click target.
@@ -84,15 +84,6 @@ fn size_list(ui: &mut egui::Ui, rows: &[(Size, &'static str)], sel: Option<usize
         }
     }
     clicked
-}
-
-/// A dropdown of `rows`.
-pub(super) fn size_combo(ui: &mut egui::Ui, now: &mut Size, rows: &[(Size, &'static str)], mm: bool) {
-    egui::ComboBox::from_id_salt("route_via").height(400.0).selected_text(now.text(mm)).show_ui(ui, |ui| {
-        if let Some(i) = size_list(ui, rows, rows.iter().position(|(s, _)| s == now), mm) {
-            *now = rows[i].0;
-        }
-    });
 }
 
 fn within(v: Coord, min: Option<Coord>, max: Option<Coord>) -> bool {
@@ -132,11 +123,24 @@ impl Shell {
         })
     }
 
-    /// The via size picked in Properties.
-    pub(super) fn route_via_picked(&mut self, size: Size) {
-        if self.live.as_ref().is_some_and(|l| Size::Via(l.route().via().0, l.route().via().1) != size) {
+    fn route_size_picked(&mut self, size: Size) {
+        let now = self.live.as_ref().map(|l| match size {
+            Size::Width(_) => Size::Width(l.route().width()),
+            Size::Via(..) => Size::Via(l.route().via().0, l.route().via().1),
+        });
+        if now.is_some_and(|now| now != size) {
             self.route_size(size);
         }
+    }
+
+    /// The via size picked in Properties.
+    pub(super) fn route_via_picked(&mut self, size: Size) {
+        self.route_size_picked(size);
+    }
+
+    /// The width picked beside the Width box in Properties.
+    pub(super) fn route_width_picked(&mut self, size: Size) {
+        self.route_size_picked(size);
     }
 
     /// Carry on routing with row `i`, or None to keep the size.

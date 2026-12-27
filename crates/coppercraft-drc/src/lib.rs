@@ -3,6 +3,7 @@
 //! pour state, unconnected pins and routing layers (routing.rs), differential pairs and matched
 //! lengths (hispeed.rs). Units are integer nanometres, Y up.
 
+mod area;
 mod bodies;
 mod connect;
 mod drills;
@@ -26,6 +27,7 @@ mod vias;
 mod select;
 pub mod world;
 
+pub use area::Areas;
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};

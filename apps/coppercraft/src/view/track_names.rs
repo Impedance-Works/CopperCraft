@@ -283,7 +283,7 @@ mod tests {
         assert!(at.len() == 1 && (at[0][0] - 2.5).abs() < 0.1, "under it all along: where it was: {at:?}");
     }
 
-    /// A USB hub: the track ends in a long pad, which cut its name off.
+    /// On the USB hub example, the track ends in a long pad, which cut its name off.
     #[test]
     fn a_name_moves_off_the_pad_its_track_ends_in() {
         let t = track(1, pt(0, 0), pt(5 * MM, 0));

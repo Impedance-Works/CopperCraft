@@ -57,6 +57,7 @@ pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
 pub(super) fn symbols(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
     let mut names: HashSet<String> = HashSet::new();
     let mut ports: HashSet<String> = HashSet::new();
+    let kicad = coppercraft_connect::net_scope(c.p) == coppercraft_connect::NetScope::KiCad;
     for item in &v.sheet.items {
         match &item.kind {
             sch::Kind::SheetSymbol(ss) => {
@@ -71,7 +72,8 @@ pub(super) fn symbols(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
                     report(out, "sheet_symbol_duplicate_entry", v.spot(item, at), format!("sheet symbol {} on {} has two entries named {}; both are port {} of the sheet below, so they are one net", ss.name, v.sheet.name, e.name, port_name(&e.name)), format!("rename one: sch.sheet_entry.set {{\"sheet\": {}, \"id\": {}, \"entry\": {i}, \"name\": ...}}, or delete it", v.si, item.id.0));
                 }
             }
-            sch::Kind::Port(x) if !x.name.is_empty() && !ports.insert(fold(&x.name)) => {
+            // KiCad's labels are its ports, and are repeated as net labels are.
+            sch::Kind::Port(x) if !kicad && !x.name.is_empty() && !ports.insert(fold(&x.name)) => {
                 report(out, "duplicate_ports", v.spot(item, x.at), format!("sheet {} has port {} more than once at {}; ports of one name on a sheet are one net", v.sheet.name, x.name, loc(x.at)), "nothing to do when that is meant; otherwise rename one (sch.set_property {\"name\": \"name\"}) or delete it");
             }
             _ => {}

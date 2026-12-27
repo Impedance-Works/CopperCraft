@@ -171,7 +171,7 @@ mod pin_label_tests {
 
     #[test]
     fn a_name_equal_to_a_hidden_number_is_still_printed() {
-        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         let s = Symbol { pins: vec![pin.clone()], shapes: vec![Shape::Rect { a: Point::ZERO, b: Point { x: 7_620_000, y: 7_620_000 }, width: 0, filled: false }], ..Default::default() };
         let pl = crate::geom::Placement::default();
         assert_eq!(pin_label(&s, &pin, &pl).map(|l| l.text), Some("2".into()));
@@ -189,7 +189,7 @@ mod pin_label_tests {
     fn a_triangle_body_gets_pin_names_but_small_arrows_do_not() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         let line = |a, b| Shape::Line { a, b, width: 254_000 };
-        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
         let mut s = Symbol { pins: vec![pin.clone()], ..Default::default() };
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");

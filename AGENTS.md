@@ -9,7 +9,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 
 ## Working in this repo
 
-Use a separate worktree and branch per task, merged into `staging`. `staging` goes to `main` in one merge request with an independent review and passing CI checks. See [the agent workflow](docs/agent-workflow.md). Skills for landing a branch, cutting a beta and the release audit are in `.claude/skills/`.
+Make a branch from `staging` for each task, and open a pull request into `staging` when its tests pass. `staging` goes into `main` for a release. [CONTRIBUTING.md](CONTRIBUTING.md) says what we can take from outside now.
 
 ```sh
 cargo build                       # whole workspace
@@ -22,10 +22,9 @@ cargo clippy --workspace --all-targets
 - Rust 2024, `unsafe_code = "forbid"`, workspace lints. Keep code compact and match the style around it.
 - Units are integer nanometres, Y up, angles in degrees counter-clockwise. Never store floats for positions.
 - The desktop app takes headless screenshots for checking UI work: `COPPERCRAFT_SHOT=out.png [COPPERCRAFT_DOC=1] [COPPERCRAFT_KEYS="P,W"] [COPPERCRAFT_CLICKS="x,y;r"] ./target/debug/coppercraft <project or script>`. Look at the picture before saying a UI change works. A `COPPERCRAFT_CLICKS` step the runner cannot read stops the run before any step, prints the fix and exits with status 2. Automated runs (any of those variables, or `COPPERCRAFT_NO_PROMPT=1`) skip autosave, crash recovery and the unsaved-changes prompt.
-- To build, test and picture a branch on a real Windows PC, use `scripts/agents/windows.sh`: see [Windows](docs/agent-workflow.md#windows).
-- Commit messages describe the change. Do not add AI attribution lines.
-- Look for an existing function before writing one, and share code instead of copying it. CI checks size, copies, structure and Clippy: see [code health](docs/code-health.md).
-- Customer design files used as a test corpus (`COPPERCRAFT_CORPUS`) never go into the repo, and tests print only counts and pass/fail, never their contents.
+- Commit messages describe the change.
+- Look for an existing function before writing one, and share code instead of copying it.
+- Private design files never go into the repo. `COPPERCRAFT_CORPUS` points the tests at a folder of your own designs, and tests print only counts and pass/fail, never their contents.
 
 ## The rules that make CopperCraft agent-friendly
 
@@ -33,7 +32,7 @@ cargo clippy --workspace --all-targets
 Every change to a design goes through `coppercraft_engine::Session::run(id, params)`. The GUI, the CLI, scripts and the MCP server all call the same commands. Never mutate the project from the app directly: add a command instead.
 
 A command has:
-- an id in the Altium-like namespace (`sch.place.wire`, `pcb.route`, `export.gerbers`), matching the keymap id when the app has a menu item for it;
+- an id like the command names in `apps/coppercraft/keymap/` (`sch.place.wire`, `pcb.route`, `export.gerbers`), matching the keymap id when the app has a menu item for it;
 - a title (the menu text) and one or two sentences of help written for someone who has never used an EDA tool;
 - an example params object that actually runs (a test checks every example parses);
 - `edits: true` if it changes the design, so it is undoable and snapshotted.
@@ -62,8 +61,8 @@ Design files are text: one header line, then one canonical JSON line per object 
 ### 6. Never guess hardware
 A footprint or symbol drawn from memory is unverified. Parts carry their datasheet and verification status, and unverified parts are flagged in checks and the BOM. Do not mark a part verified unless it was checked against the manufacturer datasheet named in the part. [Verifying parts](docs/verifying-parts.md) says how.
 
-### 7. The UI matches Altium in function, not in artwork
-Menus, panels, shortcut chords and command names follow Altium so its users feel at home. Icons, colours of the chrome, logos and help text are our own. Altium appears only as a file format we read and write. Unbuilt features stay visible with a **Soon** badge (`apps/coppercraft/src/shell/soon.rs` lists the built ones).
+### 7. The wording, layout and artwork are our own
+Write our own words for menus, panels, messages and help, and draw our own icons. Never copy text, icons or artwork from another PCB program. Other programs appear as file formats we read and write, and as keyboard presets. Release builds hide unbuilt features; dev and beta builds show them with a **Soon** badge (`apps/coppercraft/src/shell/soon.rs` lists the built ones).
 
 ## Where things live
 

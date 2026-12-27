@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(p.footprint.name, "SOT-223-3_TabPin2");
         assert_eq!(p.trust().label(), "no");
         assert_eq!(coppercraft_model::param(&p.params, "LCSC"), Some("C14529"));
-        assert!(p.datasheet.starts_with("https://www.lcsc.com/datasheet/"));
+        assert!(p.datasheet.starts_with("https://example.com/datasheets/"));
         // The library now has that MPN, so the next search says so.
         let again = s.run("part.search.supplier", json!({"query": "AMS1117"})).unwrap();
         assert_eq!(again["results"][5]["in_library"], "AMS1117-1.2");

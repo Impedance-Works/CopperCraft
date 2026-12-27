@@ -84,7 +84,7 @@ fn via_and_pad_tenting_is_read_and_written_back() {
     }
     let (src, original) = save(&doc, &dir);
     let p = import(&src).unwrap().project;
-    let mask = |open, expansion| ViaMask { open, expansion };
+    let mask = |open, expansion| ViaMask { open, expansion, protection: None };
     // The part's via is seen from the part's side.
     assert_eq!(vias(&p).iter().map(|v| v.mask).collect::<Vec<_>>(), [mask(BOTH, None), mask(BOTTOM, None), mask(NONE, None), mask(BOTH, Some(50_800)), mask(TOP, None)]);
     assert_eq!(pads(&p).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);
@@ -379,5 +379,38 @@ fn an_empty_text_is_stored_as_altium_does() {
     assert_eq!(raw, [&[0, 0, 0, 0, 4, 0, 0, 0, b'A', 0, 0, 0][..], &[1, 0, 0, 0, 2, 0, 0, 0], &[2, 0, 0, 0, 4, 0, 0, 0, 0xE9, 0, 0, 0], &[3, 0, 0, 0, 2, 0, 0, 0]].concat());
     let (doc, _) = read(&bytes, &dir);
     assert_eq!(doc.texts().iter().map(|t| doc.text_string(t)).collect::<Vec<_>>(), ["A", "", "\u{e9}", ""]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A track the file says more of than a track here holds is named, so that nothing makes it one with
+/// another.
+#[test]
+fn tracks_with_settings_of_their_own_are_named() {
+    let dir = folder("own");
+    let mut doc = two_layers();
+    // Plain, its own opening, none, as the rule says, locked, in a union, and on a drawing layer.
+    for k in 0..7 {
+        let mut t = build::track();
+        t.set_layer_id(if k == 6 { 57 } else { 1 });
+        t.set_x1(0); t.set_x2(1_000_000); t.set_y1(500_000 * k); t.set_y2(500_000 * k); t.set_width(100_000);
+        if k == 4 || k == 6 {
+            t.set_flags(t.flags() & !4);
+        }
+        if k == 5 {
+            t.patch(9, &7u32.to_le_bytes());
+        }
+        doc.tracks_mut().push(t);
+    }
+    let rec = |k: &str, mask: &str| PropRecord::from_pairs(&[("PRIMITIVEINDEX", k), ("PRIMITIVEOBJECTID", "Track"), ("TYPE", "Mask"), ("PASTEMASKEXPANSIONMODE", "None"), ("SOLDERMASKEXPANSIONMODE", mask), ("SOLDERMASKEXPANSION_MANUAL", "4mil")]);
+    let mut file = doc.to_compound();
+    for (name, data) in [("Header", vec![3, 0, 0, 0]), ("Data", Records { items: vec![rec("1", "Manual"), rec("2", "None"), rec("3", "Rule")], tail: vec![] }.encode())] {
+        file.streams.push(Stream { path: format!("/ExtendedPrimitiveInformation/{name}"), data });
+    }
+    let (src, original) = save(&PcbDoc::from_compound(file), &dir);
+    let p = import(&src).unwrap().project;
+    let b = &p.boards[0];
+    let of: Vec<u32> = b.own_settings.iter().map(|o| b.items.iter().find(|i| i.id == o.id).unwrap().origin.as_ref().unwrap().index).collect();
+    assert_eq!(of, [1, 3, 4, 5]);
+    assert!(render(&p, &src) == original, "an untouched board changed");
     std::fs::remove_dir_all(&dir).ok();
 }

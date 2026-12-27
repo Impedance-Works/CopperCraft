@@ -1,18 +1,19 @@
-//! Vertex grips on a selected wire, bus or harness, as in Altium (draw_selection draws them): a
-//! drag that starts on one moves only that vertex (`sch.wire.vertex`), landing on a hot spot of
-//! something else or the grid. A drag on a segment of the one selected wire moves that segment
-//! square to itself, its neighbours stretching to follow. A sheet symbol, harness connector or
-//! drawn box has a grip on each corner and edge, which resizes it (`sch.resize`).
+//! Point grips on a selected wire, bus, harness, line, polyline, polygon, bezier or blanket, as
+//! in Altium (draw_selection draws them): a drag that starts on one moves only that point
+//! (`sch.wire.vertex`), landing on a hot spot of something else or the grid when it is a wire,
+//! bus or harness, else on the grid. A drag on a segment of the one selected wire moves that
+//! segment square to itself, its neighbours stretching to follow. A sheet symbol, harness
+//! connector or drawn box has a grip on each corner and edge, which resizes it (`sch.resize`).
 
 use super::{Shell, prefs, view, viewcmds};
 use coppercraft_engine::Sel;
-use coppercraft_engine::commands::{Handle, frame};
+use coppercraft_engine::commands::Handle;
 use coppercraft_engine::sch_snap;
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::sch;
 
-/// The drag label of a held grip: `V:<wire id>|<vertex index>`.
+/// The drag label of a held grip: `V:<item id>|<point index>`.
 const TAG: &str = "V:";
 /// The drag label of a held segment: `S:<wire id>|<segment index>`.
 const SEG: &str = "S:";
@@ -37,7 +38,7 @@ impl Shell {
         }).collect()
     }
 
-    /// A press at `start` on a vertex grip of a selected wire: the drag label that holds it.
+    /// A press at `start` on a point grip of a selected item: the drag label that holds it.
     pub(super) fn grip_at(&self, start: Point, tol: Coord) -> Option<String> {
         let sheet = self.session.project.sheets.get(self.sheet_index()?)?;
         let grip = view::grip_at(sheet, &self.grip_ids(), start, tol)?;
@@ -80,7 +81,7 @@ impl Shell {
         Some(Action::Side(*points.get(index)?, *points.get(index + 1)?))
     }
 
-    /// The wire id and vertex index of the grip being dragged.
+    /// The item id and point index of the grip being dragged.
     pub(super) fn held_grip(&self) -> Option<(u64, usize)> {
         held(self.opts.drag_text.as_deref()?.strip_prefix(TAG)?)
     }
@@ -96,8 +97,8 @@ impl Shell {
         Some((id, *Handle::ALL.get(index)?))
     }
 
-    /// How far the held vertex goes for the cursor at `now`: onto a pin end, wire or port of
-    /// something else in the electrical range, else onto the grid.
+    /// How far the held point goes for the cursor at `now`: onto a pin end, wire or port of
+    /// something else in the electrical range when it is a wire, bus or harness, else onto the grid.
     pub(super) fn grip_delta(&self, start: Point, now: Point) -> Option<Point> {
         if self.held_segment().is_some() {
             return Some(sch_snap::snap(now - start, viewcmds::sheet_step()));
@@ -110,16 +111,21 @@ impl Shell {
             return Some(pt(if x { d.x } else { 0 }, if y { d.y } else { 0 }));
         }
         let (id, i) = self.held_grip()?;
-        let from = *self.grip_wires(sheet).into_iter().find(|w| w.0 == id)?.1.get(i)?;
+        let item = sheet.items.iter().find(|item| item.id.0 == id)?;
+        let points = view::vertex_points(&item.kind)?;
+        let from = *points.get(i)?;
         let grid = viewcmds::sheet_step();
-        let to = sch_snap::electrical(sheet, now, prefs::elec_range(), grid, &[Id(id)]).map_or_else(|| sch_snap::snap(now, grid), |h| h.0);
+        let to = match &item.kind {
+            sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::SignalHarness { .. } => sch_snap::electrical(sheet, now, prefs::elec_range(), grid, &[Id(id)]).map_or_else(|| sch_snap::snap(now, grid), |h| h.0),
+            _ => sch_snap::snap(now, grid),
+        };
         Some(to - from)
     }
 }
 
 /// The box of item `id` when it is one that resizes by its edges.
 fn boxed(sheet: &sch::Sheet, id: u64) -> Option<Rect> {
-    sheet.items.iter().find(|i| i.id.0 == id).and_then(|i| frame(&i.kind))
+    sheet.items.iter().find(|i| i.id.0 == id).and_then(|i| view::grip_frame(&i.kind))
 }
 
 fn held(l: &str) -> Option<(u64, usize)> {
@@ -149,6 +155,25 @@ mod tests {
         // 10 mil off a grid point: it lands on the grid point.
         s.drag_end(pt(12 * G + 254_000, 2 * G - 254_000));
         let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { sch::Kind::Wire { points, .. } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
+        assert_eq!(pts, vec![pt(0, 0), pt(12 * G, 2 * G), pt(10 * G, 5 * G)]);
+        assert_eq!(s.opts.drag_text, None);
+    }
+
+    #[test]
+    fn dragging_a_selected_polygons_vertex_moves_only_that_vertex_onto_the_grid() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        let sheet = s.sheet_index().unwrap();
+        let id = s.session.run("sch.place.drawing_tools.polygon", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 5 * G]]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(s.grip_at(pt(10 * G, 0), G / 4), None);
+        s.session.selection = vec![Sel::Sheet { sheet, id }];
+        assert_eq!(s.grip_at(pt(10 * G, 0) + pt(1000, -1000), G / 4).as_deref(), Some(format!("V:{id}|1").as_str()));
+        s.drag_begin(pt(10 * G, 0), G / 4);
+        s.drag_end(pt(12 * G + 254_000, 2 * G - 254_000));
+        let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind {
+            sch::Kind::Shape(sch::Shape::Polygon { points, .. }) if i.id.0 == id => Some(points.clone()),
+            _ => None,
+        }).unwrap();
         assert_eq!(pts, vec![pt(0, 0), pt(12 * G, 2 * G), pt(10 * G, 5 * G)]);
         assert_eq!(s.opts.drag_text, None);
     }

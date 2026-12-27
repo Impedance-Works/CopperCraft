@@ -222,8 +222,8 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
                 if kind == "union" && !to.is_empty() {
                     line = with_members(&line, |m| to.get(&(0, m)).copied());
                 }
-                // The line that says what a keepout keeps out has the keepout's id.
-                let space = if kind == "keepout_kinds" { Some(0) } else { ids_of(&kind) };
+                // The line that says more of a keepout or a track has its id.
+                let space = if kind == "keepout_kinds" || kind == "own_settings" { Some(0) } else { ids_of(&kind) };
                 match space.and_then(|s| to.get(&(s, id))) {
                     Some(fresh) => {
                         let line = with_id(&kind, id, *fresh, &line);

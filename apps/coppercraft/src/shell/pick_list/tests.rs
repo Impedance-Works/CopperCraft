@@ -443,3 +443,27 @@ fn the_list_stays_in_the_window_and_off_the_click() {
         assert!(narrow.contains_rect(r) && !r.contains(pos2(250.0, y)), "{r:?}");
     }
 }
+
+#[test]
+fn a_command_click_on_a_selected_pours_border_adds_a_corner_in_real_frames() {
+    let mut b = Bench::new();
+    let points = json!([["20mm", "20mm"], ["40mm", "20mm"], ["40mm", "30mm"], ["20mm", "30mm"]]);
+    let id = b.r.s.session.run("pcb.pour.add", json!({"board": b.board, "layer": 0, "net": "VIN", "points": points})).unwrap()["id"].as_u64().unwrap();
+    let pour = Sel::Board { board: b.board, id };
+    b.r.s.session.run("edit.select", json!({"items": [pour]})).unwrap();
+    b.settle();
+    let corners = |b: &Bench| match &b.r.s.session.project.boards[b.board].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+        Kind::Pour(p) => p.outline.len(),
+        _ => unreachable!(),
+    };
+    assert_eq!(corners(&b), 4);
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::COMMAND)]);
+    b.click(pt(25_000_000, 20_000_000));
+    b.settle();
+    assert_eq!((corners(&b), b.selected()), (5, &[pour][..]), "a new corner, and the pour is still selected");
+    // A plain click still picks as ever.
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    b.click(VIA);
+    b.settle();
+    assert_eq!((corners(&b), b.selected().contains(&b.via)), (5, true));
+}

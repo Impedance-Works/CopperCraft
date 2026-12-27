@@ -1,6 +1,6 @@
 use crate::{Copper, Place};
 use coppercraft_geom::{Coord, Point, pt};
-use coppercraft_model::pcb::{Board, Hole, Item, Kind};
+use coppercraft_model::pcb::{Board, Hole, Item, Kind, ViaProtection};
 
 /// A drilled hole on the board.
 #[derive(Debug, Clone)]
@@ -13,6 +13,8 @@ pub struct Drill {
     /// The first and last copper position (0 is the top) of a blind or buried via; `None` goes
     /// right through the board.
     pub span: Option<(u8, u8)>,
+    /// How the fab closes the via up; `None` for a pad's hole.
+    pub protection: Option<ViaProtection>,
 }
 
 /// "L1-L2", as the drill file of a blind or buried span is named.
@@ -42,12 +44,12 @@ pub fn drills(board: &Board) -> Vec<Drill> {
     let copper = Copper::of(board);
     let mut out = vec![];
     let mut add = |item: &Item, place: Place| match &item.kind {
-        Kind::Via(v) if copper.via(v, place).is_some() => out.push(Drill { at: place.p(v.at), dia: v.hole, slot: None, plated: true, span: copper.blind(v, place) }),
+        Kind::Via(v) if copper.via(v, place).is_some() => out.push(Drill { at: place.p(v.at), dia: v.hole, slot: None, plated: true, span: copper.blind(v, place), protection: v.mask.protection }),
         Kind::Pad(p) => {
             if let Some(h) = &p.hole {
                 let at = place.p(p.at);
                 let slot = (slot_length(h) > h.diameter).then(|| hole_ends(at, place.angle(p.angle), h));
-                out.push(Drill { at, dia: h.diameter, slot, plated: h.plated, span: None });
+                out.push(Drill { at, dia: h.diameter, slot, plated: h.plated, span: None, protection: None });
             }
         }
         _ => {}

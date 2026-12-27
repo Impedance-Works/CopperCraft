@@ -161,7 +161,7 @@ fn versions(policy: &str) -> Option<(String, String)> {
     Some((field("Installed:")?, field("Candidate:")?))
 }
 
-/// The release a package belongs to, from where `scripts/ci/apt_repository.py` says its file is.
+/// The release a package belongs to, from where the repository's list says its file is.
 fn release(show: &str) -> Option<String> {
     let file = show.lines().find_map(|l| l.strip_prefix("Filename: "))?;
     let tag = file.split_once("releases/download/")?.1.split_once('/')?.0;

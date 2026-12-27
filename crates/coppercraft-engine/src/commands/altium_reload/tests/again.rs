@@ -178,6 +178,11 @@ fn a_via_that_may_have_been_moved_is_asked_about() {
         b.in_altium(|s| drag(s, |k| matches!(k, Kind::Via(_))));
         let r = changes(&mut s);
         assert!(r["can_keep"] == false && r["next"].as_str().unwrap().contains("from_export"), "{r:#}");
+        let asks = r["asks"].as_array().unwrap();
+        assert_eq!(asks.len(), 1, "{r:#}");
+        assert_eq!(asks[0]["object"], "Via", "{r:#}");
+        assert_eq!(asks[0]["here"], "(50.1235, 20.0) mm", "{r:#}");
+        assert_eq!(asks[0]["there"], "(53.1235, 20.0) mm", "{r:#}");
         let before = s.project.clone();
         let e = s.run("project.reload_altium", json!({"keep": true})).unwrap_err().to_string();
         assert!(e.contains("from_export") && e.contains("via at (50.1235, 20.0) mm"), "{e}");

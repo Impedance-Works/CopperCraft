@@ -994,18 +994,21 @@ mod libraries {
     }
 }
 
-/// Both sides add a keepout, which get one id, and one of them is for vias only.
+/// Both sides add an object, which get one id, and one of them has a line that says more of it: what
+/// a keepout keeps out, or that a track has settings of its own in Altium.
 #[test]
-fn what_a_keepout_keeps_out_stays_with_it() {
+fn what_a_line_says_of_an_object_stays_with_it() {
     let file = |lines: &str| format!("{{\"format\":\"ccprj 1\",\"name\":\"P\"}}\n{{\"item\":{{\"id\":1,\"text\":\"a\"}}}}\n{lines}");
-    let vias = "{\"item\":{\"id\":2,\"text\":\"vias\"}}\n{\"keepout_kinds\":{\"id\":2,\"kinds\":[\"via\"]}}\n";
-    let all = "{\"item\":{\"id\":2,\"text\":\"all\"}}\n";
-    for (ours, theirs) in [(vias, all), (all, vias)] {
-        let m = crate::merge::merge(&file(""), &file(ours), &file(theirs));
-        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
-        let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        let kept = lines.iter().find(|l| l["item"]["text"] == "vias").unwrap()["item"]["id"].clone();
-        assert_eq!(lines.iter().filter(|l| !l["keepout_kinds"].is_null()).map(|l| l["keepout_kinds"]["id"].clone()).collect::<Vec<_>>(), [kept]);
+    for (kind, rest) in [("keepout_kinds", ",\"kinds\":[\"via\"]"), ("own_settings", "")] {
+        let more = format!("{{\"item\":{{\"id\":2,\"text\":\"more\"}}}}\n{{\"{kind}\":{{\"id\":2{rest}}}}}\n");
+        let all = "{\"item\":{\"id\":2,\"text\":\"all\"}}\n";
+        for (ours, theirs) in [(&more[..], all), (all, &more[..])] {
+            let m = crate::merge::merge(&file(""), &file(ours), &file(theirs));
+            assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+            let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            let kept = lines.iter().find(|l| l["item"]["text"] == "more").unwrap()["item"]["id"].clone();
+            assert_eq!(lines.iter().filter(|l| !l[kind].is_null()).map(|l| l[kind]["id"].clone()).collect::<Vec<_>>(), [kept]);
+        }
     }
 }
 

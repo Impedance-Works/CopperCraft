@@ -1,5 +1,5 @@
-//! Editing one vertex of a wire, bus or signal harness, as dragging a selected wire's vertex grip
-//! does in Altium.
+//! Editing one vertex of a wire, bus or signal harness, or one point of a drawing shape or
+//! blanket, as dragging a selected object's point grip does in Altium.
 
 use super::{P, sheet_mut};
 use crate::{Command, Error, params};
@@ -19,7 +19,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SCH_WIRE_VERTEX]
 }
 
-cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of wire, bus or harness `id` on `sheet`: move vertex `index` (or the vertex nearest `at`) `to` a point or `by` an offset, `delete` it, `split` segment `index` (from vertex `index` to the next, or the segment nearest `at`) with a new vertex at `to`, or with `segment` move segment `index` (or the one nearest `at`) `by` an offset, square to it when it is level or upright, its neighbours stretching to follow and a new corner keeping an end that moves off where it was. With nothing to do it lists the vertices. Segment edits keep existing connections or refuse the move.", edits: true,
+cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of wire, bus or harness `id`, or one point of a line, polyline, polygon, bezier or blanket, on `sheet`: move vertex `index` (or the vertex nearest `at`) `to` a point or `by` an offset, `delete` it, `split` segment `index` (from vertex `index` to the next, or the segment nearest `at`) with a new vertex at `to`, or with `segment` move segment `index` (or the one nearest `at`) `by` an offset, square to it when it is level or upright, its neighbours stretching to follow and a new corner keeping an end that moves off where it was. With nothing to do it lists the vertices. A line, polyline, polygon, bezier or blanket moves only that one point; `split`, `delete` and `segment` are for wires, buses and harnesses, and a polygon or blanket must keep three different points. Segment edits keep existing connections or refuse the move.", edits: true,
     example: json!({"sheet": 0, "id": 7, "index": 1, "to": ["1500mil", "1200mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -28,14 +28,44 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
         let sheet = a.sheet;
         let items = &mut sheet_mut(s, sheet)?.items;
         let index = items.iter().position(|item| item.id.0 == a.id)
-            .ok_or_else(|| Error::Refused(format!("no object #{} on sheet {sheet} (inspect the sheet for wire ids)", a.id)))?;
+            .ok_or_else(|| Error::Refused(format!("no object #{} on sheet {sheet} (inspect the sheet for object ids)", a.id)))?;
         let (before, at_and_after) = items.split_at_mut(index);
         let (item, after) = at_and_after.split_first_mut().expect("found wire index");
+        if let Some(mut points) = point_list(&item.kind) {
+            let n = points.len();
+            let list = |p: &[Point]| json!({"id": a.id, "points": p.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>()});
+            if n == 0 {
+                return Err(Error::Refused(format!("#{} has no points to edit", a.id)));
+            }
+            if a.segment || a.split || a.delete {
+                return Err(Error::Refused(format!("#{} is a {}; `split`, `delete` and `segment` are for wires, buses and harnesses only: move one point with `index` or `at` and `to` or `by`", a.id, item.kind.title().to_lowercase())));
+            }
+            let i = match (a.index, a.at) {
+                (Some(i), _) if i < n => i,
+                (Some(i), _) => return Err(Error::Refused(format!("#{} has {n} points (0 to {}), not {i}", a.id, n.saturating_sub(1)))),
+                (None, Some(p)) => {
+                    let p = p.pt();
+                    (0..n).min_by(|&x, &y| points[x].distance(p).total_cmp(&points[y].distance(p))).unwrap_or(0)
+                }
+                (None, None) => return Ok(list(&points)),
+            };
+            let to = match (a.to, a.by) {
+                (Some(t), _) => t.pt(),
+                (None, Some(b)) => points[i] + b.pt(),
+                (None, None) => return Err(Error::Refused("say where the point goes: `to` a point or `by` an offset".into())),
+            };
+            points[i] = to;
+            if matches!(&item.kind, sch::Kind::Shape(sch::Shape::Polygon { .. }) | sch::Kind::Blanket(_)) && different(&points) < 3 {
+                return Err(Error::Refused(format!("#{} would have fewer than three different points after moving that point", a.id)));
+            }
+            set_points(&mut item.kind, &points);
+            return Ok(list(&points));
+        }
         let (kind, points) = match &mut item.kind {
             sch::Kind::Wire { points, .. } => (LineKind::Wire, points),
             sch::Kind::Bus { points, .. } => (LineKind::Bus, points),
             sch::Kind::SignalHarness { points, .. } => (LineKind::Harness, points),
-            _ => return Err(Error::Refused(format!("#{} is not a wire, bus or harness; move it with edit.move", a.id))),
+            _ => return Err(Error::Refused(format!("#{} is not a wire, bus, harness, line, polyline, polygon, bezier or blanket; edit.move moves a whole object and sch.resize resizes a box", a.id))),
         };
         let n = points.len();
         if n < 2 {
@@ -98,6 +128,41 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
         Ok(list(points))
     });
 
+/// The points of a line, polyline, polygon, bezier or blanket, or None for another object.
+fn point_list(kind: &sch::Kind) -> Option<Vec<Point>> {
+    match kind {
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![*a, *b]),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.clone()),
+        sch::Kind::Blanket(blanket) => Some(blanket.points.clone()),
+        _ => None,
+    }
+}
+
+/// Put `new` into a kind [`point_list`] reads.
+fn set_points(kind: &mut sch::Kind, new: &[Point]) {
+    match kind {
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => {
+            if let [p, q] = new {
+                (*a, *b) = (*p, *q);
+            }
+        }
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => *points = new.to_vec(),
+        sch::Kind::Blanket(blanket) => blanket.points = new.to_vec(),
+        _ => {}
+    }
+}
+
+/// How many different points `points` holds.
+fn different(points: &[Point]) -> usize {
+    let mut seen: Vec<Point> = vec![];
+    for &p in points {
+        if !seen.contains(&p) {
+            seen.push(p);
+        }
+    }
+    seen.len()
+}
+
 /// Check fixed attachment points using the same geometry as netlist and harness compilation.
 fn changes_connections<'a>(
     kind: LineKind, old: &[Point], moved: &[Point], items: impl Iterator<Item = &'a sch::Item>,
@@ -156,6 +221,7 @@ fn move_segment(points: &mut Vec<Point>, mut i: usize, by: Point) {
 mod tests {
     use crate::Session;
     use coppercraft_model::geom::{mil, pt};
+    use coppercraft_model::sch;
     use serde_json::json;
 
     #[test]
@@ -229,6 +295,65 @@ mod tests {
             assert!(s.run("sch.wire.vertex", request).unwrap_err().to_string().contains("would disconnect"));
             assert_eq!(s.project, before);
         }
+    }
+
+    fn place(s: &mut Session, command: &str, points: serde_json::Value) -> u64 {
+        s.run(command, json!({"sheet": 0, "points": points})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    fn shape_points(s: &Session, id: u64) -> Vec<coppercraft_model::geom::Point> {
+        s.project.sheets[0].items.iter().find(|i| i.id.0 == id).map(|i| match &i.kind {
+            sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => vec![*a, *b],
+            sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => points.clone(),
+            sch::Kind::Blanket(blanket) => blanket.points.clone(),
+            _ => vec![],
+        }).unwrap()
+    }
+
+    #[test]
+    fn a_shape_or_blanket_point_moves_alone_and_undoes() {
+        let mut s = crate::session_with(coppercraft_model::Project::default());
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let kinds = [
+            (place(&mut s, "sch.place.drawing_tools.line", json!([[0, 0], [1000, 0]])), 2),
+            (place(&mut s, "sch.place.drawing_tools.line", json!([[0, 0], [1000, 0], [1000, 1000]])), 3),
+            (place(&mut s, "sch.place.drawing_tools.polygon", json!([[0, 0], [1000, 0], [500, 1000]])), 3),
+            (place(&mut s, "sch.place.drawing_tools.bezier", json!([[0, 0], [300, 600], [600, 600], [1000, 0]])), 4),
+            (place(&mut s, "sch.place.directives.blanket", json!([[0, 0], [1000, 0], [1000, 1000], [0, 1000]])), 4),
+        ];
+        for (id, n) in kinds {
+            let before = s.project.clone();
+            let was = shape_points(&s, id);
+            assert_eq!(was.len(), n);
+            let to = pt(123_000, 456_000);
+            s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "index": 1, "to": [to.x, to.y]})).unwrap();
+            let mut want = was;
+            want[1] = to;
+            assert_eq!(shape_points(&s, id), want, "only point 1 of #{id} moves");
+            s.undo();
+            assert_eq!(s.project, before, "one undo puts the point back");
+        }
+    }
+
+    #[test]
+    fn a_shape_or_blanket_point_refuses_bad_moves_and_other_edits() {
+        let mut s = crate::session_with(coppercraft_model::Project::default());
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let poly = place(&mut s, "sch.place.drawing_tools.polygon", json!([[0, 0], [1000, 0], [500, 1000]]));
+        let blanket = place(&mut s, "sch.place.directives.blanket", json!([[0, 0], [1000, 0], [500, 1000]]));
+        let line = place(&mut s, "sch.place.drawing_tools.line", json!([[0, 0], [1000, 0]]));
+        let before = s.project.clone();
+        let refuse = |s: &mut Session, request: serde_json::Value, want: &str| {
+            let e = s.run("sch.wire.vertex", request).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        };
+        refuse(&mut s, json!({"sheet": 0, "id": poly, "index": 3, "to": [0, 0]}), "3 points");
+        refuse(&mut s, json!({"sheet": 0, "id": poly, "index": 1, "to": [0, 0]}), "fewer than three different points");
+        refuse(&mut s, json!({"sheet": 0, "id": blanket, "index": 1, "to": [0, 0]}), "fewer than three different points");
+        refuse(&mut s, json!({"sheet": 0, "id": poly, "split": true, "index": 0, "to": [500, 0]}), "for wires, buses and harnesses only");
+        refuse(&mut s, json!({"sheet": 0, "id": blanket, "delete": true, "index": 1}), "for wires, buses and harnesses only");
+        refuse(&mut s, json!({"sheet": 0, "id": line, "segment": true, "index": 0, "by": [0, 1000]}), "for wires, buses and harnesses only");
+        assert_eq!(s.project, before, "a refused edit changes nothing");
     }
 
     #[test]

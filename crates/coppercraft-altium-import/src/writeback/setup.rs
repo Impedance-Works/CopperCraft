@@ -54,9 +54,10 @@ fn one_gap(r: &mut Rule) {
     }
 }
 
-/// A Rules6 record of kind number `code` holding `r`'s properties.
+/// A Rules6 record of kind number `code` holding `r`'s properties, without those of ours.
 pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
     let mut r = r.clone().with_scopes();
+    OURS.iter().for_each(|k| r.remove(k));
     one_gap(&mut r);
     with_table(&mut r, true);
     let mut raw = RuleRecord::from_pairs(r.props()).raw().to_vec();
@@ -68,8 +69,22 @@ pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
 // Rules
 
 /// Properties of ours on a rule: whether Altium's batch check covers its kind, the impedance
-/// profile by name (Altium's own keys point at it by id) and what its sizes are for, and [`BOUNDARY`].
-const OURS: [&str; 4] = ["DRCCHECK", "IMPEDANCEPROFILE", impedance::BASIS, BOUNDARY];
+/// profile by name (Altium's own keys point at it by id) and what its sizes are for, [`BOUNDARY`], and
+/// what a KiCad board's check does otherwise.
+const OURS: [&str; 7] = ["DRCCHECK", "IMPEDANCEPROFILE", impedance::BASIS, BOUNDARY, "MINIMUMENTRIES", "OVERPOUR", "CHECKBODIES"];
+
+/// Whether a rule's property `k` is one of ours, whatever a record in UTF-8 calls it.
+fn ours(k: &str) -> bool {
+    OURS.iter().any(|o| o.eq_ignore_ascii_case(k.strip_prefix("%UTF8%").unwrap_or(k)))
+}
+
+/// Whether our batch check leaves the rule out.
+pub(super) fn unchecked(r: &Rule) -> bool {
+    r.get("DRCCHECK").is_some_and(|v| v.eq_ignore_ascii_case("FALSE"))
+}
+
+/// What is lost of such a rule.
+pub(super) const UNCHECKED: &str = "that the batch check leaves it out (Altium sets that per kind, under Tools > Design Rule Check)";
 
 /// What to say of a rule from Altium whose sizes in the file are not those it now asks for. They
 /// are not written: Altium takes them from its own solution of the profile.
@@ -189,7 +204,6 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
         let rec = &mut doc.rules_mut()[k];
         let before = rec.clone();
-        let ours = |k: &str| OURS.iter().any(|o| o.eq_ignore_ascii_case(k));
         let value = |r: &Rule, key: &str| r.props().iter().find(|p| p.0 == key).map(|p| p.1.clone());
         let text = |r: &Rule, key: &str| value(r, &format!("%UTF8%{key}")).or_else(|| value(r, key));
         for (key, _) in old.props().iter().filter(|p| !ours(&p.0) && value(&now, &p.0).is_none()) {
@@ -223,10 +237,9 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
             continue;
         }
         // Our batch check leaves the rule out, and Altium's its whole kind.
-        let ours = r.get("DRCCHECK").is_some_and(|v| v.eq_ignore_ascii_case("FALSE"));
-        if ours != checked.as_ref().is_some_and(|c| !c.contains(&code)) {
-            let what = if ours { "that the batch check leaves it out" } else { "that the batch check covers it: the file leaves its kind out" };
-            unwritten.push((r.name().into(), format!("{what} (Altium sets that per kind, under Tools > Design Rule Check)")));
+        let off = unchecked(&r);
+        if off != checked.as_ref().is_some_and(|c| !c.contains(&code)) {
+            unwritten.push((r.name().into(), if off { UNCHECKED.into() } else { "that the batch check covers it: the file leaves its kind out (Altium sets that per kind, under Tools > Design Rule Check)".into() }));
         }
         if by_boundary(&r) {
             unwritten.push((r.name().into(), BOUNDARY_LOST.into()));
@@ -234,7 +247,6 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         if r.get("IMPEDANCEPROFILE").is_some() {
             follow(&mut r, &mut unwritten);
         }
-        OURS.iter().for_each(|k| r.remove(k));
         r.set_priority(new_priority(&r, &rules, &pairs, fillers));
         if r.unique_id().is_empty() || ids.contains(r.unique_id()) {
             let id = (0..).map(|k| letters(&format!("{file}/rule/{i}/{}", r.name()), k)).find(|id| !ids.contains(id)).unwrap_or_default();
@@ -242,7 +254,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
         ids.insert(r.unique_id().to_string());
         let mut rec = rule_record(code, &r);
-        for (k, v) in r.props().iter().filter(|(k, v)| !ascii(v) && !k.starts_with("%UTF8%")) {
+        for (k, v) in r.props().iter().filter(|(k, v)| !ours(k) && !ascii(v) && !k.starts_with("%UTF8%")) {
             set_text(&mut rec, k, v);
         }
         doc.rules_mut().push(rec);

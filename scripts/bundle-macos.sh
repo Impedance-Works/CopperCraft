@@ -7,6 +7,7 @@
 #   UNIVERSAL=1 scripts/bundle-macos.sh    build for Apple Silicon and Intel
 #   ONLY_OTHER=<file> scripts/bundle-macos.sh  compile for the other processor into <file>, no bundle
 #   UNIVERSAL=1 OTHER_BINARY=<file> scripts/bundle-macos.sh  use that instead of compiling both
+#   ARM_BINARY=<file> scripts/bundle-macos.sh  package that program, for Apple Silicon only; compile nothing
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #   BETA_DATE=2026.12.21 scripts/bundle-macos.sh   dated beta bundle and icon
 #   COPPERCRAFT_CHANNEL=staging|main SPARKLE_DIR=... SPARKLE_PUBLIC_KEY=... COPPERCRAFT_BUILD=2026.12.21.3100
@@ -89,7 +90,7 @@ if [ "${UNIVERSAL:-0}" = 1 ] || [ -n "${ONLY_OTHER:-}" ]; then
     exit 0
   fi
 fi
-"${build[@]}"
+[ -n "${ARM_BINARY:-}" ] || "${build[@]}"
 app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
@@ -105,7 +106,8 @@ if [ "${UNIVERSAL:-0}" = 1 ]; then
     exit 1
   fi
 else
-  cp "$target/release/coppercraft" "$executable"
+  cp "${ARM_BINARY:-$target/release/coppercraft}" "$executable"
+  chmod 755 "$executable"
 fi
 ln -s coppercraft "$app/Contents/MacOS/coppercraft-cli" # the app is the command line by this name
 # Dev builds stamp the build date and time on the app icon so installed
@@ -191,7 +193,7 @@ cat >"$app/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>CopperCraft contributors</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 the CopperCraft contributors. GPL-3.0-or-later.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
 $docs  </array>

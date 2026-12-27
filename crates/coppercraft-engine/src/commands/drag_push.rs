@@ -40,7 +40,11 @@ pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: P
 /// Going round many short lines is more than a push tries: then as fewer, wider ones.
 fn chords(was: &pcb::Board, b: &pcb::Board) -> [Vec<pcb::Item>; 3] {
     let before: HashMap<Id, &pcb::Kind> = was.items.iter().map(|i| (i.id, &i.kind)).collect();
-    let bent: Vec<_> = b.items.iter().filter(|i| before.get(&i.id) != Some(&&i.kind)).filter_map(|i| if let pcb::Kind::Arc { layer, arc, width } = &i.kind { Some((i.net, *layer, arc, *width)) } else { None }).collect();
+    // The part of a half turn that stays is a new arc, but no copper is there that was not before.
+    let had = |new: &pcb::Item| if let pcb::Kind::Arc { layer, arc, width } = &new.kind {
+        was.items.iter().any(|i| i.net == new.net && matches!(&i.kind, pcb::Kind::Arc { layer: l, arc: a, width: w } if (l, w, a.centre, a.radius) == (layer, width, arc.centre, arc.radius) && a.covers(arc.start + arc.sweep / 2.0)))
+    } else { false };
+    let bent: Vec<_> = b.items.iter().filter(|i| before.get(&i.id) != Some(&&i.kind) && !had(i)).filter_map(|i| if let pcb::Kind::Arc { layer, arc, width } = &i.kind { Some((i.net, *layer, arc, *width)) } else { None }).collect();
     [1, 5, 15].map(|k| {
         let slack = k * ARC_SLACK;
         let lines = bent.iter().flat_map(|&(net, layer, arc, width)| arc.flatten(slack).windows(2).map(|w| (net, pcb::Kind::Track { layer, a: w[0], b: w[1], width: width + 2 * slack })).collect::<Vec<_>>());

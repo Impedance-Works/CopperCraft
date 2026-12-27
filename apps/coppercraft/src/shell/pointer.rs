@@ -146,8 +146,8 @@ mod tests {
     #[test]
     fn a_tool_aims_until_it_is_cancelled() {
         for (kind, commands) in [
-            (DocKind::Schematic, ["sch.place.wire", "sch.place.port", "sch.place.bus", "edit.move.move"]),
-            (DocKind::Pcb, ["pcb.route.interactive", "pcb.place.via", "reports.measure_distance", "edit.move.move"]),
+            (DocKind::Schematic, ["sch.place.wire", "sch.place.port", "sch.place.bus", "reports.measure_distance", "edit.move.move"]),
+            (DocKind::Pcb, ["pcb.route.interactive", "pcb.place.via", "reports.measure_distance", "pcb.reports.measure_distance", "edit.move.move"]),
         ] {
             let mut s = shell(kind);
             for command in commands {

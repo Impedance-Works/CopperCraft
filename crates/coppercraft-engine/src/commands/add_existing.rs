@@ -56,6 +56,7 @@ pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id
         }
         b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.keepout_kinds.iter_mut().for_each(|x| x.id = follow(x.id.0));
+        b.own_settings.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
     }
 }

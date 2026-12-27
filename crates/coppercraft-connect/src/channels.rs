@@ -10,7 +10,7 @@
 
 use crate::channel_names::{Channel, usable_format};
 use crate::{child_sheet, compiled, top};
-use coppercraft_model::sch::{Kind, SheetSymbol};
+use coppercraft_model::sch::{Component, Kind, SheetSymbol};
 use coppercraft_model::{pcb, Id, Project};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -31,6 +31,9 @@ pub struct Instance {
     /// The sheet symbols that lead here from the top, by item id (`12/40:3` is channel 3 of the
     /// Repeat symbol 40, inside symbol 12). It stays the same when symbols move or are added.
     pub path: String,
+    /// The parts with a name of their own in this channel, by their drawn designator
+    /// ([`coppercraft_model::sch::PartAttrs::channels`]).
+    pub names: BTreeMap<String, String>,
 }
 
 impl Instance {
@@ -492,7 +495,12 @@ pub fn expand(project: &Project) -> Design<'_> {
     // Each compiled sheet gets a file name of its own, which the symbols above it open.
     let file = |n: usize| format!("{}#{}", project.sheets[nodes[n].sheet].file, place[n]);
     for (n, node) in nodes.iter().enumerate() {
-        let instance = Instance { sheet: node.sheet, suffix: node.suffix.clone(), channel: node.channel.clone(), path: node.path.clone() };
+        let mut instance = Instance { sheet: node.sheet, suffix: node.suffix.clone(), channel: node.channel.clone(), path: node.path.clone(), names: BTreeMap::new() };
+        for item in &project.sheets[node.sheet].items {
+            if let Kind::Component(c) = &item.kind && let Some((name, _)) = own_name(c, &instance.key(item.id), place[n] == node.sheet) {
+                instance.names.insert(c.designator.clone(), name.to_string());
+            }
+        }
         let mut sheet = project.sheets[node.sheet].clone();
         if !node.path.is_empty() {
             sheet.file = file(n);
@@ -516,7 +524,9 @@ pub fn expand(project: &Project) -> Design<'_> {
                     let mut copy = item.clone();
                     match &mut copy.kind {
                         Kind::Component(c) => {
-                            let name = instance.name(&c.designator);
+                            let own = own_name(c, &instance.key(item.id), place[n] == node.sheet).map(|(name, part)| (name.to_string(), part));
+                            let (name, part) = own.unwrap_or_else(|| (instance.name(&c.designator), c.part));
+                            c.part = part;
                             if name != c.designator {
                                 drawn.insert(name.clone(), std::mem::replace(&mut c.designator, name));
                             }
@@ -536,6 +546,13 @@ pub fn expand(project: &Project) -> Design<'_> {
         instances[place[n]] = instance;
     }
     Design { project: Cow::Owned(out), instances, issues, repeats, drawn }
+}
+
+/// The designator and unit of its own that `c` has in the channel where its key is `key`. The first
+/// channel of a part whose channels have names is called as it is drawn.
+fn own_name<'a>(c: &'a Component, key: &str, first: bool) -> Option<(&'a str, u32)> {
+    let drawn = || (first && !c.attrs.channels.is_empty()).then_some((c.designator.as_str(), c.part));
+    c.attrs.channels.get(key).map(|o| (o.designator.as_str(), o.part)).or_else(drawn)
 }
 
 /// Whether the symbols lead from a sheet back to itself.

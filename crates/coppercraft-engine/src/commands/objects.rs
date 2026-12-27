@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any of them: `net` (a name, or null for no net). Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any of them: `net` (a name, or null for no net). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -21,9 +21,16 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             width: Option<Len>, layer: Option<LayerArg>, diameter: Option<Len>, hole: Option<Len>, size: Option<[Len; 2]>,
             start: Option<P>, end: Option<P>, centre: Option<P>, radius: Option<Len>, start_angle: Option<f64>, end_angle: Option<f64>,
             at: Option<P>, from: Option<LayerArg>, to: Option<LayerArg>, angle: Option<f64>, name: Option<String>, shape: Option<super::board_edit::Shape>, plated: Option<bool>,
+            mask: Option<String>, #[serde(default, deserialize_with = "some")] mask_expansion: Option<Option<Len>>,
+            #[serde(default, deserialize_with = "some")] protection: Option<Option<String>>,
             #[serde(default, deserialize_with = "some")] net: Option<Option<String>>,
         }
         let a: A = params("pcb.items.set", v)?;
+        let mask = a.mask.as_deref().map(mask_open).transpose()?;
+        let protection = a.protection.as_ref().map(|p| match p.as_deref() {
+            None => Ok(None),
+            Some(w) => pcb::ViaProtection::parse(w).map(Some).ok_or_else(|| Error::Refused(format!("protection must be an IPC-4761 type: Ia, Ib, IIa, IIb, IIIa, IIIb, IVa, IVb, V, VIa, VIb or VII (or null for none), not \"{w}\""))),
+        }).transpose()?;
         let items = targets(s, a.t)?;
         // Each field given, and whether it found an item it applies to.
         let mut given: Vec<(&str, &str, bool)> = [
@@ -32,6 +39,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             (a.centre.is_some(), "centre", "arcs"), (a.radius.is_some(), "radius", "arcs"), (a.start_angle.is_some(), "start_angle", "arcs"), (a.end_angle.is_some(), "end_angle", "arcs"),
             (a.at.is_some(), "at", "vias and pads"), (a.from.is_some(), "from", "vias"), (a.to.is_some(), "to", "vias"), (a.angle.is_some(), "angle", "pads"),
             (a.name.is_some(), "name", "pads"), (a.shape.is_some(), "shape", "pads"), (a.plated.is_some(), "plated", "pads with a hole"), (a.net.is_some(), "net", "any copper"),
+            (a.mask.is_some(), "mask", "vias and pads"), (a.mask_expansion.is_some(), "mask_expansion", "vias and pads"), (a.protection.is_some(), "protection", "vias"),
         ].into_iter().filter(|g| g.0).map(|(_, k, w)| (k, w, false)).collect();
         if given.is_empty() {
             return Err(Error::Refused("give at least one property to change, such as width, layer, net, at, start or size".into()));
@@ -56,6 +64,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             }
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
+            let last = b.stack.copper_count().max(2) as u8 - 1;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);
             let net = a.net.clone().map(|n| n.map(|name| b.net(&name).unwrap_or_else(|| {
@@ -110,6 +119,30 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if v.from == v.to {
                         return Err(Error::Refused(format!("via {id} would start and end on the same layer: pick two different copper layers")));
                     }
+                    if let Some(m) = mask { (v.mask.open, _) = (m, hit("mask")); }
+                    match protection {
+                        Some(Some(p)) => {
+                            v.mask.protection = Some(p);
+                            v.mask.open = p.openings(v.mask.open);
+                            hit("protection");
+                        }
+                        Some(None) => {
+                            v.mask.protection = None;
+                            hit("protection");
+                        }
+                        None if a.mask.is_some() => {
+                            if let Some(p) = v.mask.protection {
+                                let want = p.openings(v.mask.open);
+                                if want != v.mask.open {
+                                    v.mask.protection = None;
+                                    let need = if want.top { "open on top" } else if want.bottom { "closed on top and open on bottom" } else { "closed on both sides" };
+                                    warnings.push(format!("via {id}: type {} needs the mask {need}, so its protection was taken off", p.code()));
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                    if let Some(e) = a.mask_expansion { (v.mask.expansion, _) = (e.map(|l| l.0), hit("mask_expansion")); }
                 }
                 pcb::Kind::Pad(p) => {
                     if let Some([x, y]) = &a.size { (p.size, _) = (coppercraft_model::geom::Point { x: x.0, y: y.0 }, hit("size")); }
@@ -138,6 +171,19 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if let Some(h) = &p.hole && h.diameter >= p.size.x.min(p.size.y) {
                         return Err(Error::Refused(format!("pad {id}: the hole ({:.3} mm) must be smaller than the pad ({:.3} mm)", h.diameter as f64 / 1e6, p.size.x.min(p.size.y) as f64 / 1e6)));
                     }
+                    if let Some(m) = mask {
+                        if p.hole.is_some() {
+                            (p.expansion.tented, _) = (pcb::Sides { top: !m.top, bottom: !m.bottom }, hit("mask"));
+                        } else {
+                            let top = p.layer == pcb::Layer::Copper(0);
+                            let bottom = p.layer == pcb::Layer::Copper(last);
+                            // Its own side decides: open on the other side only leaves it covered.
+                            if top { p.expansion.tented.top = !m.top; }
+                            if bottom { p.expansion.tented.bottom = !m.bottom; }
+                            if top || bottom { hit("mask"); }
+                        }
+                    }
+                    if let Some(e) = a.mask_expansion { (p.expansion.mask, _) = (e.map(|l| l.0), hit("mask_expansion")); }
                     if let Some(n) = net {
                         p.net = n;
                     }
@@ -165,9 +211,24 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         Ok(out)
     });
 
-/// `"net": null` means no net; a missing `net` means unchanged.
-fn some<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(d).map(Some)
+/// The sides a mask setting leaves open: "covered", "open_top", "open_bottom" or "open".
+fn mask_open(w: &str) -> crate::Result<pcb::Sides> {
+    Ok(match w {
+        "covered" => pcb::Sides { top: false, bottom: false },
+        "open_top" => pcb::Sides { top: true, bottom: false },
+        "open_bottom" => pcb::Sides { top: false, bottom: true },
+        "open" => pcb::Sides { top: true, bottom: true },
+        x => return Err(Error::Refused(format!("mask `{x}` is not a setting for a via or pad: use \"covered\", \"open_top\", \"open_bottom\" or \"open\""))),
+    })
+}
+
+/// A field can be given, or null to go back to the board rules; a missing field is unchanged.
+fn some<'de, D, T>(d: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `sheets` ([0, 2]) looks on those schematic sheets too (every sheet index for all of them). Returns the reference object's `props`, the matching `items` and `expression` (the same test as an SCH or PCB Filter query), and selects the matches unless `select` is false (`add: true` keeps the current selection too). Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false, effect: Selects,
@@ -527,6 +588,91 @@ mod tests {
         s.run("pcb.items.set", json!({"items": it, "net": null})).unwrap();
         let r = s.run("edit.find_similar", json!({"item": sel(&v["id"]), "select": false})).unwrap();
         assert_eq!(r["props"]["net"], "No Net");
+    }
+
+    #[test]
+    fn solder_mask_settings_cover_or_open_a_via_and_a_pad() {
+        use coppercraft_model::pcb::{Expansion, Kind, Sides, ViaMask};
+        let mut s = board();
+        let v = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let p = s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", 0], "size": ["2mm", "2mm"], "hole": "1mm"})).unwrap();
+        let items = json!([sel(&v["id"]), sel(&p["id"])]);
+        let state = |s: &Session| {
+            let b = &s.project.boards[0];
+            let via = b.items.iter().find_map(|i| if let Kind::Via(v) = &i.kind { Some(v.mask) } else { None }).unwrap();
+            let pad = b.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { Some(p.expansion) } else { None }).unwrap();
+            (via, pad)
+        };
+        for (word, open) in [
+            ("covered", Sides { top: false, bottom: false }),
+            ("open_top", Sides { top: true, bottom: false }),
+            ("open_bottom", Sides { top: false, bottom: true }),
+            ("open", Sides { top: true, bottom: true }),
+        ] {
+            s.run("pcb.items.set", json!({"items": items, "mask": word})).unwrap();
+            let (vm, pe) = state(&s);
+            assert_eq!(vm.open, open, "{word}");
+            assert_eq!(pe.tented, Sides { top: !open.top, bottom: !open.bottom }, "{word}");
+        }
+        s.run("pcb.items.set", json!({"items": items, "mask": "open_top", "mask_expansion": "-0.05mm"})).unwrap();
+        let (vm, pe) = state(&s);
+        assert_eq!((vm.open, vm.expansion), (Sides { top: true, bottom: false }, Some(-50_000)));
+        assert_eq!((pe.tented, pe.mask), (Sides { top: false, bottom: true }, Some(-50_000)));
+        s.run("edit.undo", json!({})).unwrap();
+        let (vm, pe) = state(&s);
+        assert_eq!((vm, pe), (ViaMask { open: Sides { top: true, bottom: true }, expansion: None, protection: None }, Expansion::default()), "undo brings back open with no expansion");
+        s.run("pcb.items.set", json!({"items": items, "mask": "covered", "mask_expansion": "0.08mm"})).unwrap();
+        let (vm, pe) = state(&s);
+        assert_eq!((vm.expansion, pe.mask), (Some(80_000), Some(80_000)), "a covered item keeps its expansion");
+        s.run("pcb.items.set", json!({"items": items, "mask_expansion": null})).unwrap();
+        let (vm, pe) = state(&s);
+        assert_eq!((vm.expansion, pe.mask), (None, None), "null goes back to the rules");
+        assert_eq!((vm.open, pe.tented), (Sides { top: false, bottom: false }, Sides { top: true, bottom: true }), "covered keeps its sides");
+        let smd = s.run("pcb.place.pad", json!({"board": 0, "at": ["9mm", 0], "size": ["1mm", "1mm"], "layer": "top"})).unwrap();
+        for (word, covered) in [("covered", true), ("open_top", false), ("open_bottom", true), ("open", false)] {
+            s.run("pcb.items.set", json!({"items": [sel(&smd["id"])], "mask": word})).unwrap();
+            let tented = s.project.boards[0].items.iter().rev().find_map(|i| if let Kind::Pad(p) = &i.kind && p.hole.is_none() { Some(p.expansion.tented) } else { None }).unwrap();
+            assert_eq!(tented, Sides { top: covered, bottom: false }, "a top pad, {word}");
+        }
+        let before = serde_json::to_string(&s.project.boards[0]).unwrap();
+        let e = s.run("pcb.items.set", json!({"items": items, "mask": "bare"})).unwrap_err().to_string();
+        assert!(e.contains("covered") && e.contains("open_top") && e.contains("open_bottom") && e.contains("open"), "{e}");
+        assert_eq!(serde_json::to_string(&s.project.boards[0]).unwrap(), before, "a wrong word changes nothing");
+    }
+
+    #[test]
+    fn via_protection_sets_the_ipc_4761_type_and_the_mask() {
+        use coppercraft_model::pcb::{Kind, Sides, ViaMask, ViaProtection};
+        let mut s = board();
+        let v = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let items = json!([sel(&v["id"])]);
+        let mask = |s: &Session| s.project.boards[0].items.iter().find_map(|i| if let Kind::Via(v) = &i.kind { Some(v.mask) } else { None }).unwrap();
+        let open = Sides { top: true, bottom: true };
+        let covered = Sides { top: false, bottom: false };
+        s.run("pcb.items.set", json!({"items": items, "mask": "open"})).unwrap();
+        s.run("pcb.items.set", json!({"items": items, "protection": "type VI-b"})).unwrap();
+        assert_eq!(mask(&s), ViaMask { open: covered, expansion: None, protection: Some(ViaProtection::VIb) });
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(mask(&s), ViaMask { open, expansion: None, protection: None }, "undo brings the old value back");
+        s.run("pcb.items.set", json!({"items": items, "protection": "Ia"})).unwrap();
+        assert_eq!(mask(&s), ViaMask { open: Sides { top: false, bottom: true }, expansion: None, protection: Some(ViaProtection::Ia) });
+        s.run("edit.undo", json!({})).unwrap();
+        s.run("pcb.items.set", json!({"items": items, "protection": "VII"})).unwrap();
+        assert_eq!(mask(&s), ViaMask { open, expansion: None, protection: Some(ViaProtection::VII) }, "VII leaves an open via open");
+        s.run("pcb.items.set", json!({"items": items, "protection": null})).unwrap();
+        assert_eq!(mask(&s), ViaMask { open, expansion: None, protection: None }, "null clears the type and keeps the openings");
+        s.run("pcb.items.set", json!({"items": items, "protection": "VIb"})).unwrap();
+        let r = s.run("pcb.items.set", json!({"items": items, "mask": "open"})).unwrap();
+        assert_eq!(mask(&s), ViaMask { open, expansion: None, protection: None });
+        let w = r["warnings"].as_array().unwrap();
+        assert!(w.iter().any(|t| t.as_str().is_some_and(|t| t.contains("VIb") && t.contains("closed on both sides") && t.contains("taken off"))), "{r}");
+        let before = serde_json::to_string(&s.project.boards[0]).unwrap();
+        let e = s.run("pcb.items.set", json!({"items": items, "protection": "xyz"})).unwrap_err().to_string();
+        assert!(e.contains("IPC-4761") && e.contains("\"xyz\""), "{e}");
+        assert_eq!(serde_json::to_string(&s.project.boards[0]).unwrap(), before, "an unknown word changes nothing");
+        let p = s.run("pcb.place.pad", json!({"board": 0, "at": ["5mm", 0], "size": ["2mm", "2mm"], "hole": "1mm"})).unwrap();
+        let e = s.run("pcb.items.set", json!({"items": [sel(&p["id"])], "protection": "VII"})).unwrap_err().to_string();
+        assert!(e.contains("vias"), "{e}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The agent as a child process: threads read and write its pipes, so a slow agent never holds up
 //! a frame. It gets a process group of its own, since it starts helpers (Node, the program it
 //! wraps, our MCP server) that must end with it. Adapted from SolidCraft's `agent_chat/process.rs`
-//! (MIT OR Apache-2.0).
+//! (Copyright (c) 2026 SolidCraft contributors, MIT OR Apache-2.0).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;

@@ -3,7 +3,7 @@
 use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units};
 use coppercraft_geom::{Point, to_mil, to_mm};
 use coppercraft_model::pcb::{Board, Kind};
-use crate::rows::{Finding, Line, Rows};
+use crate::rows::{Finding, Line, Rows, listed};
 use coppercraft_model::order::custom_order_number;
 use coppercraft_model::{Param, Project, param};
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,6 +143,13 @@ impl Rows {
     /// The pick and place table of `board`, the one these rows are of.
     pub fn pnp(&self, board: &Board, s: &PnpSettings, warnings: &mut Vec<String>) -> Table {
         self.say(false, warnings);
+        let left: Vec<String> = self.lines.iter().filter(|l| l.fitted && !board.components[l.index].in_pick_and_place()).map(|l| l.designator.clone()).collect();
+        if !left.is_empty() {
+            let w = format!("Left out of the pick and place file, as set in the part: {}", listed(&left, ", "));
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
         pnp_table_from_lines(self, board, s)
     }
 }
@@ -362,6 +369,9 @@ fn pnp_table_from_lines(all: &Rows, board: &Board, s: &PnpSettings) -> Table {
     let mut rows = vec![];
     for l in all.lines.iter().filter(|l| l.fitted) {
         let c = &board.components[l.index];
+        if !c.in_pick_and_place() {
+            continue;
+        }
         let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
         let at = if s.jlcpcb { crate::jlc::centroid(c) } else { pads_centre(c) };
@@ -566,6 +576,27 @@ mod order_number_tests {
         let board = Board { components: vec![at(1_000_000).into(), at(2_000_000).into()], ..Default::default() };
         let s = PnpSettings { columns: vec!["X".into()], ..Default::default() };
         assert_eq!(pnp_table(&Project::default(), &board, None, &s, &mut vec![]).unwrap().1, [["1.0000"], ["2.0000"]]);
+    }
+
+    #[test]
+    fn a_part_set_to_no_pick_and_place_is_left_out_with_a_warning() {
+        let at = |id, designator: &str, x, params: Vec<Param>| coppercraft_model::pcb::Component {
+            id: coppercraft_model::Id(id), origin: None, designator: designator.into(),
+            placement: coppercraft_geom::BoardPlacement::from_xf(coppercraft_geom::Placement { at: coppercraft_geom::pt(x, 0), rotation: 0.0, mirror: false }),
+            footprint: Default::default(), params, unique_id: String::new(), locked: false, part: String::new(),
+        };
+        let mut fid = at(1, "FID1", 1_000_000, vec![]);
+        fid.params.push(Param { name: coppercraft_model::pcb::PICK_AND_PLACE.into(), value: " no ".into() });
+        let board = Board { components: vec![fid.into(), at(2, "R1", 2_000_000, vec![Param { name: "Value".into(), value: "10k".into() }]).into()], ..Default::default() };
+        let project = Project::default();
+        let pnp = PnpSettings { columns: vec!["Designator".into(), "X".into()], ..Default::default() };
+        let mut warnings = vec![];
+        let (_, rows) = pnp_table(&project, &board, None, &pnp, &mut warnings).unwrap();
+        assert_eq!(rows, [["R1", "2.0000"]]);
+        assert!(warnings.iter().any(|w| w == "Left out of the pick and place file, as set in the part: FID1"), "{warnings:?}");
+        let bom = BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
+        let (_, rows) = bom_table(&project, &board, None, &bom, &mut vec![]).unwrap();
+        assert_eq!(rows, [["FID1"], ["R1"]]);
     }
 
     /// A connector whose footprint origin is pin 1, turned 30 degrees: Altium's Center-X/Y is the

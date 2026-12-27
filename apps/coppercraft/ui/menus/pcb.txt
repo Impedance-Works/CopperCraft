@@ -454,6 +454,8 @@ Tools
   Legacy Tools
     Interactive Router Settings                 pcb.tools.legacy_tools.interactive_router_settings
     Convert to Standard Via                     pcb.tools.legacy_tools.convert_to_standard_via
+  ---
+  Search Tools...                               app.search_tools
 Route
   Auto Route
     All...                                      pcb.route.auto_route.all
@@ -487,6 +489,7 @@ Route
     Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
   Interactive Routing Settings...               pcb.route.interactive_routing_settings
   Cycle Conflict Mode                           pcb.route.cycle_conflict_mode
+  Replace Old Routes                            pcb.route.replace_old
   Choose Width                                  pcb.route.choose_width
   Choose Via Size                               pcb.route.choose_via_size
   Unroute
@@ -543,11 +546,14 @@ Window
 Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
+  Set Up CopperCraft...                         help.set_up
   ---
   CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation
   Check for Updates                             help.check_for_updates
+  Report a Bug...                               help.report_bug
+  Request a Feature...                          help.request_feature
   ---
   About...                                      help.about

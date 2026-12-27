@@ -473,3 +473,47 @@ fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
     assert_eq!(added(&outer.footprint), [Layer::MultiLayer; 2]);
     assert!(outer.warnings.iter().any(|w| w.contains("pad 1") && w.contains("every copper layer")), "{:?}", outer.warnings);
 }
+
+#[test]
+fn a_library_file_with_an_absurd_number_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-absurd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (land, symbols) = (dir.join("R.kicad_mod"), dir.join("L.kicad_sym"));
+    std::fs::write(&land, "(footprint \"R\" (layer \"F.Cu\") (tedit 5E300123)\n (pad \"1\" smd rect (at -9e18 0) (size 1 1) (layers \"F.Cu\")))").unwrap();
+    std::fs::write(&symbols, "(kicad_symbol_lib (version 20231120)\n (symbol \"R\" (symbol \"R_1_1\" (pin passive line (at inf 0 0) (length 1) (name \"~\") (number \"1\")))))").unwrap();
+    let e = read_footprint(&land).err().unwrap();
+    assert!(e.contains("R.kicad_mod: ") && e.contains("line 2") && e.contains("-9e18"), "{e}");
+    let e = pair(&symbols, "R", &land).unwrap_err();
+    assert!(e.contains("L.kicad_sym: ") && e.contains("line 2") && e.contains("inf"), "{e}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn folders_and_non_utf8_library_files_are_refused_in_plain_words() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-oddlib-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sym = dir.join("L.kicad_sym");
+    std::fs::create_dir(&sym).unwrap();
+    let e = import(&sym, &[], &Options::default()).unwrap_err();
+    assert!(e.contains("L.kicad_sym") && e.contains("folder") && e.contains("move"), "{e}");
+    std::fs::remove_dir(&sym).unwrap();
+    std::fs::write(&sym, [0xffu8, 0x00]).unwrap();
+    let e = import(&sym, &[], &Options::default()).unwrap_err();
+    assert!(e.contains("L.kicad_sym") && e.contains("UTF-8") && e.contains("backup"), "{e}");
+    let fp = dir.join("R.kicad_mod");
+    std::fs::create_dir(&fp).unwrap();
+    let e = read_footprint(&fp).err().unwrap();
+    assert!(e.contains("R.kicad_mod") && e.contains("folder"), "{e}");
+    std::fs::remove_dir(&fp).unwrap();
+    std::fs::write(&fp, [0xffu8, 0x00]).unwrap();
+    let e = read_footprint(&fp).err().unwrap();
+    assert!(e.contains("R.kicad_mod") && e.contains("UTF-8"), "{e}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn libraries_from_kicad_7_are_still_read() {
+    let (symbols, _) = parse_symbols(r#"(kicad_symbol_lib (version 20220914) (symbol "R" (symbol "R_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))))"#, "L").unwrap();
+    assert_eq!(symbols.len(), 1);
+    assert!(parse_footprint(r#"(footprint "R" (version 20221018) (layer "F.Cu") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))"#).is_ok());
+}

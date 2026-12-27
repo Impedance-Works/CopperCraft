@@ -23,6 +23,13 @@ struct Jumps {
 
 static JUMPS: Mutex<Jumps> = Mutex::new(Jumps { back: vec![], forward: vec![], ask: None, text: String::new() });
 
+/// Forget the jump history, when another project replaces the open one.
+pub(super) fn forget() {
+    let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
+    j.back.clear();
+    j.forward.clear();
+}
+
 const REPORTS: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "report_single_pin_nets", "report_duplicate_net_names", "net_connectivity", "report_project_statistics"];
 
 /// A result as readable lines: scalars `key: value`, arrays of objects one line per entry.
@@ -211,5 +218,40 @@ impl Shell {
             coppercraft_model::sch::Kind::Port(q) if q.name.eq_ignore_ascii_case(name) => Some(q.at),
             _ => None,
         }).ok_or_else(|| format!("no net label, power port or port named `{name}` on this sheet"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{DocKind, planning, tools::Tool};
+
+    #[test]
+    fn another_project_forgets_planning_the_highlight_and_the_jump_history() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let bi = s.board_index().unwrap();
+        s.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+        s.dispatch("view.board_planning_mode");
+        assert!(s.plan_on() && planning::is_on(bi));
+        s.net_hl = Some((bi, coppercraft_model::pcb::NetId(0)));
+        s.cross.net = Some("GND".into());
+        s.tool = Tool::Wire { points: vec![] };
+        s.drag = Some(Point { x: 1, y: 2 });
+        s.drag_view = Some((Point { x: 1, y: 2 }, s.session.project.clone()));
+        {
+            let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
+            j.back.push((s.active, Point { x: 0, y: 0 }));
+            j.forward.push((s.active, Point { x: 1, y: 1 }));
+        }
+        s.replace_project_session(coppercraft_engine::session());
+        assert!(!planning::is_on(bi));
+        assert_eq!(s.net_hl, None);
+        assert_eq!(s.cross.net, None);
+        assert!(matches!(s.tool, Tool::Select));
+        assert_eq!((s.drag, s.drag_view), (None, None));
+        assert!(s.live.is_none());
+        let j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(j.back.is_empty() && j.forward.is_empty());
     }
 }

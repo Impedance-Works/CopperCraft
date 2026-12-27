@@ -60,7 +60,7 @@ pub enum Verdict {
 const READS: &[&str] = &[
     "design.check", "design.netlist", "edit.change", "edit.copy", "edit.copy_as_text", "edit.deselect.*", "edit.find_similar", "edit.find_text", "edit.history", "edit.select",
     "edit.select.*", "footprint.list", "inspect.list", "inspect.pins", "library.footprints", "library.import_pins", "library.search", "library.where_used", "part.footprint.users", "part.get", "part.item.copy", "pcb.board.regions",
-    "pcb.component_links", "pcb.drc", "pcb.impedance", "pcb.jump.component", "pcb.pour.list", "pcb.select.*", "pcb.select_connected", "pcb.stackup.presets", "pcb.stackup.preview", "pcb.table.list",
+    "pcb.component_links", "pcb.drc", "pcb.impedance", "pcb.impedance.suggest", "pcb.jump.component", "pcb.pour.list", "pcb.select.*", "pcb.select_connected", "pcb.stackup.presets", "pcb.stackup.preview", "pcb.table.list",
     "pcb.tools.net_length_report", "pcb.tools.select_net_by_layer", "project.altium_changes", "project.change_orders", "project.navigator", "project.summary", "project.variant.list", "reports.bill_of_materials", "reports.board_information",
     "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_connectivity", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
     "reports.report_project_hierarchy", "reports.report_project_statistics", "reports.report_single_pin_nets", "reports.routing_status", "reports.silkscreen_cut", "rules.list", "sch.design.sheet_sync.preview", "sch.erc",
@@ -73,7 +73,7 @@ const READS: &[&str] = &[
 const OUTSIDE: &[&str] = &[
     "edit.redo", "edit.undo", "export.*", "footprint.delete", "footprint.save", "library.add", "library.commit", "library.contribute", "library.contribute.check", "library.create_part", "library.export.altium", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
     "library.update_from", "outjob.*", "part.create", "part.save", "part.search.supplier", "part.supplier.*", "pcb.drc.report",
-    "preferences.*", "project.add_existing_to_project", "project.add_template", "project.find_altium", "project.import_altium", "project.logo", "project.new", "project.open", "project.recover", "project.save",
+    "preferences.*", "project.add_existing_to_project", "project.add_template", "project.find_altium", "project.import_altium", "project.import_kicad", "project.logo", "project.new", "project.open", "project.recover", "project.save",
     "project.save_as", "project.save_copy", "reports.export_csv", "reports.export_xlsx", "reports.fab_files", "reports.test_point_report", "rules.export", "rules.import", "rules.replace",
     "sch.design.generate_netlist", "sch.design.make_schematic_library", "sch.design.update_schematics_in_sheet", "sch.place.add_sheet_from_file",
     "sch.place.device_sheet_symbol", "sch.place.drawing_tools.graphic", "template.outjob.custom", "vcs.commit", "vcs.discard", "vcs.init", "vcs.open", "vcs.pull", "vcs.push", "vcs.release",

@@ -2,11 +2,12 @@
 //! viewport camera and rasterizer). Altium's mouse: Shift+right-drag orbits about the point under
 //! the cursor, right-drag pans, Ctrl+right-drag zooms, and the wheel zooms as it does in 2D.
 //! Keys: 2 back to 2D, 3 into 3D, 0 the top view, V,B flips the board over.
+//! The 2D view stays until the whole scene is built, and after an edit the last 3D picture does.
 //! A footprint tab has the same view of its footprint on a blank board (panels/partedit/preview3d.rs).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use coppercraft_3d::{Board3d, BodyCache, Camera};
 use coppercraft_model::{Project, pcb};
@@ -49,9 +50,10 @@ pub(super) struct Source {
     pub bare: bool,
 }
 
-enum SceneBuild {
-    Preview(Board3d, Instant),
-    Complete { scene: Board3d, cache: BodyCache, elapsed_ms: f64 },
+struct SceneBuild {
+    scene: Board3d,
+    cache: BodyCache,
+    elapsed_ms: f64,
 }
 
 struct PendingScene {
@@ -63,18 +65,9 @@ struct PendingScene {
 }
 
 impl PendingScene {
-    /// Build the board's scene as a background job: a quick preview first when asked, then
-    /// the whole scene.
-    fn start(
-        view: View, key: BuildKey, Source { board, project, bare }: Source, cache: BodyCache,
-        ctx: &egui::Context, preview_started: Option<Instant>, timing_note: &'static str,
-    ) -> Self {
-        let job = Job::start("Building the 3D view", ctx, move |worker| {
-            if let Some(started) = preview_started {
-                worker.part(SceneBuild::Preview(coppercraft_3d::preview(&board), started));
-            }
-            complete(Source { board, project, bare }, cache)
-        });
+    /// Build the board's scene as a background job.
+    fn start(view: View, key: BuildKey, source: Source, cache: BodyCache, ctx: &egui::Context, timing_note: &'static str) -> Self {
+        let job = Job::start("Building the 3D view", ctx, move |_| complete(source, cache));
         Self { view, key, job, timing_note, discard: false }
     }
 }
@@ -88,8 +81,11 @@ fn complete(Source { board, project, bare }: Source, mut cache: BodyCache) -> Sc
     if bare {
         scene.drop_guessed_bodies(&board);
     }
-    SceneBuild::Complete { scene, cache, elapsed_ms: t.elapsed().as_secs_f64() * 1000.0 }
+    SceneBuild { scene, cache, elapsed_ms: t.elapsed().as_secs_f64() * 1000.0 }
 }
+
+/// A scene built within this comes with nothing said.
+const QUIET: Duration = Duration::from_millis(400);
 
 #[derive(Default)]
 struct Board {
@@ -100,7 +96,8 @@ struct Board {
     canvas: Option<place::Canvas>,
     /// The scene and the edit count it was built at.
     built: Option<(BuildKey, Arc<Board3d>)>,
-    preview: Option<(BuildKey, Arc<Board3d>, Instant)>,
+    /// The parts lit when the scene was last current: an older scene keeps them.
+    lit: Vec<usize>,
     failed: Option<BuildKey>,
     /// The last scripted rebuild request, so multiple frames cannot request it again.
     benchmark_rebuild: Option<usize>,
@@ -128,9 +125,9 @@ struct Board {
 }
 
 impl Board {
-    /// The scene to draw or measure: the preview while the whole one is being made.
+    /// The scene to draw or measure.
     fn scene(&self) -> Option<&Arc<Board3d>> {
-        self.preview.as_ref().map(|(_, b3, _)| b3).or_else(|| self.built.as_ref().map(|(_, b3)| b3))
+        self.built.as_ref().map(|(_, b3)| b3)
     }
 }
 
@@ -145,7 +142,7 @@ pub(super) fn loading() -> bool {
     timing() && models().pending() > 0
 }
 
-/// A shot waits for the whole scene, as the preview has no copper or parts.
+/// A shot waits for the scene, as 2D shows until then.
 pub(super) fn building() -> bool {
     st().pending.as_ref().is_some_and(|job| !job.discard)
 }
@@ -187,32 +184,23 @@ impl State {
                 continue;
             };
             let current = job.key == key;
-            match update {
-                Update::Part(SceneBuild::Preview(scene, started)) if current => {
-                    board.preview = Some((key, Arc::new(scene), started));
-                    board.rev += 1;
-                }
-                Update::Part(_) => {}
-                Update::Done(result) => {
-                    board.preview = None;
-                    match result {
-                        Ok(SceneBuild::Complete { scene, cache, elapsed_ms }) => {
-                            board.cache = cache;
-                            if current {
-                                board.built = Some((key, Arc::new(scene)));
-                                board.built_at = Some(std::time::Instant::now());
-                                board.rev += 1;
-                                if timing() {
-                                    eprintln!("3d-timing build{} {elapsed_ms:.2} ms", job.timing_note);
-                                }
-                            }
+            let Update::Done(result) = update else { continue };
+            match result {
+                Ok(SceneBuild { scene, cache, elapsed_ms }) => {
+                    board.cache = cache;
+                    if current {
+                        board.built = Some((key, Arc::new(scene)));
+                        board.built_at = Some(Instant::now());
+                        board.rev += 1;
+                        if timing() {
+                            eprintln!("3d-timing build{} {elapsed_ms:.2} ms", job.timing_note);
                         }
-                        Err(_) if current => board.failed = Some(key),
-                        _ => {}
                     }
-                    self.pending = None;
                 }
+                Err(_) if current => board.failed = Some(key),
+                _ => {}
             }
+            self.pending = None;
         }
     }
 }
@@ -389,16 +377,39 @@ impl Shell {
         true
     }
 
-    /// Draws the active board or footprint in 3D when it is in 3D mode; false otherwise.
+    /// Over the 2D view while the first scene is built: nothing for a moment, then a small pill.
+    fn v3_waiting(&mut self, ui: &Ui, waited: Duration) {
+        if let Some(left) = QUIET.checked_sub(waited) {
+            return ui.ctx().request_repaint_after(left);
+        }
+        // Detect a disconnected worker even when the view is idle.
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        let rect = ui.available_rect_before_wrap();
+        let free = super::docking::uncovered().map(|f| rect.intersect(f)).filter(|f| f.is_positive()).unwrap_or(rect);
+        let area = egui::Area::new(ui.scope_id().with("3d-waiting")).order(egui::Order::Middle).pivot(Align2::CENTER_BOTTOM);
+        let stop = area.fixed_pos(pos2(free.center().x, free.max.y - 10.0)).show(ui.ctx(), |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Building 3D view");
+                    ui.button("Cancel").clicked()
+                }).inner
+            }).inner
+        }).inner;
+        if stop {
+            self.v3_command("view.2d_layout_mode");
+        }
+    }
+
+    /// Draws the active board or footprint in 3D when it is in 3D mode and there is something to
+    /// show; false otherwise, and the 2D view is drawn.
     pub(super) fn v3_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         let Some(view) = self.v3_view() else { return false };
         let mut s = st();
         if !s.on.contains_key(&view) {
             return false;
         }
-        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        crate::shell::focus::take_keyboard(&resp);
-        self.cursor_mils = None;
         let timing_enabled = timing();
         // Timing runs: rebuild every 30th frame as an edit would, and select another part and
         // pick at the centre every 10th, as a click does.
@@ -409,25 +420,19 @@ impl Shell {
         // Every other timed rebuild starts from an empty cache, as every build did before it.
         let cold = rebuild && (s.timed / 30) % 2 == 0;
         let (worker_free, frame) = (s.pending.is_none(), s.timed);
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        let motion = s.space_mouse.motion(ui.ctx());
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        let device_moving = motion.is_some();
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        let device_moving = false;
         let Some(v) = s.on.get_mut(&view) else { return false };
         let opened = *v.opened.get_or_insert_with(std::time::Instant::now);
         // Read pending first so the final completion either changes generation now
         // or leaves this frame scheduled to check again.
         let (models_pending, generation) = (models().pending(), models().generation());
         if models_pending > 0 {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let arrived = generation != v.models_seen && (models_pending == 0 || v.built_at.is_none_or(|t| t.elapsed().as_secs_f64() > 1.0));
         let key = self.v3_key();
         let rebuild = rebuild && v.benchmark_rebuild != Some(frame);
         if worker_free && v.failed != Some(key) && (rebuild || arrived || v.built.as_ref().is_none_or(|(e, _)| *e != key)) {
-            let Some(source) = self.v3_source(&view) else { return true };
+            let Some(source) = self.v3_source(&view) else { return false };
             if rebuild {
                 v.benchmark_rebuild = Some(frame);
             }
@@ -437,9 +442,8 @@ impl Shell {
                 cache.retry();
             }
             v.models_seen = generation;
-            let preview_started = (!rebuild && !arrived).then(Instant::now);
             let note = if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" };
-            s.pending = Some(PendingScene::start(view.clone(), key, source, cache, ui.ctx(), preview_started, note));
+            s.pending = Some(PendingScene::start(view.clone(), key, source, cache, ui.ctx(), note));
         }
         // Time orbit frames separately from the background builds the benchmark requests.
         let timing = timing_enabled && !s.pending.as_ref().is_some_and(|job| job.view == view && !job.discard);
@@ -450,11 +454,17 @@ impl Shell {
             v.ready = true;
             eprintln!("3d-timing models ready {:.2} ms", opened.elapsed().as_secs_f64() * 1000.0);
         }
-        let preview = v.preview.as_ref().filter(|(built, _, _)| *built == key);
-        let detailed = v.built.as_ref().filter(|(built, _)| *built == key).map(|(_, scene)| scene);
-        let Some(b3) = detailed.or_else(|| preview.map(|(_, scene, _)| scene)).cloned() else {
-            let failed = v.failed == Some(key);
+        // The scene of this edit, or the one before it while this one is built.
+        let failed = v.failed == Some(key);
+        let Some((built, b3)) = v.built.as_ref().filter(|(built, _)| *built == key || !failed).map(|(built, scene)| (*built, scene.clone())) else {
             drop(s);
+            if !failed {
+                self.v3_waiting(ui, opened.elapsed());
+                return false;
+            }
+            let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+            crate::shell::focus::take_keyboard(&resp);
+            self.cursor_mils = None;
             let p = ui.painter_at(rect);
             backdrop(&p, rect);
             let free = super::docking::uncovered().map(|f| rect.intersect(f)).filter(|f| f.is_positive()).unwrap_or(rect);
@@ -463,14 +473,8 @@ impl Shell {
             let (back, retry) = ui.scope_builder(
                 egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)),
                 |ui| {
-                    let retry = if failed {
-                        ui.label("Couldn’t build the 3D view");
-                        ui.button("Retry").clicked()
-                    } else {
-                        ui.spinner();
-                        ui.label("Building 3D view…");
-                        false
-                    };
+                    ui.label("Couldn’t build the 3D view");
+                    let retry = ui.button("Retry").clicked();
                     (ui.button("Return to 2D").clicked(), retry)
                 },
             ).inner;
@@ -484,9 +488,22 @@ impl Shell {
             }
             return true;
         };
-        let preview_started = preview.map(|(_, _, started)| *started);
-        // The preview has no models, so only the detailed scene can say how many were capped.
-        if detailed.is_some() && b3.capped != v.told {
+        let stale = built != key;
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let motion = s.space_mouse.motion(ui.ctx());
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let device_moving = motion.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let device_moving = false;
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        crate::shell::focus::take_keyboard(&resp);
+        self.cursor_mils = None;
+        // An edit made here to a heavy board is prepared before 2D is drawn again, never over a blank one.
+        if let View::Board(i) = view {
+            self.board_open.keep(self.session.project.boards[i].id.0, ui.ctx());
+        }
+        let v = s.on.get_mut(&view).unwrap();
+        if !stale && b3.capped != v.told {
             if b3.capped > 0 {
                 self.messages.push(format!("3D: {} of {} parts show a plain body instead of their 3D model, to keep the 3D view within its memory limit", b3.capped, b3.bodies.len()));
             }
@@ -504,6 +521,12 @@ impl Shell {
         lit.extend(arrays.iter().filter(|(_, s)| self.session.selection.contains(s)).flat_map(|(r, _)| r.clone()));
         if timing && !comps.is_empty() {
             lit = vec![fake_sel % comps.len()];
+        }
+        // The parts of an older scene may no longer be numbered as the board's are.
+        if stale {
+            lit.clone_from(&v.lit);
+        } else {
+            v.lit.clone_from(&lit);
         }
         // Fit to the part of the canvas no panel covers, centred there.
         let free = super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 80.0 && f.height() > 80.0).unwrap_or(rect);
@@ -560,7 +583,7 @@ impl Shell {
         // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
         // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.
         let mut select: Option<Vec<Sel>> = None;
-        if matches!(view, View::Board(_)) && resp.clicked_by(egui::PointerButton::Primary)
+        if !stale && matches!(view, View::Board(_)) && resp.clicked_by(egui::PointerButton::Primary)
             && let Some(at) = resp.interact_pointer_pos()
         {
             let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
@@ -594,21 +617,13 @@ impl Shell {
         let Some(v) = s.on.get_mut(&view) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
         let rough = moving || v.roll.is_some() || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
-        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, bodies, rough, wait: timing, wait_new: timing_enabled && preview_started.is_some(), time: timing, reselect };
-        let (path, new_scene) = v.picture.paint(ui, rect, rs, &draw);
-        if let Some(started) = preview_started {
-            // Detect a disconnected worker even when the preview is idle.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            if new_scene && timing_enabled {
-                eprintln!("3d-timing preview {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
-            }
-            p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP,
-                "3D preview · Loading copper, drills and detailed models…",
-                FontId::proportional(13.0), Color32::from_gray(0xDF));
-        }
-        if preview_started.is_none() && b3.loading > 0 {
-            p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP,
-                "Loading component models…", FontId::proportional(13.0), Color32::from_gray(0xDF));
+        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, bodies, rough, wait: timing, time: timing, reselect };
+        let (path, _) = v.picture.paint(ui, rect, rs, &draw);
+        let busy = if stale { Some("Updating 3D view…") } else { (b3.loading > 0).then_some("Loading component models…") };
+        if let Some(text) = busy {
+            // Detect a disconnected worker even when the view is idle.
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP, text, FontId::proportional(13.0), Color32::from_gray(0xDF));
         }
         if let View::Board(i) = view
             && let Some(e) = self.flats.get(&self.session.project, i).and_then(|f| f.refused)
@@ -693,42 +708,17 @@ mod tests {
         assert!(state.on[&View::Board(0)].built.is_none());
 
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        tx.finish(SceneBuild::Complete { scene: scene.clone(), cache: BodyCache::default(), elapsed_ms: 0.0 });
+        tx.finish(SceneBuild { scene: scene.clone(), cache: BodyCache::default(), elapsed_ms: 0.0 });
         let edited = (0, 2);
         state.poll_scene(edited);
         assert!(state.pending.is_none());
         assert!(state.on[&View::Board(0)].built.is_none());
 
         let tx = pend(&mut state, View::Board(0), edited);
-        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
+        tx.finish(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(edited);
         assert_eq!(state.on[&View::Board(0)].built.as_ref().unwrap().0, edited);
         assert_eq!(state.on[&View::Board(0)].rev, 1);
-    }
-
-    #[test]
-    fn preview_is_displayed_before_completion_and_discarded_when_stale() {
-        let mut state = State::default();
-        state.on.insert(View::Board(0), Board::default());
-        let key = (0, 1);
-        let tx = pend(&mut state, View::Board(0), key);
-        let source = pcb::Board::default();
-        assert!(tx.part(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())));
-        state.poll_scene(key);
-        assert!(state.pending.is_some());
-        assert_eq!(state.on[&View::Board(0)].preview.as_ref().unwrap().0, key);
-        assert!(state.on[&View::Board(0)].built.is_none());
-        let scene = coppercraft_3d::build(&source, &coppercraft_3d::NoModels);
-        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
-        state.poll_scene(key);
-        assert!(state.on[&View::Board(0)].preview.is_none());
-        assert_eq!(state.on[&View::Board(0)].built.as_ref().unwrap().0, key);
-        assert_eq!(state.on[&View::Board(0)].rev, 2);
-
-        let tx = pend(&mut state, View::Board(0), key);
-        assert!(tx.part(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())));
-        state.poll_scene((0, 2));
-        assert!(state.on[&View::Board(0)].preview.is_none());
     }
 
     #[test]
@@ -741,7 +731,7 @@ mod tests {
         state.poll_scene(key);
         assert!(state.pending.as_ref().unwrap().discard);
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
+        tx.finish(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert!(state.on[&View::Board(0)].built.is_none());
@@ -753,7 +743,7 @@ mod tests {
         let key = (0, 1);
         let tx = pend(&mut state, View::Board(0), key);
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
+        tx.finish(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert!(state.on.is_empty());
@@ -780,34 +770,87 @@ mod tests {
         assert!(coppercraft_model::Shared::same(&source.board, &shell.v3_source(&view).unwrap().board));
     }
 
+    /// What one frame of the canvas draws: how many shapes, the 3D backdrop, a picture, its words.
+    struct Drawn {
+        shapes: usize,
+        backdrop: bool,
+        picture: bool,
+        text: Vec<String>,
+    }
+
+    fn drawn(ctx: &egui::Context, shell: &mut Shell) -> Drawn {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| shell.canvas(ui, false));
+        });
+        frame.textures_delta.clear();
+        fn walk(shape: &egui::Shape, out: &mut Drawn) {
+            out.shapes += 1;
+            match shape {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => out.picture = true,
+                egui::Shape::Mesh(m) if m.vertices.first().is_some_and(|v| v.color == Color32::from_rgb(58, 64, 76)) => out.backdrop = true,
+                egui::Shape::Text(t) => out.text.push(t.galley.job.text.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Drawn { shapes: 0, backdrop: false, picture: false, text: vec![] };
+        frame.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+        out
+    }
+
     #[test]
-    fn a_pending_build_draws_the_loading_message_and_the_return_button() {
+    fn switching_between_2d_and_3d_never_draws_an_empty_frame() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         shell.v3_reset();
         shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         let view = shell.v3_view().unwrap();
-        let key = shell.v3_key();
+        drawn(&ctx, &mut shell);
+        let flat = drawn(&ctx, &mut shell);
+        assert!(!flat.picture && !flat.backdrop);
+        let says = |d: &Drawn, text: &str| d.text.iter().any(|t| t.starts_with(text));
+        let scene = |worker: Worker<SceneBuild>| {
+            let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
+            worker.finish(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
+        };
+
+        // Waiting: the 2D view as it was, and after a moment the pill over it.
         shell.v3_command("view.3d_layout_mode");
-        let _tx = pend(&mut st(), view, key);
-        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-            egui::CentralPanel::default().show(ui, |ui| assert!(shell.v3_canvas(ui, false)));
-        });
-        frame.textures_delta.clear();
-        fn has_text(shape: &egui::Shape, value: &str) -> bool {
-            match shape {
-                egui::Shape::Text(text) => text.galley.job.text == value,
-                egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_text(s, value)),
-                _ => false,
-            }
-        }
-        for label in ["Building 3D view…", "Return to 2D"] {
-            assert!(frame.shapes.iter().any(|s| has_text(&s.shape, label)), "{label}");
-        }
+        let worker = pend(&mut st(), view.clone(), shell.v3_key());
+        let first = drawn(&ctx, &mut shell);
+        assert!(shell.v3_on() && !first.picture && !first.backdrop);
+        assert_eq!(first.shapes, flat.shapes);
+        st().on.get_mut(&view).unwrap().opened = Instant::now().checked_sub(QUIET * 2);
+        drawn(&ctx, &mut shell);
+        let late = drawn(&ctx, &mut shell);
+        assert!(says(&late, "Building 3D view") && says(&late, "Cancel") && !late.backdrop && !late.picture);
+        assert!(late.shapes > flat.shapes);
+
+        scene(worker);
+        shell.v3_poll();
+        assert!(drawn(&ctx, &mut shell).picture);
+
+        // An edit in 3D: the last picture stays while the board is built again.
+        shell.session.run("pcb.place.pad", serde_json::json!({"at": ["1mm", "1mm"]})).unwrap();
+        let worker = pend(&mut st(), view.clone(), shell.v3_key());
+        let edited = drawn(&ctx, &mut shell);
+        assert!(edited.picture && says(&edited, "Updating 3D view"));
+        scene(worker);
+        shell.v3_poll();
+        let again = drawn(&ctx, &mut shell);
+        assert!(again.picture && !says(&again, "Updating"));
+
         shell.v3_command("view.2d_layout_mode");
-        assert!(!shell.v3_on());
-        // This test has no worker to drain, so discard the channel explicitly.
-        st().pending = None;
+        let back = drawn(&ctx, &mut shell);
+        assert!(!back.picture && !back.backdrop && back.shapes >= flat.shapes);
+
+        // A build that fails says so.
+        shell.v3_command("view.3d_layout_mode");
+        drop(pend(&mut st(), view, shell.v3_key()));
+        shell.v3_poll();
+        assert!(says(&drawn(&ctx, &mut shell), "Couldn’t build the 3D view"));
+        shell.v3_command("view.2d_layout_mode");
     }
 
     /// 3 turns a board document to 3D and 2 back; flip and top view need 3D first.

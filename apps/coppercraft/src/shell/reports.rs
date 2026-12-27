@@ -1,5 +1,5 @@
 //! The Reports menu (Bill of Materials, Component Cross Reference, Report Project Hierarchy and
-//! the board's Measure Distance tool), Project > Variants, the toolbar's active variant and the
+//! Measure Distance on a sheet or board), Project > Variants, the toolbar's active variant and the
 //! marks on not-fitted parts. Every change goes through a project.variant command.
 
 use super::dialog::{Kept, Part, Popup, Size, button};
@@ -20,6 +20,8 @@ pub(super) struct State {
     pub marks: super::variant_marks::Marks,
     /// Measure Distance: the first point, and the second once it is clicked.
     pub measure: Option<(Option<Point>, Option<Point>)>,
+    /// The document Measure Distance was started on: turning to another one ends it.
+    measure_doc: Option<(super::DocKind, usize)>,
     /// Design > Templates: the sheet template picker is open.
     templates: bool,
     /// What it lists, by edits and project.
@@ -83,6 +85,9 @@ pub fn variant_choice(ui: &mut egui::Ui, id: &str, project: &coppercraft_model::
 impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn reports_command(&mut self, command: &str) -> bool {
+        if self.rep.measure.is_some() && matches!(command, "window.next_document" | "window.previous_document") {
+            (self.rep.measure, self.rep.measure_doc) = (None, None);
+        }
         match command {
             "view.show_variants" => {
                 self.rep.hide_variants = !self.rep.hide_variants;
@@ -127,12 +132,13 @@ impl Shell {
             "project.variants" | "pcb.design.variants" | "reports.project_variants" => {
                 self.variants_open(None);
             }
-            "reports.measure_distance" | "pcb.reports.measure_distance" if self.board_index().is_some() => {
+            "reports.measure_distance" | "pcb.reports.measure_distance" if self.sheet_index().is_some() || self.board_index().is_some() => {
                 self.rep.measure = Some((None, None));
+                self.rep.measure_doc = self.active_doc();
                 self.messages.push("Measure Distance: click the first point, then the second (Esc ends)".into());
             }
-            "reports.measure_distance" | "pcb.reports.measure_distance" => self.messages.push("Measure Distance works on a board: open the PCB document first".into()),
-            "app.cancel" if self.rep.measure.is_some() => self.rep.measure = None,
+            "reports.measure_distance" | "pcb.reports.measure_distance" => self.messages.push("Measure Distance works on a schematic or a board: open one first".into()),
+            "app.cancel" if self.rep.measure.is_some() => (self.rep.measure, self.rep.measure_doc) = (None, None),
             _ => return false,
         }
         true
@@ -140,15 +146,36 @@ impl Shell {
 
     /// The status bar's name for a mode this file runs, which takes over from the tool's.
     pub(super) fn mode_name(&self) -> Option<&'static str> {
-        self.rep.measure.map(|_| "Measure Distance")
+        self.rep.measure.filter(|_| self.rep.measure_doc.is_none_or(|d| Some(d) == self.active_doc())).map(|_| "Measure Distance")
+    }
+
+    /// The open document's kind and index, or None on Home.
+    fn active_doc(&self) -> Option<(super::DocKind, usize)> {
+        self.docs.get(self.active).map(|d| (d.kind, d.index))
+    }
+
+    /// Whether Measure Distance is in hand on the document it was started on; turning to another
+    /// one ends it.
+    fn measure_ready(&mut self) -> bool {
+        if self.rep.measure.is_none() {
+            return false;
+        }
+        if self.rep.measure_doc.is_some_and(|doc| Some(doc) != self.active_doc()) {
+            (self.rep.measure, self.rep.measure_doc) = (None, None);
+            return false;
+        }
+        true
     }
 
     /// A click while measuring: the first point, then the second (which reports the distance),
     /// then a new first point.
     pub(super) fn measure_click(&mut self, raw: Point, tol: Coord) -> bool {
+        if !self.measure_ready() {
+            return false;
+        }
         let Some((a, b)) = self.rep.measure else { return false };
-        if self.board_index().is_none() {
-            self.rep.measure = None;
+        if self.board_index().is_none() && self.sheet_index().is_none() {
+            (self.rep.measure, self.rep.measure_doc) = (None, None);
             return false;
         }
         let at = self.measure_snap(raw, tol).0;
@@ -171,6 +198,9 @@ impl Shell {
     /// Where a measuring point goes for a raw cursor point, and what it snapped to: an object
     /// (Snap To Objects), else the grid as the placement tools have it.
     pub(super) fn measure_snap(&self, raw: Point, tol: Coord) -> (Point, Option<String>) {
+        if self.sheet_index().is_some() {
+            return self.sch_measure_point(raw);
+        }
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (raw, None) };
         let o = super::board_props::snap();
         let seen = |l| self.can_pick(l);
@@ -191,14 +221,14 @@ impl Shell {
 
     /// The Measure Distance tool on the canvas. Returns true while it is active.
     pub(super) fn measure_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
-        if self.rep.measure.is_none() {
+        if !self.measure_ready() {
             return false;
         }
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         let tol = (super::tools::PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         self.canvas_drag(resp, &xf, raw, tol);
         if self.right_clicked(resp) {
-            self.rep.measure = None;
+            (self.rep.measure, self.rep.measure_doc) = (None, None);
             return true;
         }
         if resp.clicked()
@@ -381,6 +411,25 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn measure_distance_snaps_to_pins_on_a_sheet_and_esc_ends_it() {
+        use coppercraft_model::geom::{Point, pt};
+        let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Schematic).expect("the new project has a sheet");
+        let sheet = s.sheet_index().expect("the sheet");
+        let id = s.session.run("sch.place.part", serde_json::json!({"sheet": sheet, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"})).unwrap()["id"].as_u64().unwrap();
+        let pins: Vec<Point> = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::sch::Kind::Component(c) if i.id.0 == id => Some(coppercraft_engine::sch_snap::pin_ends(c).collect()),
+            _ => None,
+        }).expect("R1 on the sheet");
+        s.dispatch("reports.measure_distance");
+        assert!(s.measure_click(pins[0] + pt(100_000, 60_000), 0));
+        assert!(s.measure_click(pins[1] + pt(-100_000, -60_000), 0));
+        assert_eq!(s.measured(), Some((pins[0], pins[1])));
+        s.dispatch("app.cancel");
+        assert!(s.rep.measure.is_none(), "Esc ends Measure Distance");
+    }
+
     /// Sheet Templates keeps its size: a long description wraps rather than widening it.
     #[test]
     fn sheet_templates_wraps_long_descriptions() {

@@ -3,6 +3,7 @@ name = "coppercraft-commands-reports"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Coppercraft's report and query commands: bill of materials, board and net reports, the navigator, schematic queries"
 
 [dependencies]

@@ -35,7 +35,7 @@ fn the_usb_board_has_every_layer_and_a_body_for_every_component() {
     // The board is 1.58 mm of stack plus 0.02 mm of mask; the box spans the outline and the
     // tallest part (the USB-C receptacle, 3.2 mm) above the top copper.
     assert!((b.thickness - 1.6).abs() < 1e-6, "{}", b.thickness);
-    let ext = coppercraft_render::board_extent(&board);
+    let ext = coppercraft_render::outline_extent(&board);
     let (w, h) = (geo::mm(ext.width()), geo::mm(ext.height()));
     let size = b.bounds.max - b.bounds.min;
     assert!(size.x >= w - 1e-3 && size.x < w + 3.0, "{size:?} vs {w} x {h}");
@@ -224,19 +224,9 @@ fn a_qfn_body_takes_the_package_size_from_its_name() {
 }
 
 #[test]
-fn a_loading_preview_contains_the_board_shape_without_component_bodies() {
-    let board = usb_board();
-    assert!(!board.components.is_empty());
-    let preview = preview(&board);
-    assert!(preview.bodies.is_empty());
-    assert_eq!(preview.pieces.len(), 1);
-    assert!(tris(&preview, What::Board(Material::Mask)) > 0);
-}
-
-#[test]
 fn the_key_light_keeps_its_screen_direction_on_both_sides_of_the_board() {
     use solidcraft_viewport::vec::Vec3Ops;
-    let b = preview(&pcb::Board::default());
+    let b = build(&pcb::Board::default(), &NoModels);
     let cam = camera(&b, "top", 1.0).unwrap();
     let bottom = camera(&b, "bottom", 1.0).unwrap();
     let view_key = |cam: &Camera| {
@@ -384,7 +374,7 @@ fn a_bare_via_opens_the_mask_and_a_tented_pad_closes_it() {
     let mut b = usb_board();
     let at = b.components[0].placement.at;
     b.components.clear();
-    let via = |open| pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None } }) };
+    let via = |open| pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None, protection: None } }) };
     let open = |b: &pcb::Board| board::Flat::of(b).openings.map(|o| !o.is_empty());
     let (tented, top) = (via(Default::default()), via(pcb::Sides { top: true, bottom: false }));
     b.items = vec![tented.into()];
@@ -410,7 +400,7 @@ fn mask_openings_without_a_rule_are_those_of_the_gerbers() {
     let top = pcb::Layer::Copper(0);
     let kinds = [
         pcb::Kind::Pad(pcb::Pad { name: "1".into(), at, angle: 0.0, layer: top, shape: pcb::PadShape::Round, size: coppercraft_model::geom::pt(1_000_000, 1_000_000), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
-        pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open: pcb::Sides { top: true, bottom: false }, expansion: None } }),
+        pcb::Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: top, to: pcb::Layer::Copper(1), mask: pcb::ViaMask { open: pcb::Sides { top: true, bottom: false }, expansion: None, protection: None } }),
     ];
     for kind in kinds {
         b.items = vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }.into()];
@@ -438,7 +428,7 @@ fn top_area(b: &Board3d, what: What) -> f64 {
     area
 }
 
-/// A cutout held by a footprint is a hole through the 3D board, in the quick view and the full one.
+/// A cutout held by a footprint is a hole through the 3D board.
 #[test]
 fn a_footprint_cutout_is_cut_from_the_3d_board() {
     use coppercraft_model::geom::{Polygon, mm, pt};
@@ -448,12 +438,9 @@ fn a_footprint_cutout_is_cut_from_the_3d_board() {
     // 0.4 mm square between the resistor's pads.
     let ring = vec![pt(mm(-0.2), mm(-0.2)), pt(mm(0.2), mm(-0.2)), pt(mm(0.2), mm(0.2)), pt(mm(-0.2), mm(0.2))];
     r1.footprint.items.push(pcb::Item { id: coppercraft_model::Id(9_999), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::BoardCutout } });
-    let quick = What::Board(Material::Mask);
-    let lost = top_area(&preview(&plain), quick) - top_area(&preview(&cut), quick);
-    assert!((lost - 0.16).abs() < 1e-6, "quick view: {lost} mm2 cut, 0.16 expected");
     let core = What::Board(Material::Core);
     let lost = top_area(&build(&plain, &NoModels), core) - top_area(&build(&cut, &NoModels), core);
-    assert!((lost - 0.16).abs() < 1e-6, "full view: {lost} mm2 cut, 0.16 expected");
+    assert!((lost - 0.16).abs() < 1e-6, "{lost} mm2 cut, 0.16 expected");
 }
 
 /// Copper drawn on every layer (a through-hole pad's added shape) shows on both faces.

@@ -11,17 +11,17 @@ use std::collections::HashSet;
 
 const NET: pcb::NetId = pcb::NetId(0);
 
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 11) % n
     }
 
-    fn one_in(&mut self, n: u64) -> bool {
+    pub(super) fn one_in(&mut self, n: u64) -> bool {
         self.below(n) == 0
     }
 
@@ -70,7 +70,7 @@ impl Dice {
     }
 }
 
-fn board(plane: bool) -> pcb::Board {
+pub(super) fn board(plane: bool) -> pcb::Board {
     let mut s = crate::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let second = json!({"name": "GND", "kind": if plane { "plane" } else { "signal" }});
@@ -85,7 +85,7 @@ fn item(id: u64, net: pcb::NetId, kind: Kind) -> pcb::Item {
 }
 
 /// A net at random on `b`, with the ids of its new route: some tracks and vias end to end.
-fn random(b: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>) {
+pub(super) fn random(b: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>) {
     let mut r = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut b = b.clone();
     let (size, count) = (3 + r.below(9), 3 + r.below(45));

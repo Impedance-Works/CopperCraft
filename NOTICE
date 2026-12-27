@@ -1,9 +1,42 @@
-Other people's work in CopperCraft
+CopperCraft, an editor for schematics and circuit boards
+Copyright (C) 2026 the CopperCraft contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+Source code: https://github.com/Impedance-Works/CopperCraft
 
-Parts of the code come from SolidCraft, https://github.com/tangency-labs/solidcraft.
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public
+License for more details.
+
+You should have received a copy of the GNU General Public License along with this program, in the file
+LICENSE. If not, see <https://www.gnu.org/licenses/>.
+
+Your designs are yours
+
+Additional permission under section 7 of the GNU General Public License, version 3: designs that you
+make with CopperCraft, and the files it writes for them, are not covered by this licence only because
+CopperCraft made them or put its own templates, symbols, footprints or example content in them. You may
+use, share and sell them under any terms you like.
+
+The name and the logo
+
+Additional term under section 7(e) of the same licence: it gives no right to use the CopperCraft name or
+logo as a trademark. TRADEMARKS.md says what you may do with them.
+
+Other people's work
 
 The keys of the KiCad keyboard preset, apps/coppercraft/keymap/kicad.toml, come from the source code of
 KiCad, copyright the KiCad developers, under the GNU General Public License, version 3 or later.
+
+crates/coppercraft-agent/src/process.rs is adapted from SolidCraft, and find.rs and wire.rs beside it
+follow parts of it. SolidCraft is under the MIT licence or the Apache License 2.0. We use the MIT licence,
+which is at the end of this file.
+
+CopperCraft is built with software and fonts that keep their own licences. Each installer has them in
+THIRD-PARTY.txt, which scripts/third_party.py writes.
 
 The MIT licence of SolidCraft
 

@@ -127,6 +127,27 @@ fn default_fab_runs_on_led_board() {
 }
 
 #[test]
+fn the_readme_lists_via_protection() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Board, Item, Kind, Layer, Via, ViaMask, ViaProtection};
+    let via = |x: f64, protection: Option<ViaProtection>| {
+        Item { id: Default::default(), origin: None, net: None, kind: Kind::Via(Via { at: pt(mm(x), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: ViaMask { protection, ..Default::default() } }) }
+    };
+    let notes = |protections: &[Option<ViaProtection>]| {
+        let mut b = Board::default();
+        b.items = protections.iter().enumerate().map(|(i, &p)| via(i as f64, p)).collect::<Vec<_>>().into_iter().map(Into::into).collect();
+        crate::fabnotes::readme(&b, &[], &[])
+    };
+    let typed = notes(&[Some(ViaProtection::VII), Some(ViaProtection::VII), Some(ViaProtection::Ib)]);
+    assert!(typed.contains("Via protection (IPC-4761)\n"), "{typed}");
+    assert!(typed.contains("Type Ib, tented, both sides: 1 via\n"), "{typed}");
+    assert!(typed.contains("Type VII, filled and capped: 2 vias\n"), "{typed}");
+    assert!(typed.find("Type Ib").unwrap() < typed.find("Type VII").unwrap(), "{typed}");
+    let plain = notes(&[None, None]);
+    assert!(!plain.contains("Via protection") && !plain.contains("IPC-4761") && !plain.contains("Type Ib") && !plain.contains("Type VII"), "{plain}");
+}
+
+#[test]
 fn a_sheet_of_a_paper_size_prints_on_it_at_one_to_one() {
     let fit = |w: f32, h: f32| crate::pdfs::paper_fit(w * 72.0 / 25.4, h * 72.0 / 25.4);
     for (w, h, paper) in [

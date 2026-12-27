@@ -8,7 +8,7 @@ use egui::{Align2, Color32, FontId, Rect, Sense, pos2, vec2};
 
 /// What a tab says when short names are on: `TL` for Top Layer, `L2` for the second copper layer,
 /// `M14` for Mechanical 14.
-fn short(id: Layer, name: &str, copper: usize) -> String {
+pub(super) fn short(id: Layer, name: &str, copper: usize) -> String {
     use Layer::*;
     if name != view::layer_name(id, copper) {
         return name.into();

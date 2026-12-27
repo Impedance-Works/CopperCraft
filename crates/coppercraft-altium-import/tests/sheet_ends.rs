@@ -150,7 +150,7 @@ fn put(s: &mut Sheet, kind: Kind) {
 }
 
 fn part(k: usize, at: Point, (rotation, mirror): (f64, bool)) -> Component {
-    let pin = |n: i64| Pin { number: n.to_string(), name: format!("P{n}"), at: pt(n * 1_100_000, n * MM), length: 2_500_000 + n * 100_000, angle: n as f64 * 90.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+    let pin = |n: i64| Pin { number: n.to_string(), name: format!("P{n}"), at: pt(n * 1_100_000, n * MM), length: 2_500_000 + n * 100_000, angle: n as f64 * 90.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None };
     let mut c = Component { designator: format!("U{}", k + 1), part: 1, part_count: 1, placement: Placement { at, rotation, mirror }, symbol: Default::default(), lib_ref: "Chip".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
     c.symbol.pins = (0..4).map(pin).collect();
     c

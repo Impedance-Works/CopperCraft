@@ -64,11 +64,15 @@ impl Finding {
     /// The whole of it as one warning.
     pub fn text(&self) -> String {
         let (list, sep) = if self.details.is_empty() { (&self.parts, ", ") } else { (&self.details, "; ") };
-        let said = list.iter().take(10).cloned().collect::<Vec<_>>().join(sep);
-        let more = list.len().saturating_sub(10);
-        let more = if more > 0 { format!("; and {more} more") } else { String::new() };
-        format!("{}: {said}{more}. {}", self.title, self.fix)
+        format!("{}: {}. {}", self.title, listed(list, sep), self.fix)
     }
+}
+
+/// Up to ten of `list` joined by `sep`, then how many more there are.
+pub(crate) fn listed(list: &[String], sep: &str) -> String {
+    let said = list.iter().take(10).cloned().collect::<Vec<_>>().join(sep);
+    let more = list.len().saturating_sub(10);
+    if more > 0 { format!("{said}; and {more} more") } else { said }
 }
 
 /// Collects one kind of finding, which is only one when it found something.
@@ -362,6 +366,8 @@ impl Rows {
                     }
                 }
                 None if parts.by_name.is_empty() => {}
+                // Drawings and mounting holes are on the board alone on purpose.
+                None if c.kind().is_some_and(|k| !k.on_board()) => {}
                 None if c.part.is_empty() => never.add(d, d.to_string()),
                 None => gone.add(d, d.to_string()),
             }
@@ -373,7 +379,7 @@ impl Rows {
                     params,
                     footprint: c.footprint.name.clone(),
                     description: { let own = sch.map_or("", |k| &k.description); var.map_or(own, |v| v.description(d, own)).to_string() },
-                    in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()),
+                    in_bom: sch.map(|k| k.attrs.kind).or(c.kind()).is_none_or(sch::PartType::in_bom),
                     index,
                     base: None,
                 }

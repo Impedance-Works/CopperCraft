@@ -45,6 +45,12 @@ impl Prompt {
     }
 }
 
+#[derive(Clone)]
+enum BoardMenu {
+    Component(usize, String),
+    Pour,
+}
+
 #[derive(Default)]
 struct State {
     /// Set Reference > Location: the next click on the footprint becomes its origin.
@@ -53,8 +59,8 @@ struct State {
     prompt: Option<Prompt>,
     /// Parts sharing a footprint in its library, by (part, footprint, library file time).
     shared: Option<((String, String, Option<std::time::SystemTime>), Vec<String>)>,
-    /// The board component the canvas menu opened on: (board, designator).
-    menu: Option<(usize, String)>,
+    /// What the canvas menu opened on: a board component or polygon pour.
+    menu: Option<BoardMenu>,
     /// Tab while placing: Properties puts the keyboard in its first field.
     focus: bool,
 }
@@ -138,7 +144,10 @@ impl Shell {
 
     /// Edit Footprint on a board component (the canvas menu's, else the one selected).
     fn lib_edit_component(&mut self) {
-        let picked = state(|s| s.menu.take()).or_else(|| {
+        let picked = state(|s| match s.menu.take() {
+            Some(BoardMenu::Component(board, d)) => Some((board, d)),
+            _ => None,
+        }).or_else(|| {
             self.session.selection.iter().find_map(|s| match *s {
                 coppercraft_engine::Sel::Board { board, id } => self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| (board, c.designator.clone())),
                 _ => None,
@@ -421,34 +430,94 @@ impl Shell {
         }
     }
 
-    /// Right-click on a board component with the select tool: Edit Footprint, as Altium's
-    /// component menu. Runs after the canvas has handled the click.
+    /// Whether board item `id` is a polygon pour.
+    fn is_pour(&self, board: usize, id: u64) -> bool {
+        matches!(self.board_item(board, id).map(|i| &i.kind), Some(coppercraft_model::pcb::Kind::Pour(_)))
+    }
+
+    /// Whether every selected item on `board` is a polygon pour, and there is at least one.
+    fn pours_selected(&self, board: usize) -> bool {
+        !self.session.selection.is_empty()
+            && self.session.selection.iter().all(|s| matches!(*s, coppercraft_engine::Sel::Board { board: at, id } if at == board && self.is_pour(board, id)))
+    }
+
+    /// Right-click on a board with the select tool: polygon pour actions over a pour (or with
+    /// pours selected), and Edit Footprint on a component. Runs after the canvas has handled the click.
     pub(super) fn lib_board_menu(&mut self, resp: &egui::Response, raw: Option<Point>, tol: Coord) {
         if self.tool != Tool::Select || self.pe_active().is_some() || self.plan_on() {
             return;
         }
         let Some(board) = self.board_index() else { return };
         if resp.secondary_clicked() {
-            let hit = raw.and_then(|q| {
+            let hit = raw.and_then(|q| self.pick_at(q, tol));
+            if let Some(s @ coppercraft_engine::Sel::Board { board: at, id }) = hit
+                && at == board && self.board_item(board, id).is_some() && !self.session.selection.contains(&s)
+            {
+                let _ = self.session.run("edit.select", json!({"items": [s]}));
+            }
+            let pour = matches!(hit, Some(coppercraft_engine::Sel::Board { board: at, id }) if at == board && self.is_pour(board, id));
+            let component = raw.and_then(|q| {
                 let b = self.session.project.boards.get(board)?;
                 b.components.iter().filter(|c| crate::view::footprint_box(c).inflate(tol).contains(q)).min_by_key(|c| {
                     let r = crate::view::footprint_box(c);
                     r.width().saturating_mul(r.height())
                 }).map(|c| c.designator.clone())
             });
-            state(|s| s.menu = hit.map(|d| (board, d)));
+            let menu = if pour {
+                Some(BoardMenu::Pour)
+            } else if let Some(d) = component {
+                Some(BoardMenu::Component(board, d))
+            } else if self.pours_selected(board) {
+                Some(BoardMenu::Pour)
+            } else {
+                None
+            };
+            state(|s| s.menu = menu);
         }
-        let Some((_, d)) = state(|s| s.menu.clone()) else { return };
+        let Some(menu) = state(|s| s.menu.clone()) else { return };
         let mut chosen = None;
-        resp.context_menu(|ui| {
-            ui.label(RichText::new(&d).small().weak());
-            if ui.button("Edit Footprint").on_hover_text("Open its part at the footprint tab; Save, then Update From Library").clicked() {
-                chosen = Some("pcb.edit_footprint");
-                ui.close();
+        match menu {
+            BoardMenu::Component(_, d) => {
+                resp.context_menu(|ui| {
+                    ui.label(RichText::new(&d).small().weak());
+                    if ui.button("Edit Footprint").on_hover_text("Open its part at the footprint tab; Save, then Update From Library").clicked() {
+                        chosen = Some("pcb.edit_footprint");
+                        ui.close();
+                    }
+                });
             }
-        });
+            BoardMenu::Pour => {
+                let entries = [
+                    ("Repour", "pcb.tools.polygon_pours.repour_selected", "Fill the selected pours again"),
+                    ("Repour Modified", "pcb.tools.polygon_pours.repour_modified", "Repour only the pours whose copper is out of date"),
+                    ("Shelve", "pcb.tools.polygon_pours.shelve_selected", "Put the selected pours on the shelf until you unshelve them"),
+                    ("Polygon Manager...", "pcb.tools.polygon_pours.polygon_manager", "Tools > Polygon Pours > Polygon Manager: every pour in its order"),
+                ];
+                let shortcuts: Vec<Option<String>> = entries.iter().map(|(_, command, _)| self.keys.shortcut(command, coppercraft_keymap::Context::Pcb)).collect();
+                resp.context_menu(|ui| {
+                    for (i, ((label, command, tip), shortcut)) in entries.iter().zip(&shortcuts).enumerate() {
+                        if matches!(i, 2 | 3) {
+                            ui.separator();
+                        }
+                        let button = match shortcut.as_deref() {
+                            Some(keys) => egui::Button::new(*label).shortcut_text(keys),
+                            None => egui::Button::new(*label),
+                        };
+                        if ui.add(button).on_hover_text(*tip).clicked() {
+                            chosen = Some(*command);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        }
         if let Some(c) = chosen {
-            self.lib_command(c);
+            if c == "pcb.edit_footprint" {
+                self.lib_command(c);
+            } else {
+                state(|s| s.menu = None);
+                self.dispatch(c);
+            }
         }
     }
 }
@@ -456,6 +525,48 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::{focus::tests::Rig, props::tests::frame_texts};
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+
+    fn right_click(r: &mut Rig, at: Pos2) -> Vec<(String, egui::Rect)> {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        frame_texts(r, vec![Event::PointerMoved(at)]);
+        frame_texts(r, vec![button(true)]);
+        frame_texts(r, vec![button(false)]);
+        frame_texts(r, vec![]);
+        frame_texts(r, vec![])
+    }
+
+    fn at(r: &mut Rig, q: Point) -> Pos2 {
+        let probe = super::super::docking::uncovered().unwrap().center() + egui::vec2(0.0, 250.0);
+        frame_texts(r, vec![Event::PointerMoved(probe)]);
+        let m = r.s.cursor_mils.expect("the pointer is over the board");
+        let zoom = r.s.docs[r.s.active].zoom;
+        probe + egui::vec2(q.x as f32 / crate::view::NM_PER_MIL - m.x, m.y - q.y as f32 / crate::view::NM_PER_MIL) * zoom
+    }
+
+    #[test]
+    fn the_board_menu_has_pour_actions_over_a_pour_and_not_over_a_region() {
+        let mut r = Rig::new(DocKind::Pcb);
+        let square = |x0: &str, y0: &str, x1: &str, y1: &str| json!([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+        let pour = r.s.session.run("pcb.pour.add", json!({"board": 0, "layer": 0, "points": square("10mm", "10mm", "20mm", "20mm")})).unwrap()["id"].as_u64().unwrap();
+        r.s.session.run("pcb.place.region", json!({"board": 0, "kind": "copper", "points": square("30mm", "10mm", "40mm", "20mm")})).unwrap();
+        r.s.session.selection.clear();
+        let d = &mut r.s.docs[r.s.active];
+        (d.fit, d.centre, d.zoom) = (None, egui::pos2(800.0, 400.0), 0.5);
+        let over_pour = at(&mut r, pt(15_000_000, 15_000_000));
+        let over_region = at(&mut r, pt(35_000_000, 15_000_000));
+        let entries = ["Repour", "Repour Modified", "Shelve", "Polygon Manager..."];
+        let menu = right_click(&mut r, over_pour);
+        for label in entries {
+            assert!(menu.iter().any(|t| t.0 == label), "{label} is missing from {:?}", menu.iter().map(|t| &t.0).collect::<Vec<_>>());
+        }
+        assert_eq!(r.s.session.selection, [coppercraft_engine::Sel::Board { board: 0, id: pour }], "the pour is selected");
+        let menu = right_click(&mut r, over_region);
+        for label in entries {
+            assert!(!menu.iter().any(|t| t.0 == label), "{label} shows over a region");
+        }
+    }
 
     fn shell() -> Shell {
         Shell::new(&egui::Context::default(), None)

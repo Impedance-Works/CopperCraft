@@ -1,6 +1,5 @@
 //! The PCB panel: net classes, nets and what is on the picked net, or component classes, parts
 //! and what the picked part is made of. Picking a row does what is ticked above the lists.
-//! Doc: https://www.altium.com/documentation/altium-designer/pcb/pcb-panel
 
 use super::tables::{kind_layer, kind_name, kind_size};
 use super::{PcbMode, Shell, Ui, len_number, query, view};

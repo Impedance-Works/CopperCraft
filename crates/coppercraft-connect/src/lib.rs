@@ -16,6 +16,8 @@ pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
 mod harness_bus;
+mod joints;
+pub mod kicad;
 mod naming;
 pub mod spelling;
 mod ties;
@@ -25,7 +27,7 @@ pub mod xref;
 
 use bus_shorts::{BusNets, member};
 use coppercraft_model::Project;
-use coppercraft_model::contact::{Contacts, Lines, Part};
+use coppercraft_model::contact::Lines;
 use coppercraft_model::geom::{Point, distance_to_segment, to_mm};
 use coppercraft_model::sch::{Kind, SheetEntry, SheetSymbol};
 use serde::Serialize;
@@ -48,6 +50,8 @@ pub use bus_names::*;
 
 #[cfg(test)]
 mod bus_ends_tests;
+#[cfg(test)]
+mod kicad_tests;
 #[cfg(test)]
 mod contact_tests;
 

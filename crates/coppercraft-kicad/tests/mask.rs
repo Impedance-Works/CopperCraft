@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use coppercraft_kicad::sexpr::{self, Node};
 use coppercraft_model::geom::{BoardPlacement, Placement, mm, pt};
-use coppercraft_model::pcb::{self, Board, Expansion, Footprint, Hole, Kind, Layer, Pad, PadShape, Rule, RuleKind, Sides, StackKind, StackLayer, Via, ViaMask};
+use coppercraft_model::pcb::{self, Board, Expansion, Footprint, Hole, Kind, Layer, Pad, PadShape, Rule, RuleKind, Sides, StackKind, StackLayer, Via, ViaMask, ViaProtection};
 use coppercraft_model::{Id, Project};
 
 const NONE: Sides = Sides { top: false, bottom: false };
@@ -17,7 +17,7 @@ fn item(kind: Kind) -> pcb::Item {
 }
 
 fn via(x: f64, open: Sides, from: Layer, to: Layer) -> pcb::Item {
-    item(Kind::Via(Via { at: pt(mm(x), mm(40.0)), diameter: mm(0.8), hole: mm(0.4), from, to, mask: ViaMask { open, expansion: None } }))
+    item(Kind::Via(Via { at: pt(mm(x), mm(40.0)), diameter: mm(0.8), hole: mm(0.4), from, to, mask: ViaMask { open, expansion: None, protection: None } }))
 }
 
 /// What each pad is on, whether it has a hole, the sides the mask covers, and the layers KiCad
@@ -78,8 +78,72 @@ fn board_node(p: &Project, tag: &str) -> (Node, Vec<String>) {
     (sexpr::parse(&text).unwrap(), files.warnings)
 }
 
+fn opened_project(p: &Project, tag: &str) -> coppercraft_kicad::project::Imported {
+    let dir = temp_dir(tag);
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let got = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    got
+}
+
+fn opened_text(body: &str, tag: &str) -> coppercraft_kicad::project::Imported {
+    let dir = temp_dir(tag);
+    let file = dir.join("demo.kicad_pcb");
+    let text = format!("(kicad_pcb (version 20260206) (generator \"test\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (3 \"B.Mask\" user)) {body})");
+    std::fs::write(&file, text).unwrap();
+    let got = coppercraft_kicad::project::import_project(&file).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    got
+}
+
+fn protected(x: f64, open: Sides, protection: ViaProtection) -> pcb::Item {
+    let mut it = via(x, open, Layer::Copper(0), Layer::Copper(3));
+    if let Kind::Via(v) = &mut it.kind {
+        v.mask.protection = Some(protection);
+    }
+    it
+}
+
 fn words(n: &Node) -> Vec<&str> {
     (0..).map_while(|i| n.arg(i)).collect()
+}
+
+/// Each type from II to VII comes back as itself with the same mask openings; I types have only
+/// the mask in KiCad, so they come back as a plain via with the same openings.
+#[test]
+fn via_protection_types_are_written_and_read_back() {
+    use ViaProtection as P;
+    let cases: [(P, Sides); 12] = [
+        (P::Ia, TOP), (P::Ib, NONE), (P::IIa, TOP), (P::IIb, NONE), (P::IIIa, BOTH), (P::IIIb, BOTH),
+        (P::IVa, TOP), (P::IVb, NONE), (P::V, BOTH), (P::VIa, TOP), (P::VIb, NONE), (P::VII, BOTH),
+    ];
+    let mut p = project();
+    p.boards[0].items = cases.iter().enumerate().map(|(k, &(protection, open))| protected(3.0 * k as f64, open, protection).into()).collect();
+    let got = opened_project(&p, "via-protection");
+    let vias: Vec<_> = got.project.boards[0].items.iter().filter_map(|i| match &i.kind { Kind::Via(v) => Some(v.clone()), _ => None }).collect();
+    assert_eq!(vias.len(), cases.len());
+    for (v, (protection, open)) in vias.iter().zip(cases) {
+        let want = if matches!(protection, P::Ia | P::Ib) { None } else { Some(protection) };
+        assert_eq!((v.mask.protection, v.mask.open), (want, open), "{}: I types come back as a plain via with the mask they have", protection.code());
+    }
+    assert!(!got.warnings.iter().any(|w| w.contains("plain via")), "{:?}", got.warnings);
+}
+
+/// The board's setup closes vias that say nothing, a via can say `(filling no)`, and capped alone
+/// is not a type here.
+#[test]
+fn the_board_setup_closes_vias_and_capping_alone_is_not_kept() {
+    let via = |how: &str, n: u32| format!("(via (at 5 {n}) (size 0.8) (drill 0.4) {how} (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-00000000000{n}\"))");
+    let setup = opened_text(&format!("(setup (filling yes) (capping yes)) {} {}", via("", 1), via("(filling no)", 2)), "via-setup");
+    let vias: Vec<_> = setup.project.boards[0].items.iter().filter_map(|i| match &i.kind { Kind::Via(v) => Some(v.clone()), _ => None }).collect();
+    assert_eq!(vias.len(), 2);
+    assert_eq!(vias[0].mask.protection, Some(ViaProtection::VII));
+    assert_eq!(vias[1].mask.protection, None);
+    assert!(setup.warnings.iter().any(|w| w.contains("a via to be capped is a plain via here")), "{:?}", setup.warnings);
+    let capped = opened_text(&via("(capping yes)", 3), "via-capped");
+    let v = capped.project.boards[0].items.iter().find_map(|i| match &i.kind { Kind::Via(v) => Some(v.clone()), _ => None }).unwrap();
+    assert_eq!(v.mask.protection, None);
+    assert!(capped.warnings.iter().any(|w| w.contains("a via to be capped is a plain via here")), "{:?}", capped.warnings);
 }
 
 #[test]

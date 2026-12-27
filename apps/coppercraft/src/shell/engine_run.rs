@@ -144,14 +144,19 @@ impl Shell {
         }
     }
 
-    /// What follows an engine command: the refreshes, the line in Messages and the notice.
-    /// `before`: the project's generation and replacement before it ran.
-    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
-        self.refresh_project_references(before.0, before.1);
+    /// Refresh the Components and Agents panels after a command that changes parts or libraries.
+    pub(super) fn libraries_changed(&mut self, id: &str) {
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();
             self.contribute_changed();
         }
+    }
+
+    /// What follows an engine command: the refreshes, the line in Messages and the notice.
+    /// `before`: the project's generation and replacement before it ran.
+    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+        self.refresh_project_references(before.0, before.1);
+        self.libraries_changed(id);
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
         let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
@@ -167,7 +172,7 @@ impl Shell {
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
                 self.rebuild_docs();
-                if save {
+                if save || id == "pcb.pour.repour" {
                     for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                         self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                     }
@@ -182,7 +187,7 @@ impl Shell {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }

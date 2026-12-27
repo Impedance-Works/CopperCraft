@@ -20,7 +20,7 @@ fn opens(project: &Project) -> Vec<Vec<usize>> {
 
 /// Whether nets go up and down through sheet symbols, so that a design has one top sheet.
 fn has_top(project: &Project) -> bool {
-    matches!(effective_scope(project), NetScope::Hierarchical | NetScope::StrictHierarchical)
+    matches!(effective_scope(project), NetScope::Hierarchical | NetScope::StrictHierarchical | NetScope::KiCad)
 }
 
 /// Whether the design follows its sheet symbols down from a top sheet. In any other design every

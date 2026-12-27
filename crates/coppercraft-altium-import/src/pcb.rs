@@ -395,8 +395,11 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 /// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
-/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`].
-pub(crate) const BOARD_REV: u32 = ISLANDS_REV;
+/// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
+/// 15: see [`OWN_REV`].
+pub(crate) const BOARD_REV: u32 = OWN_REV;
+/// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file.
+pub const OWN_REV: u32 = ISLANDS_REV + 1;
 /// The [`BOARD_REV`] from which a polygon has its smallest island, and one on no net its dead copper
 /// removed.
 pub const ISLANDS_REV: u32 = PADS_REV + 1;
@@ -907,6 +910,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         put(&mut b, project, comp, "Regions6", i, net(r.net()), Kind::Region { layer, polygon: poly, kind });
     }
     b.keepout_kinds = crate::keepout::kinds(d, &b);
+    b.own_settings = crate::mask::own_settings(d, &b);
     let partial = b.keepout_kinds.len();
     if partial > 0 {
         warnings.push(format!("{file}: {partial} keepout(s) keep out only some kinds of object (such as vias, or pads) in Altium. The design rule check goes by that and a new Altium file keeps it, but pours and routing here stay out of them altogether"));

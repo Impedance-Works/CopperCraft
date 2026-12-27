@@ -75,8 +75,9 @@ impl Shell {
         }
         let Some(bi) = self.st_board_of(self.docs[self.active].index) else { return false };
         let ui = &mut page(ui);
+        let view = ui.available_size();
         egui::ScrollArea::both().id_salt("layer-stack-doc").auto_shrink([false, false]).show(ui, |ui| {
-            self.pn_stack(ui, bi);
+            self.pn_stack(ui, bi, view);
             super::panel_fields::draw(ui, "panel.layer_stack_manager");
         });
         true

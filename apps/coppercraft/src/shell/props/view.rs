@@ -188,6 +188,9 @@ impl Shell {
     fn draw_view(&mut self, ui: &mut Ui, v: &mut View) -> Vec<(Option<usize>, Set)> {
         let count: usize = v.groups.iter().map(|g| g.items.len()).sum();
         self.view_header(ui, v, count);
+        if let [Group { run: Run::Pours(_), .. }] = &v.groups[..] {
+            self.pour_actions(ui);
+        }
         if count == 1 && matches!(v.extra, Extra::Part { .. } | Extra::Placed { .. }) {
             self.show_other_button(ui);
         }
@@ -267,6 +270,23 @@ impl Shell {
         ui.add_space(14.0);
     }
 
+    /// Actions for one or several selected polygon pours, under their heading.
+    fn pour_actions(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (label, tip, command) in [
+                ("Repour", "Fill the selected pours again", "pcb.tools.polygon_pours.repour_selected"),
+                ("Shelve", "Put the selected pours on the shelf until you unshelve them", "pcb.tools.polygon_pours.shelve_selected"),
+                ("Polygon Manager...", "Tools > Polygon Pours > Polygon Manager: every pour in its order", "pcb.tools.polygon_pours.polygon_manager"),
+            ] {
+                if rows::button(ui, label, 14.0).on_hover_text(tip).clicked() {
+                    self.dispatch(command);
+                }
+            }
+        });
+        ui.add_space(14.0);
+    }
+
     fn view_extra(&mut self, ui: &mut Ui, v: &View) {
         match &v.extra {
             Extra::Net { board, name, about } => rows::section(ui, |ui| {
@@ -288,7 +308,7 @@ impl Shell {
             }),
             Extra::Placed { pads, params } => {
                 // The first few, as a part can have hundreds.
-                let all = egui::Id::unique("prop-pads-all");
+                let all = rows::window_id(ui, egui::Id::unique("prop-pads-all"));
                 let every = ui.data(|d| d.get_temp::<bool>(all)).unwrap_or(false);
                 let more = format!("Show all {}", pads.len());
                 if !pads.is_empty() {

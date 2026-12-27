@@ -508,7 +508,8 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         let file = match id {
             "drc_report" => {
                 let drc = s.run("pcb.drc", json!({"board": board, "limit": 0}))?;
-                if drc["errors"].as_u64().unwrap_or(0) > 0 {
+                // No count is no pass.
+                if drc["errors"].as_u64() != Some(0) {
                     failed.push(format!("design rules check: {}", drc["message"].as_str().unwrap_or("violations")));
                 }
                 (format!("{name}-DRC.html"), super::drc_report::html(&name, &board_name, &date, &drc).0.into_bytes())
@@ -523,11 +524,11 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
                     let level = x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning);
                     (!level.blocking(), vec![(i + 1).to_string(), level.name().into(), f("message"), f("fix")])
                 }).collect();
-                let errors = erc["errors"].as_u64().unwrap_or(0);
+                let errors = erc["errors"].as_u64().unwrap_or(list.len().max(1) as u64);
                 if errors > 0 {
                     failed.push(format!("electrical rules check: {errors} error(s)"));
                 }
-                let verdict = if list.is_empty() { "ERC passed: no violations".to_string() } else { format!("ERC finished: {errors} error(s), {} warning(s)", list.len() as u64 - errors) };
+                let verdict = if list.is_empty() { "ERC passed: no violations".to_string() } else { format!("ERC finished: {errors} error(s), {} warning(s)", (list.len() as u64).saturating_sub(errors)) };
                 (format!("{name}-ERC.html"), page("Electrical Rules Check Report", [&name, &board_name, &date], errors == 0, &verdict, &["No.", "Severity", "Message", "How to fix"], &rows))
             }
             _ => {

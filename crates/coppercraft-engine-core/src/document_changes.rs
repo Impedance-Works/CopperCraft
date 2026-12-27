@@ -1,24 +1,19 @@
 //! In-memory save baselines used by the editor's per-document markers.
 
 use crate::Session;
-use coppercraft_model::{Id, Project, Shared, pcb, sch};
+use coppercraft_model::Project;
 use coppercraft_parts::Part;
-use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub struct Baseline {
-    // Shared copies: taking a baseline copies nothing, and an unchanged document compares by pointer.
-    sheets: HashMap<Id, Shared<sch::Sheet>>,
-    boards: HashMap<Id, Shared<pcb::Board>>,
+    // A copy shares its documents: taking one copies little, and an unchanged document compares by pointer.
+    pub(crate) project: Project,
     revision: u64,
 }
 
 impl Baseline {
     fn capture(&mut self, project: Option<&Project>) {
-        self.sheets = project.into_iter().flat_map(|project| &project.sheets)
-            .map(|sheet| (sheet.id, sheet.clone())).collect();
-        self.boards = project.into_iter().flat_map(|project| &project.boards)
-            .map(|board| (board.id, board.clone())).collect();
+        self.project = project.cloned().unwrap_or_default();
         self.revision = self.revision.wrapping_add(1);
     }
 }
@@ -110,13 +105,15 @@ impl Session {
 
     /// Stable until a model edit, successful save, or replacement changes a marker.
     pub fn document_change_revision(&self) -> (u64, u64) {
-        (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision))
+        // An import is unsaved from the start, which its command says after the project is in.
+        let unfiled = u64::from(self.path.is_none() && self.dirty);
+        (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision.wrapping_mul(2) + unfiled))
     }
 
     pub fn document_changes(&self) -> DocumentChanges {
         let Some(base) = &self.document_baseline else { return DocumentChanges::default() };
-        let sheets = self.project.sheets.iter().map(|sheet| base.sheets.get(&sheet.id) != Some(sheet)).collect();
-        let boards = self.project.boards.iter().map(|board| base.boards.get(&board.id) != Some(board)).collect();
+        let sheets = self.project.sheets.iter().map(|sheet| base.project.sheets.iter().find(|s| s.id == sheet.id) != Some(sheet) || self.never_filed(sheet.id)).collect();
+        let boards = self.project.boards.iter().map(|board| base.project.boards.iter().find(|b| b.id == board.id) != Some(board) || self.never_filed(board.id)).collect();
         DocumentChanges { sheets, boards, parts: self.part_changes() }
     }
 }

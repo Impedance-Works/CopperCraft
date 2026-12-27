@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_BOARD_SET, &SCH_SHEET_REMOVE, &PCB_BOARD_REMOVE, &PCB_COMPONENT_SET]
+    vec![&PCB_BOARD_SET, &SCH_SHEET_REMOVE, &PCB_BOARD_REMOVE, &PROJECT_DISCARD_CHANGES, &PCB_COMPONENT_SET]
 }
 
 cmd!(PCB_BOARD_SET, "pcb.board.set", "Board Properties", "Rename board `board`. A saved board keeps its file name; a new one is saved under its new name.", edits: true,
@@ -53,6 +53,51 @@ cmd!(PCB_BOARD_REMOVE, "pcb.board.remove", "Remove Board", "Remove board `board`
         s.project.boards.remove(i);
         s.selection.clear();
         Ok(json!({"removed": name, "boards": s.project.boards.len(), "file": file.0, "at_next_save": file.1}))
+    });
+
+cmd!(PROJECT_DISCARD_CHANGES, "project.discard_changes", "Discard Changes", "Put the sheets and boards in `documents` (names, or object ids as numbers) back to how they were last saved. The changes of other documents stay. Documents changed together, by Update PCB, annotation or a rename, are out of step when only one goes back: that is refused, naming the others, to add to `documents`. One that was never saved leaves the project; when it is not empty that takes `remove_unsaved` true. `symbols` and `footprints` name parts open in the editor, to put back only that side of each. Refused when the file of a document is gone or something else changed it. One undo brings all of it back.", edits: true,
+    example: json!({"documents": ["Power"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] documents: Vec<Value>, #[serde(default)] remove_unsaved: bool, #[serde(default)] symbols: Vec<String>, #[serde(default)] footprints: Vec<String> }
+        let a: A = params(crate::DISCARD, v)?;
+        let mut ids: Vec<Id> = vec![];
+        for d in &a.documents {
+            let docs = s.project.sheets.iter().map(|x| (x.id, &x.name)).chain(s.project.boards.iter().map(|x| (x.id, &x.name)));
+            let found: Vec<Id> = docs.filter(|(id, name)| d.as_u64() == Some(id.0) || d.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|x| x.0).collect();
+            match found[..] {
+                [id] if ids.contains(&id) => {}
+                [id] => ids.push(id),
+                [] => return Err(Error::Refused(format!("no sheet or board {d} in the project (project.summary lists them)"))),
+                _ => return Err(Error::Refused(format!("{} documents are called {d}: give the object id of the one you mean ({})", found.len(), found.iter().map(|i| i.0.to_string()).collect::<Vec<_>>().join(", ")))),
+            }
+        }
+        if ids.is_empty() && a.symbols.is_empty() && a.footprints.is_empty() {
+            return Err(Error::Refused("name the sheets and boards to put back in `documents`".into()));
+        }
+        let plan = s.discard_plan(&ids)?;
+        let names = s.doc_names(&ids);
+        if !plan.with.is_empty() {
+            return Err(Error::Refused(format!("nothing was discarded: {names} changed together with {}. Add those to `documents` too, or save", s.doc_names(&plan.with))));
+        }
+        if !plan.removes.is_empty() && !a.remove_unsaved {
+            return Err(Error::Refused(format!("nothing was discarded: {} was never saved, so discarding takes it out of the project with everything on it. Set `remove_unsaved` to true to do that", s.doc_names(&plan.removes))));
+        }
+        for (part, symbol) in a.symbols.iter().map(|p| (p, true)).chain(a.footprints.iter().map(|p| (p, false))) {
+            let saved = s.saved_part(part).cloned().ok_or_else(|| Error::Refused(format!("nothing was discarded: no saved copy of part {part} is known. Close it with part.close to drop its changes")))?;
+            let open = s.editing.iter_mut().find(|p| p.id == *part).ok_or_else(|| Error::Refused(format!("part {part} is not open")))?;
+            if symbol {
+                (open.symbol, open.units) = (saved.symbol, saved.units);
+            } else {
+                open.footprint = saved.footprint;
+            }
+        }
+        if !ids.is_empty() {
+            s.discard_documents(&ids)?;
+        }
+        let what = if names.is_empty() { [a.symbols, a.footprints].concat().join(", ") } else { names };
+        let kept = if plan.project { ". The project's parameters, variants or harness types changed in the same steps and stay as they are" } else { "" };
+        Ok(json!({"discarded": what, "message": format!("Discarded the changes in {what}{kept}")}))
     });
 
 /// `delete_file`: whether to delete the file too. A path agrees to delete that one file.

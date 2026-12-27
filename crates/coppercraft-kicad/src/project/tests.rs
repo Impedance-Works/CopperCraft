@@ -1,0 +1,479 @@
+//! Files that are damaged, odd or not what they say, each made here.
+
+use super::{Imported, import_project};
+use coppercraft_model::pcb::{Kind, Layer};
+use coppercraft_model::geom::{mm, pt};
+use coppercraft_model::rules::RuleKind;
+use std::path::PathBuf;
+
+const LAYERS: &str = "(layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (1 \"F.Mask\" user) (3 \"B.Mask\" user) (5 \"F.SilkS\" user) (7 \"B.SilkS\" user) (25 \"Edge.Cuts\" user))";
+const OUTLINE: &str = "(gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-8000-00000000000e\"))";
+
+fn board(version: u32, body: &str) -> String {
+    format!("(kicad_pcb\n (version {version})\n (generator \"test\")\n (general (thickness 1.6))\n {LAYERS}\n {OUTLINE}\n {body}\n)\n")
+}
+
+fn dir() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("coppercraft-kicad-odd-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// What opening `files` gives, asked for by the first one's name.
+fn open(files: &[(&str, &str)]) -> Result<Imported, String> {
+    let d = dir();
+    for (name, text) in files {
+        std::fs::write(d.join(name), text).unwrap();
+    }
+    let r = import_project(&d.join(files[0].0));
+    std::fs::remove_dir_all(&d).ok();
+    r
+}
+
+fn one(body: &str) -> Imported {
+    open(&[("b.kicad_pcb", &board(20_260_206, body))]).unwrap()
+}
+
+fn warned(r: &Imported, what: &str) -> bool {
+    r.warnings.iter().any(|w| w.contains(what))
+}
+
+fn refused(files: &[(&str, &str)], what: &[&str]) {
+    let e = open(files).unwrap_err();
+    assert!(what.iter().all(|w| e.contains(w)), "{e}");
+}
+
+#[test]
+fn versions_are_told_apart() {
+    refused(&[("b.kicad_pcb", &board(20_221_018, ""))], &["b.kicad_pcb", "KiCad 7 or older", "open it in KiCad 10, save it"]);
+    for (version, says) in [(20_240_108, "KiCad 8"), (20_241_229, "KiCad 9")] {
+        let r = open(&[("b.kicad_pcb", &board(version, ""))]).unwrap();
+        assert!(r.info.iter().any(|i| i.contains(says)), "{:?}", r.info);
+    }
+    assert!(warned(&open(&[("b.kicad_pcb", &board(20_991_231, ""))]).unwrap(), "newer KiCad"));
+}
+
+/// Each number of a board in turn made absurd: refused by its file and line, or read, never a crash.
+#[test]
+fn absurd_numbers_are_refused() {
+    let whole = board(20_260_206, r#"(net 1 INF)
+ (footprint "L:R" (layer "F.Cu") (uuid "5E300123") (at 10 10 90) (property "Reference" "R1" (at 0 0) (layer "F.SilkS") (uuid "b") (effects (font (size 1 1) (thickness 0.15))))
+  (fp_arc (start 0 0) (mid 1 1) (end 2 0) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "c"))
+  (pad "1" thru_hole roundrect (at 1 2 30) (size 1 2) (drill oval 0.5 1 (offset 0.1 0.1)) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.25) (solder_mask_margin 0.1) (net "A") (uuid "d"))
+  (model "x.step" (offset (xyz 1 2 3)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 90))))
+ (segment (start 1 1) (end 5 1) (width 0.2) (layer "F.Cu") (net "A") (uuid "e"))
+ (arc (start 1 1) (mid 2 2) (end 3 1) (width 0.2) (layer "F.Cu") (net "A") (uuid "f"))
+ (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (uuid "g"))
+ (gr_circle (center 5 5) (end 6 5) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS") (uuid "h"))
+ (gr_text "T" (at 3 3 45) (layer "F.SilkS") (uuid "i") (effects (font (size 1 1) (thickness 0.15))))
+ (zone (net "A") (layer "F.Cu") (uuid "j") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9))))"#);
+    assert!(open(&[("b.kicad_pcb", &whole)]).is_ok(), "a net INF and an id 5E300123 are names");
+    let number = |w: &str| w.parse::<f64>().is_ok_and(f64::is_finite);
+    let (mut at, mut tried) = (0, 0);
+    for word in whole.split_inclusive([' ', '(', ')', '\n']) {
+        let text = word.trim_end_matches([' ', '(', ')', '\n']);
+        if number(text) {
+            for bad in ["1e300", "-9e18", "inf", "NaN", "9999", "-9999"] {
+                let odd = format!("{}{bad}{}", &whole[..at], &whole[at + text.len()..]);
+                if let Err(e) = open(&[("b.kicad_pcb", &odd)]) {
+                    assert!(e.starts_with("b.kicad_pcb "), "{e}");
+                }
+                tried += 1;
+            }
+        }
+        at += word.len();
+    }
+    assert!(tried > 300, "{tried}");
+    let far = whole.replace("(at 5 5)", "(at 1e300 5)");
+    refused(&[("b.kicad_pcb", &far)], &["b.kicad_pcb is damaged", "line 14", "1e300", "at most 10 m"]);
+}
+
+#[test]
+fn a_file_cut_short_is_refused() {
+    let whole = board(20_260_206, "(segment\n (start 1 1)\n (end 5 1)\n (width 0.2)\n (layer \"F.Cu\")\n (net \"A\")\n (uuid \"00000000-0000-4000-8000-000000000001\")\n)");
+    let ends: Vec<usize> = whole.match_indices('\n').map(|(i, _)| i + 1).collect();
+    // The last line end is the whole file.
+    for end in &ends[..ends.len() - 1] {
+        refused(&[("b.kicad_pcb", &whole[..*end])], &["b.kicad_pcb is damaged", "backup"]);
+    }
+    refused(&[("b.kicad_pcb", "")], &["damaged"]);
+    refused(&[("b.kicad_pcb", "(footprint \"x\")")], &["is not a KiCad board"]);
+    refused(&[("b.kicad_pcb", "(kicad_pcb (version 20260206))")], &["no copper layers"]);
+    let good = board(20_260_206, "");
+    refused(&[("b.kicad_pcb", &good), ("b.kicad_pro", "{\"board\": {")], &["b.kicad_pro is damaged"]);
+    refused(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(version 1)\n(rule \"a\" (constraint clearance (min 1mm))")], &["b.kicad_dru is damaged", "Custom Rules"]);
+}
+
+#[test]
+fn what_is_not_a_project_is_refused_with_what_to_give() {
+    refused(&[("old.pro", "")], &["KiCad 5 or older"]);
+    refused(&[("a.txt", "")], &["give its .kicad_pro, .kicad_pcb or top .kicad_sch file"]);
+    refused(&[("a.kicad_pro", "{}")], &["neither a board (a.kicad_pcb) nor a schematic (a.kicad_sch)", "put them back"]);
+    let d = dir();
+    assert!(import_project(&d).unwrap_err().contains("holds no .kicad_pro"));
+    for n in ["a", "b"] {
+        std::fs::write(d.join(n).with_extension("kicad_pro"), "{}").unwrap();
+    }
+    assert!(import_project(&d).unwrap_err().contains("holds 2 KiCad projects"));
+    std::fs::remove_file(d.join("b.kicad_pro")).unwrap();
+    std::fs::write(d.join("a.kicad_pcb"), board(20_260_206, "")).unwrap();
+    assert_eq!(import_project(&d).unwrap().project.boards.len(), 1);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn objects_with_one_id_are_told_apart() {
+    let track = |y: i32| format!("(segment (start 1 {y}) (end 5 {y}) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"00000000-0000-4000-8000-000000000001\"))");
+    let r = one(&format!("{}{}", track(1), track(2)));
+    assert!(warned(&r, "same KiCad id"), "{:?}", r.warnings);
+    let mut of: Vec<_> = r.project.boards[0].items.iter().map(|i| i.origin.clone().unwrap()).collect();
+    assert_eq!(of.len(), 2);
+    assert!(of.iter().all(|o| o.file == "b.kicad_pcb"));
+    of.dedup();
+    assert_eq!(of.len(), 2, "two tracks have the same origin");
+}
+
+#[test]
+fn arcs_that_are_nearly_lines_or_points_keep_their_ends() {
+    let arc = |mid: &str, end: &str, n: u32| format!("(arc (start 5 5) (mid {mid}) (end {end}) (width 0.2) (layer \"F.Cu\") (net \"A\") (uuid \"00000000-0000-4000-8000-00000000000{n}\"))");
+    let r = one(&[arc("7 5", "9 5", 1), arc("7 5.000001", "9 5", 2), arc("5 5", "5 5", 3), arc("5 5", "9 5", 4)].concat());
+    let b = &r.project.boards[0];
+    assert_eq!(b.items.len(), 4, "{:?}", r.warnings);
+    for i in &b.items {
+        let (a, z) = match &i.kind {
+            Kind::Track { a, b, .. } => (*a, *b),
+            Kind::Arc { arc, .. } => (arc.start_point(), arc.end_point()),
+            _ => panic!("not a track"),
+        };
+        let near = |p: coppercraft_model::geom::Point, q: coppercraft_model::geom::Point| (p - q).length() < 1_000.0;
+        let ends = [pt(5_000_000, -5_000_000), pt(9_000_000, -5_000_000)];
+        assert!(ends.iter().any(|e| near(a, *e)) && ends.iter().any(|e| near(z, *e)), "{:?}", i.kind);
+    }
+}
+
+#[test]
+fn net_names_lose_their_escapes() {
+    let r = one("(segment (start 1 1) (end 5 1) (width 0.2) (layer \"F.Cu\") (net \"/IO{slash}SDA\") (uuid \"00000000-0000-4000-8000-000000000001\"))");
+    assert_eq!(r.project.boards[0].nets[0].name, "/IO/SDA");
+}
+
+#[test]
+fn a_mask_kicad_would_thin_out_is_told_to_the_fab() {
+    let r = one("(setup (pad_to_mask_clearance 0) (solder_mask_min_width 0.25))");
+    let b = &r.project.boards[0];
+    let rule = b.rules.iter().find(|r| r.kind() == RuleKind::MinimumSolderMaskSliver).unwrap();
+    assert_eq!(rule.length("MINSOLDERMASKWIDTH").unwrap().0, 250_000);
+    assert!(b.not_held.iter().any(|n| n.contains("narrower than 0.25 mm")), "{:?}", b.not_held);
+}
+
+#[test]
+fn a_board_is_not_held_to_limits_kicad_does_not_set() {
+    let pro = |hole: f64| format!("{{\"net_settings\": {{\"classes\": [{{\"name\": \"Default\", \"clearance\": 0.2}}]}}, \"board\": {{\"design_settings\": {{\"rules\": {{\"min_hole_clearance\": {hole}}}}}}}}}");
+    let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_pro", &pro(0.25))]).unwrap();
+    let length = |kind: RuleKind, key: &str| r.project.boards[0].rules.iter().find(|r| r.kind() == kind).and_then(|r| r.length(key)).map(|l| l.0);
+    assert_eq!((length(RuleKind::ComponentClearance, "GAP"), length(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH")), (Some(0), Some(0)));
+    assert!(warned(&r, "from copper to holes"));
+    assert!(!warned(&open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_pro", &pro(0.2))]).unwrap(), "from copper to holes"));
+}
+
+#[test]
+fn parts_keep_their_side_and_a_text_upside_down_is_told() {
+    let part = "(footprint \"lib:X\" (layer \"B.Cu\") (uuid \"00000000-0000-4000-9000-000000000001\") (at 10 5 90) (property \"Reference\" \"R1\" (at 0 0 90) (layer \"B.SilkS\") (uuid \"00000000-0000-4000-9000-000000000002\") (effects (font (size 1 1)) (justify mirror))) (attr smd dnp) (pad \"1\" smd rect (at 2 0 90) (size 1 2) (layers \"B.Cu\" \"B.Mask\") (net \"A\") (uuid \"00000000-0000-4000-9000-000000000003\")))";
+    let text = "(gr_text \"UP\" (at 5 5 180) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-000000000009\") (effects (font (size 1 1) (thickness 0.15))))";
+    let r = one(&format!("{part}{text}"));
+    let b = &r.project.boards[0];
+    let c = &b.components[0];
+    assert!(c.placement.mirror && c.designator == "R1");
+    let place = coppercraft_shapes::Place::of(c);
+    let pad = c.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
+    // Two along the part's X, turned a quarter: up the page.
+    assert_eq!((place.p(pad.at), pad.layer), (pt(10_000_000, -3_000_000), Layer::Copper(0)));
+    assert!(warned(&r, "upside down"), "{:?}", r.warnings);
+    assert_eq!(r.project.variants.iter().map(|v| v.not_fitted.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn a_part_left_out_of_kicads_position_files_is_left_out_here() {
+    let part = |d: &str, attrs: &str, n: u32| {
+        let uuid = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
+        format!("(footprint \"lib:X\" (layer \"F.Cu\") (uuid \"{}\") (at 10 5) (property \"Reference\" \"{d}\" (at 0 0) (layer \"F.SilkS\") (uuid \"{}\")) (attr {attrs}) (pad \"1\" smd rect (at 2 0) (size 1 2) (layers \"F.Cu\" \"F.Mask\") (net \"A\") (uuid \"{}\")))", uuid(0), uuid(1), uuid(2))
+    };
+    let r = one(&format!("{}{}{}", part("FID1", "smd exclude_from_pos_files", 1), part("FID2", "smd exclude_from_pos_files exclude_from_bom", 2), part("R1", "smd", 3)));
+    let b = &r.project.boards[0];
+    let of = |d: &str| b.components.iter().find(|c| c.designator == d).unwrap();
+    for d in ["FID1", "FID2"] {
+        assert_eq!(coppercraft_model::param(&of(d).params, coppercraft_model::pcb::PICK_AND_PLACE), Some("No"), "{d}");
+        assert!(!of(d).in_pick_and_place(), "{d}");
+    }
+    assert!(of("R1").in_pick_and_place());
+    assert!(!warned(&r, "position files"), "{:?}", r.warnings);
+}
+
+#[test]
+fn holes_drilled_again_stop_the_files_for_a_fab() {
+    let again = |how: &str| format!("(via (at 5 5) (size 0.8) (drill 0.4) {how} (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\"))
+        (footprint \"t:t\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000002\") (at 15 15) (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.9) {how} (layers \"*.Cu\" \"*.Mask\") (uuid \"00000000-0000-4000-8000-000000000003\")))");
+    let held = |how: &str| one(&again(how)).project.boards[0].not_held.clone();
+    assert!(held("").is_empty());
+    for (how, says) in [("(backdrill (size 1.2) (layers \"B.Cu\" \"F.Cu\"))", "backdrill"), ("(tertiary_drill (size 1.2) (layers \"F.Cu\" \"B.Cu\"))", "backdrill"),
+        ("(front_post_machining counterbore (size 1.4) (depth 0.2))", "counterbore"), ("(back_post_machining countersink (size 1.4) (angle 90))", "countersink")] {
+        let h = held(how);
+        // The via and the pad are both named.
+        assert!(h.len() == 1 && h[0].contains(says) && h[0].contains("no net at 5, 5") && h[0].contains(".1"), "{how}: {h:?}");
+    }
+}
+
+#[test]
+fn a_zone_keeps_its_corners_and_island_limit() {
+    let pour = |fill: &str, pts: &str| {
+        let r = one(&format!("(zone (net \"A\") (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\") (min_thickness 0.2) (fill yes {fill}) (polygon (pts {pts})) (filled_polygon (layer \"F.Cu\") (pts (xy 1 1) (xy 2 1) (xy 2 2))))"));
+        r.project.boards[0].items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.clone()) } else { None }).unwrap()
+    };
+    let square = "(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)";
+    let um = |p: &coppercraft_model::geom::Point| (p.x / 1000, -p.y / 1000);
+    let cut = pour("(smoothing chamfer) (radius 1.5) (island_removal_mode 2) (island_area_min 5)", square);
+    let mut corners: Vec<_> = cut.outline.iter().map(um).collect();
+    corners.sort_unstable();
+    assert_eq!(corners, [(0, 1500), (0, 8500), (1500, 0), (1500, 10_000), (8500, 0), (8500, 10_000), (10_000, 1500), (10_000, 8500)]);
+    assert_eq!((cut.remove_islands, cut.settings.min_island), (false, Some(5_000_000_000_000)));
+    // The fill stays as it was stored.
+    assert_eq!(cut.fill.iter().map(|f| f.outline.len()).collect::<Vec<_>>(), [3]);
+    // Where KiCad's own fill of this triangle has the ends of its arcs, half an edge back at most.
+    let round = pour("(smoothing fillet) (radius 1.5) (island_removal_mode 1) (island_area_min 5)", "(xy 0 0) (xy 10 0) (xy 2 3)");
+    for (x, y) in [(6000, 1500), (3114, 2582), (1340, 2010), (1000, 1500), (1803, 0), (5728, 0)] {
+        assert!(round.outline.iter().map(um).any(|p| (p.0 - x).abs() <= 2 && (p.1 - y).abs() <= 2), "{x},{y}: {:?}", round.outline);
+    }
+    assert_eq!(round.settings.min_island, None);
+    assert_eq!(pour("(island_removal_mode 1)", square).outline.len(), 4);
+    // Whichever way it is drawn, a hole runs against the outline: it is empty when poured again.
+    for hole in ["(xy 4 4) (xy 6 4) (xy 6 6) (xy 4 6)", "(xy 4 6) (xy 6 6) (xy 6 4) (xy 4 4)"] {
+        let p = pour("", &format!("{square})) (polygon (pts {hole}"));
+        assert_eq!((coppercraft_model::geom::ring_area(&p.outline).abs() / 1e12).round() as i64, 96);
+    }
+}
+
+#[test]
+fn letters_of_an_outline_font_are_exact_on_the_mask() {
+    let text = |layer: &str, stored: &str| format!("(gr_text \"O\" (at 5 5) (layer \"{layer}\") (uuid \"00000000-0000-4000-8000-000000000001\") (effects (font (face \"No Such Font\") (size 1 1) (thickness 0.15)))
+        (render_cache \"{stored}\" 0 (polygon (pts (xy 4 4) (xy 6 4) (xy 6 6) (xy 4 6) (xy 4 5) (xy 4.5 5) (xy 4.5 5.5) (xy 5.5 5.5) (xy 5.5 4.5) (xy 4.5 4.5) (xy 4.5 5) (xy 4 5)))))");
+    let kinds = |t: String| one(&t).project.boards[0].items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+    let mask = kinds(text("B.Mask", "O"));
+    let [Kind::Region { layer: Layer::BottomSolder, polygon, .. }] = &mask[..] else { panic!("{mask:?}") };
+    assert_eq!(((polygon.area().abs() / 1e10).round() as i64, polygon.holes.len()), (300, 1));
+    // Shapes of another text, and silkscreen, stay a text.
+    assert!(matches!(kinds(text("B.Mask", "Q"))[..], [Kind::Text(_)]));
+    assert!(matches!(kinds(text("F.SilkS", "O"))[..], [Kind::Text(_)]));
+}
+
+#[test]
+fn text_boxes_are_drawn_with_their_border() {
+    let r = one(r#"(gr_text_box "HAND SOLDER" (start 5 5) (end 20 12) (margins 0.5 0.5 0.5 0.5) (angle 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000011") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.12) (type solid)))"#);
+    let b = &r.project.boards[0];
+    let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, width } = &i.kind { Some((*layer, *a, *b, *width)) } else { None }).collect();
+    assert_eq!(tracks.len(), 4, "{:?}", r.warnings);
+    assert!(tracks.iter().all(|(l, _, _, w)| *l == Layer::TopOverlay && *w == 120_000));
+    let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).collect();
+    assert_eq!(texts.len(), 1);
+    let t = texts[0];
+    assert_eq!((t.text.as_str(), t.layer), ("HAND SOLDER", Layer::TopOverlay));
+    assert!(t.at.x >= mm(5.0) && t.at.x <= mm(20.0) && t.at.y >= mm(-12.0) && t.at.y <= mm(-5.0), "{:?}", t.at);
+}
+
+#[test]
+fn text_boxes_on_the_back_keep_their_layer() {
+    let r = one(r#"(gr_text_box "REV B" (start 5 5) (end 15 9) (margins 0 0 0 0) (angle 0) (layer "B.SilkS") (uuid "00000000-0000-4000-8000-000000000012") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.1) (type solid)))"#);
+    let b = &r.project.boards[0];
+    let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { layer, .. } = &i.kind { Some(*layer) } else { None }).collect();
+    assert!(tracks.len() == 4 && tracks.iter().all(|l| *l == Layer::BottomOverlay));
+    let t = b.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.text.as_str(), t.layer), ("REV B", Layer::BottomOverlay));
+    assert!(t.at.x >= mm(5.0) && t.at.x <= mm(15.0) && t.at.y >= mm(-9.0) && t.at.y <= mm(-5.0), "{:?}", t.at);
+}
+
+#[test]
+fn text_boxes_in_parts_turn_with_the_part() {
+    let r = one(r#"(footprint "lib:T" (layer "F.Cu") (uuid "00000000-0000-4000-9000-000000000001") (at 20 10 90) (attr smd) (fp_text_box "TURNED" (start -2 -1) (end 2 1) (margins 0.2 0.2 0.2 0.2) (angle 0) (layer "F.SilkS") (uuid "00000000-0000-4000-9000-000000000002") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.1) (type solid))))"#);
+    let b = &r.project.boards[0];
+    let c = &b.components[0];
+    let place = coppercraft_shapes::Place::of(c);
+    let tracks: Vec<_> = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { Some((*layer, place.p(*a), place.p(*b))) } else { None }).collect();
+    assert_eq!(tracks.len(), 4);
+    assert!(tracks.iter().all(|(l, ..)| *l == Layer::TopOverlay));
+    let corners: Vec<_> = tracks.iter().flat_map(|(_, a, b)| [*a, *b]).collect();
+    let xs: Vec<i64> = corners.iter().map(|p| p.x).collect();
+    let ys: Vec<i64> = corners.iter().map(|p| p.y).collect();
+    assert_eq!((xs.iter().min().copied(), xs.iter().max().copied(), ys.iter().min().copied(), ys.iter().max().copied()), (Some(mm(19.0)), Some(mm(21.0)), Some(mm(-12.0)), Some(mm(-8.0))));
+    let t = c.footprint.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.text.as_str(), t.layer), ("TURNED", Layer::TopOverlay));
+    let at = place.p(t.at);
+    assert!(at.x >= mm(19.0) && at.x <= mm(21.0) && at.y >= mm(-12.0) && at.y <= mm(-8.0), "{at:?}");
+}
+
+#[test]
+fn tables_are_drawn_cell_by_cell_and_rule_by_rule() {
+    let cell = |text: &str, start: (f64, f64), end: (f64, f64), span: &str, n: u32| {
+        format!(r#"(table_cell "{text}" (start {} {}) (end {} {}) (margins 0.5 0.5 0.5 0.5) (span {span}) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-0000000000{n:02}") (effects (font (size 1 1) (thickness 0.15)) (justify left top)))"#, start.0, start.1, end.0, end.1)
+    };
+    let cells = [
+        cell("HEAD", (5.0, 5.0), (25.0, 9.0), "2 1", 21),
+        cell("", (15.0, 5.0), (25.0, 9.0), "0 0", 22),
+        cell("A", (5.0, 9.0), (15.0, 13.0), "1 1", 23),
+        cell("B", (15.0, 9.0), (25.0, 13.0), "1 1", 24),
+    ].concat();
+    let table = format!(r#"(table (column_count 2) (layer "F.SilkS") (border (external yes) (header yes) (stroke (width 0.1) (type solid))) (separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 10 10) (row_heights 4 4) (cells {cells}))"#);
+    let r = one(&table);
+    let b = &r.project.boards[0];
+    let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { a, b, .. } = &i.kind { Some((*a, *b)) } else { None }).collect();
+    let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["HEAD", "A", "B"]);
+    assert_eq!(tracks.len(), 6, "{tracks:?}");
+    let vertical = tracks.iter().find(|t| t.0.x == mm(15.0) && t.1.x == mm(15.0)).unwrap();
+    assert_eq!((vertical.0.y.max(vertical.1.y), vertical.0.y.min(vertical.1.y)), (mm(-9.0), mm(-13.0)));
+}
+
+/// A box's angle turns its text, mirrored text starts at the other side, and in a part the angle is
+/// from the part's own direction.
+#[test]
+fn text_in_a_box_turns_with_it_and_is_mirrored_in_it() {
+    let text = |body: &str| {
+        one(body).project.boards[0].items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).unwrap()
+    };
+    let make = |angle: i32, layer: &str, justify: &str| text(&format!(r#"(gr_text_box "AB" (start 10 10) (end 30 20) (margins 0.5 0.5 0.5 0.5) (angle {angle}) (layer "{layer}") (uuid "00000000-0000-4000-8000-000000000031") (effects (font (size 1 1) (thickness 0.15)) (justify {justify})))"#));
+    let t = make(0, "F.SilkS", "left top");
+    assert!(t.at.x < mm(12.0) && t.at.y > mm(-12.5) && t.angle == 0.0, "{t:?}");
+    // It reads upward from the bottom left.
+    let t = make(90, "F.SilkS", "left top");
+    assert!(t.at.x < mm(12.5) && t.at.y < mm(-18.0) && t.angle == 90.0, "{t:?}");
+    // It reads leftward from the top right.
+    let t = make(0, "B.SilkS", "left top mirror");
+    assert!(t.at.x > mm(28.0) && t.at.y > mm(-12.5) && t.mirror, "{t:?}");
+}
+
+const MINI_BOARD: &str = "(kicad_pcb (version 20260206)\n (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n (segment (start 1 1) (end 2 2) (width 0.2) (layer \"F.Cu\"))\n)\n";
+const MINI_SHEET: &str = "(kicad_sch (version 20260306) (generator \"test\") (uuid \"00000000-0000-4000-8000-000000000001\") (paper \"A4\"))\n";
+
+#[test]
+fn cut_off_files_never_panic() {
+    let d = dir();
+    let pcb = d.join("b.kicad_pcb");
+    for n in 0..=MINI_BOARD.len() {
+        std::fs::write(&pcb, &MINI_BOARD[..n]).unwrap();
+        let _ = import_project(&pcb);
+    }
+    let sch = d.join("s.kicad_sch");
+    for n in 0..=MINI_SHEET.len() {
+        std::fs::write(&sch, &MINI_SHEET[..n]).unwrap();
+        let _ = import_project(&sch);
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn byte_mutated_files_never_panic() {
+    let d = dir();
+    let pattern = b"()\\\"\xff9";
+    for (name, text) in [("b.kicad_pcb", MINI_BOARD), ("s.kicad_sch", MINI_SHEET)] {
+        let path = d.join(name);
+        let original = text.as_bytes();
+        for i in 0..original.len() {
+            let mut bytes = original.to_vec();
+            bytes[i] = pattern[i % pattern.len()];
+            std::fs::write(&path, &bytes).unwrap();
+            let _ = import_project(&path);
+        }
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn folders_and_non_utf8_files_are_refused_in_plain_words() {
+    let d = dir();
+    let pcb = d.join("b.kicad_pcb");
+    std::fs::write(&pcb, board(20_260_206, "")).unwrap();
+    std::fs::create_dir(d.join("b.kicad_pro")).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_pro") && e.contains("folder") && e.contains("move"), "{e}");
+    std::fs::remove_dir(d.join("b.kicad_pro")).unwrap();
+    std::fs::write(&pcb, [0xffu8, 0xfe, 0x00]).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_pcb") && e.contains("UTF-8") && e.contains("backup"), "{e}");
+    std::fs::write(&pcb, board(20_260_206, "")).unwrap();
+    std::fs::create_dir(d.join("b.kicad_dru")).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_dru") && e.contains("folder"), "{e}");
+    std::fs::remove_dir(d.join("b.kicad_dru")).unwrap();
+    std::fs::create_dir(d.join("b.kicad_sch")).unwrap();
+    let r = import_project(&pcb).unwrap();
+    assert!(warned(&r, "b.kicad_sch") && warned(&r, "folder"), "{:?}", r.warnings);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn absurd_text_box_margins_are_refused_not_overflowed() {
+    let body = r#"(gr_text_box "T" (start 5 5) (end 20 12) (margins 1e300 0 0 0) (angle 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000011") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.12) (type solid)))"#;
+    let e = open(&[("b.kicad_pcb", &board(20_260_206, body))]).unwrap_err();
+    assert!(e.contains("b.kicad_pcb is damaged") && e.contains("margins") && e.contains("1e300"), "{e}");
+}
+
+#[test]
+fn absurd_project_numbers_are_refused() {
+    let pro = r#"{"net_settings":{"classes":[{"name":"Default","clearance":1e300}]}}"#;
+    let e = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_pro", pro)]).unwrap_err();
+    assert!(e.contains("b.kicad_pro") && e.contains("number") && e.contains("too large"), "{e}");
+}
+
+#[test]
+fn an_absurd_drawing_sheet_is_told() {
+    let pro = r#"{"schematic":{"page_layout_descr_file":"b.kicad_wks"}}"#;
+    let huge = "(kicad_wks (version 20231118) (setup (left_margin 1e300) (right_margin 10) (top_margin 10) (bottom_margin 10)) (line (start 0 0) (end 10 0)))\n";
+    let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_sch", MINI_SHEET), ("b.kicad_pro", pro), ("b.kicad_wks", huge)]).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("b.kicad_wks") && w.contains("1e300") && w.contains("damaged")), "{:?}", r.warnings);
+}
+
+#[test]
+fn a_missing_top_sheet_is_told() {
+    let pro = r#"{"schematic": {"top_level_sheets": [{"filename": "b.kicad_sch", "name": "One"}, {"filename": "two.kicad_sch", "name": "Two"}]}}"#;
+    let r = open(&[("b.kicad_pro", pro), ("b.kicad_sch", MINI_SHEET)]).unwrap();
+    assert_eq!(r.project.sheets.len(), 1);
+    assert!(warned(&r, "the top sheet two.kicad_sch is not there, so its parts and nets are not imported") && !warned(&r, "sheet b.kicad_sch"), "{:?}", r.warnings);
+}
+
+#[test]
+fn damaged_custom_rules_files_are_told() {
+    let good = board(20_260_206, "");
+    assert!(open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "")]).is_ok(), "an empty file has no rules");
+    let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(kicad_pcb (version 20260206))\n")]).unwrap();
+    assert!(warned(&r, "b.kicad_dru") && warned(&r, "(kicad_pcb)") && warned(&r, "Custom Rules"), "{:?}", r.warnings);
+    let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(version 1)\n(nonsense x)\n(rule a (constraint clearance (min 1mm)))\n")]).unwrap();
+    assert!(warned(&r, "(nonsense)") && r.project.boards[0].rules.iter().any(|r| r.name() == "a"), "{:?}", r.warnings);
+    let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(rule a (constraint clearance (min 1mm)))\n")]).unwrap();
+    assert!(warned(&r, "b.kicad_dru has no (version ...)") && !r.project.boards[0].rules.iter().any(|r| r.name() == "a"), "{:?}", r.warnings);
+    let huge = "(version 1)\n(rule \"a\" (constraint clearance (min 100001mm)))\n";
+    let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", huge)]).unwrap();
+    assert!(warned(&r, "b.kicad_dru") && warned(&r, "100001mm") && warned(&r, "Custom Rules"), "{:?}", r.warnings);
+}
+
+/// Whoever waits hears each step, and Cancel at any of them ends the import.
+#[test]
+fn an_import_says_its_steps_and_stops_when_cancelled() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let run = |stop_at: Option<usize>| {
+        let steps = Arc::new(Mutex::new(vec![]));
+        let heard = steps.clone();
+        let to: progress::Sink = Arc::new(move |step: &str, _, _| {
+            let mut all = heard.lock().unwrap();
+            all.push(step.to_string());
+            stop_at.is_none_or(|n| all.len() <= n)
+        });
+        let got = progress::watch(to, || open(&[("b.kicad_pcb", &board(20_260_206, ""))]));
+        (got, steps.lock().unwrap().clone())
+    };
+    let (got, steps) = run(None);
+    assert_eq!((got.is_ok(), steps), (true, ["Reading b.kicad_pcb", "Placing the board's objects", "Reading the 3D models"].map(String::from).to_vec()));
+    for n in 0..3 {
+        assert_eq!(run(Some(n)).0.err().as_deref(), Some("cancelled"), "stopped after {n}");
+    }
+}

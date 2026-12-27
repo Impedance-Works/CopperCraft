@@ -1,5 +1,9 @@
 # Shortcuts of the KiCad preset, by command id.
 #
+# The keys are the default hotkeys of KiCad 10.0.7, taken from its source code (sch_actions.cpp,
+# pcb_actions.cpp and actions.cpp). KiCad is copyright the KiCad developers and is under the GNU
+# General Public License, version 3 or later: https://www.kicad.org
+#
 # Mapping notes: KiCad "Place No Connect" maps to No ERC and "Hierarchical Label" to Port, the nearest
 # Coppercraft objects. Routing keys only start the tool; keys used while a tool runs are not bound.
 #
@@ -459,3 +463,7 @@ context = "pcb"
 [[bind]]
 keys = "Ctrl+F4"
 command = "window.close_document"
+
+[[bind]]
+keys = "/"
+command = "app.search_tools"

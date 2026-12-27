@@ -2,7 +2,6 @@
 
 use super::altium_reload::OVER_ORIGINALS;
 use crate::{Command, Error, params};
-use coppercraft_model::{pcb::Kind, sch};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
@@ -18,30 +17,7 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_altium", v)?;
         let imp = coppercraft_altium_import::import(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
-        let p = &imp.project;
-        let count = |f: fn(&Kind) -> bool| p.boards.iter().map(|b| b.items.iter().filter(|i| f(&i.kind)).count()).sum::<usize>();
-        let mut out = json!({
-            "name": p.name,
-            "sheets": p.sheets.len(),
-            "boards": p.boards.len(),
-            "sheet_components": p.sheets.iter().map(|sh| sh.items.iter().filter(|i| matches!(i.kind, sch::Kind::Component(_))).count()).sum::<usize>(),
-            "board_components": p.boards.iter().map(|b| b.components.len()).sum::<usize>(),
-            "tracks": count(|k| matches!(k, Kind::Track { .. })),
-            "vias": count(|k| matches!(k, Kind::Via(_))),
-            "pours": count(|k| matches!(k, Kind::Pour(_))),
-            "nets": p.boards.iter().map(|b| b.nets.len()).sum::<usize>(),
-            "rules": p.boards.iter().map(|b| b.rules.len()).sum::<usize>(),
-            "copper_layers": p.boards.iter().map(|b| b.stack.copper_count()).collect::<Vec<_>>(),
-            "warnings": imp.warnings,
-            "info": imp.info,
-        });
-        // As project.new and project.open: a part left open would be saved into this project's library.
-        let closed = super::close_parts(s);
-        if !closed.is_empty() {
-            out["parts_closed"] = json!(closed);
-        }
-        s.replace(imp.project, None);
-        s.dirty = true;
+        let mut out = super::imported::show(s, imp.project, &imp.warnings, &imp.info);
         if let (Some(w), Some(warnings)) = (super::altium_reload::keep_originals(s), out["warnings"].as_array_mut()) {
             warnings.push(json!(w));
         }
@@ -151,7 +127,7 @@ fn with_models(p: &coppercraft_model::Project) -> std::borrow::Cow<'_, coppercra
         return std::borrow::Cow::Borrowed(p);
     }
     let mut p = p.clone();
-    super::part_3d::embed_named(&mut p);
+    super::part_3d::embed_named(&mut p, |file| Some(file.to_string()));
     std::borrow::Cow::Owned(p)
 }
 
@@ -561,7 +537,7 @@ mod tests {
         println!("export.altium: {} Tracks6 records changed, {} files otherwise byte-identical", moved.len(), r["files"].as_array().unwrap().len());
     }
 
-    /// The whole way, as the app does it: import the Altium project, move a track with the command
+    /// The whole trip as the app does it: import the Altium project, move a track with the command
     /// the PCB editor runs (Move and Drag), export.altium, and only that track's bytes change.
     #[test]
     fn a_track_moved_in_the_app_changes_only_its_altium_record() {

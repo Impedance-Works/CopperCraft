@@ -24,7 +24,8 @@ fn pin_name(p: &PinRef) -> String {
 }
 
 /// One warning per kind of difference, naming the nets, pins and sheets.
-pub fn warnings(project: &Project) -> Vec<String> {
+pub fn warnings(project: &Project, names: &HashMap<String, String>) -> Vec<String> {
+    let kicad = |n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
     let has = |f: &dyn Fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
     // A hidden pin that connects to a net other than its own name (Altium's Connect To).
     let elsewhere = |p: &coppercraft_model::sch::Pin| p.power_net().is_some_and(|n| n != p.name);
@@ -55,14 +56,14 @@ pub fn warnings(project: &Project) -> Vec<String> {
             for p in &n.pins {
                 parts.entry(left.get(p).copied().ok_or(p)).or_insert(p);
             }
-            (parts.len() > 1).then(|| format!("{} ({})", n.name, parts.into_values().map(pin_name).collect::<Vec<_>>().join(" to ")))
+            (parts.len() > 1).then(|| format!("{} ({})", kicad(&n.name), parts.into_values().map(pin_name).collect::<Vec<_>>().join(" to ")))
         });
         say(split.collect(), "joined only by a signal harness, which KiCad does not have, so it leaves them apart; put the same global label on each end in KiCad");
     }
 
-    let (powers, names) = same_names(&design, &ours);
+    let (powers, joined) = same_names(&design, &ours, &kicad);
     say(powers, "power names (hidden power pins) kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");
-    say(names, "the name of more than one net (a net label, port or power port on each), which KiCad joins into one; rename one of them");
+    say(joined, "the name of more than one net (a net label, port or power port on each), which KiCad joins into one; rename one of them");
 
     let away: BTreeSet<String> = (project.sheets.iter().flat_map(|s| &s.items))
         .filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None })
@@ -94,7 +95,7 @@ pub fn warnings(project: &Project) -> Vec<String> {
                 let Some(&(net, size)) = sizes.get(&r) else { continue };
                 let now = left.get(&r).copied();
                 if now.map_or(1, |n| kept[n]) < size && !now.is_some_and(|n| named.contains(&(p.name.as_str(), n))) {
-                    lost.insert(format!("{} ({net})", pin_name(&r)));
+                    lost.insert(format!("{} ({})", pin_name(&r), kicad(net)));
                 }
             }
         }
@@ -108,7 +109,7 @@ type Use<'a> = (usize, bool, bool, &'a str);
 
 /// Names KiCad joins and we do not, with their sheets: power ports, and everything else. KiCad joins
 /// a name on one sheet whatever kind of object carries it, and global names on every sheet.
-fn same_names(design: &Design, ours: &Netlist) -> (Vec<String>, Vec<String>) {
+fn same_names(design: &Design, ours: &Netlist, kicad: &dyn Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
     let project = &*design.project;
     let global_labels = !hierarchical(project);
     let global_ports = global_labels || net_scope(project) == NetScope::Flat;
@@ -150,7 +151,7 @@ fn same_names(design: &Design, ours: &Netlist) -> (Vec<String>, Vec<String>) {
         }
         if !on.is_empty() {
             let sheets: BTreeSet<&str> = on.iter().map(|&s| project.sheets[s].name.as_str()).collect();
-            let said = format!("{name} (on {})", sheets.into_iter().collect::<Vec<_>>().join(", "));
+            let said = format!("{} (on {})", kicad(name), sheets.into_iter().collect::<Vec<_>>().join(", "));
             if only_power { powers.push(said) } else { names.push(said) }
         }
     }

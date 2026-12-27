@@ -1,6 +1,6 @@
 # Standard stackups
 
-`stackups.json` holds 389 stackups that 11 fabs publish, and 7 portable ones that we propose (#855). All values were read on 2026-12-24 from the fabs' own pages and PDFs. Only facts (thickness, Dk, copper) are recorded. `python3 docs/stackups/pack.py` writes the compact copy the app carries, `crates/coppercraft-engine/src/stackups.txt`: run it after every change here. The picker is drawn in [docs/mockups/stackups](../mockups/stackups/README.md).
+`stackups.json` holds 389 stackups that 11 fabs publish, and 7 portable ones that we propose. All values were read on 2026-12-24 from the fabs' own pages and PDFs. Only facts (thickness, Dk, copper) are recorded. `python3 docs/stackups/pack.py` writes the compact copy the app carries, `crates/coppercraft-engine/src/stackups.txt`: run it after every change here.
 
 ## Fabs
 

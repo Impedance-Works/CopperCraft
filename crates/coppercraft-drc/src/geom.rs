@@ -217,7 +217,7 @@ fn rect_gap(a: Rect, b: Rect) -> f64 {
     (dx as f64).hypot(dy as f64)
 }
 
-fn project(p: Point, a: Point, b: Point) -> (f64, (f64, f64)) {
+pub(crate) fn project(p: Point, a: Point, b: Point) -> (f64, (f64, f64)) {
     let (ax, ay) = (a.x as f64, a.y as f64);
     let (dx, dy) = (b.x as f64 - ax, b.y as f64 - ay);
     let len2 = dx * dx + dy * dy;

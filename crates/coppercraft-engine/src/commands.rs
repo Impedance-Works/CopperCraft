@@ -21,10 +21,15 @@ impl<'de> Deserialize<'de> for Len {
             S(String),
         }
         match Raw::deserialize(d)? {
-            Raw::N(n) => Ok(Len(n.round() as Coord)),
-            Raw::S(s) => parse_len(&s).map(Len).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a length (try \"100mil\" or \"2.54mm\")"))),
+            Raw::N(n) => whole(n).map(Len).ok_or_else(|| serde::de::Error::custom(format!("{n} nanometres is too far (100 m at most); a number is in nanometres, or give the unit, as in \"2.54mm\""))),
+            Raw::S(s) => parse_len(&s).map(Len).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a length of at most 100 m (try \"100mil\" or \"2.54mm\")"))),
         }
     }
+}
+
+/// `nm` as a coordinate; none beyond 100 m, where sums of coordinates could overflow.
+fn whole(nm: f64) -> Option<Coord> {
+    (nm.abs() <= 1e11).then(|| nm.round() as Coord)
 }
 
 pub fn parse_len(s: &str) -> Option<Coord> {
@@ -40,7 +45,7 @@ pub fn parse_len(s: &str) -> Option<Coord> {
         "in" | "inch" => v * 25_400_000.0,
         _ => return None,
     };
-    Some(nm.round() as Coord)
+    whole(nm)
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -59,13 +64,14 @@ pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
+mod impedance_suggest;
 pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
 mod selmore;
 mod boardshape;
 mod planning;
-mod routeclean;
+pub(crate) mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
 pub mod contribute;
@@ -96,6 +102,7 @@ pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
+mod param_show;
 mod design;
 pub use bom_checks::{export_problems, unconfirmed_footprints};
 pub use design::{next_unit, schematic_part_params};
@@ -130,7 +137,9 @@ mod sch_more;
 mod netparams;
 mod edit2;
 pub use edit2::unannotated;
+mod imported;
 mod kicad;
+mod staged;
 mod find;
 mod labels;
 mod wire_vertex;
@@ -202,7 +211,7 @@ pub fn selection_extent(s: &Session) -> Option<coppercraft_model::geom::Rect> {
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
-        &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
+        &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &PROJECT_FONT, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
@@ -229,6 +238,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(dimension_more::all());
     v.extend(fab_table::all());
     v.extend(impedance::all());
+    v.extend(impedance_suggest::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
     v.extend(back_annotate::all());
@@ -238,6 +248,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(check::all());
     v.extend(classes::all());
     v.extend(comp_params::all());
+    v.extend(param_show::all());
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
@@ -328,23 +339,29 @@ pub(crate) fn close_parts(s: &mut Session) -> Vec<String> {
     s.editing.drain(..).map(|p| p.id).collect()
 }
 
-cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Optional `font` is \"stroke\" or a bundled TrueType family (`bold`, `italic` style it): its sheets and new board text start with it. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"name": "Demo"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String }
+        struct A { name: String, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("project.new", v)?;
+        let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
         let closed = close_parts(s);
-        s.replace(coppercraft_model::Project::new(&a.name), None);
+        let mut p = coppercraft_model::Project::new(&a.name);
+        p.font = font;
+        s.replace(p, None);
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { path: std::path::PathBuf }
+        struct A { path: std::path::PathBuf, #[serde(default, alias = "restore_old")] restore: bool }
         let a: A = params("project.open", v)?;
+        if a.restore {
+            coppercraft_model::file::restore_old(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        }
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::on_open(s, &a.path);
@@ -449,6 +466,42 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
                    "arcs": count(|k| matches!(k, pcb::Kind::Arc{..})), "vias": count(|k| matches!(k, pcb::Kind::Via(_))), "copper_layers": b.stack.copper_count()})
         }).collect();
         Ok(json!({"name": p.name, "sheets": sheets, "boards": boards, "undo": s.can_undo(), "dirty": s.dirty}))
+    });
+
+cmd!(PROJECT_FONT, "project.font", "Project Font", "Set the project's font: `font` is \"stroke\" (none) or a bundled TrueType family, with `bold` and `italic`. New sheets and boards take it, and with `documents` (default true) every sheet and board too; text with a font of its own keeps it. With nothing given it shows the current font.", edits: true,
+    example: json!({"font": "Roboto"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { font: Option<String>, bold: Option<bool>, italic: Option<bool>, documents: Option<bool> }
+        let a: A = params("project.font", v)?;
+        let font = if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
+            board::font_arg(&s.project.font, a.font.as_deref(), a.bold, a.italic)?
+        } else {
+            s.project.font.clone()
+        };
+        s.project.font = font.clone();
+        let (mut sheets, mut boards) = (0, 0);
+        if a.documents.unwrap_or(true) {
+            for sh in s.project.sheets.iter_mut() {
+                if sh.system_font.face != font {
+                    sh.system_font.face = font.clone();
+                    sheets += 1;
+                }
+            }
+            for b in s.project.boards.iter_mut() {
+                let same = b.options.as_ref().map_or_else(|| font.is_default(), |o| o.text_font == font);
+                if !same {
+                    b.options.get_or_insert_with(Default::default).text_font = font.clone();
+                    boards += 1;
+                }
+            }
+        }
+        let (name, bold, italic) = match &font {
+            pcb::TextFont::Stroke => ("stroke".to_string(), false, false),
+            pcb::TextFont::StrokeAltium => (font.label("stroke"), false, false),
+            pcb::TextFont::TrueType { family, bold, italic } => (family.clone(), *bold, *italic),
+        };
+        Ok(json!({"font": name, "bold": bold, "italic": italic, "sheets": sheets, "boards": boards}))
     });
 
 // ---- edit
@@ -814,6 +867,9 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
         let mut sheet = sch::Sheet::new(id, &a.name, sheets::file_name(&s.project, &a.name));
+        if !s.project.font.is_default() {
+            sheet.system_font.face = s.project.font.clone();
+        }
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
@@ -953,7 +1009,11 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        s.project.boards.push(pcb::Board::new(id, &a.name).into());
+        let mut b = pcb::Board::new(id, &a.name);
+        if !s.project.font.is_default() {
+            b.options.get_or_insert_with(Default::default).text_font = s.project.font.clone();
+        }
+        s.project.boards.push(b.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
 
@@ -1060,6 +1120,8 @@ mod tests {
         assert_eq!(parse_len("2.54 mm"), Some(2_540_000));
         assert_eq!(parse_len("0.1in"), Some(2_540_000));
         assert_eq!(parse_len("12"), Some(12));
+        assert_eq!((parse_len("100m"), parse_len("99999mm"), parse_len("1e300"), parse_len("NaN")), (None, Some(99_999_000_000), None, None));
+        assert!(serde_json::from_value::<Len>(json!(1e19)).is_err() && serde_json::from_value::<Len>(json!(-254_000)).is_ok());
         assert_eq!(parse_len("3 furlongs"), None);
     }
 

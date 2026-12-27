@@ -659,6 +659,7 @@ impl Shell {
     pub(super) fn panel_content(&mut self, ui: &mut egui::Ui, id: &str) {
         match id {
             "view.panel.properties" => self.properties(ui),
+            "view.panel.projects" => self.pn_projects(ui),
             "view.panel.messages" => self.messages_panel(ui),
             "view.panel.agents" => self.agents_panel(ui),
             "view.panel.log" => self.log_panel(ui),

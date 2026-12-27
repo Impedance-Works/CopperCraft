@@ -153,3 +153,131 @@ fn a_change_in_altium_is_marked_asked_about_and_loaded() {
     until(&mut s, "the mark to go", &|s| s.pn.marks.outside().is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A design with a via made here, exported to Altium's files and moved there, and what
+/// project.altium_changes says of it.
+fn ask_state(root: &Path) -> (coppercraft_engine::Session, Value) {
+    let prj = root.join("altium/L.PrjPcb");
+    let run = |s: &mut coppercraft_engine::Session, id: &str, v: Value| -> Value { s.run(id, v).unwrap() };
+    let mut made = coppercraft_engine::session();
+    run(&mut made, "project.new", json!({"name": "L"}));
+    run(&mut made, "pcb.board.add", json!({"name": "Board"}));
+    run(&mut made, "pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]}));
+    run(&mut made, "pcb.place.via", json!({"board": 0, "at": ["10mm", "30mm"], "diameter": "0.6mm", "hole": "0.3mm"}));
+    run(&mut made, "export.altium", json!({"dir": root.join("altium")}));
+    let mut s = coppercraft_engine::session();
+    s.altium_originals = Some(root.join("store"));
+    run(&mut s, "project.import_altium", json!({"path": prj}));
+    run(&mut s, "pcb.place.via", json!({"board": 0, "at": ["20mm", "30mm"], "diameter": "0.6mm", "hole": "0.3mm"}));
+    let out = root.join("out");
+    run(&mut s, "export.altium", json!({"dir": &out}));
+    for f in std::fs::read_dir(&out).unwrap().flatten() {
+        std::fs::copy(f.path(), prj.with_file_name(f.file_name())).unwrap();
+    }
+    std::fs::remove_dir_all(&out).unwrap();
+    let mut other = coppercraft_engine::session();
+    run(&mut other, "project.import_altium", json!({"path": prj}));
+    if let coppercraft_model::pcb::Kind::Via(v) = &mut other.project.boards[0].items.iter_mut().rfind(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Via(_))).unwrap().kind {
+        v.at.x += 3_000_000;
+    }
+    let edited = root.join("edited");
+    run(&mut other, "export.altium", json!({"dir": &edited}));
+    for f in std::fs::read_dir(&edited).unwrap().flatten() {
+        std::fs::copy(f.path(), prj.with_file_name(f.file_name())).unwrap();
+    }
+    std::fs::remove_dir_all(&edited).unwrap();
+    let v = run(&mut s, "project.altium_changes", json!({}));
+    (s, v)
+}
+
+/// Objects made here that may have moved in Altium show where they are here and there; each answer
+/// loads the way it says, and Cancel goes back to the first window without changing anything.
+#[test]
+fn objects_that_may_have_moved_offer_both_answers_and_each_loads_that_way() {
+    let root = std::env::temp_dir().join(format!("cc-altium-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (session, v) = ask_state(&root);
+    assert_eq!(v["state"], "changed", "{v:#}");
+    assert_eq!(v["asks"].as_array().map(Vec::len), Some(1), "{v:#}");
+    let ctx = fake::context();
+    let vias = |s: &Shell| s.session.project.boards[0].items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Via(_))).count();
+    let at = |s: &Shell, x: i64| s.session.project.boards[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Via(v) if (v.at.x - x).abs() < 10_000));
+    let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.altium_window(ui.ctx())).0;
+    // A popup draws nothing in its first frame.
+    let shown = |s: &mut Shell| {
+        frame(s, vec![]);
+        frame(s, vec![])
+    };
+    let until = |s: &mut Shell, what: &str, ok: &dyn Fn(&Shell) -> bool| {
+        let start = Instant::now();
+        while !ok(s) {
+            assert!(start.elapsed() < Duration::from_secs(60), "waited too long for {what}");
+            frame(s, vec![]);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let press = |s: &mut Shell, text: &str| {
+        frame(s, vec![]);
+        let at = frame(s, vec![]).iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center();
+        let mut released = false;
+        for events in fake::click(at) {
+            released |= events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. }));
+            let seen = frame(s, events);
+            assert!(released || seen.iter().any(|t| t.0 == text), "the message went away under the mouse");
+        }
+    };
+    let open = |session: &coppercraft_engine::Session| {
+        let mut s = Shell::new(&ctx, None);
+        s.session = session.clone();
+        s.altium.link = s.session.project.altium.clone();
+        s.altium.ask = Some(v.clone());
+        s
+    };
+    let mut s = open(&session);
+    let text = shown(&mut s);
+    assert!(text.iter().any(|t| t.0 == "Load And Keep My Changes"), "{text:?}");
+    press(&mut s, "Load And Keep My Changes");
+    until(&mut s, "the question", &|s| s.altium.moved);
+    let text = shown(&mut s);
+    for wanted in [
+        "Load Changes From Altium", "Keeping the changes made here", "Was your last export copied over the Altium files before they were changed there?",
+        "This object was made here and is in a different place in Altium's files.", "Object", "Here", "In Altium", "Via", "(20.0, 30.0) mm",
+        "(23.0, 30.0) mm", "Yes, They Moved", "No, Keep Both", "Cancel", "Undo takes the whole load back.",
+    ] {
+        assert!(text.iter().any(|t| t.0.contains(wanted)), "no `{wanted}` in {text:?}");
+    }
+    press(&mut s, "Cancel");
+    until(&mut s, "the first window", &|s| !s.altium.moved && s.altium.ask.is_some());
+    let text = shown(&mut s);
+    assert!(text.iter().any(|t| t.0 == "Load And Keep My Changes"), "{text:?}");
+    assert!(vias(&s) == 2 && at(&s, 20_000_000), "nothing loaded");
+    for (answer, want, keeps_mine) in [("Yes, They Moved", 2, false), ("No, Keep Both", 3, true)] {
+        let mut s = open(&session);
+        press(&mut s, "Load And Keep My Changes");
+        until(&mut s, "the question", &|s| s.altium.moved);
+        press(&mut s, answer);
+        until(&mut s, "the load", &|s| !s.job_running() && s.altium.ask.is_none() && vias(s) == want && at(s, 23_000_000));
+        assert_eq!((vias(&s), at(&s, 20_000_000)), (want, keeps_mine), "{answer}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The question explains each answer, and can be closed without the note about saving over Altium.
+#[test]
+fn the_question_explains_both_answers_without_the_old_foot() {
+    let ctx = fake::context();
+    let mut s = Shell::new(&ctx, None);
+    s.altium.link = s.session.project.altium.clone();
+    s.altium.ask = Some(json!({"state": "changed", "asks": [{"object": "Via", "here": "(20.0, 30.0) mm", "there": "(23.0, 30.0) mm"}]}));
+    s.altium.moved = true;
+    let frame = |s: &mut Shell| fake::pass(&ctx, vec![], |ui| s.altium_window(ui.ctx())).0;
+    frame(&mut s);
+    let text = frame(&mut s);
+    for wanted in [
+        "Yes, I copied it over", "Altium's place is taken. The object is there once.",
+        "No, I did not", "Both are kept: the one made here and the one in Altium's files.",
+    ] {
+        assert!(text.iter().any(|t| t.0.contains(wanted)), "no `{wanted}` in {text:?}");
+    }
+    assert!(!text.iter().any(|t| t.0.contains("not available yet")), "{text:?}");
+}

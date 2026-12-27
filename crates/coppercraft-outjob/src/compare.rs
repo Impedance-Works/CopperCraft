@@ -1,7 +1,7 @@
 //! Comparing two sets of output files (ours and a reference, for example Altium's own): PDF
 //! pages as pixels, Gerber and drill files as shapes, attributes and apertures, BOM and
 //! pick-and-place CSV as rows, netlists as nets. A report holds only counts and pass/fail, never
-//! names, values or pictures from the files, so it is safe to run on a customer corpus.
+//! names, values or pictures from the files, so it is safe to run on private test designs.
 
 use coppercraft_gerber::read::{Geom, Kind, Layer, Obj, X2, read_text_with_x2};
 use i_overlay::core::fill_rule::FillRule;

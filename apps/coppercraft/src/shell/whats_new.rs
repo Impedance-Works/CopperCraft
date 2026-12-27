@@ -1,16 +1,15 @@
 //! What's New: the card on Home and the window that goes through a release a step at a time, a
-//! picture per headline and the things to check last (#1148). The texts are release-notes.toml.
+//! picture per headline (#1148). The texts are release-notes.toml.
 //! The window opens by itself once after an update, when the release has pictures; one without is a
-//! single plain page. Skipping it loses nothing: the amber line on Home opens the things to check,
-//! which are those of every release since the version before the update.
+//! single plain page.
 
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::home::{Act, COPPER, heading, load_picture, wrapped};
-use super::release_notes::{self, IMPORTED, Item, News, Release};
+use super::release_notes::{self, Item, Release};
 use super::{Shell, prefs, updates};
-use egui::{Align2, Color32, FontId, Frame, Key, Label, Margin, Modifiers, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+use egui::{Frame, Key, Label, Margin, Modifiers, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
-/// The features a release without pictures shows on Home.
+/// The items a release without pictures shows on Home.
 const FEW: usize = 3;
 /// A picture is this many times as wide as it is high.
 const SHAPE: f32 = 2.5;
@@ -20,14 +19,14 @@ const ROUND: f32 = 8.0;
 macro_rules! pictures {
     ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../assets/whats-new/", $name, ".png")) as &[u8])),*] };
 }
-const PICTURES: [(&str, &[u8]); 8] = pictures!("rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
+const PICTURES: [(&str, &[u8]); 12] = pictures!("kicad-open", "layer-stack", "routing-panel", "export-window", "rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
 
 #[derive(Default)]
 pub struct State {
     /// The release shown, and at which step.
-    pub(super) open: Option<(News, usize)>,
+    pub(super) open: Option<(&'static Release, usize)>,
     /// To show after an update, once nothing is in its way.
-    due: Option<News>,
+    due: Option<&'static Release>,
     pictures: Vec<Option<TextureHandle>>,
 }
 
@@ -41,8 +40,9 @@ impl State {
     }
 }
 
-fn things(n: usize) -> String {
-    format!("{n} thing{} to check", if n == 1 { "" } else { "s" })
+/// How many steps `release` has: one per headline, or one plain page.
+fn steps(release: &Release) -> usize {
+    release.headlines().len().max(1)
 }
 
 /// `title` inside a sentence: "Better dragging" is "better dragging", "PDF" stays.
@@ -54,23 +54,10 @@ fn inside(title: &str) -> String {
     }
 }
 
-/// What to check as text, to paste in a mail or a list.
-fn list(news: &News) -> String {
-    let group = |(topic, items): (&str, Vec<&Item>)| format!("\n{topic}\n{}", items.iter().map(|i| format!("- {}: {}\n", i.title, i.about)).collect::<String>());
-    format!("CopperCraft {}: {} before you order\n{}", news.running, things(news.checks.len()), news.groups().into_iter().map(group).collect::<String>())
-}
-
-/// The notes of the running version, and whether they are its own.
-fn this_version() -> Option<(News, bool)> {
-    let version = crate::version_label();
-    let (release, exact) = release_notes::for_version(&version)?;
-    Some((News::new(release_notes::all(), release, prefs::get().notes_from.as_deref(), &version), exact))
-}
-
 /// Which version was used before this start: the one whose notes were seen, else the one an update
 /// started from whose window never opened, else the one that `ran`. Versions before 0.2.0 noted none
 /// of these but left recent projects or settings (`used`): those are an empty one. None on a new install.
-fn last_ran(p: &prefs::Prefs, ran: Option<&str>, used: bool) -> Option<String> {
+pub(super) fn last_ran(p: &prefs::Prefs, ran: Option<&str>, used: bool) -> Option<String> {
     let seen = Some(p.notes_seen.clone()).filter(|v| !v.is_empty());
     seen.or_else(|| p.notes_from.clone()).or_else(|| ran.map(|v| v.trim().to_string())).or_else(|| used.then(String::new))
 }
@@ -84,6 +71,7 @@ impl Shell {
         }
         let ran = updates::version_file().and_then(|f| std::fs::read_to_string(f).ok());
         let last = last_ran(&prefs::get(), ran.as_deref(), self.home.used);
+        self.set_up_after_start(last.is_none());
         self.whats_new_due(release_notes::all(), last.as_deref(), &crate::version_label());
     }
 
@@ -96,7 +84,7 @@ impl Shell {
         {
             self.messages.push(e);
         }
-        self.whats_new.due = last.and_then(|last| Some(News::new(all, release_notes::to_show(all, last, version)?, Some(last), version)));
+        self.whats_new.due = last.and_then(|last| release_notes::to_show(all, last, version));
         if self.whats_new.due.is_none() {
             self.whats_new_seen(version);
         }
@@ -109,28 +97,24 @@ impl Shell {
         }
     }
 
-    /// Help > Release Notes and the card on Home: the notes of this version from the start, or what to check in it.
-    pub(super) fn whats_new_show(&mut self, checks: bool) {
-        self.whats_new.open = this_version().map(|(n, _)| {
-            let step = if checks { n.steps() - 1 } else { 0 };
-            (n, step)
-        });
+    /// Help > Release Notes and the card on Home: the notes of this version from the start.
+    pub(super) fn whats_new_show(&mut self) {
+        self.whats_new.open = release_notes::for_version(&crate::version_label()).map(|(r, _)| (r, 0));
     }
 
     /// Each frame, before the keys go to the document.
     pub(super) fn whats_new_window(&mut self, ctx: &egui::Context) {
-        if self.rec.waits() || self.altium.asks() {
+        if self.rec.waits() || self.altium.asks() || self.set_up.open.is_some() {
             return;
         }
         if self.whats_new.due.is_some() && self.rec.started && !self.job_running() {
-            self.whats_new.open = self.whats_new.due.take().map(|n| (n, 0));
+            self.whats_new.open = self.whats_new.due.take().map(|r| (r, 0));
             // The window says it.
             self.updates.cards.updated = None;
             self.whats_new_seen(&crate::version_label());
         }
-        let Some((news, step)) = self.whats_new.open.clone() else { return };
-        let release = news.release;
-        let (heads, steps, checks) = (release.headlines(), news.steps(), news.checks.len());
+        let Some((release, step)) = self.whats_new.open else { return };
+        let (heads, steps) = (release.headlines(), steps(release));
         let picture = heads.get(step).and_then(|i| self.whats_new.picture(ctx, i));
         let (plain, last) = (heads.is_empty(), step + 1 == steps);
         let (title, subtitle, size) = match plain {
@@ -144,39 +128,28 @@ impl Shell {
             Part::Body => match heads.get(step) {
                 Some(item) => headline(ui, item, picture.as_ref()),
                 None => _ = Frame::NONE.inner_margin(Margin::symmetric(28, 18)).show(ui, |ui| {
-                    // First, so the amber line on Home opens it in sight.
-                    if checks > 0 {
-                        to_check(ui, &news);
-                        ui.add_space(12.0);
-                    }
                     if plain {
-                        release.features().for_each(|i| entry(ui, i));
+                        release.items.iter().for_each(|i| entry(ui, i));
                     }
                 }),
             },
             Part::Buttons => {
-                let label = match (last, step + 2 == steps && checks > 0) {
-                    (true, _) => if plain { "Close".into() } else { "Done".into() },
-                    (_, true) => format!("Next: {checks} Thing{} to Check", if checks == 1 { "" } else { "s" }),
-                    _ => "Next".to_string(),
-                };
+                let label = if last { if plain { "Close".into() } else { "Done".into() } } else { "Next".to_string() };
                 if main_button(ui, &label, true).clicked() {
                     if last { close = true } else { next = true }
                 }
                 back |= step > 0 && button(ui, "Back").clicked();
                 if !last {
                     close |= button(ui, "Skip").clicked();
-                } else if checks > 0 && button(ui, "Copy the List").clicked() {
-                    ui.ctx().copy_text(list(&news));
                 }
             }
-            Part::Status if plain => _ = ui.label(if checks == 0 { "Nothing to check in this version.".into() } else { format!("{} before you order", things(checks)) }),
-            Part::Status => go = dots(ui, step, steps, checks > 0),
+            Part::Status if plain => {}
+            Part::Status => go = dots(ui, step, steps),
         });
         close |= shown.close || (shown.enter && last);
         next |= shown.enter;
         let to = go.unwrap_or(if next && !last { step + 1 } else if back { step.saturating_sub(1) } else { step });
-        self.whats_new.open = (!close).then_some((news, to));
+        self.whats_new.open = (!close).then_some((release, to));
         if close || to != step {
             ctx.request_repaint();
         }
@@ -186,12 +159,12 @@ impl Shell {
     pub(super) fn home_news(&mut self, ui: &mut Ui, w: f32) -> Option<Act> {
         let t = solidcraft_theme::Tokens::get();
         let version = crate::version_label();
-        let Some((news, exact)) = this_version() else {
+        let Some((release, exact)) = release_notes::for_version(&version) else {
             heading(ui, "What's new");
             ui.label(RichText::new("No release notes are bundled with this build.").color(t.file_dim));
             return None;
         };
-        let (all, release) = (self.home.all_notes, news.release);
+        let all = self.home.all_notes;
         heading(ui, &if all { "Release notes".to_string() } else { format!("What's new in Version {}", release.version) });
         let picture = release.headlines().first().filter(|_| !all).and_then(|i| self.whats_new.picture(ui.ctx(), i));
         let mut act = None;
@@ -208,7 +181,7 @@ impl Shell {
                 if all {
                     every_release(ui);
                 } else {
-                    act = card(ui, &news);
+                    act = card(ui, release);
                 }
                 if !exact && !all {
                     ui.add_space(8.0);
@@ -245,8 +218,7 @@ fn headline(ui: &mut Ui, item: &Item, picture: Option<&TextureHandle>) {
     });
 }
 
-/// A title and its text, which is never cut short: it can end in what to do before ordering a
-/// board. A check has an amber edge.
+/// A title and its text, which is never cut short.
 fn entry(ui: &mut Ui, item: &Item) {
     let t = solidcraft_theme::Tokens::get();
     let (w, indent) = (ui.available_width(), 14.0);
@@ -254,43 +226,21 @@ fn entry(ui: &mut Ui, item: &Item) {
     let body = wrapped(ui, &item.about, 13.0, t.text_dim, w - indent, usize::MAX);
     let (r, _) = ui.allocate_exact_size(vec2(w, head.size().y + 3.0 + body.size().y + 6.0), Sense::hover());
     let edge = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(3.0, r.height() - 6.0));
-    ui.painter().rect_filled(edge, 1.5, if item.check { t.warning } else { COPPER });
+    ui.painter().rect_filled(edge, 1.5, COPPER);
     let below = head.size().y + 3.0;
     ui.painter().galley(r.min + vec2(indent, 0.0), head, t.text);
     ui.painter().galley(r.min + vec2(indent, below), body, t.text_dim);
 }
 
-fn mark(ui: &Ui, at: egui::Pos2, r: f32) {
-    let t = solidcraft_theme::Tokens::get();
-    ui.painter().circle_filled(at, r, t.warning);
-    ui.painter().text(at, Align2::CENTER_CENTER, "!", FontId::proportional(r * 1.6), t.file_background);
-}
-
-/// Everything to check, in full.
-fn to_check(ui: &mut Ui, news: &News) {
-    let t = solidcraft_theme::Tokens::get();
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::hover());
-        mark(ui, r.center(), 13.0);
-        ui.label(RichText::new(format!("{} before you order", things(news.checks.len()))).size(22.0).color(t.warning));
-    });
-    ui.label(RichText::new("Some can give a wrong board. This list stays on Home and in Help > Release Notes.").color(t.text_dim));
-    for (topic, items) in news.groups() {
-        ui.add_space(8.0);
-        ui.label(RichText::new(format!("{topic}  ·  {}", items.len())).size(13.0).strong().color(t.warning));
-        items.iter().for_each(|i| entry(ui, i));
-    }
-}
-
-/// The steps as dots, the current one wide and the one with the checks amber. Returns the one clicked.
-fn dots(ui: &mut Ui, step: usize, steps: usize, checks: bool) -> Option<usize> {
+/// The steps as dots, the current one wide. Returns the one clicked.
+fn dots(ui: &mut Ui, step: usize, steps: usize) -> Option<usize> {
     let t = solidcraft_theme::Tokens::get();
     let mut go = None;
     ui.spacing_mut().item_spacing.x = 2.0;
     for i in 0..steps {
         let w = if i == step { 22.0 } else { 8.0 };
         let (r, resp) = ui.allocate_exact_size(vec2(w + 6.0, 20.0), Sense::click());
-        let ink = if checks && i + 1 == steps { t.warning } else if i == step { t.accent } else { t.text_dim.gamma_multiply(0.6) };
+        let ink = if i == step { t.accent } else { t.text_dim.gamma_multiply(0.6) };
         ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(w, 8.0)), 4.0, ink);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             go = Some(i);
@@ -301,17 +251,16 @@ fn dots(ui: &mut Ui, step: usize, steps: usize, checks: bool) -> Option<usize> {
     go
 }
 
-/// The card: what the release is about, what to check, and the way to the rest.
-fn card(ui: &mut Ui, news: &News) -> Option<Act> {
-    let release = news.release;
+/// The card: what the release is about, and the way to the rest.
+fn card(ui: &mut Ui, release: &Release) -> Option<Act> {
     let t = solidcraft_theme::Tokens::get();
     let mut act = None;
-    let (heads, n) = (release.headlines(), release.features().count());
+    let (heads, n) = (release.headlines(), release.items.len());
     let more = |shown: usize| if n > shown { format!(" and {} more", n - shown) } else { String::new() };
     if heads.is_empty() {
         ui.label(RichText::new(&release.title).size(15.0).color(COPPER));
         ui.add_space(8.0);
-        for i in release.features().take(FEW) {
+        for i in release.items.iter().take(FEW) {
             let title = wrapped(ui, &i.title, 13.5, t.text, ui.available_width() - 24.0, 2);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), title.size().y + 7.0), Sense::hover());
             let tick = [(0.0, 9.0), (4.0, 13.0), (12.0, 4.0)].map(|(x, y)| r.min + vec2(x, y));
@@ -327,43 +276,17 @@ fn card(ui: &mut Ui, news: &News) -> Option<Act> {
         let names: Vec<String> = heads.iter().take(2).enumerate().map(|(i, h)| if i == 0 { h.title.clone() } else { inside(&h.title) }).collect();
         ui.add(Label::new(RichText::new(format!("{}{}", names.join(", "), more(names.len()))).size(13.0).color(t.file_dim)).wrap());
     }
-    if !news.checks.is_empty() {
-        ui.add_space(12.0);
-        if amber_line(ui, news) {
-            act = Some(Act::News { checks: true });
-        }
-    }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         if if heads.is_empty() { ui.link("See the notes").clicked() } else { main_button(ui, "See What's New", true).clicked() } {
-            act = Some(Act::News { checks: false });
+            act = Some(Act::News);
         }
         if ui.link("All release notes").clicked() {
             act = Some(Act::Notes);
         }
     });
     act
-}
-
-/// How much there is to check, on Home until the next release. True when clicked.
-fn amber_line(ui: &mut Ui, news: &News) -> bool {
-    let t = solidcraft_theme::Tokens::get();
-    let imported = news.checks.iter().filter(|i| i.topic == IMPORTED).count();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if imported > 0 { 50.0 } else { 36.0 }), Sense::click());
-    let label = format!("{} before you order", things(news.checks.len()));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    let p = ui.painter();
-    p.rect_filled(r, 7.0, t.file_surface.lerp_to_gamma(t.warning, if resp.hovered() { 0.28 } else { 0.18 }));
-    mark(ui, pos2(r.left() + 22.0, r.center().y), 10.0);
-    let at = |y: f32, text: String, size: f32, ink: Color32| _ = p.text(pos2(r.left() + 42.0, y), Align2::LEFT_CENTER, text, FontId::proportional(size), ink);
-    at(if imported > 0 { r.top() + 17.0 } else { r.center().y }, label, 14.0, t.warning);
-    if imported > 0 {
-        at(r.top() + 35.0, format!("{imported} {} about {}", if imported == 1 { "is" } else { "are" }, inside(IMPORTED)), 12.5, t.text);
-    }
-    let c = pos2(r.right() - 18.0, r.center().y);
-    p.line(vec![c + vec2(-3.0, -5.0), c + vec2(2.0, 0.0), c + vec2(-3.0, 5.0)], Stroke::new(1.6, t.warning));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// Every entry of every release, by topic.
@@ -377,13 +300,11 @@ fn every_release(ui: &mut Ui) {
         }
         ui.label(RichText::new(format!("Version {}", release.version)).size(13.5).strong().color(t.text));
         ui.label(RichText::new(format!("{}  ·  {}", release.title, release.date)).size(12.0).color(COPPER));
-        for checks in [true, false] {
-            for (topic, items) in release.groups(checks) {
-                ui.add_space(8.0);
-                ui.label(RichText::new(topic).size(12.0).strong().color(if checks { t.warning } else { t.file_dim }));
-                ui.add_space(4.0);
-                items.iter().for_each(|i| entry(ui, i));
-            }
+        for (topic, items) in release.groups() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(topic).size(12.0).strong().color(t.file_dim));
+            ui.add_space(4.0);
+            items.iter().for_each(|i| entry(ui, i));
         }
         ui.add_space(8.0);
     }

@@ -63,7 +63,7 @@ fn item(board: &Board, i: &pcb::Item, owner: Option<&pcb::Component>) -> String 
 pub fn describe(board: &Board, r: &ItemRef) -> String {
     match r {
         ItemRef::Item(id) => board.items.iter().find(|i| i.id == *id).map(|i| item(board, i, None)).unwrap_or_else(|| r.to_string()),
-        ItemRef::Pad { designator, pad } => format!("Pad {designator}-{pad}"),
+        ItemRef::Pad { designator, pad } => if pad.is_empty() { format!("A pad of {designator} that has no number") } else { format!("Pad {designator}-{pad}") },
         ItemRef::Part { designator, id } => board.components.iter().find(|c| &c.designator == designator).and_then(|c| c.footprint.items.iter().find(|i| i.id == *id).map(|i| item(board, i, Some(c)))).unwrap_or_else(|| designator.clone()),
     }
 }
@@ -99,4 +99,21 @@ fn replace_word(text: &str, from: &str, to: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_with_a_number_is_named_by_number() {
+        let board = Board::default();
+        assert_eq!(describe(&board, &ItemRef::Pad { designator: "J1".into(), pad: "2".into() }), "Pad J1-2");
+    }
+
+    #[test]
+    fn pad_with_no_number_says_so() {
+        let board = Board::default();
+        assert_eq!(describe(&board, &ItemRef::Pad { designator: "J1".into(), pad: String::new() }), "A pad of J1 that has no number");
+    }
 }

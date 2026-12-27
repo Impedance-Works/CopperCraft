@@ -928,6 +928,8 @@ impl Shell {
             }
         };
         let st = &mut self.st;
+        // Drawn under the grid: a sentence in its first column would push the boxes off the panel.
+        let mut hint = String::new();
         egui::Grid::new("sch_tool_props").num_columns(2).show(ui, |ui| {
             let io = |ui: &mut Ui, id: &str, v: &mut usize| {
                 egui::ComboBox::from_id_salt(id).selected_text(IOS[*v]).show_ui(ui, |ui| {
@@ -974,13 +976,13 @@ impl Shell {
                     ui.text_edit_singleline(&mut st.text).on_hover_text("The sheet gets this parameter and the text shows its value");
                 }
                 Tool::Bus { .. } => {
-                    ui.weak("Click corners, right click to finish. Name it with a net label like D[0..7]");
+                    hint = "Click corners, right click to finish. Name it with a net label like D[0..7]".into();
                 }
                 Tool::SignalHarness { .. } => {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut st.harness_name);
                     ui.end_row();
-                    ui.weak("Click corners from one harness connector's exit square to another's, right click to finish");
+                    hint = "Click corners from one harness connector's exit square to another's, right click to finish".into();
                 }
                 Tool::HarnessConnector => {
                     ui.label("Harness type");
@@ -1000,10 +1002,10 @@ impl Shell {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut st.harness_entry);
                     ui.end_row();
-                    ui.weak("Click inside a harness connector, at the height of the new entry");
+                    hint = "Click inside a harness connector, at the height of the new entry".into();
                 }
                 Tool::NoErc { specific: false } => {
-                    ui.weak("Click a pin end or blanket edge");
+                    hint = "Click a pin end or blanket edge".into();
                 }
                 Tool::NoErc { specific: true } => {
                     ui.label("Violation");
@@ -1015,10 +1017,10 @@ impl Shell {
                             }
                         });
                     ui.end_row();
-                    ui.weak("Click a pin, sheet entry or blanket edge");
+                    hint = "Click a pin, sheet entry or blanket edge".into();
                 }
                 Tool::Area { kind, first } => {
-                    ui.weak(match (AREAS[kind].2, first.is_some()) {
+                    hint = String::from(match (AREAS[kind].2, first.is_some()) {
                         ("click", _) => "Click objects to pick them; Esc ends",
                         ("line", false) => "Click where the line starts",
                         ("line", true) => "Click where the line ends",
@@ -1027,13 +1029,13 @@ impl Shell {
                     });
                 }
                 Tool::Graphic { first, .. } => {
-                    ui.weak(if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" });
+                    hint = (if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" }).into();
                 }
                 Tool::BreakWire => {
-                    ui.weak(break_wire::hint());
+                    hint = break_wire::hint();
                 }
                 Tool::SheetFrom { path, .. } => {
-                    ui.weak(format!("Click where the top left corner of the sheet symbol for {path} goes"));
+                    hint = format!("Click where the top left corner of the sheet symbol for {path} goes");
                 }
                 Tool::Draw { kind, .. } => {
                     let id = DRAWS[kind].0;
@@ -1082,7 +1084,7 @@ impl Shell {
                         ui.text_edit_singleline(&mut st.pset_class);
                         ui.end_row();
                     }
-                    ui.weak(match DRAWS[kind].2 {
+                    hint = String::from(match DRAWS[kind].2 {
                         0 => "Click points, right click to finish (a Bezier takes 4, 7, 10... points)",
                         1 if id.ends_with("off_sheet_connector") => "Click where the connector goes: same-named connectors on any sheet are one net",
                         1 if id.ends_with("differential_pair") => "Place on a wire or the perimeter of a blanket",
@@ -1125,7 +1127,7 @@ impl Shell {
                     }
                     array::increment_ui(ui, "paste_array_direction", &mut st.increment, &mut st.direction);
                     if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
-                        ui.weak("Click where the first copy goes");
+                        hint = "Click where the first copy goes".into();
                     } else {
                         ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Use up to {PASTE_ARRAY_LIMIT} copies in total"));
                     }
@@ -1133,6 +1135,9 @@ impl Shell {
             }
             ui.end_row();
         });
+        if !hint.is_empty() {
+            super::prop_rows::note(ui, &hint);
+        }
         ui.add_space(8.0);
         true
     }
@@ -1208,9 +1213,10 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn active_bar_text_frame_and_note_start_their_drawing_tools() {
-        use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
         for (command, name) in [("sch.place.text_frame", "Text Frame"), ("sch.place.note", "Note")] {
@@ -1455,5 +1461,27 @@ mod tests {
         assert_eq!(super::next_name("D009"), "D010");
         assert_eq!(super::next_name("N18446744073709551615"), "N18446744073709551616");
         assert_eq!(super::next_name("N999999999999999999999"), "N1000000000000000000000");
+    }
+
+    /// A long hint once stretched the first column and pushed the boxes off the panel.
+    #[test]
+    fn every_drawing_tool_fits_a_narrow_panel() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        for (kind, d) in DRAWS.iter().enumerate() {
+            shell.st.tool = Some(Tool::Draw { kind, points: vec![] });
+            let mut used = 0.0;
+            for _ in 0..3 {
+                let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    used = ui.scope(|ui| {
+                        ui.set_max_width(300.0);
+                        assert!(shell.sch_tool_props(ui));
+                    }).response.rect.width();
+                });
+                frame.textures_delta.clear();
+            }
+            assert!(used <= 301.0, "{} is {used} wide", d.1);
+        }
     }
 }

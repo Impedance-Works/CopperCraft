@@ -1,6 +1,5 @@
 //! PCB Filter and SCH Filter, one design: a query, what is done with the objects it matches and
 //! with the others, examples, and the queries kept and used before.
-//! Doc: https://www.altium.com/documentation/altium-designer/pcb/filter-panel
 
 use crate::shell::panel_parts::{CONTROL, button, empty, field, fold, list, main_button, rule, section};
 use crate::shell::panel_rows::{NOTE, ROW, Row, TEXT, line_text};

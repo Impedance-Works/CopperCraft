@@ -180,8 +180,9 @@ fn shapes(p: &Project) -> Vec<(Id, String)> {
 /// Add the new objects of the export that `theirs` comes from to `base`, which then has what Altium
 /// was given. `same` gives each object of `theirs` its id in `base`. `from` says whether `theirs`
 /// comes from the last export, for when that cannot be told. The ids of the objects for which it
-/// must be told are returned: exported, not where they were, and one like them is elsewhere.
-pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> (HashMap<u64, u64>, Vec<Id>) {
+/// must be told are returned, each with the id of the like of it in `theirs`: exported, not where
+/// they were, and one like them is elsewhere.
+pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut Project, theirs: &Project, same: impl Fn(&Project) -> HashMap<u64, u64>, next: &mut u64) -> (HashMap<u64, u64>, Vec<(Id, Id)>) {
     let mut ids = same(base);
     let Some(read) = all.iter().map(|e| e.project(next)).collect::<Option<Vec<Project>>>().filter(|r| !r.is_empty()) else { return (ids, vec![]) };
     let last = all.len() - 1;
@@ -217,8 +218,16 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
         let there: HashSet<u64> = found(&read[last], base, &ids).values().copied().collect();
         let mut here = HashSet::new();
         each_id(&mut ours.clone(), &mut |i| { here.insert(i.0); });
-        let new: HashSet<String> = shapes(theirs).into_iter().filter(|(i, _)| !ids.contains_key(&i.0)).map(|(_, s)| s).collect();
-        asks.extend(shapes(&read[last]).into_iter().filter(|(i, s)| here.contains(&i.0) && !told.contains(&i.0) && !there.contains(&i.0) && new.contains(s)).map(|(i, _)| i));
+        let mut new: HashMap<String, Vec<Id>> = HashMap::new();
+        for (i, s) in shapes(theirs).into_iter().filter(|(i, _)| !ids.contains_key(&i.0)) {
+            new.entry(s).or_default().push(i);
+        }
+        for (i, s) in shapes(&read[last]) {
+            if here.contains(&i.0) && !told.contains(&i.0) && !there.contains(&i.0) && let Some(like) = new.get_mut(&s) {
+                // Each gets one of its own, as long as there are enough.
+                asks.push((i, if like.len() > 1 { like.remove(0) } else { like[0] }));
+            }
+        }
     }
     (ids, asks)
 }

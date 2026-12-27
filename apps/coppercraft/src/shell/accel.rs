@@ -178,5 +178,42 @@ mod tests {
         assert!(made.len() > 200, "menu paths make chords: {}", made.len());
         assert!(!made.iter().any(|b| b.command == "sch.place.wire"), "the keymap's own chord is not repeated");
     }
+
+    /// Design > Board Shape opens with S and its rows keep Altium's letters, without taking D,R or D,K.
+    #[test]
+    fn board_shape_opens_with_s_and_keeps_altiums_row_letters() {
+        use coppercraft_keymap::{ChordState, Outcome};
+        let map = Keymap::from_toml(super::super::keys::ALTIUM).unwrap();
+        let mut ui = super::super::outline::Ui::load();
+        assign(&mut ui.pcb_menus, &map, Context::Pcb);
+        let design = ui.pcb_menus.iter().find(|n| n.label == "Design").unwrap();
+        let letter = |n: &Node| n.label.chars().nth(n.accel.expect("a letter")).unwrap().to_ascii_uppercase();
+        let s_rows: Vec<_> = design.children.iter().filter(|n| !n.separator && n.accel.is_some_and(|a| n.label.chars().nth(a).is_some_and(|c| c.eq_ignore_ascii_case(&'S')))).map(|n| n.label.as_str()).collect();
+        assert_eq!(s_rows, ["Board Shape"]);
+        let board = design.children.iter().find(|n| n.label == "Board Shape").unwrap();
+        assert_eq!(letter(board), 'S');
+        let mut chord = ChordState::default();
+        for (label, want, command) in [
+            ("Redefine Board Shape", 'R', "pcb.design.board_shape.redefine_board_shape"),
+            ("Edit Board Shape", 'E', "pcb.design.board_shape.edit_board_shape"),
+            ("Define from Selected Objects", 'D', "pcb.design.board_shape.define_from_selected_objects"),
+            ("Define from 3D Body", 'B', "pcb.design.board_shape.define_from_3d_body"),
+            ("Move Board Vertices", 'V', "pcb.design.board_shape.move_board_vertices"),
+            ("Create Primitives From Board Shape", 'P', "pcb.design.board_shape.create_primitives_from_board_shape"),
+            ("Move Board Shape", 'M', "pcb.design.board_shape.move_board_shape"),
+            ("Define Split Line", 'L', "pcb.design.board_shape.define_split_line"),
+            ("Auto-Position Sheet", 'A', "pcb.design.board_shape.auto_position_sheet"),
+        ] {
+            let row = board.children.iter().find(|n| n.label == label).unwrap_or_else(|| panic!("{label} is not in Board Shape"));
+            assert_eq!(letter(row), want, "{label}");
+            assert!(matches!(chord.press(&map, "D".parse().unwrap(), Context::Pcb), Outcome::Pending(_)));
+            assert!(matches!(chord.press(&map, "S".parse().unwrap(), Context::Pcb), Outcome::Pending(_)));
+            assert_eq!(chord.press(&map, want.to_string().parse().unwrap(), Context::Pcb), Outcome::Command(command.into()), "D,S,{want}");
+        }
+        for (second, command) in [("R", "pcb.rules"), ("K", "pcb.layer_stack")] {
+            assert!(matches!(chord.press(&map, "D".parse().unwrap(), Context::Pcb), Outcome::Pending(_)));
+            assert_eq!(chord.press(&map, second.parse().unwrap(), Context::Pcb), Outcome::Command(command.into()), "D,{second}");
+        }
+    }
 }
 

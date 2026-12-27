@@ -6,10 +6,14 @@
 //! `(x, page_height - y)`. Boards keep their own origin and only flip Y.
 
 pub mod import;
+pub mod project;
 pub mod sexpr;
 
 mod dru;
 mod exact;
+mod fields;
+mod labels;
+pub use labels::kicad_names;
 mod layers;
 pub mod models;
 mod netdiff;
@@ -106,10 +110,10 @@ fn pictures_left_out(project: &Project) -> Vec<String> {
 
 /// Each board's rules file, and for each board after the first a project of its own to carry its
 /// net classes and rules.
-fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut Files) -> Result<(), Error> {
+fn board_rules(project: &Project, dir: &Path, stems: &[String], names: &HashMap<String, String>, files: &mut Files) -> Result<(), Error> {
     let write = |p: &Path, text: &str| std::fs::write(p, text).map_err(|source| Error::Io { path: p.to_path_buf(), source });
     for (bi, b) in project.boards.iter().enumerate() {
-        let (bstem, d) = (&stems[bi], dru::build(b));
+        let (bstem, d) = (&stems[bi], dru::build(b, names));
         let rules = (d.text.lines().count() > 1).then(|| dir.join(format!("{bstem}.kicad_dru")));
         if let Some(p) = &rules {
             write(p, &d.text)?;
@@ -121,12 +125,71 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut File
         let who = if b.name.is_empty() { format!("board {}", bi + 1) } else { format!("board {}", b.name) };
         files.unmapped_rules.extend(d.unmapped.iter().map(|r| format!("{who}: {r}")));
         let p = dir.join(format!("{bstem}.kicad_pro"));
-        write(&p, &(serde_json::to_string_pretty(&pro::project_json(project, bi, &format!("{bstem}.kicad_pro")))? + "\n"))?;
+        write(&p, &(serde_json::to_string_pretty(&pro::project_json(project, bi, &format!("{bstem}.kicad_pro"), names))? + "\n"))?;
         files.board_projects.push(p);
         files.board_projects.extend(rules);
         files.warnings.push(format!("{who} is written as {bstem}.kicad_pcb with a project of its own, {bstem}.kicad_pro, for its net classes and rules (KiCad has one board to a project): open that project to work on it; it has no schematic"));
     }
     Ok(())
+}
+
+/// The names KiCad calls the project's nets by, where they differ from ours: the plain labels'
+/// sheet path, with its escapes, for the board, its net classes and its rules.
+pub fn kicad_net_names(project: &Project) -> HashMap<String, String> {
+    let project = &*coppercraft_connect::spelling::one_way(project);
+    let project = &*coppercraft_connect::top::under(project);
+    Sheets::draw(project, "project", "project", &HashMap::new()).names
+}
+
+/// The sheets of a project as they are written.
+struct Sheets<'a> {
+    plan: sch::Plan<'a>,
+    /// Each file's name and text.
+    files: Vec<(String, String)>,
+    symlib: symbols::SymLib,
+    /// Where each part is in the hierarchy, by its unique id and by its designator.
+    paths: HashMap<String, String>,
+    refs: HashMap<String, String>,
+    /// KiCad's name for each net it calls something else.
+    names: HashMap<String, String>,
+}
+
+impl<'a> Sheets<'a> {
+    fn draw(project: &'a Project, name: &str, nick: &str, fp_names: &HashMap<String, String>) -> Sheets<'a> {
+        let plan = sch::plan(project, name);
+        let nets = coppercraft_connect::netlist_of(&plan.design);
+        let entangled = labels::entangled(&plan.design, &nets);
+        let plain = labels::plain_names(&plan.design, &entangled);
+        let mut names = labels::kicad_names(&plan.design, &nets);
+        let mut symlib = symbols::SymLib::default();
+        let mut pwr = 0u32;
+        let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
+        let mut files: Vec<(String, String)> = vec![];
+        let mut ctx = sch::Ctx {
+            project,
+            name,
+            nick,
+            fp_nick: nick,
+            symlib: &mut symlib,
+            fp_names,
+            plan: &plan,
+            pwr_count: &mut pwr,
+            paths: &mut paths,
+            refs: &mut refs,
+            entangled: &entangled,
+            plain: &plain,
+        };
+        if plan.root_sheet.is_none() {
+            files.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
+        }
+        for si in 0..project.sheets.len() {
+            files.push((plan.sheets[si].file.clone(), sch::render_sheet(&mut ctx, si).text));
+        }
+        if nets.nets.iter().any(|n| entangled.contains_key(&n.name)) && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
+            labels::as_written(&mut names, &nets, &entangled, &written);
+        }
+        Sheets { plan, files, symlib, paths, refs, names }
+    }
 }
 
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
@@ -172,32 +235,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let plan = sch::plan(project, name);
-    let mut symlib = symbols::SymLib::default();
-    let mut pwr = 0u32;
-    let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
-    let mut outputs: Vec<(String, String)> = vec![];
-    {
-        let mut ctx = sch::Ctx {
-            project,
-            name,
-            nick: &nick,
-            fp_nick: &fp_nick,
-            symlib: &mut symlib,
-            fp_names: &fp_by_name,
-            plan: &plan,
-            pwr_count: &mut pwr,
-            paths: &mut paths,
-            refs: &mut refs,
-        };
-        if plan.root_sheet.is_none() {
-            outputs.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
-        }
-        for si in 0..project.sheets.len() {
-            let r = sch::render_sheet(&mut ctx, si);
-            outputs.push((plan.sheets[si].file.clone(), r.text));
-        }
-    }
+    let Sheets { plan, files: outputs, symlib, paths, refs, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -206,7 +244,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
-    files.warnings.extend(netdiff::warnings(project));
+    files.warnings.extend(netdiff::warnings(project, &kicad_names));
     files.warnings.extend(pictures_left_out(project));
     files.warnings.extend(models.missing(project));
 
@@ -224,7 +262,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         };
         let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
-        write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
+        write(&p, &pcb::board_file(b, bi, &fpn, &kicad_names).to_text())?;
         files.boards.push(p);
         files.warnings.extend(pcb::unwritten(b, &rings[bi]));
         files.warnings.extend(b.not_held.iter().cloned());
@@ -247,7 +285,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         write(path, &text)?;
     }
 
-    board_rules(project, dir, &board_stems, &mut files)?;
+    board_rules(project, dir, &board_stems, &kicad_names, &mut files)?;
 
     // The sheet template as KiCad's drawing sheet (one per project: the first sheet's).
     let wks_name = format!("{stem}.kicad_wks");
@@ -262,7 +300,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     files.project = dir.join(format!("{stem}.kicad_pro"));
-    let mut json = pro::project_json(project, 0, &format!("{stem}.kicad_pro"));
+    let mut json = pro::project_json(project, 0, &format!("{stem}.kicad_pro"), &kicad_names);
     if files.worksheet.is_some() {
         json["schematic"] = serde_json::json!({"page_layout_descr_file": wks_name});
         json["text_variables"] = serde_json::Value::Object(vars);

@@ -16,7 +16,7 @@ pub const SIGN_IN: &str = "claude auth login";
 const PROGRAMS: [&str; 2] = ["claude-agent-acp", "claude-code-acp"];
 
 #[cfg(windows)]
-pub(crate) const NO_WINDOW: u32 = 0x0800_0000;
+pub const NO_WINDOW: u32 = 0x0800_0000;
 
 /// The agent's command line, or none when it is not installed.
 pub fn agent() -> Option<Vec<String>> {

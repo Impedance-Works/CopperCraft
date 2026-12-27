@@ -61,12 +61,17 @@ impl Shell {
         let board = self.board_index();
         match command {
             "edit.align.align_to_grid" => {
-                let grid = if board.is_some() { super::prefs::board_grid() } else { super::prefs::sheet_grid() };
+                if self.session.selection.is_empty() {
+                    self.messages.push("Align To Grid: select something first".into());
+                    return true;
+                }
+                let grid = super::panels::grid_param(if board.is_some() { super::prefs::board_grid() } else { super::prefs::sheet_grid() }, self.units_mm);
                 self.engine_start("edit.align.align_to_grid", json!({"grid": grid}));
             }
             "edit.align.move_all_components_origin_to_grid" => {
                 let Some(b) = board else { return false };
-                self.engine_start("edit.align.move_all_components_origin_to_grid", json!({"board": b, "grid": super::prefs::board_grid()}));
+                let grid = super::panels::grid_param(super::prefs::board_grid(), self.units_mm);
+                self.engine_start("edit.align.move_all_components_origin_to_grid", json!({"board": b, "grid": grid}));
             }
             "pcb.designators.tidy" => {
                 let Some(b) = board else { return false };

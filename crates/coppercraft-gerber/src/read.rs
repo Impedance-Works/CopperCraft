@@ -185,6 +185,7 @@ pub fn read_text_with_x2(name: &str, text: &str) -> (Layer, X2) {
 }
 
 fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let drill = text.lines().take(40).any(|l| {
         let l = l.trim();
         l == "M48" || l.starts_with("; #@! TF.FileFunction,Plated") || l.starts_with("; #@! TF.FileFunction,NonPlated")
@@ -300,6 +301,11 @@ enum Aperture {
 /// Arcs are flattened to this many nanometres of chord error.
 const ARC_ERR: f64 = 2_000.0;
 
+/// Nanometres as a coordinate: not finite or past ten metres becomes 0.
+fn coord_nm(v: f64) -> Coord {
+    if v.is_finite() && v.abs() <= 1e10 { v.round() as Coord } else { 0 }
+}
+
 fn arc_points(s: Point, e: Point, c: (f64, f64), cw: bool, out: &mut Vec<Point>) {
     let (sx, sy) = (s.x as f64 - c.0, s.y as f64 - c.1);
     let (ex, ey) = (e.x as f64 - c.0, e.y as f64 - c.1);
@@ -319,7 +325,7 @@ fn arc_points(s: Point, e: Point, c: (f64, f64), cw: bool, out: &mut Vec<Point>)
     let n = (((a1 - a0).abs() / step).ceil() as usize).clamp(2, 720);
     for i in 1..n {
         let a = a0 + (a1 - a0) * i as f64 / n as f64;
-        out.push(pt((c.0 + r * a.cos()).round() as Coord, (c.1 + r * a.sin()).round() as Coord));
+        out.push(pt(coord_nm(c.0 + r * a.cos()), coord_nm(c.1 + r * a.sin())));
     }
     out.push(e);
 }
@@ -327,7 +333,7 @@ fn arc_points(s: Point, e: Point, c: (f64, f64), cw: bool, out: &mut Vec<Point>)
 fn circle_poly(at: (f64, f64), d: f64, n: usize, rot: f64) -> Vec<Point> {
     (0..n).map(|i| {
         let a = (rot + 360.0 * i as f64 / n as f64).to_radians();
-        pt((at.0 + d / 2.0 * a.cos()).round() as Coord, (at.1 + d / 2.0 * a.sin()).round() as Coord)
+        pt(coord_nm(at.0 + d / 2.0 * a.cos()), coord_nm(at.1 + d / 2.0 * a.sin()))
     }).collect()
 }
 
@@ -337,7 +343,7 @@ fn rect_poly(c: (f64, f64), w: f64, h: f64, rot: f64) -> Vec<Point> {
         .iter()
         .map(|(x, y)| {
             let (x, y) = (x / 2.0, y / 2.0);
-            pt((c.0 + x * co - y * s).round() as Coord, (c.1 + x * s + y * co).round() as Coord)
+            pt(coord_nm(c.0 + x * co - y * s), coord_nm(c.1 + x * s + y * co))
         })
         .collect()
 }
@@ -349,31 +355,34 @@ fn rot_pt(x: f64, y: f64, rot: f64) -> (f64, f64) {
 
 /// Evaluate a macro expression: numbers, `$n`, + - x / and brackets.
 fn eval(e: &str, vars: &HashMap<u32, f64>) -> f64 {
-    fn expr(t: &[u8], i: &mut usize, v: &HashMap<u32, f64>) -> f64 {
-        let mut x = term(t, i, v);
+    fn expr(t: &[u8], i: &mut usize, v: &HashMap<u32, f64>, depth: usize) -> f64 {
+        let mut x = term(t, i, v, depth);
         while *i < t.len() && matches!(t[*i], b'+' | b'-') {
             let op = t[*i];
             *i += 1;
-            let y = term(t, i, v);
+            let y = term(t, i, v, depth);
             x = if op == b'+' { x + y } else { x - y };
         }
         x
     }
-    fn term(t: &[u8], i: &mut usize, v: &HashMap<u32, f64>) -> f64 {
-        let mut x = atom(t, i, v);
+    fn term(t: &[u8], i: &mut usize, v: &HashMap<u32, f64>, depth: usize) -> f64 {
+        let mut x = atom(t, i, v, depth);
         while *i < t.len() && matches!(t[*i], b'x' | b'X' | b'/') {
             let op = t[*i];
             *i += 1;
-            let y = atom(t, i, v);
+            let y = atom(t, i, v, depth);
             x = if op == b'/' { if y == 0.0 { 0.0 } else { x / y } } else { x * y };
         }
         x
     }
-    fn atom(t: &[u8], i: &mut usize, v: &HashMap<u32, f64>) -> f64 {
+    fn atom(t: &[u8], i: &mut usize, v: &HashMap<u32, f64>, depth: usize) -> f64 {
+        if depth > 32 {
+            return 0.0;
+        }
         match t.get(*i) {
             Some(b'(') => {
                 *i += 1;
-                let x = expr(t, i, v);
+                let x = expr(t, i, v, depth + 1);
                 if t.get(*i) == Some(&b')') {
                     *i += 1;
                 }
@@ -381,11 +390,11 @@ fn eval(e: &str, vars: &HashMap<u32, f64>) -> f64 {
             }
             Some(b'-') => {
                 *i += 1;
-                -atom(t, i, v)
+                -atom(t, i, v, depth + 1)
             }
             Some(b'+') => {
                 *i += 1;
-                atom(t, i, v)
+                atom(t, i, v, depth + 1)
             }
             Some(b'$') => {
                 *i += 1;
@@ -405,7 +414,7 @@ fn eval(e: &str, vars: &HashMap<u32, f64>) -> f64 {
         }
     }
     let t: Vec<u8> = e.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    expr(&t, &mut 0, vars)
+    expr(&t, &mut 0, vars, 0)
 }
 
 struct Gb<'a> {
@@ -448,7 +457,7 @@ impl Gb<'_> {
             digits.parse::<f64>().unwrap_or(0.0)
         };
         let v = if neg { -v } else { v };
-        (v * self.unit).round() as Coord
+        coord_nm(v * self.unit)
     }
 
     fn set_units(&mut self, inch: bool) {
@@ -483,15 +492,15 @@ impl Gb<'_> {
         let s = self.size;
         let c = (at.x as f64, at.y as f64);
         match ap {
-            Aperture::Circle(d) => self.push(Geom::Disc { at, d: (d * s).round() as Coord }, false),
+            Aperture::Circle(d) => self.push(Geom::Disc { at, d: coord_nm(d * s) }, false),
             Aperture::Rect(w, h) => self.push(Geom::Poly(rect_poly(c, w * s, h * s, 0.0)), false),
             Aperture::Obround(w, h) => {
                 let (w, h) = (w * s, h * s);
                 let r = w.min(h);
                 let (dx, dy) = if w > h { ((w - h) / 2.0, 0.0) } else { (0.0, (h - w) / 2.0) };
-                let a = pt((c.0 - dx).round() as Coord, (c.1 - dy).round() as Coord);
-                let b = pt((c.0 + dx).round() as Coord, (c.1 + dy).round() as Coord);
-                self.push(Geom::Stroke { width: r.round() as Coord, pts: vec![a, b] }, false);
+                let a = pt(coord_nm(c.0 - dx), coord_nm(c.1 - dy));
+                let b = pt(coord_nm(c.0 + dx), coord_nm(c.1 + dy));
+                self.push(Geom::Stroke { width: coord_nm(r), pts: vec![a, b] }, false);
             }
             Aperture::Polygon(d, n, rot) => self.push(Geom::Poly(circle_poly(c, d * s, n.clamp(3, 12) as usize, rot)), false),
             Aperture::Macro(name, params) => self.flash_macro(&name, &params, c),
@@ -509,7 +518,7 @@ impl Gb<'_> {
             let (x, y) = rot_pt(x * s, y * s, rot);
             (c.0 + x, c.1 + y)
         };
-        let p = |q: (f64, f64)| pt(q.0.round() as Coord, q.1.round() as Coord);
+        let p = |q: (f64, f64)| pt(coord_nm(q.0), coord_nm(q.1));
         for prim in body {
             let prim = prim.trim();
             if prim.is_empty() || (prim.starts_with('0') && !prim.starts_with("0.")) {
@@ -530,7 +539,7 @@ impl Gb<'_> {
             match g(0) as u32 {
                 1 => {
                     let ctr = at(g(3), g(4), g(5));
-                    self.push(Geom::Disc { at: p(ctr), d: (g(2) * s).round() as Coord }, clear);
+                    self.push(Geom::Disc { at: p(ctr), d: coord_nm(g(2) * s) }, clear);
                 }
                 20 => {
                     let (a0, a1) = (at(g(3), g(4), g(7)), at(g(5), g(6), g(7)));
@@ -546,7 +555,13 @@ impl Gb<'_> {
                     self.push(Geom::Poly(rect_poly(ctr, w, h, rot)), clear);
                 }
                 4 => {
-                    let n = g(2) as usize + 1;
+                    let n = (g(2) as usize).saturating_add(1);
+                    // The points must be there; a missing turn at the end means none.
+                    let need = n.checked_mul(2).and_then(|k| k.checked_add(3));
+                    if need.is_none_or(|need| a.len() < need) {
+                        self.skipped += 1;
+                        continue;
+                    }
                     let poly = (0..n).map(|i| p(at(g(3 + 2 * i), g(4 + 2 * i), g(5 + 2 * n - 2)))).collect();
                     self.push(Geom::Poly(poly), clear);
                 }
@@ -561,7 +576,7 @@ impl Gb<'_> {
                     let w = ((od - id) / 2.0).max(1.0);
                     let mut ring = circle_poly(ctr, (od + id) / 2.0, 48, 0.0);
                     ring.push(ring[0]);
-                    self.push(Geom::Stroke { width: w.round() as Coord, pts: ring }, false);
+                    self.push(Geom::Stroke { width: coord_nm(w), pts: ring }, false);
                 }
                 _ => self.skipped += 1,
             }
@@ -578,7 +593,7 @@ impl Gb<'_> {
                 return;
             }
         };
-        self.push(Geom::Stroke { width: (w * self.size).round() as Coord, pts }, false);
+        self.push(Geom::Stroke { width: coord_nm(w * self.size), pts }, false);
     }
 
     fn arc_centre(&self, s: Point, e: Point, i: Coord, j: Coord, cw: bool) -> (f64, f64) {
@@ -620,6 +635,11 @@ impl Gb<'_> {
         let (mut x, mut y, mut ii, mut jj, mut d): (Option<Coord>, Option<Coord>, Coord, Coord, Option<u32>) = (None, None, 0, 0, None);
         while i < b.len() {
             let letter = b[i];
+            if !letter.is_ascii() {
+                i += w[i..].chars().next().map_or(1, char::len_utf8);
+                self.skipped += 1;
+                continue;
+            }
             i += 1;
             let s = i;
             while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'-' | b'+' | b'.')) {
@@ -678,7 +698,7 @@ impl Gb<'_> {
                     let c = self.arc_centre(from, to, ii, jj, cw);
                     if from == to && !self.single_quadrant {
                         // A full circle: two halves, so the flattening has a direction.
-                        let opp = pt((2.0 * c.0 - from.x as f64).round() as Coord, (2.0 * c.1 - from.y as f64).round() as Coord);
+                        let opp = pt(coord_nm(2.0 * c.0 - from.x as f64), coord_nm(2.0 * c.1 - from.y as f64));
                         arc_points(from, opp, c, cw, &mut pts);
                         arc_points(opp, to, c, cw, &mut pts);
                     } else {
@@ -718,7 +738,7 @@ impl Gb<'_> {
                 if let Some(xi) = f.find('X') {
                     let dg: Vec<u32> = f[xi + 1..].chars().take(2).filter_map(|c| c.to_digit(10)).collect();
                     if dg.len() == 2 {
-                        (self.int, self.dec) = (dg[0], dg[1]);
+                        (self.int, self.dec) = (dg[0].min(8), dg[1].min(8));
                     }
                 }
                 let inch = self.size > 2_000_000.0;
@@ -846,17 +866,17 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
     // Implied decimal places for coordinates without a point (metric 3.3, inch 2.4 by default).
     let mut dec: Option<i32> = None;
     let mut lz = true;
-    let mut tools: HashMap<u32, f64> = HashMap::new();
+    let mut tools: HashMap<u32, Coord> = HashMap::new();
     let mut tool = 0u32;
-    let mut at = (0.0f64, 0.0f64);
+    let mut at: (Coord, Coord) = (0, 0);
     let mut objs = Vec::new();
     let mut skipped = 0;
     let mut header = false;
-    let mut route: Option<(f64, f64)> = None;
-    let num = |s: &str, inch: bool, dec: Option<i32>, lz: bool| -> f64 {
+    let mut route: Option<(Coord, Coord)> = None;
+    let num = |s: &str, inch: bool, dec: Option<i32>, lz: bool| -> Coord {
         let unit = if inch { 25_400_000.0 } else { 1_000_000.0 };
         if s.contains('.') {
-            return s.parse::<f64>().unwrap_or(0.0) * unit;
+            return coord_nm(s.parse::<f64>().unwrap_or(0.0) * unit);
         }
         let neg = s.starts_with('-');
         let d = s.trim_start_matches(['-', '+']);
@@ -870,16 +890,17 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
         } else {
             d.parse::<f64>().unwrap_or(0.0) / 10f64.powi(places)
         };
-        (if neg { -v } else { v }) * unit
+        coord_nm((if neg { -v } else { v }) * unit)
     };
-    let coords = |s: &str, at: (f64, f64), inch: bool, dec: Option<i32>, lz: bool| -> (f64, f64) {
+    let coords = |s: &str, at: (Coord, Coord), inch: bool, dec: Option<i32>, lz: bool| -> (Coord, Coord) {
         let mut p = at;
         let mut rest = s;
         while let Some(c) = rest.chars().next() {
-            let end = rest[1..].find(|ch: char| ch.is_ascii_alphabetic()).map_or(rest.len(), |e| e + 1);
+            let start = c.len_utf8();
+            let end = rest[start..].find(|ch: char| ch.is_ascii_alphabetic()).map_or(rest.len(), |e| e + start);
             match c {
-                'X' => p.0 = num(&rest[1..end], inch, dec, lz),
-                'Y' => p.1 = num(&rest[1..end], inch, dec, lz),
+                'X' => p.0 = num(&rest[start..end], inch, dec, lz),
+                'Y' => p.1 = num(&rest[start..end], inch, dec, lz),
                 _ => {}
             }
             rest = &rest[end..];
@@ -909,7 +930,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
             inch = l.starts_with("INCH");
             lz = !l.contains("TZ");
             if let Some(f) = l.split(',').find(|f| f.contains('.') && f.chars().all(|c| c == '0' || c == '.')) {
-                dec = f.split_once('.').map(|(_, d)| d.len() as i32);
+                dec = f.split_once('.').map(|(_, d)| d.len().min(8) as i32);
             }
             continue;
         }
@@ -931,7 +952,7 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
             if let Some(ci) = rest.find('C') {
                 let d: String = rest[ci + 1..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
                 let unit = if inch { 25_400_000.0 } else { 1_000_000.0 };
-                tools.insert(k, d.parse::<f64>().unwrap_or(0.0) * unit);
+                tools.insert(k, coord_nm(d.parse::<f64>().unwrap_or(0.0) * unit));
             } else if !header {
                 tool = k;
             }
@@ -957,25 +978,23 @@ fn excellon(text: &str) -> (Vec<Obj>, String, usize) {
             continue;
         }
         if let (Some(r), Some(p0)) = (l.strip_prefix("G01"), route) {
-            let d = tools.get(&tool).copied().unwrap_or(0.0).round() as Coord;
+            let d = tools.get(&tool).copied().unwrap_or(0);
             let p1 = coords(r, at, inch, dec, lz);
-            let q = |p: (f64, f64)| pt(p.0.round() as Coord, p.1.round() as Coord);
-            objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![q(p0), q(p1)] }, clear: false });
+            objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![pt(p0.0, p0.1), pt(p1.0, p1.1)] }, clear: false });
             at = p1;
             route = Some(p1);
             continue;
         }
         if l.starts_with('X') || l.starts_with('Y') {
-            let d = tools.get(&tool).copied().unwrap_or(0.0).round() as Coord;
+            let d = tools.get(&tool).copied().unwrap_or(0);
             if let Some((a, b)) = l.split_once("G85") {
                 let p0 = coords(a, at, inch, dec, lz);
                 let p1 = coords(b, p0, inch, dec, lz);
-                let q = |p: (f64, f64)| pt(p.0.round() as Coord, p.1.round() as Coord);
-                objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![q(p0), q(p1)] }, clear: false });
+                objs.push(Obj { geom: Geom::Stroke { width: d, pts: vec![pt(p0.0, p0.1), pt(p1.0, p1.1)] }, clear: false });
                 at = p1;
             } else {
                 at = coords(l, at, inch, dec, lz);
-                objs.push(Obj { geom: Geom::Disc { at: pt(at.0.round() as Coord, at.1.round() as Coord), d }, clear: false });
+                objs.push(Obj { geom: Geom::Disc { at: pt(at.0, at.1), d }, clear: false });
             }
             continue;
         }
@@ -1085,5 +1104,72 @@ mod tests {
         assert_eq!(l.objs[0].geom, Geom::Disc { at: pt(25_400_000, 25_400_000), d: 812_800 });
         assert_eq!(l.objs[1].geom, Geom::Disc { at: pt(38_100_000, -12_700_000), d: 812_800 });
         assert_eq!(l.objs[2].geom, Geom::Stroke { width: 1_016_000, pts: vec![pt(12_700_000, 12_700_000), pt(25_400_000, 12_700_000)] });
+    }
+
+    #[test]
+    fn bom_at_start_still_reads_first_aperture() {
+        let l = read_text("x.gbr", "\u{FEFF}%ADD10C,0.5*%D10*X0Y0D03*M02*");
+        assert_eq!(l.skipped, 0);
+        assert_eq!(l.objs, vec![Obj { geom: Geom::Disc { at: pt(0, 0), d: 500_000 }, clear: false }]);
+    }
+
+    #[test]
+    fn non_ascii_text_does_not_panic() {
+        let l = read_text("x.gbr", "%ADD10C,0.5*%D10*éX0Y0D03*M02*");
+        assert_eq!(l.skipped, 1);
+        assert_eq!(l.objs, vec![Obj { geom: Geom::Disc { at: pt(0, 0), d: 500_000 }, clear: false }]);
+        let d = "M48\nMETRIC,LZ,000.\nT1C0.5\n%\nT1\nX1Y1é\nX1Y1G85éX1Y1\nM30\n";
+        let l = read_text("x.drl", d);
+        assert_eq!(l.objs.len(), 2);
+    }
+
+    #[test]
+    fn a_huge_macro_vertex_count_is_skipped() {
+        let l = read_text("x.gbr", "%AMM*4,1,1000000000,0,0*%%ADD10M*%D10*X0Y0D03*M02*");
+        assert_eq!(l.skipped, 1);
+        assert!(l.objs.is_empty());
+    }
+
+    #[test]
+    fn deep_macro_expressions_do_not_overflow_the_stack() {
+        let v: HashMap<u32, f64> = HashMap::new();
+        assert_eq!(eval(&"(".repeat(100_000), &v), 0.0);
+        assert_eq!(eval(&"-".repeat(100_000), &v), 0.0);
+        assert_eq!(eval(&"+".repeat(100_000), &v), 0.0);
+    }
+
+    #[test]
+    fn a_huge_drill_decimal_count_is_capped() {
+        let line = format!("METRIC,LZ,000.{}", "0".repeat(300));
+        let d = format!("M48\n{line}\nT1C0.5\n%\nT1\nX1000Y1000\nM30\n");
+        let l = read_text("x.drl", &d);
+        assert_eq!(l.objs, vec![Obj { geom: Geom::Disc { at: pt(100_000_000, 100_000_000), d: 500_000 }, clear: false }]);
+    }
+
+    #[test]
+    fn huge_coordinates_become_zero() {
+        let g = format!("%FSLAX46Y46*%%MOMM*%%ADD10C,0.5*%D10*X1{}.0Y0D03*M02*", "0".repeat(300));
+        let l = read_text("x.gbr", &g);
+        assert_eq!(l.objs, vec![Obj { geom: Geom::Disc { at: pt(0, 0), d: 500_000 }, clear: false }]);
+        let d = format!("M48\nMETRIC,TZ\nT1C0.5\n%\nT1\nX1{}.0Y1{}.0\nM30\n", "0".repeat(300), "0".repeat(300));
+        let l = read_text("x.drl", &d);
+        assert_eq!(l.objs, vec![Obj { geom: Geom::Disc { at: pt(0, 0), d: 500_000 }, clear: false }]);
+    }
+
+    #[test]
+    fn truncated_or_corrupt_text_never_panics() {
+        let g = "%FSLAX24Y24*%\n%MOMM*%\n%ADD10C,0.5*%\nD10*\nX10000Y20000D03*\nM02*\n";
+        let d = "M48\nMETRIC,LZ,000.0\nT1C0.5\n%\nT1\nX1000Y2000\nM30\n";
+        for (name, text) in [("x.gbr", g), ("x.drl", d)] {
+            for i in 0..=text.len() {
+                if text.is_char_boundary(i) {
+                    let _ = read_text(name, &text[..i]);
+                }
+            }
+            for (i, c) in text.char_indices() {
+                let bad = format!("{}\u{FFFD}{}", &text[..i], &text[i + c.len_utf8()..]);
+                let _ = read_text(name, &bad);
+            }
+        }
     }
 }

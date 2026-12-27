@@ -26,7 +26,7 @@ pub mod stackups;
 mod session_tests;
 mod trash;
 
-const HOOKS: Hooks = Hooks { restore_joined_pads: commands::restore_joined_pads, after_edit: commands::classes::after_edit, stamp: commands::frame_stamp, trash: trash::to_trash };
+const HOOKS: Hooks = Hooks { restore_joined_pads: commands::restore_joined_pads, after_edit: commands::classes::after_edit, join_tracks: commands::routeclean::join::after_edit, stamp: commands::frame_stamp, trash: trash::to_trash };
 
 /// A session on a new, empty project, with every command.
 pub fn session() -> Session {

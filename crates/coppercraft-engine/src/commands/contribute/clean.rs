@@ -120,10 +120,10 @@ fn clean_symbol(s: &Symbol) -> Symbol {
     // The pins of display modes that are not shown stay behind: nobody saw them in what was checked.
     let Symbol { pins, shapes, styles, modes: _ } = s;
     let pin = |p: &sch::Pin| {
-        let sch::Pin { number, name, at, length, angle, electrical, hidden, hide_number, hide_name, part, number_size, name_size, hidden_net } = p;
+        let sch::Pin { number, name, at, length, angle, electrical, hidden, hide_number, hide_name, part, number_size, name_size, hidden_net, no_connect, own_name } = p;
         sch::Pin {
             number: number.clone(), name: name.clone(), at: *at, length: *length, angle: *angle, electrical: *electrical, hidden: *hidden, hide_number: *hide_number, hide_name: *hide_name,
-            part: *part, number_size: *number_size, name_size: *name_size, hidden_net: hidden_net.clone(),
+            part: *part, number_size: *number_size, name_size: *name_size, hidden_net: hidden_net.clone(), no_connect: *no_connect, own_name: own_name.clone(),
         }
     };
     let shape = |s: &sch::Shape| {
@@ -197,7 +197,7 @@ fn clean_font(f: &pcb::TextFont) -> pcb::TextFont {
 }
 
 /// A path into the 3D model library KiCad installs, which is the same on every computer.
-fn stock_model(path: &str) -> bool {
+pub fn stock_model(path: &str) -> bool {
     let Some((var, rest)) = path.strip_prefix("${KICAD").and_then(|p| p.split_once("_3DMODEL_DIR}/")) else { return false };
     let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-+,()".contains(c));
     let ext = rest.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());

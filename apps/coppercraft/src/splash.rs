@@ -458,6 +458,10 @@ impl Boot {
                 {
                     let _ = launch(path);
                 }
+                if button(ui, "Source Code").on_hover_text(env!("CARGO_PKG_REPOSITORY")).clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(env!("CARGO_PKG_REPOSITORY")));
+                }
+                ui.label(concat!("Free software, no warranty: ", env!("CARGO_PKG_LICENSE")));
             }
         });
         if ok || shown.enter || shown.close {

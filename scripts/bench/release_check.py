@@ -41,7 +41,7 @@ class Build:
             subprocess.run(["ditto", "-x", "-k", str(app), str(work / "app")], check=True)
             self.sizes["Download, Mac"] = app.stat().st_size / 1e6
             for name, end in (("Linux", "linux-amd64.deb"), ("Windows", "windows-x64-Setup.exe")):
-                other = app.with_name(app.name.replace("macos-universal.zip", end))
+                other = app.with_name(re.sub("macos-(universal|arm64).zip$", end, app.name))
                 if other != app and other.exists():
                     self.sizes[f"Download, {name}"] = other.stat().st_size / 1e6
             app = next((work / "app").glob("*.app"))

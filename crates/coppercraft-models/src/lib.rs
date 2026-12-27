@@ -11,6 +11,7 @@
 
 pub mod background;
 pub mod disk;
+mod quick;
 
 use cad_mesh::Mesh;
 use coppercraft_3d::{ModelRef, Models, paint};
@@ -97,10 +98,23 @@ fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
         return None;
     }
     // STEP is 7-bit text; a stray 8-bit byte can only be inside a name, which is not used here.
-    let import = solidcraft_kernel::step_import_selection_shared(&String::from_utf8_lossy(bytes), None).ok()?;
+    let text = String::from_utf8_lossy(bytes);
+    if display && let Ok(mesh) = quick::mesh(&text) {
+        return Some(mesh);
+    }
+    mesh_by_kernel(&text, display)
+}
+
+fn mesh_by_kernel(text: &str, display: bool) -> Option<Mesh> {
+    // A picture needs no check that the solids are sound, a good part of the reading time.
+    let bodies = if display {
+        solidcraft_kernel::step_import_unchecked(text).ok()?.bodies
+    } else {
+        solidcraft_kernel::step_import_selection_shared(text, None).ok()?.bodies.clone()
+    };
     let mut out = Mesh::default();
     // A body the file marks invisible is left out.
-    for b in import.bodies.iter().filter(|b| !b.hidden) {
+    for b in bodies.iter().filter(|b| !b.hidden) {
         // The strict mesher: a face it cannot mesh fails the body. Chord is SolidCraft's standard
         // export quality, a share of the body's size and never finer than 1 µm.
         let export = || b.body.export_mesh(&solidcraft_kernel::MeshSpec::chord((b.body.size() * 2e-4).max(1e-3))).map(|(mesh, _)| mesh);

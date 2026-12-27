@@ -1,5 +1,5 @@
 //! Tools > Annotate Schematics: number designators in a chosen order, with a start index, a
-//! suffix, a sheet scope and a proposed change list. Doc: https://www.altium.com/documentation/altium-designer/annotating-schematic-designators
+//! suffix, a sheet scope and a proposed change list.
 
 use crate::{Error, Session};
 use coppercraft_model::sch;

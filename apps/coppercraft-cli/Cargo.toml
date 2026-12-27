@@ -3,6 +3,8 @@ name = "coppercraft-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Coppercraft without a window: run command scripts, netlists, fabrication output"
 
 [[bin]]

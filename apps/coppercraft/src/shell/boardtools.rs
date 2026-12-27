@@ -294,11 +294,11 @@ impl Shell {
                 }
             }
             ("edit.cycle_corner_mode", Tool::Route { .. }) => {
-                self.opts.corner = (self.opts.corner + 1) % CORNERS.len() as u8;
-                self.messages.push(format!("Corner mode: {}", self.route_posture()));
-                self.live_restyle();
+                let next = (self.opts.corner + 1) % CORNERS.len() as u8;
+                self.set_route_corner(next);
             }
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
+            ("pcb.route.replace_old", _) if board.is_some() => self.toggle_replace_old_routes(),
             ("pcb.route.choose_width", _) if board.is_some() => self.size_pick_open(false),
             ("pcb.route.choose_via_size", _) if board.is_some() => self.size_pick_open(true),
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),

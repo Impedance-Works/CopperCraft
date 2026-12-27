@@ -2,6 +2,7 @@
 //! courtyards (Altium's ComponentClearance) and parts off the board.
 
 use super::*;
+use coppercraft_model::rules::values::ComponentClearance;
 use std::collections::hash_map::Entry;
 
 impl Ctx<'_> {
@@ -135,15 +136,16 @@ impl Ctx<'_> {
 
     /// Courtyards of parts on the same side must not overlap (or come closer than the
     /// ComponentClearance rule's gap, default 0). A negative gap switches the check off for the
-    /// parts the rule names, as in Altium.
+    /// parts the rule names, as in Altium. Rules that test no bodies compare what is drawn only.
     fn courtyards(&mut self, board: &Board) {
+        let rules = of_kind(self.rules, &RuleKind::ComponentClearance);
+        let drawn = !rules.is_empty() && rules.iter().all(|r| ComponentClearance::read(r).bodies == Some(false));
         let yards: Vec<(usize, Geo, Info)> = board
             .components
             .iter()
-            .filter_map(|c| {
-                let ring = courtyard(c)?;
-                let info = Info::part(board, c);
-                Some((usize::from(c.placement.mirror), Geo::polygon(vec![ring]), info))
+            .flat_map(|c| {
+                let yards = if drawn { drawn_courtyards(c) } else { courtyard(c).map(|ring| (usize::from(c.placement.mirror), Geo::polygon(vec![ring]))).into_iter().collect() };
+                yards.into_iter().map(|(side, geo)| (side, geo, Info::part(board, c)))
             })
             .collect();
         for (i, (side_a, a, ia)) in yards.iter().enumerate() {
@@ -229,6 +231,25 @@ pub(crate) fn courtyard(c: &Component) -> Option<Vec<Point>> {
     }
     let r = r.inflate(-1000);
     Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| c.placement.apply(p)).collect())
+}
+
+/// A component's courtyards as they are drawn, with the side of the board each is on, in world
+/// coordinates and shrunk by 1 um.
+fn drawn_courtyards(c: &Component) -> Vec<(usize, Geo)> {
+    [Layer::COURTYARD, Layer::BOTTOM_COURTYARD].into_iter().enumerate().filter_map(|(side, on)| {
+        let (mut edges, mut rings) = (vec![], vec![]);
+        for i in &c.footprint.items {
+            match &i.kind {
+                pcb::Kind::Track { layer, a, b, .. } if *layer == on => edges.push(Edge::Line { a: *a, b: *b }),
+                pcb::Kind::Arc { layer, arc, .. } if *layer == on => edges.push(Edge::Arc { arc: *arc }),
+                pcb::Kind::Region { layer, polygon, .. } if *layer == on => rings.push(polygon.outline.clone()),
+                _ => {}
+            }
+        }
+        rings.extend(coppercraft_pour::loops(&edges, ARC_TOLERANCE));
+        let world = |ring: &Vec<Point>| inset(ring).into_iter().map(|p| c.placement.apply(p)).collect();
+        (!rings.is_empty()).then(|| (side ^ usize::from(c.placement.mirror), Geo::polygon(rings.iter().map(world).collect())))
+    }).collect()
 }
 
 /// What a keepout for some kinds of object only takes this one for. An arc is track, and all other
@@ -476,6 +497,26 @@ mod tests {
         // Bottom-side parts do not collide with top-side ones.
         b.components[1].placement = coppercraft_model::geom::BoardPlacement { at: pt(mm(1.0), 0), rotation: 180.0, mirror: true };
         assert!(kinds(&b).is_empty());
+    }
+
+    /// Rules with `CHECKBODIES=FALSE` compare what is drawn: a round courtyard is no square, and a
+    /// part without one has none.
+    #[test]
+    fn drawn_courtyards_are_compared_as_drawn() {
+        let circle = Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Arc { layer: Layer::COURTYARD, arc: coppercraft_geom::Arc { centre: pt(0, 0), radius: mm(1.0), start: 0.0, sweep: 360.0 }, width: 50_000 } };
+        let mut b = Board::default();
+        b.components.push(part("U1", pt(0, 0), vec![circle.clone()]).into());
+        b.components.push(part("U2", pt(mm(1.5), mm(1.5)), vec![circle]).into());
+        b.components.push(part("U3", pt(mm(0.9), mm(-0.9)), vec![pad("1", pt(0, 0))]).into());
+        let mut r = Rule::new(RuleKind::ComponentClearance, "Drawn", 1);
+        r.set("GAP", "0mm");
+        r.set("CHECKBODIES", "FALSE");
+        b.rules.push(r);
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        b.components[1].placement.at = pt(mm(1.4), mm(1.4));
+        assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
+        b.components[1].placement.mirror = true;
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
     }
 
     #[test]

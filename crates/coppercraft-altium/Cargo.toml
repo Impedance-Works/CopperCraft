@@ -3,6 +3,7 @@ name = "coppercraft-altium"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Lossless reader and writer for Altium SchDoc, SchLib, PcbDoc and PcbLib files"
 
 [dependencies]

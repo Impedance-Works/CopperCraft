@@ -12,7 +12,7 @@ use serde_json::json;
 const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
 
 /// What a click on the tabs asked for, done after they are drawn.
-enum Act {
+pub(super) enum Act {
     Show(usize),
     Close(CloseTabs, usize),
     Move { from: DocKey, target: usize, after: bool },
@@ -21,18 +21,26 @@ enum Act {
 }
 
 #[derive(Clone, Copy)]
-enum CloseTabs { One, Others, All, Type }
+pub(super) enum CloseTabs { One, Others, All, Type }
 
 struct DragTab(DocKey);
 
-/// The menu of a tab; `out` when it can have a window of its own.
-fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group: bool, out: bool, act: &mut Option<Act>) {
+/// The menu of a tab; `out` when it can have a window of its own, `moves` the other windows it can go to.
+fn close_menu(resp: &Response, tab: usize, key: &DocKey, count: usize, same_type: usize, group: bool, out: bool, moves: &[(String, usize)], act: &mut Option<Act>) {
     resp.context_menu(|ui| {
-        if out {
-            if ui.button("Open in Its Own Window").clicked() {
-                *act = Some(Act::Out(tab, doc_windows::beside(ui.ctx())));
-                ui.close();
+        if out && ui.button("Open in Its Own Window").clicked() {
+            *act = Some(Act::Out(tab, doc_windows::beside(ui.ctx())));
+            ui.close();
+        }
+        if !group {
+            for (label, target) in moves {
+                if ui.button(label).clicked() {
+                    *act = Some(Act::Move { from: key.clone(), target: *target, after: false });
+                    ui.close();
+                }
             }
+        }
+        if out || !group && !moves.is_empty() {
             ui.separator();
         }
         let mut item = |label: &str, command, enabled| {
@@ -229,13 +237,115 @@ impl Shell {
         egui::Panel::top("doc_tabs").frame(frame).show_separator_line(false).show(ui, |ui| self.doc_tabs(ui));
     }
 
-    /// The colour of the active document's editor, which its tab takes.
-    fn dt_fill(&self) -> Color32 {
-        let i = self.main_doc().unwrap_or(self.active);
+    /// The colour of the editor of document `i` (the main window's when None), which its tab takes.
+    pub(super) fn dt_fill_for(&self, i: Option<usize>) -> Color32 {
+        let i = i.unwrap_or(self.active);
         match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i) || self.bom_is(i)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
             (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
             _ => solidcraft_theme::Tokens::get().file_background,
+        }
+    }
+
+    fn dt_fill(&self) -> Color32 {
+        self.dt_fill_for(self.main_doc())
+    }
+
+    /// Draw the tabs `here`, with `shown` the one in front, and say what a click asked for.
+    pub(super) fn doc_tabs_row(&self, ui: &mut Ui, here: &[usize], shown: Option<usize>, fill: Color32, act: &mut Option<Act>) {
+        let on = |i: usize| Some(i) == shown;
+        let types: Vec<&str> = (0..self.docs.len()).map(|i| self.dt_type(i)).collect();
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // Each tab is its padding, icon, name and close button.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let labels: Vec<_> = self.docs.iter().map(|doc| {
+            if self.document_changed(doc.kind, doc.index) { format!("{} *", doc.name) } else { doc.name.clone() }
+        }).collect();
+        let width: f32 = here.iter().map(|&i| &labels[i]).map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
+        let count = types.len();
+        {
+            let draw_tab = |ui: &mut Ui, i: usize, sep: bool, act: &mut Option<Act>| {
+                let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, sep);
+                if closed {
+                    *act = Some(Act::Close(CloseTabs::One, i));
+                } else if shown {
+                    *act = Some(Act::Show(i));
+                }
+                reorder_on_drop(&resp, ui, i, &self.docs[i].key, true, act);
+                let out = self.out_on_drop(&resp, i, act);
+                let same = types.iter().filter(|&&ty| ty == types[i]).count();
+                let moves = self.window_moves(&self.docs[i].key);
+                close_menu(&resp, i, &self.docs[i].key, count, same, false, out, &moves, act);
+            };
+            // Leave room for the variant list or the window's panel buttons at the end of the row.
+            if width <= ui.available_width() - 160.0 {
+                for (at, &i) in here.iter().enumerate() {
+                    let sep = !on(i) && !here.get(at + 1).is_some_and(|&next| on(next));
+                    draw_tab(ui, i, sep, act);
+                }
+            } else {
+                if let Some(i) = shown {
+                    draw_tab(ui, i, false, act);
+                }
+                for (ty, label) in TYPES {
+                    let of: Vec<usize> = here.iter().copied().filter(|&i| types[i] == ty).collect();
+                    if of.is_empty() {
+                        continue;
+                    }
+                    let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].index));
+                    let marker = if dirty { " *" } else { "" };
+                    // Room at the end of the name for the arrow, which is drawn: the font may have no such letter.
+                    let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, true);
+                    super::prop_rows::chevron(ui, egui::pos2(resp.rect.max.x - 15.0, resp.rect.center().y), true, ui.visuals().weak_text_color());
+                    let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
+                    close_menu(&resp, of[0], &self.docs[of[0]].key, count, of.len(), true, false, &[], act);
+                    egui::Popup::menu(&resp).show(|ui| {
+                        for &i in &of {
+                            ui.horizontal(|ui| {
+                                let (resp, shown, closed) = row(ui, ty, &labels[i], on(i));
+                                if closed {
+                                    *act = Some(Act::Close(CloseTabs::One, i));
+                                } else if shown {
+                                    *act = Some(Act::Show(i));
+                                }
+                                reorder_on_drop(&resp, ui, i, &self.docs[i].key, false, act);
+                                let out = self.out_on_drop(&resp, i, act);
+                                let moves = self.window_moves(&self.docs[i].key);
+                                close_menu(&resp, i, &self.docs[i].key, count, of.len(), false, out, &moves, act);
+                            });
+                        }
+                        if act.is_some() {
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        }
+        // The free part of the row takes a tab dropped on it at the end.
+        if let Some(&last) = here.last() {
+            let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width().max(1.0), TAB_HEIGHT));
+            let resp = ui.interact(rect, ui.id().with("tabs_end"), Sense::hover());
+            if let Some(payload) = resp.dnd_hover_payload::<DragTab>()
+                && payload.0 != self.docs[last].key
+                && resp.dnd_release_payload::<DragTab>().is_some()
+            {
+                *act = Some(Act::Move { from: payload.0.clone(), target: last, after: true });
+            }
+        }
+        ui.spacing_mut().item_spacing.x = 8.0;
+    }
+
+    /// Do what a click on a tab asked for; `window` is the window whose tabs these are, None for main.
+    pub(super) fn tab_act(&mut self, ctx: &egui::Context, act: Act, window: Option<u64>) {
+        match act {
+            Act::Show(i) => if window.is_some() { self.work_in(ctx, i) } else { self.show_doc(i) },
+            Act::Close(what, i) => self.dt_close_requested(what, i),
+            Act::Out(i, out) => self.window_open(i, out),
+            Act::Move { from, target, after } => {
+                if let Some(key) = self.docs.get(target).map(|d| d.key.clone()) {
+                    self.tabs_move(&from, &key, after);
+                }
+            }
         }
     }
 
@@ -247,87 +357,14 @@ impl Shell {
             if !self.pn_none_open() {
                 // The tabs are the documents that have no window of their own.
                 let main = self.main_doc().filter(|_| !self.home.active);
-                let on = |i: usize| Some(i) == main;
                 let here: Vec<usize> = (0..self.docs.len()).filter(|&i| !self.is_out(i)).collect();
-                let types: Vec<&str> = (0..self.docs.len()).map(|i| self.dt_type(i)).collect();
-                ui.spacing_mut().item_spacing.x = 0.0;
-                // Each tab is its padding, icon, name and close button.
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let labels: Vec<_> = self.docs.iter().map(|doc| {
-                    if self.document_changed(doc.kind, doc.index) { format!("{} *", doc.name) } else { doc.name.clone() }
-                }).collect();
-                let width: f32 = here.iter().map(|&i| &labels[i]).map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
-                let count = types.len();
-                let mut draw_tab = |ui: &mut Ui, i: usize, sep: bool| {
-                    let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, sep);
-                    if closed {
-                        act = Some(Act::Close(CloseTabs::One, i));
-                    } else if shown {
-                        act = Some(Act::Show(i));
-                    }
-                    reorder_on_drop(&resp, ui, i, &self.docs[i].key, true, &mut act);
-                    let out = self.out_on_drop(&resp, i, &mut act);
-                    let same = types.iter().filter(|&&ty| ty == types[i]).count();
-                    close_menu(&resp, i, count, same, false, out, &mut act);
-                };
-                // Leave room for the variant list at the end of the row.
-                if width <= ui.available_width() - 160.0 {
-                    for (at, &i) in here.iter().enumerate() {
-                        let sep = !on(i) && !here.get(at + 1).is_some_and(|&next| on(next));
-                        draw_tab(ui, i, sep);
-                    }
-                } else {
-                    if let Some(i) = main {
-                        draw_tab(ui, i, false);
-                    }
-                    for (ty, label) in TYPES {
-                        let of: Vec<usize> = here.iter().copied().filter(|&i| types[i] == ty).collect();
-                        if of.is_empty() {
-                            continue;
-                        }
-                        let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].index));
-                        let marker = if dirty { " *" } else { "" };
-                        // Room at the end of the name for the arrow, which is drawn: the font may have no such letter.
-                        let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, true);
-                        super::prop_rows::chevron(ui, egui::pos2(resp.rect.max.x - 15.0, resp.rect.center().y), true, ui.visuals().weak_text_color());
-                        let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
-                        close_menu(&resp, of[0], count, of.len(), true, false, &mut act);
-                        egui::Popup::menu(&resp).show(|ui| {
-                            for &i in &of {
-                                ui.horizontal(|ui| {
-                                    let (resp, shown, closed) = row(ui, ty, &labels[i], on(i));
-                                    if closed {
-                                        act = Some(Act::Close(CloseTabs::One, i));
-                                    } else if shown {
-                                        act = Some(Act::Show(i));
-                                    }
-                                    reorder_on_drop(&resp, ui, i, &self.docs[i].key, false, &mut act);
-                                    let out = self.out_on_drop(&resp, i, &mut act);
-                                    close_menu(&resp, i, count, of.len(), false, out, &mut act);
-                                });
-                            }
-                            if act.is_some() {
-                                ui.close();
-                            }
-                        });
-                    }
-                }
-                ui.spacing_mut().item_spacing.x = 8.0;
+                self.doc_tabs_row(ui, &here, main, fill, &mut act);
             }
             self.variant_combo(ui);
         });
-        match act {
-            Some(Act::Show(i)) => {
-                self.show_doc(i);
-            }
-            Some(Act::Close(what, i)) => self.dt_close_requested(what, i),
-            Some(Act::Out(i, out)) => self.window_open(i, out),
-            Some(Act::Move { from, target, after }) => {
-                if let Some(i) = self.docs.iter().position(|doc| doc.key == from) {
-                    self.dt_move(i, target, after);
-                }
-            }
-            None => {}
+        if let Some(act) = act {
+            let ctx = ui.ctx().clone();
+            self.tab_act(&ctx, act, None);
         }
     }
 
@@ -342,9 +379,13 @@ impl Shell {
         true
     }
 
-    fn dt_move(&mut self, from: usize, target: usize, after: bool) {
+    pub(super) fn dt_move(&mut self, from: usize, target: usize, after: bool) {
         if from == target || from >= self.docs.len() || target >= self.docs.len() {
             return;
+        }
+        let (from_key, target_key) = (self.docs[from].key.clone(), self.docs[target].key.clone());
+        if self.win_index_of(&from_key) != self.win_index_of(&target_key) {
+            return self.tabs_move(&from_key, &target_key, after);
         }
         let slot = target + usize::from(after);
         let to = slot - usize::from(from < slot);
@@ -383,6 +424,13 @@ impl Shell {
 
     /// Close these documents, asking first when one has changes to save.
     pub(super) fn dt_close_docs(&mut self, docs: Vec<DocKey>) {
+        if self.typing() {
+            return self.close_after_typing(docs);
+        }
+        self.dt_close_now(docs);
+    }
+
+    pub(super) fn dt_close_now(&mut self, docs: Vec<DocKey>) {
         if self.dt_need_save(&docs) && !super::recovery::automated() {
             self.guard(super::recovery::After::Tabs(docs));
         } else {
@@ -390,18 +438,27 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn dt_close_others_for_test(&mut self, i: usize) {
+        self.dt_close_requested(CloseTabs::Others, i);
+    }
+
+    #[cfg(test)]
+    pub(super) fn dt_close_type_for_test(&mut self, i: usize) {
+        self.dt_close_requested(CloseTabs::Type, i);
+    }
+
     pub(in crate::shell) fn dt_request_single_close(&mut self, i: usize) {
         self.dt_close_requested(CloseTabs::One, i);
     }
 
-    fn dt_is_dirty(&self, doc: &Doc) -> bool {
+    pub(super) fn dt_is_dirty(&self, doc: &Doc) -> bool {
         self.document_changed(doc.kind, doc.index)
             || matches!(&doc.key, DocKey::Part(_, part) if self.closed_part_tabs.iter().any(|(id, kind)| id == part && self.document_changed(*kind, doc.index)))
     }
 
     pub(super) fn dt_need_save(&mut self, keys: &[DocKey]) -> bool {
-        self.update_document_changes();
-        self.docs.iter().any(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc))
+        !self.closing_changed(keys).is_empty()
     }
 
     /// Save what the tabs `keys` show, then `then`: what could not be saved is still changed.
@@ -409,12 +466,11 @@ impl Shell {
         if self.job_refuses("Save") {
             return self.not_saved();
         }
-        self.update_document_changes();
         let mut save_project = false;
         let mut parts = std::collections::BTreeSet::new();
-        for doc in self.docs.iter().filter(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc)) {
-            match &doc.key {
-                DocKey::Design(..) => save_project = true,
+        for i in self.closing_changed(keys) {
+            match &self.docs[i].key {
+                DocKey::Design(..) | DocKey::Stack(_) => save_project = true,
                 DocKey::Part(_, id) => { parts.insert(id.clone()); }
                 _ => {}
             }

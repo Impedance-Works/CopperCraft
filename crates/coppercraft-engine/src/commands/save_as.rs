@@ -111,6 +111,15 @@ fn replaces(s: &crate::Session, dest: &Path) -> bool {
     dest.is_file() && dest.canonicalize().ok() != current(s)
 }
 
+/// Whether `dest` is in the folder of the project this session was opened from or last saved to.
+fn in_own_folder(s: &crate::Session, dest: &Path) -> bool {
+    let dir = |p: &Path| {
+        let folder = if p.is_dir() { p } else { p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")) };
+        folder.canonicalize().ok()
+    };
+    s.path.as_deref().and_then(dir).is_some_and(|own| dir(dest).as_ref() == Some(&own))
+}
+
 /// Save the project to `path`, over another project's file when that is what it is. Returns the
 /// file written, and a line for each thing done here that the user would not expect: a file that
 /// should have gone to the Trash and is still there, a document that made way for somebody else's.
@@ -184,6 +193,18 @@ fn check_replace(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Res
     )))
 }
 
+/// Refuse a copy onto the open project's own file: that is a save, and Save Copy As leaves the
+/// open project where it was.
+fn check_copy(s: &crate::Session, dest: &Path) -> crate::Result<()> {
+    if current(s).is_none() || !dest.is_file() || replaces(s, dest) {
+        return Ok(());
+    }
+    Err(Error::Refused(format!(
+        "nothing was saved: {} is the open project's own file. Use Save (project.save) instead, or choose another name or folder",
+        dest.display()
+    )))
+}
+
 /// Of a save over files that something else changed, to put in its result: what it did to each
 /// document. Asked before the save. Nothing for any other save.
 pub(super) fn over(s: &crate::Session, dest: &Path) -> Option<crate::Fate> {
@@ -195,7 +216,7 @@ pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
     let Some(fate) = fate else { return };
     if !fate.kept.is_empty() && let Some(warnings) = out["warnings"].as_array_mut() {
         let why = if fate.unsure { "it is not in what is open here" } else { "added on disk since it was opened here" };
-        warnings.push(json!(format!("{} stayed in the project: {why}. Open the project again to see it", fate.kept.join(", "))));
+        warnings.push(json!(format!("{} stayed in the project: {why}", fate.kept.join(", "))));
     }
     if !fate.unsure && let Some(project) = &fate.project && let Some(warnings) = out["warnings"].as_array_mut() {
         warnings.push(json!(format!("{project} itself had changed on disk too (its {}), and now has what is open here", crate::Fate::PROJECT_HOLDS)));
@@ -210,7 +231,7 @@ pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
 /// Refuse to save over what another program or git wrote to this project's files since they were
 /// read, unless `overwrite` asks for it.
 pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
-    if overwrite || !dest.is_file() || replaces(s, dest) {
+    if overwrite || replaces(s, dest) || !dest.is_file() && !in_own_folder(s, dest) {
         return Ok(());
     }
     let changed = s.changed_on_disk();
@@ -261,12 +282,15 @@ pub(super) fn check_folder(s: &crate::Session, dest: &Path, overwrite: bool) -> 
 /// there (or one copied there from the old folder) must take the design's parts, and the old
 /// project's own library must be readable, or its parts would be left behind. Returns the project's
 /// own library for the new place.
-fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool) -> crate::Result<Option<coppercraft_engine_core::ProjectLib>> {
+fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool, copy: bool) -> crate::Result<Option<coppercraft_engine_core::ProjectLib>> {
     let name = s.project.name.clone();
     super::name_from_path(s, to);
     let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
     s.project.name = name;
     let dest = dest?;
+    if copy {
+        check_copy(s, &dest)?;
+    }
     check_folder(s, &dest, overwrite)?;
     check_disk(s, &dest, overwrite)?;
     let new_lib = dest.with_extension(coppercraft_parts::cclib::EXT);
@@ -286,10 +310,10 @@ type Moved = Vec<(PathBuf, PathBuf)>;
 /// Save the project to the new place in `v` and move the session there; the result, where the
 /// session was before, and the libraries that moved with it. The autosaves are left to the caller. When it fails the session stays
 /// as it was.
-fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
+fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
     let (project, path, on_disk) = (s.project.clone(), s.path.clone(), s.on_disk.clone());
     s.way = None;
-    let moved = move_to(s, v);
+    let moved = move_to(s, v, copy);
     if moved.is_err() {
         if s.path != path {
             s.on_disk = on_disk;
@@ -305,14 +329,14 @@ fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result
     moved
 }
 
-fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
+fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::Result<(serde_json::Value, Option<PathBuf>, Moved)> {
     #[derive(Deserialize)]
     struct A { path: PathBuf, #[serde(default)] overwrite: bool }
     let a: A = params("project.save_as", v)?;
     let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
     let old = s.path.clone();
     let old_lib = s.project_lib_path();
-    let lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite)?;
+    let lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite, copy)?;
     s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
     if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
         std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
@@ -354,7 +378,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
-        let (mut out, old, moved) = save_elsewhere(s, v)?;
+        let (mut out, old, moved) = save_elsewhere(s, v, false)?;
         s.move_history();
         // Parts and footprints open from a library that came along now save into the copy.
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -372,11 +396,11 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty, on_disk) = (s.project.clone(), s.path.clone(), s.dirty, s.on_disk.clone());
-        let copy = save_elsewhere(s, v);
+        let copy = save_elsewhere(s, v, true);
         // The copy's files are new; the original's unsaved work, and its autosave, are as they were.
         if let Some(copy) = s.path.as_deref().filter(|p| copy.is_ok() && Some(*p) != path.as_deref()) {
             crate::autosave::discard(s, copy);
@@ -403,6 +427,65 @@ mod tests {
         assert!(dir.join("b/snap.ccprj").exists(), "{r}");
         assert!(s.path.as_ref().unwrap().ends_with("a/orig.ccprj"), "{:?}", s.path);
         assert!(s.dirty);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Save Copy As onto the open project's own file is refused before anything is written: that
+    /// file is the open project, so Save (project.save) is what writes it. Every spelling of the
+    /// same path counts.
+    #[test]
+    fn a_copy_onto_the_open_projects_file_is_refused() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-copy-own-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        let file = dir.join("a/orig.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        let refused = |s: &mut crate::Session, path: &std::path::Path| {
+            let before = files(&dir.join("a"));
+            for overwrite in [false, true] {
+                let e = s.run("project.save_copy", json!({"path": path, "overwrite": overwrite})).unwrap_err().to_string();
+                assert!(e.contains("open project") && e.contains("project.save") && e.contains("instead"), "{path:?}: {e}");
+                assert_eq!(files(&dir.join("a")), before, "{path:?}: nothing written");
+            }
+            assert_eq!(s.path.as_deref(), Some(file.as_path()));
+        };
+        let relative = {
+            let (from, to) = (std::env::current_dir().unwrap().canonicalize().unwrap(), file.canonicalize().unwrap());
+            let (mut a, mut b) = (from.components().peekable(), to.components().peekable());
+            while a.peek().is_some() && a.peek().map(|c| c.as_os_str()) == b.peek().map(|c| c.as_os_str()) {
+                a.next();
+                b.next();
+            }
+            let mut out = std::path::PathBuf::new();
+            for _ in a {
+                out.push("..");
+            }
+            for c in b {
+                out.push(c.as_os_str());
+            }
+            out
+        };
+        let mut paths = vec![file.clone(), dir.join("a/../a/orig.ccprj"), relative];
+        paths.push(dir.join("a"));
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(dir.join("a"), &link).unwrap();
+            paths.push(link.join("orig.ccprj"));
+            paths.push(link);
+        }
+        let upper = dir.join("a/ORIG.CCPRJ");
+        if upper.is_file() {
+            paths.push(upper);
+        }
+        for path in &paths {
+            refused(&mut s, path);
+        }
+        // A folder holding two projects gives the command a name to add, and it is the open one.
+        std::fs::copy(&file, dir.join("a/twin.ccprj")).unwrap();
+        refused(&mut s, &dir.join("a"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
