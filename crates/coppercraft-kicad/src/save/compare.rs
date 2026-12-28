@@ -16,26 +16,30 @@ fn near(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= NEAR && (a.y - b.y).abs() <= NEAR
 }
 
-/// Whether two values are the same but for what writing them in millimetres rounds off.
-pub(super) fn close(a: &Value, b: &Value) -> bool {
+/// Whether two values are the same but for `off` nanometres, as writing them in millimetres rounds.
+pub(super) fn within(a: &Value, b: &Value, off: u64) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
-            (Some(x), Some(y)) => x.abs_diff(y) <= 5,
+            (Some(x), Some(y)) => x.abs_diff(y) <= off,
             _ => (x.as_f64().unwrap_or(0.0) - y.as_f64().unwrap_or(0.0)).abs() < 0.001,
         },
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| close(a, b)),
-        (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| close(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null))),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| within(a, b, off)),
+        (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| within(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), off)),
         _ => a == b,
     }
 }
 
 /// The names of what is not the same in two objects.
 pub(super) fn fields(a: &Value, b: &Value, skip: &[&str]) -> Vec<String> {
-    let (Value::Object(x), Value::Object(y)) = (a, b) else { return if close(a, b) { vec![] } else { vec!["kind".into()] } };
+    fields_within(a, b, skip, 5)
+}
+
+pub(super) fn fields_within(a: &Value, b: &Value, skip: &[&str], off: u64) -> Vec<String> {
+    let (Value::Object(x), Value::Object(y)) = (a, b) else { return if within(a, b, off) { vec![] } else { vec!["kind".into()] } };
     let mut names: Vec<&String> = x.keys().chain(y.keys()).filter(|k| !skip.contains(&k.as_str())).collect();
     names.sort();
     names.dedup();
-    names.into_iter().filter(|k| !close(x.get(*k).unwrap_or(&Value::Null), y.get(*k).unwrap_or(&Value::Null))).map(|k| match k.as_str() { "at" => "place".into(), k => k.replace('_', " ") }).collect()
+    names.into_iter().filter(|k| !within(x.get(*k).unwrap_or(&Value::Null), y.get(*k).unwrap_or(&Value::Null), off)).map(|k| match k.as_str() { "at" => "place".into(), k => k.replace('_', " ") }).collect()
 }
 
 fn same_arc(a: &Arc, b: &Arc) -> bool {
@@ -405,33 +409,20 @@ fn order(now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
     }
 }
 
-/// What a design has besides its first board, which is all that is written: its sheets, its other
-/// boards and its settings. `again` is what the files say after the save.
+/// What a design has besides its first board and its sheets: its other boards and its settings. `again` is what the files say after the save.
 pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Report) {
     match (was.boards.len(), now.boards.len()) {
         (1, 0) => r.say("board", "was taken out here and is still in the KiCad file"),
         (was, now) if now > was => r.say("board", "a board that was added here is not in the KiCad files, which hold the one they had"),
         _ => {}
     }
-    const SHEETS: &str = "the change is not written to the KiCad files: make it in KiCad too";
-    let json = |s: &coppercraft_model::sch::Sheet| serde_json::to_value(s).unwrap_or_default();
-    for s in &now.sheets {
-        match was.sheets.iter().find(|w| w.id == s.id) {
-            None => r.say(format!("sheet {}", s.name), "was added here and is not in the KiCad files"),
-            Some(w) if w != s && !close(&json(w), &json(s)) => r.say(format!("sheet {}", s.name), SHEETS),
-            Some(_) => {}
-        }
-    }
-    for w in was.sheets.iter().filter(|w| !now.sheets.iter().any(|s| s.id == w.id)) {
-        r.say(format!("sheet {}", w.name), "was taken out here and is still in the KiCad files");
-    }
     // What a save of our own files sets is no change to the design.
-    const DONE: [&str; 4] = ["sheets", "boards", "next_id", "models"];
+    const DONE: [&str; 5] = ["sheets", "boards", "next_id", "models", "variants"];
     let json = |p: &Project| serde_json::to_value(Project { sheets: vec![], boards: vec![], ..p.clone() }).unwrap_or_default();
     let (a, b, c) = (json(was), json(now), json(again));
     let changed = fields(&a, &b, &DONE);
     for name in fields(&b, &c, &DONE).into_iter().filter(|n| changed.contains(n)) {
-        r.say(format!("project {name}"), SHEETS);
+        r.say(format!("project {name}"), "the change is not written to the KiCad files: make it in KiCad too");
     }
 }
 

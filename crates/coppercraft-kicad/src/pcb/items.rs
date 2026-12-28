@@ -1,25 +1,34 @@
 //! What is on the board itself, as KiCad's nodes.
 
 use super::*;
+use std::cell::RefCell;
 
 /// Writes the items of `b` that are not in a part.
 pub(crate) struct BoardItems<'a> {
-    lm: &'a LayerMap,
+    lm: LayerMap,
     nets: Nets<'a>,
     removed: &'a NoPad<'a>,
     pours: coppercraft_pour::Settings,
     claims: Vec<Id>,
+    /// The points arc ends are moved onto, for a board written whole.
+    corners: Option<RefCell<tidy::Corners>>,
 }
 
 impl<'a> BoardItems<'a> {
     /// `names` are KiCad's names of our nets, and `removed` gives the layers a via or pad has no shape on.
     pub fn new(lm: &'a LayerMap, b: &'a Board, names: &'a HashMap<String, String>, removed: &'a NoPad<'a>) -> BoardItems<'a> {
-        BoardItems { lm, nets: Nets { board: b, names }, removed, pours: coppercraft_pour::Settings::from_board(b), claims: coppercraft_pour::claim_order(b) }
+        BoardItems { lm: lm.for_board(b), nets: Nets { board: b, names }, removed, pours: coppercraft_pour::Settings::from_board(b), claims: coppercraft_pour::claim_order(b), corners: None }
+    }
+
+    /// Arc ends go onto the tracks, vias and pads of `b` they are within rounding of.
+    pub fn join_arcs(mut self, b: &Board) -> BoardItems<'a> {
+        self.corners = Some(RefCell::new(tidy::Corners::of(b)));
+        self
     }
 
     /// The nodes of `it`, with ids made from `s`. A pad by itself is called H and its place `i` in the list.
     pub fn nodes(&self, it: &Item, i: usize, s: &str) -> Vec<Node> {
-        let (lm, nets) = (self.lm, &self.nets);
+        let (lm, nets) = (&self.lm, &self.nets);
         let mut out = vec![];
         let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
         match &it.kind {
@@ -53,6 +62,7 @@ impl<'a> BoardItems<'a> {
                 };
                 for (k, a) in arcs.iter().enumerate() {
                     let [st, m, e] = tx(a);
+                    let [st, e] = self.corners.as_ref().map_or([st, e], |c| c.borrow_mut().ends(st, e));
                     out.push(
                         node("arc")
                             .child(xyn("start", frame_pt(st)))
@@ -99,8 +109,8 @@ impl<'a> BoardItems<'a> {
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
                         out.push(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s));
                     }
-                    RegionKind::Cutout => out.push(keepout_zone(lm, *layer, false, &polygon.outline, true, s)),
-                    RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &polygon.outline, false, s)),
+                    RegionKind::Cutout => out.push(keepout_zone(lm, *layer, false, &polygon.outline, lm.kept_out(it.id, RegionKind::Cutout), s)),
+                    RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &polygon.outline, lm.kept_out(it.id, RegionKind::KeepOut), s)),
                     RegionKind::BoardCutout => {
                         out.push(poly_node("gr_poly", &p, "Edge.Cuts", false, 50_000, s));
                     }
@@ -139,14 +149,21 @@ fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, number: u
     let local = Pad { at: Point::ZERO, ..pad.clone() };
     let name = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "MountingHole" } else { "Pad" };
     let (x, y) = frame_pt(pad.at);
+    // In a new file it has no library, as its one pad is all there is of it.
+    let lib = if lm.tidy() { name.to_string() } else { format!("Coppercraft:{name}") };
+    let attr = if lm.tidy() { node("attr").atom("board_only") } else { node("attr") };
+    // KiCad adds these two when it saves a footprint without them.
+    let empty = |field_name: &str, id: &str| lm.tidy().then(|| field(field_name, "", "F.Fab", true, &format!("{seed}/{id}"), false));
     node("footprint")
-        .str(&format!("Coppercraft:{name}"))
+        .str(&lib)
         .child(node("layer").str("F.Cu"))
         .child(node("uuid").str(&uuid(seed)))
         .child(at_angle(x, y, 0.0))
         .child(field("Reference", &format!("H{number}"), "F.SilkS", true, &format!("{seed}/ref"), false))
         .child(field("Value", name, "F.Fab", true, &format!("{seed}/val"), false))
-        .child(node("attr").atom("exclude_from_pos_files").atom("exclude_from_bom"))
+        .children(empty("Datasheet", "ds"))
+        .children(empty("Description", "desc"))
+        .child(attr.atom("exclude_from_pos_files").atom("exclude_from_bom"))
         .child(pad_node(lm, &frame, Some(nets), &local, net, seed, removed))
         .child(node("embedded_fonts").atom("no"))
 }

@@ -2,7 +2,7 @@
 
 use super::Saved;
 use crate::project::plain;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 fn failed(p: &Path, e: &std::io::Error) -> String {
@@ -39,11 +39,13 @@ pub(super) fn target(root: &Path, dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// What a project is made of: the files that were read, some with other bytes than on the disk.
+/// What a project is made of: the files that were read, some with other bytes than on the disk, and new ones.
 pub(super) struct Copy<'a> {
     pub root: &'a Path,
     pub files: &'a [PathBuf],
     pub changed: &'a [(PathBuf, String)],
+    /// Those that are left out.
+    pub gone: &'a [PathBuf],
 }
 
 /// The files and folders that `texts`, files of the project, name by a path from its folder.
@@ -63,7 +65,7 @@ impl Copy<'_> {
         let root = plain(self.root);
         let mut read: Vec<(PathBuf, Vec<u8>)> = vec![];
         let mut away = vec![];
-        for from in self.files {
+        for from in self.files.iter().filter(|f| !self.gone.contains(f)).chain(self.changed.iter().map(|(p, _)| p)) {
             let from = plain(from);
             let file = from.file_name().unwrap_or_default().to_string_lossy();
             let Ok(to) = from.strip_prefix(&root) else {
@@ -86,6 +88,9 @@ impl Copy<'_> {
             read.push((to.to_path_buf(), bytes));
         }
         for table in ["sym-lib-table", "fp-lib-table", "design-block-lib-table"] {
+            if read.iter().any(|(p, _)| p == Path::new(table)) {
+                continue;
+            }
             match std::fs::read(root.join(table)) {
                 Ok(bytes) => read.push((table.into(), bytes)),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -172,7 +177,24 @@ fn fill(part: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
         if let Some(folder) = to.parent() {
             std::fs::create_dir_all(folder).map_err(|e| failed(folder, &e))?;
         }
-        std::fs::write(&to, bytes).map_err(|e| failed(&to, &e))?;
+        // The folder is new, so what is there already is a file whose name differs only in case.
+        std::fs::File::create_new(&to).and_then(|mut f| f.write_all(bytes)).map_err(|e| failed(&to, &e))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_file_is_written_over_another() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-fill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| (PathBuf::from(name), text.as_bytes().to_vec());
+        assert!(fill(&dir, &[file("a/b", "one"), file("a/c", "two")]).is_ok());
+        assert!(fill(&dir, &[file("d", "one"), file("d", "two")]).unwrap_err().contains("nothing was written"));
+        assert_eq!(std::fs::read_to_string(dir.join("d")).unwrap(), "one");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
