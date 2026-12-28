@@ -236,7 +236,7 @@ fn a_folded_row_adds_up_what_is_inside_it() {
     for i in 0..nodes.len() {
         nodes[i].end = nodes[i].end.min(nodes.len());
     }
-    use super::super::project_marks::Mark;
+    use crate::shell::marks::Mark;
     let all = flatten(nodes, &[], &Folds::new(), "", &[]).len();
     assert_eq!(shut(nodes, "src").0, Some(Mark::Clean));
     // One sheet not checked: a tick would promise too much.

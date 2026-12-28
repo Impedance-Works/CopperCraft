@@ -24,6 +24,9 @@ mod picture;
 mod place;
 mod roll;
 pub(super) use inset::Inset;
+#[cfg(test)]
+pub(super) use roll::MOVES;
+pub(super) use roll::moves;
 use picture::{Draw, Picture, mouse, ray};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod space_mouse;

@@ -8,6 +8,7 @@ pub mod clearance;
 pub mod geo;
 pub mod paint;
 pub mod simplify;
+pub mod studio;
 
 use std::collections::HashMap;
 use std::sync::Arc;

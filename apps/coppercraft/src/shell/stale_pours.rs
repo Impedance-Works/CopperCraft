@@ -80,6 +80,7 @@ mod tests {
         run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]}));
         s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.home.active = false;
         (s, id)
     }
 

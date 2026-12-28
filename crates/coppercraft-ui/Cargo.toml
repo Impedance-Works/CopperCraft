@@ -1,0 +1,20 @@
+[package]
+name = "coppercraft-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Controls and looks that the app's windows and panels share"
+
+[features]
+# What the app's own tests look into.
+test-helpers = []
+
+[dependencies]
+coppercraft-update = { path = "../coppercraft-update" }
+egui = { workspace = true }
+solidcraft-theme = { workspace = true }
+solidcraft-ui-kit = { workspace = true }
+
+[lints]
+workspace = true
