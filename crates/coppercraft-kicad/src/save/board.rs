@@ -86,7 +86,7 @@ impl Writer for OnBoard<'_> {
             _ => n,
         }).collect();
         let nodes = self.s.ten(now, it, nodes);
-        if matches!(it.kind, Kind::Region { kind: RegionKind::Teardrop, .. }) { nodes.into_iter().map(teardrop).collect() } else { nodes }
+        if matches!(it.kind, Kind::Region { kind: RegionKind::Teardrop, .. }) { nodes.iter().map(teardrop).collect() } else { nodes }
     }
 
     fn links(&self, now: bool, it: &Item) -> (String, Vec<Layer>) {
@@ -115,7 +115,7 @@ fn exact(n: Node, p: &Pour) -> Node {
 }
 
 /// The copper polygon `n` as the zone KiCad has for a teardrop.
-fn teardrop(n: Node) -> Node {
+fn teardrop(n: &Node) -> Node {
     let of = |name: &str| n.find(name).cloned().into_iter();
     node("zone")
         .children(of("net").chain(of("layer")).chain(of("uuid")))

@@ -5,7 +5,7 @@ use crate::project::plain;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-fn failed(p: &Path, e: std::io::Error) -> String {
+fn failed(p: &Path, e: &std::io::Error) -> String {
     format!("nothing was written: {}: {e}; check that there is room and that you can write there", p.display())
 }
 
@@ -27,7 +27,7 @@ fn real(p: &Path) -> Result<PathBuf, String> {
 /// The folder `dir` to save the project in `root` into: a new or empty one that is apart from it, so
 /// that no file which is there already is written over.
 pub(super) fn target(root: &Path, dir: &Path) -> Result<PathBuf, String> {
-    let (root, to) = (real(root)?, real(&std::path::absolute(dir).map_err(|e| failed(dir, e))?)?);
+    let (root, to) = (real(root)?, real(&std::path::absolute(dir).map_err(|e| failed(dir, &e))?)?);
     if to.starts_with(&root) || root.starts_with(&to) {
         return Err(format!("nothing was written: {} is the folder of the original KiCad project, or one inside or around it; give another folder, as the originals are not written over", dir.display()));
     }
@@ -35,7 +35,7 @@ pub(super) fn target(root: &Path, dir: &Path) -> Result<PathBuf, String> {
         Ok(true) => Ok(to),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(to),
         Ok(false) => Err(format!("nothing was written: {} has files in it; give a new or empty folder", dir.display())),
-        Err(e) => Err(failed(dir, e)),
+        Err(e) => Err(failed(dir, &e)),
     }
 }
 
@@ -81,7 +81,7 @@ impl Copy<'_> {
                     out.changed.push(to.to_string_lossy().replace('\\', "/"));
                     text.clone().into_bytes()
                 }
-                None => std::fs::read(&from).map_err(|e| failed(&from, e))?,
+                None => std::fs::read(&from).map_err(|e| failed(&from, &e))?,
             };
             read.push((to.to_path_buf(), bytes));
         }
@@ -89,7 +89,7 @@ impl Copy<'_> {
             match std::fs::read(root.join(table)) {
                 Ok(bytes) => read.push((table.into(), bytes)),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(failed(&root.join(table), e)),
+                Err(e) => return Err(failed(&root.join(table), &e)),
             }
         }
         let texts: Vec<String> = read.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
@@ -111,14 +111,14 @@ impl Copy<'_> {
     pub fn write(&self, dir: &Path, out: &mut Saved) -> Result<(), String> {
         let files = self.contents(out)?;
         let above = dir.parent().unwrap_or(dir);
-        std::fs::create_dir_all(above).map_err(|e| failed(above, e))?;
+        std::fs::create_dir_all(above).map_err(|e| failed(above, &e))?;
         let part = part_folder(above, dir)?;
         let done = fill(&part, &files).and_then(|()| {
             match std::fs::remove_dir(dir) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(dir, e)),
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(dir, &e)),
                 _ => {}
             }
-            std::fs::rename(&part, dir).map_err(|e| failed(dir, e))
+            std::fs::rename(&part, dir).map_err(|e| failed(dir, &e))
         });
         if done.is_err() {
             // The first error is the one to tell of.
@@ -134,11 +134,11 @@ fn gather(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut S
     let from = root.join(p);
     if !from.is_dir() {
         if !read.iter().any(|(q, _)| q == p) {
-            read.push((p.to_path_buf(), std::fs::read(&from).map_err(|e| failed(&from, e))?));
+            read.push((p.to_path_buf(), std::fs::read(&from).map_err(|e| failed(&from, &e))?));
         }
         return Ok(());
     }
-    let mut held: Vec<_> = std::fs::read_dir(&from).and_then(Iterator::collect::<Result<_, _>>).map_err(|e| failed(&from, e))?;
+    let mut held: Vec<_> = std::fs::read_dir(&from).and_then(Iterator::collect::<Result<_, _>>).map_err(|e| failed(&from, &e))?;
     held.sort_by_key(std::fs::DirEntry::file_name);
     for f in held {
         let inner = p.join(f.file_name());
@@ -160,7 +160,7 @@ fn part_folder(above: &Path, dir: &Path) -> Result<PathBuf, String> {
         match std::fs::create_dir(&part) {
             Ok(()) => return Ok(part),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(failed(above, e)),
+            Err(e) => return Err(failed(above, &e)),
         }
     }
     Err(format!("nothing was written: {} holds the remains of many saves; delete its folders that end in .part", above.display()))
@@ -170,9 +170,9 @@ fn fill(part: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
     for (p, bytes) in files {
         let to = part.join(p);
         if let Some(folder) = to.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| failed(folder, e))?;
+            std::fs::create_dir_all(folder).map_err(|e| failed(folder, &e))?;
         }
-        std::fs::write(&to, bytes).map_err(|e| failed(&to, e))?;
+        std::fs::write(&to, bytes).map_err(|e| failed(&to, &e))?;
     }
     Ok(())
 }
