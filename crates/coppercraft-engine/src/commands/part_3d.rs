@@ -254,7 +254,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
                         stored = format!("models/{name}");
                         let there = super::carry::spelled(dir, &stored);
                         let dest = dir.join(&stored);
-                        if there.iter().map(|n| dir.join(n)).chain([dest.clone()]).any(|f| f.exists() && std::fs::read(f).ok().as_deref() != Some(bytes.as_slice())) {
+                        if there.iter().map(|n| dir.join(n)).chain([dest]).any(|f| f.exists() && std::fs::read(f).ok().as_deref() != Some(bytes.as_slice())) {
                             return Err(Error::Refused(format!("{} already holds a different model named {name}; rename the file you are attaching, or attach the one there (`path`: \"models/{name}\")", dir.join("models").display())));
                         }
                         stored = match there.into_iter().next() {
