@@ -361,7 +361,21 @@ A project imported by an older version keeps the pin's own name: import it again
    `gap` the pad-to-via spacing). Pads with no room come back in `skipped` with the reason. Every via a command places
    by itself (fanout, stitching, a route's layer change) keeps the HoleToHoleClearance rule from all holes and slots,
    those of its own net too; a layer change on a plated hole of the net uses that hole and adds no via.
-   **Differential pairs (USB D+/D-).** Route both nets together with `pcb.route.diff_pair {"from": "J1", "to": "U1"}`:
+   **Differential pairs (USB D+/D-).** Steer both tracks of a pair corner by corner with
+   `pcb.route.diff_pair {"from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"]}`:
+   a point is a corner of the line half way between the two, `"via"` drops two vias together (`"via:bottom"` names the
+   layer) and the width and gap of the new layer hold from there, a pad or part finishes it, `"flip"` puts the bend at
+   the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
+   the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
+   goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
+   `"mode:hug_push"` (also walkaround, shove, stop, ignore), `"ground_vias:on"`. Check `impedance` against `target`,
+   `mismatch` against `tolerance` and `apart` against `apart_limit` in the result. To stop half way, end on a point: the
+   result's `ends` say where the two tracks are, and `"from": [x, y]` at one of them carries on later, also after
+   saving. A stop that cannot be reached is refused with what is in the way (`"partial": true` keeps what fits): put a
+   point before it, add a via, or use another mode. When a corner turns out to be a dead end the pair goes on from
+   up to three corners before it, so that corner is missing from the result. A pair whose sides are swapped at
+   the far end changes sides at a pair of vias.
+   To have the pair routed for you on one layer, `pcb.route.auto_route.pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
    short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
    width and gap that profile solves to on the layer instead, and DRC checks the pair against those: tracks at the
@@ -370,12 +384,12 @@ A project imported by an older version keeps the pin's own name: import it again
    ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
    first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
    `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
-   diff_pair's params, and a pair blocked by one routed before it is moved to the front and the lot routed again
+   auto_route.pair's params, and a pair blocked by one routed before it is moved to the front and the lot routed again
    (`order` in the result). When two parts are too close for both tracks to leave their pads, the refusal says so:
    move a part further away. Pairs whose nets are not named that way go in
    the Differential Pairs Editor: `pcb.diff_pair.set {"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"}`
-   (`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). The pair stays on one layer, and is refused
-   if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part. Fine pitch
+   (`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). The automatic pair stays on one layer, and is refused
+   if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part, or steer it with `pcb.route.diff_pair` and a via. Fine pitch
    parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
    `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
    bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add

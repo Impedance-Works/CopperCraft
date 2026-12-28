@@ -2,6 +2,7 @@
 
 use super::board::{LayerArg, layer};
 use super::design::board_pad;
+use super::pcb_pair::{PairAt, pick_pair};
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Coord, Point, mm as nm_of_mm, pt};
@@ -11,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE, &PCB_ROUTE_DIFF_PAIR, &PCB_ROUTE_DIFF_PAIRS_ALL, &PCB_TUNE_LENGTH, &PCB_FANOUT]
+    vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE, &PCB_TUNE_LENGTH, &PCB_FANOUT]
 }
 
 /// A stop: a point, a pad (`"R1.2"`), `"via"` / `"via:bottom"` to change layer, `"flip"`, or a size (see [`size_stop`]).
@@ -22,6 +23,13 @@ enum Stop {
     Name(String),
 }
 
+/// The via of a `"via_size:0.6mm/0.3mm"` stop: (diameter, hole).
+pub(super) fn via_size(v: &str) -> std::result::Result<(Coord, Coord), String> {
+    let len = |t: &str| super::parse_len(t).filter(|w| *w > 0);
+    let via = v.split_once('/').and_then(|(d, h)| Some((len(d)?, len(h)?))).filter(|(d, h)| h < d);
+    via.ok_or_else(|| format!("`{v}` is not a via diameter and a smaller hole (try \"via_size:0.6mm/0.3mm\")"))
+}
+
 /// A `"width:0.3mm"` stop sets the track width from there on, `"via_size:0.6mm/0.3mm"` the via
 /// (diameter/hole) of later layer changes. False when `stop` is neither.
 pub fn size_stop(r: &mut InteractiveRoute, stop: &str) -> std::result::Result<bool, String> {
@@ -29,19 +37,18 @@ pub fn size_stop(r: &mut InteractiveRoute, stop: &str) -> std::result::Result<bo
     if let Some(w) = stop.strip_prefix("width:") {
         r.set_width(len(w).ok_or_else(|| format!("`{w}` is not a track width (try \"width:0.3mm\")"))?);
     } else if let Some(v) = stop.strip_prefix("via_size:") {
-        let via = v.split_once('/').and_then(|(d, h)| Some((len(d)?, len(h)?))).filter(|(d, h)| h < d);
-        r.set_via(via.ok_or_else(|| format!("`{v}` is not a via diameter and a smaller hole (try \"via_size:0.6mm/0.3mm\")"))?);
+        r.set_via(via_size(v)?);
     } else {
         return Ok(false);
     }
     Ok(true)
 }
 
-fn mm(p: Point) -> String {
+pub(super) fn mm(p: Point) -> String {
     format!("({:.3}, {:.3}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6)
 }
 
-fn layer_name(b: &pcb::Board, l: pcb::Layer) -> String {
+pub(super) fn layer_name(b: &pcb::Board, l: pcb::Layer) -> String {
     let last = b.stack.copper_count().max(2) as u8 - 1;
     match l {
         pcb::Layer::Copper(0) => "the top layer".into(),
@@ -78,14 +85,14 @@ pub(super) fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
     }
 }
 
-fn blocked(b: &pcb::Board, p: &Proposal) -> Vec<String> {
-    let mut v: Vec<String> = p.blocked.iter().map(|r| name_of(b, r)).collect();
+pub(super) fn blocked(b: &pcb::Board, by: &[ItemRef]) -> Vec<String> {
+    let mut v: Vec<String> = by.iter().map(|r| name_of(b, r)).collect();
     v.dedup();
     v
 }
 
 fn not_reached(b: &pcb::Board, what: &str, p: &Proposal) -> Error {
-    let by = blocked(b, p);
+    let by = blocked(b, &p.blocked);
     let by = if by.is_empty() { "the board edge or a keepout".to_string() } else { by.join(", ") };
     Error::Refused(format!(
         "could not reach {what} on {}: blocked by {by}, the route stops at {}. Add a `through` point around it, try another layer, or use \"mode\": \"shove\" to push other tracks aside",
@@ -136,7 +143,7 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
 
 /// The out-of-date pours that what was done since `was` changed the surroundings of, repoured when
 /// `refill` says so, else named in `stale`. One out of date for its own reasons is in neither list.
-fn repour_crossed(b: &mut pcb::Board, was: &pcb::Board, refill: bool) -> Result<super::pour::Touched> {
+pub(super) fn repour_crossed(b: &mut pcb::Board, was: &pcb::Board, refill: bool) -> Result<super::pour::Touched> {
     let new = coppercraft_pour::stale_since(b, was);
     let mut ids = coppercraft_pour::pour_ids(b);
     ids.retain(|id| new.contains(id));
@@ -261,7 +268,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         finish(s, a.board, r, a.remove_loops.unwrap_or(true))
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; `remove_loops` false keeps both.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), hug_push (around things, pushing only where there is no way around), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; `remove_loops` false keeps both.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -309,7 +316,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
             }
             r.fix();
         }
-        let blocked = blocked(b, &last);
+        let blocked = blocked(b, &last.blocked);
         let reached = last.reached;
         let mut out = finish(s, a.board, r, a.remove_loops.unwrap_or(true))?;
         out["reached"] = json!(reached);
@@ -446,7 +453,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     let prop = r.move_to(to);
                     if !prop.reached || prop.tracks.len() != 1 {
                         if why.is_empty() {
-                            why = format!("going out: blocked by {}", blocked(&work, &prop).join(", "));
+                            why = format!("going out: blocked by {}", blocked(&work, &prop.blocked).join(", "));
                         }
                         continue;
                     }
@@ -478,175 +485,6 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         let pours = repour_crossed(&mut work, &was, s.refill_pours)?;
         *board_mut(s, a.board)? = work;
         Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": pours.repoured, "stale_pours": pours.stale}))
-    });
-
-
-/// One end of a pair: a component (`"J1"`) or its two pads, positive first (`["J1.A6", "J1.A7"]`).
-#[derive(Deserialize, Clone)]
-#[serde(untagged)]
-enum PairAt {
-    Part(String),
-    Pads([String; 2]),
-}
-
-impl PairAt {
-    fn part(&self) -> &str {
-        match self {
-            PairAt::Part(d) => d,
-            PairAt::Pads([p, _]) => p.split('.').next().unwrap_or(p),
-        }
-    }
-}
-
-/// Which pair to route: from `pair` (its name or one of its nets), `nets`, the pads given, or the
-/// only pair that runs between the two parts.
-fn pick_pair(b: &pcb::Board, pair: Option<&str>, nets: Option<&[String; 2]>, from: &PairAt, to: &PairAt) -> Result<coppercraft_route::Pair> {
-    let all = coppercraft_route::pairs(b);
-    let name = |n: pcb::NetId| b.net_name(n).unwrap_or("?").to_string();
-    let none = || "nets named like a pair (D+ and D-, USB_P and USB_N, DP and DN)".to_string();
-    if let Some([p, n]) = nets {
-        let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (update the PCB from the schematic)")));
-        let (pos, neg) = (id(p)?, id(n)?);
-        let found = all.iter().find(|q| q.pos == pos && q.neg == neg).cloned();
-        return Ok(found.unwrap_or(coppercraft_route::Pair { name: p.trim_end_matches(['+', '-', 'P', 'N', '_']).to_string(), pos, neg }));
-    }
-    if let Some(q) = pair {
-        return all.iter().find(|x| x.name == q || name(x.pos) == q || name(x.neg) == q).cloned().ok_or_else(|| {
-            let have: Vec<String> = all.iter().map(|x| format!("{} ({}/{})", x.name, name(x.pos), name(x.neg))).collect();
-            Error::Refused(format!("no differential pair {q}; the board has {} (or give `nets`: [positive, negative])", if have.is_empty() { format!("none: name the nets as {}", none()) } else { have.join(", ") }))
-        });
-    }
-    if let PairAt::Pads([p, n]) = from {
-        let (_, _, pn) = board_pad(b, p)?;
-        let (_, _, nn) = board_pad(b, n)?;
-        let (Some(pos), Some(neg)) = (pn, nn) else { return Err(Error::Refused(format!("{p} and {n} need nets (update the PCB from the schematic)"))) };
-        return Ok(all.iter().find(|x| x.pos == pos && x.neg == neg).cloned().unwrap_or(coppercraft_route::Pair { name: name(pos), pos, neg }));
-    }
-    let fits: Vec<&coppercraft_route::Pair> = all.iter().filter(|x| coppercraft_route::pair_end(b, x, from.part()).is_ok() && coppercraft_route::pair_end(b, x, to.part()).is_ok()).collect();
-    match fits.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => Err(Error::Refused(format!("no differential pair runs between {} and {}: the pads need {} (or give `nets`)", from.part(), to.part(), none()))),
-        many => Err(Error::Refused(format!("several pairs run between {} and {}: {}; say which with `pair`", from.part(), to.part(), many.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ")))),
-    }
-}
-
-cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) side by side from one part to another: two tracks at the DiffPairsRouting rule's width and gap, going around other copper together, with short stubs into the pads. `from` and `to` are parts (\"J1\") or their two pads, positive first; the pair is found from net names (D+/D-, USB_P/USB_N, DP/DN), or name it with `pair` or `nets`. When a part has a pair net on two pads (USB-C's A6/B6 and A7/B7), the extra pads are tied in under it (`join_duplicates`, on by default): a same-layer link where there is room, else a stub to a via pair and a link on the other outer layer; the ties count towards the lengths. The result gives both lengths and the mismatch against the MatchedLengths rule's tolerance.", edits: true,
-    example: json!({"board": 0, "from": "J1", "to": "U1", "pair": "D", "layer": "top"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: PairAt, to: PairAt, pair: Option<String>, nets: Option<[String; 2]>, width: Option<Len>, gap: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<P>, join_duplicates: Option<bool> }
-        let a: A = params("pcb.route.diff_pair", v)?;
-        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let pair = pick_pair(b, a.pair.as_deref(), a.nets.as_ref(), &a.from, &a.to)?;
-        let end = |at: &PairAt| -> Result<coppercraft_route::PairEnd> {
-            match at {
-                PairAt::Part(d) => coppercraft_route::pair_end(b, &pair, d).map_err(Error::Refused),
-                PairAt::Pads([p, n]) => Ok(coppercraft_route::PairEnd { pos: p.clone(), neg: n.clone() }),
-            }
-        };
-        let (ea, eb) = (end(&a.from)?, end(&a.to)?);
-        let opts = coppercraft_route::PairOptions { width: a.width.map(|w| w.0), gap: a.gap.map(|g| g.0), layer: a.layer.as_ref().map(|l| layer(b, l)).transpose()?, through: a.through.iter().map(|p| p.pt()).collect() };
-        let r = coppercraft_route::route_pair(b, &pair, &ea, &eb, &opts).map_err(Error::Refused)?;
-        let mut work = b.clone();
-        let was = work.clone();
-        let ids: Vec<Id> = (0..r.ids_needed()).map(|_| s.project.new_id()).collect();
-        let mut new = r.apply(&mut work, &mut ids.into_iter());
-        let mut ties = vec![];
-        if a.join_duplicates != Some(false) {
-            for des in [a.from.part(), a.to.part()] {
-                let t = coppercraft_route::join_duplicates(&work, &r.pair, des, r.layer, r.width).map_err(Error::Refused)?;
-                let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
-                new.extend(t.apply(&mut work, &mut ids.into_iter()));
-                let name = |n| work.net_name(n).unwrap_or("?").to_string();
-                ties.extend(t.ties.iter().map(|x| json!({"pad": x.pad, "at": [x.at.x, x.at.y], "net": name(x.net), "length": x.length, "vias": x.vias.len()})));
-            }
-        }
-        let refill = s.refill_pours;
-        let b = board_mut(s, a.board)?;
-        *b = work;
-        let pours = repour_crossed(b, &was, refill)?;
-        let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
-        let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
-        let mismatch = (lp - ln).abs();
-        Ok(json!({
-            "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
-            "pair": r.pair.name,
-            "nets": [pn, nn],
-            "pads": {"from": [ea.pos, ea.neg], "to": [eb.pos, eb.neg]},
-            "layer": layer_name(b, r.layer),
-            "width": r.width,
-            "gap": r.gap,
-            "lengths": {pn: lp, nn: ln},
-            "mismatch": mismatch,
-            "tolerance": r.tolerance,
-            "matched": r.tolerance.map(|t| mismatch <= t),
-            "ties": ties,
-            "repoured": pours.repoured,
-            "stale_pours": pours.stale,
-        }))
-    });
-
-cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential Pairs", "Route several differential pairs (a USB hub's upstream and downstream ports) and find an order that fits them all: a pair that is blocked by one routed before it is moved to the front and the lot is routed again. Each entry of `routes` takes the params of pcb.route.diff_pair (`from`, `to`, and optionally `pair`, `nets`, `through`, `layer`); `width`, `gap`, `layer` and `join_duplicates` at the top apply to every entry that does not set its own. The result lists each pair's result in the order given and `order`, the order that worked.", edits: true,
-    example: json!({"board": 0, "routes": [{"from": "J1", "to": "U1", "pair": "UP_D"}, {"from": "J2", "to": "U1", "pair": "DN1_D"}]}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, routes: Vec<serde_json::Map<String, Value>>, width: Option<Value>, gap: Option<Value>, layer: Option<Value>, join_duplicates: Option<bool> }
-        let a: A = params("pcb.route.diff_pairs_all", v)?;
-        if a.routes.is_empty() {
-            return Err(Error::Refused("no `routes` given: list the pairs as [{\"from\": \"J1\", \"to\": \"U1\"}, ...]".into()));
-        }
-        let jobs: Vec<Value> = a
-            .routes
-            .iter()
-            .map(|r| {
-                let mut r = r.clone();
-                r.insert("board".into(), json!(a.board));
-                for (k, d) in [("width", &a.width), ("gap", &a.gap), ("layer", &a.layer), ("join_duplicates", &a.join_duplicates.map(Value::from))] {
-                    if let Some(d) = d {
-                        r.entry(k).or_insert_with(|| d.clone());
-                    }
-                }
-                Value::Object(r)
-            })
-            .collect();
-        let what = |k: usize| {
-            let j = &jobs[k];
-            let name = j.get("pair").and_then(Value::as_str).map(|p| format!("pair {p}")).unwrap_or_else(|| format!("entry {k}"));
-            let end = |x: &Value| x.as_str().map(String::from).unwrap_or_else(|| x.to_string());
-            format!("{name} from {} to {}", end(&j["from"]), end(&j["to"]))
-        };
-        let saved = s.project.clone();
-        let mut order: Vec<usize> = (0..jobs.len()).collect();
-        let mut tried: Vec<Vec<usize>> = vec![];
-        loop {
-            s.project = saved.clone();
-            let mut out: Vec<Option<Value>> = vec![None; jobs.len()];
-            let mut failed = None;
-            for &k in &order {
-                match (PCB_ROUTE_DIFF_PAIR.run)(s, jobs[k].clone()) {
-                    Ok(r) => out[k] = Some(r),
-                    Err(e) => {
-                        failed = Some((k, e));
-                        break;
-                    }
-                }
-            }
-            let Some((k, e)) = failed else {
-                let ids: Vec<Value> = out.iter().flatten().flat_map(|r| r["ids"].as_array().cloned().unwrap_or_default()).collect();
-                return Ok(json!({"routes": out, "order": order, "ids": ids}));
-            };
-            tried.push(order.clone());
-            // Blocked by the ones before it: route it first. Blocked when first, or every order
-            // tried: give up and say which pair.
-            let blocked_alone = order[0] == k;
-            order.retain(|&x| x != k);
-            order.insert(0, k);
-            if blocked_alone || tried.contains(&order) || tried.len() > jobs.len() * jobs.len() {
-                s.project = saved;
-                let why = if blocked_alone { "even when routed first" } else { "in every order tried" };
-                return Err(Error::Refused(format!("{} does not fit {why}: {e} (move parts, or route that pair alone with pcb.route.diff_pair and `through` points)", what(k))));
-            }
-        }
     });
 
 /// The length net `n` must reach under `g`, when the group has it.

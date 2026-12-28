@@ -444,3 +444,144 @@ fn a_pair_that_turns_straight_back_is_refused() {
     assert!(e.contains("straight back on itself at (20.000, 10.000) mm") && e.contains("through point"), "{e}");
     assert_eq!(s.project.boards[0].items.len(), before);
 }
+
+/// Clearance, shorts, holes, widths and gaps of the pair; not lengths or missing connections.
+fn breaks(s: &Session) -> Vec<String> {
+    use coppercraft_drc::Kind as K;
+    let v = coppercraft_drc::check(&s.project.boards[0]);
+    v.into_iter().filter(|v| matches!(v.kind, K::Clearance | K::Short | K::EdgeClearance | K::HoleToHole | K::DiffPair | K::Width)).map(|v| v.message).collect()
+}
+
+#[test]
+fn a_steered_pair_goes_through_corners_and_two_layer_changes_to_the_pads() {
+    let mut s = session();
+    let stops = json!([["10mm", "15mm"], "via:bottom", ["15mm", "13mm"], ["18mm", "10mm"], "via:top", "U1"]);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": stops})).unwrap();
+    assert_eq!((&r["reached"], &r["finished"], &r["vias"]), (&json!(true), &json!(true), &json!(4)), "{r}");
+    assert_eq!(breaks(&s), Vec::<String>::new());
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    // The numbers are the board's own.
+    let b = &s.project.boards[0];
+    for n in ["D+", "D-"] {
+        let len = coppercraft_drc::net_length(b, b.net(n).unwrap());
+        assert!((r["lengths"][n].as_i64().unwrap() - len).abs() < 100, "{r} {len}");
+    }
+    // DRC finds the same difference and the same length apart.
+    let c = s.run("design.check", json!({})).unwrap();
+    assert_eq!(c["diff_pairs"][0]["mismatch"], r["mismatch"]);
+    let apart = r["apart"].as_i64().unwrap();
+    assert!(apart > 0, "{r}");
+    for (limit, bad) in [(apart + 5_000, false), (apart - 5_000, true)] {
+        s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"MAXUNCOUPLEDLENGTH": format!("{}mm", limit as f64 / 1e6)}})).unwrap();
+        assert_eq!(!breaks(&s).is_empty(), bad, "{limit}: {:?}", breaks(&s));
+    }
+}
+
+#[test]
+fn a_steered_pair_stopped_half_way_carries_on_after_saving() {
+    let mut s = session();
+    let r = s.run("pcb.route.diff_pair", json!({"from": ["J1.2", "J1.3"], "to_points": [["12mm", "13mm"]]})).unwrap();
+    assert_eq!((&r["reached"], &r["finished"]), (&json!(true), &json!(false)));
+    let dir = std::env::temp_dir().join(format!("pair-steer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("half.ccprj");
+    s.run("project.save", json!({"path": path.to_str().unwrap()})).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("project.open", json!({"path": path.to_str().unwrap()})).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": r["ends"][0], "to_points": ["U1.3"]})).unwrap();
+    assert_eq!(r["finished"], json!(true));
+    assert_eq!(breaks(&s), Vec::<String>::new());
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_blocked_pair_says_what_is_in_the_way_and_changes_nothing() {
+    let mut s = session();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["15mm", "0.5mm"], ["15mm", "19.5mm"]], "width": "0.2mm", "net": "GND"})).unwrap();
+    let before = s.project.boards[0].items.len();
+    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"]})).unwrap_err().to_string();
+    assert!(e.contains("could not reach U1") && e.contains("track") && e.contains("\"via\" stop"), "{e}");
+    assert_eq!(s.project.boards[0].items.len(), before);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "partial": true})).unwrap();
+    assert_eq!(r["reached"], json!(false));
+    assert!(r["blocked"][0].as_str().unwrap().contains("track"), "{r}");
+    assert_eq!(breaks(&s), Vec::<String>::new());
+    assert!(!track_widths(&s).is_empty());
+    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["sideways:2"]})).unwrap_err().to_string();
+    assert!(!e.is_empty());
+}
+
+/// The pair as it would be with nothing in the way, sent as finished copper onto a board with a GND
+/// track across it. The command takes the way, not the copper: it routes by the rules or refuses.
+#[test]
+fn a_pair_is_not_taken_as_finished_copper_over_another_nets_track() {
+    let mut s = session();
+    let b = &s.project.boards[0];
+    let mut r = coppercraft_route::InteractivePair::start(b, &coppercraft_route::PairStart::At(p(4.0, 9.75)), None, Default::default()).unwrap();
+    r.move_to(p(15.0, 10.0));
+    r.fix();
+    let copper = r.commit();
+    assert!(copper.reached && !copper.is_empty());
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "0.5mm"], ["10mm", "19.5mm"]], "width": "0.2mm", "net": "GND"})).unwrap();
+    let before = s.project.clone();
+    let done = s.run("pcb.route.diff_pair", json!({"board": 0, "copper": copper}));
+    let shorts: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).map(|v| v.message).collect();
+    assert_eq!(shorts, Vec::<String>::new());
+    assert!(done.is_err() && s.project == before, "{done:?}");
+}
+
+/// The app sends the stops of a pair it steered: the board gets just the copper that was on screen,
+/// wherever the cursor went between the clicks.
+#[test]
+fn the_stops_of_a_steered_pair_lay_the_same_copper_again() {
+    use coppercraft_engine::commands::pcb_pair::Steering;
+    use coppercraft_route::{InteractivePair, PairStart};
+    let mut s = session();
+    for (x, y0, y1) in [(9.0, 0.5, 11.0), (14.0, 9.0, 19.5)] {
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(x), mm(y0)], [mm(x), mm(y1)]], "width": "0.2mm", "net": "GND"})).unwrap();
+    }
+    let from = p(4.0, 9.75);
+    let r = InteractivePair::start(&s.project.boards[0], &PairStart::At(from), None, Default::default()).unwrap();
+    let mut t = Steering::new(r);
+    let wander = |t: &mut Steering| (0..30).for_each(|i| drop(t.show(p(5.0 + 0.7 * f64::from(i), 3.0 + f64::from(i * 7 % 15)))));
+    wander(&mut t);
+    assert!(t.click(p(7.0, 13.0)));
+    wander(&mut t);
+    assert!(t.click(p(11.0, 13.0)));
+    t.flip();
+    assert!(t.click(p(12.0, 5.0)));
+    wander(&mut t);
+    assert!(t.back());
+    t.set("width:0.2mm").unwrap();
+    assert!(t.set("width:wide").is_err());
+    wander(&mut t);
+    t.show(p(12.0, 12.0));
+    t.change_layer(Layer::Copper(1)).unwrap();
+    t.set("mode:shove").unwrap();
+    wander(&mut t);
+    assert!(t.click(p(18.0, 12.0)));
+    t.show(p(20.0, 10.0));
+    t.change_layer(Layer::Copper(0)).unwrap();
+    assert!(t.click(p(24.0, 9.75)));
+    let want = t.pair().placed();
+    assert_eq!(want.pos.vias.len(), 2);
+    let out = s.run("pcb.route.diff_pair", json!({"from": [from.x, from.y], "to_points": t.stops(), "partial": true})).unwrap();
+    assert_eq!(out["ends"], json!(want.ends.map(|e| [e.x, e.y])));
+    let mut got = vec![];
+    for side in [&want.pos, &want.neg] {
+        got.extend(side.tracks.iter().map(|t| format!("{:?} {:?} {:?} {}", t.layer, t.a, t.b, t.width)).chain(side.vias.iter().map(|v| format!("via {:?}", v.at))));
+    }
+    let on_board = s.project.boards[0].items.iter().filter(|i| i.net == Some(net("D+")) || i.net == Some(net("D-"))).filter_map(|i| match &i.kind {
+        Kind::Track { layer, a, b, width } => Some(format!("{layer:?} {a:?} {b:?} {width}")),
+        Kind::Via(v) => Some(format!("via {:?}", v.at)),
+        _ => None,
+    });
+    let mut on_board: Vec<String> = on_board.collect();
+    got.sort();
+    on_board.sort();
+    assert_eq!(on_board, got);
+    // The typed width is not the rule's, and that is all DRC finds.
+    let other: Vec<String> = breaks(&s).into_iter().filter(|m| !m.contains("is 0.200 mm wide")).collect();
+    assert_eq!(other, Vec::<String>::new());
+}
