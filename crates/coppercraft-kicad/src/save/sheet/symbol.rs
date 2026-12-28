@@ -97,7 +97,7 @@ pub(super) fn pages<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, paths: &[(
     }
     let new = || paths.iter().map(|(p, k)| node("path").str(p).child(node("page").str(&k.to_string())));
     let i = n.find("instances");
-    match i.and_then(|i| i.find_all("project").find(|p| p.word(0) == project).or_else(|| i.find("project"))) {
+    match i.and_then(|i| i.find_all("project").find(|p| p.word(0) == project)) {
         Some(p) => new().for_each(|x| e.append(p, &x)),
         None => {
             let all = node("project").str(project).children(new());

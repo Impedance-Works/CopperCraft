@@ -11,7 +11,7 @@ use coppercraft_model::geom::{Placement, Point};
 use coppercraft_model::params::ParamText;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch::{Component, LabelPlace, PartType, PowerPort};
-use crate::save::merge::{merge, place};
+use crate::save::merge::{merge, place, with};
 use std::collections::HashSet;
 
 /// A use of a sheet: its path, and what the part is called there and which unit it is.
@@ -164,11 +164,22 @@ pub(super) fn name<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, was: &[Name
     if changed.is_empty() {
         return;
     }
-    let projects: Vec<Ref> = n.find("instances").map(|i| i.find_all("project").collect()).unwrap_or_default();
-    let mut new = vec![];
+    let all = n.find("instances");
+    let projects: Vec<Ref> = all.map(|i| i.find_all("project").collect()).unwrap_or_default();
+    let own = projects.iter().position(|p| p.word(0) == project);
+    let holds = |p: &Ref| p.find_all("path").any(|p| changed.iter().any(|c| p.word(0) == c.0));
+    // A project copied from another has the other's names too, which stay. KiCad takes the last that it finds.
+    let Some(mine) = own.filter(|i| !projects[i + 1..].iter().any(holds)) else {
+        let mut new = own.map_or(node("project").str(project), |i| projects[i].to_node());
+        changed.iter().for_each(|c| new = renamed(std::mem::replace(&mut new, Node::List(vec![])), c));
+        if let Some(i) = own { e.remove(projects[i]) }
+        return match all {
+            Some(i) => e.append(i, &new),
+            None => e.append(n, &node("instances").child(new)),
+        };
+    };
     for (path, designator, unit) in changed {
-        let at = |mine: bool| projects.iter().filter(move |p| (p.word(0) == project) == mine).flat_map(|p| p.find_all("path")).find(|p| p.word(0) == path.as_str());
-        match at(true).or_else(|| at(false)) {
+        match projects[mine].find_all("path").find(|p| p.word(0) == path.as_str()) {
             Some(old) => {
                 match old.find("reference").and_then(|r| r.arg(0)) {
                     Some(r) => e.replace(r, &Node::Str(designator.clone())),
@@ -176,17 +187,19 @@ pub(super) fn name<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, was: &[Name
                 }
                 set(e, old, "unit", &unit.to_string());
             }
-            None => new.push(path_node(path, designator, *unit)),
+            None => e.append(projects[mine], &path_node(path, designator, *unit)),
         }
     }
-    if new.is_empty() {
-        return;
+}
+
+/// The names of a `project` with this one.
+fn renamed(project: Node, (path, designator, unit): &Named) -> Node {
+    let Node::List(mut v) = project else { return project };
+    match v.iter_mut().find(|p| p.head() == Some("path") && p.arg(0) == Some(path)) {
+        Some(p) => *p = with(with(p.clone(), node("reference").str(designator)), node("unit").int((*unit).into())),
+        None => v.push(path_node(path, designator, *unit)),
     }
-    match (projects.iter().find(|p| p.word(0) == project).or(projects.first()), n.find("instances")) {
-        (Some(p), _) => new.iter().for_each(|x| e.append(*p, x)),
-        (None, Some(i)) => e.append(i, &node("project").str(project).children(new)),
-        (None, None) => e.append(n, &node("instances").child(node("project").str(project).children(new))),
-    }
+    Node::List(v)
 }
 
 fn path_node(path: &str, designator: &str, unit: u32) -> Node {
