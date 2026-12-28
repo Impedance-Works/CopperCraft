@@ -4,6 +4,7 @@
 use super::kinds::{self, F};
 use super::{RulesEditor, Sel, read_len, scope, set_value, show_len, tree::right};
 use crate::shell::prop_rows::{self, text_box};
+use coppercraft_model::layer_name::{shown_in_scope, stored_in};
 use coppercraft_model::pcb::{Board, RuleKind};
 use coppercraft_model::rules::format_length;
 use coppercraft_model::rules::rule::{fmt_bool, parse_bool};
@@ -76,7 +77,7 @@ impl RulesEditor {
         self.head(ui, i);
         line(ui);
         let binary = kind.is_binary();
-        let mut texts = [self.draft[i].scope1().to_string(), self.draft[i].scope2().to_string()];
+        let mut texts = [shown_in_scope(self.draft[i].scope1()), shown_in_scope(self.draft[i].scope2())];
         let titles = ["Where The First Object Matches", "Where The Second Object Matches"];
         let mut changed = [false; 2];
         let across = binary && ui.available_width() > 560.0;
@@ -94,10 +95,10 @@ impl RulesEditor {
         }
         let [first, second] = texts;
         if changed[0] {
-            self.draft[i].set_scope1(&first);
+            self.draft[i].set_scope1(&stored_in(&first));
         }
         if changed[1] {
-            self.draft[i].set_scope2(&second);
+            self.draft[i].set_scope2(&stored_in(&second));
         }
         line(ui);
         ui.label(RichText::new("Constraints").size(15.0).strong());
@@ -345,9 +346,9 @@ impl RulesEditor {
             let rule = &self.draft[i];
             let (on, plain) = (rule.enabled(), FontId::proportional(14.0));
             let ink = if on { t.text } else { t.text_dim };
-            let mut texts = vec![(rule.name().to_string(), ink), ((n + 1).to_string(), ink), (if on { "On" } else { "Off" }.into(), if on { t.form_success } else { t.text_dim }), (rule.scope1().to_string(), ink)];
+            let mut texts = vec![(rule.name().to_string(), ink), ((n + 1).to_string(), ink), (if on { "On" } else { "Off" }.into(), if on { t.form_success } else { t.text_dim }), (shown_in_scope(rule.scope1()), ink)];
             if kind.is_binary() {
-                texts.push((rule.scope2().to_string(), ink));
+                texts.push((shown_in_scope(rule.scope2()), ink));
             }
             texts.push((kinds::summary(rule, mm), ink));
             for (c, (text, ink)) in texts.into_iter().enumerate() {

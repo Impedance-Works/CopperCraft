@@ -198,6 +198,21 @@ fn a_scope_is_chosen_or_typed_and_a_picked_net_goes_in() {
     assert_eq!(ui.draft("Clearance").scope1(), "InNet('A') or InNet('B')");
 }
 
+/// A stored silkscreen scope is shown with the new name, and typing it saves the stored one.
+#[test]
+fn a_silkscreen_scope_is_shown_with_the_new_name_and_saved_with_the_old_one() {
+    let mut ui = Ui::new();
+    ui.shell.rules_ed.draft.push(Rule::new(RuleKind::SilkToSilkClearance, "Ink", 1));
+    let i = ui.shell.rules_ed.draft.len() - 1;
+    ui.shell.rules_ed.draft[i].set_scope1("OnLayer('Top Overlay') Or IsText");
+    ui.shell.rules_ed.select(Sel::Kind(RuleKind::SilkToSilkClearance));
+    assert!(ui.shows("OnLayer('Top Silkscreen') Or IsText"));
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    let query = ui.at("OnLayer('Top Silkscreen') Or IsText", PANE);
+    ui.retype(query, "OnLayer('Bottom Silkscreen') Or IsText");
+    assert_eq!(ui.draft("Ink").scope1(), "OnLayer('Bottom Overlay') Or IsText");
+}
+
 #[test]
 fn a_scope_choice_and_its_query_are_the_same_thing() {
     use scope::{Choice, read, write};

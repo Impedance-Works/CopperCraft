@@ -2,6 +2,7 @@
 
 use super::board_mut;
 use crate::{Command, Error, Result, Session, params};
+use coppercraft_model::layer_name::stored_in;
 use coppercraft_model::pcb::{Rule, RuleKind};
 use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, format_length, parse_length, values::Field as _};
 use serde::Deserialize;
@@ -235,10 +236,11 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             /// rules.list says these of a rule, which may be passed back as it came.
             #[serde(default, rename = "warnings")] _warnings: Option<serde::de::IgnoredAny>,
         }
-        let a: A = params("rules.set", v)?;
-        for (field, q) in [("scope1", &a.scope1), ("scope2", &a.scope2)] {
+        let mut a: A = params("rules.set", v)?;
+        for (field, q) in [("scope1", &mut a.scope1), ("scope2", &mut a.scope2)] {
             if let Some(q) = q {
-                check_query(field, q)?;
+                check_query(field, q.as_str())?;
+                *q = stored_in(q.as_str());
             }
         }
         let b = board_mut(s, a.board)?;
@@ -383,9 +385,9 @@ cmd!(RULES_REPLACE, "rules.replace", "Replace Rules", "Replace all of a board's 
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, rules: Vec<Rule> }
-        let a: A = params("rules.replace", v)?;
+        let mut a: A = params("rules.replace", v)?;
         let mut names = std::collections::HashSet::new();
-        for r in &a.rules {
+        for r in &mut a.rules {
             if r.name().is_empty() {
                 return Err(Error::Refused(format!("a {} rule has no NAME", r.kind())));
             }
@@ -396,6 +398,9 @@ cmd!(RULES_REPLACE, "rules.replace", "Replace Rules", "Replace all of a board's 
             if r.kind().is_binary() {
                 check_query(&format!("{} scope2", r.name()), r.scope2())?;
             }
+            let (scope1, scope2) = (stored_in(r.scope1()), stored_in(r.scope2()));
+            r.set_scope1(&scope1);
+            r.set_scope2(&scope2);
         }
         let b = board_mut(s, a.board)?;
         b.rules = a.rules;
