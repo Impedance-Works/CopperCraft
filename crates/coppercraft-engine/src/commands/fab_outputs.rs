@@ -28,6 +28,8 @@ struct A {
     absolute: bool,
     #[serde(default)]
     export_anyway: bool,
+    #[serde(default)]
+    preview: bool,
 }
 
 /// The folder outputs go to: `dir` (relative to the project's folder), else `Project Outputs`.
@@ -41,26 +43,32 @@ fn out_dir(s: &Session, dir: Option<PathBuf>) -> PathBuf {
 }
 
 /// Run one output kind through the Output Job runner into `dir`, loose files, no zip.
-fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercraft_outjob::Kind) -> Result<Value> {
+fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercraft_outjob::Kind, preview: bool) -> Result<Value> {
     let mut job = OutJob::new(&project.name);
     job.containers.push(Container { name: name.into(), folder: String::new(), zip: false, outputs: vec![Output::new(name, kind)], extra: Default::default() });
-    let report = coppercraft_outjob::run_with(&job, project, board, &dir, None, &|_, _| None, &coppercraft_drc::open_nets).map_err(|e| Error::Refused(e.to_string()))?;
-    let files: Vec<PathBuf> = report.outputs.iter().flat_map(|o| o.files.iter().map(|f| o.path.join(f))).collect();
+    let (report, list) = super::staged::export(&dir, &[], preview, |out| {
+        coppercraft_outjob::run_with(&job, project, board, out, None, &|_, _| None, &coppercraft_drc::open_nets).map_err(|e| e.to_string())
+    })?;
+    let files: Vec<PathBuf> = report.outputs.iter().flat_map(|o| o.files.iter().map(|f| dir.join(f))).collect();
     let warnings: Vec<&str> = report.warnings().collect();
-    Ok(json!({"dir": dir, "files": files, "warnings": warnings}))
+    let mut result = json!({"dir": dir, "files": files, "warnings": warnings, "list": list});
+    if preview {
+        result["preview"] = json!(true);
+    }
+    Ok(result)
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Output Job puts in the fabrication zip. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`.", edits: false, effect: Files,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Output Job puts in the fabrication zip. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
         super::needs::ready(s)?;
         let p = document_project(s);
         super::bom_checks::stop_copper(&coppercraft_model::panel::not_held(&p, a.board), a.export_anyway)?;
-        one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
+        one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }), a.preview)
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
@@ -72,10 +80,10 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
             Some(u) => return Err(Error::Refused(format!("units `{u}` is not mm or mil"))),
         };
         let p = document_project(s);
-        one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set))
+        one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)
     });
 
-cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board.", edits: false, effect: Files,
+cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.netlist", v)?;
@@ -87,7 +95,7 @@ cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist
         if p.boards.is_empty() {
             p.boards.push(Default::default());
         }
-        one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()))
+        one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)
     });
 
 /// A pad the fixture can probe: every pad of a test point part (designator TP1, TP2, ... or a
@@ -409,5 +417,83 @@ mod tests {
         assert_eq!((table(&mut s, true), file(&mut s, true)), zero);
         assert!(table(&mut s, false) != zero.0 && file(&mut s, false) != zero.1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn saved_led(suffix: &str) -> (std::path::PathBuf, Session) {
+        let root = std::env::temp_dir().join(format!("coppercraft-{suffix}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": root.join("led.ccprj")})).unwrap();
+        (root, s)
+    }
+
+    fn snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()
+    }
+
+    fn names(r: &serde_json::Value) -> Vec<String> {
+        r["list"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn nc_drill_preview_lists_the_same_files_and_a_refusal_keeps_the_folder() {
+        let (root, mut s) = saved_led("fabout-ncdrill");
+        let target = root.join("out");
+        let preview = s.run("export.nc_drill", json!({"dir": target, "preview": true})).unwrap();
+        assert_eq!(preview["preview"], json!(true));
+        assert!(!target.exists(), "the preview made the target folder");
+        let real = s.run("export.nc_drill", json!({"dir": target})).unwrap();
+        assert_eq!(names(&preview), names(&real));
+        assert!(!names(&real).is_empty());
+        assert!(real["list"].as_array().unwrap().iter().all(|f| f["replaces"] == json!(false)));
+        let again = s.run("export.nc_drill", json!({"dir": target})).unwrap();
+        assert!(again["list"].as_array().unwrap().iter().all(|f| f["replaces"] == json!(true)));
+        let before = snapshot(&target);
+        let e = s.run("export.nc_drill", json!({"dir": target, "board": 4})).unwrap_err().to_string();
+        assert!(e.contains("no board 4"), "{e}");
+        assert_eq!(snapshot(&target), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pick_and_place_preview_lists_the_same_files_and_a_refusal_keeps_the_folder() {
+        let (root, mut s) = saved_led("fabout-pnp");
+        let target = root.join("out");
+        let preview = s.run("export.pick_and_place", json!({"dir": target, "preview": true})).unwrap();
+        assert_eq!(preview["preview"], json!(true));
+        assert!(!target.exists(), "the preview made the target folder");
+        let real = s.run("export.pick_and_place", json!({"dir": target})).unwrap();
+        assert_eq!(names(&preview), names(&real));
+        assert!(!names(&real).is_empty());
+        assert!(real["list"].as_array().unwrap().iter().all(|f| f["replaces"] == json!(false)));
+        let again = s.run("export.pick_and_place", json!({"dir": target})).unwrap();
+        assert!(again["list"].as_array().unwrap().iter().all(|f| f["replaces"] == json!(true)));
+        let before = snapshot(&target);
+        let e = s.run("export.pick_and_place", json!({"dir": target, "board": 4})).unwrap_err().to_string();
+        assert!(e.contains("no board 4"), "{e}");
+        assert_eq!(snapshot(&target), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn netlist_preview_lists_the_same_files_and_a_refusal_keeps_the_folder() {
+        let (root, mut s) = saved_led("fabout-netlist");
+        let target = root.join("out");
+        let preview = s.run("export.netlist", json!({"dir": target, "preview": true})).unwrap();
+        assert_eq!(preview["preview"], json!(true));
+        assert!(!target.exists(), "the preview made the target folder");
+        let real = s.run("export.netlist", json!({"dir": target})).unwrap();
+        assert_eq!(names(&preview), names(&real));
+        assert!(!names(&real).is_empty());
+        assert!(real["list"].as_array().unwrap().iter().all(|f| f["replaces"] == json!(false)));
+        let again = s.run("export.netlist", json!({"dir": target})).unwrap();
+        assert!(again["list"].as_array().unwrap().iter().all(|f| f["replaces"] == json!(true)));
+        let before = snapshot(&target);
+        let mut empty = crate::session();
+        let e = empty.run("export.netlist", json!({"dir": target})).unwrap_err().to_string();
+        assert!(e.contains("no schematic sheets"), "{e}");
+        assert_eq!(snapshot(&target), before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

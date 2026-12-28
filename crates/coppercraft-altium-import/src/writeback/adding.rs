@@ -15,7 +15,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
-            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => {
+            Kind::Region { layer, polygon, kind } if copper::add_region(doc, cv, None, *layer, polygon, *kind, cv.net(it.net)) => {
                 known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
@@ -60,7 +60,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
         for it in c.footprint.items.iter().filter(|it| c.origin.is_none() || it.origin.is_none()).chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
-                && copper::add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
+                && copper::add_region(doc, cv, Some(owner), *layer, polygon, *kind, cv.net(it.net))
             {
                 known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;

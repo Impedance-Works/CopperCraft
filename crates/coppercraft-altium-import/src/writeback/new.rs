@@ -5,8 +5,8 @@
 mod sheet_records;
 
 use super::ends::{Ends, e5};
-use super::{Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
-use crate::Error;
+use super::{Conv, Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
+use crate::{Error, pcb::Ctx};
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
 use coppercraft_altium::sch::{PLAIN_POINTS, Record, RecordType as T, point_names};
@@ -263,9 +263,9 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
 pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn(&coppercraft_model::pcb::Component) -> bool, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let u = |v: i64| nm_to_units(v);
     let mil = |v: i64| build::mil(nm_to_units(v));
+    let cv = Conv { cx: Ctx::new(file, doc, &[]), nets: 0 };
     let mut guids: BTreeMap<coppercraft_model::Id, (String, String)> = BTreeMap::new();
-    let mut skipped = 0;
-    let (mut unread, mut sized) = (BTreeSet::new(), BTreeSet::new());
+    let (mut skipped, mut unread, mut sized) = (0, BTreeSet::new(), BTreeSet::new());
     for c in b.components.iter().filter(|c| of(c)) {
         let Some(ci) = doc.components().iter().position(|r| r.get("SOURCEDESIGNATOR").as_deref() == Some(c.designator.as_str())) else {
             skipped += c.footprint.bodies.len();
@@ -273,7 +273,7 @@ pub(super) fn bodies(b: &Board, models: &[coppercraft_model::Model], of: impl Fn
         };
         let pl = c.placement.xf();
         for body in &c.footprint.bodies {
-            let Some((layer, v7)) = super::footprint_layer(doc, file, pl.mirror.then(|| b.flip()), body.layer) else {
+            let Some((layer, v7)) = super::footprint_layer(&cv, pl.mirror.then(|| b.flip()), body.layer) else {
                 skipped += 1;
                 continue;
             };

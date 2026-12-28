@@ -48,7 +48,8 @@ fn main() -> std::process::ExitCode {
 
 fn window() -> eframe::Result {
     let splash = splash::enabled();
-    let open = std::env::args_os().nth(1).map(Into::into);
+    // A full path, so folders beside the project are found wherever the app was started.
+    let open = std::env::args_os().nth(1).map(|p| std::path::absolute(&p).unwrap_or_else(|_| p.into()));
     // Files from Finder arrive as Apple events, not arguments; the guard lives until the app quits.
     #[cfg(target_os = "macos")]
     let (_events, inbox) = fmv_macos_events::Registration::install();

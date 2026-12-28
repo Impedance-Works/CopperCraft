@@ -328,10 +328,8 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
         return Ok(vec![]);
     }
     let mut copper: BTreeMap<usize, Vec<Cu>> = BTreeMap::new();
-    for c in flat::flatten(board, s.tolerance.max(100)) {
-        if layers.contains_key(&c.layer) {
-            copper.entry(c.layer).or_default().push(c);
-        }
+    for c in flat::flatten_on(board, s.tolerance.max(100), |l| layers.contains_key(&l)) {
+        copper.entry(c.layer).or_default().push(c);
     }
     let book = Book::of(board);
     let jobs: Vec<Job> = layers.into_iter().map(|(layer, mut pours)| {

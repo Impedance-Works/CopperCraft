@@ -680,12 +680,13 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     let mut pairs = vec![];
     let unmatched: Vec<Value> = lengths.iter().map(|x| json!(x.message)).collect();
     let mut geometry = vec![];
+    let rules = coppercraft_drc::world::World::rules_only(b);
     for pr in coppercraft_route::pairs(b) {
         let (lp, ln) = (coppercraft_drc::net_length(b, pr.pos), coppercraft_drc::net_length(b, pr.neg));
         if lp == 0 || ln == 0 {
             continue;
         }
-        geometry.extend(coppercraft_route::pair_geometry(b, &pr).into_iter().map(Value::from));
+        geometry.extend(coppercraft_route::pair_geometry(&rules, b, &pr).into_iter().map(Value::from));
         let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
         let mut report = json!(coppercraft_route::skew(b, &pr));
         (report["pair"], report["nets"], report["lengths"]) = (json!(pr.name), json!([np, nn]), json!([lp, ln]));

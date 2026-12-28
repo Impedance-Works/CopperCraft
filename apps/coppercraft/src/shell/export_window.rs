@@ -12,12 +12,23 @@ pub struct Kind {
     pub done: &'static str,
     pub command: &'static str,
     pub folder: &'static str,
+    pub param: &'static str,
 }
 
-pub const KINDS: [Kind; 2] = [
-    Kind { id: "kicad", title: "Export to KiCad", done: "Exported to KiCad", command: "export.kicad", folder: "kicad" },
-    Kind { id: "gerber", title: "Export Gerber Files", done: "Exported Gerber files", command: "export.gerbers", folder: "gerbers" },
+pub static KINDS: [Kind; 7] = [
+    Kind { id: "kicad", title: "Export to KiCad", done: "Exported to KiCad", command: "export.kicad", folder: "kicad", param: "dir" },
+    Kind { id: "gerber", title: "Export Gerber Files", done: "Exported Gerber files", command: "export.gerbers", folder: "gerbers", param: "dir" },
+    Kind { id: "drill", title: "Export NC Drill Files", done: "Exported NC drill files", command: "export.nc_drill", folder: "", param: "dir" },
+    Kind { id: "pnp", title: "Export Pick and Place", done: "Exported pick and place", command: "export.pick_and_place", folder: "", param: "dir" },
+    Kind { id: "netlist", title: "Export Netlist", done: "Exported the netlist", command: "export.netlist", folder: "", param: "dir" },
+    Kind { id: "ipc2581", title: "Export IPC-2581", done: "Exported IPC-2581", command: "export.ipc2581", folder: "", param: "path" },
+    Kind { id: "step", title: "Export STEP 3D Model", done: "Exported the STEP 3D model", command: "export.step", folder: "", param: "path" },
 ];
+
+/// The export kind with `id`, if there is one.
+pub fn kind(id: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.id == id)
+}
 
 /// One file the export would write.
 pub struct File {
@@ -77,9 +88,9 @@ fn unshared<'a>(a: &str, b: &'a str) -> &'a str {
 
 /// The order of the list, by what a file is. Copper comes first, from the top down.
 fn rank(what: &str) -> usize {
-    const ORDER: [&str; 19] = [
+    const ORDER: [&str; 23] = [
         "Project, net classes", "Schematic", "Board", "Symbol library", "Footprint library", "3D models", "Design rules", "Drawing sheet", "Library lists",
-        "Top copper", "Inner copper", "Bottom copper", "Solder mask", "Paste", "Silkscreen", "Board outline", "Drill holes", "Job file", "",
+        "Top copper", "Inner copper", "Bottom copper", "Solder mask", "Paste", "Silkscreen", "Board outline", "Drill holes", "Part positions", "Netlist", "IPC-2581 board data", "3D model", "Job file", "",
     ];
     let what = if what.starts_with("Inner copper") { "Inner copper" } else { what };
     ORDER.iter().position(|w| *w == what).unwrap_or(ORDER.len())
@@ -103,11 +114,24 @@ pub fn rows(kind: &Kind, files: &[File]) -> Vec<Row> {
 fn describe(kind: &Kind, file: &File, i: usize) -> (String, String, &'static str, bool) {
     if kind.command == "export.kicad" {
         kicad_file(&file.name, i)
+    } else if let Some(what) = single_what(kind.id) {
+        (format!("#{i}"), file.name.clone(), what, false)
     } else {
         let what = gerber_what(&file.name);
         let paired = matches!(what, "Solder mask" | "Paste" | "Silkscreen" | "Drill holes");
         (if paired { what.to_string() } else { format!("#{i}") }, file.name.clone(), what, paired)
     }
+}
+
+fn single_what(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "drill" => "Drill holes",
+        "pnp" => "Part positions",
+        "netlist" => "Netlist",
+        "ipc2581" => "IPC-2581 board data",
+        "step" => "3D model",
+        _ => return None,
+    })
 }
 
 fn kicad_file(name: &str, i: usize) -> (String, String, &'static str, bool) {
@@ -693,6 +717,24 @@ mod tests {
         let got = rows(&KINDS[1], &list);
         assert_eq!(got.iter().map(|r| (r.name.as_str(), r.count)).collect::<Vec<_>>(), [("Hub-B_Mask.gbr, F_Mask.gbr", 2), ("Hub-NPTH.drl and 2 more", 3)]);
         assert_eq!(rows(&KINDS[0], &files(&["fp-lib-table", "sym-lib-table"]))[0].name, "fp-lib-table, sym-lib-table");
+    }
+
+    #[test]
+    fn each_new_kind_names_its_file() {
+        for (id, name, what) in [
+            ("drill", "p-PTH.drl", "Drill holes"),
+            ("pnp", "p-PnP.csv", "Part positions"),
+            ("netlist", "p-netlist.txt", "Netlist"),
+            ("ipc2581", "p-IPC-2581C.xml", "IPC-2581 board data"),
+            ("step", "p-3D.step", "3D model"),
+        ] {
+            let k = kind(id).expect("a kind");
+            let got = rows(k, &files(&[name]));
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].what, what);
+        }
+        let drills = rows(kind("drill").expect("a kind"), &files(&["p-PTH.drl", "p-NPTH.drl"]));
+        assert_eq!(drills.len(), 2);
     }
 
     #[test]

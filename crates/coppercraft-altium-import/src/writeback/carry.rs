@@ -26,10 +26,10 @@ pub(super) fn flipped(cv: &Conv, l: AL) -> Option<AL> {
     (f != m).then(|| cv.layer(f).map(|id| AL::from_v7_id(id as u32))).flatten()
 }
 
-/// The one byte Altium layer and its `V7_LAYER` name for a footprint object on `l` in `doc`
-/// (written as `file`), of a part on the other side of the board when there is a `flip`.
-pub(in crate) fn footprint_layer(doc: &PcbDoc, file: &str, flip: Option<Flip>, l: Layer) -> Option<(u8, String)> {
-    let cv = Conv { cx: Ctx::new(file, doc, &[]), nets: 0 };
+/// The one byte Altium layer and its `V7_LAYER` name for a footprint object on `l`, of a part on
+/// the other side of the board when there is a `flip`. It takes the file's [`Conv`], as
+/// reading the layer stack again for each object is slow on a big board.
+pub(super) fn footprint_layer(cv: &Conv, flip: Option<Flip>, l: Layer) -> Option<(u8, String)> {
     let al = AL::from_v7_id(cv.layer(flip.map_or(l, |f| l.other_side(f)))? as u32);
     Some((al.byte(), object_layer_name(al)?))
 }

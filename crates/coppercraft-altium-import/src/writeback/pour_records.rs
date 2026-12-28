@@ -392,7 +392,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
     let Some(stale) = stale else { return };
-    copper::add_fill(doc, p.layer, &p.fill, file);
+    copper::add_fill(doc, cv, p.layer, &p.fill);
     *report.added.entry("Regions6".into()).or_default() += p.fill.len();
     if stale && p.fill.is_empty() {
         warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
