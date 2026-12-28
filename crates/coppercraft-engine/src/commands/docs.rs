@@ -312,6 +312,7 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
         let is_comment = |o: &str| o.eq_ignore_ascii_case(".Comment") || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == o);
         let is_designator = |o: &str| o.eq_ignore_ascii_case(".Designator") || o == c.designator;
         fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Text(t) if t.text.eq_ignore_ascii_case(".Designator") || t.text.eq_ignore_ascii_case(".Comment")));
+        fp.items.extend(super::silk::callout::lines(c).cloned());
         for item in &c.footprint.items {
             let pcb::Kind::Text(old) = &item.kind else { continue };
             if !(is_designator(&old.text) || is_comment(&old.text)) {
@@ -331,6 +332,7 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
         for comment in [false, true] {
             coppercraft_model::part_text::set_by_hand(c, comment, false);
         }
+        super::silk::callout::set(c, &[]);
     }
     let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
     for item in &mut fp.items {

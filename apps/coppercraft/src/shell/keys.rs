@@ -1134,7 +1134,7 @@ mod tests {
         let s = Shell::new(&egui::Context::default(), None);
         let mut k = Keys::altium();
         bind_menus(&mut super::super::outline::Ui::load(), &mut k);
-        for (menus, ctx, count) in [(&s.ui.sch_menus, Context::Schematic, 14), (&s.ui.pcb_menus, Context::Pcb, 17)] {
+        for (menus, ctx, count) in [(&s.ui.sch_menus, Context::Schematic, 14), (&s.ui.pcb_menus, Context::Pcb, 18)] {
             let rows: Vec<_> = chord_menu(menus, "A").expect("A opens a menu").iter().filter(|n| !n.separator).collect();
             assert_eq!(rows.len(), count);
             assert_eq!(rows.last().unwrap().command.as_deref(), Some("edit.align.align"), "the dialog is last");
