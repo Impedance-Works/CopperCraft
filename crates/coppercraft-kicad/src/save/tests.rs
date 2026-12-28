@@ -3,15 +3,13 @@
 #[path = "../../tests/common/small.rs"]
 mod small;
 
-use super::{DAMAGE, save_into};
+use super::{DAMAGE, Hurt, save_into};
 use crate::project::import_project;
 use crate::sexpr::{Doc, Ref};
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::Kind;
 use small::uid;
 use std::ops::Range;
-
-type Hurt = Box<dyn Fn(&str) -> String>;
 
 const TEXT: u32 = 5;
 const TRACK: u32 = 6;

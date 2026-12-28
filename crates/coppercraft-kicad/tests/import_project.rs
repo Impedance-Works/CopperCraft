@@ -11,7 +11,19 @@ use coppercraft_kicad::project::import_project;
 use coppercraft_model::geom::{Point, Rect, pt};
 use coppercraft_model::pcb::{Board, Kind, RuleKind};
 use plot::{Apart, PIXEL, plotted_apart};
-use raster::layers;
+use raster::{layers, raster};
+
+/// A clear line cuts what was drawn before it, also an area, and nothing drawn after it.
+#[test]
+fn pictures_of_plots_are_painted_in_the_order_of_the_file() {
+    let square = |x: i64| format!("G36*\nX{x}Y0D02*\nG01*\nX{}Y0D01*\nX{}Y1000000D01*\nX{x}Y1000000D01*\nX{x}Y0D01*\nG37*\n", x + 1_000_000, x + 1_000_000);
+    let text = format!("%FSLAX46Y46*%\n%MOMM*%\n%TF.FileFunction,Legend,Top*%\n%ADD10C,0.200000*%\n{}%LPC*%\nD10*\nX500000Y0D02*\nG01*\nX500000Y1000000D01*\nX2500000Y1000000D01*\n%LPD*%\n{}M02*\n", square(0), square(2_000_000));
+    let layer = coppercraft_gerber::read::read_text("t.gto", &text);
+    let picture = raster(&layer, Rect { min: pt(0, 0), max: pt(3_000_000, 1_000_000) }, PIXEL);
+    let dark = |x: i64, y: i64| picture.bits[(y / PIXEL) as usize * picture.width + (x / PIXEL) as usize];
+    assert!(dark(200_000, 500_000) && !dark(500_000, 500_000), "the line cuts the area before it");
+    assert!(dark(2_500_000, 980_000), "and not the area after it");
+}
 
 #[test]
 fn the_corpus_plots_as_kicad_plots_it() {
@@ -227,6 +239,8 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
         text("gr_text", "F.Mask", "", "20 20", 1), text("gr_text", "B.Mask", "(justify mirror)", "20 20 30", 2), text("gr_text", "F.Cu", "(justify left bottom)", "20 40 90", 3),
         part("F.Cu", "50 20 37", 4, text("fp_text user", "F.Mask", "", "1 2 37", 5)), part("B.Cu", "50 40 90", 6, text("fp_text user", "B.Mask", "(justify mirror)", "1 2 90", 7)),
         part("B.Cu", "80 20 0", 8, text("fp_text user", "B.Cu", "(justify mirror)", "0 0 0", 9)),
+        // Silk, where we set our own letters: much wider than high, so KiCad's end far past them.
+        text("gr_text", "F.SilkS", "(justify left bottom)", "20 60", 10).replace("(size 3 3)", "(size 2 6)"),
     ].concat();
     let dir = temp_dir("letters");
     let file = dir.join("letters.kicad_pcb");
@@ -238,7 +252,7 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
     assert!(import_project(&file).unwrap().warnings.iter().any(|w| w.contains("shapes KiCad stored")));
     let apart = plotted_apart(&cli, &file, None, &dir);
     std::fs::remove_dir_all(&dir).ok();
-    for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom"] {
+    for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom", "Legend Top"] {
         let a = apart.iter().find(|a| a.what == layer).unwrap_or_else(|| panic!("no {layer}"));
         assert_eq!(a.n, 0, "{layer}: {}", a.some);
     }

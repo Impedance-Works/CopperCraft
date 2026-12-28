@@ -62,7 +62,7 @@ fn unlike(c: &Case) -> Vec<String> {
     save_into(&c.p, &c.from, &c.read, &to).unwrap();
     let all = plot::plotted_apart(&cli, &to.join("small.kicad_pcb"), Some(&c.p.boards[0]), &c.dir.join("plots"));
     assert!(all.len() > 6, "too little was compared");
-    all.iter().filter(|a| a.n > 0).map(|a| format!("{} {}", a.what, a.n)).collect()
+    all.iter().filter(|a| a.n > 0).map(|a| format!("{} {}: {}", a.what, a.n, a.some)).collect()
 }
 
 /// A part on the other side: the pad is mirrored as KiCad does it, for any turn of the part.

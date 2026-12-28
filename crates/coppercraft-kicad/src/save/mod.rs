@@ -25,10 +25,14 @@ use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+/// What a test does to a text.
+#[cfg(test)]
+type Hurt = Box<dyn Fn(&str) -> String>;
+
 #[cfg(test)]
 thread_local! {
     /// What a test does to the board's text after it is written and before it is checked.
-    static DAMAGE: std::cell::RefCell<Option<Box<dyn Fn(&str) -> String>>> = const { std::cell::RefCell::new(None) };
+    static DAMAGE: std::cell::RefCell<Option<Hurt>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Something of the design that is not in the KiCad files after a save.

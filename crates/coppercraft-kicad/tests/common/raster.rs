@@ -19,40 +19,40 @@ pub fn raster(layer: &Layer, area: Rect, pixel: i64) -> Raster {
     let (w, h) = (((area.max.x - area.min.x) / pixel + 1) as usize, ((area.max.y - area.min.y) / pixel + 1) as usize);
     let mut bits = vec![false; w * h];
     let mid = |i: usize, zero: i64| zero + i as i64 * pixel + pixel / 2;
-    let mut thick = |a: Point, b: Point, r: f64, on: bool| {
-        let k = r.ceil() as i64;
-        for y in span(a.y.min(b.y) - k, a.y.max(b.y) + k, area.min.y, pixel, h) {
-            for x in span(a.x.min(b.x) - k, a.x.max(b.x) + k, area.min.x, pixel, w) {
-                if distance_to_segment(pt(mid(x, area.min.x), mid(y, area.min.y)), a, b) <= r {
-                    bits[y * w + x] = on;
+    // In the order of the file: a clear object erases only what was drawn before it.
+    for o in &layer.objs {
+        let on = !o.clear;
+        let mut thick = |a: Point, b: Point, width: i64| {
+            let r = width as f64 / 2.0;
+            let k = r.ceil() as i64;
+            for y in span(a.y.min(b.y) - k, a.y.max(b.y) + k, area.min.y, pixel, h) {
+                for x in span(a.x.min(b.x) - k, a.x.max(b.x) + k, area.min.x, pixel, w) {
+                    if distance_to_segment(pt(mid(x, area.min.x), mid(y, area.min.y)), a, b) <= r {
+                        bits[y * w + x] = on;
+                    }
                 }
             }
-        }
-    };
-    let mut polys = vec![];
-    // Only the polarity needs an order, and only a file with clear objects has one.
-    for o in &layer.objs {
+        };
         match &o.geom {
-            Geom::Disc { at, d } => thick(*at, *at, *d as f64 / 2.0, !o.clear),
-            Geom::Stroke { width, pts } if pts.len() == 1 => thick(pts[0], pts[0], *width as f64 / 2.0, !o.clear),
-            Geom::Stroke { width, pts } => pts.windows(2).for_each(|p| thick(p[0], p[1], *width as f64 / 2.0, !o.clear)),
-            Geom::Poly(ring) => polys.push((ring, !o.clear)),
-        }
-    }
-    for (ring, on) in polys {
-        let (lo, hi) = ring.iter().fold((i64::MAX, i64::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
-        for y in span(lo, hi, area.min.y, pixel, h) {
-            let at = mid(y, area.min.y);
-            let mut cross: Vec<f64> = (0..ring.len()).filter_map(|i| {
-                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                ((a.y > at) != (b.y > at)).then(|| a.x as f64 + (at - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64)
-            }).collect();
-            cross.sort_by(f64::total_cmp);
-            for c in cross.chunks_exact(2) {
-                for x in span(c[0] as i64, c[1] as i64, area.min.x, pixel, w) {
-                    let m = mid(x, area.min.x) as f64;
-                    if m >= c[0] && m < c[1] {
-                        bits[y * w + x] = on;
+            Geom::Disc { at, d } => thick(*at, *at, *d),
+            Geom::Stroke { width, pts } if pts.len() == 1 => thick(pts[0], pts[0], *width),
+            Geom::Stroke { width, pts } => pts.windows(2).for_each(|p| thick(p[0], p[1], *width)),
+            Geom::Poly(ring) => {
+                let (lo, hi) = ring.iter().fold((i64::MAX, i64::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+                for y in span(lo, hi, area.min.y, pixel, h) {
+                    let at = mid(y, area.min.y);
+                    let mut cross: Vec<f64> = (0..ring.len()).filter_map(|i| {
+                        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                        ((a.y > at) != (b.y > at)).then(|| a.x as f64 + (at - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64)
+                    }).collect();
+                    cross.sort_by(f64::total_cmp);
+                    for c in cross.chunks_exact(2) {
+                        for x in span(c[0] as i64, c[1] as i64, area.min.x, pixel, w) {
+                            let m = mid(x, area.min.x) as f64;
+                            if m >= c[0] && m < c[1] {
+                                bits[y * w + x] = on;
+                            }
+                        }
                     }
                 }
             }
