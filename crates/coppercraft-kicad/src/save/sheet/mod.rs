@@ -9,6 +9,8 @@ mod object;
 mod pair;
 mod part;
 mod symbol;
+#[cfg(test)]
+mod tests;
 mod write;
 
 use super::board::{Key, key};
@@ -54,6 +56,8 @@ pub(super) struct Done {
     pub twins: Vec<Option<usize>>,
     /// The things of the reference that things of the design are, by id.
     pub pairs: HashMap<Id, Id>,
+    /// The KiCad object of each thing of the design that has one.
+    keys: HashMap<Id, Key>,
     /// Ids of KiCad objects that were put in besides those of the design.
     pub helpers: HashSet<String>,
     /// Every use of the sheets of the design.
@@ -212,5 +216,5 @@ pub(super) fn save(was: &Imported, now: &Project, name: &str, root: &Path, board
     let pairs = s.pairs.iter().map(|(id, w)| (*id, w.id)).collect();
     s.log.warnings.append(&mut s.library.warnings);
     let [_, uses] = s.uses;
-    Ok(Done { texts, uses, more: s.library.files(), paths, files: s.files, twins: s.twins, pairs, helpers: s.helpers, log: s.log })
+    Ok(Done { texts, uses, more: s.library.files(), paths, files: s.files, twins: s.twins, pairs, keys: s.keys, helpers: s.helpers, log: s.log })
 }

@@ -14,6 +14,8 @@ use crate::save::board::Key;
 /// One use of a sheet.
 pub(super) struct Use {
     pub sheet: usize,
+    /// Its sheet in the expanded design.
+    pub at: usize,
     /// The ids of the root sheet and the sheet symbols down to here: `/ROOT/SHEET`.
     pub path: String,
     /// The designator and unit of each part, by its KiCad object.
@@ -31,7 +33,7 @@ pub(super) fn uses(p: &Project, id: &dyn Fn(&Item) -> Option<Key>, root: &dyn Fn
     let design = expand(p);
     let symbols: HashMap<Id, (usize, &Item)> = p.sheets.iter().enumerate().flat_map(|(k, s)| s.items.iter().filter(|i| matches!(i.kind, Kind::SheetSymbol(_))).map(move |i| (i.id, (k, &**i)))).collect();
     let mut out = vec![];
-    for (sheet, i) in design.project.sheets.iter().zip(&design.instances) {
+    for (at, (sheet, i)) in design.project.sheets.iter().zip(&design.instances).enumerate() {
         // A channel of a Repeat has no sheet symbol of its own, so its step is no id.
         let steps: Option<Vec<(usize, &Item)>> = i.path.split('/').filter(|s| !s.is_empty()).map(|s| symbols.get(&Id(s.parse().ok()?)).copied()).collect();
         let Some(steps) = steps else { continue };
@@ -39,7 +41,7 @@ pub(super) fn uses(p: &Project, id: &dyn Fn(&Item) -> Option<Key>, root: &dyn Fn
         let Some(ids) = steps.iter().map(|s| Some(id(s.1)?.0)).collect::<Option<Vec<_>>>() else { continue };
         let path = std::iter::once(top).chain(ids).fold(String::new(), |p, id| format!("{p}/{id}"));
         let parts = sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some((id(i)?, (c.designator.clone(), c.part.max(1)))) } else { None }).collect();
-        out.push(Use { sheet: i.sheet, path, parts });
+        out.push(Use { sheet: i.sheet, at, path, parts });
     }
     out
 }
