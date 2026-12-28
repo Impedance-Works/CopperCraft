@@ -40,7 +40,7 @@ pub struct Saved {
     pub warnings: Vec<String>,
     /// What of the design the files do not say.
     pub unwritten: Vec<Unwritten>,
-    /// What the original files have and the new ones have not, as the design has not got it. It was
+    /// What the original board has and the new one has not, as the design has not got it. It was
     /// deleted here, or KiCad added it after the import: show this before the originals are replaced.
     pub taken_out: Vec<String>,
 }

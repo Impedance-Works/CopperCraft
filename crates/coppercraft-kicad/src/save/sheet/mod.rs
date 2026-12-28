@@ -151,7 +151,7 @@ impl<'a> Sheets<'a> {
                 // On one sheet they are two.
                 let known = keys.get(twin).filter(|_| *twin != i.id && !s.items.iter().any(|x| x.id == *twin)).cloned();
                 let id = known.unwrap_or_else(|| (log.new_uuid(i.id, 0), 0));
-                log.placed.insert(i.id, vec![id.0.clone()]);
+                log.placed.insert((None, i.id), vec![id.0.clone()]);
                 keys.insert(i.id, id);
             }
         }

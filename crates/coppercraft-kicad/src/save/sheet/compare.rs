@@ -213,7 +213,7 @@ fn sheet(s: &Sheet, (file, shared): (&Sheet, bool), was: &HashMap<Id, &Item>, op
         let names: Vec<String> = names.into_iter().filter(|n| !(turned && n == "style")).chain(other(twin)).collect();
         if !names.is_empty() { r.say(describe(i), format!("the KiCad file has another {}", names.join(", "))) }
     }
-    let here: HashSet<&String> = s.items.iter().filter_map(|i| done.log.placed.get(&i.id)).flatten().collect();
+    let here: HashSet<&String> = s.items.iter().filter_map(|i| done.log.placed.get(&(None, i.id))).flatten().collect();
     let elsewhere: HashSet<&String> = if shared { done.log.placed.values().flatten().filter(|id| !here.contains(id)).collect() } else { HashSet::new() };
     for i in file.items.iter().filter(|i| stream(i).is_some_and(|id| elsewhere.contains(&id.to_string()))) {
         r.say(describe(i), format!("it is new on another sheet, and {ONE_FILE}"));
