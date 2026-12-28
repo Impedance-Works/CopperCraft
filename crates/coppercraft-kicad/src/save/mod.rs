@@ -4,9 +4,12 @@
 
 mod board;
 mod compare;
+mod custom;
 mod files;
+mod form;
 mod gone;
 mod item;
+mod json;
 mod kept;
 mod merge;
 mod part;
