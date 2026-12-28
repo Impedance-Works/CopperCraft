@@ -422,7 +422,9 @@ pub fn redraw(board: &mut Board, id: Id, want: &Redraw, fresh: &mut dyn FnMut() 
     let after = longest + best.gain.round() as Coord;
     let most = before.iter().copied().max().unwrap_or(0);
     let short = set.target.map_or(0, |t| (t - after).max(0));
-    if set.clip && short > set.tolerance.max(NEAR) && (set.target != t.settings.target || after < most - NEAR) {
+    // Altium gives every pattern a wide tolerance; only one that was set here says what is near enough.
+    let near = if t.origin.is_some() && set.tolerance == t.settings.tolerance { NEAR } else { set.tolerance.max(NEAR) };
+    if set.clip && short > near && (set.target != t.settings.target || after < most - NEAR) {
         return Err(format!("the bumps there is room for bring the net to {}, {} short of the {} target (raise `amplitude`, lower `space`, set `single_side` false, move `from` and `to` further apart along the track, or give `clip` false to take what fits)", mm(after as f64), mm(short as f64), mm((after + short) as f64)));
     }
     let next = (0..t.lanes.len()).map(|k| lay(board, &plan, &best, (&t.lanes[k], &hosts[k], k), fresh)).collect();

@@ -177,11 +177,13 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
         "Tracks6" => {
             let t = &mut doc.tracks_mut()[n];
             t.patch(5, &none);
+            t.set_union_index(0);
             t.set_component(comp);
         }
         "Arcs6" => {
             let t = &mut doc.arcs_mut()[n];
             t.patch(5, &none);
+            t.set_union_index(0);
             t.set_component(comp);
         }
         "Vias6" => {
