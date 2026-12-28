@@ -86,6 +86,12 @@ impl Ui {
     fn gap(&self, name: &str) -> i64 {
         self.rule(name).unwrap().length("GAP").unwrap().0
     }
+
+    fn open_rule(&mut self, rule: Rule) {
+        self.shell.rules_ed.draft.push(rule);
+        let i = self.shell.rules_ed.draft.len() - 1;
+        self.shell.rules_ed.select(Sel::Rule(i));
+    }
 }
 
 /// The window is 1180 wide in the middle of 1600, and its tree is 330 of that.
@@ -198,6 +204,21 @@ fn a_scope_is_chosen_or_typed_and_a_picked_net_goes_in() {
     assert_eq!(ui.draft("Clearance").scope1(), "InNet('A') or InNet('B')");
 }
 
+/// A stored silkscreen scope is shown with the new name, and typing it saves the stored one.
+#[test]
+fn a_silkscreen_scope_is_shown_with_the_new_name_and_saved_with_the_old_one() {
+    let mut ui = Ui::new();
+    ui.shell.rules_ed.draft.push(Rule::new(RuleKind::SilkToSilkClearance, "Ink", 1));
+    let i = ui.shell.rules_ed.draft.len() - 1;
+    ui.shell.rules_ed.draft[i].set_scope1("OnLayer('Top Overlay') Or IsText");
+    ui.shell.rules_ed.select(Sel::Kind(RuleKind::SilkToSilkClearance));
+    assert!(ui.shows("OnLayer('Top Silkscreen') Or IsText"));
+    ui.shell.rules_ed.select(Sel::Rule(i));
+    let query = ui.at("OnLayer('Top Silkscreen') Or IsText", PANE);
+    ui.retype(query, "OnLayer('Bottom Silkscreen') Or IsText");
+    assert_eq!(ui.draft("Ink").scope1(), "OnLayer('Bottom Overlay') Or IsText");
+}
+
 #[test]
 fn a_scope_choice_and_its_query_are_the_same_thing() {
     use scope::{Choice, read, write};
@@ -279,6 +300,74 @@ fn values_read_as_they_do_in_the_tree() {
     assert_eq!(of("ShortCircuit", true), "Not allowed");
     assert_eq!(of("UnRoutedNet", true), "On");
     assert_eq!(of("PolygonConnect", true), "Relief");
+}
+
+#[test]
+fn a_connect_rule_with_values_apart_shows_a_heading_for_each() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+    rule.set("CONNECTSTYLE", "Relief");
+    for (p, style) in [("THPAD.", "Relief"), ("SMDPAD.", "Direct"), ("VIA.", "NoConnect")] {
+        rule.set(&format!("{p}CONNECTSTYLE"), style);
+    }
+    ui.open_rule(rule);
+    for heading in ["Through-Hole Pads", "SMD Pads", "Vias"] {
+        assert!(ui.shows(heading), "{heading}");
+    }
+}
+
+#[test]
+fn changing_a_via_width_leaves_the_common_and_other_widths() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+    for (key, v) in [
+        ("CONNECTSTYLE", "Relief"),
+        // Direct, so that their rows leave the vias' room in the window.
+        ("THPAD.CONNECTSTYLE", "Direct"),
+        ("SMDPAD.CONNECTSTYLE", "Direct"),
+        ("RELIEFCONDUCTORWIDTH", "4mil"),
+        ("THPAD.RELIEFCONDUCTORWIDTH", "8mil"),
+        ("SMDPAD.RELIEFCONDUCTORWIDTH", "12mil"),
+        ("VIA.RELIEFCONDUCTORWIDTH", "16mil"),
+    ] {
+        rule.set(key, v);
+    }
+    ui.open_rule(rule);
+    let value = ui.at("0.406", PANE);
+    ui.retype(value, "24mil");
+    let rule = ui.draft("Apart");
+    assert_eq!(rule.length("VIA.RELIEFCONDUCTORWIDTH").map(|l| l.0), Some(609_600));
+    assert_eq!(rule.get("RELIEFCONDUCTORWIDTH"), Some("4mil"));
+    assert_eq!(rule.get("THPAD.RELIEFCONDUCTORWIDTH"), Some("8mil"));
+    assert_eq!(rule.get("SMDPAD.RELIEFCONDUCTORWIDTH"), Some("12mil"));
+}
+
+#[test]
+fn a_connect_rule_without_values_apart_has_no_heading_and_sets_the_common_key() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Plain", 1);
+    rule.set("CONNECTSTYLE", "Relief");
+    rule.set("RELIEFCONDUCTORWIDTH", "20mil");
+    ui.open_rule(rule);
+    for heading in ["Through-Hole Pads", "SMD Pads", "Pads", "Vias"] {
+        assert!(!ui.shows(heading), "{heading}");
+    }
+    let value = ui.at("0.508", PANE);
+    ui.retype(value, "28mil");
+    assert_eq!(ui.draft("Plain").length("RELIEFCONDUCTORWIDTH").map(|l| l.0), Some(711_200));
+}
+
+#[test]
+fn a_connect_rule_with_styles_apart_says_mixed_when_they_differ() {
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+    for (p, style) in [("THPAD.", "Relief"), ("SMDPAD.", "Direct"), ("VIA.", "NoConnect")] {
+        rule.set(&format!("{p}CONNECTSTYLE"), style);
+    }
+    assert_eq!(kinds::summary(&rule, true), "Mixed");
+    for p in ["THPAD.", "SMDPAD.", "VIA."] {
+        rule.set(&format!("{p}CONNECTSTYLE"), "Direct");
+    }
+    assert_eq!(kinds::summary(&rule, true), "Direct");
 }
 
 #[test]

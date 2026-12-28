@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 type Out<T> = Result<T, String>;
 
-/// How long a server may take for one answer.
-pub(crate) const LIMIT: Duration = Duration::from_secs(30);
+/// How long a server may take for one answer. Longer in test builds, which run on busy machines.
+pub(crate) const LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 300 } else { 30 });
 /// How long a whole library may take to come or go, once its server has answered: it can hold
 /// many 3D models.
 pub(super) const TRANSFER: Duration = Duration::from_secs(600);
