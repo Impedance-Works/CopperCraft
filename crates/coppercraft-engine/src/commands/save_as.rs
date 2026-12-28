@@ -1,7 +1,7 @@
 //! Save As: the project to a new place, bringing its libraries and job files, and no more of
 //! the old folder than that.
 
-use super::vcs;
+use super::{carry::Named, vcs};
 use crate::{Command, Error, params};
 use coppercraft_engine_core::{MovedModels, ProjectLib};
 use serde::Deserialize;
@@ -54,6 +54,10 @@ fn carried(s: &crate::Session, old_dir: &Path, own_lib: Option<&Path>) -> Vec<Pa
     all
 }
 
+fn is_model(file: &Path) -> bool {
+    ext_is(file, &["step", "stp", "wrl"])
+}
+
 /// Copy the `carried` files into `to` without overwriting anything there; returns the files copied,
 /// and the libraries that came along with what each now calls its models.
 fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<(Vec<PathBuf>, Moved)> {
@@ -70,10 +74,16 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
         copied.extend(models.made.iter().cloned());
         moved.push((old, models));
     }
+    let mut named = std::collections::BTreeMap::new();
     for rel in rest {
         let dst = to.join(rel);
+        // Nor may one pass for a model that a library there misses: the project's own library brings what it needs.
+        if is_model(rel) && rel.ancestors().skip(1).any(|dir| {
+            let named = named.entry(dir).or_insert_with(|| Named::in_folder(&to.join(dir), |_, _| ()));
+            rel.strip_prefix(dir).is_ok_and(|name| named.has(&name.to_string_lossy()))
+        }) && !dst.exists() { continue }
         // A model brought with its library may have another name now.
-        if dst.exists() || ext_is(rel, &["step", "stp", "wrl"]) && !super::carry::spelled(to, &rel.to_string_lossy().replace('\\', "/")).is_empty() {
+        if dst.exists() || is_model(rel) && !super::carry::spelled(to, &rel.to_string_lossy().replace('\\', "/")).is_empty() {
             continue;
         }
         if let Some(dir) = dst.parent() {

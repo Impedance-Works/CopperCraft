@@ -441,6 +441,102 @@ fn a_committed_library_has_the_models_it_names() {
     assert!(e.contains("no changes to commit"), "{e}");
 }
 
+/// TEAM-1 of team/team.cclib names a box that is not there, and U with its own is saved in library `file` beside it.
+#[track_caller]
+fn beside_a_missing_model(name: &str, file: &str, copy: bool, box_is: impl Fn(&str) -> bool) {
+    let at = Place::new(name);
+    let mut s = at.with_team();
+    std::fs::remove_file(at.at("team/models/box.step")).unwrap();
+    at.part(&mut s, "U", "steps");
+    run(&mut s, "part.save", json!({"part": "U", "path": at.at(file)}));
+    run(&mut s, "part.close", json!({"part": "U"}));
+    let mut s = at.session();
+    run(&mut s, "library.add", json!({"path": at.at("team/team.cclib")}));
+    if file != "team/team.cclib" { run(&mut s, "library.add", json!({"path": at.at(file)})); }
+    run(&mut s, "part.open", json!({"part": "U"}));
+    at.step("new/box.step", "U's");
+    run(&mut s, "part.model.set", json!({"part": "U", "path": at.at("new/box.step"), "copy": copy}));
+    run(&mut s, "part.save", json!({"part": "U"}));
+    assert_eq!(models(&s, "U"), ["U's", "lid"]);
+    assert_eq!(on_file(&at.at(file), "U"), some(["U's", "lid"]));
+    let c = cclib::read(&at.at(file)).unwrap();
+    let name = &c.parts.iter().find(|p| p.id == "U").unwrap().model3d;
+    assert!(box_is(name), "{name}");
+    assert_eq!(on_file(&at.at("team/team.cclib"), "TEAM-1"), [None, Some("lid".to_string())]);
+    let team = cclib::read(&at.at("team/team.cclib")).unwrap();
+    assert_eq!(team.parts.iter().find(|p| p.id == "TEAM-1").unwrap().model3d, "models/box.step");
+}
+
+#[test]
+fn the_name_of_a_missing_model_goes_to_no_other_part() {
+    for copy in [true, false] {
+        beside_a_missing_model(&format!("taken-{copy}"), "team/team.cclib", copy, |n| n.starts_with("models/box-"));
+        beside_a_missing_model(&format!("beside-{copy}"), "team/other.cclib", copy, |n| n.starts_with("models/box-"));
+    }
+}
+
+#[test]
+fn beside_a_library_that_cannot_be_read_a_new_model_has_a_hash_in_its_name() {
+    for copy in [true, false] {
+        let at = Place::new(&format!("unread-{copy}"));
+        let mut s = at.session();
+        std::fs::write(at.at("team/broken.cclib"), "<<<<<<< not a library").unwrap();
+        run(&mut s, "part.open", json!({"part": "RES-0603", "as": "U"}));
+        run(&mut s, "part.save", json!({"part": "U", "path": at.at("team/team.cclib")}));
+        run(&mut s, "part.model.set", json!({"part": "U", "path": at.at("steps/box.step"), "copy": copy}));
+        run(&mut s, "part.save", json!({"part": "U"}));
+        let name = cclib::read(&at.at("team/team.cclib")).unwrap().parts[0].model3d.clone();
+        assert!(name.starts_with("models/box-") && name.len() == "models/box-12345678.step".len(), "{name}");
+        run(&mut s, "part.save", json!({"part": "U"}));
+        assert_eq!(cclib::read(&at.at("team/team.cclib")).unwrap().parts[0].model3d, name);
+        assert_eq!(std::fs::read_dir(at.at("team/models")).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn save_as_fills_no_gap_in_a_library_that_is_there() {
+    let at = Place::new("gap");
+    let mut s = at.saved();
+    std::fs::create_dir_all(at.at("new")).unwrap();
+    std::fs::copy(at.at("proj/t.cclib"), at.at("new/kept.cclib")).unwrap();
+    run(&mut s, "project.save", json!({"path": at.at("new/n.ccprj")}));
+    assert_eq!(on_file(&at.at("new/kept.cclib"), "BOX-1"), [None, None]);
+    assert_eq!(on_file(&at.at("new/n.cclib"), "BOX-1"), some(BOTH));
+}
+
+#[test]
+fn an_update_never_replaces_a_model_git_does_not_have() {
+    let at = Place::new("update");
+    drop(at.with_team());
+    let (bare, work) = (at.at("team.git"), at.at("team"));
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["add", "team.cclib"]);
+    git(&work, &["commit", "-q", "-m", "first"]);
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    let mut s = at.open("proj/t.ccprj");
+    s.cache = at.at("cache");
+    run(&mut s, "library.add", json!({"name": "shared", "url": bare, "path": "team.cclib", "use_library": true}));
+    git(&work, &["add", "models"]);
+    git(&work, &["commit", "-q", "-m", "models"]);
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    // One is the same, the other is not, and git would replace it without a word as it is ignored.
+    at.step("cache/shared/models/box.step", "box");
+    at.step("cache/shared/models/lid.step", "mine");
+    std::fs::write(at.at("cache/shared/.git/info/exclude"), "*.step\n").unwrap();
+    let update = json!({"name": "shared", "apply": true, "use_library": true});
+    let e = s.run("library.update", update.clone()).unwrap_err().to_string();
+    assert!(e.contains("models/lid.step") && !e.contains("models/box.step") && e.contains("rename it") && e.contains("delete it"), "{e}");
+    assert_eq!(std::fs::read_to_string(at.at("cache/shared/models/lid.step")).unwrap(), "ISO-10303-21; mine");
+    assert_eq!(git(&at.at("cache/shared"), &["status", "--porcelain"]), "");
+    std::fs::remove_file(at.at("cache/shared/models/lid.step")).unwrap();
+    let r = run(&mut s, "library.update", update);
+    assert_eq!(r["applied"], true, "{r}");
+    assert_eq!(on_file(&at.at("cache/shared/team.cclib"), "TEAM-1"), some(BOTH));
+    assert_eq!(git(&at.at("cache/shared"), &["status", "--porcelain"]), "");
+}
+
 #[test]
 fn a_save_reads_only_the_models_that_changed() {
     let at = Place::new("reads");

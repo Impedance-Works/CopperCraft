@@ -4,6 +4,7 @@
 
 use crate::{Error, Result, Session};
 use coppercraft_engine_core::{MovedModels, SameFiles, footprints::same_file};
+use coppercraft_model::file::sha256_hex;
 use coppercraft_parts::cclib::{self, Contents};
 use coppercraft_parts::{Part, is_beside};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,73 @@ use std::path::{Component, Path, PathBuf};
 
 /// The variables that name KiCad's own model folder also where they are not set, the newest first.
 const STOCK: [&str; 5] = ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR"];
+
+/// What the libraries of a folder call their models: no new model gets one of these names, as it would pass for
+/// one that is missing.
+#[derive(Default)]
+pub(super) struct Named {
+    /// From the folder, in lower case.
+    names: BTreeSet<String>,
+    /// A library cannot be read, so there may be more.
+    unknown: bool,
+}
+
+impl Named {
+    /// Of these libraries, `None` for one that cannot be read.
+    pub fn of(libraries: impl IntoIterator<Item = Option<Contents>>) -> Named {
+        let mut named = Named::default();
+        for c in libraries {
+            let Some(mut c) = c else { named.unknown = true; continue };
+            named.add(c.models_mut().map(|m| m.as_str()));
+        }
+        named
+    }
+
+    /// Of every library in the folder `dir`, each as `edit` leaves it.
+    pub fn in_folder(dir: &Path, edit: impl Fn(&Path, &mut Contents)) -> Named {
+        let files = match std::fs::read_dir(dir) {
+            Ok(files) => files,
+            Err(e) => return Named { unknown: e.kind() != std::io::ErrorKind::NotFound, ..Default::default() },
+        };
+        let libraries = files.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case(cclib::EXT)) && !f.is_dir());
+        Named::of(libraries.map(|f| {
+            let mut c = cclib::read(&f).ok()?;
+            edit(&f, &mut c);
+            Some(c)
+        }))
+    }
+
+    fn add<'a>(&mut self, models: impl IntoIterator<Item = &'a str>) {
+        for m in models.into_iter().filter(|m| is_beside(m)) {
+            let name = plain(m);
+            // A STEP file beside it is shown for a VRML one.
+            if let Some(stem) = name.strip_suffix(".wrl") { self.names.extend(["step", "stp"].map(|e| format!("{stem}.{e}"))) }
+            self.names.insert(name);
+        }
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.names.contains(&plain(name))
+    }
+
+    /// What to call a new model `stem` that holds `bytes`: with a short hash when not all names are known.
+    pub fn stem(&self, stem: &str, bytes: &[u8]) -> String {
+        if self.unknown { format!("{stem}-{}", &sha256_hex(bytes)[..8]) } else { stem.into() }
+    }
+}
+
+/// A model's path in lower case and without detours, to compare.
+fn plain(model: &str) -> String {
+    let mut at: Vec<&str> = vec![];
+    for part in model.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if at.last().is_some_and(|p| *p != "..") => { at.pop(); }
+            _ => at.push(part),
+        }
+    }
+    at.join("/").to_lowercase()
+}
 
 /// The models brought along by a library about to be written. The copies are taken away again
 /// unless it is kept.
@@ -24,6 +92,8 @@ pub(super) struct Carry {
     paths: BTreeMap<String, Option<String>>,
     /// The names, in lower case, of models that are away: another file there would pass for them.
     away: BTreeSet<String>,
+    /// What the libraries there call their models: read once, for the first new name.
+    named: Option<Named>,
     /// The copies known from an earlier save.
     pub same: SameFiles,
     /// Files and folders made, in that order.
@@ -44,7 +114,7 @@ impl Carry {
     /// For a library that was in the folder `from` and is written to `file`.
     pub fn from_to(from: Option<PathBuf>, file: &Path) -> Carry {
         let to = folder(file);
-        Carry { file: file.into(), root: to.clone(), to, from, paths: BTreeMap::new(), away: BTreeSet::new(), same: SameFiles::default(), made: vec![] }
+        Carry { file: file.into(), root: to.clone(), to, from, paths: BTreeMap::new(), away: BTreeSet::new(), named: None, same: SameFiles::default(), made: vec![] }
     }
 
     fn moving(&self) -> bool {
@@ -99,18 +169,27 @@ impl Carry {
         let mut stem = file.file_stem()?.to_string_lossy().into_owned();
         // Saving a project clears away models named by their hash that no board has.
         if stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()) { stem.truncate(12) }
-        let ext = file.extension()?.to_string_lossy();
-        let names = (1..).map(|n| if n == 1 { format!("models/{stem}.{ext}") } else { format!("models/{stem}-{n}.{ext}") });
-        for name in same.into_iter().chain(names) {
+        let ext = file.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+        let (mut same, mut n, mut hashed) = (same, 0, false);
+        loop {
+            let name = same.take().unwrap_or_else(|| {
+                n += 1;
+                if n == 1 { format!("models/{stem}{ext}") } else { format!("models/{stem}-{n}{ext}") }
+            });
             let dest = self.to.join(&name);
             let mut there = spelled(&self.to, &name);
             there.sort_by_key(|n| *n != name);
             let taken = !there.is_empty() || dest.symlink_metadata().is_ok();
             if let Some(it) = there.into_iter().find(|n| self.same.same(file, &self.to.join(n))) { return Some(it) }
             if taken || self.away.contains(&name.to_lowercase()) { continue }
+            let named = self.named.get_or_insert_with(|| Named::in_folder(&self.to, |_, _| ()));
+            if named.has(&name) { continue }
+            if named.unknown && !hashed {
+                (stem, same, n, hashed) = (named.stem(&stem, bytes), None, 0, true);
+                continue;
+            }
             return (copy && self.copy(&dest, bytes).is_ok()).then_some(name);
         }
-        None
     }
 
     fn copy(&mut self, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -165,6 +244,21 @@ pub(super) fn merge(s: &mut Session, file: &Path, parts: &mut [Part]) -> Result<
     Ok(())
 }
 
+/// Copy the model `file` beside the library `lib` for its part `id`: what the library is to call it. Its name can be
+/// one that is missing there only if nothing but the place it is for, which `clear` empties, has that name.
+pub(super) fn attach(s: &Session, lib: &Path, id: &str, file: &Path, bytes: &[u8], clear: impl Fn(&mut Part)) -> Option<String> {
+    let mut carry = Carry::new(s, lib);
+    let clear_in = |parts: &mut [Part]| parts.iter_mut().filter(|p| p.id == id).for_each(&clear);
+    let mut named = Named::in_folder(&carry.to, |f, c| if same_file(f, lib) { clear_in(&mut c.parts) });
+    let mut open: Vec<Part> = s.editing.iter().filter(|p| super::part_fp::save_path(s, &p.id).is_some_and(|f| same_file(&folder(&f), &carry.to))).cloned().collect();
+    clear_in(&mut open);
+    named.add(open.iter().flat_map(Part::models));
+    carry.named = Some(named);
+    let name = carry.put(None, file, bytes, true)?;
+    carry.keep();
+    Some(name)
+}
+
 fn folder(file: &Path) -> PathBuf {
     file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).into()
 }
@@ -217,6 +311,16 @@ fn stock_in(file: &Path, installed: &[PathBuf], expand: impl Fn(&str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_taken_however_it_is_written() {
+        let part = |m: &str| Part { model3d: m.into(), ..Default::default() };
+        let named = Named::of([Some(Contents { parts: vec![part("./Models/x/../Box.step"), part("models/lid.wrl"), part("/far/models/a.step")], ..Default::default() })]);
+        for name in ["models/box.step", "models/lid.step", "models/lid.stp"] { assert!(named.has(name), "{name}") }
+        assert!(!named.has("models/a.step"));
+        assert_eq!(named.stem("box", b"x"), "box");
+        assert_eq!(Named::of([None]).stem("box", b"x").len(), "box-12345678".len());
+    }
 
     #[test]
     fn a_library_not_written_leaves_no_copies_and_kicads_own_models_are_not_copied() {

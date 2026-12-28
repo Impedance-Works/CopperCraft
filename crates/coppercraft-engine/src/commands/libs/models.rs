@@ -64,3 +64,22 @@ pub(super) fn for_paths(dir: &Path, args: &[&str], paths: &BTreeSet<String>, ind
     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     paths.chunks(100).map(|some| git_output(Some(dir), &[&["--literal-pathspecs"], args, &["--"], some].concat(), index)).collect()
 }
+
+/// Before `rev` is checked out: files that it brings and that are already there without git knowing them. Those that
+/// are the same go into the index, so that git goes on, and are returned; another one is never replaced.
+pub(super) fn make_way(dir: &Path, rev: &str) -> Result<BTreeSet<String>> {
+    // What git cannot tell here, the checkout itself refuses.
+    let coming = git_output(Some(dir), &["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", rev], None).unwrap_or_default();
+    let there: BTreeSet<String> = coming.split_terminator('\0').filter(|f| dir.join(f).symlink_metadata().is_ok()).map(String::from).collect();
+    let (mut same, mut other) = (BTreeSet::new(), vec![]);
+    for f in there {
+        let is = |args: &[&str]| git_output(Some(dir), args, None).ok();
+        let file = dir.join(&f).symlink_metadata().is_ok_and(|m| m.is_file());
+        if file && is(&["hash-object", "--", &f]).is_some_and(|h| is(&["rev-parse", &format!("{rev}:{f}")]) == Some(h)) { same.insert(f); } else { other.push(f) }
+    }
+    if !other.is_empty() {
+        return Err(refuse(format!("{} in {} would be replaced: git does not have it there, and the library now brings a different one of that name. To keep yours, rename it (attach a renamed 3D model again with part.model.set where your parts name it); if you do not need it, delete it. Then run this again", other.join(", "), dir.display())));
+    }
+    for_paths(dir, &["add", "-f"], &same, None).map_err(refuse)?;
+    Ok(same)
+}

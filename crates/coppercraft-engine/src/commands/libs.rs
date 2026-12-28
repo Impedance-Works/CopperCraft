@@ -126,7 +126,10 @@ fn file_at(dir: &Path, rev: &str, path: &str) -> Result<Vec<coppercraft_parts::P
 }
 
 fn checkout(dir: &Path, rev: &str) -> Result<()> {
-    git(Some(dir), &["checkout", "-q", "--detach", rev]).map(|_| ()).map_err(|e| refuse(format!("cannot move {} to {}: {e}; commit or discard the edits in that folder first", dir.display(), &rev[..10])))
+    let added = models::make_way(dir, rev)?;
+    git(Some(dir), &["checkout", "-q", "--detach", rev]).map(|_| ()).inspect_err(|_| {
+        let _ = models::for_paths(dir, &["reset", "-q"], &added, None);
+    }).map_err(|e| refuse(format!("cannot move {} to {}: {e}; commit or discard the edits in that folder first", dir.display(), &rev[..10])))
 }
 
 pub(super) fn pin_of(s: &Session, name: &str) -> Result<LibraryPin> {

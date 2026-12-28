@@ -205,7 +205,7 @@ pub(super) fn check_step(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. With `copy` false a model inside the library's or the project's folder stays a link, and one outside is copied there at the next save. A `${VAR}` path (a KiCad model folder) is kept as given, and a file of KiCad's own model folder is named by such a path, never copied. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`, `scale`) once the part has a body (part.body.add). A part can have more models: give the `body` (numbered from 1, see part.body.set) that places each further one, and an empty `path` with a `body` takes it off again. The part turns Unverified.", edits: true, effect: Files,
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. It gets another name when a part there names a missing file of that name. Save the project first so the library folder is known. With `copy` false a model inside the library's or the project's folder stays a link, and one outside is copied there at the next save. A `${VAR}` path (a KiCad model folder) is kept as given, and a file of KiCad's own model folder is named by such a path, never copied. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`, `scale`) once the part has a body (part.body.add). A part can have more models: give the `body` (numbered from 1, see part.body.set) that places each further one, and an empty `path` with a `body` takes it off again. The part turns Unverified.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -224,7 +224,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
             return Err(Error::Refused(format!("body {} places the part's own model: leave `body` out to change that one, or add a body for this one (part.body.add)", a.body.unwrap_or(1))));
         }
         let set = |p: &mut Part, path: &str| match body {
-            Some(i) => p.footprint.bodies[i].file = path.to_string(),
+            Some(i) => if let Some(b) = p.footprint.bodies.get_mut(i) { b.file = path.to_string() },
             None => p.model3d = path.to_string(),
         };
         let path = a.path.trim();
@@ -235,7 +235,8 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
             out["model"] = json!("");
             return Ok(out);
         }
-        let dir = super::part_fp::save_path(s, &a.part).and_then(|f| f.parent().map(Path::to_path_buf));
+        let lib = super::part_fp::save_path(s, &a.part);
+        let dir = lib.as_ref().and_then(|f| f.parent().map(Path::to_path_buf));
         let Some(file) = resolve(dir.as_deref(), path) else {
             return Err(Error::Refused(if path.starts_with("${") { format!("{path} names a folder variable that is not set; set it, or give a path to the file") } else { "save the project first (project.save), so the library folder is known, or give an absolute `path`".into() }));
         };
@@ -244,7 +245,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
         if !path.starts_with("${") {
             if let Some(name) = stock(&file) {
                 stored = name;
-            } else if let Some(dir) = dir.as_deref() {
+            } else if let (Some(lib), Some(dir)) = (&lib, dir.as_deref()) {
                 let inside = file.canonicalize().ok().zip(dir.canonicalize().ok()).and_then(|(f, d)| f.strip_prefix(d).ok().map(Path::to_path_buf));
                 match inside {
                     Some(rel) => stored = rel.to_string_lossy().replace('\\', "/"),
@@ -256,12 +257,11 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
                         if there.iter().map(|n| dir.join(n)).chain([dest.clone()]).any(|f| f.exists() && std::fs::read(f).ok().as_deref() != Some(bytes.as_slice())) {
                             return Err(Error::Refused(format!("{} already holds a different model named {name}; rename the file you are attaching, or attach the one there (`path`: \"models/{name}\")", dir.join("models").display())));
                         }
-                        if let Some(same) = there.into_iter().next() {
-                            stored = same;
-                        } else {
-                            std::fs::create_dir_all(dest.parent().unwrap_or(dir)).map_err(|e| Error::Refused(format!("cannot create {}: {e}", dest.display())))?;
-                            std::fs::write(&dest, &bytes).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dest.display())))?;
-                        }
+                        stored = match there.into_iter().next() {
+                            Some(same) => same,
+                            None => super::carry::attach(s, lib, &a.part, &file, &bytes, |p| set(p, ""))
+                                .ok_or_else(|| Error::Refused(format!("cannot copy {name} into {}: check that you may write there and that the disk is not full", dir.join("models").display())))?,
+                        };
                     }
                     None => stored = file.to_string_lossy().to_string(),
                 }

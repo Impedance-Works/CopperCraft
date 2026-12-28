@@ -1,6 +1,8 @@
 //! Making parts that are not in the library yet.
 
+use super::carry::Named;
 use crate::{no_params, refuse_unknown, Command, Error, Result, Session, params};
+use coppercraft_engine_core::footprints::same_file;
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
@@ -215,22 +217,22 @@ fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf
 
 /// Name a STEP file in `dir` for each model of the parts (a body's `file` is its index in
 /// `models`), and link it. A name that holds different bytes, on disk or for another model of this
-/// import, is left alone and the next of `name-2.step`, `name-3.step`... is used. Returns the files
+/// import, or that the libraries there have (`named`), is left alone and the next of `name-2.step`, `name-3.step`... is used. Returns the files
 /// to write and what was renamed.
-fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &[(String, Vec<u8>)]) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &[(String, Vec<u8>)], named: &Named) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let (mut write, mut renamed): (Vec<(String, Vec<u8>)>, Vec<String>) = (vec![], vec![]);
     let mut chosen: Vec<(String, &[u8])> = vec![];
     for p in parts {
         let stem: String = p.footprint.name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.+".contains(c) { c } else { '_' }).collect();
         for body in p.footprint.bodies.iter_mut().filter(|b| !b.file.is_empty()) {
             let Some((_, step)) = std::mem::take(&mut body.file).parse().ok().and_then(|i: usize| models.get(i)) else { continue };
-            let file = model_file(dir, &stem, step, &mut chosen, &mut write);
+            let file = model_file(dir, &stem, step, named, &mut chosen, &mut write);
             if !p.model3d.is_empty() {
                 body.file = format!("models/{file}");
                 continue;
             }
             if file != format!("{stem}.step") {
-                let why = format!("the model of footprint {} is models/{file}: models/{stem}.step holds a different one", p.footprint.name);
+                let why = format!("the model of footprint {} is models/{file}: models/{stem}.step {}", p.footprint.name, if named.has(&format!("models/{stem}.step")) && !dir.join(format!("{stem}.step")).exists() { "is the missing model of another part" } else { "holds a different one" });
                 if !renamed.contains(&why) {
                     renamed.push(why);
                 }
@@ -242,8 +244,11 @@ fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], mod
 }
 
 /// The file `step` goes in: `<stem>.step`, or the next number when that holds a different model.
-fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], chosen: &mut Vec<(String, &'a [u8])>, write: &mut Vec<(String, Vec<u8>)>) -> String {
+fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], named: &Named, chosen: &mut Vec<(String, &'a [u8])>, write: &mut Vec<(String, Vec<u8>)>) -> String {
     let mut k = 1;
+    // One that is there needs no new name.
+    let there = std::fs::read(dir.join(format!("{stem}.step"))).is_ok_and(|b| b == step);
+    let stem = if there { stem.into() } else { named.stem(stem, step) };
     loop {
         let file = if k == 1 { format!("{stem}.step") } else { format!("{stem}-{k}.step") };
         k += 1;
@@ -259,6 +264,8 @@ fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], chosen: &mu
             if std::fs::read(&dest).ok().as_deref() != Some(step) {
                 continue;
             }
+        } else if named.has(&format!("models/{file}")) {
+            continue;
         } else {
             write.push((file.clone(), step.to_vec()));
         }
@@ -368,7 +375,9 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
         // Each part whose footprint had an embedded STEP model links it as models/<footprint>.step beside the library.
         let file = import_file(s, a.out.as_deref())?.0;
         let dir = file.parent().unwrap_or(std::path::Path::new(".")).join("models");
-        let (models, renamed) = model_files(&dir, &mut h.parts, &h.models);
+        // The parts that come in again take their names with them.
+        let named = Named::in_folder(dir.parent().unwrap_or(&dir), |f, c| if same_file(f, &file) { c.parts.retain(|p| !h.parts.iter().any(|q| q.id == p.id)) });
+        let (models, renamed) = model_files(&dir, &mut h.parts, &h.models, &named);
         h.warnings.extend(renamed);
         let ids: Vec<String> = h.parts.iter().map(|p| p.id.clone()).collect();
         let skipped: Vec<_> = h.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
@@ -638,10 +647,18 @@ mod tests {
         }).collect();
         let models = ["one", "two"].map(|b| (b.to_string(), b.as_bytes().to_vec()));
         let dir = std::env::temp_dir().join(format!("coppercraft-no-models-{}", std::process::id()));
-        let (write, renamed) = super::model_files(&dir, &mut parts, &models);
+        let (write, renamed) = super::model_files(&dir, &mut parts, &models, &Default::default());
         assert_eq!(write, [("A_B.step".to_string(), b"one".to_vec()), ("A_B-2.step".to_string(), b"two".to_vec())]);
         assert_eq!(parts.iter().map(|p| p.model3d.as_str()).collect::<Vec<_>>(), ["models/A_B.step", "models/A_B-2.step", "models/A_B.step"]);
         assert_eq!(renamed.len(), 1, "{renamed:?}");
+        // The name of a model that a library there misses.
+        let gap = coppercraft_parts::cclib::Contents { parts: vec![coppercraft_parts::Part { model3d: "models/a_b.step".into(), ..base }], ..Default::default() };
+        parts.truncate(1);
+        parts[0].model3d.clear();
+        parts[0].footprint.bodies[0].file = "0".into();
+        let (write, renamed) = super::model_files(&dir, &mut parts, &models, &super::Named::of([Some(gap)]));
+        assert_eq!((write[0].0.as_str(), parts[0].model3d.as_str()), ("A_B-2.step", "models/A_B-2.step"));
+        assert!(renamed[0].contains("the missing model of another part"), "{renamed:?}");
     }
 
     use crate::Session;
