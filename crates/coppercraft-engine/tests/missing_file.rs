@@ -106,6 +106,15 @@ fn tracking(dir: &Path) -> Session {
     s
 }
 
+/// The saved project with a board holding the parts of both sheets.
+fn boarded(dir: &Path) -> (Session, PathBuf) {
+    let (mut s, file) = saved(dir);
+    run(&mut s, "pcb.board.add", json!({"name": "Main"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    run(&mut s, "project.save", json!({}));
+    (s, file)
+}
+
 fn place(s: &mut Session, designator: &str) {
     run(s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["150mm", "100mm"], "designator": designator}));
 }
@@ -229,4 +238,47 @@ fn saving_elsewhere_names_the_sheet_that_does_not_come_along() {
     assert!(!own["warnings"].to_string().contains("not in the project saved here"), "{own}");
     let new = run(&mut s, "project.save_as", json!({"path": t.0.join("new/q.ccprj")}));
     assert!(new["warnings"].to_string().contains("Extra.ccsch was missing"), "{new}");
+}
+
+/// Run the three exports into fresh folders inside `dir`.
+fn exports(s: &mut Session, dir: &Path) -> Vec<(String, Value)> {
+    ["export.netlist", "export.pick_and_place", "export.altium"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let sub = dir.join(format!("out{i}"));
+            (id.to_string(), run(s, id, json!({"dir": sub})))
+        })
+        .collect()
+}
+
+#[test]
+fn commands_with_a_missing_sheet_name_it_and_drop_board_only_warnings() {
+    let t = temp("commands-missing");
+    let (_, file) = boarded(&t.0);
+    std::fs::rename(t.0.join("Extra.ccsch"), t.0.join("Extra.moved")).unwrap();
+    let mut s = open(&file);
+    let erc = run(&mut s, "sch.erc", json!({}));
+    let missing = erc["missing_sheets"].as_str().unwrap_or_else(|| panic!("{erc}"));
+    assert!(missing.contains("Extra.ccsch") && missing.contains("open the project again"), "{erc}");
+    assert!(erc["warnings"].is_number(), "{erc}");
+    assert!(!erc.to_string().contains("Update PCB"), "{erc}");
+    for (id, r) in exports(&mut s, &t.0) {
+        let first = r["warnings"][0].as_str().unwrap_or_else(|| panic!("{id}: {r}"));
+        assert!(first.contains("Extra.ccsch") && first.contains("open the project again"), "{id}: {r}");
+        assert!(!r.to_string().contains("Update PCB"), "{id}: {r}");
+    }
+}
+
+#[test]
+fn commands_with_every_sheet_open_have_no_missing_sheet_warning() {
+    let t = temp("commands-open");
+    let (_, file) = boarded(&t.0);
+    let mut s = open(&file);
+    let erc = run(&mut s, "sch.erc", json!({}));
+    assert!(erc.get("missing_sheets").is_none(), "{erc}");
+    for (id, r) in exports(&mut s, &t.0) {
+        assert!(!r.to_string().contains("Extra.ccsch"), "{id}: {r}");
+        assert!(!r.to_string().contains("this project was opened without"), "{id}: {r}");
+    }
 }

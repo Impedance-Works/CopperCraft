@@ -62,12 +62,12 @@ impl Roll {
 #[cfg(test)]
 thread_local! {
     /// Tests get the end at once too, but those of the movement.
-    pub(super) static MOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::shell) static MOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether views move to where they go. Automated runs, and people who asked their system for
 /// less motion, get the end at once.
-pub(super) fn moves() -> bool {
+pub(in crate::shell) fn moves() -> bool {
     #[cfg(test)]
     return MOVES.get();
     #[cfg(not(test))]

@@ -5,6 +5,16 @@ use super::*;
 impl Shell {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.drop_old_layer_notice();
+        if self.home.active {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(home_version_line()).size(12.5).color(solidcraft_theme::Tokens::get().file_dim));
+                if !self.notice.is_empty() {
+                    ui.separator();
+                    ui.monospace(&self.notice);
+                }
+            });
+            return;
+        }
         ui.horizontal(|ui| {
             let o = self.be_origin();
             match self.cursor_mils.map(|p| p - egui::vec2(o.x as f32, o.y as f32) / view::NM_PER_MIL) {

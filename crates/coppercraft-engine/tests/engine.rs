@@ -57,6 +57,7 @@ mod missing_buttons;
 mod missing_file;
 mod models_3d;
 mod import_footprint;
+mod model_paths;
 mod no_footprint;
 mod npth_connect;
 mod npth_copper;

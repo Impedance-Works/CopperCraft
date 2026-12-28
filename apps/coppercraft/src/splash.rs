@@ -21,7 +21,7 @@ const BOARD: &[u8] = include_bytes!("../assets/brand/splash.jpg");
 /// The logo on the card, also at 2x.
 const TILE: &[u8] = include_bytes!("../assets/brand/png/logo-168.png");
 /// The name in white, so it takes any tint.
-const NAME: &[u8] = include_bytes!("../assets/brand/png/name.png");
+pub(crate) const NAME: &[u8] = include_bytes!("../assets/brand/png/name.png");
 #[cfg(not(target_os = "macos"))]
 const ICON: &[u8] = include_bytes!("../assets/brand/png/logo-256.png");
 
@@ -75,7 +75,7 @@ fn icon() -> egui::IconData {
     egui::IconData::default()
 }
 
-fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
+pub(crate) fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
     let img = image::load_from_memory(bytes).expect("bundled art").to_rgba8();
     let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
     ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
@@ -353,11 +353,19 @@ impl Boot {
                 // Stay borderless and off screen: no frame, no maximise, no focus, never hidden
                 // (a hidden window would not paint the shots).
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(headless_size()));
-                self.phase = Phase::Fading(Instant::now());
+                self.fade();
             } else {
                 Self::grow(&ctx);
                 self.phase = Phase::Growing(Instant::now(), 0);
             }
+        }
+    }
+
+    /// Fade the splash away over the shell, whose Home page plays its launch.
+    fn fade(&mut self) {
+        self.phase = Phase::Fading(Instant::now());
+        if let Some(shell) = &mut self.shell {
+            shell.home_launch();
         }
     }
 
@@ -398,7 +406,7 @@ impl Boot {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.phase = Phase::Fading(Instant::now());
+            self.fade();
         } else {
             self.phase = Phase::Growing(since, painted);
         }
@@ -481,7 +489,7 @@ impl eframe::App for Boot {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                self.phase = Phase::Fading(Instant::now());
+                self.fade();
             }
         }
         if let Some(shell) = &mut self.shell {

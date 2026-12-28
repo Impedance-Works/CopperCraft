@@ -842,6 +842,7 @@ dependencies = [
  "coppercraft-gerber",
  "coppercraft-kicad",
  "coppercraft-model",
+ "coppercraft-models",
  "coppercraft-parts",
  "coppercraft-render",
  "coppercraft-shapes",

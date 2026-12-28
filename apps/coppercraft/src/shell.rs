@@ -544,6 +544,7 @@ impl Shell {
         #[cfg(test)] prefs::install_user_colors();
         ctx.add_plugin(view::budget::Guard::default());
         accent::set_dark(prefs::get().dark);
+        prefs::install_fonts(ctx);
         prefs::apply_theme(ctx);
         icons::install();
         kit_text::install();
