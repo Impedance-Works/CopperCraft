@@ -6,6 +6,7 @@ mod library;
 mod names;
 mod nodes;
 mod object;
+mod pair;
 mod part;
 mod symbol;
 mod write;
@@ -20,6 +21,7 @@ use coppercraft_model::sch::{Item, Kind, Sheet, SheetSymbol};
 use coppercraft_model::{Id, Project};
 use library::Library;
 use names::{Named, Use};
+use pair::{pair, sheet_twins, unchanged};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -56,35 +58,6 @@ pub(super) struct Done {
     /// Every use of the sheets of the design.
     uses: Vec<Use>,
     pub log: Log,
-}
-
-/// Which sheet of `was` each one of `now` is.
-fn sheet_twins(was: &Project, now: &Project) -> Vec<Option<usize>> {
-    let mut left: Vec<usize> = (0..was.sheets.len()).collect();
-    let mut take = |same: &dyn Fn(&Sheet) -> bool| left.iter().position(|&i| same(&was.sheets[i])).map(|at| left.remove(at));
-    let mut out: Vec<Option<usize>> = now.sheets.iter().map(|s| take(&|w| w.id == s.id)).collect();
-    for (s, twin) in now.sheets.iter().zip(&mut out).filter(|t| t.1.is_none()) {
-        *twin = take(&|w| w.file == s.file);
-    }
-    out
-}
-
-/// The things of a sheet that things of `now` are: the same ids first, then the same KiCad objects.
-fn pair<'a>(was: &'a Sheet, now: &Sheet, out: &mut HashMap<Id, &'a Item>) {
-    let mut left: HashMap<Id, &Item> = was.items.iter().map(|i| (i.id, &**i)).collect();
-    let mut rest = vec![];
-    for i in &now.items {
-        match left.remove(&i.id) {
-            Some(w) => drop(out.insert(i.id, w)),
-            None => rest.push(&**i),
-        }
-    }
-    let mut keyed: HashMap<_, &Item> = left.into_values().filter_map(|i| Some((super::board::key(&i.origin)?, i))).collect();
-    for i in rest {
-        if let Some(w) = super::board::key(&i.origin).and_then(|k| keyed.remove(&k)) {
-            out.insert(i.id, w);
-        }
-    }
 }
 
 /// The file for each sheet of `now`: the one it has, or a new one for a sheet that a sheet symbol opens.
@@ -213,6 +186,7 @@ impl<'a> Sheets<'a> {
 /// the names of their libraries.
 pub(super) fn save(was: &Imported, now: &Project, name: &str, root: &Path, board: Option<&str>) -> Result<Done, String> {
     let mut s = Sheets::new(was, now, name, root, board);
+    unchanged(was, now, &s.twins, &s.pairs)?;
     let mut files: Vec<PathBuf> = vec![];
     for f in s.files.iter().flatten() {
         if !files.contains(f) { files.push(f.clone()) }

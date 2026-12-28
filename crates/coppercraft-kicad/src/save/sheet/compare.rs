@@ -77,7 +77,7 @@ fn differences(a: &Item, b: &Item) -> Vec<String> {
 }
 
 /// What to call an item, with its place when it has no name.
-fn describe(i: &Item) -> String {
+pub(super) fn describe(i: &Item) -> String {
     let at = match &i.kind {
         Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => points.first().copied(),
         Kind::BusEntry { a, .. } | Kind::CompileMask { a, .. } => Some(*a),
