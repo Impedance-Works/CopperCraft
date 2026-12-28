@@ -20,5 +20,8 @@ coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
 coppercraft-outjob = { path = "../../crates/coppercraft-outjob" }
 serde_json.workspace = true
 
+[dev-dependencies]
+coppercraft-skips = { path = "../../crates/coppercraft-skips" }
+
 [lints]
 workspace = true

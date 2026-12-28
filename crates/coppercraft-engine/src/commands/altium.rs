@@ -495,8 +495,14 @@ mod tests {
 
     #[test]
     fn imports_the_corpus_when_present() {
-        let Ok(dir) = std::env::var("COPPERCRAFT_CORPUS") else { return };
-        let Some(prj) = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("prjpcb"))) else { return };
+        let Ok(dir) = std::env::var("COPPERCRAFT_CORPUS") else {
+            coppercraft_skips::skip("imports_the_corpus_when_present", "COPPERCRAFT_CORPUS");
+            return;
+        };
+        let Some(prj) = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("prjpcb"))) else {
+            coppercraft_skips::skip("imports_the_corpus_when_present", "COPPERCRAFT_CORPUS");
+            return;
+        };
         let mut s = crate::session();
         let r = s.run("project.import_altium", json!({"path": prj})).unwrap();
         assert!(r["boards"].as_u64().unwrap() >= 1);
