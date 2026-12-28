@@ -1,4 +1,4 @@
-//! Design > Update PCB Document: the Engineering Change Order window. It lists what
+//! Design > Update PCB Document: the Review Changes window. It lists what
 //! `pcb.update_from_schematic` would change (the command's own `preview`), by kind of change and
 //! each with a tick, and runs the command without the unticked ones, as one step to undo. Design >
 //! Update Schematics in Project uses the same window the other way, with `sch.update_from_pcb`, and

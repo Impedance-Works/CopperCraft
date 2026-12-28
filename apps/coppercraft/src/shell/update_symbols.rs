@@ -1,4 +1,4 @@
-//! Placed parts brought up to date with their library, through the Engineering Change Order
+//! Placed parts brought up to date with their library, through the Review Changes
 //! dialog (eco.rs): Update Symbols From Libraries, Update From PCB Libraries, Update Footprint
 //! From Library, and the offer after a footprint is saved. The comparison and the change are
 //! library.update_symbols and pcb.tools.update_footprint_from_library; here their answers become

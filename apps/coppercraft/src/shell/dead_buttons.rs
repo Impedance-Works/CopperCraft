@@ -114,7 +114,7 @@ fn sample() -> Sample {
     }
 }
 
-/// The built commands of `kind` in its menus, active bar and keymap.
+/// The built commands of `kind` in its menus, tool bar and keymap.
 fn kind_commands(ui: &Ui, keys: &Keymap, kind: DocKind) -> Vec<String> {
     let (menus, bar) = match kind {
         DocKind::Schematic => (&ui.sch_menus, &ui.sch_bar),
@@ -130,7 +130,7 @@ fn kind_commands(ui: &Ui, keys: &Keymap, kind: DocKind) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-/// The board's Active Bar once had ids of its own for tools the menus had under others, so a
+/// The board's Tool Bar once had ids of its own for tools the menus had under others, so a
 /// built tool showed as Soon there.
 #[test]
 fn an_active_bar_tool_is_built_or_has_the_id_of_its_menu_item() {

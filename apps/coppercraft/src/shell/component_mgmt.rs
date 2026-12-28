@@ -48,7 +48,7 @@ impl Shell {
         self.show_panel("view.panel.log");
     }
 
-    /// Manufacturer Part Search with the selected part's number filled in. Searching sends that
+    /// Find Parts with the selected part's number filled in. Searching sends that
     /// text to the supplier, so the person presses Search.
     fn supplier_links(&mut self) {
         let picked = self.selected_designators();

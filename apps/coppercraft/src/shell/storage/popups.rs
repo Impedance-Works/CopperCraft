@@ -1,4 +1,4 @@
-//! Storage Manager's small windows: Save Revision, New Release and Set Remote.
+//! History's small windows: Save Revision, New Release and Set Remote.
 
 use super::history::count;
 use crate::shell::Shell;
@@ -104,7 +104,7 @@ impl Shell {
                 Open::Release { name, notes } => {
                     typed(ui, "Name", name, "v1.0", true);
                     typed(ui, "Notes (optional)", notes, "First order", false);
-                    note(ui, "Checks that the design is ready, runs the output job into Project Outputs, and saves those files as a revision with this name. Save your own changes as a revision first.");
+                    note(ui, "Checks that the design is ready, runs the export set into Project Outputs, and saves those files as a revision with this name. Save your own changes as a revision first.");
                 }
                 Open::Remote { url, then } => {
                     typed(ui, "Address", url, "git@server:team/board.git, https://... or a folder", true);

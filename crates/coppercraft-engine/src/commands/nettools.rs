@@ -36,6 +36,11 @@ pub fn layer_of(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     layer(b, &arg)
 }
 
+/// [`layer_label`] in a message for a person.
+pub(crate) fn layer_words(b: &pcb::Board, l: pcb::Layer) -> String {
+    b.stack.layers.iter().find(|x| x.layer == Some(l)).map_or_else(|| l.word(), |x| x.shown().to_string())
+}
+
 /// A layer's name as the stack calls it ("Top Layer"), or its kind.
 pub(crate) fn layer_label(b: &pcb::Board, l: pcb::Layer) -> String {
     b.stack.layers.iter().find(|x| x.layer == Some(l)).map_or_else(|| format!("{l:?}"), |x| x.name.clone())
@@ -95,7 +100,7 @@ cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer"
             None => pcb::Layer::Copper(0),
         };
         if !l.is_copper() || l == pcb::Layer::MultiLayer {
-            return Err(Error::Refused(format!("{} is not a copper layer: nets live on top, bottom and the inner layers", layer_label(b, l))));
+            return Err(Error::Refused(format!("{} is not a copper layer: nets live on top, bottom and the inner layers", layer_words(b, l))));
         }
         let layers = copper::layers(b);
         let ids: Vec<u64> = b.items.iter().filter(|i| {

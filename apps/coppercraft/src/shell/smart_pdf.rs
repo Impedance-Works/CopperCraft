@@ -1,4 +1,4 @@
-//! File > Smart PDF: the schematic, assembly drawing and fabrication drawing as PDFs.
+//! File > Schematic PDF: the schematic, assembly drawing and fabrication drawing as PDFs.
 
 use super::Shell;
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ impl Shell {
             ids.extend(["export.pdf.assembly", "export.pdf.fab_drawing"]);
         }
         if ids.is_empty() {
-            self.messages.push("Smart PDF: nothing to print yet (add a schematic sheet or a board first)".into());
+            self.messages.push("Schematic PDF: nothing to print yet (add a schematic sheet or a board first)".into());
         }
         self.smart_pdf_next(ids.into_iter(), json!({"board": board, "path": dir}), None);
     }

@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn a_dialog_opened_from_a_document_window_comes_forward_and_leaves_that_document_active() {
-        for (open, title) in [((|s| s.open_rules_editor(0)) as fn(&mut Shell), "PCB Rules and Constraints Editor"), (|s| s.open_eco(0), "Engineering Change Order")] {
+        for (open, title) in [((|s| s.open_rules_editor(0)) as fn(&mut Shell), "PCB Rules and Constraints Editor"), (|s| s.open_eco(0), "Review Changes")] {
             let mut rig = Rig::apart(&format!("dialog-{}", title.len()));
             let (_, at) = rig.board_part("R1").unwrap();
             rig.click(true, at, Modifiers::NONE);
@@ -1284,7 +1284,7 @@ mod tests {
         assert!(own != ViewportId::ROOT && out.viewport_output[&own].commands.contains(&ViewportCommand::Focus));
     }
 
-    /// #1121: going to 3D and back leaves the panels as they were, with View Configuration in
+    /// #1121: going to 3D and back leaves the panels as they were, with Layers and Display in
     /// front, docked or floating, and with the board in a window of its own.
     #[test]
     fn three_d_and_back_keeps_the_panels() {

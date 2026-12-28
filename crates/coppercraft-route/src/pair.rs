@@ -422,7 +422,7 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
         pads.push(p);
     }
     let layer = opts.layer.or_else(|| pads.iter().find_map(|p| p.layer)).unwrap_or(layers[0]);
-    let l = ix.world.layer_pos(layer).ok_or_else(|| format!("{layer:?} is not a copper layer of this board"))?;
+    let l = ix.world.layer_pos(layer).ok_or_else(|| format!("{} is not a copper layer of this board", layer.word()))?;
     let layer = layers[l];
     for (p, r) in pads.iter().zip([&a.pos, &a.neg, &b.pos, &b.neg]) {
         if p.layer.is_some_and(|x| ix.world.layer_pos(x) != Some(l)) {

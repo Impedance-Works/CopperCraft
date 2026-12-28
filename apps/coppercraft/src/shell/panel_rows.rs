@@ -2,6 +2,7 @@
 //! the Projects panel, the check and git marks at the right edge.
 
 use super::eco::view::bold;
+use super::icons;
 use super::panels::project_marks::{Check, Git, Mark};
 use egui::{Align, Color32, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
@@ -22,7 +23,7 @@ const GIT: f32 = 16.0;
 /// Where a row's second column starts, from the start of its name.
 const VALUE: f32 = 60.0;
 
-/// The small drawings of the rows and the toolbar, on a 16 x 16 grid.
+/// The small pictures of the rows and the toolbar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Glyph {
     Project,
@@ -35,6 +36,7 @@ pub enum Glyph {
     Symbol,
     Footprint,
     Net,
+    Stack,
     Job,
     Variant,
     Save,
@@ -44,75 +46,52 @@ pub enum Glyph {
     Search,
 }
 
-type Line = &'static [(f32, f32)];
-
 impl Glyph {
-    fn lines(self) -> &'static [Line] {
-        const PAGE: Line = &[(3., 2.), (10., 2.), (13., 5.), (13., 14.), (3., 14.), (3., 2.)];
+    /// Its drawing in `ui/icons.txt`.
+    pub(super) fn icon(self) -> &'static str {
         match self {
-            Glyph::Project | Glyph::Folder => &[&[(2., 4.), (6., 4.), (7.5, 6.), (14., 6.), (14., 13.), (2., 13.), (2., 4.)]],
-            Glyph::Sheet => &[PAGE, &[(5., 9.), (6.5, 9.), (7.5, 7.), (9., 11.), (10., 9.), (11., 9.)]],
-            Glyph::Board => &[&[(2., 3.), (14., 3.), (14., 13.), (2., 13.), (2., 3.)], &[(5., 10.), (5., 8.), (7., 6.), (11., 6.)]],
-            Glyph::Panel => &[
-                &[(2., 3.), (7., 3.), (7., 7.), (2., 7.), (2., 3.)],
-                &[(9., 3.), (14., 3.), (14., 7.), (9., 7.), (9., 3.)],
-                &[(2., 9.), (7., 9.), (7., 13.), (2., 13.), (2., 9.)],
-                &[(9., 9.), (14., 9.), (14., 13.), (9., 13.), (9., 9.)],
-            ],
-            Glyph::Library => &[
-                &[(3., 3.), (6., 3.), (6., 13.), (3., 13.), (3., 3.)],
-                &[(6., 3.), (9., 3.), (9., 13.), (6., 13.)],
-                &[(10., 4.), (12.6, 3.3), (14.6, 12.7), (12., 13.3), (10., 4.)],
-            ],
-            Glyph::Part => &[
-                &[(5., 3.), (11., 3.), (11., 13.), (5., 13.), (5., 3.)],
-                &[(2., 5.5), (5., 5.5)],
-                &[(2., 10.5), (5., 10.5)],
-                &[(11., 5.5), (14., 5.5)],
-                &[(11., 10.5), (14., 10.5)],
-            ],
-            Glyph::Symbol => &[&[(4., 3.), (13., 8.), (4., 13.), (4., 3.)], &[(1.5, 5.5), (4., 5.5)], &[(1.5, 10.5), (4., 10.5)], &[(13., 8.), (15., 8.)]],
-            Glyph::Footprint => &[
-                &[(5., 2.5), (11., 2.5), (11., 13.5), (5., 13.5), (5., 2.5)],
-                &[(1.5, 4.5), (4., 4.5)],
-                &[(1.5, 8.), (4., 8.)],
-                &[(1.5, 11.5), (4., 11.5)],
-                &[(12., 4.5), (14.5, 4.5)],
-                &[(12., 8.), (14.5, 8.)],
-                &[(12., 11.5), (14.5, 11.5)],
-            ],
-            Glyph::Net => &[&[(2., 12.), (8., 12.), (8., 4.), (14., 4.)]],
-            Glyph::Job => &[PAGE, &[(5.5, 8.), (10.5, 8.)], &[(5.5, 10.5), (10.5, 10.5)]],
-            Glyph::Variant => &[&[(4., 3.), (4., 13.)], &[(4., 6.), (5.1, 7.5), (7.5, 8.), (9.9, 8.5), (11., 10.), (11., 13.)]],
-            Glyph::Save => &[&[(3., 3.), (11., 3.), (13., 5.), (13., 13.), (3., 13.), (3., 3.)], &[(5.5, 3.), (5.5, 6.5), (9.5, 6.5), (9.5, 3.)], &[(5., 13.), (5., 9.), (11., 9.), (11., 13.)]],
-            Glyph::Plus => &[&[(8., 3.5), (8., 12.5)], &[(3.5, 8.), (12.5, 8.)]],
-            Glyph::Tick => &[&[(3., 8.5), (6.2, 11.5), (13., 4.5)]],
-            Glyph::Folds => &[&[(4., 6.), (8., 3.), (12., 6.)], &[(4., 10.), (8., 13.), (12., 10.)]],
-            Glyph::Search => &[&[(7., 2.5), (10.2, 3.8), (11.5, 7.), (10.2, 10.2), (7., 11.5), (3.8, 10.2), (2.5, 7.), (3.8, 3.8), (7., 2.5)], &[(10.2, 10.2), (14., 14.)]],
+            Glyph::Project => "project",
+            Glyph::Folder => "folder",
+            Glyph::Sheet => "sheet",
+            Glyph::Board => "board",
+            Glyph::Panel => "panel",
+            Glyph::Library => "library",
+            Glyph::Part => "part",
+            Glyph::Symbol => "symbol",
+            Glyph::Footprint => "footprint",
+            Glyph::Net => "net-row",
+            Glyph::Stack => "layer-stack",
+            Glyph::Job => "job",
+            Glyph::Variant => "variant",
+            Glyph::Save => "save",
+            Glyph::Plus => "plus",
+            Glyph::Tick => "tick",
+            Glyph::Folds => "folds",
+            Glyph::Search => "search",
         }
     }
 
-    fn ink(self, t: &Tokens) -> Color32 {
+    /// Its ink, and the colour of the part that tells its kind.
+    fn inks(self, t: &Tokens) -> (Color32, Color32) {
+        let ink = t.form_ink;
         match self {
-            Glyph::Project => warn_ink(t),
-            Glyph::Sheet => t.accent,
-            Glyph::Board | Glyph::Panel | Glyph::Footprint => t.sketch_ink,
-            Glyph::Library | Glyph::Part | Glyph::Symbol => t.form_tab_ink,
-            Glyph::Folder | Glyph::Net | Glyph::Job | Glyph::Variant => t.form_dim,
-            Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds | Glyph::Search => t.form_ink,
+            Glyph::Project => (warn_ink(t), warn_ink(t)),
+            Glyph::Folder => (t.form_dim, t.form_dim),
+            Glyph::Sheet => (ink, t.accent),
+            Glyph::Board | Glyph::Panel | Glyph::Footprint => (ink, t.sketch_ink),
+            Glyph::Library | Glyph::Part | Glyph::Symbol => (ink, t.form_tab_ink),
+            Glyph::Net | Glyph::Stack | Glyph::Job | Glyph::Variant => (ink, icons::copper()),
+            Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds | Glyph::Search => (ink, ink),
         }
     }
 
-    pub fn paint(self, p: &Painter, r: Rect, stroke: Stroke) {
-        let s = r.width() / 16.0;
-        for line in self.lines() {
-            p.add(Shape::line(line.iter().map(|&(x, y)| r.min + vec2(x * s, y * s)).collect(), stroke));
-        }
+    pub fn paint(self, p: &Painter, r: Rect, (ink, accent): (Color32, Color32)) {
+        icons::paint_two(p, r, self.icon(), ink, accent);
     }
 
-    /// Draw it in its own colour in `r`, for a table's cell.
+    /// Draw it in its own colours in `r`, for a table's cell.
     pub fn draw(self, p: &Painter, r: Rect) {
-        self.paint(p, r, Stroke::new(1.2, self.ink(&Tokens::get())));
+        self.paint(p, r, self.inks(&Tokens::get()));
     }
 }
 
@@ -275,7 +254,7 @@ impl<'a> Row<'a> {
             Some(Mark::Warnings(n)) => wide = wide.max(number(n, warn_ink(t))),
             Some(Mark::Clean) => {
                 let at = Rect::from_center_size(pos2(git.left() - 5.0, r.center().y), vec2(12.0, 12.0));
-                Glyph::Tick.paint(ui.painter(), at, Stroke::new(1.4, t.form_success));
+                Glyph::Tick.paint(ui.painter(), at, (t.form_success, t.form_success));
             }
             None => {}
         }
@@ -292,7 +271,7 @@ impl<'a> Row<'a> {
         if let Some(what) = self.glyph {
             // On whole pixels, so its straight lines stay sharp.
             let at: Pos2 = pos2(left, r.center().y - PICTURE / 2.0).round();
-            what.paint(ui.painter(), Rect::from_min_size(at, vec2(PICTURE, PICTURE)), Stroke::new(1.1, what.ink(t)));
+            what.paint(ui.painter(), Rect::from_min_size(at, vec2(PICTURE, PICTURE)), what.inks(t));
             left += PICTURE + 5.0;
         }
         let font = if self.strong { bold(ui, TEXT) } else { FontId::proportional(TEXT) };
@@ -324,8 +303,8 @@ pub fn tool(ui: &mut Ui, what: Glyph, name: &str, tip: &str, enabled: bool) -> R
     if enabled && (resp.hovered() || resp.has_focus()) {
         ui.painter().rect_filled(r, 0.0, t.hover);
     }
-    let ink = if enabled { what.ink(&t) } else { t.form_dim.gamma_multiply(0.5) };
-    what.paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), Stroke::new(1.1, ink));
+    let ink = if enabled { t.form_ink } else { t.form_dim.gamma_multiply(0.5) };
+    what.paint(ui.painter(), Rect::from_center_size(r.center(), vec2(15.0, 15.0)), (ink, ink));
     resp.on_hover_text(tip)
 }
 

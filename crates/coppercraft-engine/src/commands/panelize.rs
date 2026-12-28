@@ -1231,7 +1231,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The part reports count every copy, as the output job's BOM and pick and place do.
+    /// The part reports count every copy, as the export set's BOM and pick and place do.
     #[test]
     fn reports_on_a_panel_list_every_copy() {
         let (mut s, pi, _) = six("panel-reports");

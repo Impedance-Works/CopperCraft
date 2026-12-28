@@ -1,5 +1,5 @@
 //! The Gerber preview, as Altium's CAMtastic view: File > Open of a fab zip, a folder or a single
-//! Gerber or drill file, or Preview beside an Output Job's results, opens a read-only document that
+//! Gerber or drill file, or Preview beside an Export Set's results, opens a read-only document that
 //! draws the files themselves (read back by `coppercraft_gerber::read`, not the board they came from), with
 //! a switch for each layer and a top and a bottom view. Nothing here changes the design.
 

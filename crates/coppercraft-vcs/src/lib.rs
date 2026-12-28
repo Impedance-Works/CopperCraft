@@ -145,7 +145,7 @@ pub fn open(path: &Path) -> Result<Repo> {
         if full.ancestors().any(|d| d.join(".git").exists()) {
             return msg(format!("the git repository of {} could not be opened: {e}", full.display()));
         }
-        msg(format!("{} is not in a git repository yet. Start one with vcs.init (File > Storage Manager > Start version control)", full.display()))
+        msg(format!("{} is not in a git repository yet. Start one with vcs.init (File > History > Start version control)", full.display()))
     })?;
     let root = repo.workdir().ok_or_else(|| msg("the repository has no work tree"))?.to_path_buf();
     let root = root.canonicalize().unwrap_or(root);

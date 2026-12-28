@@ -36,9 +36,9 @@ impl Look {
         let t = solidcraft_theme::Tokens::get();
         let c = Color32::from_rgb;
         if ui.visuals().dark_mode {
-            Self { fill: t.toolbar, edge: c(89, 98, 122), split: c(69, 76, 91), pointed: c(69, 78, 96), ink: t.text, mark: c(185, 193, 207), quiet: c(170, 178, 192), dim: c(109, 118, 135), hot: c(240, 162, 107), copper: c(224, 138, 76) }
+            Self { fill: t.toolbar, edge: c(89, 98, 122), split: c(69, 76, 91), pointed: c(69, 78, 96), ink: t.text, mark: c(185, 193, 207), quiet: c(170, 178, 192), dim: c(109, 118, 135), hot: icons::hot(), copper: icons::copper() }
         } else {
-            Self { fill: t.toolbar, edge: c(140, 149, 164), split: c(200, 206, 216), pointed: c(214, 221, 232), ink: t.text, mark: c(84, 93, 108), quiet: c(88, 97, 112), dim: c(160, 167, 178), hot: c(163, 76, 20), copper: c(196, 106, 44) }
+            Self { fill: t.toolbar, edge: c(140, 149, 164), split: c(200, 206, 216), pointed: c(214, 221, 232), ink: t.text, mark: c(84, 93, 108), quiet: c(88, 97, 112), dim: c(160, 167, 178), hot: icons::hot(), copper: icons::copper() }
         }
     }
 }
@@ -181,7 +181,7 @@ fn cell(ui: &mut Ui, r: Rect, c: &Cell, look: &Look, font: &FontId) -> Option<(R
     let ink = |usual| if !c.able { look.dim } else if c.on { look.hot } else { usual };
     match c.face {
         // The icon stands where the mark leaves room for it, in a button without one too.
-        Face::Icon(name) => icons::paint_thin(p, Rect::from_center_size(r.center() - vec2(3.0, 0.0), vec2(ICON, ICON)), name, ink(look.ink)),
+        Face::Icon(name) => icons::paint(p, Rect::from_center_size(r.center() - vec2(3.0, 0.0), vec2(ICON, ICON)), name, ink(look.ink)),
         Face::Text(t) => drop(p.text(r.center(), Align2::CENTER_CENTER, t, font.clone(), ink(look.ink))),
         Face::Split => {}
     }
@@ -248,7 +248,7 @@ fn list(ui: &mut Ui, title: &str, entries: &[Entry], shortcut: impl Fn(&str) -> 
             p.rect_filled(r.with_max_x(r.left() + 3.0), 0.0, look.copper);
         }
         let ink = if e.why.is_some() || !e.built { look.dim } else if e.on { look.hot } else { look.ink };
-        icons::paint_thin(p, Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(15.0, 15.0)), e.node.attr("icon").unwrap_or("box"), ink);
+        icons::paint(p, Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)), e.node.attr("icon").unwrap_or("box"), ink);
         p.text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, &e.node.label, font.clone(), ink);
         let mut right = r.right() - 12.0;
         if !e.built {

@@ -54,7 +54,7 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 | **Import** | KiCad 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards and libraries |
 | **Export** | A KiCad 10 project. An Altium project, or supported edits back into an imported one |
 | **Fab files** | Gerber X2, Excellon drill, IPC-2581 |
-| **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable output job |
+| **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable export set |
 
 Exports go to a new folder, so your originals stay as they were.
 
@@ -124,7 +124,7 @@ Design files are plain text with one object per line, so moving a part changes o
 | `.ccsch` | Schematic sheet |
 | `.ccpcb` | Board |
 | `.cclib` | Library: parts with their symbols and footprints |
-| `.ccoutjob` | Output job |
+| `.ccoutjob` | Export set |
 | `.ccrules` | Design rules |
 
 ## Good to know
@@ -166,7 +166,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 | `coppercraft-models` | STEP models for parts |
 | `coppercraft-shapes` | Board objects as exact copper shapes, board text and fonts: what the Gerbers, DRC, pours and views share |
 | `coppercraft-gerber` | Gerber X2 and Excellon drill |
-| `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
+| `coppercraft-outjob` | Export sets, BOM, pick-and-place |
 | `coppercraft-altium` | Altium file reading and writing |
 | `coppercraft-altium-import` | Altium designs into the native model |
 | `coppercraft-kicad` | KiCad projects: import and export |

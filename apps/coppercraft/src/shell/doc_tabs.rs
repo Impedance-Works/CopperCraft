@@ -9,7 +9,7 @@ use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
-const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
+const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Export Set"), ("gerber", "Gerber"), ("drc", "DRC Report")];
 
 /// What a click on the tabs asked for, done after they are drawn.
 pub(super) enum Act {

@@ -1,5 +1,5 @@
 //! Fab templates shipped with Coppercraft (`templates/` at the repo root, built in so they work
-//! offline): output jobs with a fab's file layout, and design rules at a fab's minimums. Nothing
+//! offline): export sets with a fab's file layout, and design rules at a fab's minimums. Nothing
 //! here knows a fab by name; the templates carry it.
 
 use super::board_mut;
@@ -89,7 +89,7 @@ fn merge(board: &mut Vec<Rule>, rules: Vec<Rule>) -> (usize, usize) {
     (added, replaced)
 }
 
-cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date (in the app they wait for a repour, and `stale_pours` names them), and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true, effect: Files,
+cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an export set (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date (in the app they wait for a repour, and `stale_pours` names them), and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true, effect: Files,
     example: json!({"kind": "rules", "name": "JLCPCB 2-layer", "board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -127,7 +127,7 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
             "silk_min_width": format!("{}mm", to_mm(info.silk_min_width)), "silk_min_text_height": format!("{}mm", to_mm(info.silk_min_text_height))}))
     });
 
-cmd!(TEMPLATE_OUTJOB_CUSTOM, "template.outjob.custom", "Custom Output Job", "Add an output job that is not tied to a fab, for a manufacturer other than JLCPCB and PCBWay: zipped Gerbers and drill files, a generic BOM and pick and place, and the drawings. `name` is what you want to call it (default Custom); it becomes <name>.ccoutjob in the project folder, numbered if that file exists, so no job is ever overwritten. Change, remove or add outputs with the outjob.output commands, then make the files with outjob.run `job`. Save the project first.", edits: false, effect: Files,
+cmd!(TEMPLATE_OUTJOB_CUSTOM, "template.outjob.custom", "Custom Export Set", "Add an export set that is not tied to a fab, for a manufacturer other than JLCPCB and PCBWay: zipped Gerbers and drill files, a generic BOM and pick and place, and the drawings. `name` is what you want to call it (default Custom); it becomes <name>.ccoutjob in the project folder, numbered if that file exists, so no job is ever overwritten. Change, remove or add outputs with the outjob.output commands, then make the files with outjob.run `job`. Save the project first.", edits: false, effect: Files,
     example: json!({"name": "My fab"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -156,10 +156,10 @@ cmd!(TEMPLATE_OUTJOB_CUSTOM, "template.outjob.custom", "Custom Output Job", "Add
         Ok(json!({"kind": "outjob", "name": name, "path": path, "job": file, "outputs": outputs}))
     });
 
-/// The saved project's folder, where its output jobs live.
+/// The saved project's folder, where its export sets live.
 fn project_folder(s: &crate::Session, job: &str) -> crate::Result<std::path::PathBuf> {
     let Some(p) = s.path.as_deref() else {
-        return Err(Error::Refused(format!("save the project first (project.save), then add the {job} output job: it is a file in the project folder")));
+        return Err(Error::Refused(format!("save the project first (project.save), then add the {job} export set: it is a file in the project folder")));
     };
     Ok(if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() })
 }
@@ -293,7 +293,7 @@ mod tests {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
-        let r = s.run("project.add_template", json!({"kind": "output job", "name": "PCBWay"})).unwrap();
+        let r = s.run("project.add_template", json!({"kind": "outjob", "name": "PCBWay"})).unwrap();
         assert_eq!(r["job"], "PCBWay.ccoutjob");
         assert_eq!(std::fs::read_to_string(dir.join("PCBWay.ccoutjob")).unwrap(), TEMPLATES[1].text);
         // Again is fine; an edited copy is not overwritten.

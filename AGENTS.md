@@ -71,7 +71,7 @@ Write our own words for menus, panels, messages and help, and draw our own icons
 - `crates/coppercraft-shapes`: where a board object lands, on which copper layers and what it covers there, plus board text and fonts. Gerbers, DRC, pours and views all start from it; do not work out a pad's or hole's shape anywhere else.
 - `crates/coppercraft-parts/src/cclib.rs`: the `.cclib` single-file library format (parts with shared symbols and footprints); `<project>.cclib` beside each `.ccprj` is the project's own library.
 - `crates/coppercraft-parts`: components and the parametric starter library (`generate.rs`).
-- `apps/coppercraft/ui/*.txt`: menus, Active Bar and panels as data.
+- `apps/coppercraft/ui/*.txt`: menus, Tool Bar and panels as data.
 - `apps/coppercraft/keymap/altium.toml`: shortcut chords to command ids.
 - `crates/coppercraft-mcp/skills/*.md`: guides for agents that use CopperCraft.
 - `examples/`: scripts that build complete boards; each one is also a test.

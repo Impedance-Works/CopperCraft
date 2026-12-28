@@ -1,5 +1,5 @@
 //! Coppercraft: the desktop editor. Day 1 shell: menu bar, document tabs, Projects /
-//! Properties / Messages panels, the Active Bar over the canvas, PCB layer tabs and a status bar.
+//! Properties / Messages panels, the Tool Bar over the canvas, PCB layer tabs and a status bar.
 //! Every menu item and shortcut dispatches a command id; the engine arrives on day 8.
 
 mod shell;

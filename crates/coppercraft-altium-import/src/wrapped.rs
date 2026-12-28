@@ -19,9 +19,7 @@ fn wraps(t: &Text) -> bool {
 
 fn layer_name(b: &Board, l: Layer) -> String {
     match l {
-        Layer::TopOverlay => "Top Overlay".into(),
-        Layer::BottomOverlay => "Bottom Overlay".into(),
-        Layer::Mechanical(n) => format!("Mechanical {n}"),
+        Layer::TopOverlay | Layer::BottomOverlay | Layer::Mechanical(_) => l.title(2),
         l => coppercraft_model::copper::name(&coppercraft_model::copper::layers(b), l, false).unwrap_or_else(|| "another layer".into()),
     }
 }

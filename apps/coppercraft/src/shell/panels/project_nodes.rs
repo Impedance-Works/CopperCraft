@@ -1,5 +1,5 @@
 //! What the Projects panel lists: one tree for a project (its sheets as the sheet symbols nest
-//! them, its boards, libraries, variants and output jobs), and the lines of it that show with
+//! them, its boards, libraries, variants and export sets), and the lines of it that show with
 //! some rows folded or while searching. Made when something changes, not on every frame.
 
 use super::project_find::{Hit, holds};
@@ -36,6 +36,8 @@ pub(super) enum What {
     Project,
     Sources,
     Doc(DocKind, usize),
+    /// A board's layer stack page, by board index.
+    Stack(usize),
     /// A listed sheet or board whose file is not on disk.
     Missing,
     Libraries,
@@ -131,7 +133,7 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     top.outside = f.outside.iter().any(|o| o.to_lowercase().ends_with(".prjpcb"));
     (top.file, top.dirty, top.git) = (f.names.project.clone(), f.dirty, git(Path::new(&f.names.project)));
 
-    let sources = t.folder(0, What::Sources, "src", "Source Documents");
+    let sources = t.folder(0, What::Sources, "src", "Documents");
     t.0[sources].check = f.checks.rest;
     let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, (name, from): (&str, &str), file: Option<&String>, glyph| {
         let file = file.cloned().unwrap_or_default();
@@ -151,13 +153,17 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     }
     for (i, b) in p.boards.iter().enumerate() {
         doc(&mut t, sources, DocKind::Pcb, i, b.id.0, (&b.name, &b.file), f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
+        if b.arrays.is_empty() {
+            let row = t.0.len() - 1;
+            t.add(Some(row), What::Stack(i), format!("stack:{}", b.id.0), Glyph::Stack, "Layer Stack");
+        }
     }
     for e in f.missing {
         let node = t.add(Some(sources), What::Missing, format!("missing:{}", e.rel), if e.sheet { Glyph::Sheet } else { Glyph::Board }, listed_name(&e.rel));
         node.file = e.rel.clone();
     }
 
-    let libs = t.folder(0, What::Libraries, "libs", "Component Libraries");
+    let libs = t.folder(0, What::Libraries, "libs", "Libraries");
     for (i, l) in f.libs.iter().enumerate() {
         let node = t.add(Some(libs), What::Lib(i), l.key(), Glyph::Library, &l.title);
         (node.file, node.dirty, node.shut) = (l.file.clone(), l.dirty(), l.remove.is_some());

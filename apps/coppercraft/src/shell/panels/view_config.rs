@@ -1,4 +1,4 @@
-//! View Configuration as in Altium: a Layers & Colors tab (layer sets, layers by group with an eye
+//! Layers and Display as in Altium: a Layers & Colors tab (layer sets, layers by group with an eye
 //! and a colour each, system colours) and a View Options tab (single layer mode, object visibility
 //! and transparency, net names). On a schematic, what the sheet shows.
 
@@ -17,11 +17,11 @@ use egui::{Align, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, ve
 use solidcraft_theme::Tokens;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-/// The layer groups, in View Configuration's order.
+/// The layer groups, in Layers and Display's order.
 pub(super) const LAYER_GROUPS: [&str; 4] = ["Both Sides", "Inner Layers", "Mechanical Layers", "Other Layers"];
 
 /// The Both Sides rows: each kind's name.
-const PAIR_NAMES: [&str; 4] = ["Copper", "Overlay", "Solder Mask", "Paste"];
+const PAIR_NAMES: [&str; 4] = ["Copper", "Silkscreen", "Solder Mask", "Paste"];
 
 /// What part of a Both Sides row its kind name takes; the two cells share the rest.
 const PAIR_NAME: f32 = 0.4;
@@ -77,7 +77,7 @@ struct PairRow {
     bottom: Option<usize>,
 }
 
-/// What View Configuration lists, as indices into its layer list.
+/// What Layers and Display lists, as indices into its layer list.
 #[derive(Default)]
 struct Grouping {
     pairs: Vec<PairRow>,
@@ -86,7 +86,7 @@ struct Grouping {
     other: Vec<usize>,
 }
 
-/// The layers View Configuration lists, keeping only those `listed` allows.
+/// The layers Layers and Display lists, keeping only those `listed` allows.
 fn group_layers(ids: &[pcb::Layer], listed: impl Fn(usize, pcb::Layer) -> bool) -> Grouping {
     let bottom = bottom_copper(ids);
     let mut pairs: [[Option<usize>; 2]; PAIR_NAMES.len()] = [[None; 2]; PAIR_NAMES.len()];
@@ -426,7 +426,7 @@ mod tests {
     use super::{LAYER_GROUPS, PAIR_NAMES, bottom_copper, group_layers, in_set, layer_group, outer};
     use coppercraft_model::pcb::Layer::*;
 
-    /// Every layer sits in one of View Configuration's groups, and the layer sets pick the
+    /// Every layer sits in one of Layers and Display's groups, and the layer sets pick the
     /// layers Altium's do.
     #[test]
     fn layers_group_and_sets_choose_like_altium() {
@@ -453,8 +453,8 @@ mod tests {
             let paired = [
                 (Copper(0), "Copper", false),
                 (bottom, "Copper", true),
-                (TopOverlay, "Overlay", false),
-                (BottomOverlay, "Overlay", true),
+                (TopOverlay, "Silkscreen", false),
+                (BottomOverlay, "Silkscreen", true),
                 (TopSolder, "Solder Mask", false),
                 (BottomSolder, "Solder Mask", true),
                 (TopPaste, "Paste", false),
@@ -487,7 +487,7 @@ mod tests {
     fn every_default_layer_is_grouped_once() {
         let ids: Vec<_> = crate::shell::default_layers().iter().map(|l| l.id).collect();
         let g = group_layers(&ids, |_, _| true);
-        assert_eq!(g.pairs.iter().map(|p| PAIR_NAMES[p.kind]).collect::<Vec<_>>(), ["Copper", "Overlay", "Solder Mask", "Paste"]);
+        assert_eq!(g.pairs.iter().map(|p| PAIR_NAMES[p.kind]).collect::<Vec<_>>(), ["Copper", "Silkscreen", "Solder Mask", "Paste"]);
         let mut seen: Vec<usize> = g.pairs.iter().flat_map(|p| [p.top, p.bottom]).flatten().collect();
         seen.extend_from_slice(&g.inner);
         seen.extend_from_slice(&g.mechanical);

@@ -47,7 +47,7 @@ fn layer_name(b: &pcb::Board, l: pcb::Layer) -> String {
         pcb::Layer::Copper(0) => "the top layer".into(),
         pcb::Layer::Copper(n) if n == last => "the bottom layer".into(),
         pcb::Layer::Copper(n) => format!("inner layer {n}"),
-        l => format!("{l:?}"),
+        l => l.word(),
     }
 }
 

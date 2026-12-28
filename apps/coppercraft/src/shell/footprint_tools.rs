@@ -78,7 +78,7 @@ impl Shell {
         if self.engine("footprint.new", json!({"name": name, "library": library})).is_some() {
             self.lib_show(&footprint::id_of(&name), DocKind::Pcb);
             self.pe_command("part.tool.pad");
-            self.messages.push(format!("New footprint {name}: place pads (P,P), overlay lines (P,L) and arcs (P,A), set the reference (E,F,C), then Save to the library. Parts link to it afterwards"));
+            self.messages.push(format!("New footprint {name}: place pads (P,P), silkscreen lines (P,L) and arcs (P,A), set the reference (E,F,C), then Save to the library. Parts link to it afterwards"));
         }
     }
 

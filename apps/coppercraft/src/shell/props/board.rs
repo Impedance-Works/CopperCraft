@@ -328,7 +328,7 @@ struct Bucket {
 
 impl Shell {
     fn layer_name(&self, l: Layer) -> String {
-        self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string())
+        self.layers.iter().find(|x| x.id == l).map_or_else(|| l.word(), |x| x.name.to_string())
     }
 
     /// The layers and nets the lists of the panel offer for `board`.

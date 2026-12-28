@@ -173,8 +173,8 @@ fn a_panel_alone_has_its_title_where_a_tab_has_it() {
         let first = drawn.iter().filter(|t| header.contains(t.1.center())).min_by(|a, b| a.1.left().total_cmp(&b.1.left())).unwrap();
         (s.tabs.len(), (first.1.left() - header.left()).round(), first.2.clone())
     };
-    let (alone, tabbed) = (title("messages"), title("components"));
-    assert!(alone.0 < 2 && tabbed.0 == 2);
+    let (alone, tabbed) = (title("projects"), title("components"));
+    assert!(alone.0 < 2 && tabbed.0 == 3);
     assert_eq!((alone.1, alone.2), (tabbed.1, tabbed.2));
 }
 
@@ -246,10 +246,10 @@ fn default_layout_puts_projects_left_and_the_rest_right() {
     assert_eq!(sec("properties").location, SectionLocation::Dock { zone: Zone::Right });
     assert_eq!(sec("components").location, SectionLocation::Dock { zone: Zone::Right });
     assert_eq!(sec("messages").location, SectionLocation::Dock { zone: Zone::Right });
-    // Components and Properties share one tab group; Messages is its own card below them.
+    // Components, Properties and Messages share one tab group.
     assert_eq!(sec("components").id, sec("properties").id);
-    assert_ne!(sec("messages").id, sec("properties").id);
-    assert_eq!(layout.sections.len(), 3);
+    assert_eq!(sec("messages").id, sec("properties").id);
+    assert_eq!(layout.sections.len(), 2);
     let open: Vec<_> = layout.instances.iter().filter(|i| i.requested_open).collect();
     assert_eq!(open.len(), 4);
     // Every panel in panels.txt is registered.
@@ -333,10 +333,10 @@ fn a_layout_with_an_unbuilt_panel_opens_in_a_release() {
 }
 
 #[test]
-fn side_docks_are_320_wide_unless_the_user_set_a_width() {
+fn side_docks_have_their_default_width_unless_the_user_set_one() {
     let registry = registry(&panels());
     let layout = default_layout(&registry).unwrap();
-    assert!(layout.columns.len() == 2 && layout.columns.iter().all(|c| c.width == 320.0), "{:?}", layout.columns);
+    assert_eq!(layout.columns.iter().map(|c| c.width).collect::<Vec<_>>(), [320.0, 340.0]);
     // A layout.json from before 0.2: the left dock as it came, the right one dragged to 410.
     let mut old = layout;
     old.columns[0].width = 280.0;
@@ -348,7 +348,7 @@ fn side_docks_are_320_wide_unless_the_user_set_a_width() {
     assert_eq!(widths(&save_bytes(&old, &Away::new(), &registry).unwrap()), [280.0, 410.0]);
 }
 
-/// Every card on screen, and where the Active Bar is, in a window `size` big.
+/// Every card on screen, and where the Tool Bar is, in a window `size` big.
 fn cards_and_bar(kind: DocKind, size: egui::Vec2, list: bool) -> (Vec<egui::Rect>, egui::Rect) {
     let ctx = egui::Context::default();
     let mut shell = Shell::new(&ctx, None);
@@ -371,7 +371,7 @@ fn the_active_bar_never_covers_a_panel() {
         for width in [900.0, 1000.0, 1100.0, 1300.0, 1600.0] {
             for list in [false, true] {
                 let (cards, bar) = cards_and_bar(kind, egui::vec2(width, 700.0), list);
-                assert_eq!(cards.len(), 3 + usize::from(list));
+                assert_eq!(cards.len(), 2 + usize::from(list));
                 assert!(cards.iter().all(|c| !c.intersects(bar)), "{width}, list {list}: {bar:?} is over one of {cards:?}");
             }
         }
@@ -464,14 +464,26 @@ fn log_becomes_the_second_tab_when_messages_is_docked_at_the_bottom() {
     assert!(!open(&shell));
 }
 
+/// A tab that does not fit is only in the strip's menu, where nobody looks for Messages.
+#[test]
+fn the_default_right_dock_shows_all_its_tabs() {
+    let ctx = egui::Context::default();
+    let mut shell = Shell::new(&ctx, None);
+    for active in 0..shell.docs.len() {
+        shell.active = active;
+        gaps_and_height(&mut shell, &ctx, 1000.0, "right");
+        gaps_and_height(&mut shell, &ctx, 1000.0, "right");
+        let shown = shell.docking.as_ref().unwrap().on_screen();
+        for p in ["components", "properties", "messages"] {
+            assert!(shown.contains(&format!("view.panel.{p}")), "{p} is not among {shown:?}");
+        }
+    }
+}
+
 #[test]
 fn side_columns_fill_a_tall_window() {
     let ctx = egui::Context::default();
     let mut shell = Shell::new(&ctx, None);
-    // Messages moved up into the tabs above it leaves one card in each side column.
-    gaps_and_height(&mut shell, &ctx, 800.0, "right");
-    let join = Mutation::Move { instance: InstanceId::new("view.panel.messages").unwrap(), destination: Destination::JoinTab { section: section("right"), index: 0 } };
-    shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![join]).unwrap();
     for height in [500.0, 800.0, 1500.0, 2400.0] {
         let (gaps, _) = gaps_and_height(&mut shell, &ctx, height, "right");
         assert!(filled(&gaps), "window {height}: gaps {gaps:?}");
@@ -486,7 +498,10 @@ fn a_saved_short_height_does_not_leave_a_side_column_short() {
     let nodes = panels();
     let registry = registry(&nodes);
     // As layout.json keeps heights the user dragged: every side card has one.
-    let mut saved = default_layout(&registry).unwrap();
+    let mut service = LayoutService::new(registry.clone(), default_layout(&registry).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
+    let below = Destination::Relative { section: section("right"), placement: RelativePlacement::Below, new_section: section("right.below"), new_column: None, size: Size { width: RIGHT, height: 220.0 } };
+    service.dispatch(LayoutAction::Apply { expected_revision: None, mutations: vec![Mutation::Move { instance: InstanceId::new("view.panel.messages").unwrap(), destination: below }] }).unwrap();
+    let mut saved = service.inspect().layout;
     for s in &mut saved.sections {
         (s.preferred_extent, s.extent_priority) = (Some(if s.id == section("right.below") { 300.0 } else { 350.0 }), 1);
     }

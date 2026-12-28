@@ -662,7 +662,7 @@ impl Shell {
         };
         self.engine_job("outjob.run", json!({"board": board, "dir": dir}), move |shell, v| match v {
             Some(v) => shell.fab_outputs_done(board, from, &v),
-            // Not in `engine`, because the Output Job tab shows its own runs' errors.
+            // Not in `engine`, because the Export Set tab shows its own runs' errors.
             None => {
                 if let Some(e) = shell.messages.last().cloned() {
                     let name = shell.messages.source.clone();

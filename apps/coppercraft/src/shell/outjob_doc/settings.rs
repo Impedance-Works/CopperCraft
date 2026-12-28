@@ -193,7 +193,7 @@ impl Shell {
         l
     }
 
-    /// Properties with an Output Job tab active: the selected output's settings, as Altium shows
+    /// Properties with an Export Set tab active: the selected output's settings, as Altium shows
     /// them, or "Nothing selected". Never the schematic's Document Options.
     pub(in crate::shell) fn oj_props(&mut self, ui: &mut Ui) {
         let Some(path) = self.oj_active() else { return };
@@ -244,7 +244,7 @@ impl Shell {
         }
         if !shown {
             ui.label("Nothing selected");
-            ui.label(RichText::new("Click an output in the Output Job to see its settings here.").color(t.text_dim));
+            ui.label(RichText::new("Click an output in the Export Set to see its settings here.").color(t.text_dim));
         }
         if let Some(id) = &sel {
             if let Some(on) = enable {

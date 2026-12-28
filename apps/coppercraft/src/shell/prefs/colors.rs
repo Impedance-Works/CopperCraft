@@ -73,8 +73,23 @@ fn key(set: ColorSet) -> String {
 }
 
 pub(super) fn read(v: &Value) -> [Changed; 4] {
-    let color = |c: &Value| u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok();
-    ColorSet::ALL.map(|set| v[key(set)].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), color(c)?))).collect()).unwrap_or_default())
+    ColorSet::ALL.map(|set| v[key(set)].as_object().map(changed).unwrap_or_default())
+}
+
+/// One set's saved colours, by the shown name of the layer. One saved under a layer's older name
+/// counts unless there is one under today's.
+fn changed(saved: &Map<String, Value>) -> Changed {
+    let mut out = Changed::new();
+    for (name, c) in saved {
+        let Some(c) = c.as_str().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()) else { continue };
+        let now = coppercraft_model::layer_name::shown(name);
+        if now == name {
+            out.insert(name.clone(), c);
+        } else {
+            out.entry(now.to_string()).or_insert(c);
+        }
+    }
+    out
 }
 
 pub(super) fn write(p: &Prefs, out: &mut Value) {
@@ -121,7 +136,7 @@ impl Shell {
                     let changed = p.changed().get(&name).copied();
                     let mut c = changed.map_or_else(|| p.board_colors.palette().layer(l, copper), view::rgb);
                     ui.horizontal(|ui| {
-                        // Wider than a panel's labels: "Mechanical 16" and "Bottom Overlay" in full.
+                        // Wider than a panel's labels: "Mechanical 16" and "Bottom Silkscreen" in full.
                         let label = egui::Label::new(prop_rows::dim(&name, prop_rows::text_size(ui))).halign(egui::Align::Min).truncate();
                         ui.allocate_ui_with_layout(vec2(150.0, prop_rows::CONTROL), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.set_min_width(150.0);
@@ -210,6 +225,13 @@ mod tests {
         let old = super::super::from_json(&json!({"layer_colors": {"Top Layer": "#123456"}}));
         assert_eq!((old.board_colors, old.changed().get("Top Layer")), (ColorSet::Classic, Some(&0x123456)));
         assert_eq!(super::super::from_json(&json!({"board_colors": "sunset"})).board_colors, ColorSet::Classic);
+    }
+
+    /// Silkscreen colours saved under the layers' older names; one under today's name counts first.
+    #[test]
+    fn colours_saved_with_the_old_layer_names_are_kept() {
+        let p = super::super::from_json(&json!({"layer_colors": {"Top Overlay": "#112233", "Bottom Overlay": "#445566", "Bottom Silkscreen": "#778899"}}));
+        assert_eq!(p.changed(), &Changed::from([("Top Silkscreen".to_string(), 0x112233), ("Bottom Silkscreen".to_string(), 0x778899)]));
     }
 
     /// Open boards do not wait to be drawn afresh: the next frame has the colours in use now.

@@ -8,8 +8,8 @@ File
       Schematic Library                         app.new.library.schematic_library
       PCB Library                               app.new.library.pcb_library
       Component Library Package                 app.new.library.component_library_package
-    Output Job File                             app.new.output_job_file
-    Output Job from Template
+    Export Set                                  app.new.output_job_file
+    Export Set from Template
       JLCPCB                                    template.outjob.jlcpcb
       PCBWay                                    template.outjob.pcbway
       Custom...                                 template.outjob.custom
@@ -64,7 +64,7 @@ File
   Assembly Outputs
     Generate Pick and Place Files...            app.assembly_outputs.generate_pick_and_place_files
     Assembly Drawings                           app.assembly_outputs.assembly_drawings
-  Smart PDF...                                  app.smart_pdf
+  Schematic PDF...                              app.smart_pdf
   Print Preview...                              app.print_preview
   Print...                                      app.print
   Default Prints...                             app.default_prints
@@ -208,7 +208,7 @@ View
     Top Layer                                   view.switch_layer.top_layer
     Bottom Layer                                view.switch_layer.bottom_layer
     All Layers                                  view.switch_layer.all_layers
-  View Configuration...                         view.view_configuration
+  Layers and Display...                         view.view_configuration
   Full Screen                                   view.full_screen
   Panels # the panels of ui/panels.txt come first (outline::Ui::load)
     Explorer                                    view.panel.explorer
@@ -262,14 +262,14 @@ Project
     PCB                                         project.add_new_to_project.pcb
     Schematic Library                           project.add_new_to_project.schematic_library
     PCB Library                                 project.add_new_to_project.pcb_library
-    Output Job File                             project.add_new_to_project.output_job_file
+    Export Set                                  project.add_new_to_project.output_job_file
     Draftsman Document                          project.add_new_to_project.draftsman_document
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
   Delete File...                                project.delete_file
   Show Differences...                           project.show_differences
   Component Links...                            project.component_links
-  Output Jobs                                   project.output_jobs
+  Export Sets                                   project.output_jobs
   Variants...                                   project.variants
   Version Control
     Save Revision...                            project.version_control.commit
@@ -498,10 +498,10 @@ Route
     Connection                                  pcb.route.unroute.connection
     Component                                   pcb.route.unroute.component
     Room                                        pcb.route.unroute.room
-  Glossing
-    Gloss Selected                              pcb.route.glossing.gloss_selected
-    Gloss Net                                   pcb.route.glossing.gloss_net
-    Gloss All                                   pcb.route.glossing.gloss_all
+  Smooth Tracks
+    Smooth Selected Tracks                      pcb.route.glossing.gloss_selected
+    Smooth Net                                  pcb.route.glossing.gloss_net
+    Smooth All Tracks                           pcb.route.glossing.gloss_all
   Retrace Selected                              pcb.route.retrace_selected
   Slice Tracks                                  pcb.route.slice_tracks
   Remove Loops                                  pcb.route.remove_loops

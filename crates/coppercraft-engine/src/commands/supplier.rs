@@ -1,4 +1,4 @@
-//! Manufacturer Part Search: look a part up in the JLCPCB / LCSC parts library, attach its numbers to
+//! Find Parts: look a part up in the JLCPCB / LCSC parts library, attach its numbers to
 //! a placed component, or make a library part from it. Only the query text leaves the machine.
 
 use super::sheets;
@@ -145,7 +145,7 @@ pub fn warm(dir: PathBuf, fixture: Option<PathBuf>, query: &str, limit: usize) -
     lookup_in(&dir, fixture.as_deref(), query.trim(), limit.clamp(1, 100), false, false).map(|_| ()).map_err(|e| e.to_string())
 }
 
-cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false, effect: Files,
+cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Find Parts", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false, effect: Files,
     example: json!({"query": "AMS1117", "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]

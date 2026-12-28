@@ -1,5 +1,5 @@
 //! View > Board Planning Mode (key 1; 2 is back to 2D, 3 the 3D view): the board shape drawn
-//! filled with no copper, split into regions by split lines, with its own Active Bar
+//! filled with no copper, split into regions by split lines, with its own Tool Bar
 //! (ui/activebar/planning.txt). Clicking a region selects it; Properties then names it and shows
 //! its layer stack. Every edit runs a command: pcb.board.split_line.*, pcb.board.region.set and
 //! the pcb.design.board_shape.* tools.

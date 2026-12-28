@@ -304,7 +304,7 @@ impl Shell {
         self.st.tool.as_ref().map(Tool::name)
     }
 
-    /// Menu and Active Bar commands for these tools. Esc and other tools end them.
+    /// Menu and Tool Bar commands for these tools. Esc and other tools end them.
     pub(super) fn sch_tool_command(&mut self, command: &str) -> bool {
         let command = match command {
             "sch.place.text_frame" => "sch.place.drawing_tools.text_frame",

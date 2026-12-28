@@ -52,7 +52,7 @@ fn apply(s: &Session, board: usize, d: &mut Dimension, look: Look) -> crate::Res
     if let Some(l) = &look.layer {
         let l = layer(b, l)?;
         if matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_) | pcb::Layer::MultiLayer) {
-            return Err(Error::Refused("a dimension on copper would be etched: put it on a mechanical layer (\"mechanical1\") or an overlay".into()));
+            return Err(Error::Refused("a dimension on copper would be etched: put it on a mechanical layer (\"mechanical1\") or a silkscreen layer".into()));
         }
         d.layer = l;
     }

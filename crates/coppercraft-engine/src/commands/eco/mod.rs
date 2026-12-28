@@ -1,6 +1,6 @@
-//! The Engineering Change Order as data. `pcb.update_from_schematic` and `sch.update_from_pcb`
+//! The Review Changes as data. `pcb.update_from_schematic` and `sch.update_from_pcb`
 //! list what they change (`preview`) and take a list of changes to leave out (`leave_out`), for
-//! the change order window, scripts and agents alike. A change that cannot be made without one
+//! the Review Changes window, scripts and agents alike. A change that cannot be made without one
 //! that is left out (a pad's net without its part) is left out with it.
 
 mod forward;

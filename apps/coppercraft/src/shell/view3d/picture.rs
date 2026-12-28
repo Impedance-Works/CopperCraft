@@ -1,7 +1,7 @@
 //! Drawing a 3D scene in a rectangle of the window and turning it with the mouse: shared by the
 //! board and footprint tabs and by [`super::Inset`].
 
-use super::{backdrop, gpu};
+use super::{backdrop, gpu, place};
 use coppercraft_3d::{Board3d, Camera};
 use egui::{Color32, Rect, TextureHandle, TextureOptions, Ui, pos2};
 use std::sync::Arc;
@@ -113,6 +113,14 @@ pub(super) fn ray(cam: &Camera, rect: Rect, at: egui::Pos2) -> (coppercraft_3d::
     cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), f64::from(rect.height().max(1.0)))
 }
 
+/// Turn by a drag about `pivot`, which keeps its place on screen. It goes on over the top and
+/// under the bottom: every side of the board can be turned to.
+pub(super) fn turn(cam: &mut Camera, dx: f64, dy: f64, pivot: coppercraft_3d::Vec3) {
+    let keep = cam.frame_coords(pivot);
+    cam.orbit_unlimited_through_roll(dx, dy);
+    cam.place(pivot, keep);
+}
+
 /// Altium's 3D mouse: Shift+right-drag orbits about the point under the cursor, Ctrl+right-drag
 /// zooms, right-drag pans, and with `wheel` the wheel zooms. `left_turns`: a plain drag orbits
 /// too. True while a drag moves the view.
@@ -120,16 +128,8 @@ pub(super) fn mouse(ui: &Ui, resp: &egui::Response, cam: &mut Camera, pivot: &mu
     use egui::PointerButton::{Primary, Secondary};
     let (rect, h) = (resp.rect, f64::from(resp.rect.height().max(1.0)));
     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
-    let anchor = |cam: &Camera, at: egui::Pos2| -> coppercraft_3d::Vec3 {
-        let (o, d) = ray(cam, rect, at);
-        if d.z.abs() > 1e-9 {
-            let t = (b3.thickness - o.z) / d.z;
-            if t.is_finite() {
-                return o + d * t;
-            }
-        }
-        coppercraft_3d::centre(b3)
-    };
+    // On the face that is seen, and never far from the board, however flat the view.
+    let anchor = |cam: &Camera, at: egui::Pos2| place::nearest(b3, ray(cam, rect, at));
     let turning = left_turns && resp.dragged_by(Primary);
     if resp.drag_started_by(Secondary) {
         *pivot = resp.interact_pointer_pos().map(|p| anchor(cam, p));
@@ -139,9 +139,9 @@ pub(super) fn mouse(ui: &Ui, resp: &egui::Response, cam: &mut Camera, pivot: &mu
         let d = resp.drag_delta();
         let (x, y) = (f64::from(d.x), f64::from(d.y));
         if turning {
-            cam.orbit_about(x, y, coppercraft_3d::centre(b3));
+            turn(cam, x, y, coppercraft_3d::centre(b3));
         } else if shift {
-            cam.orbit_about(x, y, pivot.unwrap_or_else(|| coppercraft_3d::centre(b3)));
+            turn(cam, x, y, pivot.unwrap_or_else(|| coppercraft_3d::centre(b3)));
         } else if ctrl {
             cam.zoom_at((1.0 + y * 0.01).clamp(0.5, 2.0), *pivot);
         } else {
@@ -156,4 +156,32 @@ pub(super) fn mouse(ui: &Ui, resp: &egui::Response, cam: &mut Camera, pivot: &mu
         }
     }
     moving
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_3d::Vec3;
+
+    /// #1351: turning goes past both poles, and the pivot stays where it is on screen.
+    #[test]
+    fn a_turn_goes_on_past_the_poles_and_keeps_the_pivot() {
+        let mut cam = Camera::default();
+        cam.set_view(coppercraft_3d::StandardView::Top);
+        let pivot = Vec3::new(7.0, -3.0, 1.6);
+        let screen = |c: &Camera| c.to_screen(pivot, 600.0, 400.0, 100.0).map(|(x, y, _)| (x, y)).unwrap();
+        let was = screen(&cam);
+        for dy in [10.0, -10.0] {
+            let (mut below, mut inverted) = (false, false);
+            // Two whole turns of a drag, up and then down.
+            for _ in 0..160 {
+                turn(&mut cam, 0.0, dy, pivot);
+                below |= cam.pitch < 0.0;
+                inverted |= cam.basis().1.z < -0.5;
+                let now = screen(&cam);
+                assert!((now.0 - was.0).abs() < 1e-6 && (now.1 - was.1).abs() < 1e-6, "{now:?} for {was:?}");
+            }
+            assert!(below && inverted, "{dy}: {cam:?}");
+        }
+    }
 }

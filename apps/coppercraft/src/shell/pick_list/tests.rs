@@ -416,7 +416,7 @@ fn the_rows_say_what_each_object_is() {
     let (s, board, part) = board_with_covered_designator();
     let (_, id, item) = designator(&s, 0);
     let words = |sel| s.pick_row(sel, U1).map(|r| (r.title, r.detail, r.picture.is_empty())).unwrap();
-    assert_eq!(words(Sel::Part { board, id, item }), ("Designator U1".into(), "Top Overlay".into(), false));
+    assert_eq!(words(Sel::Part { board, id, item }), ("Designator U1".into(), "Top Silkscreen".into(), false));
     let (title, detail, blank) = words(part);
     assert_eq!((title.as_str(), blank), ("Component U1", false));
     assert!(detail.ends_with(", Top Layer"), "{detail}");

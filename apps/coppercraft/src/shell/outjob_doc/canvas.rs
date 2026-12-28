@@ -1,4 +1,4 @@
-//! The body of an Output Job tab: header, readiness strip, outputs and container cards.
+//! The body of an Export Set tab: header, readiness strip, outputs and container cards.
 
 use super::*;
 
@@ -31,7 +31,7 @@ enum Act {
 struct LinkDrag(String);
 
 impl Shell {
-    /// The editor area of an Output Job tab. Returns false when the active tab is not one.
+    /// The editor area of an Export Set tab. Returns false when the active tab is not one.
     pub(in crate::shell) fn oj_canvas(&mut self, ui: &mut Ui) -> bool {
         let Some(path) = self.oj_active() else { return false };
         let t = solidcraft_theme::Tokens::get();
@@ -44,7 +44,7 @@ impl Shell {
         let job = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| OutJob::parse(&t).map_err(|e| e.to_string())) {
             Ok(j) => j,
             Err(e) => {
-                ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Output Job from Template", path.display()));
+                ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Export Set from Template", path.display()));
                 return true;
             }
         };
@@ -92,7 +92,7 @@ impl Shell {
                         ui.spacing_mut().item_spacing.y = t.space_2;
                         ui.label(RichText::new(&job.name).size(t.font_heading).strong().color(t.text));
                         let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                        ui.label(RichText::new(format!("Output Job  ·  {file}")).size(t.font_small).color(t.text_dim)).on_hover_text(path.display().to_string());
+                        ui.label(RichText::new(format!("Export Set  ·  {file}")).size(t.font_small).color(t.text_dim)).on_hover_text(path.display().to_string());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let go = primary(ui, "Generate All", vec2(150.0, t.form_button_height.max(34.0)));

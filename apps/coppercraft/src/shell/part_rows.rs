@@ -1,4 +1,4 @@
-//! What the Components and Manufacturer Part Search panels share: a part's row, the line over the
+//! What the Components and Find Parts panels share: a part's row, the line over the
 //! list with how many there are, and the space the list gets above the chosen part's details.
 
 use super::eco::view::bold;

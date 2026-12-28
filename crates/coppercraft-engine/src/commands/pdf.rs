@@ -1,4 +1,4 @@
-//! PDF documents (File > Smart PDF): the schematic, the assembly drawing, the fabrication
+//! PDF documents (File > Schematic PDF): the schematic, the assembly drawing, the fabrication
 //! drawing and the bill of materials, each with a title block whose revision comes from version control.
 
 use super::design::{output_name, project_dir};

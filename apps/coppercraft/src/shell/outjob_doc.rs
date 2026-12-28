@@ -1,5 +1,5 @@
-//! Output Job files as documents, as in Altium: listed in the Projects tree (Settings > Output Job
-//! Files), and opening one gives it a document tab whose body is the Output Job editor. The header
+//! Export Set files as documents, as in Altium: listed in the Projects tree (Settings > Export Sets),
+//! and opening one gives it a document tab whose body is the Export Set editor. The header
 //! names the job and its fab and has Generate All; under it a readiness strip says whether the board
 //! can be ordered (each check jumps to its problems). Outputs are listed by what they are for
 //! (Fabrication, Assembly, Documentation, Report, Validation, Export) with a data source picker and
@@ -27,7 +27,7 @@ use settings::*;
 use words::*;
 pub(super) use words::category;
 
-/// The Confirm command that saves the project before adding an output job; `confirm_window` handles it.
+/// The Confirm command that saves the project before adding an export set; `confirm_window` handles it.
 pub(super) const SAVE_FIRST: &str = "outjob.save_first";
 
 /// Where the problems of a readiness check are listed when you click it.
@@ -73,14 +73,14 @@ struct Config {
     output: String,
     title: String,
     fields: Vec<(String, Field, Value)>,
-    /// Opened by Gerber Setup: the Large dialog (NC Drill Setup and the Output Job's Configure are Medium).
+    /// Opened by Gerber Setup: the Large dialog (NC Drill Setup and the Export Set's Configure are Medium).
     large: bool,
 }
 
 /// What a readiness check is of: the edit count, the board and the variant (empty for the base design).
 type Checked = (u64, usize, String);
 
-/// An output job waiting for the project to be saved before it can be added.
+/// An export set waiting for the project to be saved before it can be added.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
     Default,
@@ -88,13 +88,13 @@ enum Pending {
     Custom,
 }
 
-/// The open Output Job tabs, by file, and what the last run wrote.
+/// The open Export Set tabs, by file, and what the last run wrote.
 #[derive(Default)]
 pub(super) struct State {
     open: Vec<PathBuf>,
     /// The job waiting for the project to be saved first.
     pending: Option<Pending>,
-    /// The name being typed for a new Custom output job.
+    /// The name being typed for a new Custom export set.
     naming: Option<String>,
     board: usize,
     done: Option<Done>,
@@ -168,7 +168,7 @@ impl State {
         self.open.get(page.output_job()?).cloned()
     }
 
-    /// The document tabs of the open Output Jobs in the project in `dir`; tabs of files that are gone
+    /// The document tabs of the open Export Sets in the project in `dir`; tabs of files that are gone
     /// or belong to another project close.
     pub(super) fn docs(&mut self, dir: Option<&Path>) -> Vec<(String, DocKind, Page)> {
         self.open.retain(|p| p.is_file() && p.parent() == dir);
@@ -209,7 +209,7 @@ impl Shell {
         }
     }
 
-    /// Project > Output Jobs: open the project's first Output Job file in its tab, or add the default job
+    /// Project > Export Sets: open the project's first Export Set file in its tab, or add the default set
     /// when there is none.
     pub(super) fn show_output_jobs(&mut self) {
         match list(project_dir(self.session.path.as_deref()).as_deref()).into_iter().next() {
@@ -218,7 +218,7 @@ impl Shell {
         }
     }
 
-    /// Output Job from Template (`template.<kind>.<name>`): add the job, or for Custom ask its name.
+    /// Export Set from Template (`template.<kind>.<name>`): add the set, or for Custom ask its name.
     pub(super) fn oj_template(&mut self, kind: &str, name: &str, board: usize) {
         if name == "custom" {
             self.oj_ask_name();
@@ -227,24 +227,24 @@ impl Shell {
         }
     }
 
-    /// File > New > Output Job File: write the default job (fabrication zip, assembly, documentation)
+    /// File > New > Export Set: write the default set (fabrication zip, assembly, documentation)
     /// as `<project>.ccoutjob` beside the project, numbered if that name is taken, and open it.
     pub(super) fn new_outjob(&mut self) {
         self.oj_add(Pending::Default);
     }
 
-    /// Output Job from Template > Custom: ask what to call it.
+    /// Export Set from Template > Custom: ask what to call it.
     pub(super) fn oj_ask_name(&mut self) {
         self.oj_add(Pending::Custom);
     }
 
-    /// Add an output job, asking to save the project first when it has no file yet.
+    /// Add an export set, asking to save the project first when it has no file yet.
     fn oj_add(&mut self, job: Pending) {
         if project_dir(self.session.path.as_deref()).is_none() {
             self.oj.pending = Some(job);
             self.confirm(Confirm {
                 title: "Save the Project First?",
-                text: "An output job is a file in the project's folder.".into(),
+                text: "An export set is a file in the project's folder.".into(),
                 yes: "Save",
                 run: (SAVE_FIRST, json!({})),
                 reload: None,
@@ -289,14 +289,14 @@ impl Shell {
                 self.messages.push(format!("  {name} added to the project: press Generate All to write the files to Project Outputs"));
             }
             Err(e) => {
-                let text = format!("could not write the Output Job in {}: {e}", dir.display());
+                let text = format!("could not write the Export Set in {}: {e}", dir.display());
                 self.messages.push(text.clone());
                 self.oj_refused(text);
             }
         }
     }
 
-    /// Run a command that adds an output job: open what it made, the existing job it would not
+    /// Run a command that adds an export set: open what it made, the existing set it would not
     /// overwrite, or say why in a popup and in Messages.
     fn oj_add_command(&mut self, command: &'static str, params: Value) {
         if let Some(v) = self.engine(command, params) {
@@ -312,14 +312,14 @@ impl Shell {
 
     /// Show a refusal in the Confirm popup style, as well as in Messages.
     fn oj_refused(&mut self, text: String) {
-        self.confirm(Confirm { title: "Could Not Add the Output Job", text, yes: "OK", run: ("", json!({})), reload: None });
+        self.confirm(Confirm { title: "Could Not Add the Export Set", text, yes: "OK", run: ("", json!({})), reload: None });
     }
 
     pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
         let Some(mut name) = self.oj.naming.clone() else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
-        let shown = Popup { id: "outjob_custom", title: "Custom Output Job", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+        let shown = Popup { id: "outjob_custom", title: "Custom Export Set", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
             Part::Body => {
                 ui.label("Name");
                 let mut field = egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).show(ui);
@@ -346,7 +346,7 @@ impl Shell {
     }
 
     /// Fabrication Outputs > Gerber Setup / NC Drill Setup: the settings of that output in the project's
-    /// Output Job (added when missing), in the same Configure window the Output Job document uses.
+    /// Export Set (added when missing), in the same Configure window the Export Set document uses.
     pub(super) fn output_setup(&mut self, kind: &str) {
         let Some(r) = self.engine("outjob.setup", json!({"kind": kind})) else { return };
         let (Some(job), Some(output)) = (r["job"].as_str(), r["output"].as_str()) else { return };
@@ -354,7 +354,7 @@ impl Shell {
         self.oj.config = Some(Config { job: PathBuf::from(job), output: output.to_string(), title, fields: fields(&r["settings"]), large: kind == "gerber" });
     }
 
-    /// After File > New > Output Job from Template: open the job that was added.
+    /// After File > New > Export Set from Template: open the set that was added.
     pub(super) fn opened_template(&mut self, result: &Value) {
         if let Some(job) = result["job"].as_str() {
             let dir = project_dir(self.session.path.as_deref()).unwrap_or_default();
@@ -363,18 +363,18 @@ impl Shell {
         }
     }
 
-    /// The Output Job file of the active tab, if it is one.
+    /// The Export Set file of the active tab, if it is one.
     fn oj_active(&self) -> Option<PathBuf> {
         let d = self.docs.get(self.active)?;
         self.oj.oj_path(d.page)
     }
 
-    /// Whether the tab at `i` is an Output Job.
+    /// Whether the tab at `i` is an Export Set.
     pub(super) fn oj_is(&self, i: usize) -> bool {
         self.docs.get(i).is_some_and(|d| d.page.output_job().is_some())
     }
 
-    /// Close the Output Job tab at `i`; the file stays in the project.
+    /// Close the Export Set tab at `i`; the file stays in the project.
     pub(super) fn oj_close(&mut self, i: usize) {
         if let Some(k) = self.docs.get(i).and_then(|d| d.page.output_job()) {
             if k < self.oj.open.len() {
@@ -478,7 +478,7 @@ impl Shell {
         r
     }
 
-    /// Edit > Undo and Redo with an Output Job tab active: its own file's last change.
+    /// Edit > Undo and Redo with an Export Set tab active: its own file's last change.
     pub(super) fn oj_undo(&mut self, redo: bool) {
         if let Some(path) = self.oj_active() {
             self.engine(if redo { "outjob.redo" } else { "outjob.undo" }, json!({"job": path}));

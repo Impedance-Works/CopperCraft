@@ -1109,7 +1109,7 @@ mod tests {
         assert_eq!(k.press_text("G", Context::Pcb, false).as_deref(), Some("view.grids.set_snap_grid"));
         assert_eq!(k.press_text("T", Context::Pcb, false), None);
         assert_eq!(k.press_text("M", Context::Pcb, false).as_deref(), Some("pcb.tools.reset_error_markers"));
-        // L flips the layer while a part is in hand and otherwise opens View Configuration.
+        // L flips the layer while a part is in hand and otherwise opens Layers and Display.
         assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
         assert_eq!(k.press_text("L", Context::Pcb, false).as_deref(), Some("view.view_configuration"));
     }

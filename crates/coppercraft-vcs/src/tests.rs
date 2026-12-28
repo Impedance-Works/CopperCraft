@@ -309,7 +309,7 @@ fn init_commit_status_log_read_discard_tag() {
 fn opening_outside_a_repository_says_how_to_fix() {
     let d = scratch("none");
     let e = open(&d).err().unwrap().to_string();
-    assert_eq!(e, format!("{} is not in a git repository yet. Start one with vcs.init (File > Storage Manager > Start version control)", d.display()));
+    assert_eq!(e, format!("{} is not in a git repository yet. Start one with vcs.init (File > History > Start version control)", d.display()));
     let _ = std::fs::remove_dir_all(&d);
 }
 

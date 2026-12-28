@@ -150,7 +150,7 @@ impl Shell {
     /// The name of an object, the line under it, and the layer that gives it its colour. `found` is
     /// the object when it is a board item.
     fn pick_words(&self, b: &pcb::Board, found: Option<&pcb::Item>, id: u64, item: Option<u64>) -> Option<(String, String, Layer)> {
-        let name = |l: Layer| self.layers.iter().find(|x| x.id == l).map_or_else(|| format!("{l:?}"), |x| x.name.to_string());
+        let name = |l: Layer| self.layers.iter().find(|x| x.id == l).map_or_else(|| l.word(), |x| x.name.to_string());
         let part = b.components.iter().find(|c| c.id.0 == id);
         if let (Some(c), None) = (part, item) {
             let layer = if c.bottom() { Layer::Copper((b.stack.copper_count().max(1) - 1) as u8) } else { Layer::Copper(0) };

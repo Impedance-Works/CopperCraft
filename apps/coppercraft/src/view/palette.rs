@@ -7,7 +7,7 @@ use egui::Color32;
 
 mod sets;
 
-/// The colour sets a user can choose from (View Configuration, or Preferences > Layer Colors).
+/// The colour sets a user can choose from (Layers and Display, or Preferences > Layer Colors).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ColorSet {
     #[default]

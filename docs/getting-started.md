@@ -25,10 +25,10 @@ From an empty project to files a board house can make. The same steps are in the
    the status bar says how many pours are out of date: click it to refill them.
 9. **Check the design.** Tools > Design Rule Check (`T, D, R`). Problems are listed in Messages;
    click one to jump to it. Fix them until it says no violations.
-10. **Add the JLCPCB output job.** File > New > Output Job from Template > JLCPCB (`F, N, J, J`).
+10. **Add the JLCPCB export set.** File > New > Export Set from Template > JLCPCB (`F, N, J, J`).
     This adds `JLCPCB.ccoutjob` to the project: Gerbers, drill, BOM and pick and place in the
-    shapes JLCPCB asks for. For another fab, choose Custom... instead and give the job a name.
-11. **Make the fab files.** View > Panels > Output Jobs, pick the JLCPCB job and click Run All.
+    shapes JLCPCB asks for. For another fab, choose Custom... instead and give the set a name.
+11. **Make the fab files.** View > Panels > Export Sets, pick the JLCPCB set and click Run All.
     The files and a zip to upload land in `Project Outputs` beside the project.
 
 `Ctrl+Z` undoes any step, and Edit > Undo History lists them. `Ctrl+S` saves. On a Mac, Cmd

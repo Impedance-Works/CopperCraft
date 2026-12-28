@@ -1,5 +1,5 @@
 //! File > Page Setup and Print Preview for schematics: paper, orientation, scale, margins and
-//! colour set. The same settings go to Print and Smart PDF (`export.pdf.schematic`), and the
+//! colour set. The same settings go to Print and Schematic PDF (`export.pdf.schematic`), and the
 //! preview draws each sheet on the paper they describe, starting at the current one.
 
 use super::dialog::{self, Part, Popup, Size, button};

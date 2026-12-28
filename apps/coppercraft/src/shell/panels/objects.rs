@@ -420,7 +420,7 @@ impl Shell {
             }
             (Part::Status, _) => {
                 let n = table.map_or(0, |t| t.0.lines.len());
-                ui.label(format!("{n} placements, as Output Jobs write them. Click one to select it on the board."));
+                ui.label(format!("{n} placements, as Export Sets write them. Click one to select it on the board."));
             }
         });
         self.pn.pnp_open = !shown.close && !close;

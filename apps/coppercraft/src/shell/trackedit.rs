@@ -152,7 +152,7 @@ impl Shell {
                     Some(net) => {
                         self.engine_start(command, json!({"board": board, "net": net}));
                     }
-                    None => self.messages.push(if command.ends_with("gloss_net") { "Gloss Net: select a track of the net to gloss first" } else { "Fan Out Net: select a track or via of the net first" }.into()),
+                    None => self.messages.push(if command.ends_with("gloss_net") { "Smooth Net: select a track of the net to smooth first" } else { "Fan Out Net: select a track or via of the net first" }.into()),
                 }
                 return true;
             }

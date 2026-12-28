@@ -287,6 +287,7 @@ impl Boot {
             inbox,
         };
         if splash {
+            crate::shell::accent::set_dark(crate::shell::prefs::get().dark);
             solidcraft_theme::apply(ctx);
             boot.art = Some(Art::load(ctx));
             boot.phase = Phase::Splash;

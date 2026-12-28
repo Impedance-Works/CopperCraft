@@ -211,7 +211,7 @@ pub fn no_erc(p: &egui::Painter, c: Pos2, r: f32, specific: bool, width: f32) {
 pub fn sheet_entry(p: &egui::Painter, xf: &Xf, symbol: &sch::SheetSymbol, entry: &sch::SheetEntry, highlighted: bool) {
     let h = entry.font.height();
     let layout = sch::entry_look(symbol, entry, h);
-    let ink = if highlighted { solidcraft_theme::Tokens::get().accent } else { rgb(ENTRY_LINE) };
+    let ink = if highlighted { crate::shell::accent::DRAWN_BLUE } else { rgb(ENTRY_LINE) };
     p.add(Shape::convex_polygon(layout.outline().iter().map(|q| xf.p(*q)).collect(),
         fill_rgb(ENTRY_FILL), Stroke::new(if highlighted { 2.0 } else { 1.0 + glow_px() }, ink)));
     name_in(p, xf, &entry.font.face, sch::LabelPlace { text: entry.name.clone(), at: layout.text_at, anchor: layout.anchor, size: h, angle: layout.angle, flipped: false }, ink);

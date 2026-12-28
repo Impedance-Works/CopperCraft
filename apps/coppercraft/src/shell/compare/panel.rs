@@ -215,7 +215,7 @@ impl Shell {
                 } else if self.session.path.is_none() {
                     parts::dim(ui, "Save the project to keep revisions to compare with.");
                 } else {
-                    parts::dim(ui, "There are no revisions yet: save one in Storage Manager.");
+                    parts::dim(ui, "There are no revisions yet: save one in History.");
                 }
             });
         };

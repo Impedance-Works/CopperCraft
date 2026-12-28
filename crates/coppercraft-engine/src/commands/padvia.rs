@@ -2,7 +2,7 @@
 //! Shapes, Convert Via Style and Convert to Standard Via.
 
 use super::convert::picked;
-use super::nettools::{layer_label, layer_of};
+use super::nettools::{layer_label, layer_of, layer_words};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_drc::ItemRef;
@@ -457,7 +457,7 @@ fn vias(s: &Session, a: &A) -> Result<Vec<Id>> {
 fn copper(b: &pcb::Board, v: &Value) -> Result<pcb::Layer> {
     let l = layer_of(b, v)?;
     if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) {
-        return Err(Error::Refused(format!("{} is not a copper layer: a via runs between copper layers", layer_label(b, l))));
+        return Err(Error::Refused(format!("{} is not a copper layer: a via runs between copper layers", layer_words(b, l))));
     }
     Ok(l)
 }

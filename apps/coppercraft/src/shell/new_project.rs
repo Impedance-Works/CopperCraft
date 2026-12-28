@@ -43,7 +43,7 @@ fn default_parent() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Documents").join("Coppercraft")
 }
 
-/// A step that writes files: outputs, the save itself, and output job templates (which go in the
+/// A step that writes files: outputs, the save itself, and export set templates (which go in the
 /// project folder, so they wait for the save).
 fn writes_files(step: &Value) -> bool {
     let c = step["command"].as_str().unwrap_or("");
@@ -59,7 +59,7 @@ pub(super) fn script(text: &str) -> Value {
     v
 }
 
-/// The bundled script's output job templates, added once the project is saved.
+/// The bundled script's export set templates, added once the project is saved.
 fn templates_after_save(text: &str) -> Vec<Value> {
     let v: Value = serde_json::from_str(text).expect("bundled script");
     v.as_array().into_iter().flatten().filter(|s| s["command"] == "project.add_template" && writes_files(s)).cloned().collect()
@@ -320,7 +320,7 @@ mod tests {
                 assert!(dir.join(&f).exists(), "{f} missing in {}", dir.display());
             }
             assert_eq!((s.project.sheets.len(), s.project.boards.len(), s.dirty), (1, 1, false));
-            assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's output job");
+            assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's export set");
             assert_eq!(s.project.boards[0].outline.is_empty(), !template, "an empty start has no board shape until one is drawn");
             assert!(create(name, &dir, template, &SheetStyle::default()).is_err(), "a second project of the same name is refused");
         }

@@ -155,7 +155,7 @@ fn snap_kinds(ui: &mut egui::Ui) {
     sel_filter::buttons_for(ui, &SNAP_KINDS, &KINDS, "Whether Snap To Objects snaps to");
 }
 
-/// The snap options on their own (Active Bar > Snapping > Snap Options), usable with a tool active.
+/// The snap options on their own (Tool Bar > Snapping > Snap Options), usable with a tool active.
 pub fn snap_options(ui: &mut egui::Ui) {
     let mut s = snap();
     let mut changed = ui.checkbox(&mut s.grids, "Snap To Grids").changed();

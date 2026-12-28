@@ -105,7 +105,7 @@ impl Shell {
     fn compare_versions(&mut self, from: &str, to: Option<&str>) {
         self.show_panel("view.panel.differences");
         let Some(path) = self.session.path.clone() else {
-            self.messages.push("Show Differences: the project has not been saved yet; save it and make a revision in Storage Manager first".into());
+            self.messages.push("Show Differences: the project has not been saved yet; save it and make a revision in History first".into());
             return;
         };
         let (file, from, to) = (path.clone(), from.to_string(), to.map(String::from));
@@ -204,7 +204,7 @@ impl Shell {
                     }
                 });
                 if revs.is_none() {
-                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: save one in Storage Manager", String::as_str));
+                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: save one in History", String::as_str));
                 }
                 ui.add_enabled_ui(!others.is_empty(), |ui| {
                     ui.radio_value(&mut c.mode, 1, "Another document");
@@ -328,7 +328,7 @@ fn load(path: &Path, rev: &str, to: Option<String>) -> Result<Loaded, String> {
     let file = coppercraft_model::file::locate(path).map_err(|e| e.to_string())?;
     let repo = coppercraft_vcs::open(&file).map_err(|e| e.to_string())?;
     let log = repo.log(200).map_err(|e| e.to_string())?;
-    let newest = log.first().ok_or("there are no revisions yet; save one in Storage Manager first")?;
+    let newest = log.first().ok_or("there are no revisions yet; save one in History first")?;
     let at = |rev: &str| repo.project_at(rev, &file).map_err(|e| e.to_string());
     let (rev, label) = match rev {
         "HEAD" => (newest.id.clone(), format!("the last revision ({} {})", newest.short, newest.message)),

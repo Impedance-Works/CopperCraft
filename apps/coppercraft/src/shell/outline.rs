@@ -1,4 +1,4 @@
-//! The UI's menus, Active Bar groups and panels are data (`apps/coppercraft/ui/*.txt`), so the
+//! The UI's menus, Tool Bar groups and panels are data (`apps/coppercraft/ui/*.txt`), so the
 //! whole Altium-equivalent surface exists from day one and each command lights up as it is built.
 //!
 //! Format: two spaces of indent per level; a line is `Label  command.id  key=value...` with
@@ -123,7 +123,7 @@ pub struct Ui {
     pub pcblib_menus: Vec<Node>,
     pub sch_bar: Vec<Node>,
     pub pcb_bar: Vec<Node>,
-    /// The Active Bar of Board Planning Mode (shell/planning.rs).
+    /// The Tool Bar of Board Planning Mode (shell/planning.rs).
     pub plan_bar: Vec<Node>,
     pub panels: Vec<Node>,
     /// The commands [`Ui::leave_out_soon`] took out, so their shortcuts can go too.
@@ -246,7 +246,7 @@ mod coverage {
     /// (L flips the part's side while it is on the cursor).
     const KEY_ONLY: &[&str] = &["pcb.layer.flip"];
 
-    /// Every shortcut in the Altium keymap reaches something in the menus or the Active Bar.
+    /// Every shortcut in the Altium keymap reaches something in the menus or the Tool Bar.
     #[test]
     fn every_keymap_command_is_in_the_ui() {
         let ui = Ui::load();

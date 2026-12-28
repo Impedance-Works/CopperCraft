@@ -417,7 +417,7 @@ fn both_sides_of_a_part_ask_and_go() {
     assert_eq!(rig.tabs(), ["Top", "Power", "Board"]);
 }
 
-/// An output job's changes are not the design's: its tab closes with no question.
+/// An export set's changes are not the design's: its tab closes with no question.
 #[test]
 fn an_output_job_closes_with_no_question() {
     let mut rig = Rig::new("outjob");

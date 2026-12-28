@@ -12,7 +12,7 @@
 //! Documents may live anywhere the project's relative paths point. A new sheet or board is
 //! written next to the `.ccprj`, named from its sheet or board name; a document the previous
 //! `.ccprj` already listed keeps its path on every later save, even after a rename. Part libraries
-//! (`.cclib`, one file each; the project's own is listed in the `.ccprj`), output jobs (`.ccoutjob`)
+//! (`.cclib`, one file each; the project's own is listed in the `.ccprj`), export sets (`.ccoutjob`)
 //! and rules (`.ccrules`) are their own files, owned by their crates; saving a project never touches them.
 //!
 //! Every text file is line-oriented canonical JSON. Line 1 is a header object whose first key is

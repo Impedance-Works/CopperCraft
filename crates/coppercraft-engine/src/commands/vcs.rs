@@ -276,7 +276,7 @@ fn release_dir(file: &Path, name: &str) -> Result<PathBuf> {
     std::path::absolute(super::design::project_dir(file).join("Project Outputs").join(name)).map_err(refused)
 }
 
-/// The output job a release runs: `job` if given, else the project folder's only .ccoutjob or
+/// The export set a release runs: `job` if given, else the project folder's only .ccoutjob or
 /// .OutJob, else none (outjob.run's default fab set).
 fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
     if job.is_some() {
@@ -287,11 +287,11 @@ fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
     jobs.sort();
     match jobs.len() {
         0 | 1 => Ok(jobs.pop().map(|p| PathBuf::from(p.file_name().unwrap_or_default()))),
-        _ => Err(Error::Refused(format!("the project has {} output jobs ({}); say which with `job`", jobs.len(), jobs.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")))),
+        _ => Err(Error::Refused(format!("the project has {} export sets ({}); say which with `job`", jobs.len(), jobs.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")))),
     }
 }
 
-cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing. `export_anyway: true` goes to the output job (outjob.run), which otherwise stops on a wrong bill of materials or on copper the Altium import could not hold.", edits: false, effect: Files,
+cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's export set (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing. `export_anyway: true` goes to the export set (outjob.run), which otherwise stops on a wrong bill of materials or on copper the Altium import could not hold.", edits: false, effect: Files,
     example: json!({"name": "v1.0", "notes": "First boards for JLCPCB"}),
     run: |s, v| {
         #[derive(Deserialize)]

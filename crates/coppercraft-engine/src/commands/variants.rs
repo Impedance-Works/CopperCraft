@@ -248,7 +248,7 @@ cmd!(ADD, "project.variant.add", "Add Variant", "Add a variant called `name`. Ev
         Ok(json!({"variant": s.project.variants.len() - 1, "name": name}))
     });
 
-/// The Output Job files beside the project that build variant `name`, or an output of it.
+/// The Export Set files beside the project that build variant `name`, or an output of it.
 fn jobs_of(project: Option<&std::path::Path>, name: &str) -> Vec<String> {
     let Some(dir) = project.map(super::design::project_dir) else { return vec![] };
     let builds = |f: &std::path::Path| std::fs::read_to_string(f).ok().and_then(|t| coppercraft_outjob::OutJob::parse(&t).ok())
@@ -256,7 +256,7 @@ fn jobs_of(project: Option<&std::path::Path>, name: &str) -> Vec<String> {
     coppercraft_outjob::OutJob::files_in(&dir).iter().filter(|f| builds(f)).filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
 }
 
-cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `variant` (its name or index) to `name`. Output jobs that build it by name stop until they have the new one: `warning` names those beside the project and how to set it.", edits: true,
+cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `variant` (its name or index) to `name`. Export sets that build it by name stop until they have the new one: `warning` names those beside the project and how to set it.", edits: true,
     example: json!({"variant": "Lite", "name": "Basic"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -600,7 +600,7 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": list("warnings"), "problems": list("problems")}))
     });
 
-cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. `variant` \"[No Variations]\" is the base design with every part, whichever variant is active. \"[Current Variant]\" (or empty, for the job) follows the project's active variant, and \"[Job Variant]\" (or empty, for an output) the job's. `builds` says what it builds now. Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check.", edits: false, effect: Files,
+cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Export Set builds, as the Variant choice in the Export Set editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. `variant` \"[No Variations]\" is the base design with every part, whichever variant is active. \"[Current Variant]\" (or empty, for the job) follows the project's active variant, and \"[Job Variant]\" (or empty, for an output) the job's. `builds` says what it builds now. Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "Lite"}),
     run: |s, v| {
         #[derive(Deserialize)]

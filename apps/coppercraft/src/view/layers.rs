@@ -7,26 +7,9 @@ pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
     crate::shell::prefs::layer_color(|| layer_name(l, copper)).map_or_else(|| palette().layer(l, copper), rgb)
 }
 
-/// Altium's default name for a layer on a board with `copper` copper layers.
+/// The name of a layer on a board with `copper` copper layers.
 pub fn layer_name(l: pcb::Layer, copper: usize) -> String {
-    use pcb::Layer::*;
-    match l {
-        Copper(0) => "Top Layer".into(),
-        Copper(n) if n as usize + 1 >= copper => "Bottom Layer".into(),
-        Copper(n) => format!("Mid-Layer {n}"),
-        Plane(n) => format!("Internal Plane {}", n + 1),
-        Mechanical(n) => format!("Mechanical {n}"),
-        TopOverlay => "Top Overlay".into(),
-        BottomOverlay => "Bottom Overlay".into(),
-        TopPaste => "Top Paste".into(),
-        BottomPaste => "Bottom Paste".into(),
-        TopSolder => "Top Solder".into(),
-        BottomSolder => "Bottom Solder".into(),
-        KeepOut => "Keep-Out Layer".into(),
-        DrillGuide => "Drill Guide".into(),
-        DrillDrawing => "Drill Drawing".into(),
-        MultiLayer => "Multi-Layer".into(),
-    }
+    l.title(copper)
 }
 
 /// The board's layer tabs in Altium's order with their names: copper and planes in stack order

@@ -19,6 +19,7 @@ use coppercraft_engine::Sel;
 
 mod gpu;
 mod inset;
+mod marker;
 mod picture;
 mod place;
 mod roll;
@@ -319,6 +320,24 @@ impl Shell {
         }
     }
 
+    /// View > Fit with the 3D view open: bring the whole board back, seen from the same side.
+    /// The 2D view is fitted too, by the command's usual handling.
+    pub(super) fn v3_fit(&self, command: &str) {
+        if !command.starts_with("view.fit_") {
+            return;
+        }
+        let Some(view) = self.v3_view() else { return };
+        let mut s = st();
+        let Some(v) = s.on.get_mut(&view) else { return };
+        let (Some(b3), Some(cam), Some(canvas)) = (v.scene().cloned(), v.cam.as_mut(), v.canvas) else { return };
+        if let Some(roll) = v.roll.take() {
+            *cam = roll.end();
+        }
+        if cam.fit_aspect(&b3.bounds, f64::from(cam_aspect())) {
+            canvas.centre(cam);
+        }
+    }
+
     /// The 3D view's commands; false when `command` is not one of them.
     pub(super) fn v3_command(&mut self, command: &str) -> bool {
         let view = self.v3_view();
@@ -579,7 +598,7 @@ impl Shell {
             doc.fit = None;
         }
         super::pointer::show(&resp, wheel_over_panel, if moving { super::pointer::Action::Panning } else { super::pointer::Action::Idle });
-        // 3D Bodies in View Configuration: off shows the bare board, from the same scene.
+        // 3D Bodies in Layers and Display: off shows the bare board, from the same scene.
         let bodies = super::view::SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed);
         // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
         // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.
@@ -645,6 +664,15 @@ impl Shell {
             }
         }
         let Some(cam) = s.on.get(&view).and_then(|v| v.cam.as_ref()) else { return true };
+        // The origin, on the face that is seen. A footprint's is the middle of its coordinates.
+        let options = match view {
+            View::Board(i) => self.session.project.boards[i].options.as_ref(),
+            View::Footprint(_) => None,
+        };
+        let on = super::viewcmds::ORIGIN_MARKER.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(at) = marker::place(options, on, if cam.pitch < 0.0 { 0.0 } else { b3.thickness }) {
+            marker::paint(&p, cam, rect, at);
+        }
         let flipped = cam.pitch < 0.0;
         let side = if flipped { "Bottom side up" } else { "Top side up" };
         let click = if matches!(view, View::Board(_)) { "Click selects, " } else { "" };

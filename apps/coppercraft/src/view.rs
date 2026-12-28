@@ -43,7 +43,7 @@ use coppercraft_model::{Id, part_text, pcb, sch};
 use coppercraft_render::sch_palette::*;
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, pos2, vec2};
 
-/// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
+/// Layers and Display on a schematic: what the sheet shows. Exports and checks do not change.
 pub static SHOW_NO_ERC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Parameter sets (differential pair and rule directives), blankets and compile masks.
 pub static SHOW_DIRECTIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -55,7 +55,7 @@ pub static SHOW_DIFF_PAIRS: std::sync::atomic::AtomicBool = std::sync::atomic::A
 pub static SHOW_PARAMETERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// Whether View Configuration shows items of this kind. A hidden item is not drawn and cannot be
+/// Whether Layers and Display shows items of this kind. A hidden item is not drawn and cannot be
 /// clicked or box-selected.
 pub fn sch_shown(kind: &sch::Kind) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
@@ -113,17 +113,17 @@ pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
 }
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// View Configuration > View Options: net names inside pads, inside vias and along tracks.
+/// Layers and Display > View Options: net names inside pads, inside vias and along tracks.
 /// View > Show Net Names turns all three on or off together.
 pub static SHOW_PAD_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_VIA_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_TRACK_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// View Configuration > 3D Bodies: each footprint body's outline on its mechanical layer.
+/// Layers and Display > 3D Bodies: each footprint body's outline on its mechanical layer.
 pub static SHOW_BODIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Held by a test that turns [`SHOW_BODIES`] off or counts on it being on.
 #[cfg(test)]
 pub static BODIES_OFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// View Configuration > Special Strings: footprint strings such as `.Designator` and `.Comment`
+/// Layers and Display > Special Strings: footprint strings such as `.Designator` and `.Comment`
 /// drawn as their values; off shows the strings as typed.
 pub static SHOW_SPECIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -131,7 +131,7 @@ fn show_special() -> bool {
     SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The object kinds of View Configuration's Object Visibility, in its order.
+/// The object kinds of Layers and Display's Object Visibility, in its order.
 pub const OBJECT_KINDS: [&str; 9] = ["Pads", "Vias", "Tracks", "Arcs", "Polygons", "Regions", "Fills", "Texts", "Dimensions"];
 /// How opaque each of [`OBJECT_KINDS`] is drawn on the board, in percent.
 pub static OPACITY: [std::sync::atomic::AtomicU8; 9] = [const { std::sync::atomic::AtomicU8::new(100) }; 9];

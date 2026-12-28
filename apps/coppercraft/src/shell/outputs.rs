@@ -1,5 +1,5 @@
 //! File > Fabrication Outputs, Assembly Outputs and Export: each button writes one output with the
-//! Output Job's own generator into the project's output folder, like Altium's.
+//! Export Set's own generator into the project's output folder, like Altium's.
 
 use super::msgs::{Kind, Sev};
 use super::Shell;

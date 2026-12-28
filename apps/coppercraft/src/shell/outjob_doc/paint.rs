@@ -143,7 +143,7 @@ pub(super) fn cell<R>(ui: &mut Ui, w: f32, h: f32, f: impl FnOnce(&mut Ui) -> R)
 /// The colour of container `i`, shown as a dot on its outputs and on its card.
 pub(super) fn container_colour(i: usize) -> Color32 {
     let t = solidcraft_theme::Tokens::get();
-    [t.accent, t.form_success, t.warning, t.mesh_accent, t.render_accent][i % 5]
+    [t.accent, t.form_success, t.warning, t.render_accent, t.mesh_accent][i % 5]
 }
 
 pub(super) fn dot(ui: &mut Ui, c: Color32) {

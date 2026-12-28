@@ -1,4 +1,4 @@
-//! Storage Manager: the project's revisions, change orders and releases in one history, and what
+//! History: the project's revisions, change orders and releases in one history, and what
 //! the one picked changed. Everything it does to the repository is a `vcs.*` command.
 
 mod detail;
@@ -63,7 +63,7 @@ fn list(h: Option<&history::History>, of: &Of) -> Listed {
 fn pill_ink(kind: Kind) -> (&'static str, Color32, Color32) {
     let t = Tokens::get();
     let (name, dark, behind, light) = match kind {
-        Kind::Order => ("Change order", Color32::from_rgb(0xA9, 0xC8, 0xFF), Color32::from_rgb(0x2B, 0x3D, 0x63), t.accent),
+        Kind::Order => ("Change order", Color32::from_rgb(0xA9, 0xC8, 0xFF), Color32::from_rgb(0x2B, 0x3D, 0x63), Tokens::light().accent),
         Kind::Release => ("Release", warn_ink(&t), Color32::from_rgb(0x4A, 0x3A, 0x20), warn_ink(&t)),
         _ => ("Revision", Color32::from_rgb(0x7F, 0xD0, 0xA0), Color32::from_rgb(0x23, 0x42, 0x3A), t.form_success),
     };
@@ -92,14 +92,14 @@ impl Shell {
         self.pn.marks.git_changed();
     }
 
-    /// Every change order, for View All ECOs.
+    /// Every change order, for View All Change Orders.
     pub(super) fn store_show_orders(&mut self) {
         (self.store.chip, self.store.picked) = (Kind::Order, None);
         self.store.find.clear();
         self.show_panel("view.panel.storage_manager");
     }
 
-    /// Project > Version Control and Project > Release Project: Storage Manager opens, with the
+    /// Project > Version Control and Project > Release Project: History opens, with the
     /// window that asks for the message, name or address.
     pub(super) fn vc_command(&mut self, command: &str) -> bool {
         let item = if command == "project.release_project" { "release" } else { command.strip_prefix("project.version_control.").unwrap_or("") };

@@ -11,7 +11,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_FLIP]
 }
 
-cmd!(PCB_FLIP, "pcb.flip", "Flip to Other Side", "Move components (`items`, or the selection) to the other side of the board: a top footprint goes to the bottom, mirrored, with its pads on the bottom copper and its silkscreen on the bottom overlay, and back again. Other selected objects are left alone.", edits: true,
+cmd!(PCB_FLIP, "pcb.flip", "Flip to Other Side", "Move components (`items`, or the selection) to the other side of the board: a top footprint goes to the bottom, mirrored, with its pads on the bottom copper and its silkscreen on the bottom silkscreen layer, and back again. Other selected objects are left alone.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}]}),
     run: |s, v| {
         #[derive(Deserialize)]
