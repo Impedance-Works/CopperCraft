@@ -5,7 +5,7 @@ use coppercraft_model::Id;
 use coppercraft_model::copper;
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
 use coppercraft_model::geom::{Coord, Point, Rect, RectGrid, mm, pt, ring_contains, segment_distance};
-use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, Text};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, Text, TextFont};
 use coppercraft_model::rules::{RuleKind, of_kind};
 use coppercraft_shapes::{Place, Shape};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -157,9 +157,17 @@ fn edges(ring: &[Point]) -> Vec<Hull> {
     ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| Hull::of(&[*a, *b])).collect()
 }
 
-/// The box a text covers on the board, or none for one that shows nothing.
+/// The box a text covers on the board, or none for one that shows nothing. Altium spaces the letters
+/// of the stroke font its own way, so the box has room for the wider of the two: the board can
+/// go there and back with its texts still apart.
 pub(super) fn text_hull(t: &Text, place: Place) -> Option<Hull> {
-    coppercraft_drc::text_box(t, place).map(|p| Hull::of(&p))
+    let here = Hull::of(&coppercraft_drc::text_box(t, place)?);
+    if t.font != TextFont::Stroke {
+        return Some(here);
+    }
+    let there = Hull::of(&coppercraft_drc::text_box(&Text { font: TextFont::StrokeAltium, ..t.clone() }, place)?);
+    let width = |h: &Hull| (h.p[1] - h.p[0]).length();
+    Some(if width(&there) > width(&here) { there } else { here })
 }
 
 /// A part's pads and silkscreen outline in its footprint's frame, without the items `skip` takes.
