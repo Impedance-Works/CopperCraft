@@ -207,6 +207,24 @@ struct Spot {
     board: f32,
     track: f32,
     rough: f32,
+    /// The finished colour, ray by ray: right where surfaces meet, grainy elsewhere.
+    seen: V,
+    /// How dark the shadow on the table is.
+    shadow: f32,
+    rays: u32,
+    /// The first surface met, and whether another or a bend came after it.
+    first: (Option<u32>, V),
+    edge: bool,
+}
+
+impl Spot {
+    fn meet(&mut self, m: &Met) {
+        if self.rays == 0 {
+            self.first = (m.piece, m.normal);
+        }
+        self.edge |= self.first.0 != m.piece || self.first.1.dot(m.normal) < 0.95;
+        self.rays += 1;
+    }
 }
 
 struct Studio {
@@ -217,10 +235,12 @@ struct Studio {
     tracks: Tracks,
 }
 
+/// A piece of track in studio space: from, to and half the width.
+type Line = ((f32, f32), (f32, f32), f32);
+
 /// The tracks on the top of the board, found by place.
 struct Tracks {
-    /// In studio space: from, to and half the width.
-    lines: Vec<((f32, f32), (f32, f32), f32)>,
+    lines: Vec<Line>,
     cells: Vec<Vec<u32>>,
     corner: (f32, f32),
     cell: f32,
@@ -229,7 +249,7 @@ struct Tracks {
 const CELLS: usize = 160;
 
 impl Tracks {
-    fn new(lines: Vec<((f32, f32), (f32, f32), f32)>) -> Tracks {
+    fn new(lines: Vec<Line>) -> Tracks {
         let far = |f: fn(f32, f32) -> f32, start| lines.iter().fold((start, start), |m, (a, b, _)| (f(m.0, f(a.0, b.0)), f(m.1, f(a.1, b.1))));
         let (lo, hi) = (far(f32::min, f32::MAX), far(f32::max, f32::MIN));
         let cell = ((hi.0 - lo.0).max(hi.1 - lo.1) / (CELLS - 2) as f32).max(1e-3);
@@ -284,7 +304,7 @@ impl Place {
     }
 
     /// The tracks on the top copper of `b`.
-    fn tracks(&self, b: &pcb::Board) -> Vec<((f32, f32), (f32, f32), f32)> {
+    fn tracks(&self, b: &pcb::Board) -> Vec<Line> {
         let mm = |v: i64| v as f64 / 1e6;
         let mut out = vec![];
         let mut line = |a: (f64, f64), b: (f64, f64), width: i64| {
@@ -354,7 +374,8 @@ struct Met {
     flat: V,
     normal: V,
     surface: Surface,
-    table: bool,
+    /// The piece it is of; none for the table.
+    piece: Option<u32>,
 }
 
 /// How strongly a mirror answers at this angle.
@@ -399,10 +420,11 @@ impl Studio {
         let far = if down > 0.0 { down } else { f32::MAX };
         if let Some(h) = self.tree.meets(from, dir, far, false) {
             let (flat, normal) = self.tree.normals(&h, dir);
-            return Some(Met { at: from + dir * h.t, flat, normal, surface: self.surfaces[self.tree.tris[h.tri].made_of as usize], table: false });
+            let piece = self.tree.tris[h.tri].made_of;
+            return Some(Met { at: from + dir * h.t, flat, normal, surface: self.surfaces[piece as usize], piece: Some(piece) });
         }
         let up = V(0.0, 0.0, 1.0);
-        (far < 4_000.0).then(|| Met { at: from + dir * far, flat: up, normal: up, surface: TABLE, table: true })
+        (far < 4_000.0).then(|| Met { at: from + dir * far, flat: up, normal: up, surface: TABLE, piece: None })
     }
 
     /// Light from one lamp on a surface at `m`, less what is in the way, and what it would be with nothing there.
@@ -457,7 +479,7 @@ impl Studio {
         let shadowed = 2.0 * up / (up + (a * a + (1.0 - a * a) * up * up).sqrt());
         let light = self.beyond(m.at + m.flat * 2e-3, out, dice, true) * shadowed;
         // One bright speck would stand out of the few rays there are.
-        (light.min(V(9.0, 9.0, 9.0)), -out.dot(facet).max(-1.0).min(1.0))
+        (light.min(V(9.0, 9.0, 9.0)), -out.dot(facet).clamp(-1.0, 1.0))
     }
 
     /// Everything one ray from the eye finds, added to `spot`.
@@ -473,11 +495,13 @@ impl Studio {
         spot.normal += m.normal;
         spot.at += m.at;
         spot.rough += m.surface.rough;
-        spot.board += if m.table { 0.0 } else { 1.0 };
-        if clear && m.table {
+        spot.board += if m.piece.is_some() { 1.0 } else { 0.0 };
+        spot.meet(&m);
+        if clear && m.piece.is_none() {
             // Only the shadow is kept: the part of the light that arrives.
             let k = lit.light() / open.light().max(1e-6);
             spot.lit += V(k, k, k);
+            spot.shadow += 1.0 - k;
             return;
         }
         let (u, v) = dice.two(4, pixel);
@@ -495,9 +519,12 @@ impl Studio {
         let pair = dice.two(5, pixel);
         let on_coat = dice.one() < chance;
         let (light, _) = self.shine(&m, dir, if on_coat { 0.16 } else { m.surface.rough }, pair, dice);
-        spot.shine += light * if on_coat { V::ONE * (coat / chance) } else { under * (1.0 / (1.0 - chance).max(1e-6)) };
+        let shine = light * if on_coat { V::ONE * (coat / chance) } else { under * (1.0 / (1.0 - chance).max(1e-6)) };
+        let colour = m.surface.colour * (1.0 - coat);
+        spot.shine += shine;
         spot.lit += lit;
-        spot.colour += m.surface.colour * (1.0 - coat);
+        spot.colour += colour;
+        spot.seen += film(colour * lit + shine);
         spot.track += if m.surface.track && m.flat.2 > 0.9 && self.tracks.at(m.at) { 1.0 } else { 0.0 };
     }
 }
@@ -593,38 +620,41 @@ pub fn take(b: &Board3d, board: &pcb::Board, shot: &Shot) -> Option<Picture> {
     let studio = Studio::new(b, board, &place);
     let (width, height, rays) = (shot.width, shot.height, shot.rays.max(1).next_power_of_two());
     let mut spots: Vec<Spot> = (0..width * height).into_par_iter().with_min_len(256).map(|i| {
-        let (mut spot, mut taken) = (Spot::default(), 0.0);
+        let mut spot = Spot::default();
         let pixel = i as u32 + 1;
-        let mut dice = Dice { state: pixel.wrapping_mul(0x85EB_CA6B), ray: 0, rays };
-        for ray in 0..rays {
-            dice.ray = ray;
+        // Where surfaces meet nothing evens out the grain, so those pixels get more rays.
+        let most = rays * 4;
+        let mut dice = Dice { state: pixel.wrapping_mul(0x85EB_CA6B), ray: 0, rays: most };
+        let mut taken = 0;
+        while taken < if spot.edge { most } else { rays } {
+            dice.ray = taken;
             let (dx, dy) = dice.two(0, pixel);
             let dir = eye.towards(((i % width) as f32 + dx) / width as f32, ((i / width) as f32 + dy) / width as f32);
             studio.look(eye.at, dir, &mut dice, pixel, shot.clear, &mut spot);
-            taken += 1.0;
+            taken += 1;
             // The bare table is even enough to smooth out from a few rays.
-            if ray + 1 == rays / 4 && spot.board == 0.0 {
+            if taken == rays / 4 && spot.board == 0.0 {
                 break;
             }
         }
-        let k = 1.0 / taken;
-        Spot { colour: spot.colour * k, lit: spot.lit * k, shine: spot.shine * k, normal: spot.normal.unit(), at: spot.at * k, board: spot.board * k, track: spot.track * k, rough: spot.rough * k }
+        let k = 1.0 / taken as f32;
+        Spot { colour: spot.colour * k, lit: spot.lit * k, shine: spot.shine * k, normal: spot.normal.unit(), at: spot.at * k, board: spot.board * k, track: spot.track * k, rough: spot.rough * k, seen: spot.seen * k, shadow: spot.shadow * k, ..spot }
     }).collect();
     smooth(&mut spots, width, height);
     let byte = |v: f32| (v * 255.0).round() as u8;
     let mut rgba = Vec::with_capacity(spots.len() * 4);
     for s in &spots {
-        let mut light = s.colour * s.lit + s.shine;
-        let mut alpha = 1.0;
-        if shot.clear {
-            alpha = s.board + (1.0 - s.board) * (1.0 - s.lit.0).clamp(0.0, 1.0) * 0.9;
-            // The table is not in the picture, so its pixels add no light: scale the board's back up.
-            light = light * (1.0 / s.board.max(0.05));
-        }
-        let mut c = film(light);
-        if shot.clear {
-            c = c * (s.board / alpha.max(1e-3)).min(1.0);
-        }
+        let whole = s.colour * s.lit + s.shine;
+        // The table is not in a clear picture, so only the board's rays have colour there.
+        let (c, alpha) = match (shot.clear, s.edge) {
+            (false, false) => (film(whole), 1.0),
+            (false, true) => (s.seen, 1.0),
+            (true, false) => (film(whole) * s.board.round(), if s.board > 0.5 { 1.0 } else { (1.0 - s.lit.0).clamp(0.0, 1.0) * 0.9 }),
+            (true, true) => {
+                let alpha = s.board + s.shadow.max(0.0) * 0.9;
+                (s.seen * (1.0 / alpha.max(1e-3)), alpha.min(1.0))
+            }
+        };
         rgba.extend([byte(c.0), byte(c.1), byte(c.2), byte(alpha)]);
     }
     let chip = chip(b).and_then(|i| {
