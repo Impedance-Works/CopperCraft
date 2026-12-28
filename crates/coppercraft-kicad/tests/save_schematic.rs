@@ -1,0 +1,219 @@
+//! Edits of the schematic arrive in a copy of its KiCad sheets, and nothing else there changes.
+
+mod common;
+#[path = "common/nets.rs"]
+mod nets;
+#[path = "common/page.rs"]
+mod page;
+#[path = "common/sheets.rs"]
+mod sheets;
+
+use common::*;
+use coppercraft_kicad::project::import_project;
+use coppercraft_kicad::save::save_into;
+use coppercraft_model::Project;
+use coppercraft_model::geom::{Point, mm, pt};
+use coppercraft_model::sch::{Kind, Shape};
+use nets::{apart, kicad_nets, our_nets};
+use sheets::{Edited, edited, find, part, project, put, take};
+
+/// The sheet files, by our sheet.
+const FILES: [&str; 2] = ["p.kicad_sch", "sub/ch.kicad_sch"];
+
+fn by(p: &mut Point) {
+    *p = *p + pt(mm(2.54), mm(2.54));
+}
+
+/// Move a thing by a step each way.
+fn step(k: &mut Kind) {
+    match k {
+        Kind::Component(c) => by(&mut c.placement.at),
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } => points.iter_mut().for_each(by),
+        Kind::BusEntry { a, b } => [a, b].into_iter().for_each(by),
+        Kind::Junction { at } | Kind::NoErc { at, .. } => by(at),
+        Kind::NetLabel(l) => by(&mut l.at),
+        Kind::PowerPort(p) => by(&mut p.at),
+        Kind::Port(p) => by(&mut p.at),
+        Kind::SheetSymbol(s) => by(&mut s.at),
+        Kind::Text(t) => by(&mut t.at),
+        Kind::TextFrame(t) => [&mut t.a, &mut t.b].into_iter().for_each(by),
+        Kind::Shape(Shape::Line { a, b, .. } | Shape::Rect { a, b, .. }) => [a, b].into_iter().for_each(by),
+        Kind::Shape(Shape::Arc { arc, .. }) => by(&mut arc.centre),
+        Kind::Shape(Shape::Ellipse { centre, .. }) => by(centre),
+        Kind::Shape(Shape::Polyline { points, .. } | Shape::Polygon { points, .. }) => points.iter_mut().for_each(by),
+        k => panic!("a {} here", k.title()),
+    }
+}
+
+/// Check one edit of one object: that all of it is in the files, and that only that many objects of the file went and came.
+fn check(what: &str, e: &Edited, file: &str, gone: usize, new: usize) {
+    assert!(e.saved.unwritten.is_empty(), "{what}: {:?}", e.saved.unwritten);
+    assert_eq!(e.saved.changed, [file], "{what}");
+    let (_, a, b) = &e.lines[0];
+    assert!((a.len(), b.len()) == (gone, new), "{what}: gone {a:#?} new {b:#?}");
+    // What was saved is what is read, and saves again as it is.
+    let again = import_project(&e.pro).unwrap().project;
+    let twice = save_into(&again, &e.pro, &e.pro.parent().unwrap().with_extension("twice")).unwrap();
+    assert!(twice.changed.is_empty() && twice.unwritten.is_empty(), "{what}: {:?} {:?}", twice.changed, twice.unwritten);
+    std::fs::remove_dir_all(e.pro.parent().unwrap().with_extension("twice")).unwrap();
+    assert_eq!(apart(&our_nets(&e.now), &our_nets(&again)), (vec![], vec![]), "{what}");
+}
+
+fn lone(k: &Kind) -> bool {
+    match k {
+        Kind::NetLabel(l) => l.text == "ALONE",
+        Kind::Port(p) => p.name == "EVERY",
+        _ => true,
+    }
+}
+
+type Is = fn(&Kind) -> bool;
+const KINDS: [(&str, Is); 13] = [
+    ("wire", |k| matches!(k, Kind::Wire { points, .. } if points[0].x == mm(25.4) && points[1].x == mm(35.56) && points[0].y < mm(130.0))),
+    ("bus", |k| matches!(k, Kind::Bus { .. })),
+    ("bus entry", |k| matches!(k, Kind::BusEntry { .. })),
+    ("junction", |k| matches!(k, Kind::Junction { .. })),
+    ("no connect", |k| matches!(k, Kind::NoErc { .. })),
+    ("label", |k| matches!(k, Kind::NetLabel(_)) && lone(k)),
+    ("global label", |k| matches!(k, Kind::Port(_)) && lone(k)),
+    ("text", |k| matches!(k, Kind::Text(t) if t.text == "a note")),
+    ("text box", |k| matches!(k, Kind::TextFrame(_))),
+    ("polyline", |k| matches!(k, Kind::Shape(Shape::Polyline { .. }))),
+    ("rectangle", |k| matches!(k, Kind::Shape(Shape::Rect { .. }))),
+    ("arc", |k| matches!(k, Kind::Shape(Shape::Arc { .. }))),
+    ("circle", |k| matches!(k, Kind::Shape(Shape::Ellipse { .. }))),
+];
+
+#[test]
+fn a_moved_thing_changes_its_own_line() {
+    let dir = temp_dir("sch-move");
+    let from = project(&dir.join("old"));
+    for (sheet, file) in FILES.into_iter().enumerate() {
+        for (what, is) in KINDS {
+            println!("{what}");
+            let e = edited(&from, &dir.join("new"), |p| step(&mut find(p, sheet, is).kind)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            check(&format!("{what} on {file}"), &e, file, 1, 1);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_thing_that_is_taken_out_goes() {
+    let dir = temp_dir("sch-gone");
+    let from = project(&dir.join("old"));
+    for (sheet, file) in FILES.into_iter().enumerate() {
+        for (what, is) in KINDS {
+            println!("{what}");
+            let e = edited(&from, &dir.join("new"), |p| take(p, sheet, is)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            check(&format!("{what} on {file}"), &e, file, 1, 0);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_new_thing_comes_after_the_others() {
+    let dir = temp_dir("sch-new");
+    let from = project(&dir.join("old"));
+    for (sheet, file) in FILES.into_iter().enumerate() {
+        for (what, is) in KINDS {
+            println!("{what}");
+            let e = edited(&from, &dir.join("new"), |p| {
+                let mut kind = find(p, sheet, is).kind.clone();
+                step(&mut kind);
+                put(p, sheet, kind);
+            }).unwrap_or_else(|e| panic!("{what}: {e}"));
+            check(&format!("{what} on {file}"), &e, file, 0, 1);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An edit of the top sheet or the repeated one, and how many objects of it go and come.
+type Edit = (&'static str, usize, fn(&mut Project), usize, usize);
+
+#[test]
+fn an_edit_of_a_part_is_in_its_symbol() {
+    let dir = temp_dir("sch-part");
+    let from = project(&dir.join("old"));
+    let edits: [Edit; 14] = [
+        ("moved", 0, |p| by(&mut part(p, "U1").placement.at), 1, 1),
+        ("turned", 0, |p| part(p, "U1").placement.rotation = 90.0, 1, 1),
+        ("mirrored", 1, |p| {
+            let c = part(p, "R11");
+            c.placement.mirror = !c.placement.mirror;
+            c.placement.rotation = 180.0;
+        }, 1, 1),
+        ("value", 1, |p| part(p, "R10").params.iter_mut().find(|q| q.name == "Value").unwrap().value = "4k7".into(), 1, 1),
+        ("field", 0, |p| part(p, "R2").params.iter_mut().find(|q| q.name == "MPN").unwrap().value = "x\"y".into(), 1, 1),
+        ("no field", 0, |p| part(p, "R2").params.retain(|q| q.name != "MPN"), 1, 1),
+        ("new field", 1, |p| part(p, "R10").params.push(coppercraft_model::Param { name: "Maker".into(), value: "me".into() }), 1, 1),
+        ("designator", 0, |p| part(p, "R1").designator = "R7".into(), 1, 1),
+        ("description", 0, |p| part(p, "R1").description = "a part".into(), 1, 1),
+        ("bom", 1, |p| part(p, "R10").attrs.kind = coppercraft_model::sch::PartType::StandardNoBom, 1, 1),
+        ("lock", 0, |p| part(p, "R1").attrs.locked = true, 1, 1),
+        ("power moved", 0, |p| step(&mut find(p, 0, |k| matches!(k, Kind::PowerPort(_))).kind), 1, 1),
+        ("local power moved", 0, |p| step(&mut find(p, 0, |k| matches!(k, Kind::NetLabel(l) if l.text == "LOC")).kind), 1, 1),
+        ("gone", 0, |p| take(p, 0, |k| matches!(k, Kind::Component(c) if c.designator == "U1")), 1, 0),
+    ];
+    for (what, sheet, change, gone, new) in edits {
+        let e = edited(&from, &dir.join("new"), change).unwrap_or_else(|e| panic!("{what}: {e}"));
+        check(what, &e, FILES[sheet], gone, new);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_new_part_has_its_symbol_and_names() {
+    let dir = temp_dir("sch-add");
+    let from = project(&dir.join("old"));
+    for (sheet, name) in [(0, "R1"), (1, "R10")] {
+        let e = edited(&from, &dir.join("new"), |p| {
+            let mut c = part(p, name).clone();
+            c.designator = "R99".into();
+            c.unique_id = String::new();
+            c.attrs.channels.clear();
+            c.placement.at = pt(mm(127.0), mm(50.8));
+            put(p, sheet, Kind::Component(c));
+        }).unwrap();
+        // The sheet's library has its symbol.
+        check(name, &e, FILES[sheet], 0, 1);
+    }
+    // One whose symbol no sheet has.
+    let e = edited(&from, &dir.join("new"), |p| {
+        let mut c = part(p, "R1").clone();
+        c.designator = "X1".into();
+        c.lib_ref = "Odd".into();
+        c.unique_id = String::new();
+        c.symbol.pins[1].number = "7".into();
+        c.placement.at = pt(mm(127.0), mm(50.8));
+        put(p, 0, Kind::Component(c));
+    }).unwrap();
+    assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
+    assert!(e.lines[0].1.len() <= 1 && std::fs::read_to_string(dir.join("new/p.kicad_sch")).unwrap().contains("(symbol \"p:Odd\""));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn kicad_finds_the_nets_that_are_here() {
+    let Some(cli) = kicad_cli() else { return };
+    let dir = temp_dir("sch-cli");
+    let from = project(&dir.join("old"));
+    let e = edited(&from, &dir.join("new"), |p| {
+        let mut c = part(p, "R10").clone();
+        c.designator = "R99".into();
+        c.unique_id = String::new();
+        c.attrs.channels.clear();
+        by(&mut c.placement.at);
+        c.placement.at.x = part(p, "R11").placement.at.x;
+        let from = c.placement.at;
+        put(p, 1, Kind::Component(c));
+        let to = part(p, "R11").placement.at;
+        put(p, 1, Kind::Wire { points: vec![from, to], style: Default::default() });
+    }).unwrap();
+    assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
+    let ours = our_nets(&e.now);
+    assert_eq!(apart(&kicad_nets(&cli, &dir.join("new/p.kicad_sch"), &dir.join("out.net")), &ours), (vec![], vec![]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
