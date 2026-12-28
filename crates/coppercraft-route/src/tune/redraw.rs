@@ -3,20 +3,20 @@
 
 use super::clear::{Planned, Was};
 use super::fit::{gap, sizes};
+use super::lay::{End, Laying, asked};
 use super::old::{beside, near_enough, old_copper, radius, stay};
-use super::pattern::{NEAR, SAME, Straightened, cut, lane_length, no_pattern, straighten};
+use super::pattern::{NEAR, SAME, Straightened, lane_length, no_pattern, straighten};
 use super::search::{Ask, Drawn};
 use super::shape::{Bend, Frame, Pattern};
-use super::{Corners, Path, Piece, Seg, TuneOptions, segs, stretch};
+use super::{Corners, Seg, TuneOptions, segs, stretch};
 use crate::index::Index;
 use crate::pair::least_gap;
 use coppercraft_drc::net_length;
 use coppercraft_geom::{Coord, Point};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId};
-use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
-use coppercraft_model::{Id, Origin};
+use coppercraft_model::pcb::{Board, NetId};
+use coppercraft_model::tuning::{Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
+use coppercraft_model::Id;
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 /// How to draw a pattern again.
 pub struct Redraw {
@@ -86,6 +86,8 @@ pub(super) struct Plan<'a> {
     /// Where the pattern runs, and how far its straight track goes free of joints.
     pub run: (f64, f64),
     pub free: (f64, f64),
+    /// Whether the pattern may go on past the run here.
+    pub grows: bool,
     /// Where the old bumps start and end.
     pub old: Option<(f64, f64)>,
     /// How high the lowest bump may be, if as much as that is asked for.
@@ -107,8 +109,10 @@ fn spread(plans: &mut [Plan], ask: &Ask, need: f64) -> Option<Vec<Option<Drawn>>
     let room: Vec<f64> = plans.iter().map(|p| p.choose(ask, f64::MAX).map_or(0.0, |d| d.gain)).collect();
     let mut out: Vec<Option<Drawn>> = plans.iter().map(|_| None).collect();
     let gain = |out: &[Option<Drawn>]| out.iter().flatten().map(|d| d.gain).sum::<f64>();
-    // Twice, as a piece can have less room once the one before it has its bumps.
-    for again in [false, true] {
+    // Twice, as a piece can have less room once the one before it has its bumps, and then over the
+    // straight track before and after the run.
+    let inside = Ask { grow: false, ways: ask.ways.clone(), ..*ask };
+    for (again, ask) in [(false, &inside), (true, &inside), (true, ask)].into_iter().take(if ask.grow { 3 } else { 2 }) {
         for i in (0..plans.len()).filter(|&i| room[i] > 0.0) {
             let left = need - gain(&out);
             let ask_for = if again {
@@ -184,19 +188,30 @@ fn mm(v: f64) -> String {
     format!("{:.3}mm", v / 1e6)
 }
 
-/// The straight pieces of the run of pattern `t`, taken off the board `flat`.
-fn plans<'a>(board: &Board, (flat, ix): (&'a Board, &'a Index), t: &Tuning, hosts: &[Straightened], (want, meets): (&Redraw, bool)) -> Result<Vec<Plan<'a>>, String> {
+/// The straight pieces of the run of pattern `t`, taken off the board `flat`, and where its ends
+/// are to be when that is asked for.
+fn plans<'a>(board: &Board, (flat, ix): (&'a Board, &'a Index), t: &Tuning, hosts: &[Straightened], (want, meets): (&Redraw, bool)) -> Result<(Vec<Plan<'a>>, [Option<End>; 2]), String> {
     let id = t.id.0;
-    if t.lanes.iter().any(|l| l.base.len() > 1) && want.run.is_some() {
-        return Err(format!("tuning pattern {id} goes round a bend, and its run cannot be moved: delete it (pcb.tuning.delete) and tune the straight track where the bumps are to go"));
+    let mut at = beside(t);
+    let ends = want.run.zip(t.lanes[0].base.first()).map(|(run, s)| asked(&hosts[0].lines, run, s.width as f64));
+    if let Some([a, b]) = ends {
+        at.retain(|p| (a.0..=b.0).contains(&p[0]));
     }
-    let mut was: Vec<_> = t.lanes.iter().map(|l| old_copper(board, l)).collect();
-    let mut out = vec![];
-    for at in beside(t) {
+    // What is left of the run goes along the pieces of the other track in order as well.
+    if ends.is_some() && !at.is_sorted_by(|p, q| p.last() < q.last()) && !at.is_sorted_by(|p, q| p.last() > q.last()) {
+        at.clear();
+    }
+    let mut was: Vec<_> = t.lanes.iter().zip(hosts).map(|(l, h)| old_copper(board, l, &h.leads)).collect();
+    let single = t.lanes.iter().all(|l| l.base.len() == 1);
+    let mut out: Vec<Plan> = vec![];
+    // Why there is no run left, until a piece has some.
+    let mut nothing = None;
+    let count = at.len();
+    for (n, at) in at.iter().enumerate() {
         let mut tracks = vec![];
         for (k, (h, was)) in hosts.iter().zip(&mut was).enumerate() {
             let piece = at[k];
-            let track = *h.pieces.get(piece).ok_or_else(|| no_pattern(board, t.id))?;
+            let track = *h.tracks.get(piece).ok_or_else(|| no_pattern(board, t.id))?;
             let net = flat.items.iter().find(|i| i.id == track).and_then(|i| i.net).ok_or_else(|| format!("tuning pattern {id} is not on a net"))?;
             let s = segs(flat, ix, net).into_iter().find(|s| s.id == track).ok_or_else(|| format!("tuning pattern {id} is not on a copper layer"))?;
             let mate = least_gap(&ix.world, flat, net, s.layer);
@@ -216,33 +231,45 @@ fn plans<'a>(board: &Board, (flat, ix): (&'a Board, &'a Index), t: &Tuning, host
             (a.min(b), a.max(b))
         };
         // Where every track of the pattern has straight copper to work with, and where it runs.
-        let base = t.lanes.iter().zip(&at).map(|(l, i)| along(l.base[*i].a, l.base[*i].b));
+        let base = t.lanes.iter().zip(at).map(|(l, i)| along(l.base[*i].a, l.base[*i].b));
         let own = base.reduce(|x, y| (x.0.min(y.0), x.1.max(y.1))).unwrap_or_default();
-        let asked = want.run.map_or(own, |(a, b)| along(a, b));
+        let from = ends.and_then(|e| e[0].1.filter(|_| e[0].0 == at[0]));
+        let to = ends.and_then(|e| e[1].1.filter(|_| e[1].0 == at[0]));
+        let asked = (from.unwrap_or(own.0), to.unwrap_or(own.1));
         let whole = tracks.iter().map(|t| along(t.s.a, t.s.b)).reduce(|x, y| (x.0.max(y.0), x.1.min(y.1))).unwrap_or_default();
         let partner = tracks.get(1).map(|t| (&t.s, t.net));
         let (free, joints) = stretch(flat, ix, &tracks[0].s, tracks[0].net, partner, whole, (asked.0 + asked.1) / 2.0);
         let run = (asked.0.clamp(free.0, free.1), asked.1.clamp(free.0, free.1));
-        if want.run.is_some() && run.1 - run.0 < tracks[0].s.width as f64 {
+        if run.1 - run.0 >= tracks[0].s.width as f64 {
+            nothing = Some(None);
+        } else if want.run.is_some() && nothing.is_none() {
             let [a, b] = [free.0, free.1].map(|x| frame.world((x, 0.0))).map(|p| format!("[{}, {}]", mm(p.x as f64), mm(p.y as f64)));
             let why = joints.first().map_or(String::new(), |j| format!(", as {}", j.what));
-            return Err(format!("`from` and `to` leave no run on the straight track of tuning pattern {id}, which is free from {a} to {b}{why}: give points on that part, further apart, or delete the pattern (pcb.tuning.delete) and tune the other track"));
+            nothing = Some(Some(format!("`from` and `to` leave no run on the straight track of tuning pattern {id}, which is free from {a} to {b}{why}: give points on that part, further apart, or delete the pattern (pcb.tuning.delete) and tune the other track")));
         }
         // The old bumps: which side they start on, and from where to where.
         let bumps: Vec<(f64, f64)> = tracks[0].was.lines.iter().flat_map(|l| [l.0, l.1]).map(|p| frame.local(p)).filter(|p| p.1.abs() > SAME).collect();
         let now = bumps.first().map_or(1.0, |p| p.1.signum());
         let old = bumps.iter().map(|p| (p.0, p.0)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        let w = tracks[0].s.width as f64;
+        let grows = single || n == 0 && free.0 < run.0 - w || n + 1 == count && free.1 > run.1 + w;
         let sides = want.side.map_or(vec![now, -now], |s| vec![f64::from(s)]);
         let pattern = Pattern::new(&TuneOptions::default(), tracks[0].s.width as f64, 2.0 * tracks[0].off.abs());
         // Lower than half as high as asked is not worth a bump, but in an imported pattern: those
         // have low ones where there is little room.
         let low = if t.origin.is_some() { pattern.least } else { f64::MAX };
-        out.push(Plan { flat, ix, frame, pattern, middle: -tracks[0].off, tracks, run, free, old, low, sides, planned: vec![], trouble: RefCell::default() });
+        out.push(Plan { flat, ix, frame, pattern, middle: -tracks[0].off, tracks, run, free, grows, old, low, sides, planned: vec![], trouble: RefCell::default() });
     }
     if out.is_empty() {
         return Err(format!("the two tracks of tuning pattern {id} do not run side by side, so it cannot be drawn again: turn it into tracks (pcb.tuning.convert), or delete it (pcb.tuning.delete) and tune the pair"));
     }
-    Ok(out)
+    if let Some(Some(why)) = nothing {
+        return Err(why);
+    }
+    let last = out.len() - 1;
+    let end = |e: usize, p: usize, x: f64| ends.map(|a| (p, (a[e].0 == at[p][0] && a[e].1.is_some()).then_some(x)));
+    let ends = [end(0, 0, out[0].run.0), end(1, last, out[last].run.1)];
+    Ok((out, ends))
 }
 
 /// Draw pattern `id` again. Its copper keeps its ids as far as they go; on an error the board is
@@ -276,7 +303,7 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     let mut flat = board.clone();
     let hosts = straighten(&mut flat, id)?;
     let ix = Index::new(&flat);
-    let mut plans = plans(board, (&flat, &ix), t, &hosts, (want, meets))?;
+    let (mut plans, mut ends) = plans(board, (&flat, &ix), t, &hosts, (want, meets))?;
     let first = &plans[0].tracks[0].s;
     let sizes = sizes_of(set, first.width, gap(&flat, &ix, plans[0].tracks[0].net, first.layer));
     let auto = sizes.len() > 1;
@@ -303,7 +330,7 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     };
     // An imported pattern can have tighter corners than ours.
     let tight = if t.origin.is_some() { radius(board, t) } else { f64::MAX };
-    let ask = Ask { ways: ways(set), both: !set.single_side && set.style == TuningStyle::Accordion, grow: t.lanes.iter().all(|l| l.base.len() == 1) && want.run.is_none() && set.clip, uneven: false, all: false };
+    let ask = Ask { ways: ways(set), both: !set.single_side && set.style == TuningStyle::Accordion, grow: want.run.is_none() && set.clip, uneven: false, all: false };
     let sized = sizes.iter().map(|&(amplitude, space)| {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), style: set.style.into(), ..Default::default() };
         let patterns = plans.iter().map(|p| Pattern::new(&opts, p.pattern.w, p.pattern.d)).map(|new| Pattern { least: new.least.min(tight), ..new }).collect();
@@ -329,7 +356,17 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
         (settings.amplitude, settings.space) = (best.iter().flatten().map(|d| d.h).fold(0.0, f64::max).round() as Coord, space);
     }
     let was = board.clone();
-    let next = (0..t.lanes.len()).map(|k| lay(board, &plans, &best, (&t.lanes[k], &hosts[k], k), fresh)).collect();
+    // The ends of a straight pattern go where its bumps do, those round a bend only outwards.
+    let single = t.lanes.iter().all(|l| l.base.len() == 1);
+    let last = plans.len() - 1;
+    if let Some(d) = best[0].as_ref().filter(|d| want.run.is_none() && (single || d.outer.0 < plans[0].run.0 - SAME)) {
+        ends[0] = Some((0, Some(d.outer.0)));
+    }
+    if let Some(d) = best[last].as_ref().filter(|d| want.run.is_none() && (single || d.outer.1 > plans[last].run.1 + SAME)) {
+        ends[1] = Some((last, Some(d.outer.1)));
+    }
+    let laying = Laying { plans: &plans, best: &best, ends };
+    let next = (0..t.lanes.len()).map(|k| laying.lay(board, (&t.lanes[k], &hosts[k], k), fresh)).collect();
     if let Some(x) = board.tunings.iter_mut().find(|x| x.id == id) {
         *x = Tuning { settings, lanes: next, ..t.clone() };
     }
@@ -342,69 +379,4 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     }
     let short = set.target.map_or(0, |t| (t - now).max(0));
     Ok(Redrawn { nets, bumps: best.iter().flatten().map(|d| d.k).sum(), short })
-}
-
-/// Put one net's new copper on the board in place of the old. The straight tracks before and
-/// after are left alone when the pattern still starts and ends where it did, as one round a bend
-/// always does.
-fn lay(board: &mut Board, plans: &[Plan], best: &[Option<Drawn>], (old, host, k): (&Lane, &Straightened, usize), fresh: &mut dyn FnMut() -> Id) -> Lane {
-    let layer = board.lane_on(old).map_or(Layer::Copper(0), |x| x.1);
-    let width = old.base[0].width;
-    let mut used: Vec<Item> = vec![];
-    let (path, base) = match (plans, best) {
-        ([plan], [Some(d)]) if old.base.len() == 1 => {
-            let (path, from, to) = ends(board, plan, d, (old, host, k), layer, &mut used, fresh);
-            (path, vec![Straight { a: from, b: to, width }])
-        }
-        _ => {
-            let drawn = |i: usize| plans.iter().zip(best).find(|(p, _)| p.tracks[k].piece == i).and_then(|(_, d)| Some(d.as_ref()?.paths[k].clone()));
-            let path = old.base.iter().enumerate().flat_map(|(i, s)| drawn(i).unwrap_or_else(|| vec![Piece::Line(s.a, s.b)]));
-            (path.collect(), old.base.clone())
-        }
-    };
-    let net = plans[0].tracks[k].net;
-    // The last id is always new: with that, an edit by hand is told from this.
-    let mut spare = old.members.iter().copied().take(old.members.len().saturating_sub(1).min(path.len().saturating_sub(1)));
-    let mut members = vec![];
-    let gone: HashSet<Id> = old.members.iter().copied().collect();
-    board.items.retain(|i| !gone.contains(&i.id));
-    for p in path {
-        let id = spare.next().unwrap_or_else(&mut *fresh);
-        members.push(id);
-        let kind = match p {
-            Piece::Line(a, b) => Kind::Track { layer, a, b, width },
-            Piece::Arc(arc) => Kind::Arc { layer, arc, width },
-        };
-        used.push(Item { id, origin: None, net: Some(net), kind });
-    }
-    board.items.extend(used.into_iter().map(Into::into));
-    Lane { base, members }
-}
-
-/// The path of lane `k` without the straight track outside the pattern, and where it starts and
-/// ends. When those moved, that straight track is taken off the board and put in `used` anew.
-fn ends(board: &mut Board, plan: &Plan, best: &Drawn, (old, host, k): (&Lane, &Straightened, usize), layer: Layer, used: &mut Vec<Item>, fresh: &mut dyn FnMut() -> Id) -> (Path, Point, Point) {
-    let Track { s, net, off, frame, .. } = &plan.tracks[k];
-    let mut path = best.paths[k].clone();
-    // Its ends in the direction of this track: the other one of a pair may run the other way.
-    let y = plan.middle + off;
-    let ends = [best.outer.0, best.outer.1].map(|x| frame.world((x, y)));
-    let same_way = plan.frame.local(s.a).0 <= plan.frame.local(s.b).0;
-    let [a, b] = if same_way { ends } else { [ends[1], ends[0]] };
-    let from = cut(&mut path, a, true);
-    let to = cut(&mut path, b, false);
-    for (end, at, was, tip) in [(0, from, old.base[0].a, s.a), (1, to, old.base[0].b, s.b)] {
-        if at == was {
-            continue;
-        }
-        let leads = &host.leads[end];
-        let kept: Option<(Id, Option<Origin>)> = leads.first().and_then(|id| board.items.iter().find(|i| i.id == *id)).map(|i| (i.id, i.origin.clone()));
-        board.items.retain(|i| !leads.contains(&i.id));
-        if at.distance(tip) >= SAME {
-            let (id, origin) = kept.unwrap_or_else(|| (fresh(), None));
-            let (a, b) = if end == 0 { (tip, at) } else { (at, tip) };
-            used.push(Item { id, origin, net: Some(*net), kind: Kind::Track { layer, a, b, width: old.base[0].width } });
-        }
-    }
-    (path, from, to)
 }

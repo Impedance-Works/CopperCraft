@@ -273,7 +273,7 @@ impl Plan<'_> {
 
     /// More than bumps of the full height next to each other could add.
     pub(super) fn bound(&self, ask: &Ask) -> f64 {
-        let zone = if ask.grow { self.free } else { self.run };
+        let zone = if ask.grow && self.grows { self.free } else { self.run };
         let most = |both: bool, bend: Bend| {
             let p = Pattern { both, ..self.pattern };
             match p.fit(zone.1 - zone.0 - 2.0 * p.inset(bend, 0.0) + 1.0) {
@@ -354,7 +354,7 @@ impl Plan<'_> {
                 break;
             }
             for &side in &self.sides {
-                for grow in [false, true].into_iter().take(1 + usize::from(ask.grow)) {
+                for grow in [false, true].into_iter().take(1 + usize::from(ask.grow && self.grows)) {
                     for both in [true, false].into_iter().skip(usize::from(!ask.both)) {
                         for bend in ask.ways.iter().copied().filter(|b| (b.corners != own) == other) {
                             // Other corners only come in when these can do it all, or nothing did.
@@ -381,7 +381,7 @@ impl Plan<'_> {
     /// `best`, or bumps of different heights when they add more.
     fn squeeze(&self, ask: &Ask, need: f64, mut best: Option<Drawn>) -> Option<Drawn> {
         let own = ask.ways.first()?.corners;
-        for grow in [false, true].into_iter().take(1 + usize::from(ask.grow)) {
+        for grow in [false, true].into_iter().take(1 + usize::from(ask.grow && self.grows)) {
             for both in [true, false].into_iter().skip(usize::from(!ask.both)) {
                 // The corners asked for, and the smallest of their kind.
                 let mut bends: Vec<Bend> = ask.ways.iter().copied().filter(|b| b.corners == own).collect();

@@ -8,10 +8,10 @@ use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningCorners, TuningSet
 use coppercraft_model::{Id, Origin};
 use serde_json::json;
 
-type At = (f64, f64);
+pub type At = (f64, f64);
 
 /// Tracks of `net` through `path` between two pads, as a pattern's lane whose straight run was `base`.
-fn lane(s: &mut Session, net: &str, path: &[At], base: &[At]) -> Lane {
+pub fn lane(s: &mut Session, net: &str, path: &[At], base: &[At]) -> Lane {
     for (n, p) in [("a", path[0]), ("b", path[path.len() - 1])] {
         pad(s, n, net, p.0, p.1);
     }
@@ -21,7 +21,7 @@ fn lane(s: &mut Session, net: &str, path: &[At], base: &[At]) -> Lane {
 }
 
 /// Keep the lanes as an imported pattern with bumps of 1 mm that stand `space` apart.
-fn import(s: &mut Session, lanes: Vec<Lane>, target: i64, space: i64) -> u64 {
+pub fn import(s: &mut Session, lanes: Vec<Lane>, target: i64, space: i64) -> u64 {
     let id = s.project.new_id();
     let settings = TuningSettings { amplitude: MM, space, target: Some(target), corners: TuningCorners::Square, single_side: false, tolerance: 0, ..Default::default() };
     let origin = Some(Origin { file: "B.PcbDoc".into(), stream: "SmartUnions".into(), index: 0 });
@@ -30,7 +30,7 @@ fn import(s: &mut Session, lanes: Vec<Lane>, target: i64, space: i64) -> u64 {
 }
 
 /// 20 mm round a corner, with one bump that makes it 22 mm.
-fn bent(target: i64) -> (Session, u64) {
+pub fn bent(target: i64) -> (Session, u64) {
     let mut s = session();
     let l = lane(&mut s, "A", &[(0.0, 0.0), (3.0, 0.0), (3.0, 1.0), (4.0, 1.0), (4.0, 0.0), (10.0, 0.0), (10.0, 10.0)], &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
     let id = import(&mut s, vec![l], target, 400_000);
@@ -38,14 +38,14 @@ fn bent(target: i64) -> (Session, u64) {
 }
 
 /// Run `pcb.tuning.set` and give the new length and what is missing.
-fn set(s: &mut Session, id: u64, mut ask: serde_json::Value) -> (i64, i64) {
+pub fn set(s: &mut Session, id: u64, mut ask: serde_json::Value) -> (i64, i64) {
     ask["id"] = json!(id);
     let r = s.run("pcb.tuning.set", ask).unwrap();
     joined(board(s), id);
     (r["pattern"]["length"].as_i64().unwrap(), r["short"].as_i64().unwrap())
 }
 
-fn near(a: i64, b: i64) -> bool {
+pub fn near(a: i64, b: i64) -> bool {
     (a - b).abs() < 1000
 }
 
@@ -61,8 +61,6 @@ fn a_pattern_round_a_bend_gets_bumps_on_each_part() {
     let off = |f: fn(i64, i64) -> bool| t.members().filter_map(|m| b.items.iter().find(|i| i.id == m)).filter_map(|i| coppercraft_model::tuning::ends(&i.kind)).any(|(p, _)| f(p.x, p.y));
     assert!(off(|x, y| x < 9 * MM && y.abs() > 100_000), "bumps before the bend");
     assert!(off(|x, y| y > 2 * MM && (x - 10 * MM).abs() > 100_000), "bumps after the bend");
-    let e = s.run("pcb.tuning.set", json!({"id": id, "from": ["1mm", 0]})).unwrap_err().to_string();
-    assert!(e.contains("round a bend"), "{e}");
 }
 
 #[test]

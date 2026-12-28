@@ -3,6 +3,7 @@
 
 mod clear;
 mod fit;
+mod lay;
 mod old;
 pub mod pattern;
 mod redraw;

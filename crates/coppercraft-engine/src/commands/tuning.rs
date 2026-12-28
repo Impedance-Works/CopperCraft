@@ -96,12 +96,13 @@ fn describe(b: &pcb::Board, t: &Tuning) -> Value {
     let mut v = serde_json::to_value(&t.settings).unwrap_or_default();
     let r = b.tuning_bounds(t);
     let run = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b)));
+    let bends: Vec<_> = t.lanes.first().map(|l| l.base.iter().skip(1).map(|s| [s.a.x, s.a.y]).collect()).unwrap_or_default();
     let layer = t.lanes.first().and_then(|l| b.lane_on(l)).map(|x| super::nettools::layer_label(b, x.1));
     let short = t.settings.target.map(|x| x - length);
     let more = json!({
         "id": t.id.0, "layer": layer, "nets": nets, "length": length, "difference": short.map(|x| -x), "short": short.map(|x| x.max(0)),
         "on_target": short.map(|x| x.abs() <= t.settings.tolerance.max(1_000)),
-        "from": run.map(|r| [r.0.x, r.0.y]), "to": run.map(|r| [r.1.x, r.1.y]), "bounds": [[r.min.x, r.min.y], [r.max.x, r.max.y]],
+        "from": run.map(|r| [r.0.x, r.0.y]), "to": run.map(|r| [r.1.x, r.1.y]), "bends": bends, "bounds": [[r.min.x, r.min.y], [r.max.x, r.max.y]],
         "items": t.members().map(|m| m.0).collect::<Vec<_>>(),
     });
     if let (Some(v), Value::Object(more)) = (v.as_object_mut(), more) {
@@ -110,7 +111,7 @@ fn describe(b: &pcb::Board, t: &Tuning) -> Value {
     v
 }
 
-cmd!(TUNING_LIST, "pcb.tuning.list", "List Length Tuning Patterns", "The length tuning patterns on the board (groups of bumps that make a net longer, placed here or read from an Altium file). Each has its `id`, settings, the `items` it is made of, and each net's `length` against the `target`: `difference` is how much longer than the target it is (below 0: shorter), `short` how much is still missing. `size` is \"auto\" when the amplitude and space are worked out to reach the target. Lengths are in nanometres.", edits: false, effect: Reads,
+cmd!(TUNING_LIST, "pcb.tuning.list", "List Length Tuning Patterns", "The length tuning patterns on the board (groups of bumps that make a net longer, placed here or read from an Altium file). Each has its `id`, settings, the `items` it is made of, and each net's `length` against the `target`: `difference` is how much longer than the target it is (below 0: shorter), `short` how much is still missing. The bumps run `from` one point `to` another, round the corners in `bends` if there are any. `size` is \"auto\" when the amplitude and space are worked out to reach the target. Lengths are in nanometres.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: Pick = params("pcb.tuning.list", v)?;
@@ -258,7 +259,7 @@ fn one(s: &Session, board: usize, id: Option<u64>) -> Result<Tuning> {
     board_ref(s, board)?.tuning(id).cloned().ok_or_else(|| Error::Refused("the pattern is gone".into()))
 }
 
-cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". With `size` \"auto\" (as new patterns have) the amplitude, space and number of bumps are worked out to reach the target, again at each change made here. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets it to \"manual\". `corners` is \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
+cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". With `size` \"auto\" (as new patterns have) the amplitude, space and number of bumps are worked out to reach the target, again at each change made here. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets it to \"manual\". `corners` is \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
     example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
     run: |s, v| {
         let a: SetArgs = params("pcb.tuning.set", v)?;
@@ -311,13 +312,13 @@ fn straighten(b: &mut pcb::Board, ids: &[Id], refill: bool) -> Result<Value> {
     let was = b.clone();
     let mut tracks = vec![];
     for id in ids {
-        tracks.extend(pattern::straighten(b, *id).map_err(Error::Refused)?.into_iter().map(|x| x.track.0));
+        tracks.extend(pattern::straighten(b, *id).map_err(Error::Refused)?.into_iter().flat_map(|x| x.tracks).map(|t| t.0));
     }
     let pours = repour_crossed(b, &was, refill)?;
     Ok(json!({"tracks": tracks, "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-cmd!(TUNING_DELETE, "pcb.tuning.delete", "Delete Pattern", "Delete length tuning patterns (`id`, `ids` or the selection): the bumps go and one straight track takes their place, so the net stays connected at the length it had before tuning. `tracks` in the result are the straight tracks.", edits: true,
+cmd!(TUNING_DELETE, "pcb.tuning.delete", "Delete Pattern", "Delete length tuning patterns (`id`, `ids` or the selection): the bumps go and one straight track takes their place (one for each part of a run that goes round a bend), so the net stays connected at the length it had before tuning. `tracks` in the result are the straight tracks.", edits: true,
     example: json!({"board": 0, "id": 40}),
     run: |s, v| {
         let a: Pick = params("pcb.tuning.delete", v)?;

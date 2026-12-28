@@ -426,8 +426,8 @@ A project imported by an older version keeps the pin's own name: import it again
    has a shorter way round beside the bumps. `pcb.tuning.delete {"id": 40}` puts the straight track
    back; `pcb.tuning.convert {"id": 40}` leaves plain tracks. Do not move, cut, delete or reroute one of its tracks on its
    own: the copper stays as you left it, but the pattern becomes plain tracks (`tuning_patterns` in that result says so).
-   Patterns of an Altium or KiCad board come in with it (`manual`) and work the same: round a bend, each straight
-   part gets bumps, but `from`/`to` cannot move those. One that came in short of its target keeps its length until you change its `target`,
+   Patterns of an Altium or KiCad board come in with it (`manual`) and work the same: round a bend (`bends` in the
+   list has the corners), each straight part gets bumps, and `from`/`to` may be on any part: what is outside them becomes plain track. One that came in short of its target keeps its length until you change its `target`,
    `amplitude` or `space` (`short` says what is missing). One that no longer fits its copper is plain tracks (`warnings` of the import says so). Once
    changed here, a pattern goes back into the Altium file as plain tracks with the same copper; `export.kicad` always writes plain tracks.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`

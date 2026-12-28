@@ -8,7 +8,7 @@ use crate::index::Index;
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::pcb::{Board, Item, Kind};
-use coppercraft_model::tuning::{Lane, Straight, TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
+use coppercraft_model::tuning::{Lane, Straight, TargetFrom, ends, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
 use coppercraft_model::Id;
 use std::collections::HashSet;
 
@@ -132,17 +132,17 @@ fn height(path: &[Piece]) -> Coord {
 
 /// What [`straighten`] did for one net.
 pub struct Straightened {
-    /// The straight track, the first piece of it when the pattern went round a bend.
-    pub track: Id,
-    /// All its pieces.
-    pub(super) pieces: Vec<Id>,
+    /// The straight track, one for each piece when the pattern went round a bend.
+    pub tracks: Vec<Id>,
+    /// Where each of them runs.
+    pub(super) lines: Vec<(Point, Point)>,
     /// Tracks in line with it that became part of it, nearest first, before and after.
     pub(super) leads: [Vec<Id>; 2],
 }
 
-/// Take pattern `id` off the board and put back the straight run it replaced, as one track with
-/// the straight copper it continues (up to the next corner, joint or change of width). It has the
-/// id of the copper before the pattern, which is the track that was tuned.
+/// Take pattern `id` off the board and put back the straight run it replaced, as one track (one
+/// for each piece round a bend) with the straight copper it continues, up to the next corner,
+/// joint or change of width. It has the id of that copper, which is the track that was tuned.
 pub fn straighten(board: &mut Board, id: Id) -> Result<Vec<Straightened>, String> {
     let k = board.tunings.iter().position(|t| t.id == id).ok_or_else(|| no_pattern(board, id))?;
     let t = board.tunings.remove(k);
@@ -160,25 +160,31 @@ pub fn straighten(board: &mut Board, id: Id) -> Result<Vec<Straightened>, String
     let ix = Index::new(board);
     let mut gone = HashSet::new();
     let mut out = vec![];
-    for (lane, ids) in t.lanes.iter().zip(laid) {
-        let mut track = *ids.first().ok_or_else(|| format!("tuning pattern {} does not say what track it replaced: turn it into tracks (pcb.tuning.convert)", id.0))?;
+    for ids in laid {
+        let last = ids.len().checked_sub(1).ok_or_else(|| format!("tuning pattern {} does not say what track it replaced: turn it into tracks (pcb.tuning.convert)", id.0))?;
         let mut leads = [vec![], vec![]];
-        if lane.base.len() == 1 && let Some(at) = board.items.iter().position(|i| i.id == track) {
-            for (end, lead) in leads.iter_mut().enumerate() {
-                while let Some(j) = in_line(board, &ix, at, end, &gone) {
-                    gone.insert(j);
-                    lead.push(j);
-                }
-            }
-            if let Some(&j) = leads.iter().flatten().next() {
-                track = board.items[j].id;
-                let origin = board.items[j].origin.clone();
-                let laid = &mut board.items[at];
-                (laid.id, laid.origin) = (track, origin);
+        let mut at = vec![];
+        for id in &ids {
+            at.push(board.items.iter().position(|i| i.id == *id).ok_or_else(|| no_pattern(board, *id))?);
+        }
+        for (end, lead) in leads.iter_mut().enumerate() {
+            let at = at[if end == 0 { 0 } else { last }];
+            while let Some(j) = in_line(board, &ix, at, end, &gone) {
+                gone.insert(j);
+                lead.push(j);
             }
         }
-        let pieces = std::iter::once(track).chain(ids.into_iter().skip(1)).collect();
-        out.push(Straightened { track, pieces, leads: leads.map(|l| l.into_iter().map(|j| board.items[j].id).collect()) });
+        // From the far end first, so that the track before a pattern of one piece gives the id.
+        for (end, lead) in leads.iter().enumerate().rev() {
+            if let Some(&j) = lead.first() {
+                let (id, origin) = (board.items[j].id, board.items[j].origin.clone());
+                let laid = &mut board.items[at[if end == 0 { 0 } else { last }]];
+                (laid.id, laid.origin) = (id, origin);
+            }
+        }
+        let tracks = at.iter().map(|&i| board.items[i].id).collect();
+        let lines = at.iter().filter_map(|&i| ends(&board.items[i].kind)).collect();
+        out.push(Straightened { tracks, lines, leads: leads.map(|l| l.into_iter().map(|j| board.items[j].id).collect()) });
     }
     let mut at = 0;
     board.items.retain(|_| {

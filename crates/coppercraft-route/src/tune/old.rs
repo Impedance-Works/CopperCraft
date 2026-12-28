@@ -7,6 +7,7 @@ use super::redraw::{Redraw, Redrawn};
 use super::shape::Frame;
 use coppercraft_drc::net_length;
 use coppercraft_geom::{Coord, Point};
+use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind};
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings, TuningSize};
 
@@ -34,8 +35,9 @@ pub(super) fn stay(board: &mut Board, t: &Tuning, want: &Redraw) -> Option<Redra
     Some(Redrawn { nets, bumps: 0, short: new.target.map_or(0, |x| (x - length).max(0)) })
 }
 
-/// The copper of a lane as lines, on the piece of its base each is nearest to.
-pub(super) fn old_copper(board: &Board, lane: &Lane) -> Vec<Vec<(Point, Point)>> {
+/// The copper of a lane as lines, on the piece of its base each is nearest to, with the tracks
+/// that lead to it and on from it.
+pub(super) fn old_copper(board: &Board, lane: &Lane, leads: &[Vec<Id>; 2]) -> Vec<Vec<(Point, Point)>> {
     let mut out = vec![vec![]; lane.base.len()];
     let away = |s: &Straight, p: Point| {
         let f = Frame::new(s.a, s.b);
@@ -53,6 +55,12 @@ pub(super) fn old_copper(board: &Board, lane: &Lane) -> Vec<Vec<(Point, Point)>>
             if let Some((k, _)) = lane.base.iter().map(far).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) {
                 out[k].push(l);
             }
+        }
+    }
+    for (end, id) in leads.iter().enumerate().flat_map(|(e, l)| l.iter().map(move |id| (e, id))) {
+        let at = if end == 0 { 0 } else { out.len() - 1 };
+        if let Some(Kind::Track { a, b, .. }) = board.items.iter().find(|i| i.id == *id).map(|i| &i.kind) {
+            out[at].push((*a, *b));
         }
     }
     out
