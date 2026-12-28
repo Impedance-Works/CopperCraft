@@ -86,8 +86,7 @@ fn a_waiver_saved_with_the_old_name_still_holds() {
 }
 
 /// A rule scoped with the old name, as 0.2.2 saved it, stays as written and checks as it does with the
-/// new one. That the query matches the layer by either name is tested in coppercraft-rules: the
-/// checker gives a silkscreen object no layer name, so no `OnLayer` scope picks one there.
+/// new one, and only on that side of the board.
 #[test]
 fn a_rule_saved_with_the_old_name_gives_the_same_check() {
     let found = |scope: &str| {
@@ -104,7 +103,10 @@ fn a_rule_saved_with_the_old_name_gives_the_same_check() {
     let old = found("OnLayer('Top Overlay')");
     assert_eq!(old, found("OnLayer('Top Silkscreen')"));
     assert_eq!(old, found("OnLayer('TopOverlay')"));
-    assert!(old.to_string().contains("silk_to_silk"), "{old}");
+    assert!(old.to_string().contains("Ink"), "{old}");
+    for other in ["OnLayer('Bottom Silkscreen')", "OnLayer('Bottom Overlay')", "OnLayer('Top Layer')"] {
+        assert!(!found(other).to_string().contains("Ink"), "{other}");
+    }
 }
 
 /// Altium's files keep Altium's name.
