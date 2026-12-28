@@ -7,17 +7,11 @@ mod common;
 use common::*;
 use coppercraft_kicad::compare::{What, compare};
 use std::collections::BTreeSet;
-use std::io::Write;
-
-/// Written past the test harness, which keeps what `eprintln!` says to itself.
-fn say(text: &str) {
-    let _ = writeln!(std::io::stderr(), "{text}");
-}
 
 #[test]
 fn nets_check_compare_and_gerbers_through_kicad() {
     let Some(cli) = kicad_cli() else {
-        say("\nSKIPPED nets_check_compare_and_gerbers_through_kicad: kicad-cli is not installed, so nothing was checked in KiCad");
+        coppercraft_skips::skip("nets_check_compare_and_gerbers_through_kicad", "kicad-cli");
         return;
     };
     for (name, script) in [("led-board", include_str!("../../../examples/led-board/design.json")), ("usb-4layer", include_str!("../../../examples/usb-4layer/design.json"))] {
@@ -60,5 +54,5 @@ fn nets_check_compare_and_gerbers_through_kicad() {
         assert_eq!(copper, project.boards[0].stack.copper_count(), "{name}: copper Gerbers");
         std::fs::remove_dir_all(&dir).ok();
     }
-    say("\nchecked in KiCad: nets, design check, compare and Gerbers");
+    eprintln!("\nchecked in KiCad: nets, design check, compare and Gerbers");
 }

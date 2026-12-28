@@ -165,7 +165,7 @@ mod tests {
     /// `kind` as a part's item.
     fn in_part(imported: bool, kind: Kind) -> String {
         let frame = Frame::placed(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
-        footprint_items(&map(imported), &frame, None, &[item(kind).into()], "s", &|_| vec![]).0.iter().map(|n| n.to_text()).collect()
+        footprint_items(&map(imported), &frame, None, &[item(kind)], "s", &|_| vec![]).0.iter().map(|n| n.to_text()).collect()
     }
 
     fn pad(paste: Option<i64>) -> Pad {

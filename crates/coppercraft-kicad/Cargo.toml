@@ -20,6 +20,7 @@ thiserror.workspace = true
 coppercraft-engine = { path = "../coppercraft-engine" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-skips = { path = "../coppercraft-skips" }
 
 [lints]
 workspace = true

@@ -55,7 +55,11 @@ fn checked(p: &Project, tag: &str) -> (String, Vec<String>) {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let text = std::fs::read_to_string(&files.boards[0]).unwrap();
-    let found = kicad_cli().map(|cli| {
+    let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip(&format!("drc_findings {tag}: the check in KiCad"), "kicad-cli");
+    }
+    let found = cli.map(|cli| {
         let report = dir.join("drc.json");
         let o = run(&cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
         let json = std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{}", out_text(&o)));
