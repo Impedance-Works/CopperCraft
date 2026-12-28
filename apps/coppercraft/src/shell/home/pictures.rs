@@ -1,6 +1,7 @@
 //! The pictures on Home. One is drawn in the background after a project is saved or opened and
-//! kept as a PNG in the app data folder, named by a hash of the project's path. Home only reads
-//! those files, on a thread of its own: it never opens or draws a design.
+//! kept as a PNG in the app data folder, named by a hash of the project's path. Home reads those
+//! files on a thread of its own, and has the ones that are missing or older than their project
+//! made in the background too, one project at a time.
 
 use coppercraft_model::Project;
 use egui::{ColorImage, TextureHandle, TextureOptions};
@@ -10,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::SystemTime;
 
-/// The most a kept picture measures: twice a card, for sharp high-DPI screens.
-const WIDTH: u32 = 640;
-const HEIGHT: u32 = 320;
+/// The most a kept picture measures: over twice a card, for sharp high-DPI screens.
+const WIDTH: u32 = 960;
+const HEIGHT: u32 = 480;
+
+pub(super) const NO_FOLDER: &str = "Folder not found";
 
 /// What Home knows about one project once its files were looked at.
 pub(super) struct Card {
@@ -22,11 +26,14 @@ pub(super) struct Card {
     pub texture: Option<TextureHandle>,
     /// A board cut out of its background, to be shown whole; a sheet fills the card instead.
     pub cutout: bool,
+    /// Its picture is being made.
+    pub making: bool,
 }
 
 /// What the threads tell Home.
 enum News {
-    Read(PathBuf, Option<&'static str>, Option<ColorImage>),
+    /// What is missing, the picture, and whether to make a new one.
+    Read(PathBuf, Option<&'static str>, Option<ColorImage>, bool),
     /// Its file changed. Only the path: nothing drains this while Home is not shown.
     Drawn(PathBuf),
 }
@@ -35,6 +42,8 @@ enum News {
 /// drawn cannot come back after it was removed.
 enum Job {
     Draw(PathBuf, Box<Project>),
+    /// Draw the project as it is on the disk.
+    Make(PathBuf),
     Remove(PathBuf),
     /// Delete every picture but these projects'.
     Keep(Vec<PathBuf>),
@@ -50,7 +59,7 @@ pub(super) struct Pictures {
     cards: HashMap<PathBuf, Card>,
     asked: HashSet<PathBuf>,
     /// Pictures asked for and not here yet.
-    waiting: usize,
+    pub(super) waiting: usize,
     /// The pass Home last drew in: after a gap the files are looked at again.
     pass: u64,
     /// How many designs were drawn.
@@ -105,8 +114,8 @@ impl Pictures {
         self.pass = pass;
         while let Ok(news) = self.rx.try_recv() {
             self.waiting = self.waiting.saturating_sub(1);
-            let (path, missing, image) = match news {
-                News::Read(path, missing, image) => (path, missing, image),
+            let (path, missing, image, making) = match news {
+                News::Read(path, missing, image, make) => (path, missing, image, make),
                 News::Drawn(path) => {
                     self.asked.remove(&path);
                     continue;
@@ -115,7 +124,11 @@ impl Pictures {
             let cutout = image.as_ref().is_some_and(|i| i.pixels.first().is_some_and(|p| p.a() < 255));
             let options = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
             let texture = image.map(|i| ctx.load_texture("home-project", i, options));
-            self.cards.insert(path, Card { missing, texture, cutout });
+            if making {
+                self.waiting += 1;
+                self.send(Job::Make(path.clone()));
+            }
+            self.cards.insert(path, Card { missing, texture, cutout, making });
         }
         let new: Vec<PathBuf> = paths.iter().filter(|p| !self.asked.contains(*p)).cloned().collect();
         if !new.is_empty() {
@@ -125,8 +138,9 @@ impl Pictures {
             std::thread::spawn(move || {
                 for path in new {
                     let image = dir.as_ref().and_then(|d| image::open(file(d, &path)).ok()).map(|i| color(&i.to_rgba8()));
-                    let missing = (!path.exists()).then(|| if path.parent().is_some_and(Path::is_dir) { "File not found" } else { "Folder not found" });
-                    let _ = tx.send(News::Read(path, missing, image));
+                    let missing = (!path.exists()).then(|| if path.parent().is_some_and(Path::is_dir) { "File not found" } else { NO_FOLDER });
+                    let make = missing.is_none() && dir.as_ref().is_some_and(|d| stale(&file(d, &path), &path));
+                    let _ = tx.send(News::Read(path, missing, image, make));
                 }
             });
         }
@@ -160,6 +174,45 @@ fn color(image: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw())
 }
 
+/// Kept in place of a picture that is not there yet: a byte for each try, as one can be cut short by
+/// closing the app. This many mean there is none to make: a project that stops the app is not tried
+/// forever.
+const GIVEN_UP: usize = 4;
+
+/// How many tries are noted at `at`; a picture is far longer than [`GIVEN_UP`].
+fn tries(at: &Path) -> usize {
+    std::fs::metadata(at).map_or(0, |m| m.len() as usize)
+}
+
+/// When the files of the project at `path` last changed.
+fn changed(path: &Path) -> Option<SystemTime> {
+    let at = |f: PathBuf| f.metadata().and_then(|m| m.modified()).ok();
+    std::iter::once(path.to_path_buf()).chain(coppercraft_model::file::own_files(path)).filter_map(at).max()
+}
+
+/// Whether the picture `at` is missing or older than the files of the project at `path`.
+fn stale(at: &Path, path: &Path) -> bool {
+    let Ok(kept) = std::fs::metadata(at) else { return true };
+    tries(at) < GIVEN_UP || kept.modified().is_ok_and(|drawn| changed(path).is_some_and(|c| c > drawn))
+}
+
+/// Date the picture `at` no older than its project, whose files a wrong clock may have dated in the
+/// future: it would be made again and again.
+fn date(at: &Path, path: &Path) {
+    let now = SystemTime::now();
+    let _ = std::fs::File::options().append(true).open(at).and_then(|f| f.set_modified(changed(path).map_or(now, |c| c.max(now))));
+}
+
+/// Before the picture `at` is made: note the try, and leave a picture that is there as it is.
+fn note_try(at: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(at.parent().unwrap_or(Path::new(".")))?;
+    let mut f = std::fs::File::options().create(true).append(true).open(at)?;
+    if tries(at) < GIVEN_UP {
+        std::io::Write::write_all(&mut f, b"x")?;
+    }
+    f.set_modified(SystemTime::now())
+}
+
 /// Whether a file in the pictures folder is one [`file`] or [`save`] names.
 fn ours(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -177,6 +230,19 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
                 let to = file(dir, &path);
                 if image.is_none_or(|i| save(&to, &i).is_err()) {
                     let _ = std::fs::remove_file(&to);
+                }
+                let _ = tx.send(News::Drawn(path));
+            }
+            Job::Make(path) => {
+                let to = file(dir, &path);
+                // A save may have drawn it since Home looked.
+                if stale(&to, &path) && note_try(&to).is_ok() {
+                    drawn.fetch_add(1, Ordering::SeqCst);
+                    let image = std::panic::catch_unwind(|| picture(&coppercraft_model::file::open(&path).ok()?)).ok().flatten();
+                    if image.is_none_or(|i| save(&to, &i).is_err()) && tries(&to) < GIVEN_UP {
+                        let _ = std::fs::write(&to, [b'x'; GIVEN_UP]);
+                    }
+                    date(&to, &path);
                 }
                 let _ = tx.send(News::Drawn(path));
             }
@@ -220,20 +286,21 @@ fn picture(project: &Project) -> Option<RgbaImage> {
     Some(image.resize_to_fill(WIDTH, HEIGHT, image::imageops::FilterType::Triangle).to_rgba8())
 }
 
-/// Cut to what is drawn, and made to fit [`WIDTH`] by [`HEIGHT`].
-fn trimmed(image: &RgbaImage) -> Option<RgbaImage> {
+/// Cut to what is drawn.
+pub(super) fn cropped(image: &RgbaImage) -> Option<RgbaImage> {
     let (mut x0, mut y0, mut x1, mut y1) = (image.width(), image.height(), 0, 0);
     for (x, y, p) in image.enumerate_pixels() {
         if p.0[3] > 8 {
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
         }
     }
-    if x1 <= x0 {
-        return None;
-    }
+    (x1 > x0).then(|| image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image())
+}
+
+/// Cut to what is drawn, and made to fit [`WIDTH`] by [`HEIGHT`].
+fn trimmed(image: &RgbaImage) -> Option<RgbaImage> {
     // A clear pixel around it marks it as cut out, however tightly the board fits.
-    let cut = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
-    let small = image::DynamicImage::ImageRgba8(cut).resize(WIDTH - 2, HEIGHT - 2, image::imageops::FilterType::Triangle).to_rgba8();
+    let small = image::DynamicImage::ImageRgba8(cropped(image)?).resize(WIDTH - 2, HEIGHT - 2, image::imageops::FilterType::Triangle).to_rgba8();
     let mut out = RgbaImage::new(small.width() + 2, small.height() + 2);
     image::imageops::replace(&mut out, &small, 1, 1);
     Some(out)

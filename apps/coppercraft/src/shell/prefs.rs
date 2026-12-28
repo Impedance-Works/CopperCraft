@@ -172,6 +172,25 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| s.visuals.faint_bg_color = s.visuals.panel_fill.lerp_to_gamma(s.visuals.faint_bg_color, 0.4));
 }
 
+/// The family of Home's titles.
+const TITLE_FAMILY: &str = "title";
+
+/// The app's faces: egui's own, with the kit's weights, and Archivo for titles.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = solidcraft_ui_kit::type_face::with_weight_families(egui::FontDefinitions::default());
+    let archivo = egui::FontData::from_static(include_bytes!("../../assets/brand/Archivo-SemiBold.ttf"));
+    fonts.font_data.insert(TITLE_FAMILY.into(), std::sync::Arc::new(archivo));
+    let mut faces = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    faces.insert(0, TITLE_FAMILY.into());
+    fonts.families.insert(egui::FontFamily::Name(TITLE_FAMILY.into()), faces);
+    ctx.set_fonts(fonts);
+}
+
+/// The face of titles, or the regular one until [`install_fonts`] has taken effect.
+pub fn title_font(ctx: &egui::Context, size: f32) -> egui::FontId {
+    super::eco::view::bound(ctx, egui::FontId::new(size, egui::FontFamily::Name(TITLE_FAMILY.into())))
+}
+
 /// The preferences in use (loaded from app data on first use).
 pub fn get() -> Prefs {
     if cfg!(test) {

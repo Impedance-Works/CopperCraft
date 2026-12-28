@@ -553,6 +553,7 @@ impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         ctx.add_plugin(view::budget::Guard::default());
         solidcraft_theme::set_dark(prefs::get().dark);
+        prefs::install_fonts(ctx);
         prefs::apply_theme(ctx);
         icons::install();
         kit_text::install();

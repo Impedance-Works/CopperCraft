@@ -146,8 +146,12 @@ pub(in crate::shell) fn bold(ui: &Ui, size: f32) -> FontId {
 }
 
 pub(in crate::shell) fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
-    let font = semibold(size);
-    if ctx.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(size) }
+    bound(ctx, semibold(size))
+}
+
+/// `font`, or the regular face where its family is not installed.
+pub(in crate::shell) fn bound(ctx: &egui::Context, font: FontId) -> FontId {
+    if ctx.fonts(|f| f.definitions().families.contains_key(&font.family)) { font } else { FontId::proportional(font.size) }
 }
 
 /// One warning in full; true when its button was pressed.

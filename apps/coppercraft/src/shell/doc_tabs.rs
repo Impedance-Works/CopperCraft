@@ -343,7 +343,9 @@ impl Shell {
                 let here: Vec<usize> = (0..self.docs.len()).filter(|&i| !self.is_out(i)).collect();
                 self.doc_tabs_row(ui, &here, main, fill, &mut act);
             }
-            self.variant_combo(ui);
+            if !self.home.active {
+                self.variant_combo(ui);
+            }
         });
         if let Some(act) = act {
             let ctx = ui.ctx().clone();

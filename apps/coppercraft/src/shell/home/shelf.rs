@@ -15,16 +15,19 @@ impl Shell {
             ui.add_space(margin);
             column(ui, width, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(RichText::new("Make your first board").font(title_font(ui, 32.0)).color(t.text));
+                ui.label(RichText::new("Get started with CopperCraft").font(title_font(ui, 32.0)).color(t.text));
                 ui.label(RichText::new("Start with an empty project, or open a finished board and look around.").size(16.0).color(t.file_dim));
                 ui.add_space(10.0);
                 let cols = if width >= 1150.0 { 4 } else if width >= 560.0 { 2 } else { 1 };
-                let w = (width - 12.0 * (cols - 1) as f32) / cols as f32;
+                // The main one is a little wider when all are in one row.
+                let more = if cols == 4 { 0.15 } else { 0.0 };
+                let w = (width - 12.0 * (cols - 1) as f32) / (cols as f32 + more);
                 for (row, part) in STARTS.chunks(cols).enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         for (i, s) in part.iter().enumerate() {
-                            if start_tile(ui, s, row == 0 && i == 0, vec2(w, 72.0)) {
+                            let main = row == 0 && i == 0;
+                            if start_tile(ui, s, main, vec2(if main { w * (1.0 + more) } else { w }, 72.0)) {
                                 act = Some((s.act)());
                             }
                         }
@@ -46,7 +49,6 @@ impl Shell {
                 if let Some(side) = side {
                     column(ui, side, |ui| {
                         act = act.take().or(shell.home_news(ui, side));
-                        version_line(ui);
                     });
                 }
             });
@@ -56,7 +58,6 @@ impl Shell {
                     ui.add_space(margin);
                     column(ui, width, |ui| {
                         act = act.take().or(shell.home_news(ui, width));
-                        version_line(ui);
                     });
                 });
             }
@@ -72,13 +73,14 @@ impl Shell {
         let mut act = None;
         let full = ui.available_width();
         let col = (full - 2.0 * margin - gap * (FEATURED.len() - 1) as f32) / FEATURED.len() as f32;
-        let art = (col * 0.55).clamp(120.0, 290.0);
+        let art = (col * 0.5).clamp(120.0, 290.0);
         // The button goes under the words when they have no room beside it.
         let stacked = col < 380.0;
         let (top, caption) = (art + 44.0, if stacked { 118.0 } else { 80.0 });
         let (r, _) = ui.allocate_exact_size(vec2(full, top + caption), Sense::hover());
         let ledge = r.top() + top;
         let p = ui.painter();
+        p.rect_filled(r, 0.0, t.file_background.lerp_to_gamma(Color32::BLACK, if ui.visuals().dark_mode { 0.2 } else { 0.04 }));
         // One mesh for the dots: there are over a thousand.
         let mut dots = egui::Mesh::default();
         let mut y = r.top() + 10.0;
@@ -125,13 +127,13 @@ impl Shell {
     fn home_more(&mut self, ui: &mut Ui, width: f32) -> Option<Act> {
         let t = Tokens::get();
         let mut act = None;
-        heading_with(ui, "Examples", |ui| ui.label(RichText::new("Already on this computer").color(t.file_dim)));
-        let w = ((width - 12.0 * 5.0) / 6.0).clamp(130.0, 190.0);
+        heading_with(ui, "More examples", |ui| ui.label(RichText::new("Already on this computer").color(t.file_dim)));
+        let w = ((width - 12.0 * 2.0) / 3.0).clamp(130.0, 300.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for i in other_examples() {
                 let e = &EXAMPLES[i];
-                let pic = (w * 0.6).round();
+                let pic = (w * 0.4).round();
                 let resp = button_area(ui, vec2(w, pic + 22.0), &format!("Open {}: {}", e.name, e.about));
                 let r = resp.rect;
                 let top = Rect::from_min_size(r.min, vec2(w, pic));
@@ -147,7 +149,7 @@ impl Shell {
         });
         ui.add_space(10.0);
         let two = width >= 760.0;
-        let learn_w = if two { 380.0 } else { width };
+        let learn_w = if two { 340.0 } else { width };
         let keys = |ui: &mut Ui, w: f32| {
             column(ui, w, |ui| {
                 heading(ui, "Shortcuts");
