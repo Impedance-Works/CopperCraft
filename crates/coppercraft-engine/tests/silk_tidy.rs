@@ -139,3 +139,61 @@ fn a_callout_outlives_its_footprint_being_loaded_again_and_a_save() {
     let r = run(&mut s, "pcb.silk.tidy", json!({}));
     assert_eq!((&r["moved"], silk_lines(&s)), (&json!([]), lines), "{r}");
 }
+
+/// Altium's files hold a callout as plain lines, a hair off after its own units. It is still known, so
+/// it is not drawn a second time, and goes when nothing needs it.
+#[test]
+fn a_callout_is_known_after_a_trip_through_altium() {
+    let dir = std::env::temp_dir().join(format!("cc-silk-altium-{}", std::process::id()));
+    for (n, bottom) in [false, true].into_iter().enumerate() {
+        let mut s = board(&block(3, 3), 0, bottom);
+        let plain = silk_lines(&s);
+        run(&mut s, "pcb.silk.tidy", json!({}));
+        let lines = silk_lines(&s);
+        assert!(lines > plain);
+        let to = dir.join(n.to_string());
+        run(&mut s, "project.save_as", json!({"path": to.join("a.ccprj")}));
+        run(&mut s, "export.altium", json!({"dir": to.join("out")}));
+        let mut s = session();
+        run(&mut s, "project.import_altium", json!({"path": to.join("out/a.PrjPcb")}));
+        let r = run(&mut s, "pcb.silk.tidy", json!({}));
+        assert_eq!((&r["moved"], &r["callouts"], silk_lines(&s)), (&json!([]), &json!([]), lines), "{bottom} {r}");
+        for i in 0..9 {
+            run(&mut s, "pcb.component.place", json!({"board": 0, "designator": format!("R{}", i + 1), "at": [format!("{}mm", 6 + 12 * (i % 3)), format!("{}mm", 6 + 12 * (i / 3))]}));
+        }
+        run(&mut s, "pcb.silk.tidy", json!({}));
+        assert_eq!(silk_lines(&s), plain, "the old box is gone");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A part walled in on its own gets a line to its text, and that is known by its shape too.
+#[test]
+fn a_line_to_one_text_is_known_without_its_note() {
+    let mut s = board(&block(1, 1), 0, false);
+    // Silkscreen all round it, with one way out to the right that is too narrow for text.
+    let mut line = |a: [f64; 2], b: [f64; 2]| {
+        let points = [a, b].map(|p| p.map(|x| format!("{x}mm")));
+        run(&mut s, "pcb.place.drawing_line", json!({"board": 0, "layer": "Top Overlay", "points": points, "width": "0.15mm"}));
+    };
+    for up in [1.0, -1.0] {
+        line([17.6, 20.0 + 0.45 * up], [22.0, 20.0 + 0.45 * up]);
+        for n in 0..7 {
+            let y = 20.0 + up * (1.1 + 0.7 * f64::from(n));
+            line([10.0, y], [22.0, y]);
+        }
+    }
+    for n in 0..6 {
+        let x = 14.4 - 0.7 * f64::from(n);
+        line([x, 19.0], [x, 21.0]);
+    }
+    let r = run(&mut s, "pcb.silk.tidy", json!({}));
+    let lines = silk_lines(&s);
+    let had: Vec<_> = part(&s, "R1").params.iter().filter(|p| p.name == "_SilkCallouts").cloned().collect();
+    assert_eq!(had.len(), 1, "{r}");
+    let c = &mut s.project.boards[0].components[0];
+    c.params.retain(|p| p.name != "_SilkCallouts");
+    let r = run(&mut s, "pcb.silk.tidy", json!({}));
+    assert_eq!((&r["moved"], silk_lines(&s)), (&json!([]), lines), "{r}");
+    assert!(part(&s, "R1").params.contains(&had[0]));
+}

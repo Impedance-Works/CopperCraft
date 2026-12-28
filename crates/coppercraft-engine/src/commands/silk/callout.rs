@@ -2,12 +2,12 @@
 //! the part. A group's texts stand in a box, laid out as its parts are.
 //!
 //! The lines are silkscreen in the footprint of the part they lead to, so they move with it. That
-//! part remembers them in a hidden parameter.
+//! part remembers them in a hidden parameter, and they are known by their shape without it.
 
-use super::space::{Hull, Space};
+use super::space::{self, Hull, Space, overlay};
 use super::{Label, turned};
 use coppercraft_model::geom::{Coord, Point, Rect, mm, pt};
-use coppercraft_model::pcb::{Component, Item, Kind, Layer, Text};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, Text};
 use coppercraft_model::{Id, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -71,6 +71,54 @@ pub(super) fn holds(space: &Space, side: usize, owner: usize, lines: &[(Point, P
         && if boxed { texts.iter().all(near) } else { texts.iter().any(near) }
         && body.distance(&Hull::of(&[last.1])) <= (2 * END) as f64
         && lines.iter().all(|(a, b, half)| space.clear_line(side, &Hull::of(&[*a, *b]), *half, owner))
+}
+
+/// The callouts of a part that does not remember them, as after a trip through Altium's files, by
+/// how [`find`] draws them: a box with texts in it, or one of the part's own texts, and a line from
+/// there to exactly where a line ends beside the part.
+pub(super) fn recognised(b: &Board, part: usize, labels: &[Label]) -> Vec<Callout> {
+    let (c, side) = (&b.components[part], usize::from(b.components[part].placement.mirror));
+    let pl = c.placement.xf();
+    let tracks: Vec<(Id, Point, Point)> = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { overlay(*layer).then(|| (i.id, pl.apply(*a), pl.apply(*b))) } else { None }).collect();
+    // Other programs round to their own units.
+    let same = |a: Point, b: Point| a.distance(b) < 2_000.0;
+    let mut out = vec![];
+    let mut at = 0;
+    while at < tracks.len() {
+        let rest = &tracks[at..];
+        at += 1;
+        let boxed = rest.len() > 4 && (0..4).all(|i| same(rest[i].2, rest[(i + 1) % 4].1));
+        let first = if boxed { 4 } else { 0 };
+        let start = rest[first].1;
+        let frame: Rect = rest[..4.min(rest.len())].iter().map(|t| t.1).collect();
+        let on_edge = |r: Rect| same(start, pt(start.x.clamp(r.min.x, r.max.x), start.y.clamp(r.min.y, r.max.y))) && !r.inflate(-2_000).contains(start);
+        let on_side = labels.iter().filter(|l| l.side == side);
+        let texts: Vec<&Label> = if boxed {
+            on_side.filter(|l| on_edge(frame) && frame.contains(l.hull.bbox.min) && frame.contains(l.hull.bbox.max)).collect()
+        } else {
+            let own: Vec<&Label> = on_side.filter(|l| l.part == part).collect();
+            let from = |t: &[&Label]| !t.is_empty() && on_edge(t.iter().fold(Rect::EMPTY, |r, l| r.union(l.hull.bbox)).inflate(START));
+            if from(&own) { own } else { own.into_iter().filter(|l| from(&[l])).collect() }
+        };
+        if texts.is_empty() {
+            continue;
+        }
+        let ended = (first + 1..=(first + 2).min(rest.len())).find(|&n| {
+            let ids: Vec<Id> = rest[..n].iter().map(|t| t.0).collect();
+            (first + 1..n).all(|i| same(rest[i - 1].2, rest[i].1)) && space::body_hull(c, |i| ids.contains(&i.id)).is_some_and(|h| ends(h.bbox).iter().any(|e| same(*e, rest[n - 1].2)))
+        });
+        if let Some(n) = ended {
+            out.push(Callout { lines: rest[..n].iter().map(|t| t.0).collect(), texts: texts.iter().map(|l| (b.components[l.part].id, l.comment)).collect() });
+            at += n - 1;
+        }
+    }
+    out
+}
+
+/// Where a line can end beside a part with that body: at the middles of its sides and its corners.
+fn ends(body: Rect) -> [Point; 8] {
+    let (r, c) = (body.inflate(END), body.centre());
+    [pt(c.x, r.max.y), pt(c.x, r.min.y), pt(r.min.x, c.y), pt(r.max.x, c.y), r.min, r.max, pt(r.min.x, r.max.y), pt(r.max.x, r.min.y)]
 }
 
 /// A callout that found its place.
@@ -200,15 +248,7 @@ pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Lab
     let bodies: Vec<(usize, Rect)> = parts.iter().filter_map(|&p| space.bodies[p].map(|h| (p, h.bbox))).collect();
     let about = bodies.iter().fold(Rect::EMPTY, |r, b| r.union(b.1));
     let boxed = parts.len() > 1;
-    // Where a line can end: beside each part, at the middles of its sides and its corners.
-    let ends: Vec<(usize, Point)> = bodies
-        .iter()
-        .flat_map(|&(p, b)| {
-            let (r, c) = (b.inflate(END), b.centre());
-            [pt(c.x, r.max.y), pt(c.x, r.min.y), pt(r.min.x, c.y), pt(r.max.x, c.y), r.min, r.max, pt(r.min.x, r.max.y), pt(r.max.x, r.min.y)].map(|e| (p, e))
-        })
-        .filter(|(p, e)| space.clear_line(side, &Hull::of(&[*e]), half, *p))
-        .collect();
+    let ends: Vec<(usize, Point)> = bodies.iter().flat_map(|&(p, b)| ends(b).map(|e| (p, e))).filter(|(p, e)| space.clear_line(side, &Hull::of(&[*e]), half, *p)).collect();
     if ends.is_empty() {
         return None;
     }

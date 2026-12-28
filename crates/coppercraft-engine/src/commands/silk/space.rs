@@ -125,7 +125,7 @@ pub(super) struct Space {
     down: HashMap<usize, (usize, usize)>,
 }
 
-fn overlay(l: Layer) -> bool {
+pub(super) fn overlay(l: Layer) -> bool {
     matches!(l, Layer::TopOverlay | Layer::BottomOverlay)
 }
 
@@ -169,6 +169,12 @@ fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
         });
     }
     r
+}
+
+/// Where on the board [`body`] is.
+pub(super) fn body_hull(c: &Component, skip: impl Fn(&Item) -> bool) -> Option<Hull> {
+    let (r, place) = (body(c, skip), Place::of(c));
+    (!r.is_empty()).then(|| Hull::of(&corners(r).map(|p| place.p(p))))
 }
 
 impl Space {
@@ -283,19 +289,17 @@ impl Space {
 
     fn part(&mut self, c: &Component, skipped: impl Fn(&Item) -> bool) {
         let place = Place::of(c);
-        let (n, side, body) = (self.bodies.len(), usize::from(c.placement.mirror), body(c, &skipped));
-        if body.is_empty() {
+        let (n, side) = (self.bodies.len(), usize::from(c.placement.mirror));
+        let Some(hull) = body_hull(c, &skipped) else {
             self.bodies.push(None);
             self.courtyards.push(Hull::of(&[c.placement.at]));
             return;
-        }
+        };
         let drawn: Rect = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { layer.is_courtyard().then_some([*a, *b]) } else { None }).flatten().collect();
-        let courtyard = if drawn.is_empty() { body.inflate(coppercraft_parts::tidy::COURTYARD_EXCESS) } else { drawn };
-        let on = |r: Rect| Hull::of(&corners(r).map(|p| place.p(p)));
-        let (body, courtyard) = (on(body), on(courtyard));
-        self.bodies.push(Some(body));
-        self.courtyards.push(courtyard);
-        self.sides[side].bodies.insert(n, body.bbox);
+        let courtyard = if drawn.is_empty() { body(c, &skipped).inflate(coppercraft_parts::tidy::COURTYARD_EXCESS) } else { drawn };
+        self.bodies.push(Some(hull));
+        self.courtyards.push(Hull::of(&corners(courtyard).map(|p| place.p(p))));
+        self.sides[side].bodies.insert(n, hull.bbox);
     }
 
     /// Settle which parts are in the way: one with other parts inside it is a frame, not a body.

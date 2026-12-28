@@ -134,7 +134,9 @@ pub(super) fn tidy(b: &mut Board, ways: Ways, mut id: impl FnMut() -> Id) -> Don
     let labels = labels(b, true);
     let named = |part: usize| ways.only.is_some_and(|o| o.contains(&b.components[part].id));
     let wanted = |l: &Label| (ways.comments || !l.comment) && if ways.only.is_some() { named(l.part) } else { (ways.again || !b.components[l.part].locked) && !part_text::by_hand(&b.components[l.part], l.comment) };
-    let mut callouts: Vec<Vec<Callout>> = b.components.iter().map(|c| callout::of(c)).collect();
+    let mut callouts: Vec<Vec<Callout>> = (0..b.components.len())
+        .map(|p| Some(callout::of(&b.components[p])).filter(|k| !k.is_empty()).unwrap_or_else(|| callout::recognised(b, p, &labels)))
+        .collect();
     let mut skip: HashSet<(usize, Id)> = labels.iter().map(|l| (l.part, b.components[l.part].footprint.items[l.item].id)).collect();
     skip.extend(callouts.iter().enumerate().flat_map(|(p, k)| k.iter().flat_map(move |k| k.lines.iter().map(move |i| (p, *i)))));
     let mut space = Space::of(b, &skip);
