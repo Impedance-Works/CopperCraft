@@ -218,12 +218,15 @@ fn kicad_finds_the_nets_that_are_here() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A change of the first thing that takes it.
+type Look = (&'static str, fn(&mut Kind) -> bool);
+
 #[test]
 fn a_thing_that_looks_another_way_changes_alone() {
     let dir = temp_dir("sch-look");
     let from = project(&dir.join("old"));
     let label = |k: &Kind| matches!(k, Kind::NetLabel(l) if l.text == "ALONE");
-    let edits: [(&str, fn(&mut Kind) -> bool); 11] = [
+    let edits: [Look; 11] = [
         ("label renamed", |k| if let Kind::NetLabel(l) = k { l.text == "ALONE" && { l.text = "OTHER".into(); true } } else { false }),
         ("label larger", |k| if let Kind::NetLabel(l) = k { l.text == "ALONE" && { l.size = mm(2.54); true } } else { false }),
         ("label turned", |k| if let Kind::NetLabel(l) = k { l.text == "ALONE" && { l.angle = 90.0; true } } else { false }),

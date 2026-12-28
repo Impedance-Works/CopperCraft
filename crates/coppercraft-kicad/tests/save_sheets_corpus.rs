@@ -89,7 +89,8 @@ fn the_corpus_takes_edits_of_its_sheets() {
                 }
                 let of = |pro: &std::path::Path, p: &Project| {
                     let (pins, names) = apart(&kicad_nets(&cli, &pro.with_extension("kicad_sch"), &dir.join("out.net")), &our_nets(p));
-                    (pins.len(), names.len())
+                    // KiCad names a net of parts with no number (`D?`) by its own ids.
+                    (pins.len(), names.iter().filter(|n| !n.contains('?')).count())
                 };
                 let (before, after) = (of(&here, &got.project), of(&new, &now));
                 if after.0 > before.0 || after.1 > before.1 {

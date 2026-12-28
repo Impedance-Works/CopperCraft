@@ -8,6 +8,7 @@ mod page;
 #[path = "common/sheets.rs"]
 mod sheets;
 #[path = "common/small.rs"]
+#[allow(dead_code)]
 mod small;
 
 use common::*;
@@ -21,6 +22,10 @@ use sheets::{Edited, edited, find, part, project, put, take};
 use page::Page;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+
+type Edit = (&'static str, fn(&mut Project));
+/// An edit, and what is named when it is not all written.
+type Named<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Project));
 
 fn symbol<'a>(p: &'a mut Project, name: &str) -> &'a mut SheetSymbol {
     let i = p.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).find(|i| matches!(&i.kind, Kind::SheetSymbol(s) if s.name == name)).unwrap();
@@ -45,7 +50,7 @@ fn at(p: &Path) -> String {
 fn an_edited_sheet_symbol_changes_alone() {
     let dir = temp_dir("sym-edit");
     let from = project(&dir.join("old"));
-    let edits: [(&str, fn(&mut Project)); 6] = [
+    let edits: [Edit; 6] = [
         ("size", |p| symbol(p, "One").size.y += mm(5.08)),
         ("name", |p| symbol(p, "One").name = "First".into()),
         ("new pin", |p| symbol(p, "One").entries.push(SheetEntry { name: "MORE".into(), side: Side::Right, offset: mm(5.08), io: PortIo::Output, ..Default::default() })),
@@ -270,7 +275,7 @@ fn an_edit_of_one_use_of_a_file_is_named() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     assert_eq!((e.saved.changed.as_slice(), e.lines[0].1.len(), e.lines[0].2.len()), (["ch.kicad_sch".to_string()].as_slice(), 1, 1));
     for k in 1..3 {
-        let edits: [(&str, &str, &dyn Fn(&mut Project)); 3] = [
+        let edits: [Named; 3] = [
             ("changed", "ALONE", &|p| rename(p, k)),
             ("gone", "ALONE", &|p| take(p, k, |k| matches!(k, Kind::NetLabel(_)))),
             ("new", "junction", &|p| put(p, k, Kind::Junction { at: pt(mm(127.0), mm(50.8)) })),
