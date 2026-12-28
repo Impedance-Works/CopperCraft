@@ -7,6 +7,7 @@
 use crate::index::{Field, Ob, Wall};
 use crate::live_pair::InteractivePair;
 use coppercraft_geom::{Coord, Point, Rect, distance_to_segment, pt};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind};
 
 /// How much room there is in a cell. The larger wins where two obstacles meet.
 pub(crate) const FREE: u8 = 0;
@@ -36,6 +37,8 @@ pub(crate) struct Map {
     pub one: Vec<Option<Sheet>>,
     /// Room for one via, through every layer.
     pub via: Sheet,
+    /// 1 under a ground pour and 2 under any other, which a track there would cut.
+    pub poured: Vec<Option<Sheet>>,
 }
 
 impl Map {
@@ -71,6 +74,30 @@ impl Map {
         for k in f.ix.near(f.layer, all.inflate(f.width + f.ix.max_gap)) {
             let Some(gap) = f.wants(k) else { continue };
             self.grow(&f.ix.obs[k], (gap + f.width / 2) as f64, sheet);
+        }
+    }
+
+    /// Put `value` in every cell whose middle is inside `rings` (the outline and its holes).
+    fn fill(&self, rings: &[Vec<Point>], value: u8, sheet: &mut Sheet) {
+        let mut rows: Vec<Vec<f64>> = vec![vec![]; self.high];
+        for ring in rings {
+            for (i, &a) in ring.iter().enumerate() {
+                let b = ring[(i + 1) % ring.len()];
+                let (lo, hi) = if a.y < b.y { (a, b) } else { (b, a) };
+                // The rows with lo.y <= y < hi.y.
+                let row = |y: Coord| (y - self.from.y + self.cell - 1).div_euclid(self.cell).clamp(0, self.high as Coord);
+                for r in row(lo.y)..row(hi.y) {
+                    let t = (self.from.y + r * self.cell - lo.y) as f64 / (hi.y - lo.y) as f64;
+                    rows[r as usize].push(lo.x as f64 + (hi.x - lo.x) as f64 * t);
+                }
+            }
+        }
+        for (r, xs) in rows.iter_mut().enumerate() {
+            xs.sort_by(f64::total_cmp);
+            let col = |x: f64| (((x - self.from.x as f64) / self.cell as f64).ceil().max(0.0) as usize).min(self.wide);
+            for w in xs.chunks_exact(2) {
+                sheet[r * self.wide + col(w[0])..r * self.wide + col(w[1])].iter_mut().for_each(|c| *c = value.max(*c));
+            }
         }
     }
 
@@ -121,12 +148,12 @@ impl InteractivePair {
         }
         let [left, right, down, up] = size(cell);
         let (wide, high) = ((left + right + 1) as usize, (down + up + 1) as usize);
-        let mut map = Map { from: ends[0] - pt(left * cell, down * cell), cell, wide, high, both: vec![], one: vec![], via: vec![] };
+        let mut map = Map { from: ends[0] - pt(left * cell, down * cell), cell, wide, high, both: vec![], one: vec![], via: vec![], poured: vec![] };
         let nets = [Some(self.pair.pos), Some(self.pair.neg)];
         let gone = |o: &Ob| self.gone(o) || nets.contains(&o.net) && o.info.is_some();
         let pushed: &[Wall] = &[];
         let draw = |f: &Field, sheet: &mut Sheet| map.draw(f, sheet);
-        let (mut both, mut one, mut via) = (vec![], vec![], vec![FREE; wide * high]);
+        let (mut both, mut one, mut poured, mut via) = (vec![], vec![], vec![], vec![FREE; wide * high]);
         for (l, routed) in layers.into_iter().enumerate() {
             let sheet = |width: Coord| {
                 let mut s = vec![FREE; wide * high];
@@ -136,9 +163,18 @@ impl InteractivePair {
             let (w, gap) = self.sizes(l);
             both.push(routed.then(|| sheet(2 * w + gap)));
             one.push(routed.then(|| sheet(w)));
+            poured.push(routed.then(|| self.poured(&map, l)));
             draw(&Field::new(ix, l, self.via.0, &self.via_infos[0], nets[0], &gone, pushed), &mut via);
         }
-        (map.both, map.one, map.via) = (both, one, via);
+        (map.both, map.one, map.via, map.poured) = (both, one, via, poured);
         map
+    }
+
+    fn poured(&self, map: &Map, layer: usize) -> Sheet {
+        let (mut sheet, ground) = (vec![0; map.cells()], self.ground_net());
+        for o in self.r.ix.world.objs.iter().filter(|o| o.layer == layer && self.r.ix.world.infos[o.info].kind() == ObjectKind::Polygon) {
+            map.fill(&o.shape.rings, if ground.is_some() && o.net == ground { 1 } else { 2 }, &mut sheet);
+        }
+        sheet
     }
 }

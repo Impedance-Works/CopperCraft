@@ -88,7 +88,7 @@ impl Search<'_> {
     /// The cost of a step to `cell`, `slanted` or not.
     fn step(&self, layer: usize, cell: usize, slanted: bool) -> Option<u32> {
         let base = (self.map.cell as u64 * u64::from(MM) / 1_000_000 / u64::from(OPEN)) as u32;
-        let room = self.room(layer, cell)?;
+        let room = self.room(layer, cell)? + self.map.poured[layer].as_ref().map_or(0, |s| u32::from(s[cell]));
         let more = if self.dear.is_empty() { 0 } else { self.dear.get(&(layer, cell)).copied().unwrap_or(0) };
         Some(base * room * if slanted { 7 } else { 5 } / 5 + more)
     }
@@ -115,8 +115,9 @@ impl Search<'_> {
         free.iter().enumerate().any(|(i, a)| free[i + 1..].iter().any(|b| a.distance(*b) >= far)).then_some(VIAS + APART)
     }
 
-    /// The cheapest way from the start to the last pads, cell by cell.
-    fn way(&mut self) -> Option<Vec<Spot>> {
+    /// The cheapest way from the start to the last pads, cell by cell. When there is none: the place
+    /// and layer nearest to them.
+    fn way(&mut self) -> Result<Vec<Spot>, (Point, usize)> {
         let n = self.map.cells();
         let goal = self.map.cell_of(self.ends[1]);
         let layers: Vec<usize> = (0..self.map.both.len()).filter(|&l| self.map.both[l].is_some()).collect();
@@ -135,13 +136,15 @@ impl Search<'_> {
         let first = self.start.0 * n + self.start.1;
         cost[first] = 0;
         open.push(Reverse((left(self.start.0, self.start.1), first)));
+        let mut nearest = (u32::MAX, first);
         while let Some(Reverse((f, i))) = open.pop() {
             let (l, c, g) = (i / n, i % n, cost[i]);
+            nearest = nearest.min((left(l, c), i));
             if f > g + left(l, c) {
                 continue;
             }
             if c == goal && last.is_none_or(|w| w == l) {
-                return Some(self.back(i, &cost, &from));
+                return Ok(self.back(i, &cost, &from));
             }
             let was = from[i];
             for (d, (x, y)) in COMPASS.into_iter().enumerate() {
@@ -167,7 +170,7 @@ impl Search<'_> {
                 }
             }
         }
-        None
+        Err((self.map.at(nearest.1 % n), nearest.1 / n))
     }
 
     fn back(&self, mut i: usize, cost: &[u32], from: &[u8]) -> Vec<Spot> {
@@ -261,7 +264,14 @@ impl InteractivePair {
         let (mut nearest, mut why) = (f64::MAX, None);
         let work = self.r.ix.used.get();
         for _ in 0..ROUNDS {
-            let Some(way) = s.way() else { break };
+            let way = match s.way() {
+                Ok(way) => way,
+                Err((at, l)) => {
+                    let on = self.r.ix.world.layers[l].word();
+                    why.get_or_insert_with(|| format!("there is no room for it beyond ({:.2}, {:.2}) mm on {on}", at.x as f64 / 1e6, at.y as f64 / 1e6));
+                    break;
+                }
+            };
             let hops = s.hops(&way, &self.r.ix.world.layers, to);
             let same = hops.iter().zip(&done).take_while(|((a, _), (b, _))| a == b).count();
             done.truncate(same);
@@ -291,7 +301,7 @@ impl InteractivePair {
             }
         }
         self.stand_at(first);
-        Err(why.unwrap_or_else(|| "there is no room for the pair on any layer".into()))
+        Err(why.unwrap_or_default())
     }
 
     fn stand_at(&mut self, (st, undo): Stand) {

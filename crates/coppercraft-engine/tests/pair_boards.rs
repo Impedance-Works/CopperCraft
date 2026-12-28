@@ -349,6 +349,19 @@ fn quiet() -> bool {
     setting("QUIET").is_some() || setting("HALF").as_deref() == Some("sealed")
 }
 
+/// Repour what changed since `was` until nothing is out of date: a pour that made room lets the one
+/// below it in, and the command fills each only once.
+fn settle(b: &mut Board, was: &Board) {
+    for _ in 0..5 {
+        let ids = coppercraft_pour::stale_since(b, was);
+        if ids.is_empty() {
+            break;
+        }
+        let settings = coppercraft_pour::Settings::from_board(b);
+        coppercraft_pour::repour_many(b, &ids, &settings).unwrap();
+    }
+}
+
 /// One pair on its own copy of the design; its lines of the table.
 fn one(full: &Session, j: &Job, sum: &Mutex<Sum>) {
     let mine = |i: &pcb::Item| (i.net == Some(j.pair.pos) || i.net == Some(j.pair.neg)) && matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_));
@@ -356,9 +369,7 @@ fn one(full: &Session, j: &Job, sum: &Mutex<Sum>) {
     let way = old_way(had, j);
     let mut b = Board::clone(had);
     b.items.retain(|i| !mine(i));
-    let ids = coppercraft_pour::stale_since(&b, had);
-    let settings = coppercraft_pour::Settings::from_board(&b);
-    coppercraft_pour::repour_many(&mut b, &ids, &settings).unwrap();
+    settle(&mut b, had);
     let mut bare = full.clone();
     bare.refill_pours = true;
     bare.project.boards[0] = b.into();
@@ -375,7 +386,9 @@ fn one(full: &Session, j: &Job, sum: &Mutex<Sum>) {
             let mut s = bare.clone();
             let laid = s.run("pcb.route.diff_pair", p.sent).map_err(|e| format!("the command refused: {e}"))?;
             assert_eq!(laid["ends"], json!(p.shown.ends.map(|e| [e.x, e.y])), "{}: the board got another pair than was shown", j.pair.name);
-            Ok((added(errors(&s.project.boards[0]), &before), p.shown.numbers))
+            let mut now = Board::clone(&s.project.boards[0]);
+            settle(&mut now, b);
+            Ok((added(errors(&now), &before), p.shown.numbers))
         });
         let row = said.as_ref().map_or(Row::default(), |(new, _)| Row { routed: 1, clean: usize::from(new.is_empty()), lengths: usize::from(!new.is_empty() && new.iter().all(|(k, _)| is_length(k))) });
         if !quiet() {
