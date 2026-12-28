@@ -17,6 +17,96 @@ pub fn shown_in(text: &str) -> String {
     SILK.iter().fold(text.to_string(), |t, (stored, _, shown)| t.replace(stored, shown))
 }
 
+/// The query functions whose one argument names a layer (from `query.rs`).
+const LAYER_FUNCS: [&str; 2] = ["OnLayer", "Layer"];
+
+/// The closing quote of the quoted string at `at`, with a doubled quote taken as one.
+fn quote_end(b: &[char], at: usize) -> Option<usize> {
+    let q = b[at];
+    let mut i = at + 1;
+    while i < b.len() {
+        if b[i] == q {
+            if b.get(i + 1) == Some(&q) {
+                i += 2;
+            } else {
+                return Some(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// After a function name at `at`: the quote positions of its argument when it is a quoted string.
+fn layer_arg(b: &[char], at: usize) -> Option<(usize, usize)> {
+    let mut i = at;
+    while b.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    if b.get(i) != Some(&'(') {
+        return None;
+    }
+    i += 1;
+    while b.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    if !matches!(b.get(i).copied(), Some('\'' | '"')) {
+        return None;
+    }
+    Some((i, quote_end(b, i)?))
+}
+
+/// Rename the whole quoted argument of every layer function when it is one of the silkscreen names
+/// `rename` knows, ignoring case; other strings and the rest of the query stay as they are.
+fn scope_names(text: &str, rename: impl Fn(&str) -> Option<&'static str>) -> String {
+    let b: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == '\'' || c == '"' {
+            let Some(end) = quote_end(&b, i) else {
+                out.extend(b[i..].iter());
+                break;
+            };
+            out.extend(b[i..=end].iter());
+            i = end + 1;
+        } else if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_') {
+                i += 1;
+            }
+            let word: String = b[start..i].iter().collect();
+            if LAYER_FUNCS.iter().any(|f| f.eq_ignore_ascii_case(&word)) && let Some((q, end)) = layer_arg(&b, i) {
+                let arg: String = b[q + 1..end].iter().collect();
+                if let Some(to) = rename(&arg) {
+                    out.extend(b[start..=q].iter());
+                    out.push_str(to);
+                    out.push(b[end]);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            out.push_str(&word);
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A rule scope typed with the shown silkscreen names, as it is stored.
+pub fn stored_in(text: &str) -> String {
+    scope_names(text, |name| SILK.iter().find(|(_, _, shown)| shown.eq_ignore_ascii_case(name)).map(|(stored, ..)| *stored))
+}
+
+/// A rule scope stored with the old silkscreen names, as it is shown.
+pub fn shown_in_scope(text: &str) -> String {
+    scope_names(text, |name| SILK.iter().find(|(stored, ..)| stored.eq_ignore_ascii_case(name)).map(|(.., shown)| *shown))
+}
+
 impl Layer {
     /// The name of the layer on a board with `copper` copper layers.
     pub fn title(self, copper: usize) -> String {
@@ -74,5 +164,33 @@ mod tests {
         // Names a user gave: a silkscreen row of another name, and a copper layer called Top Overlay.
         assert_eq!(row("White ink", StackKind::Overlay).shown(), "White ink");
         assert_eq!(row("Top Overlay", StackKind::Signal).shown(), "Top Overlay");
+    }
+
+    #[test]
+    fn a_scope_changes_silkscreen_names_only_in_a_layer_function() {
+        // Shown to stored, in any case and with either quote.
+        for (typed, stored) in [
+            ("OnLayer('Top Silkscreen')", "OnLayer('Top Overlay')"),
+            ("onlayer(\"top silkscreen\")", "onlayer(\"Top Overlay\")"),
+            ("Layer('Bottom Silkscreen')", "Layer('Bottom Overlay')"),
+            ("OnLayer('Top Silkscreen parts')", "OnLayer('Top Silkscreen parts')"),
+            ("InComponentClass('Top Silkscreen')", "InComponentClass('Top Silkscreen')"),
+            ("InComponentClass('Top Silkscreen parts')", "InComponentClass('Top Silkscreen parts')"),
+            ("OnLayer('Top Silkscreen') Or OnLayer('Bottom Silkscreen')", "OnLayer('Top Overlay') Or OnLayer('Bottom Overlay')"),
+            ("InNet('A') And IsText", "InNet('A') And IsText"),
+            ("All", "All"),
+        ] {
+            assert_eq!(stored_in(typed), stored, "{typed}");
+        }
+        // Stored to shown, under the same rules.
+        for (stored, typed) in [
+            ("OnLayer('Top Overlay')", "OnLayer('Top Silkscreen')"),
+            ("onlayer(\"bottom overlay\")", "onlayer(\"Bottom Silkscreen\")"),
+            ("InComponentClass('Top Overlay')", "InComponentClass('Top Overlay')"),
+            ("OnLayer('Top Overlay') And OnLayer('Bottom Overlay')", "OnLayer('Top Silkscreen') And OnLayer('Bottom Silkscreen')"),
+            ("InNet('A') Or IsVia", "InNet('A') Or IsVia"),
+        ] {
+            assert_eq!(shown_in_scope(stored), typed, "{stored}");
+        }
     }
 }

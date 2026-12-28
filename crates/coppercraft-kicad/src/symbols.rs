@@ -77,7 +77,7 @@ fn fill(filled: bool) -> Node {
     node("fill").child(node("type").atom(if filled { "background" } else { "none" }))
 }
 
-fn arc_nodes(a: &Arc, pt: PtFn) -> (Node, Node, Node) {
+pub(crate) fn arc_nodes(a: &Arc, pt: PtFn) -> (Node, Node, Node) {
     let p = |q: Point| {
         let (x, y) = pt(q);
         (x, y)
@@ -86,7 +86,7 @@ fn arc_nodes(a: &Arc, pt: PtFn) -> (Node, Node, Node) {
     (xy_node("start", s), xy_node("mid", m), xy_node("end", e))
 }
 
-fn xy_node(name: &str, p: (f64, f64)) -> Node {
+pub(crate) fn xy_node(name: &str, p: (f64, f64)) -> Node {
     node(name).num(p.0).num(p.1)
 }
 
@@ -195,7 +195,7 @@ pub fn kicad_special(text: &str, in_symbol: bool) -> String {
 /// KiCad's usual text height in a schematic, where ours is `TEXT_H`.
 pub(crate) const KICAD_TEXT: Coord = 1_270_000;
 
-fn kicad_height(size: Coord) -> Coord {
+pub(crate) fn kicad_height(size: Coord) -> Coord {
     (size as f64 * KICAD_TEXT as f64 / TEXT_H as f64).round() as Coord
 }
 
@@ -220,6 +220,11 @@ fn prop_lib(name: &str, value: &str, y: f64, hide: bool) -> Node {
 }
 
 impl SymLib {
+    /// Leave the name `taken` to a symbol that is there already.
+    pub(crate) fn reserve(&mut self, taken: &str) {
+        self.names.take(taken);
+    }
+
     fn unique_name(&mut self, base: &str) -> String {
         self.names.take(&sanitize(base))
     }

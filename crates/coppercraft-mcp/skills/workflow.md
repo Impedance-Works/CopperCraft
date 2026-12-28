@@ -34,6 +34,7 @@ KiCad's names: `/Power/EN` is the label EN on the sheet Power, and `Net-(R1-Pad2
 `sch.design.make_schematic_library` puts the design's parts in its own library. `warnings` names each thing that differs from the KiCad project: tell the user about them,
 and run `sch.erc` and `pcb.drc` before `export.gerbers`. The rules are KiCad's: a check set to Ignore there is off here (`DRCCHECK=FALSE`), a pad's own clearance and
 zone connection are rules for a pad class (`PadClearance_…`, `PadConnect_…`), and a custom rule is read whole or named in `warnings`, so check those by hand (a rules file without `(version 1)` is not used at all, as in KiCad). The smallest hole is in the `HoleSize` rule alone, not in `RoutingVias`. The KiCad files are never changed; `export.kicad` writes a new KiCad project, not the old one with your edits.
+`project.compare_kicad {"a": "design", "b": "kicad"}` lists every object and field that differs between two KiCad projects (`same: true` when none does), with nothing written: use it to show what an export or an edit in KiCad changed.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
@@ -291,12 +292,16 @@ A project imported by an older version keeps the pin's own name: import it again
    Its designator and comment move on their own (`edit.move`, `edit.rotate`), and `pcb.text.set {"items": [{"in": "part", "board": 0, "id": 12, "item": 3}],
    "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}` changes many of them, and free strings, in one step
    (also `x`, `y`, `font`, `bold`, `italic`).
-   After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the nearest clear spot outside its courtyard
-   (above, right, below, left, then the corners and along each side, up to 3 mm out, reading upwards where only that fits),
-   off other parts' courtyards and pads, routing, other designators and the edge; `no_room` lists any it could not place
-   (Edit > Align > Tidy Designators in the app). design.check warns (`designators`) when one overlaps another part's courtyard or pads.
+   After placing and routing, `pcb.silk.tidy {"board": 0}` puts every designator and comment where it can be read: off parts, pads, holes,
+   other silkscreen, cutouts and the edge, and nearer its own part than any other. Text reads along its part (upwards beside a tall one), and
+   matching parts in a row or column get theirs on the same side. Where there is no room it is turned, then made a little smaller (never under
+   the fab's smallest), then goes to free space with a line to its part; parts packed close together share one box laid out as they are
+   (`callouts` in the result). `"designators": ["R1"]` limits it, `"callouts": false` only moves text, `"comments": false` leaves comments;
+   `no_room` lists what fits nowhere. Run it again after moving parts: callouts that no longer fit are made afresh, and the rest stays
+   (Edit > Align > Tidy Silkscreen in the app). `pcb.designators.tidy` only moves designators, each to the best clear spot beside its part.
+   design.check warns (`designators`) when one lies on another part or on pads.
    Move or turn one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"], "rotation": 90}` (`"which": "comment"` for its value).
-   A place or angle set by hand stays: tidying leaves it (listed in `by_hand`) unless `designators` names the part. `"reset": true`
+   A place or angle set by hand stays: both leave it (listed in `by_hand`) unless `designators` names the part. `"reset": true`
    (or `pcb.text.set {"items": [...], "autoposition": true}`) puts it back beside its part.
    Or put them all in the same spot: `edit.align.position_component_text {"board": 0, "designator": "top", "comment": "bottom"}`
    (any of the nine spots around the courtyard; `designators` limits it to some parts, and also moves the ones placed by hand). `edit.align.move_all_components_origin_to_grid
@@ -515,6 +520,8 @@ A project imported by an older version keeps the pin's own name: import it again
     a pair are judged by the Width rule: `pcb.diff_pair.set {"auto": true}` adds them), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
     more than the tolerance, measured as `net_length` is; for a rule with DELAYTOLERANCE, a net whose signal arrives too long before the slowest one's,
     over the same copper without the vias' height. A stack without a Dk gives an `unchecked_scope` warning instead),
+    `missing_layer` (tracks, polygons, regions, text or one-sided pads on a copper layer the stack does not have, one for each layer
+    and kind of object: no fab file has them; the message says how to give the board that layer again),
     `import_loss` (pads or vias of the Altium file that CopperCraft cannot hold, such as a square hole or a size for each
     layer: the import's own words, kept with the board until it is imported again, also when those pads are gone. Make its fab files in
     Altium, or tell the user and waive it with `pcb.drc.waive` once those pads are known to be right), and
@@ -591,6 +598,8 @@ A project imported by an older version keeps the pin's own name: import it again
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
     (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between (0.2 mm prepreg, Dk 4.4, outside the cores, Dk 4.6),
     keeping the finished thickness; tracks and vias on the old bottom move to the new bottom layer (number 3 on 4 layers).
+    Copper goes with its layer: an inner layer of the same name keeps what is on it wherever you list it, planes of an Altium
+    import too, and a new name renames the layer in that place. An inner layer you leave out must be empty, or the change is refused.
     For a real stackup, pick a published one. `pcb.stackup.presets {}` lists portable ones that several fabs come close to
     ("Everyday 4-layer", "4-layer for USB and Ethernet"...); `{"fab": "JLCPCB", "layers": 4}` lists a fab's own, its default
     first (also `thickness`, `outer_copper`, `search`, `limit`). Each has its plies, 50 ohm width, source page and the day it

@@ -23,6 +23,7 @@ Align
   Align Vertical Centers                        edit.align.align_vertical_centers icon=align-centre-y
   Distribute Vertically                         edit.align.distribute_vertically icon=distribute-y
   Align To Grid                                 edit.align.align_to_grid icon=align-grid
+  Tidy Silkscreen                               pcb.silk.tidy icon=tidy-silk
 ---
 Route
   Interactive Routing                           pcb.route.interactive icon=route

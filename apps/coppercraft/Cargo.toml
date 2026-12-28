@@ -27,6 +27,7 @@ coppercraft-drc = { path = "../../crates/coppercraft-drc" }
 coppercraft-gerber = { path = "../../crates/coppercraft-gerber" }
 coppercraft-render = { path = "../../crates/coppercraft-render" }
 coppercraft-3d = { path = "../../crates/coppercraft-3d" }
+coppercraft-ui = { path = "../../crates/coppercraft-ui" }
 coppercraft-view = { path = "../../crates/coppercraft-view" }
 coppercraft-models = { path = "../../crates/coppercraft-models" }
 bytemuck = "1"
@@ -66,5 +67,7 @@ winit = { version = "0.30", default-features = false }
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
+coppercraft-ui = { path = "../../crates/coppercraft-ui", features = ["test-helpers"] }
 coppercraft-view = { path = "../../crates/coppercraft-view", features = ["test-helpers"] }
+coppercraft-skips = { path = "../../crates/coppercraft-skips" }
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

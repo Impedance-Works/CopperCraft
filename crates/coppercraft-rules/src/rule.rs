@@ -136,8 +136,8 @@ impl Rule {
         self.compiled = OnceLock::new();
     }
 
-    /// What goes before the keys of a connect rule's values for pads and vias apart.
-    fn apart(&self) -> &'static [&'static str] {
+    /// The prefixes this kind of rule may have before the keys of its values for pads and vias apart.
+    pub fn apart(&self) -> &'static [&'static str] {
         match self.kind() {
             RuleKind::PlaneConnect => crate::values::PlaneConnect::APART,
             RuleKind::PolygonConnect => crate::values::PolygonConnect::APART,

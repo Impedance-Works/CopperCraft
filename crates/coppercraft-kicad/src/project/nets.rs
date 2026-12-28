@@ -89,6 +89,13 @@ impl Nets {
         }
     }
 
+    /// KiCad's names of the nets in the list.
+    pub fn names(&self) -> Vec<String> {
+        let mut out = vec![String::new(); self.list.len()];
+        self.by_name.iter().for_each(|(name, id)| out[id.0 as usize].clone_from(name));
+        out
+    }
+
     pub fn name(&self, id: NetId) -> &str {
         self.list.get(id.0 as usize).map_or("", |n| &n.name)
     }

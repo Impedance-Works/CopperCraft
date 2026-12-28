@@ -17,6 +17,40 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
+/// The project an example script makes, without the steps that write fab files.
+pub fn built(name: &str, script: &str) -> coppercraft_model::Project {
+    use serde_json::{Value, json};
+    let dir = temp_dir(name);
+    let mut steps: Vec<Value> = serde_json::from_str::<Vec<Value>>(script).unwrap();
+    steps.retain(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run")) && !s["command"].as_str().unwrap().starts_with("export."));
+    for s in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+        s["params"]["path"] = json!(dir.join(format!("{name}.ccprj")));
+    }
+    let mut s = coppercraft_engine::session();
+    s.run_script(&Value::Array(steps)).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    s.project
+}
+
+/// The boards of the corpus in formats we read.
+pub fn corpus() -> Vec<PathBuf> {
+    let Some(root) = std::env::var_os("COPPERCRAFT_KICAD_CORPUS") else { return vec![] };
+    let only = std::env::var("COPPERCRAFT_KICAD_BOARD").unwrap_or_default();
+    let (mut open, mut out) = (vec![PathBuf::from(root)], vec![]);
+    while let Some(d) = open.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if e.file_type().unwrap().is_dir() {
+                open.push(p);
+            } else if p.extension().is_some_and(|x| x == "kicad_pcb") && p.to_string_lossy().contains(&only) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 pub fn kicad_cli() -> Option<PathBuf> {
     for c in ["kicad-cli", "/opt/homebrew/bin/kicad-cli", "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"] {
         if Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {

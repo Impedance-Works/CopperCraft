@@ -162,6 +162,7 @@ Edit
     Move All Components Origin To Grid          edit.align.move_all_components_origin_to_grid
     Position Component Text...                  edit.align.position_component_text
     Tidy Designators                            pcb.designators.tidy
+    Tidy Silkscreen                             pcb.silk.tidy
     Align...                                    edit.align.align
   Origin
     Set                                         edit.origin.set

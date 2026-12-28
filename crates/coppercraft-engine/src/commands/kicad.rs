@@ -7,7 +7,7 @@ use serde_json::json;
 use std::path::{Component, Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PROJECT_IMPORT_KICAD, &EXPORT_KICAD]
+    vec![&PROJECT_IMPORT_KICAD, &EXPORT_KICAD, &PROJECT_COMPARE_KICAD]
 }
 
 /// Where to read the 3D model that a board in `dir` names. One relative to the project may lead out
@@ -84,6 +84,29 @@ fn paths_in(text: &str) -> std::collections::BTreeMap<String, PathBuf> {
     vars.into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), PathBuf::from(v.as_str()?)))).collect()
 }
 
+/// A relative path is taken from the folder of the project at `project`.
+fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
+    match project {
+        Some(p) if path.is_relative() => (if p.is_dir() { p } else { p.parent().unwrap_or(Path::new("")) }).join(path),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The most differences one answer lists.
+const MOST_CHANGES: usize = 500;
+
+cmd!(PROJECT_COMPARE_KICAD, "project.compare_kicad", "Compare KiCad Projects", "Compare two KiCad projects object by object and field by field: give `a` and `b` as each project's folder or .kicad_pro (or two .kicad_pcb or .kicad_sch files). Use it to see what a save, an export or an edit in KiCad changed. Parts, pads, tracks, vias, zones, text, symbols, wires, labels, custom rules, net classes and project settings are matched by KiCad's ids, or else by kind and place. `same` is true when nothing differs; `changes` lists up to 500 of the `count` differences, each with its `file`, `object`, `change` (added, removed or changed, from `a` to `b`), `field`, `was` and `now`. Nothing is written, and the open project is not used except to resolve relative paths.", edits: false, effect: Reads,
+    example: json!({"a": "/path/to/original/design.kicad_pro", "b": "/path/to/saved/design.kicad_pro"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { a: PathBuf, b: PathBuf }
+        let a: A = params("project.compare_kicad", v)?;
+        let at = |p: &Path| from_project(s.path.as_deref(), p);
+        let found = coppercraft_kicad::compare::compare(&at(&a.a), &at(&a.b)).map_err(Error::Refused)?;
+        let changes: Vec<_> = found.iter().take(MOST_CHANGES).map(|c| json!({"file": c.file, "object": c.object, "change": c.what.word(), "field": c.field, "was": c.was, "now": c.now})).collect();
+        Ok(json!({"same": found.is_empty(), "count": found.len(), "changes": changes}))
+    });
+
 cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts its parts in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.kicad_pro"}),
     run: |s, v| {
@@ -124,10 +147,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
         #[derive(Deserialize)]
         struct A { dir: std::path::PathBuf, #[serde(default)] name: String, #[serde(default)] export_anyway: bool, #[serde(default)] preview: bool }
         let a: A = params("export.kicad", v)?;
-        let dir = match (&s.path, a.dir.is_relative()) {
-            (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.dir),
-            _ => a.dir.clone(),
-        };
+        let dir = from_project(s.path.as_deref(), &a.dir);
         let name = if a.name.is_empty() { s.project.name.clone() } else { a.name };
         // Every board is checked before the first file is written.
         for (i, b) in s.project.boards.iter().enumerate() {
@@ -173,6 +193,21 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
 mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn compares_an_export_with_one_of_a_changed_design() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-compare-kicad-{}", std::process::id()));
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("export.kicad", json!({"dir": dir.join("a"), "name": "Demo"})).unwrap();
+        s.run("export.kicad", json!({"dir": dir.join("b"), "name": "Demo"})).unwrap();
+        let both = json!({"a": dir.join("a"), "b": dir.join("b/Demo.kicad_pro")});
+        assert_eq!(s.run("project.compare_kicad", both.clone()).unwrap(), json!({"same": true, "count": 0, "changes": []}));
+        std::fs::remove_file(dir.join("b/sym-lib-table")).unwrap();
+        let r = s.run("project.compare_kicad", both).unwrap();
+        assert_eq!((r["count"].as_u64(), r["changes"][0]["change"].as_str()), (Some(1), Some("removed")));
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn exports_a_board_and_reports_the_files() {

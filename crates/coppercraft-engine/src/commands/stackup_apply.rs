@@ -3,7 +3,8 @@
 //! [`Plan`] the commands return.
 
 use super::board_mut;
-use super::stackup::{describe, follow, renumber};
+use super::stack_moves::{Moves, by_count, carry, copper_rows, follow};
+use super::stackup::describe;
 use crate::stackups::{self as cat, Filter, Row, Stackup};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Coord, to_mm};
@@ -41,15 +42,14 @@ pub struct Blocker {
     pub pour: bool,
 }
 
-/// What is on the copper layers of `b` that a stack of `m` does not have, by layer from the top.
-pub(super) fn in_the_way(b: &pcb::Board, m: usize) -> Vec<Blocker> {
-    let n = b.stack.copper_count().max(2);
-    let gone: Vec<(Layer, &str)> = b.stack.layers.iter().filter(|l| is_cu(l)).enumerate().skip(1).filter(|(i, _)| i + 1 >= m && i + 1 < n).map(|(i, l)| (l.layer.filter(|l| matches!(l, Layer::Plane(_))).unwrap_or(Layer::Copper(i as u8)), l.name.as_str())).collect();
+/// What is on the copper layers of `b` that `moves` drops, by layer from the top.
+pub(super) fn in_the_way(b: &pcb::Board, moves: &Moves) -> Vec<Blocker> {
     let mut out = vec![];
-    for (layer, name) in gone {
-        let mut add = |id: u64, what: String, shelved: bool, pour: bool| out.push(Blocker { id, name: what, layer: name.into(), shelved, pour });
+    for (p, row) in copper_rows(&b.stack).into_iter().enumerate().filter(|(p, _)| moves.drops(*p)) {
+        let mut add = |id: u64, what: String, shelved: bool, pour: bool| out.push(Blocker { id, name: what, layer: row.name.clone(), shelved, pour });
+        let on = |it: &pcb::Item, mirror: bool| it.kind.layers().into_iter().flatten().any(|l| moves.place(l, mirror) == Some(p));
         for (it, shelved) in b.items.iter().map(|i| (i, false)).chain(b.shelved.iter().map(|i| (i, true))) {
-            if it.kind.layers().contains(&Some(layer)) {
+            if on(it, false) {
                 let what = match &it.kind {
                     Kind::Pour(p) => p.name.as_str(),
                     Kind::Track { .. } => "track",
@@ -64,21 +64,20 @@ pub(super) fn in_the_way(b: &pcb::Board, m: usize) -> Vec<Blocker> {
                 add(it.id.0, what.into(), shelved, matches!(it.kind, Kind::Pour(_)));
             }
         }
-        for c in b.components.iter().filter(|c| c.footprint.items.iter().any(|i| i.kind.layers().contains(&Some(layer)))) {
+        for c in b.components.iter().filter(|c| c.footprint.items.iter().any(|i| on(i, c.bottom()))) {
             add(c.id.0, c.designator.clone(), false, false);
         }
     }
     out
 }
 
-/// Why `blocked` stops a stack of `m` layers, and what to do about it.
-pub(super) fn refusal(b: &pcb::Board, m: usize, blocked: &[Blocker]) -> (String, String) {
-    let cu: Vec<&str> = b.stack.layers.iter().filter(|l| is_cu(l)).map(|l| l.name.as_str()).collect();
-    let mut has: Vec<String> = vec![];
-    let mut deepest = m;
-    for (i, layer) in cu.iter().enumerate().take(cu.len().saturating_sub(1)).skip(m.saturating_sub(1)) {
+/// What each copper layer of `b` from place `first` down has of `blocked`, in words, with its place.
+fn by_layer(b: &pcb::Board, first: usize, blocked: &[Blocker]) -> Vec<(usize, String)> {
+    let cu = copper_rows(&b.stack);
+    let mut out = vec![];
+    for (i, row) in cu.iter().enumerate().take(cu.len().saturating_sub(1)).skip(first) {
         let mut names: Vec<(String, usize)> = vec![];
-        for x in blocked.iter().filter(|x| x.layer == *layer) {
+        for x in blocked.iter().filter(|x| x.layer == row.name) {
             match names.iter_mut().find(|n| n.0 == x.name) {
                 Some(n) => n.1 += 1,
                 None => names.push((x.name.clone(), 1)),
@@ -87,14 +86,18 @@ pub(super) fn refusal(b: &pcb::Board, m: usize, blocked: &[Blocker]) -> (String,
         if names.is_empty() {
             continue;
         }
-        deepest = i + 2 + i % 2;
         let more = names.len().saturating_sub(4);
         let mut parts: Vec<String> = names.into_iter().take(4).map(|(n, k)| if k > 1 { format!("{k} {n}s") } else if n.starts_with(|c: char| c.is_lowercase()) { format!("1 {n}") } else { n }).collect();
         if more > 0 {
             parts.push(format!("{more} more"));
         }
-        has.push(format!("{layer} has {}", and(&parts)));
+        out.push((i, format!("{} has {}", row.name, and(&parts))));
     }
+    out
+}
+
+/// What to delete or move (`this polygon`, `it`), and a last sentence when some of it is shelved.
+fn nouns(blocked: &[Blocker]) -> (&'static str, &'static str, &'static str) {
     let ids: std::collections::HashSet<u64> = blocked.iter().map(|x| x.id).collect();
     let noun = match (blocked.iter().all(|x| x.pour), ids.len()) {
         (true, 1) => "this polygon",
@@ -102,14 +105,32 @@ pub(super) fn refusal(b: &pcb::Board, m: usize, blocked: &[Blocker]) -> (String,
         (_, 1) => "this object",
         _ => "these objects",
     };
+    let shelved = if blocked.iter().any(|x| x.shelved) { " Unshelve the shelved pours to reach them." } else { "" };
+    (noun, if ids.len() == 1 { "it" } else { "them" }, shelved)
+}
+
+/// Why `blocked` stops new layers that leave out the ones it is on, and what to do about it.
+pub(super) fn left_out(b: &pcb::Board, blocked: &[Blocker]) -> (String, String) {
+    let has = by_layer(b, 1, blocked);
+    let cu = copper_rows(&b.stack);
+    let names: Vec<String> = has.iter().map(|(i, _)| cu[*i].name.clone()).collect();
+    let (noun, them, shelved) = nouns(blocked);
+    let out = if has.len() == 1 { "it" } else { "them" };
+    (format!("{}, and the new layers leave {out} out.", and(&has.into_iter().map(|h| h.1).collect::<Vec<_>>())), format!("Name {} in `layers`, or delete {noun} or move {them} to another layer first.{shelved}", and(&names)))
+}
+
+/// Why `blocked` stops a stack of `m` layers, and what to do about it.
+pub(super) fn refusal(b: &pcb::Board, m: usize, blocked: &[Blocker]) -> (String, String) {
+    let (deep, has): (Vec<usize>, Vec<String>) = by_layer(b, m.saturating_sub(1), blocked).into_iter().unzip();
+    let deepest = deep.last().map_or(m, |i| i + 2 + i % 2);
+    let (noun, them, shelved) = nouns(blocked);
+    let cu = copper_rows(&b.stack);
     let none = match has.len() {
         1 => "does not have that layer",
         2 => "has neither layer",
         _ => "has none of these layers",
     };
-    let them = if ids.len() == 1 { "it" } else { "them" };
-    let shelved = if blocked.iter().any(|x| x.shelved) { " Unshelve the shelved pours to reach them." } else { "" };
-    let (top, bottom) = (cu.first().copied().unwrap_or("the top"), cu.last().copied().unwrap_or("the bottom layer"));
+    let (top, bottom) = (cu.first().map_or("the top", |l| l.name.as_str()), cu.last().map_or("the bottom layer", |l| l.name.as_str()));
     (format!("{}, and a {m}-layer board {none}.", and(&has)), format!("Delete {noun} or move {them} to {top} or {bottom} first, or choose a stackup with {deepest} or more layers.{shelved}"))
 }
 
@@ -152,14 +173,13 @@ pub struct Plan {
 /// kept.
 fn fit(b: &pcb::Board, s: &Stackup) -> LayerStack {
     let m = s.copper();
-    let old: Vec<&pcb::StackLayer> = b.stack.layers.iter().filter(|l| is_cu(l)).collect();
+    let old = copper_rows(&b.stack);
+    let from = by_count(old.len().max(2), m);
     let names = super::stackup::counted(b, m);
     let mut stack = s.stack(|i| names[i].clone());
-    let bottom = old.len().saturating_sub(1);
     for (i, l) in stack.layers.iter_mut().filter(|l| is_cu(l)).enumerate() {
         // An imported plane layer stays the layer its copper is on.
-        let was = if i + 1 == m { bottom } else if i < bottom { i } else { usize::MAX };
-        if let Some(p @ Layer::Plane(_)) = old.get(was).and_then(|o| o.layer) {
+        if let Some(p @ Layer::Plane(_)) = from[i].and_then(|p| old.get(p)?.layer) {
             l.layer = Some(p);
         }
     }
@@ -188,8 +208,9 @@ pub fn plan(b: &pcb::Board, s: &Stackup) -> Plan {
     let inner = |v: &[String]| v.get(1..v.len().saturating_sub(1)).unwrap_or(&[]).to_vec();
     let (added, removed): (Vec<_>, Vec<_>) = (inner(&new).into_iter().filter(|n| !old.contains(n)).collect(), inner(&old).into_iter().filter(|n| !new.contains(n)).collect());
     let kept: Vec<String> = inner(&old).into_iter().filter(|n| new.contains(n)).collect();
-    let blocked = in_the_way(b, s.copper());
-    let after = follow(b, s.copper());
+    let moves = Moves::onto(b, &stack);
+    let blocked = in_the_way(b, &moves);
+    let after = follow(b, &moves);
     let widths = b.impedance.iter().zip(&after).filter_map(|(p, q)| {
         let (was, now) = (width(&b.stack, p), width(&stack, q));
         let layer = now.as_ref().or(was.as_ref())?.0.clone();
@@ -250,9 +271,7 @@ fn sentences(b: &pcb::Board, p: &Plan, was: usize) -> Vec<(Change, String)> {
 /// remembers which stackup it is.
 pub(super) fn apply(b: &mut pcb::Board, s: &Stackup) -> Result<Plan> {
     let p = plan(b, s);
-    if b.stack.copper_count() != s.copper() {
-        renumber(b, s.copper())?;
-    }
+    carry(b, &Moves::onto(b, &p.stack), |b, blocked| refusal(b, s.copper(), blocked))?;
     let old = std::mem::replace(&mut b.stack, p.stack.clone());
     b.stack.keep_altium(&old);
     b.stackup = Some(ChosenStackup { id: s.id.into(), name: s.name.into(), fab: s.fab.unwrap_or("").into(), source: s.source.into(), read: if s.source.is_empty() { String::new() } else { cat::catalogue().read.into() }, assumed: s.assumed(), changed: false });

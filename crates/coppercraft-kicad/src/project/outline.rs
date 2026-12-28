@@ -7,7 +7,7 @@ use std::collections::HashSet;
 /// Ends this near meet, as KiCad takes them to.
 const JOIN: i64 = 10_000;
 
-pub(super) fn ends(e: &Edge) -> (Point, Point) {
+pub(crate) fn ends(e: &Edge) -> (Point, Point) {
     match e {
         Edge::Line { a, b } => (*a, *b),
         Edge::Arc { arc } => (arc.start_point(), arc.end_point()),

@@ -95,7 +95,7 @@ fn open(file: &Path) -> Session {
 #[test]
 fn branches_moving_different_parts_merge_in_plain_git() {
     if Command::new("git").arg("--version").output().is_err() {
-        eprintln!("git not installed; skipped");
+        coppercraft_skips::skip("branches_moving_different_parts_merge_in_plain_git", "git");
         return;
     }
     let dir = scratch("merge");
@@ -158,7 +158,7 @@ fn merge_attr(dir: &Path, path: &str) -> String {
 #[test]
 fn a_project_saved_inside_an_existing_repository_gets_the_merge_driver() {
     if Command::new("git").arg("--version").output().is_err() {
-        eprintln!("git not installed; skipped");
+        coppercraft_skips::skip("a_project_saved_inside_an_existing_repository_gets_the_merge_driver", "git");
         return;
     }
     let dir = scratch("existing-repo");

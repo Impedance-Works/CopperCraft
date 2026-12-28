@@ -3,7 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
-pub(crate) mod accent;
+pub(crate) use coppercraft_ui::accent;
 mod agents;
 mod altium_watch;
 mod annotation;
@@ -49,6 +49,7 @@ mod export_run;
 mod export_window;
 mod file_menu;
 mod control;
+mod glide;
 mod guide;
 mod storage;
 mod jump;
@@ -66,21 +67,27 @@ mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
 mod sheet_panel;
-mod prop_rows;
+use coppercraft_ui::prop_rows;
 mod props;
 mod route_props;
 mod tool_rows;
 mod soon;
+use coppercraft_ui::unbuilt;
+use coppercraft_ui::fonts;
+use coppercraft_ui::marks;
 #[cfg(test)]
 mod dead_buttons;
 #[cfg(test)]
 mod release_view;
 pub(crate) mod dialog;
-mod popout;
+use coppercraft_ui::popout;
+#[cfg(test)]
+mod popout_tests;
+pub(crate) use coppercraft_ui::popup;
 mod net_pick;
 mod panel_fields;
-mod panel_parts;
-mod panel_rows;
+use coppercraft_ui::panel_parts;
+use coppercraft_ui::panel_rows;
 mod part_rows;
 mod pause;
 mod plane_note;
@@ -446,6 +453,8 @@ pub struct Shell {
     check_reports: Vec<drc_doc::Report>,
     /// The popup of a check that found nothing.
     clean: Option<clean_check::Clean>,
+    /// Texts on their way to where Tidy Silkscreen put them.
+    glide: Option<glide::Glide>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -598,6 +607,7 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             clean: None,
+            glide: None,
             pn: Default::default(),
             bom: Default::default(),
             oj: Default::default(),

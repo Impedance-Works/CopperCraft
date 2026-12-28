@@ -5,63 +5,15 @@ mod common;
 mod nets;
 #[path = "common/page.rs"]
 mod page;
+#[path = "common/upgraded.rs"]
+mod upgraded;
 
 use common::*;
 use coppercraft_kicad::project::import_project;
 use nets::{apart, kicad_nets, our_nets};
 use page::{FONT, Page, pin, power, symbol};
-use std::path::{Path, PathBuf};
-
-/// The projects of the corpus that have a schematic.
-fn corpus() -> Vec<PathBuf> {
-    let Some(root) = std::env::var_os("COPPERCRAFT_KICAD_CORPUS") else { return vec![] };
-    let only = std::env::var("COPPERCRAFT_KICAD_BOARD").unwrap_or_default();
-    let mut out = files_below(Path::new(&root), "kicad_pro");
-    out.retain(|p| p.with_extension("kicad_sch").is_file() && p.to_string_lossy().contains(&only));
-    out
-}
-
-fn files_below(root: &Path, ending: &str) -> Vec<PathBuf> {
-    let (mut open, mut out) = (vec![root.to_path_buf()], vec![]);
-    while let Some(d) = open.pop() {
-        for e in std::fs::read_dir(d).unwrap().flatten() {
-            let p = e.path();
-            if e.file_type().unwrap().is_dir() {
-                open.push(p);
-            } else if p.extension().is_some_and(|x| x == ending) {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
-        let p = e.path();
-        if e.file_type().unwrap().is_dir() {
-            copy(&p, &to.join(e.file_name()));
-        } else if p.extension().is_some_and(|x| ["kicad_sch", "kicad_pcb", "kicad_pro", "kicad_dru"].iter().any(|k| x == *k)) {
-            std::fs::write(to.join(e.file_name()), std::fs::read(&p).unwrap()).unwrap();
-        }
-    }
-}
-
-/// KiCad 10 keeps bus aliases in the project file, and `kicad-cli sch upgrade` takes them out of the
-/// sheets without putting them there (its window does), so do that first.
-fn keep_aliases(dir: &Path, pro: &Path) {
-    let mut settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(pro).unwrap()).unwrap();
-    for sch in files_below(dir, "kicad_sch") {
-        let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sch).unwrap()).unwrap();
-        for a in root.find_all("bus_alias") {
-            let Some(coppercraft_kicad::sexpr::Node::List(members)) = a.find("members") else { continue };
-            settings["schematic"]["bus_aliases"][a.arg(0).unwrap()] = members.iter().skip(1).filter_map(|m| m.text()).collect();
-        }
-    }
-    std::fs::write(pro, settings.to_string()).unwrap();
-}
+use std::path::Path;
+use upgraded::{corpus, upgraded};
 
 #[test]
 fn the_corpus_has_the_nets_kicad_finds() {
@@ -72,16 +24,8 @@ fn the_corpus_has_the_nets_kicad_finds() {
     let (mut nets, mut failed) = (0, vec![]);
     for pro in &all {
         let dir = temp_dir("nets");
-        copy(pro.parent().unwrap(), &dir);
-        keep_aliases(&dir, &dir.join(pro.file_name().unwrap()));
-        for sch in files_below(&dir, "kicad_sch") {
-            run(&cli, &["sch", "upgrade", sch.to_str().unwrap()]);
-        }
-        for pcb in files_below(&dir, "kicad_pcb") {
-            run(&cli, &["pcb", "upgrade", pcb.to_str().unwrap()]);
-        }
         let what = pro.display().to_string();
-        let here = dir.join(pro.file_name().unwrap());
+        let here = upgraded(&cli, pro, &dir);
         let start = std::time::Instant::now();
         let got = match import_project(&here) {
             Ok(got) => got,
