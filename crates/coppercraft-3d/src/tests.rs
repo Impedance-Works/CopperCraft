@@ -198,6 +198,23 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
     assert!(meshes(&display, 0).iter().zip(meshes(&display_again, 0)).all(|(a, b)| Arc::ptr_eq(a, &b)));
 }
 
+/// A logo has no pads, so no body is made up over its art, unless the part gives a height.
+#[test]
+fn a_part_with_no_pads_gets_a_body_only_when_it_gives_a_height() {
+    let mut board = hub_parts();
+    let c = &mut board.components[0];
+    c.footprint.bodies.clear();
+    c.footprint.items.retain(|i| !matches!(i.kind, pcb::Kind::Pad(_)));
+    c.params.clear();
+    let has_body = |b: &pcb::Board| build(b, &NoModels).pieces.iter().any(|p| p.what == What::Body(0));
+    assert!(!has_body(&board));
+    // Altium writes a height of nought for a part with none.
+    for (name, value, body) in [(pcb::COMPONENT_HEIGHT, "0mil", false), (pcb::COMPONENT_HEIGHT, "3mm", true), ("Height", "3mm", true)] {
+        board.components[0].params = vec![coppercraft_model::Param { name: name.into(), value: value.into() }];
+        assert_eq!(has_body(&board), body, "{name} {value}");
+    }
+}
+
 /// A QFN's body is the 6 x 6 mm package its footprint name gives, not its courtyard, so the
 /// pad toes show beyond it on all four sides.
 #[test]

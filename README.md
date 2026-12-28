@@ -134,6 +134,16 @@ This is alpha software. Check the fab files before you order a board.
 - Some edits to imported Altium projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
 - STEP export uses simple bodies for parts.
 
+## Show how you made it
+
+Designed a board in CopperCraft? Place the `CopperCraft-Logo-S` part on it (gold with an ENIG finish), and paste this into your project's README:
+
+<a href="https://coppercraft.app/?from=badge"><img src="images/designed-in.svg" alt="Designed in CopperCraft" height="48"></a>
+
+```html
+<a href="https://coppercraft.app/?from=badge"><img src="https://raw.githubusercontent.com/Impedance-Works/CopperCraft/main/images/designed-in.svg" alt="Designed in CopperCraft" height="48"></a>
+```
+
 ## Help build it
 
 - **Design a board.** Pick a [starter project](../../issues?q=is%3Aopen+label%3Astarter-project), and report every bug you meet. No code needed.
