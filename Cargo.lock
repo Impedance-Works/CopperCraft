@@ -805,6 +805,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-skips",
  "coppercraft-ui",
  "coppercraft-update",
  "coppercraft-vcs",
@@ -885,6 +886,7 @@ dependencies = [
  "coppercraft-parts",
  "coppercraft-pour",
  "coppercraft-shapes",
+ "coppercraft-skips",
  "flate2",
  "i_overlay",
  "image",
@@ -912,6 +914,7 @@ dependencies = [
  "coppercraft-mcp",
  "coppercraft-model",
  "coppercraft-outjob",
+ "coppercraft-skips",
  "coppercraft-vcs",
  "serde_json",
 ]
@@ -974,6 +977,7 @@ dependencies = [
  "coppercraft-render",
  "coppercraft-route",
  "coppercraft-shapes",
+ "coppercraft-skips",
  "coppercraft-vcs",
  "i_overlay",
  "jiff",
@@ -1102,6 +1106,7 @@ dependencies = [
  "coppercraft-models",
  "coppercraft-pour",
  "coppercraft-render",
+ "coppercraft-skips",
  "i_overlay",
  "serde",
  "serde_json",
@@ -1168,6 +1173,7 @@ name = "coppercraft-rules"
 version = "0.2.3"
 dependencies = [
  "coppercraft-altium",
+ "coppercraft-skips",
  "serde",
  "serde_json",
 ]
@@ -1181,6 +1187,10 @@ dependencies = [
  "i_overlay",
  "ttf-parser",
 ]
+
+[[package]]
+name = "coppercraft-skips"
+version = "0.2.3"
 
 [[package]]
 name = "coppercraft-ui"

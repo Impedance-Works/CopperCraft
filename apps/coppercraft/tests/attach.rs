@@ -57,7 +57,7 @@ fn a_tool_call_lands_in_the_open_window() {
             break r;
         }
         if app.0.try_wait().unwrap().is_some() || start.elapsed() > Duration::from_secs(60) {
-            eprintln!("no window to attach to ({}); skipped", text(&r));
+            coppercraft_skips::skip("a_tool_call_lands_in_the_open_window", "a window");
             return;
         }
         std::thread::sleep(Duration::from_millis(250));

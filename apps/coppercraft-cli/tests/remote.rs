@@ -36,19 +36,22 @@ fn moved(file: &Path, designator: &str, dx: i64, message: &str) {
 
 #[test]
 fn two_clones_push_pull_and_merge() {
-    two_clones("false");
+    if !two_clones("false") {
+        coppercraft_skips::skip("two_clones_push_pull_and_merge", "git");
+    }
 }
 
 /// Issue 951: the same with the line endings Git for Windows starts with.
 #[test]
 fn two_clones_push_pull_and_merge_with_windows_line_endings() {
-    two_clones("true");
+    if !two_clones("true") {
+        coppercraft_skips::skip("two_clones_push_pull_and_merge_with_windows_line_endings", "git");
+    }
 }
 
-fn two_clones(autocrlf: &str) {
+fn two_clones(autocrlf: &str) -> bool {
     if Command::new("git").arg("--version").output().is_err() {
-        eprintln!("git not installed; skipped");
-        return;
+        return false;
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
     let dir = std::env::temp_dir().join(format!("coppercraft-cli-remote-{autocrlf}-{}-{nanos}", std::process::id()));
@@ -109,6 +112,7 @@ fn two_clones(autocrlf: &str) {
     assert_eq!(pulled["conflicts"], json!([]), "{pulled}");
     assert_eq!(at(&open(&b), "R1"), (r1.0 + 3_000_000, r1.1));
     let _ = std::fs::remove_dir_all(&dir);
+    true
 }
 
 /// Issue 679.4: a project kept with plain git has no merge driver set up. A pull sets it up in
@@ -117,7 +121,7 @@ fn two_clones(autocrlf: &str) {
 #[test]
 fn a_pull_sets_up_the_merge_driver_without_touching_the_work_tree() {
     if Command::new("git").arg("--version").output().is_err() {
-        eprintln!("git not installed; skipped");
+        coppercraft_skips::skip("a_pull_sets_up_the_merge_driver_without_touching_the_work_tree", "git");
         return;
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
