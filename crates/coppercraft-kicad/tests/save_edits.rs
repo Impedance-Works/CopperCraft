@@ -222,7 +222,7 @@ fn texts_of_turned_parts_that_are_not_centred() {
                 let text = small::board().replace("\n\t\t\t\t(justify mirror)", "\n\t\t\t\t(justify XX mirror)");
                 let text = text.replace(&format!("\t{font}\t\t\t)"), &format!("\t{font}\t\t\t\t(justify {just})\n\t\t\t)")).replace("XX", just);
                 // Of the texts only: KiCad opens no file with a line that is unlocked.
-                let text: String = text.split_inclusive("\n\t\t)").map(|n| if n.contains("(effects") { n.replace("(layer \"F.SilkS\")", &format!("(layer \"F.SilkS\"){lock}")) } else { n.into() }).collect();
+                let text: String = text.split_inclusive("\n\t\t)").map(|n| if n.contains("(effects") { n.replace("(layer \"F.SilkS\")\n\t\t\t(uuid", &format!("(layer \"F.SilkS\"){lock}\n\t\t\t(uuid")) } else { n.into() }).collect();
                 assert_eq!(text.matches(&format!("(justify {just}")).count(), 8 + usize::from(just.starts_with("left")));
                 std::fs::write(&board, text).unwrap();
                 c.p = import_project(&c.from).unwrap().project;
