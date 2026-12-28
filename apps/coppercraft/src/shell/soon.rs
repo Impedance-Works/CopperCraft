@@ -234,6 +234,7 @@ pub const BUILT: &[&str] = &[
     "edit.align.move_all_components_origin_to_grid",
     "edit.align.position_component_text",
     "pcb.designators.tidy",
+    "pcb.silk.tidy",
     "edit.align.align",
     "edit.move.break_track",
     "edit.move.drag_track_end",

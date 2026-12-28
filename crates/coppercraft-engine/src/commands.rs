@@ -111,6 +111,7 @@ mod drc_waive;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod silk;
 mod texts;
 pub(crate) use texts::{owned, part_item, part_kind};
 mod annotate;
@@ -252,6 +253,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
+    v.extend(silk::all());
     v.extend(texts::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());

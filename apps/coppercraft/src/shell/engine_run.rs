@@ -174,7 +174,7 @@ impl Shell {
                     self.transfer_succeeded();
                 }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
+                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", v["summary"].as_str().map_or_else(|| short(&v), str::to_string));
                 m.source = title.to_string();
                 self.rebuild_docs();
                 if save || id == "pcb.pour.repour" {
@@ -193,7 +193,7 @@ impl Shell {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" | "pcb.silk.tidy" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }

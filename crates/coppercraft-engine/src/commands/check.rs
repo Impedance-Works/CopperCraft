@@ -452,8 +452,13 @@ cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberate
 
 /// The board outline as one closed ring of points.
 pub(super) fn outline_ring(b: &pcb::Board) -> Vec<Point> {
+    edge_ring(&b.outline)
+}
+
+/// A closed run of edges as points, its arcs flattened.
+pub(super) fn edge_ring(edges: &[pcb::Edge]) -> Vec<Point> {
     let mut ring = vec![];
-    for e in &b.outline {
+    for e in edges {
         match e {
             pcb::Edge::Line { a, .. } => ring.push(*a),
             pcb::Edge::Arc { arc } => {
@@ -742,7 +747,7 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     let unverified_parts: Vec<Value> = gone.into_iter().chain(by_part.into_iter().map(|((id, status), ds)| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
         ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" })))).collect();
     checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
-    checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part (one placed by hand only when `designators` names it), or pcb.text.move one by hand"));
+    checks.push(check("designators", false, super::silk::crowded(b), "pcb.silk.tidy {} moves each designator to where it can be read (one placed by hand only when `designators` names it), or pcb.text.move one by hand"));
     checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so its footprint's board edge mark (Mechanical 14), or the front of its body when it has none, is on the board outline; rotate it so the mouth faces out"));
     checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
     if b.components.is_empty() {

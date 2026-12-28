@@ -1,0 +1,383 @@
+//! What takes up room on a side of the board, for silkscreen text looking for a free spot.
+
+use super::super::check::{edge_ring, outline_ring};
+use coppercraft_model::Id;
+use coppercraft_model::copper;
+use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
+use coppercraft_model::geom::{Coord, Point, Rect, RectGrid, mm, pt, ring_contains, segment_distance};
+use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, Text};
+use coppercraft_model::rules::{RuleKind, of_kind};
+use coppercraft_shapes::{Place, Shape};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Silk keeps this far from another part's body, and a text from its own part's outline.
+const BODY_GAP: Coord = 50_000;
+/// Silk stays this far inside the board outline.
+const EDGE_GAP: Coord = 300_000;
+/// The part index of what is in no part.
+pub(super) const FREE: usize = usize::MAX;
+
+/// A point, a segment or a box (turned any way) on the board.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hull {
+    p: [Point; 4],
+    n: usize,
+    pub(super) bbox: Rect,
+}
+
+impl Hull {
+    pub(super) fn of(points: &[Point]) -> Hull {
+        let n = points.len().min(4);
+        let mut p = [points[0]; 4];
+        p[..n].copy_from_slice(&points[..n]);
+        Hull { p, n, bbox: points[..n].iter().copied().collect() }
+    }
+
+    pub(super) fn rect(r: Rect) -> Hull {
+        Hull::of(&corners(r))
+    }
+
+    pub(super) fn moved(mut self, d: Point) -> Hull {
+        self.p.iter_mut().for_each(|p| *p = *p + d);
+        self.bbox = Rect { min: self.bbox.min + d, max: self.bbox.max + d };
+        self
+    }
+
+    /// Whether it is its own bounding box.
+    fn square(&self) -> bool {
+        self.n == 1 || (0..self.n).all(|i| (self.p[i].x == self.p[(i + 1) % self.n].x) || (self.p[i].y == self.p[(i + 1) % self.n].y))
+    }
+
+    fn edges(&self) -> impl Iterator<Item = (Point, Point)> + '_ {
+        (0..if self.n > 2 { self.n } else { 1 }).map(|i| (self.p[i], self.p[(i + 1) % self.n]))
+    }
+
+    fn holds(&self, p: Point) -> bool {
+        self.n > 2 && ring_contains(&self.p[..self.n], p)
+    }
+
+    /// The distance between the two, 0 where they touch.
+    pub(super) fn distance(&self, o: &Hull) -> f64 {
+        if self.square() && o.square() {
+            let (a, b) = (self.bbox, o.bbox);
+            let apart = |lo: Coord, hi: Coord| lo.max(hi).max(0) as f64;
+            return apart(a.min.x - b.max.x, b.min.x - a.max.x).hypot(apart(a.min.y - b.max.y, b.min.y - a.max.y));
+        }
+        if self.holds(o.p[0]) || o.holds(self.p[0]) {
+            return 0.0;
+        }
+        self.edges().flat_map(|(a, b)| o.edges().map(move |(c, d)| segment_distance(a, b, c, d))).fold(f64::INFINITY, f64::min)
+    }
+}
+
+pub(super) fn corners(r: Rect) -> [Point; 4] {
+    [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum What {
+    /// The pads and outline of a part, which hide what is under them once it is soldered.
+    Body,
+    /// The room a part asks for round its body.
+    Courtyard,
+    /// Bare of solder mask: silk there is clipped by the fab.
+    Opening,
+    /// Other silkscreen.
+    Ink,
+    /// Copper under solder mask: silk prints on it, less sharply.
+    Route,
+    Edge,
+    /// The text of this number, where it was before it found a place.
+    Waiting(usize),
+    /// A text since taken up again.
+    Lifted,
+}
+
+struct Thing {
+    hull: Hull,
+    /// A filled shape whose edges are things of their own.
+    ring: Option<Vec<Point>>,
+    /// Half its line width, or how far it reaches past the hull.
+    half: Coord,
+    /// The clearance silk keeps from that.
+    gap: Coord,
+    part: usize,
+    what: What,
+}
+
+struct Side {
+    things: Vec<Thing>,
+    grid: RectGrid,
+    bodies: RectGrid,
+}
+
+pub(super) struct Space {
+    sides: [Side; 2],
+    outline: Vec<Point>,
+    /// Each part's body and courtyard; none for a part that has nothing to stand on the board, or
+    /// one that stands round others, as a shield frame does.
+    pub(super) bodies: Vec<Option<Hull>>,
+    pub(super) courtyards: Vec<Hull>,
+    pub(super) silk_gap: Coord,
+    /// The texts that found a place, so no longer stand where they waited.
+    pub(super) gone: HashSet<usize>,
+    /// Where each text put down is among its side's things.
+    down: HashMap<usize, (usize, usize)>,
+}
+
+fn overlay(l: Layer) -> bool {
+    matches!(l, Layer::TopOverlay | Layer::BottomOverlay)
+}
+
+/// The side (0 top, 1 bottom) a layer of the outside is on, before a part's flip.
+fn outside(l: Layer, layers: &[Layer]) -> Option<usize> {
+    match l {
+        Layer::TopOverlay | Layer::TopSolder => Some(0),
+        Layer::BottomOverlay | Layer::BottomSolder => Some(1),
+        _ => copper::position(layers, l).and_then(|p| if p == 0 { Some(0) } else { (p + 1 == layers.len()).then_some(1) }),
+    }
+}
+
+/// The straight pieces of a shape, each with half its width, and the ring of a filled one.
+fn pieces(shape: Shape) -> (Vec<Hull>, Coord, Option<Vec<Point>>) {
+    match shape {
+        Shape::Line(a, b, w) => (vec![Hull::of(&[a, b])], w / 2, None),
+        Shape::Arc(arc, w) => (arc.flatten(10_000).windows(2).map(Hull::of).collect(), w / 2, None),
+        Shape::Area(g) => (coppercraft_shapes::rings(g.clone()).iter().flat_map(|r| edges(r)).collect(), 0, Some(g.outline)),
+    }
+}
+
+fn edges(ring: &[Point]) -> Vec<Hull> {
+    ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| Hull::of(&[*a, *b])).collect()
+}
+
+/// The box a text covers on the board, or none for one that shows nothing.
+pub(super) fn text_hull(t: &Text, place: Place) -> Option<Hull> {
+    coppercraft_drc::text_box(t, place).map(|p| Hull::of(&p))
+}
+
+/// A part's pads and silkscreen outline in its footprint's frame, without the items `skip` takes.
+fn body(c: &Component, skip: impl Fn(&Item) -> bool) -> Rect {
+    let mut r = Rect::EMPTY;
+    for i in c.footprint.items.iter().filter(|i| !skip(i)) {
+        r = r.union(match &i.kind {
+            Kind::Pad(p) => coppercraft_parts::tidy::pad_rect(p),
+            Kind::Track { layer, a, b, .. } if overlay(*layer) => Rect::new(*a, *b),
+            Kind::Arc { layer, arc, .. } if overlay(*layer) => arc.bbox(),
+            Kind::Region { layer, polygon, .. } if overlay(*layer) => polygon.bbox(),
+            _ => Rect::EMPTY,
+        });
+    }
+    r
+}
+
+impl Space {
+    /// Everything on the board but the footprint items in `skip` (texts to place and the lines of
+    /// callouts), as part number and item id.
+    pub(super) fn of(b: &Board, skip: &HashSet<(usize, Id)>) -> Space {
+        let side = || Side { things: vec![], grid: RectGrid::new(mm(2.0)), bodies: RectGrid::new(mm(2.0)) };
+        let widest = |kind: RuleKind, key: &str, usual: Coord| of_kind(&b.rules, &kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(usual);
+        let silk_gap = widest(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 254_000) + 6_000;
+        let mask_gap = widest(RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", 150_000);
+        let mut s = Space { sides: [side(), side()], outline: outline_ring(b), bodies: vec![], courtyards: vec![], silk_gap, gone: HashSet::new(), down: HashMap::new() };
+        let (layers, expansions) = (copper::layers(b), Expansions::of(b));
+        for i in &b.items {
+            s.item(i, None, FREE, &layers, &expansions, mask_gap);
+        }
+        for (ci, c) in b.components.iter().enumerate() {
+            let skipped = |i: &Item| skip.contains(&(ci, i.id));
+            c.footprint.items.iter().filter(|i| !skipped(i)).for_each(|i| s.item(i, Some(c), ci, &layers, &expansions, mask_gap));
+            s.part(c, skipped);
+        }
+        s.frames(b);
+        let cuts = b.cutouts.iter().map(|c| edge_ring(c)).chain(coppercraft_shapes::cutouts(b));
+        for e in cuts.chain([s.outline.clone()]).flat_map(|r| edges(&r)) {
+            for side in 0..2 {
+                s.put(side, Thing { hull: e, ring: None, half: 0, gap: EDGE_GAP, part: FREE, what: What::Edge });
+            }
+        }
+        s
+    }
+
+    fn put(&mut self, side: usize, t: Thing) {
+        let s = &mut self.sides[side];
+        let reach = t.ring.iter().flatten().copied().collect::<Rect>().union(t.hull.bbox).inflate(t.half + t.gap);
+        s.grid.insert(s.things.len(), reach);
+        s.things.push(t);
+    }
+
+    /// Silkscreen put on the board since, as a line of half width `half` or a text.
+    pub(super) fn ink(&mut self, side: usize, hull: Hull, half: Coord, part: usize) {
+        self.put(side, Thing { hull, ring: None, half, gap: self.silk_gap, part, what: What::Ink });
+    }
+
+    /// Text `n` is here now.
+    pub(super) fn set_down(&mut self, side: usize, hull: Hull, part: usize, n: usize) {
+        self.gone.insert(n);
+        self.lift(n);
+        self.down.insert(n, (side, self.sides[side].things.len()));
+        self.ink(side, hull, 0, part);
+    }
+
+    /// Take text `n` up. Returns where it was.
+    pub(super) fn lift(&mut self, n: usize) -> Option<Hull> {
+        let (side, i) = self.down.remove(&n)?;
+        let t = &mut self.sides[side].things[i];
+        t.what = What::Lifted;
+        Some(t.hull)
+    }
+
+    /// Text `n` stands here until it finds a place.
+    pub(super) fn waiting(&mut self, side: usize, hull: Hull, part: usize, n: usize) {
+        self.put(side, Thing { hull, ring: None, half: 0, gap: self.silk_gap, part, what: What::Waiting(n) });
+    }
+
+    fn item(&mut self, i: &Item, c: Option<&Component>, part: usize, layers: &[Layer], expansions: &Expansions, mask_gap: Coord) {
+        let place = c.map_or(Place::FREE, Place::of);
+        let on = |s: usize| if place.mirror() { 1 - s } else { s };
+        match &i.kind {
+            Kind::Pad(p) => {
+                let e = expansions.of_item(i, c);
+                let grown = e.mask.unwrap_or(MASK_GROWTH).max(0);
+                let hull = Hull::of(&corners(Rect::new(pt(-p.size.x / 2, -p.size.y / 2), pt(p.size.x / 2, p.size.y / 2))).map(|q| place.p(q.rotated(p.angle) + p.at)));
+                let sides = if p.layer == Layer::MultiLayer { vec![0, 1] } else { outside(p.layer, layers).map(on).into_iter().collect() };
+                for s in sides {
+                    let tented = e.tented.on(s, place.mirror());
+                    self.put(s, Thing { hull, ring: None, half: if tented { 0 } else { grown }, gap: mask_gap, part, what: What::Opening });
+                }
+            }
+            Kind::Via(v) => {
+                let e = expansions.of_item(i, c);
+                let ends = [v.from, v.to].map(|l| if l == Layer::MultiLayer { None } else { outside(l, layers) });
+                for s in 0..2 {
+                    if !ends.contains(&Some(s)) && ends != [None, None] {
+                        continue;
+                    }
+                    let (s, r) = (on(s), v.diameter / 2);
+                    let bare = !e.tented.on(s, place.mirror());
+                    let (half, gap, what) = if bare { (r + e.mask.unwrap_or(MASK_GROWTH), mask_gap, What::Opening) } else { (r, BODY_GAP, What::Route) };
+                    self.put(s, Thing { hull: Hull::of(&[place.p(v.at)]), ring: None, half, gap, part, what });
+                }
+            }
+            Kind::Text(t) if overlay(t.layer) => {
+                if let (Some(hull), Some(s)) = (text_hull(t, place), outside(t.layer, layers)) {
+                    self.ink(on(s), hull, 0, part);
+                }
+            }
+            kind => {
+                let Some((layer, shape)) = Shape::of(kind, place) else { return };
+                let Some(s) = outside(layer, layers).map(on) else { return };
+                let (gap, what) = match layer {
+                    l if overlay(l) => (self.silk_gap, What::Ink),
+                    Layer::TopSolder | Layer::BottomSolder => (mask_gap, What::Opening),
+                    _ if matches!(kind, Kind::Track { .. } | Kind::Arc { .. }) => (BODY_GAP, What::Route),
+                    _ => return,
+                };
+                let (hulls, half, mut ring) = pieces(shape);
+                for hull in hulls {
+                    self.put(s, Thing { hull, ring: ring.take(), half, gap, part, what });
+                }
+            }
+        }
+    }
+
+    fn part(&mut self, c: &Component, skipped: impl Fn(&Item) -> bool) {
+        let place = Place::of(c);
+        let (n, side, body) = (self.bodies.len(), usize::from(c.placement.mirror), body(c, &skipped));
+        if body.is_empty() {
+            self.bodies.push(None);
+            self.courtyards.push(Hull::of(&[c.placement.at]));
+            return;
+        }
+        let drawn: Rect = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { layer.is_courtyard().then_some([*a, *b]) } else { None }).flatten().collect();
+        let courtyard = if drawn.is_empty() { body.inflate(coppercraft_parts::tidy::COURTYARD_EXCESS) } else { drawn };
+        let on = |r: Rect| Hull::of(&corners(r).map(|p| place.p(p)));
+        let (body, courtyard) = (on(body), on(courtyard));
+        self.bodies.push(Some(body));
+        self.courtyards.push(courtyard);
+        self.sides[side].bodies.insert(n, body.bbox);
+    }
+
+    /// Settle which parts are in the way: one with other parts inside it is a frame, not a body.
+    fn frames(&mut self, b: &Board) {
+        let area = |h: &Hull| h.bbox.width() as f64 * h.bbox.height() as f64;
+        let framed: Vec<bool> = (0..self.bodies.len())
+            .map(|n| {
+                let Some(h) = self.bodies[n] else { return false };
+                let side = usize::from(b.components[n].placement.mirror);
+                self.sides[side].bodies.any_candidate(h.bbox, |m, _| m != n && self.bodies[m].is_some_and(|o| area(&o) * 2.0 < area(&h) && h.holds(o.bbox.centre())))
+            })
+            .collect();
+        for (n, framed) in framed.into_iter().enumerate() {
+            let Some(body) = self.bodies[n] else { continue };
+            if framed {
+                self.bodies[n] = None;
+                continue;
+            }
+            let side = usize::from(b.components[n].placement.mirror);
+            self.put(side, Thing { hull: body, ring: None, half: 0, gap: BODY_GAP, part: n, what: What::Body });
+            self.put(side, Thing { hull: self.courtyards[n], ring: None, half: 0, gap: 0, part: n, what: What::Courtyard });
+        }
+    }
+
+    fn inside(&self, h: &Hull) -> bool {
+        self.outline.len() < 3 || h.p[..h.n].iter().all(|p| ring_contains(&self.outline, *p))
+    }
+
+    /// Whether text of part `me` can be read at `h`. With `roomy` it also keeps out of other
+    /// parts' courtyards, off routing, and off text that has still to be placed.
+    pub(super) fn clear(&self, side: usize, h: &Hull, me: usize, roomy: bool) -> bool {
+        self.free(side, h, 0, |t| match t.what {
+            What::Lifted => None,
+            What::Courtyard => (roomy && t.part != me).then_some(t.gap),
+            What::Route => roomy.then_some(t.gap),
+            What::Waiting(n) => (roomy && !self.gone.contains(&n)).then_some(t.gap),
+            What::Ink if t.part == me && me != FREE => Some(BODY_GAP),
+            _ => Some(t.gap),
+        })
+    }
+
+    /// Whether a line of half width `half` can be drawn there, to one of `mine`.
+    pub(super) fn clear_line(&self, side: usize, h: &Hull, half: Coord, mine: usize) -> bool {
+        self.free(side, h, half, |t| match t.what {
+            What::Courtyard | What::Route | What::Waiting(_) | What::Lifted => None,
+            What::Ink if t.part == mine => Some(BODY_GAP),
+            _ => Some(t.gap),
+        })
+    }
+
+    /// The parts a text of part `me` lies on, and whether on their pads (its own count for those).
+    pub(super) fn under(&self, side: usize, h: &Hull, me: usize) -> Vec<(usize, bool)> {
+        let s = &self.sides[side];
+        let mut on = BTreeMap::new();
+        s.grid.any_candidate(h.bbox, |i, _| {
+            let t = &s.things[i];
+            let hides = t.what == What::Opening || t.what == What::Body && t.part != me;
+            if hides && t.hull.distance(h) <= t.half as f64 {
+                *on.entry(t.part).or_insert(true) &= t.what == What::Opening;
+            }
+            false
+        });
+        on.into_iter().collect()
+    }
+
+    /// Whether nothing is closer than the gap `keep` asks for (none is no matter).
+    fn free(&self, side: usize, h: &Hull, half: Coord, keep: impl Fn(&Thing) -> Option<Coord>) -> bool {
+        let s = &self.sides[side];
+        self.inside(h)
+            && !s.grid.any_candidate(h.bbox.inflate(half), |i, _| {
+                let t = &s.things[i];
+                keep(t).is_some_and(|gap| {
+                    let need = (half + t.half + gap) as f64;
+                    t.ring.as_ref().is_some_and(|r| ring_contains(r, h.p[0])) || t.hull.distance(h) < need
+                })
+            })
+    }
+
+    /// Whether `h` is nearer to part `me` than to any other, so it is read as that part's.
+    pub(super) fn nearest(&self, side: usize, h: &Hull, me: usize) -> bool {
+        let Some(own) = self.bodies[me] else { return true };
+        let d = own.distance(h);
+        d <= mm(0.1) as f64 || !self.sides[side].bodies.any_candidate(h.bbox.inflate(d as Coord), |n, _| n != me && self.bodies[n].is_some_and(|o| o.distance(h) + 1_000.0 < d))
+    }
+}
