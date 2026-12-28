@@ -143,7 +143,8 @@ fn objects_that_share_an_id() {
 /// KiCad's tuning patterns name the tracks they made.
 #[test]
 fn tuning_patterns() {
-    let read = small::board().replacen("(group \"pair\"", "(generated\n\t\t(type tuning_pattern)\n\t\t(name \"Tuning Pattern\")\n\t\t(layer \"F.Cu\")", 1);
+    let read = small::board().replacen(&format!("(group \"pair\"\n\t\t(uuid \"{}\")", uid(10)), &format!("(generated\n\t\t(uuid \"{}\")\n\t\t(type tuning_pattern)\n\t\t(name \"Tuning Pattern\")\n\t\t(layer \"F.Cu\")", uid(10)), 1);
+    assert!(read.contains("tuning_pattern"));
     // The group around the pattern goes with it.
     let around = format!("\t(group \"around\"\n\t\t(uuid \"{}\")\n\t\t(members \"{}\")\n\t)\n\t(embedded_fonts no)\n)\n", uid(12), uid(10));
     let end = read.rfind("\t(embedded_fonts no)").unwrap();
