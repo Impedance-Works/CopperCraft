@@ -6,6 +6,7 @@ mod fit;
 mod old;
 pub mod pattern;
 mod redraw;
+mod search;
 mod shape;
 
 pub use fit::tune_fitted;

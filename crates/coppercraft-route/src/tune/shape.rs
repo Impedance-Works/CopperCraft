@@ -285,8 +285,18 @@ impl Pattern {
     /// The length the bumps add: to the longer track of a pair, as square teeth give its two
     /// tracks different lengths.
     pub fn gain(&self, b: Bumps) -> f64 {
-        let added = |off| self.draw(b, 1.0, off).map_or(0.0, |v| v.iter().map(Stroke::length).sum::<f64>() - b.run - 2.0 * self.u);
-        added(self.d / 2.0).max(added(-self.d / 2.0))
+        let one = |b: Bumps, off| self.draw(b, 1.0, off).map_or(0.0, |v| v.iter().map(Stroke::length).sum::<f64>() - b.run - 2.0 * self.u);
+        // In a long row of equal bumps each two add what the two before them did.
+        let first = 4 + b.k % 2;
+        let long = b.caps.is_empty() && b.k > first && self.style != Style::Trombone;
+        let added = |off| if long {
+            let [x, y] = [first - 2, first].map(|k| one(Bumps { k, run: self.run(k, b.run), ..b }, off));
+            y + ((b.k - first) / 2) as f64 * (y - x)
+        } else {
+            one(b, off)
+        };
+        let up = added(self.d / 2.0);
+        if self.d > 0.0 { up.max(added(-self.d / 2.0)) } else { up }
     }
 
     /// How much track `k` bumps take of `span`.
@@ -435,13 +445,63 @@ fn sharp(c: &[P], off: f64) -> Option<Vec<Stroke>> {
 
 /// The largest height up to `cap` at which `gain`, which grows with it, is no more than `need`.
 pub(super) fn solve(need: f64, cap: f64, gain: impl Fn(f64) -> f64) -> f64 {
-    if gain(cap) <= need {
+    // What is missing or over at each end.
+    let mut over = gain(cap) - need;
+    if over <= 0.0 {
         return cap;
     }
-    let (mut lo, mut hi) = (0.0, cap);
-    for _ in 0..48 {
-        let h = (lo + hi) / 2.0;
-        if gain(h) < need { lo = h } else { hi = h }
+    let (mut lo, mut hi, mut under) = (0.0, cap, gain(0.0) - need);
+    let mut halve = false;
+    // To a thousandth of a nanometre. Bumps grow evenly but where their corners change, so a
+    // straight line between the ends finds it at once, or halving does.
+    while hi - lo > 1e-3 {
+        let h = if halve || under >= 0.0 { (lo + hi) / 2.0 } else { (lo - under * (hi - lo) / (over - under)).clamp(lo + 5e-4, hi - 5e-4) };
+        let g = gain(h) - need;
+        if g.abs() < 1e-3 {
+            hi = h;
+            break;
+        }
+        let was = hi - lo;
+        if g < 0.0 { (lo, under) = (h, g) } else { (hi, over) = (h, g) }
+        halve = hi - lo > was / 2.0;
     }
     hi.round().max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same height as halving all the way, at bends in the line too.
+    #[test]
+    fn the_height_for_a_gain_is_found() {
+        let p = Pattern::new(&TuneOptions::default(), 200_000.0, 0.0);
+        for bend in Corners::Rounded.ways() {
+            for (k, need) in [(1, 90_000.0), (3, 1_234_567.0), (7, 6_000_001.0), (40, 25_000_000.0)] {
+                let gain = |h: f64| p.gain(Bumps::even(bend, k, h, p.run(k, 0.0)));
+                let h = solve(need, 5_000_000.0, gain);
+                assert!(gain(h - 1.0) <= need && gain(h + 1.0) >= need, "{bend:?} {k} {need}: {h}");
+            }
+        }
+    }
+
+    /// What a long row adds is worked out from a short one; drawn in full it is the same.
+    #[test]
+    fn a_long_row_adds_what_it_does_drawn_in_full() {
+        for style in [Style::Accordion, Style::Sawtooth] {
+            for (d, both) in [(0.0, false), (0.0, true), (400_000.0, false), (400_000.0, true)] {
+                let mut p = Pattern::new(&TuneOptions { style, ..Default::default() }, 200_000.0, d);
+                p.both = both;
+                for bend in [Corners::Rounded, Corners::Lines, Corners::Square].into_iter().flat_map(Corners::ways) {
+                    for k in 1..24 {
+                        let h = 1_000_000.0;
+                        let run = p.run(k, 0.0);
+                        let caps = vec![h; k];
+                        let (fast, full) = (p.gain(Bumps::even(bend, k, h, run)), p.gain(Bumps { bend, k, h, run, caps: &caps }));
+                        assert!((fast - full).abs() < 1.0, "{style:?} {d} {both} {:?} {k}: {fast} and {full}", bend.corners);
+                    }
+                }
+            }
+        }
+    }
 }

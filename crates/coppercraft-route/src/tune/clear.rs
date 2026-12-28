@@ -2,11 +2,12 @@
 
 use super::shape::CHORD;
 use super::{Path, Piece, Seg, off_line, own, straight, touching};
-use crate::index::{Field, Index, Key, Ob};
-use coppercraft_drc::world::{Shape, distance};
+use crate::index::{Field, Gaps, Index, Key, Ob};
+use coppercraft_drc::world::{Info, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::pcb::{Board, NetId};
 use coppercraft_model::rules::ObjectKind;
+use std::cell::OnceCell;
 
 /// How much nearer to other copper whole nanometres may bring a piece than the track it replaces
 /// was. With [`CHORD`] that is a tenth of what the rule check lets pass.
@@ -50,14 +51,30 @@ pub(super) struct Was {
     /// Bumps may touch the copper of their own net that the old copper touched. That can be a
     /// short cut, so the length has to be checked after.
     pub meets: bool,
+    /// What the rules say about the track, once looked up.
+    pub info: OnceCell<Info>,
+    pub gaps: Gaps,
 }
 
 /// [`clear`], but where the copper that `was` there was too close to something, the path may be
 /// as close to it. Bumps keep the gap of a differential pair to its other net as well.
-pub(super) fn clear_as(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, Option<usize>), path: &[Piece], was: &Was) -> bool {
-    let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
+pub(super) fn clear_as(board: &Board, ix: &Index, at: (&Seg, NetId, Option<usize>), path: &[Piece], was: &Was) -> bool {
+    keeps(board, ix, at, path, was, true)
+}
+
+/// [`clear_as`] for the bumps of `path` alone.
+pub(super) fn clear_bumps(board: &Board, ix: &Index, at: (&Seg, NetId, Option<usize>), path: &[Piece], was: &Was) -> bool {
+    keeps(board, ix, at, path, was, false)
+}
+
+fn keeps(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, Option<usize>), path: &[Piece], was: &Was, whole: bool) -> bool {
+    let info = was.info.get_or_init(|| ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None));
     let moving = |o: &Ob| skip.is_some() && o.src == skip;
-    let field = || Field::new(ix, s.layer, s.width - 2 * ROUNDING, &info, Some(net), &moving, &[]);
+    let field = || {
+        let mut f = Field::new(ix, s.layer, s.width - 2 * ROUNDING, info, Some(net), &moving, &[]);
+        f.gaps = was.gaps.clone();
+        f
+    };
     let f = field();
     let mine = own(s, net);
     let mut bumps = field();
@@ -71,13 +88,16 @@ pub(super) fn clear_as(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, 
         })
     });
     let end = |p: Point| Shape::capsule(p, p, s.width);
-    path.iter().all(|p| if let Piece::Line(a, b) = p && straight(s, p) { fits(&f, *a, *b) } else { true })
-        && bumps_of(s, path).all(|(_, a, b, _)| fits(&bumps, a, b) && from_mate(a, b))
-        && touching(ix, s, net).all(|o| {
+    // An arc is no further from the line between its ends than its middle is.
+    let free = |p: &Piece| matches!(p, Piece::Arc(a) if was.mate.is_none() && a.sweep.abs() <= 180.0
+        && bumps.clear_wide(a.start_point(), a.end_point(), (a.radius as f64 * (1.0 - (a.sweep.to_radians() / 2.0).cos())).ceil() as Coord + 1));
+    path.iter().filter(|p| !free(p)).all(|p| bumps_of(s, std::slice::from_ref(p)).all(|(_, a, b, _)| fits(&bumps, a, b) && from_mate(a, b)))
+        && (!whole || path.iter().all(|p| if let Piece::Line(a, b) = p && straight(s, p) { fits(&f, *a, *b) } else { true }))
+        && (!whole || touching(ix, s, net).all(|o| {
             path.iter().any(|p| matches!(p, Piece::Line(a, b) if straight(s, p) && distance(&Shape::capsule(*a, *b, s.width), &o.shape).0 < 0.5))
                 // Bumps that start right at an end leave the end where it is.
                 || !was.lines.is_empty() && [s.a, s.b].iter().any(|p| distance(&end(*p), &o.shape).0 < 0.5)
-        })
+        }))
 }
 
 /// Whether the copper `was` came as close to obstacle `k` as the line `at` does, no further from

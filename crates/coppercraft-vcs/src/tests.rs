@@ -661,14 +661,15 @@ mod merging {
 
     #[test]
     fn a_tuning_pattern_follows_its_tracks_to_their_new_ids() {
-        use coppercraft_model::tuning::{Lane, Tuning, TuningSettings};
-        let base = board(&["GND"], &[(2, "GND")]);
+        use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings};
+        let base = board(&["GND", "VCC"], &[(2, "VCC")]);
         let (mut ours, mut theirs) = (base.clone(), base.clone());
         track(&mut ours, (10, "GND"));
-        theirs.nets.push(Net { name: "VCC".into() });
         track(&mut theirs, (10, "VCC"));
         let settings = TuningSettings { amplitude: 1, space: 2, ..Default::default() };
-        theirs.tunings = vec![Tuning { id: Id(11), origin: None, settings, lanes: vec![Lane { base: vec![], members: vec![Id(2), Id(10)] }] }];
+        // Up one track and back down the other.
+        let base_line = vec![Straight { a: pt(2, 0), b: pt(10, 0), width: 100 }];
+        theirs.tunings = vec![Tuning { id: Id(11), origin: None, settings, lanes: vec![Lane { base: base_line, members: vec![Id(2), Id(10)] }] }];
         let m = clean(&base, &ours, &theirs);
         assert_eq!((m.tunings[0].id, &m.tunings[0].lanes[0].members), (Id(11), &vec![Id(2), Id(12)]));
         assert_eq!(m.tunings[0].settings, theirs.tunings[0].settings);

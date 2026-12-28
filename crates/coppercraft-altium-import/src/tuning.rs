@@ -21,6 +21,9 @@ const JOIN: f64 = 250.0;
 /// A place or length in the record and on the board are the same.
 const SAME: Coord = 13;
 
+/// 500 mil.
+const DEFAULT_TOLERANCE: Coord = 12_700_000;
+
 /// How many nets a SmartUnions record tunes: one, the two of a pair, or none when it is another
 /// kind of union.
 pub(crate) fn lanes_of(r: &PropRecord) -> usize {
@@ -88,7 +91,8 @@ pub(crate) fn settings(r: &PropRecord) -> Result<TuningSettings, String> {
             2 => TargetFrom::Rules,
             _ => TargetFrom::Manual,
         },
-        tolerance: length("TOLERANCE").unwrap_or(0),
+        // Altium gives every pattern 500 mil: that is nobody's choice to miss a target by.
+        tolerance: length("TOLERANCE").filter(|v| *v != DEFAULT_TOLERANCE).unwrap_or(0),
         amplitude_step: length("AMPLITUDEINCREMENT").filter(|v| *v > 0).unwrap_or(25_400),
         space_step: length("GAPINCREMENT").filter(|v| *v > 0).unwrap_or(25_400),
     })

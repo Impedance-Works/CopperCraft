@@ -107,6 +107,9 @@ pub(crate) enum Key {
     Wall(usize),
 }
 
+/// The clearance to each kind of thing.
+pub(crate) type Gaps = std::rc::Rc<RefCell<HashMap<(u8, Option<usize>), Coord>>>;
+
 /// The obstacles as one track sees them.
 pub(crate) struct Field<'a> {
     pub ix: &'a Index,
@@ -119,13 +122,14 @@ pub(crate) struct Field<'a> {
     pub walls: &'a [Wall],
     /// Same-net copper to keep clear of anyway (a pair's other pads on its own nets).
     pub own: Option<&'a dyn Fn(&Ob) -> bool>,
-    clear: RefCell<HashMap<(u8, Option<usize>), Coord>>,
+    /// The clearances looked up so far; fields of one `info` can share them.
+    pub gaps: Gaps,
     hulls: RefCell<HashMap<Key, std::rc::Rc<Vec<Point>>>>,
 }
 
 impl<'a> Field<'a> {
     pub fn new(ix: &'a Index, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
-        Field { ix, layer, width, info, net, skip, walls, own: None, clear: RefCell::default(), hulls: RefCell::default() }
+        Field { ix, layer, width, info, net, skip, walls, own: None, gaps: Gaps::default(), hulls: RefCell::default() }
     }
 
     fn see(&self, o: &Ob) -> bool {
@@ -150,7 +154,7 @@ impl<'a> Field<'a> {
             },
             Key::Wall(i) => (1, Some(i)),
         };
-        if let Some(c) = self.clear.borrow().get(&ck) {
+        if let Some(c) = self.gaps.borrow().get(&ck) {
             return *c;
         }
         let w = &self.ix.world;
@@ -161,7 +165,7 @@ impl<'a> Field<'a> {
             (Key::Ob(_), None) => w.edge_clearance(self.info),
             (Key::Wall(i), _) => w.clearance(self.info, &self.walls[i].info),
         };
-        self.clear.borrow_mut().insert(ck, c);
+        self.gaps.borrow_mut().insert(ck, c);
         c
     }
 
@@ -175,7 +179,7 @@ impl<'a> Field<'a> {
     /// Everything a track from `a` to `b` would come too close to.
     pub fn hits(&self, a: Point, b: Point) -> Vec<Key> {
         let mut out = vec![];
-        self.each_hit(a, b, |k| {
+        self.each_hit(a, b, self.width, |k| {
             out.push(k);
             false
         });
@@ -184,8 +188,13 @@ impl<'a> Field<'a> {
 
     /// True when a track from `a` to `b` is clear.
     pub fn clear(&self, a: Point, b: Point) -> bool {
+        self.clear_wide(a, b, 0)
+    }
+
+    /// [`Field::clear`] for a track wider by `more` on each side.
+    pub fn clear_wide(&self, a: Point, b: Point, more: Coord) -> bool {
         let mut ok = true;
-        self.each_hit(a, b, |_| {
+        self.each_hit(a, b, self.width + 2 * more, |_| {
             ok = false;
             true
         });
@@ -193,9 +202,9 @@ impl<'a> Field<'a> {
     }
 
     /// Calls `f` per hit; `f` returns true to stop.
-    fn each_hit(&self, a: Point, b: Point, mut f: impl FnMut(Key) -> bool) {
-        let cap = Shape::capsule(a, b, self.width);
-        let q = Rect::new(a, b).inflate(self.width / 2 + self.ix.max_gap + 2);
+    fn each_hit(&self, a: Point, b: Point, width: Coord, mut f: impl FnMut(Key) -> bool) {
+        let cap = Shape::capsule(a, b, width);
+        let q = Rect::new(a, b).inflate(width / 2 + self.ix.max_gap + 2);
         for i in self.ix.near(self.layer, q) {
             let o = &self.ix.obs[i];
             if !self.see(o) {

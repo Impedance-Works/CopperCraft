@@ -240,3 +240,18 @@ fn it_can_be_changed_and_written_again() {
     s.run("pcb.tuning.delete", json!({"id": id})).unwrap();
     assert!((length(&s) - mm(20.0)).abs() < 1000);
 }
+
+/// Lengths no board has are not settings: they went over the end of the numbers.
+#[test]
+fn a_damaged_length_is_not_a_setting() {
+    for (from, to) in [("(min_spacing 1)", "(min_spacing -1e300)"), ("(min_spacing 1)", "(min_spacing 1e300)"), ("(max_amplitude 2)", "(max_amplitude 1e300)"), ("(max_amplitude 2)", "(max_amplitude -1e300)")] {
+        let mut d = single();
+        d.0 = d.0.replace(from, to);
+        let r = d.import("tuning-damaged");
+        let b = &r.project.boards[0];
+        assert_eq!(b.items.iter().filter(|i| ends(&i.kind).is_some()).count(), 19, "{to}");
+        for t in &b.tunings {
+            assert!((1..mm(100.0)).contains(&t.settings.space) && (1..mm(100.0)).contains(&t.settings.amplitude), "{to}: {:?}", t.settings);
+        }
+    }
+}

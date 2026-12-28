@@ -182,7 +182,8 @@ fn an_imported_pattern_must_reach_a_new_target() {
     let (mut s, _, id) = tuned();
     let t = s.project.boards[0].tunings.first_mut().unwrap();
     t.origin = Some(coppercraft_model::Origin { file: "B.PcbDoc".into(), stream: "SmartUnions".into(), index: 0 });
-    t.settings.tolerance = 12_700_000;
+    // Altium's own tolerance is not read as one (see the import's tests).
+    t.settings.tolerance = 0;
     let ask = json!({"id": id, "target": "40mm", "amplitude": "0.5mm"});
     let e = s.run("pcb.tuning.set", ask.clone()).unwrap_err().to_string();
     assert!(e.contains("short of the 40.000mm target"), "{e}");
@@ -313,8 +314,10 @@ fn a_new_route_that_replaces_the_bumps_ends_the_pattern() {
     assert!(r["tuning_patterns"].is_null(), "{r}");
     assert_eq!(board(&s).tunings, was.tunings);
     s.run("pcb.route.remove_loops", json!({"board": 0})).unwrap();
-    let left = &board(&s).tunings;
-    assert!(left.is_empty() || *left == was.tunings, "all of the pattern or none of it");
+    // The bumps are the longer way, so they are what goes.
+    let b = board(&s);
+    assert!(b.tunings.is_empty());
+    assert!(was.tunings[0].members().all(|m| b.items.iter().all(|i| i.id != m)));
 }
 
 #[test]
@@ -328,6 +331,16 @@ fn matching_a_net_and_equalizing_make_patterns() {
     s.run("pcb.tools.equalize_net_lengths", json!({"nets": ["A", "B"]})).unwrap();
     let l = listed(&mut s);
     assert!(!l.is_empty() && l.iter().all(|p| p["short"] == json!(0) || p["short"].as_i64().unwrap() < 1000), "{l:?}");
+    // One net as long as another, by name.
+    let (mut s, _, id) = tuned();
+    pad(&mut s, "a", "B", 0.0, 5.0);
+    pad(&mut s, "b", "B", 23.0, 5.0);
+    line(&mut s, "B", (0.0, 5.0), (23.0, 5.0));
+    let r = s.run("pcb.tuning.set", json!({"id": id, "match_to": "B"})).unwrap();
+    let p = &r["pattern"];
+    assert_eq!((&p["target"], &p["target_from"]), (&json!(23 * MM), &json!("net")), "{p}");
+    assert!((p["length"].as_i64().unwrap() - 23 * MM).abs() <= 1000, "{p}");
+    assert_eq!(faults(&mut s), Vec::<Value>::new());
 }
 
 #[test]

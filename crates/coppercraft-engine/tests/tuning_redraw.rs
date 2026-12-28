@@ -23,7 +23,7 @@ fn lane(s: &mut Session, net: &str, path: &[At], base: &[At]) -> Lane {
 /// Keep the lanes as an imported pattern with bumps of 1 mm that stand `space` apart.
 fn import(s: &mut Session, lanes: Vec<Lane>, target: i64, space: i64) -> u64 {
     let id = s.project.new_id();
-    let settings = TuningSettings { amplitude: MM, space, target: Some(target), corners: TuningCorners::Square, single_side: false, tolerance: 12_700_000, ..Default::default() };
+    let settings = TuningSettings { amplitude: MM, space, target: Some(target), corners: TuningCorners::Square, single_side: false, tolerance: 0, ..Default::default() };
     let origin = Some(Origin { file: "B.PcbDoc".into(), stream: "SmartUnions".into(), index: 0 });
     s.project.boards[0].tunings.push(Tuning { id, origin, settings, lanes });
     id.0

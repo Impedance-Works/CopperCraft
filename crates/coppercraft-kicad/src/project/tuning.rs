@@ -151,9 +151,9 @@ fn replaced(line: &mut Vec<Point>, c: &mut Chain) -> Option<Vec<Straight>> {
     Some(points.windows(2).map(|w| Straight { a: w[0], b: w[1], width: c.width }).collect())
 }
 
-/// The setting `name`, a length.
+/// The setting `name`, a length. One of over 10 m is damaged.
 fn length(n: &Node, name: &str) -> Option<Coord> {
-    child_text(n, name)?.parse::<f64>().ok().filter(|v| v.is_finite()).map(mm)
+    child_text(n, name)?.parse::<f64>().ok().filter(|v| v.abs() <= 10_000.0).map(mm)
 }
 
 /// The target length and how near is near enough, when the pattern itself gives them.

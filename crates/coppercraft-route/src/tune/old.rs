@@ -10,10 +10,9 @@ use coppercraft_geom::{Coord, Point};
 use coppercraft_model::pcb::{Board, Kind};
 use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings, TuningSize};
 
-/// How near the target of `t` is near enough. Altium gives every pattern a wide tolerance; only
-/// one that was set here counts.
-pub(super) fn near_enough(t: &Tuning, set: &TuningSettings) -> Coord {
-    if t.origin.is_some() && set.tolerance == t.settings.tolerance { NEAR } else { set.tolerance.max(NEAR) }
+/// How near the target is near enough.
+pub(super) fn near_enough(set: &TuningSettings) -> Coord {
+    set.tolerance.max(NEAR)
 }
 
 /// Give pattern `t` its new settings and leave its copper, when that is what they ask for: the
@@ -28,7 +27,7 @@ pub(super) fn stay(board: &mut Board, t: &Tuning, want: &Redraw) -> Option<Redra
     let length = nets.iter().map(|n| n.1).max()?;
     // Without `clip` the target does not count.
     let same = !new.clip || t.origin.is_some() && new.target == old.target;
-    if !same && new.target.is_none_or(|x| (x - length).abs() > near_enough(t, new)) {
+    if !same && new.target.is_none_or(|x| (x - length).abs() > near_enough(new)) {
         return None;
     }
     board.tunings.iter_mut().find(|x| x.id == t.id)?.settings = new.clone();

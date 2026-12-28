@@ -9,6 +9,7 @@ use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, Net, NetId};
 use coppercraft_model::tuning::{TargetFrom, TuningCorners, TuningStyle};
 use coppercraft_model::{Id, Project};
+use serde_json::json;
 use std::path::PathBuf;
 
 const MIL: i32 = 10_000;
@@ -144,7 +145,7 @@ fn patterns_are_read_and_an_untouched_board_comes_back_byte_for_byte() {
     let set = &one.settings;
     assert_eq!((set.style, set.corners, set.target_from), (TuningStyle::Accordion, TuningCorners::Rounded, TargetFrom::Rules));
     assert_eq!((set.amplitude, set.space, set.miter, set.single_side, set.clip), (127_000, 203_200, 40.0, true, true));
-    assert_eq!((set.target, set.tolerance, set.amplitude_step, set.space_step), (Some(1_778_000), 12_700_000, 25_400, 50_800));
+    assert_eq!((set.target, set.tolerance, set.amplitude_step, set.space_step), (Some(1_778_000), 0, 25_400, 50_800));
     assert_eq!((one.lanes.len(), one.lanes[0].members.len(), two.lanes.len()), (1, 3, 2));
     let base = &one.lanes[0].base[..];
     assert_eq!((base.len(), base[0].a, base[0].b, base[0].width), (1, pt(0, 0), pt(1_524_000, 0), 101_600));
@@ -244,4 +245,58 @@ fn a_renamed_net_keeps_its_pattern() {
     let (d, _) = write(&p, &f);
     assert_eq!(left(&d).2, [3, 6]);
     assert_eq!(d.smart_unions()[0].get("NETNAME").as_deref(), Some("CLK"));
+}
+
+/// The tolerance every pattern of Altium has is nobody's choice; another one is.
+#[test]
+fn a_tolerance_that_was_set_is_read() {
+    let f = board("tolerance", |d| d.smart_unions_mut()[0].set("TOLERANCE", "5mil"));
+    let got: Vec<_> = read(&f).0.boards[0].tunings.iter().map(|t| t.settings.tolerance).collect();
+    assert_eq!(got, [127_000, 0]);
+}
+
+/// The same through the commands: one pattern changed, or deleted, and the other left alone.
+#[test]
+fn patterns_changed_by_command_are_written_as_their_copper() {
+    let cases = [
+        ("longer", "pcb.tuning.set", json!({"target": "90mil", "size": "auto"})),
+        ("deleted", "pcb.tuning.delete", json!({})),
+        ("converted", "pcb.tuning.convert", json!({})),
+        ("untouched", "", json!({})),
+    ];
+    for (name, command, mut ask) in cases {
+        let f = board(&format!("command-{name}"), |_| {});
+        let mut e = coppercraft_engine::session();
+        e.project = read(&f).0;
+        let was = e.project.boards[0].clone();
+        ask["id"] = json!(was.tunings[0].id.0);
+        if !command.is_empty() {
+            e.run(command, ask).unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
+        let b = &e.project.boards[0];
+        let (d, _) = write(&e.project, &f);
+        if command.is_empty() {
+            assert_eq!(render(&e.project, &f.0).unwrap().0[0].1, std::fs::read(&f.0).unwrap());
+            assert_eq!(left(&d), (s(["7", "8", "9"]), vec![8, SIG, PAIR], [3, 6]));
+            continue;
+        }
+        assert_eq!(left(&d), (s(["8", "9"]), vec![8, PAIR], [0, 6]), "{name}");
+        std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+        let (again, said) = read(&f);
+        let again = &again.boards[0];
+        assert_eq!((said.len(), again.tunings.len()), (0, 1), "{name}");
+        // The pair's pattern and copper are as they were, SIG has the copper of the board here.
+        assert_eq!(again.tunings[0].lanes[0].base, was.tunings[1].lanes[0].base);
+        let of = |b: &Board, sig: bool| copper(b).into_iter().filter(|c| (c.0 == Some(NetId(0))) == sig).collect::<Vec<_>>();
+        assert_eq!(of(again, false), of(&was, false), "{name}");
+        let long = |b: &Board| coppercraft_drc::net_length(b, NetId(0));
+        assert_eq!(of(again, true).len(), of(b, true).len(), "{name}");
+        assert!((long(again) - long(b)).abs() < 1000, "{name}: {} and {}", long(again), long(b));
+        let want = match name {
+            "longer" => 90 * 25_400,
+            "deleted" => 60 * 25_400,
+            _ => long(&was),
+        };
+        assert!((long(again) - want).abs() < 1000, "{name}: {}", long(again));
+    }
 }

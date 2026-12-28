@@ -765,10 +765,13 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             rule.set("COMMENT", format!("This room was called {} until rooms became rules: another rule has that name.", r.name));
         }
     }
-    // A merge by hand can leave a pattern without some of its copper: the rest is plain tracks.
+    // A merge can leave a pattern that is not the one its copper was drawn as, or without some of
+    // its copper: that copper is plain tracks.
     if !b.tunings.is_empty() {
-        let have: HashSet<Id> = b.items.iter().map(|i| i.id).collect();
-        b.tunings.retain(|t| t.members().all(|m| have.contains(&m)));
+        let items = b.items.iter().map(|i| (i.id, &**i)).collect();
+        let fit: Vec<bool> = b.tunings.iter().map(|t| t.fits(&items)).collect();
+        let mut fit = fit.into_iter();
+        b.tunings.retain(|_| fit.next() == Some(true));
     }
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {

@@ -194,7 +194,6 @@ fn in_line(board: &mut Board, ix: &Index, at: usize, end: usize, gone: &HashSet<
     let Kind::Track { layer, a, b, width } = board.items[at].kind else { return None };
     let net = board.items[at].net;
     let (tip, back) = if end == 0 { (a, b) } else { (b, a) };
-    let line = Seg { id: Id(0), at, layer: 0, a: back, b: tip, width };
     let on = ix.world.layer_pos(layer)?;
     let dot = Shape::capsule(tip, tip, width);
     let mut there = ix.near(on, Rect::new(tip, tip).inflate(width)).map(|i| &ix.obs[i]).filter(|o| o.info.is_some() && o.net == net && o.src != Some(at) && !o.src.is_some_and(|s| gone.contains(&s)) && distance(&dot, &o.shape).0 < 0.5);
@@ -209,7 +208,9 @@ fn in_line(board: &mut Board, ix: &Index, at: usize, end: usize, gone: &HashSet<
     }
     let Kind::Track { a: p, b: q, width: w, .. } = board.items[j].kind else { return None };
     let far = if p.distance(tip) < SAME { q } else if q.distance(tip) < SAME { p } else { return None };
-    if w != width || off_line(&line, far) || far.distance(back) < tip.distance(back) {
+    // Where they meet is on the line of the two together.
+    let line = Seg { id: Id(0), at, layer: 0, a: back, b: far, width };
+    if w != width || far.distance(back) < tip.distance(back) || off_line(&line, tip) {
         return None;
     }
     board.items[at].kind = if end == 0 { Kind::Track { layer, a: far, b, width } } else { Kind::Track { layer, a, b: far, width } };

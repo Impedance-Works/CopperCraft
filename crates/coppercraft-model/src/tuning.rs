@@ -7,6 +7,7 @@ use crate::geom::{Coord, Point, Rect};
 use crate::pcb::{Board, Item, Kind, Layer, NetId};
 use crate::{Id, Origin};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A length tuning pattern on the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,7 +126,28 @@ impl TuningCorners {
     pub const MOST: f64 = 50.0;
 }
 
+/// Ends of a pattern's copper this close join.
+const JOIN: f64 = 1_000.0;
+
 impl Tuning {
+    /// Whether its copper, by id in `items`, still runs from the start of what it replaced to the
+    /// end of it, each lane on one net and layer.
+    pub fn fits(&self, items: &HashMap<Id, &Item>) -> bool {
+        self.lanes.iter().all(|l| {
+            let (Some(first), Some(last)) = (l.base.first(), l.base.last()) else { return false };
+            let (mut at, mut on) = (first.a, None);
+            let whole = l.members.iter().all(|m| {
+                let Some((i, Kind::Track { layer, .. } | Kind::Arc { layer, .. })) = items.get(m).map(|i| (i, &i.kind)) else { return false };
+                let Some((p, q)) = ends(&i.kind) else { return false };
+                let (near, far) = if p.distance(at) <= q.distance(at) { (p, q) } else { (q, p) };
+                let joins = near.distance(at) <= JOIN;
+                at = far;
+                joins && *on.get_or_insert((i.net, *layer)) == (i.net, *layer)
+            });
+            whole && at.distance(last.b) <= JOIN
+        })
+    }
+
     pub fn members(&self) -> impl Iterator<Item = Id> + '_ {
         self.lanes.iter().flat_map(|l| l.members.iter().copied())
     }

@@ -416,12 +416,14 @@ A project imported by an older version keeps the pin's own name: import it again
    The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
-   `target`, `match_to` or `target_from: "rules"`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it along its
-   track). A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
+   `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
+   along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again
+   when that net changes; only a target from the rules is read again. A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
    again at each `pcb.tuning.set`. Giving either makes the pattern `"manual"` (it keeps that size); `"size": "auto"` goes
    back. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
    Rerouting the rest of the net never changes a pattern: `difference` in the list shows how far off it is, and
-   `pcb.tuning.match_target {"id": 40}` fits it again. A change with no room is refused and changes nothing. `pcb.tuning.delete {"id": 40}` puts the straight track
+   `pcb.tuning.match_target {"id": 40}` fits it again. A change with no room is refused and changes nothing, and so is one that leaves the net short because it
+   has a shorter way round beside the bumps. `pcb.tuning.delete {"id": 40}` puts the straight track
    back; `pcb.tuning.convert {"id": 40}` leaves plain tracks. Do not move, cut, delete or reroute one of its tracks on its
    own: the copper stays as you left it, but the pattern becomes plain tracks (`tuning_patterns` in that result says so).
    Patterns of an Altium or KiCad board come in with it (`manual`) and work the same: round a bend, each straight
