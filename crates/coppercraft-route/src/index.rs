@@ -145,6 +145,12 @@ impl Index {
         self.used.set(self.used.get() + n);
     }
 
+    /// Drop what was worked out before, which costs nothing to ask again: from here the searches get
+    /// as far as they would have on a new index.
+    pub fn forget(&self) {
+        self.gaps.take();
+    }
+
     /// The searches have looked at all they may.
     pub fn spent(&self) -> bool {
         self.used.get() >= self.limit.get()

@@ -420,6 +420,24 @@ impl InteractivePair {
         self.proposal()
     }
 
+    /// As [`InteractivePair::move_to`] before a click or a layer change. What comes out depends only
+    /// on the clicks and settings so far, not on where the cursor went between them, so the same
+    /// stops give the same pair again.
+    pub fn aim(&mut self, p: Point) -> PairProposal {
+        self.r.ix.forget();
+        self.settle();
+        self.move_to(p);
+        if self.head.cut {
+            self.head = self.plan_back(self.goal(p), CLICK);
+            self.head.cut = false;
+        }
+        self.proposal()
+    }
+    /// Where the head goes; None just after a layer change.
+    pub fn cursor(&self) -> Option<Point> {
+        self.cursor
+    }
+
     /// Keep the proposed head (a click). False when there was nothing to keep. A head that only fell
     /// short because a move may not take longer is looked for again first.
     pub fn fix(&mut self) -> bool {
