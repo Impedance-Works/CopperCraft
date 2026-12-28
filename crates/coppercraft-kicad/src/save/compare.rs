@@ -137,8 +137,8 @@ pub(super) fn differences(a: &Kind, b: &Kind) -> Vec<String> {
             let field = t.text.starts_with('.');
             // KiCad turns a part's text that would be upside down about its point, ours in its place.
             let turned = ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001;
-            let mut out = fields(&inner(a), &inner(b), if field || turned { &["at", "angle", "type"] } else { &["type"] });
-            if !turned && ((t.angle - u.angle + 180.0).rem_euclid(360.0) - 180.0).abs() > 0.001 && !out.iter().any(|f| f == "angle") {
+            let mut out = fields(&inner(a), &inner(b), if field || turned { &["at", "angle", "type"] } else { &["angle", "type"] });
+            if !turned && ((t.angle - u.angle + 180.0).rem_euclid(360.0) - 180.0).abs() > 0.001 {
                 out.push("angle".into());
             }
             if turned && !field {
@@ -365,8 +365,13 @@ fn in_pieces(it: &Item, made: &[&Item]) -> bool {
         }
         k => vec![k],
     }).collect();
+    // An arc with no size is a line with no length when it is read.
+    let dot = |k: &Kind, m: &Kind| match (k, m) {
+        (Kind::Arc { layer: l, arc, width: w }, Kind::Track { layer: m, a, b, width: v }) => arc.radius <= NEAR && l == m && (w - v).abs() <= 5 && near(arc.centre, *a) && near(arc.centre, *b),
+        _ => false,
+    };
     let mut left = made.to_vec();
-    let found = |k: &Kind| left.iter().position(|m| super::shift::alike(k, &m.kind) || differences(k, &m.kind).is_empty()).map(|at| left.swap_remove(at)).is_some();
+    let found = |k: &Kind| left.iter().position(|m| dot(k, &m.kind) || super::shift::alike(k, &m.kind) || differences(k, &m.kind).is_empty()).map(|at| left.swap_remove(at)).is_some();
     whole.len() == made.len() && whole.iter().all(found)
 }
 
@@ -489,6 +494,11 @@ pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Rep
     settings("project", [&a, &b, &c], &DONE, r);
 }
 
+/// What to say of a setting that is another one in the file.
+pub(super) fn unlike(changed: bool) -> &'static str {
+    if changed { "the change is not written to the KiCad files: make it in KiCad too" } else { "it was not changed here and is another one in the KiCad file: check it there" }
+}
+
 /// Name what differs in the settings of a design or a board: as it was read, as it is, and in the files.
 fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Report) {
     // The ids of rules and the like are given anew each time the files are read.
@@ -501,14 +511,13 @@ fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Rep
     }
     let changed = fields(&bare(was), &bare(now), done);
     for name in fields(&bare(now), &bare(again), done) {
-        let what = if changed.contains(&name) { "the change is not written to the KiCad files: make it in KiCad too" } else { "it was not changed here and is another one in the KiCad file: check it there" };
-        r.say(format!("{of} {name}"), what);
+        r.say(format!("{of} {name}"), unlike(changed.contains(&name)));
     }
 }
 
 /// What a board has besides its objects.
 fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
-    const DONE: [&str; 11] = ["id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
+    const DONE: [&str; 13] = ["pad_classes", "rules", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
     let json = |b: &Board| {
         // The objects are compared already, and are the most of it.
         let bare = Board { items: vec![], components: vec![], ..b.clone() };
@@ -516,6 +525,7 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
     };
     let (a, b, c) = (json(was), json(now), json(again));
     settings("board", [&a, &b, &c], &DONE, r);
+    super::own::classes_and_rules(was, now, again, r);
     let to = |id: &Id| ids.get(id).copied();
     let unions = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
         let mut all: Vec<Vec<Id>> = b.unions.iter().map(|u| { let mut m: Vec<Id> = u.members.iter().filter_map(map).collect(); m.sort(); m }).filter(|m| m.len() > 1).collect();
