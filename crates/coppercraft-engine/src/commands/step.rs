@@ -68,7 +68,9 @@ mod tests {
         let x = std::fs::read_to_string(&path).unwrap();
         assert!(x.starts_with("ISO-10303-21;") && x.contains("MANIFOLD_SOLID_BREP('Board'"));
         for c in &s.project.boards[0].components {
-            assert!(x.contains(&format!("MANIFOLD_SOLID_BREP('{}'", c.designator)) || x.contains(&format!("MAPPED_ITEM('{}'", c.designator)), "{}", c.designator);
+            // A printed logo has no pads and no body.
+            let solid = c.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_)));
+            assert_eq!(x.contains(&format!("MANIFOLD_SOLID_BREP('{}'", c.designator)) || x.contains(&format!("MAPPED_ITEM('{}'", c.designator)), solid, "{}", c.designator);
         }
         assert!(r["solids"].as_u64().unwrap() > 1);
         assert!(s.run("export.step", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));

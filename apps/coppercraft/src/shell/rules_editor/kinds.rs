@@ -160,15 +160,37 @@ pub fn fields(k: &RuleKind) -> Vec<F> {
     }
 }
 
+/// The prefixes of a connect rule's values for objects apart that it has at least one key for, in
+/// Altium's order; empty for a rule without them.
+pub fn apart_prefixes(r: &Rule) -> Vec<&'static str> {
+    if !r.is_apart() {
+        return vec![];
+    }
+    r.apart().iter().copied().filter(|p| r.props().iter().any(|(k, _)| k.starts_with(p))).collect()
+}
+
 /// The values shown by their Altium key: all of them for a kind with no form, and a differential
 /// pair's widths, which are per layer.
 pub fn raw(r: &Rule) -> Vec<(String, String)> {
     let kind = r.kind();
     let form = fields(&kind);
-    if !form.is_empty() && kind != RuleKind::DiffPairsRouting {
+    let apart = r.is_apart();
+    if !form.is_empty() && kind != RuleKind::DiffPairsRouting && !apart {
         return vec![];
     }
-    let shown = |k: &str| form.iter().any(|f| matches!(f, F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) if *key == k));
+    // The common values are listed nowhere: the rows show them where a kind has none of its own.
+    let mut prefixes = apart_prefixes(r);
+    prefixes.push("");
+    let shown = |k: &str| {
+        prefixes.iter().any(|p| {
+            form.iter().any(|f| {
+                let key = match *f {
+                    F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) | F::Time(key, _) => key,
+                };
+                k.strip_prefix(*p) == Some(key)
+            })
+        })
+    };
     r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k) && k != coppercraft_model::impedance::BASIS).cloned().collect()
 }
 
@@ -226,9 +248,18 @@ pub fn time(r: &Rule, key: &str) -> Option<String> {
     r.get(key).map(|t| t.trim().parse::<f64>().map_or_else(|_| t.to_string(), |x| x.to_string()))
 }
 
-/// Whether `f` has no effect on `r`: the tolerance a MatchedLengths rule does not use.
-pub fn unused(r: &Rule, f: &F) -> bool {
-    r.kind() == RuleKind::MatchedLengths && matches!((f, by_delay(r)), (F::Len("TOLERANCE", _), true) | (F::Time(..), false))
+/// Whether `f` under `prefix` has no effect on `r`: the tolerance a MatchedLengths rule does not
+/// use, and the relief values of a connect rule that joins directly.
+pub fn unused(r: &Rule, f: &F, prefix: &str) -> bool {
+    if r.kind() == RuleKind::MatchedLengths && matches!((f, by_delay(r)), (F::Len("TOLERANCE", _), true) | (F::Time(..), false)) {
+        return true;
+    }
+    let direct = |key: &str| r.get(&format!("{prefix}{key}")).or_else(|| r.get(key)).is_some_and(|v| v.eq_ignore_ascii_case("Direct"));
+    match r.kind() {
+        RuleKind::PolygonConnect => direct("CONNECTSTYLE") && matches!(f, F::Choice("RELIEFENTRIES", ..) | F::Len("RELIEFCONDUCTORWIDTH", _) | F::Len("AIRGAPWIDTH", _)),
+        RuleKind::PlaneConnect => direct("PLANECONNECTSTYLE") && matches!(f, F::Choice("RELIEFENTRIES", ..) | F::Len("RELIEFCONDUCTORWIDTH", _) | F::Len("RELIEFAIRGAP", _) | F::Len("RELIEFEXPANSION", _)),
+        _ => false,
+    }
 }
 
 /// A rule in a few words, such as `0.15 mm` or `Not allowed`.
@@ -260,6 +291,20 @@ pub fn summary(r: &Rule, mm: bool) -> String {
             Some(if n == on.len() { "All".into() } else { format!("{n} of {}", on.len()) })
         }
         K::MatchedLengths if by_delay(r) => time(r, "DELAYTOLERANCE").map(|t| format!("{t} ps")),
+        K::PolygonConnect | K::PlaneConnect => {
+            let key = if kind == K::PolygonConnect { "CONNECTSTYLE" } else { "PLANECONNECTSTYLE" };
+            let word = |v: &str| worded(STYLES, v).trim_end_matches(" Connect").to_string();
+            if !r.is_apart() {
+                r.get(key).map(word)
+            } else {
+                let styles: Vec<Option<&str>> = apart_prefixes(r).into_iter().map(|p| r.get(&format!("{p}{key}")).or_else(|| r.get(key))).collect();
+                match styles.first().copied().flatten() {
+                    Some(f) if styles.iter().all(|s| s.is_some_and(|s| s.eq_ignore_ascii_case(f))) => Some(word(f)),
+                    Some(_) => Some("Mixed".into()),
+                    None => None,
+                }
+            }
+        }
         K::Height => one("MAXHEIGHT"),
         K::ParallelSegment => both(number("PARALLELGAP"), number("PARALLELLIMIT"), " / "),
         K::MaximumViaCount => r.get("LIMIT").map(str::to_string),

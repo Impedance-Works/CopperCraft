@@ -43,6 +43,11 @@ fn weight(b: &pcb::Board) -> usize {
     b.items.iter().map(|i| corners(&i.kind)).sum::<usize>() + b.components.iter().flat_map(|c| &c.footprint.items).map(|i| corners(&i.kind)).sum::<usize>()
 }
 
+/// Whether preparing a board is felt: an edit that only looks nicer drawn twice is drawn once.
+pub(super) fn heavy(b: &pcb::Board) -> bool {
+    weight(b) >= HEAVY
+}
+
 /// The main window's frame number: every window is drawn in its frames.
 fn frame(ctx: &egui::Context) -> u64 {
     ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)

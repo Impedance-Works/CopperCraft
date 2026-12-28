@@ -168,17 +168,29 @@ fn layers(board: &Board) -> Vec<&str> {
 /// The box of a custom query with the net eyedropper, and what is wrong or what it matches.
 fn query(ui: &mut Ui, id: &str, text: &mut String) {
     let t = Tokens::get();
-    let parsed = Query::parse(text);
+    let edit = egui::Id::unique(("rule_query", id));
+    let held = edit.with("typed");
+    let focused_before = ui.memory(|m| m.has_focus(edit));
+    // Keep what is typed apart from the rule while the box is focused, so the shown layer names do
+    // not change under the cursor; the rule holds the stored names.
+    let mut buf = if focused_before { ui.data_mut(|d| d.get_temp::<String>(held)).unwrap_or_else(|| text.clone()) } else { text.clone() };
+    let parsed = Query::parse(&buf);
+    let (mut focused, mut changed) = (false, false);
     ui.horizontal(|ui| {
-        let edit = egui::Id::unique(("rule_query", id));
-        let focused = ui.memory(|m| m.has_focus(edit));
         let size = egui::vec2(ui.available_width() - 32.0, 34.0);
         let hint = "InNet('GND') Or InNetClass('Power')";
-        ui.add_sized(size, prop_rows::text_box(ui, text, hint, focused, parsed.is_err()).id(edit).min_size(size).desired_width(size.x - 20.0));
+        let r = ui.add_sized(size, prop_rows::text_box(ui, &mut buf, hint, focused_before, parsed.is_err()).id(edit).min_size(size).desired_width(size.x - 20.0));
+        (focused, changed) = (r.has_focus(), r.changed());
         if let Some(n) = net_pick::button(ui, ("rule_scope", id)) {
-            net_pick::add_in_net(text, &n);
+            net_pick::add_in_net(&mut buf, &n);
         }
     });
+    if focused || changed {
+        ui.data_mut(|d| d.insert_temp(held, buf.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(held));
+    }
+    *text = buf;
     let (said, colour) = match parsed {
         Ok(q) if q.warnings.is_empty() => (if q.is_all() { "Every object on the board".into() } else { "Query OK".into() }, t.form_success),
         Ok(q) => (format!("Query OK; not checked yet: {}", q.warnings.join("; ")), t.warning),

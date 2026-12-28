@@ -188,6 +188,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
                 let new = unannotated(&c.designator);
                 rename(&mut c, new);
                 let b = board_mut(s, target)?;
+                super::silk::callout::strip(&mut c);
                 for i in &mut c.footprint.items {
                     named &= bind_nets(i, &clip.nets, b);
                 }
