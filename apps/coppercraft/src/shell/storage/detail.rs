@@ -1,4 +1,4 @@
-//! What the Storage Manager shows of the line picked in its list: a revision's files and what
+//! What History shows of the line picked in its list: a revision's files and what
 //! changed in them, a change order's changes, or a release and its outputs.
 
 use super::history::{History, Pick, count, when_in};
@@ -194,7 +194,7 @@ fn order(ui: &mut Ui, number: usize, o: &ChangeOrder, today: Date) -> Option<Act
         (_, n) => format!("{} made, {n} left out", count(o.changes.len(), "change")),
     };
     let after = if o.after.is_empty() { String::new() } else { format!(", after revision {}", o.after) };
-    head(ui, &format!("ECO {number}: {}", o.title()), &format!("{made}. {}, {}{after}", o.by, when_in(o.time(), today)), &mut |ui| {
+    head(ui, &format!("Change Order {number}: {}", o.title()), &format!("{made}. {}, {}{after}", o.by, when_in(o.time(), today)), &mut |ui| {
         if parts::button(ui, "Export", "Write this change order to a CSV or text file").clicked() {
             act = Some(Act::Export(o.id));
         }
@@ -226,7 +226,7 @@ pub fn export(number: usize, o: &ChangeOrder, plain: bool) -> String {
         let line = |cells: [&str; 4]| cells.map(csv_field).join(",") + "\r\n";
         return std::iter::once(line(["Action", "Affected Object", "From", "To"])).chain(o.changes.iter().map(|c| line([&heading(&c.kind), &c.object, c.from.as_deref().unwrap_or(""), c.to.as_deref().unwrap_or("")]))).collect();
     }
-    let mut out = format!("ECO {number}: {}\n{}, {}\n", o.title(), o.by, o.date);
+    let mut out = format!("Change Order {number}: {}\n{}, {}\n", o.title(), o.by, o.date);
     if o.undone {
         out += "Undone since\n";
     }
@@ -350,7 +350,7 @@ impl Shell {
             Some(Pick::Revision(id)) => history.and_then(|h| h.commits.iter().find(|c| c.id == *id)).zip(self.session.path.as_deref()).and_then(|(c, path)| {
                 let detail = &mut self.store.detail;
                 detail.poll(ui.ctx(), path, c, self.units_mm);
-                let next = orders.iter().position(|o| o.time() > c.time).map(|i| format!("Next change order after this revision: ECO {}, {}.", i + 1, when_in(orders[i].time(), today)));
+                let next = orders.iter().position(|o| o.time() > c.time).map(|i| format!("Next change order after this revision: Change Order {}, {}.", i + 1, when_in(orders[i].time(), today)));
                 revision(ui, c, detail.got.as_ref(), next, today)
             }),
             None => {
@@ -415,7 +415,7 @@ impl Shell {
     fn store_export(&mut self, id: u64) {
         let orders = &self.session.project.change_orders;
         let Some(i) = orders.iter().position(|o| o.id == id) else { return };
-        let name = format!("{}-ECO-{}.csv", self.session.project.name, i + 1);
+        let name = format!("{}-Change-Order-{}.csv", self.session.project.name, i + 1);
         if let Some(said) = save_list("Export Change Order", &name, |plain| export(i + 1, &orders[i], plain)) {
             self.messages.push(said.clone());
             self.notice = said;

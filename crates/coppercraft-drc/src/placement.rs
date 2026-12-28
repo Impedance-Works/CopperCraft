@@ -282,7 +282,7 @@ mod tests {
         b.components[0].placement.mirror = true;
         b.components[0].footprint.items = vec![Item { id: Id(7), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::TopOverlay, a: pt(0, 0), b: pt(mm(1.0), 0), width: 100_000 } }];
         let name = crate::names::describe(&b, &ItemRef::Part { designator: b.components[0].designator.clone(), id: Id(7) });
-        assert!(name.ends_with("Track on Bottom Overlay"), "{name}");
+        assert!(name.ends_with("Track on Bottom Silkscreen"), "{name}");
     }
 
     #[test]

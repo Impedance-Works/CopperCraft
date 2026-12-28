@@ -12,7 +12,7 @@
 //! Documents may live anywhere the project's relative paths point. A new sheet or board is
 //! written next to the `.ccprj`, named from its sheet or board name; a document the previous
 //! `.ccprj` already listed keeps its path on every later save, even after a rename. Part libraries
-//! (`.cclib`, one file each; the project's own is listed in the `.ccprj`), output jobs (`.ccoutjob`)
+//! (`.cclib`, one file each; the project's own is listed in the `.ccprj`), export sets (`.ccoutjob`)
 //! and rules (`.ccrules`) are their own files, owned by their crates; saving a project never touches them.
 //!
 //! Every text file is line-oriented canonical JSON. Line 1 is a header object whose first key is
@@ -47,7 +47,7 @@ mod missing;
 mod removed;
 mod seen;
 mod whole;
-pub use kept::{Entry, Keeps, guess_known, kept_files, keeps};
+pub use kept::{Entry, Keeps, guess_known, kept_files, keeps, listed_name, missing_documents, sheets_not_opened};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
 pub use missing::missing_pictures;
 pub use seen::{Known, Seen};
@@ -689,8 +689,14 @@ fn read_bytes(read: Read, dir: &Path, rel: &str) -> Result<Vec<u8>, Error> {
     read(&path).map_err(|e| format_err(format!("{}: {e}", path.display())))
 }
 
-fn read_text(read: Read, dir: &Path, rel: &str) -> Result<String, Error> {
-    String::from_utf8(read_bytes(read, dir, rel)?).map_err(|_| format_err(format!("{rel} is not UTF-8 text")))
+/// Read a listed document, or None when its file is not there: a missing one is left out of the project.
+fn read_text_if_present(read: Read, dir: &Path, rel: &str) -> Result<Option<String>, Error> {
+    let path = dir.join(relative(rel)?);
+    match read(&path) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| format_err(format!("{rel} is not UTF-8 text"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format_err(format!("{}: {e}", path.display()))),
+    }
 }
 
 fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
@@ -769,23 +775,32 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
     let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
+    let (mut found, mut missing) = (0, vec![]);
     for line in lines {
         match line {
             ProjectLine::Param(v) => p.params.push(v),
             ProjectLine::Variant(v) => p.variants.push(v),
             ProjectLine::Library(v) => p.libraries.push(v),
             ProjectLine::HarnessType(v) => p.harness_types.push(v),
-            ProjectLine::Sheet(r) => {
-                let (sheet, was) = parse_merged_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
-                were.extend(was.into_values().flatten());
-                listed.push(Listed { what: "sheet", at: p.sheets.len(), path: r.path, own: sheet.id, id: r.id });
-                p.sheets.push(sheet.into());
-            }
-            ProjectLine::Board(r) => {
-                let board = parse_board(&read_text(read, dir, &r.path)?, &r.path)?;
-                listed.push(Listed { what: "board", at: p.boards.len(), path: r.path, own: board.id, id: r.id });
-                p.boards.push(board.into());
-            }
+            ProjectLine::Sheet(r) => match read_text_if_present(read, dir, &r.path)? {
+                Some(text) => {
+                    let (sheet, was) = parse_merged_sheet(&text, &r.path)?;
+                    were.extend(was.into_values().flatten());
+                    listed.push(Listed { what: "sheet", at: p.sheets.len(), path: r.path, own: sheet.id, id: r.id });
+                    p.sheets.push(sheet.into());
+                    found += 1;
+                }
+                None => missing.push(note_missing(&mut p, dir, r.id, &r.path)),
+            },
+            ProjectLine::Board(r) => match read_text_if_present(read, dir, &r.path)? {
+                Some(text) => {
+                    let board = parse_board(&text, &r.path)?;
+                    listed.push(Listed { what: "board", at: p.boards.len(), path: r.path, own: board.id, id: r.id });
+                    p.boards.push(board.into());
+                    found += 1;
+                }
+                None => missing.push(note_missing(&mut p, dir, r.id, &r.path)),
+            },
             ProjectLine::Model(m) => {
                 // A model is only looked at, so the design opens without its file: see `Model::missing`.
                 let step = match read(&dir.join(relative(&m.path)?)) {
@@ -807,12 +822,22 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             }
         }
     }
+    if found == 0 && !missing.is_empty() {
+        return Err(format_err(format!("none of the files this project lists are here: {}. Put them back beside the project file and open it again", missing.join(", "))));
+    }
     own_ids(&mut p, &listed, dir, header_name)?;
     own_item_ids(&mut p, &were);
     p.plain_documents();
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
+}
+
+/// Remember a listed document whose file is not there, and return its name for the message when none is.
+fn note_missing(p: &mut Project, dir: &Path, id: Id, path: &str) -> String {
+    p.left.note(dir, id, path);
+    p.next_id = p.next_id.max(id.0 + 1);
+    listed_name(path)
 }
 
 /// A document as the `.ccprj` lists it.
@@ -1169,6 +1194,10 @@ pub fn open(path: &Path) -> Result<Project, Error> {
         return Err(format_err(format!("{} is missing, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open with \"restore\": true", file.display(), copy.display(), file.file_name().unwrap_or_default().display())));
     }
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
+    let missing = missing_documents(&p, &file);
+    if !missing.is_empty() {
+        p.left.know(&file, &missing);
+    }
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
 }

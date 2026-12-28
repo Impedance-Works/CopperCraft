@@ -1,7 +1,7 @@
 //! Tools > Annotation > Reset Schematic Designators and Reset Duplicate Schematic Designators:
 //! put designators back to their prefix and `?` so `sch.tools.annotate` can number them again.
 
-use crate::{Command, Session};
+use crate::{no_params, Command, Session};
 use coppercraft_model::sch;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -39,7 +39,10 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
 
 cmd!(SCH_RESET_DESIGNATORS, "sch.tools.annotation.reset_schematic_designators", "Reset Schematic Designators", "Take every numbered designator back to its prefix and `?` (R12 -> R?), on every sheet. Run sch.tools.annotate afterwards to number them again from 1.", edits: true,
     example: json!({}),
-    run: |s, _| Ok(reset(s, |_, _, _| true)));
+    run: |s, v| {
+        no_params("sch.tools.annotation.reset_schematic_designators", v)?;
+        Ok(reset(s, |_, _, _| true))
+    });
 
 cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "Force Annotate All Schematics", "Number every part again from 1, ignoring the designators they have now: Annotate with `only: all` (it takes the same options: order, start_index, suffix, sheets, preview). One undo step. The board follows on the next Update PCB.", edits: true,
     example: json!({}),
@@ -54,7 +57,8 @@ cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "
 
 cmd!(SCH_RESET_DUPLICATES, "sch.tools.annotation.reset_duplicate_schematic_designators", "Reset Duplicate Schematic Designators", "Where two parts share a designator, keep it on the first (top sheet, then top to bottom, left to right) and take the others back to prefix and `?`. Units of one multi-unit part sharing a designator are not duplicates. Run sch.tools.annotate afterwards.", edits: true,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.tools.annotation.reset_duplicate_schematic_designators", v)?;
         // Reading order: sheet, then top to bottom, then left to right.
         let mut all: Vec<(usize, usize, i64, i64)> = vec![];
         for (si, sheet) in s.project.sheets.iter().enumerate() {

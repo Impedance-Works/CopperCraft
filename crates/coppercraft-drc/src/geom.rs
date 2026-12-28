@@ -259,6 +259,8 @@ pub fn touches(a: &Geo, b: &Geo, tolerance: f64) -> bool {
         return true;
     }
     let margin = (a.r + b.r + tolerance).ceil() as i64;
+    // Walk the edges of the smaller shape, and look the other's up in its grid.
+    let (a, b) = if a.segs.len() > b.segs.len() { (b, a) } else { (a, b) };
     for &(p, q) in &a.segs {
         let bounds = Rect::new(p, q);
         let near = Rect {
@@ -268,10 +270,16 @@ pub fn touches(a: &Geo, b: &Geo, tolerance: f64) -> bool {
         if !near.intersects(&b.core) {
             continue;
         }
-        for &(c, d) in &b.segs {
-            if near.intersects(&Rect::new(c, d)) && seg_closest(p, q, c, d).0 - a.r - b.r <= tolerance {
-                return true;
+        let meets = |&(c, d): &(Point, Point)| near.intersects(&Rect::new(c, d)) && seg_closest(p, q, c, d).0 - a.r - b.r <= tolerance;
+        let found = match &b.grid {
+            Some(g) => {
+                let ((c0, r0), (c1, r1)) = g.span(near);
+                (r0..=r1).any(|row| g.cells[row * g.cols + c0..=row * g.cols + c1].iter().flatten().any(|&i| meets(&b.segs[i as usize])))
             }
+            None => b.segs.iter().any(meets),
+        };
+        if found {
+            return true;
         }
     }
     false
@@ -326,6 +334,23 @@ mod tests {
             }
         }
         Geo::polygon(rings)
+    }
+
+    #[test]
+    fn touching_a_plane_is_the_same_with_and_without_its_grid() {
+        let plane = plane();
+        let bare = Geo { grid: None, ..plane.clone() };
+        assert!(plane.grid.is_some());
+        let mut met = [0, 0];
+        for x in (4_000..20_000).step_by(500) {
+            for width in [0, 1_000, 3_000] {
+                let track = Geo::capsule(pt(x, 6_500), pt(x + 700, 7_500), width);
+                let want = touches(&track, &bare, 100.0);
+                assert_eq!((touches(&track, &plane, 100.0), touches(&plane, &track, 100.0)), (want, want), "at {x}, {width} wide");
+                met[usize::from(want)] += 1;
+            }
+        }
+        assert!(met[0] > 0 && met[1] > 0, "{met:?}");
     }
 
     /// An empty shape (an imported outline can be one) is infinitely far from anything, in

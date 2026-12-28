@@ -51,7 +51,7 @@ fn free_spot(b: &pcb::Board, height: Coord) -> Point {
 fn on_layer(b: &pcb::Board, arg: &LayerArg) -> crate::Result<pcb::Layer> {
     let l = layer(b, arg)?;
     if matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_) | pcb::Layer::MultiLayer) {
-        return Err(Error::Refused("a table on copper would be etched: put it on a mechanical layer (\"mechanical1\", the fab drawing's) or an overlay".into()));
+        return Err(Error::Refused("a table on copper would be etched: put it on a mechanical layer (\"mechanical1\", the fab drawing's) or a silkscreen layer".into()));
     }
     Ok(l)
 }

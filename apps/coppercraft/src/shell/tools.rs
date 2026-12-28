@@ -5,7 +5,7 @@ mod draw;
 mod drag;
 
 use super::{DocKind, Shell};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Placement, Point, pt};
 use coppercraft_model::{pcb, sch};
@@ -284,11 +284,11 @@ fn power_style(net: &str, style: Option<sch::PowerStyle>) -> sch::PowerStyle {
 
 impl Shell {
     pub(super) fn sheet_index(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic && d.index < super::panels::PART_DOC).map(|d| d.index)
+        self.docs.get(self.active)?.sheet()
     }
 
     pub(super) fn board_index(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb && d.index < super::panels::PART_DOC).map(|d| d.index)
+        self.docs.get(self.active)?.board()
     }
 
     /// Commands the tools own. Returns false for anything else (and for a tool in the wrong editor).

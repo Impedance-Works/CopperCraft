@@ -21,9 +21,11 @@ struct A {
     variant: Option<String>,
     #[serde(default)]
     export_anyway: bool,
+    #[serde(default)]
+    preview: bool,
 }
 
-cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the file in Altium from the original project, or give `export_anyway: true` to write it as it is, with those in `warnings`.", edits: false, effect: Files,
+cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the file in Altium from the original project, or give `export_anyway: true` to write it as it is, with those in `warnings`. `dir` is the file's folder and `list` gives the one file written with its size and whether it replaces the old one; `preview: true` writes nothing and makes no folder.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.ipc2581", v)?;
@@ -48,12 +50,17 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
             None => base.join("Project Outputs"),
         };
         let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) { path } else { path.join(format!("{}-IPC-2581C.xml", p.name)) };
-        if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
-        }
-        std::fs::write(&path, &xml).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
+        let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        let (_, list) = super::staged::export(&dir, &[], a.preview, |out| {
+            std::fs::write(out.join(&name), &xml).map_err(|e| format!("could not write {}: {e}", path.display()))
+        })?;
         let b = &p.boards[a.board];
-        Ok(json!({"path": path, "bytes": xml.len(), "components": b.components.len(), "nets": xml.matches("<LogicalNet ").count(), "variant": variant, "warnings": warnings}))
+        let mut out = json!({"path": path, "bytes": xml.len(), "components": b.components.len(), "nets": xml.matches("<LogicalNet ").count(), "variant": variant, "warnings": warnings, "dir": dir, "list": list});
+        if a.preview {
+            out["preview"] = json!(true);
+        }
+        Ok(out)
     });
 
 #[cfg(test)]
@@ -96,5 +103,34 @@ mod tests {
         }
         assert!(s.run("export.ipc2581", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc2581_preview_lists_the_file_and_a_refusal_keeps_the_folder() {
+        let root = std::env::temp_dir().join(format!("coppercraft-ipc-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": root.join("led.ccprj")})).unwrap();
+        let dir = root.join("out");
+        let file = dir.join("led.xml");
+        let preview = s.run("export.ipc2581", json!({"path": file, "preview": true})).unwrap();
+        assert_eq!(preview["preview"], json!(true));
+        assert!(!dir.exists(), "the preview made the folder");
+        let real = s.run("export.ipc2581", json!({"path": file})).unwrap();
+        let names = |r: &serde_json::Value| r["list"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&preview), names(&real));
+        assert_eq!(names(&real), vec!["led.xml".to_string()]);
+        assert_eq!(preview["dir"], real["dir"]);
+        assert_eq!(std::path::Path::new(real["dir"].as_str().unwrap()), dir);
+        assert_eq!(real["list"][0]["replaces"], json!(false));
+        let again = s.run("export.ipc2581", json!({"path": file})).unwrap();
+        assert_eq!(again["list"][0]["replaces"], json!(true));
+        let snapshot = |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect::<std::collections::BTreeMap<_, _>>();
+        let before = snapshot(&dir);
+        let e = s.run("export.ipc2581", json!({"path": file, "board": 3})).unwrap_err().to_string();
+        assert!(e.contains("no board 3"), "{e}");
+        assert_eq!(snapshot(&dir), before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

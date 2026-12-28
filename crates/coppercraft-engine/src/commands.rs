@@ -2,7 +2,7 @@
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
 use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
@@ -353,7 +353,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. `missing` names each listed sheet or board file that was not on disk, which the project opens without and a save keeps in the `.ccprj`. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -363,6 +363,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
             coppercraft_model::file::restore_old(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         }
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let missing = coppercraft_model::file::missing_documents(&p, &a.path);
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::on_open(s, &a.path);
         let closed = close_parts(s);
@@ -383,6 +384,9 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
             out["parts_closed"] = json!(closed);
+        }
+        if !missing.is_empty() {
+            out["missing"] = json!(missing.iter().map(|e| coppercraft_model::file::listed_name(&e.rel)).collect::<Vec<_>>());
         }
         Ok(out)
     });
@@ -454,7 +458,8 @@ pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
 
 cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("project.summary", v)?;
         let p = &s.project;
         let sheets: Vec<Value> = p.sheets.iter().map(|sh| {
             let count = |f: fn(&sch::Kind) -> bool| sh.items.iter().filter(|i| f(&i.kind)).count();

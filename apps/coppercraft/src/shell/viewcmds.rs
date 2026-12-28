@@ -149,7 +149,7 @@ impl Shell {
                 }
             }
             "view.area" => start(Pick::Area, &mut self.messages, "Zoom Area: click two corners, or drag from one to the other"),
-            "view.around_point" => start(Pick::AroundPoint, &mut self.messages, "Zoom Around Point: click the centre, then a corner"),
+            "view.around_point" => start(Pick::AroundPoint, &mut self.messages, "Zoom Around Point: click the center, then a corner"),
             "view.pan" => match self.cursor_mils {
                 // From a shortcut over the canvas, centre on the cursor at once, as Altium does.
                 Some(at) => self.vw_centre(at),
@@ -341,7 +341,7 @@ impl Shell {
         };
         // A drag just ended the command.
         let Some(pick) = pick else { return true };
-        let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+        let ink = self.canvas_ink(Color32::from_rgb(0xFF, 0xE0, 0x40));
         if let (Some(a), Some(b)) = (first, raw) {
             let (lo, hi) = match pick {
                 Pick::AroundPoint => {

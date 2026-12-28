@@ -36,6 +36,11 @@ pub(super) fn slow(id: &str) -> bool {
     SLOW.contains(&id)
 }
 
+/// Whether `e` is the refusal that waits for parts without a footprint.
+pub(super) fn waits_for_footprints(e: &Error) -> bool {
+    e.to_string().contains(coppercraft_engine::commands::needs::WAIT)
+}
+
 impl Shell {
     /// Run an engine command and report the outcome in Messages. The window stands still until it
     /// is done, so a command that can take longer than a blink goes through [`Shell::engine_job`].
@@ -178,7 +183,8 @@ impl Shell {
                     }
                 }
                 match id {
-                    "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
+                    "project.recover" => self.show_recovered(&v),
+                    "export.altium" | "export.kicad" | "export.gerbers" | "export.nc_drill" | "export.pick_and_place" | "export.netlist" | "export.ipc2581" | "export.step" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
                     "project.reload_altium" => self.altium_warnings(v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string))),
                     "project.add_existing_to_project" | "sch.place.add_sheet_from_file" => self.transfer_warnings("Added", title, &v),
@@ -208,7 +214,7 @@ impl Shell {
                     let name = if menu { self.messages.source.clone() } else { title.to_string() };
                     self.transfer_failed(&name, &e.to_string());
                 }
-                if e.to_string().contains(coppercraft_engine::commands::needs::WAIT) {
+                if waits_for_footprints(&e) {
                     self.need_for_files(title);
                 }
                 None

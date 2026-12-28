@@ -863,7 +863,8 @@ pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], setting
 /// The same, where the files in `given` have the text there.
 fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashMap<PathBuf, String>, settings: &Value, out: &mut Imported) -> Result<(), String> {
     let roots: Vec<PathBuf> = tops.iter().map(|t| t.0.clone()).collect();
-    let tree = Tree::open(dir, &roots, given, &mut out.warnings, &mut out.info)?;
+    let mut tree = Tree::open(dir, &roots, given, &mut out.warnings, &mut out.info)?;
+    tree.split_units(name);
     if roots.len() > 1 {
         out.warnings.push(format!("the project has {} top sheets: nets on them join only by global names, as in KiCad; check the nets", roots.len()));
     }

@@ -1,15 +1,14 @@
 //! The Projects panel: a small toolbar with the search field, then the project as one compact tree
-//! of its source documents, libraries, variants and outputs, with narrow check and git marks at
+//! of its documents, libraries, variants and outputs, with narrow check and git marks at
 //! the right edge. Altium's right-click menus are on every row that has one.
 
-use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, line_text, tool};
 use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
-use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
+use crate::shell::{DocKind, Page, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
 use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
@@ -20,6 +19,7 @@ use std::rc::Rc;
 /// What a click asked for, run after the panel is drawn.
 enum Do {
     Open(DocKind, usize),
+    Stack(usize),
     Rename(DocKind, usize, String),
     Close(DocKind, usize),
     Remove(DocKind, usize),
@@ -45,7 +45,7 @@ enum Do {
 }
 
 /// What the tree was made from: it is made again when any of it changes. The project, its save
-/// state, the marks, the folder's output jobs.
+/// state, the marks, the folder's export sets.
 type TreeKey = (Made, u64, bool, u64, Vec<PathBuf>);
 /// The tree, the folds, the search text and the edits the search saw.
 type LinesKey = (u64, u64, String, u64);
@@ -170,12 +170,13 @@ impl Shell {
         }
         let (names, order, jobs) = (self.pn_names(), self.pt_sheets(), &key.4);
         let p = &self.session.project;
-        let changed = |kind, i| self.document_changed(kind, i);
+        let changed = |kind, i| self.document_changed(kind, Page::Design(i));
         let docs = (0..p.sheets.len()).filter(|&i| changed(DocKind::Schematic, i)).count() + (0..p.boards.len()).filter(|&i| changed(DocKind::Pcb, i)).count();
         let unsaved = docs + libs.iter().filter(|l| l.dirty()).count();
         // A change to neither, such as a variant, is in the project file itself.
         let own = unsaved == 0 && self.session.dirty && path.is_some();
-        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder(), outside: self.pn.marks.outside() };
+        let missing = path.as_deref().map(|p| coppercraft_model::file::missing_documents(&self.session.project, p)).unwrap_or_default();
+        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), missing: &missing, dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder(), outside: self.pn.marks.outside() };
         let nodes = Rc::new(tree(p, &facts));
         // The project's own file first: the rest are mostly in its folder.
         let files = dir.iter().flat_map(|d| [&names.project].into_iter().chain(&names.sheets).chain(&names.boards).map(|f| d.join(f))).chain(jobs.iter().cloned()).chain(libs.iter().filter_map(|l| l.path.clone()));
@@ -250,10 +251,11 @@ impl Shell {
     fn pt_do(&mut self, what: Do) {
         match what {
             Do::Open(kind, i) => self.pn_open_doc(kind, i),
+            Do::Stack(i) => self.st_open(i),
             Do::Rename(DocKind::Schematic, i, name) => drop(self.engine("sch.sheet.set", json!({"sheet": i, "name": name}))),
             Do::Rename(DocKind::Pcb, i, name) => drop(self.engine("pcb.board.set", json!({"board": i, "name": name}))),
             Do::Close(kind, i) => {
-                if let Some(tab) = self.docs.iter().position(|d| d.kind == kind && d.index == i) {
+                if let Some(tab) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i)) {
                     self.dt_request_single_close(tab);
                 }
                 if self.pn_none_open() {
@@ -343,7 +345,7 @@ fn new_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "PCB", "", "app.new.pcb", todo);
     entry(ui, "Schematic Library", "A new part in the project's library, opened in the symbol editor", "project.add_new_to_project.schematic_library", todo);
     entry(ui, "PCB Library", "A new footprint in the project's library, which parts can link to", "project.add_new_to_project.pcb_library", todo);
-    ui.menu_button("Output Job File", |ui| {
+    ui.menu_button("Export Set", |ui| {
         for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway"), ("Custom...", "template.outjob.custom")] {
             entry(ui, label, "", id, todo);
         }
@@ -419,13 +421,18 @@ impl List<'_> {
     }
 
     fn node(&mut self, ui: &mut Ui, n: &Node, line: &Line) {
+        if matches!(n.what, What::Missing) {
+            return self.missing(ui, n);
+        }
         let (mut open, mut selected) = (true, false);
         if let What::Doc(kind, i) = n.what {
             if self.renaming.as_ref().is_some_and(|r| r.0 == kind && r.1 == i) {
                 return rename_row(ui, n.depth, &self.name(kind, i), self.renaming, self.todo);
             }
             open = self.shell.pn_doc_id(kind, i).is_some_and(|id| !self.shell.pn.closed.contains(&id));
-            selected = open && self.front().is_some_and(|d| d.kind == kind && d.index == i);
+            selected = open && self.front().is_some_and(|d| d.kind == kind && d.page == Page::Design(i));
+        } else if let What::Stack(i) = n.what {
+            selected = self.front().is_some_and(|d| self.shell.st_board_of(d.page) == Some(i));
         }
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
@@ -444,6 +451,15 @@ impl List<'_> {
         });
     }
 
+    /// A listed file that was not on disk when the project opened. A click does nothing.
+    fn missing(&self, ui: &mut Ui, n: &Node) {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::hover());
+        let left = r.left() + Row::indent(n.depth);
+        let text = format!("{} (missing)", n.label);
+        line_text(ui, egui::Rect::from_min_max(egui::pos2(left, r.top()), r.max), egui::Align::Min, &text, egui::FontId::proportional(crate::shell::panel_rows::TEXT), ui.visuals().weak_text_color());
+        let _ = resp.on_hover_text(format!("{} is missing: put it back beside the project file and open the project again", n.file));
+    }
+
     fn name(&self, kind: DocKind, i: usize) -> String {
         self.shell.name_of(kind, i)
     }
@@ -454,12 +470,14 @@ impl List<'_> {
             What::Project => format!("{}\n{}\nRight-click for the project's menu", n.file, self.status),
             What::Sources => "The project's sheets, boards and panels".into(),
             What::Doc(..) => format!("{}{unsaved}{}", n.file, if open { "" } else { "\nClosed: click to open" }),
+            What::Stack(_) => "The board's layers, materials and thicknesses\nClick to open".into(),
+            What::Missing => format!("{} is missing", n.file),
             What::Libraries => "The project's own library, and the ones added to it".into(),
             What::Lib(i) if self.libs[*i].remove.is_some() && self.libs[*i].parts.is_empty() && self.libs[*i].footprints.is_empty() => format!("{}\nNothing in it: the library file is missing or empty", n.file),
             What::Lib(_) => format!("{}{unsaved}", n.file),
             What::Variants => "Which parts are fitted. Right-click for Variant Management".into(),
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
-            What::Outputs => "The project's Output Job files, which write the Gerber, drill and assembly files".into(),
+            What::Outputs => "The project's Export Sets, which write the Gerber, drill and assembly files".into(),
             What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
             What::Files => "What else is in the project's folder".into(),
             What::Dir(_) => n.file.clone(),
@@ -470,6 +488,8 @@ impl List<'_> {
     fn click(&self, n: &Node, fold: Fold, arrow: bool) -> Option<Do> {
         match &n.what {
             What::Doc(kind, i) if !arrow => Some(Do::Open(*kind, *i)),
+            What::Stack(i) if !arrow => Some(Do::Stack(*i)),
+            What::Missing => None,
             What::Variant(v) => n.note.is_empty().then(|| Do::Variant(v.clone())),
             What::Job(j) => Some(Do::OutJob(j.clone())),
             What::File(f) => Some(Do::File(f.clone())),
@@ -494,10 +514,17 @@ impl List<'_> {
                 entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", self.todo);
             }
             What::Doc(kind, i) => self.doc_menu(ui, *kind, *i, open),
+            What::Stack(i) => {
+                if ui.button("Open").clicked() {
+                    *self.todo = Some(Do::Stack(*i));
+                    ui.close();
+                }
+            }
+            What::Missing => {}
             What::Libraries => project_libs::library_menu(ui, None, &mut ask),
             What::Lib(i) => project_libs::lib_menu(ui, &self.libs[*i], &mut ask),
             What::Variants | What::Variant(_) => entry(ui, "Variant Management...", "", "project.variants", self.todo),
-            What::Outputs | What::Job(_) => entry(ui, "New Output Job File", "", "app.new.output_job_file", self.todo),
+            What::Outputs | What::Job(_) => entry(ui, "New Export Set", "", "app.new.output_job_file", self.todo),
             What::Files => {}
             What::Dir(p) | What::File(p) => {
                 if ui.button("Show in Folder").clicked() {
@@ -536,7 +563,7 @@ impl List<'_> {
 
     /// Whether the part or footprint `id` is in the front tab.
     fn in_front(&self, id: &str) -> bool {
-        self.front().and_then(|d| d.index.checked_sub(PART_DOC)).and_then(|i| self.shell.session.editing.get(i)).is_some_and(|p| p.id.eq_ignore_ascii_case(id))
+        self.front().and_then(|d| d.page.part()).and_then(|i| self.shell.session.editing.get(i)).is_some_and(|p| p.id.eq_ignore_ascii_case(id))
     }
 
     fn ask(&mut self, what: Option<LibDo>) {

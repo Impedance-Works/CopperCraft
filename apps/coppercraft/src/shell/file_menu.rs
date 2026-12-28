@@ -111,7 +111,7 @@ impl Shell {
         }
         self.engine_job("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)}), move |shell, saved| {
             if saved.is_some() {
-                shell.home.remember(&path);
+                shell.home_keep(&path);
             } else {
                 shell.not_saved();
             }
@@ -127,6 +127,19 @@ impl Shell {
         self.save_design(false, move |_, saved| to.set(saved));
         assert!(!self.job_running());
         done.get()
+    }
+
+    /// Open the file or project folder dropped on the window, as File > Open does.
+    pub(super) fn open_dropped(&mut self, ctx: &egui::Context) {
+        let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) else { return };
+        // One at a time: a question or a running job goes first.
+        if self.rec.waits() || self.job_running() {
+            return;
+        }
+        match if path.is_dir() { coppercraft_model::file::locate(&path) } else { Ok(path.clone()) } {
+            Ok(file) => self.open_or_ask(file),
+            Err(e) => self.messages.push(format!("could not open {}: {e}", path.display())),
+        }
     }
 
     /// Menu commands handled here; false for anything else.
@@ -205,7 +218,7 @@ impl Shell {
         }
         self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
             if let Some(v) = saved {
-                shell.home.remember(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
+                shell.home_keep(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
             }
         });
     }
@@ -288,6 +301,56 @@ mod tests {
         let names: Vec<String> = (0..100).map(|n| format!("f{n}")).collect();
         let many = left_behind_note(&json!({"left_behind": names, "left_behind_count": 300})).unwrap();
         assert!(many.starts_with("300 other items") && many.contains("f7 and 292 more") && !many.contains("f8"), "{many}");
+    }
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn a_dropped_file_opens_and_waits_for_a_question() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-dropped-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let ctx = egui::Context::default();
+        let new = |sheet: &str| {
+            let mut s = crate::shell::Shell::new(&ctx, None);
+            s.engine("sch.sheet.add", json!({"name": sheet})).unwrap();
+            s
+        };
+        let finish = |shell: &mut crate::shell::Shell| {
+            while shell.job_running() {
+                ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let mut saved = new("Dropped");
+        saved.save_as(dir.join("one.ccprj"));
+        finish(&mut saved);
+        let drop = |shell: &mut crate::shell::Shell, path: &std::path::Path| {
+            let dropped_files: Vec<egui::DroppedFileHandle> = vec![std::sync::Arc::new(Dropped(path.into()))];
+            ctx.run_ui(egui::RawInput { dropped_files, ..Default::default() }, |ui| shell.open_dropped(ui.ctx())).textures_delta.clear();
+        };
+        // The project's folder will do as well as its file.
+        for path in [dir.join("one.ccprj"), dir.clone()] {
+            let mut shell = crate::shell::Shell::new(&ctx, None);
+            drop(&mut shell, &path);
+            finish(&mut shell);
+            assert!(shell.session.project.sheets.iter().any(|s| s.name == "Dropped"), "{path:?}");
+        }
+        // Unsaved work is asked about first, and a second file does not change what was asked.
+        let mut shell = new("Mine");
+        drop(&mut shell, &dir.join("one.ccprj"));
+        assert!(shell.rec.waits() && !shell.job_running());
+        drop(&mut shell, &dir.join("two.ccprj"));
+        assert!(shell.rec.waits() && !shell.job_running() && shell.session.project.sheets.iter().any(|s| s.name == "Mine"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The Save dialog asks "replace?" about a file, never about a folder a project sits in.

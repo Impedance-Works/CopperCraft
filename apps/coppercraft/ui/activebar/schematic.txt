@@ -21,6 +21,7 @@ Align
   Align Vertical Centers                        edit.align.align_vertical_centers icon=align-centre-y
   Distribute Vertically                         edit.align.distribute_vertically icon=distribute-y
   Align To Grid                                 edit.align.align_to_grid icon=align-grid
+---
 Wire
   Wire                                          sch.place.wire icon=wire
   Bus                                           sch.place.bus icon=bus
@@ -45,6 +46,7 @@ Power
   Circle Power Port                             sch.place.power.circle icon=power-circle
   Signal Ground Power Port                      sch.place.power.signal_ground icon=power-signal
   Earth Power Port                              sch.place.power.earth icon=power-earth
+---
 Component
   Part...                                       sch.place.part icon=part
   Sheet Symbol                                  sch.place.sheet_symbol icon=sheet-symbol
@@ -59,6 +61,7 @@ Directives
   Compile Mask                                  sch.place.directives.compile_mask icon=compile-mask
   Specific No ERC                                sch.place.directives.specific_no_erc icon=no-erc-specific
   Net Class                                     sch.place.directives.net_class icon=net-class
+---
 Drawing Tools
   Line                                          sch.place.drawing_tools.line icon=line
   Arc                                           sch.place.drawing_tools.arc icon=arc

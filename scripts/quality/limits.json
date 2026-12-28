@@ -75,6 +75,7 @@
     "coppercraft -> coppercraft-route",
     "coppercraft -> coppercraft-update",
     "coppercraft -> coppercraft-vcs",
+    "coppercraft -> coppercraft-view",
     "coppercraft-3d -> coppercraft-geom",
     "coppercraft-3d -> coppercraft-kicad",
     "coppercraft-3d -> coppercraft-model",
@@ -161,6 +162,13 @@
     "coppercraft-shapes -> coppercraft-geom",
     "coppercraft-shapes -> coppercraft-model",
     "coppercraft-vcs -> coppercraft-model",
-    "coppercraft-vcs -> coppercraft-parts"
+    "coppercraft-vcs -> coppercraft-parts",
+    "coppercraft-view -> coppercraft-3d",
+    "coppercraft-view -> coppercraft-connect",
+    "coppercraft-view -> coppercraft-engine",
+    "coppercraft-view -> coppercraft-gerber",
+    "coppercraft-view -> coppercraft-model",
+    "coppercraft-view -> coppercraft-parts",
+    "coppercraft-view -> coppercraft-render"
   ]
 }

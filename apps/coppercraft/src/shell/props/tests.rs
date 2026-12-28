@@ -155,7 +155,7 @@ fn a_via_can_be_covered_or_opened_in_properties() {
     let mut s = board();
     pick(&mut s, &[VIA]);
     let shown = words(&mut s);
-    for text in ["Solder mask", "Openings", "Covered both sides", "Opening past pad"] {
+    for text in ["Solder mask", "Openings", "Covered both sides", "Past pad"] {
         assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
     s.set_prop("mask", json!("open_top"));
@@ -269,6 +269,18 @@ fn the_net_of_a_wire_is_worked_out_once() {
 }
 
 #[test]
+fn region_titles_name_what_they_are() {
+    let mut s = board();
+    let points = json!([[40 * MM, 40 * MM], [45 * MM, 40 * MM], [45 * MM, 45 * MM]]);
+    for (kind, title) in [("keepout", "Keepout"), ("pour_cutout", "Polygon Pour Cutout"), ("board_cutout", "Board Cutout")] {
+        let id = s.session.run("pcb.place.region", json!({"board": 0, "kind": kind, "points": points})).unwrap()["id"].as_u64().unwrap();
+        pick(&mut s, &[id]);
+        let shown = words(&mut s);
+        assert!(has(&shown, title), "{kind} is titled {title}: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn what_is_not_built_is_under_coming_soon() {
     let mut s = board();
     for ids in [&[][..], &[TRACK[0]], &[VIA], &[POUR], &[TEXT]] {
@@ -298,6 +310,25 @@ fn it_fits_a_narrow_panel() {
                 assert!(at.right() <= width + 0.5, "{ids:?} at {width}: \"{text}\" ends at {}", at.right());
             }
         }
+    }
+}
+
+#[test]
+fn no_tab_open_shows_no_fields_and_edit_delete_leaves_the_project() {
+    let mut s = shell(DocKind::Schematic);
+    let id = s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+    s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
+    s.pn_close_all();
+    assert!(s.pn_none_open());
+    let shown = words(&mut s);
+    assert_eq!(shown.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["No document is open. Open a sheet or board from the Projects panel."]);
+    let before = serde_json::to_string(&s.session.project).unwrap();
+    s.dispatch("edit.delete");
+    assert_eq!(serde_json::to_string(&s.session.project).unwrap(), before);
+    assert_eq!(s.session.selection.len(), 1, "the hidden sheet keeps its selection");
+    assert!(s.messages.last().is_some_and(|m| m.contains("No document is open")));
+    for project in ["template.outjob.pcbway", "design.make_part", "sch.design.update_pcb", "sch.tools.erc", "pcb.drc.run"] {
+        assert!(!crate::shell::document_command(project), "{project} needs no open tab");
     }
 }
 

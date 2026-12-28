@@ -1,8 +1,9 @@
 //! The window shell, with menus, document tabs, Projects on the
-//! left, Properties on the right, Messages below, the Active Bar over the canvas and, in a PCB
+//! left, Properties on the right, Messages below, the Tool Bar over the canvas and, in a PCB
 //! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
+pub(crate) mod accent;
 mod agents;
 mod altium_watch;
 mod annotation;
@@ -68,6 +69,7 @@ mod sheet_panel;
 mod prop_rows;
 mod props;
 mod route_props;
+mod tool_rows;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -140,6 +142,7 @@ mod set_up;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
+mod tool_bar;
 mod tools;
 mod turn;
 mod two_points;
@@ -194,12 +197,58 @@ enum DocKey {
     OutputJob(std::path::PathBuf),
 }
 
+/// What a document tab shows, with its place in the list it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Page {
+    /// A sheet or board of the project, by `Doc::kind`.
+    Design(usize),
+    /// An open library part, in `Session::editing`: its symbol or footprint, by `Doc::kind`.
+    Part(usize),
+    Bom,
+    Stack(usize),
+    Report(usize),
+    Gerber(usize),
+    OutputJob(usize),
+}
+
+impl Page {
+    /// The sheet or board index, when this is a project document.
+    pub fn design(self) -> Option<usize> {
+        if let Page::Design(i) = self { Some(i) } else { None }
+    }
+
+    /// The part's place in `Session::editing`, when this is a library part.
+    pub fn part(self) -> Option<usize> {
+        if let Page::Part(i) = self { Some(i) } else { None }
+    }
+
+    /// The Layer Stack Manager's place in the open stacks.
+    pub fn stack(self) -> Option<usize> {
+        if let Page::Stack(i) = self { Some(i) } else { None }
+    }
+
+    /// The check report's place in the open reports.
+    pub fn report(self) -> Option<usize> {
+        if let Page::Report(i) = self { Some(i) } else { None }
+    }
+
+    /// The Gerber preview's place in the open previews.
+    pub fn gerber(self) -> Option<usize> {
+        if let Page::Gerber(i) = self { Some(i) } else { None }
+    }
+
+    /// The Export Set's place in the open jobs.
+    pub fn output_job(self) -> Option<usize> {
+        if let Page::OutputJob(i) = self { Some(i) } else { None }
+    }
+}
+
 pub struct Doc {
     key: DocKey,
     pub name: String,
     pub kind: DocKind,
-    /// The sheet or board index in the project.
-    pub index: usize,
+    /// The page this tab shows.
+    pub page: Page,
     /// Screen pixels per mil.
     zoom: f32,
     /// Fit the document to the canvas on the next frame.
@@ -211,9 +260,19 @@ pub struct Doc {
 }
 
 impl Doc {
-    fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
+    fn new(key: DocKey, name: String, kind: DocKind, page: Page) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
-        Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
+        Self { key, name, kind, page, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
+    }
+
+    /// The project sheet this tab shows; None for a board, a part, a report or any other page.
+    pub fn sheet(&self) -> Option<usize> {
+        if self.kind == DocKind::Schematic { self.page.design() } else { None }
+    }
+
+    /// The project board this tab shows; None for a sheet, a part, a report or any other page.
+    pub fn board(&self) -> Option<usize> {
+        if self.kind == DocKind::Pcb { self.page.design() } else { None }
     }
 
     /// Centre on `r` with some of what is round it.
@@ -259,25 +318,11 @@ pub struct Layer {
     pub visible: bool,
 }
 
-/// The default PCB layer tab order and colours an Altium user reads at a glance.
+/// The layer tabs before a board is shown: those of a new two-layer board.
 fn default_layers() -> Vec<Layer> {
-    use pcb::Layer as L;
-    let l = |name, id| Layer { name, id, color: view::layer_color(id, 2), visible: true };
-    vec![
-        l("Top Layer", L::Copper(0)),
-        l("Bottom Layer", L::Copper(1)),
-        l("Mechanical 1", L::Mechanical(1)),
-        l("Top Overlay", L::TopOverlay),
-        l("Bottom Overlay", L::BottomOverlay),
-        l("Top Paste", L::TopPaste),
-        l("Bottom Paste", L::BottomPaste),
-        l("Top Solder", L::TopSolder),
-        l("Bottom Solder", L::BottomSolder),
-        l("Drill Guide", L::DrillGuide),
-        l("Keep-Out Layer", L::KeepOut),
-        l("Drill Drawing", L::DrillDrawing),
-        l("Multi-Layer", L::MultiLayer),
-    ]
+    let mut layers = vec![];
+    sync_layers(&mut layers, &mut 0, view::board_layers(&pcb::Board::default(), &[]), 2);
+    layers
 }
 
 /// Make the layer tabs `tabs`, keeping each layer's visibility and the current layer when it
@@ -301,6 +346,17 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     if new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color))) {
         *active = new.iter().position(|l| Some(l.id) == current).unwrap_or(0);
         *layers = new;
+    }
+}
+
+/// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
+fn recolor_layers(ctx: &egui::Context, layers: &mut [Layer], copper: usize) {
+    for l in layers {
+        let color = view::layer_color(l.id, copper);
+        if l.color != color {
+            l.color = color;
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -391,9 +447,17 @@ pub struct Shell {
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
     bom: bom_doc::State,
+    oj: outjob_doc::State,
+    rp: replace_part::State,
+    plan: planning::State,
+    ld: libdoc::State,
+    jumps: jump::Jumps,
+    sx: sch_extra::Sx,
+    gv: gerber_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    bar: tool_bar::State,
     lining: lining::State,
     poly: poly_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
@@ -438,7 +502,7 @@ pub struct Shell {
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
     cmp: compare::State,
-    /// Storage Manager: the project's history and its windows (shell/storage).
+    /// History: the project's history and its windows (shell/storage).
     store: storage::State,
     altium: altium_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
@@ -474,7 +538,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
-        solidcraft_theme::set_dark(prefs::get().dark);
+        #[cfg(test)] prefs::install_user_colors();
+        ctx.add_plugin(view::budget::Guard::default());
+        accent::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
         kit_text::install();
@@ -528,8 +594,16 @@ impl Shell {
             clean: None,
             pn: Default::default(),
             bom: Default::default(),
+            oj: Default::default(),
+            rp: Default::default(),
+            plan: Default::default(),
+            ld: Default::default(),
+            jumps: Default::default(),
+            sx: Default::default(),
+            gv: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            bar: Default::default(),
             lining: Default::default(),
             poly: Default::default(),
             two: Default::default(),
@@ -584,15 +658,30 @@ impl Shell {
         shell
     }
 
-    /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
-    /// logged until the engine (day 8) owns them.
+    /// Whether a document tab is open. With none, the editor keeps a hidden sheet or board behind
+    /// the empty page, so clicks and commands must leave it alone.
+    pub(super) fn doc_open(&self) -> bool {
+        !self.pn_none_open()
+    }
+
+    /// Every menu item, tool and shortcut ends here.
     pub fn dispatch(&mut self, command: &str) {
+        self.run_command(command);
+        self.bar_started(command);
+    }
+
+    /// Shell-level commands run now; the rest are logged until the engine (day 8) owns them.
+    fn run_command(&mut self, command: &str) {
         // The project on screen is about to be replaced: a menu or shortcut must not change it.
         if self.job_running() && command != "app.exit" {
             return;
         }
         if command == "app.search_tools" {
             return self.search_open();
+        }
+        // Without a tab open the hidden document must not change: project commands still run.
+        if !self.doc_open() && document_command(command) {
+            return self.messages.push("No document is open; open one from the Projects panel".into());
         }
         self.note_recent(command);
         // Another command ends Align's wait for its reference point; zooming and changing layer do not.
@@ -644,15 +733,16 @@ impl Shell {
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
             return;
         }
+        self.v3_fit(command);
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
         let board = self.board_index().or_else(|| {
             let doc = self.docs.get(self.active)?;
-            self.dr_is(self.active).then(|| self.check_reports.get(doc.index.checked_sub(drc_doc::DRC_DOC)?).map(|r| r.board)).flatten()
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
         }).unwrap_or(0);
         match command {
-            // An Output Job tab undoes its own file's changes, not the design's.
+            // An Export Set tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
             "edit.undo" | "edit.redo" => {
                 self.engine(command, json!({}));
@@ -712,7 +802,7 @@ impl Shell {
                 self.pn.classes_open = true;
                 return;
             }
-            // File > New > Output Job from Template, Design > Import Rules from Template.
+            // File > New > Export Set from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.') {
                     if kind == "outjob" {
@@ -760,15 +850,15 @@ impl Shell {
         match command {
             "view.toggle_units" => self.units_mm = !self.units_mm,
             // A project can have no document open (a new project with no sheet or board yet).
-            "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if self.docs.is_empty() => self.messages.push("No document is open; open one from the Projects panel".into()),
+            "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if !self.doc_open() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
             "view.zoom_fit" => self.docs[self.active].fit = Some(Fit::Objects),
             "view.fit_board" => self.docs[self.active].fit = Some(if self.kind() == DocKind::Pcb { Fit::Board } else { Fit::Document }),
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" if !self.docs.is_empty() => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" if !self.docs.is_empty() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if self.doc_open() => self.active = (self.active + 1) % self.docs.len(),
+            "window.previous_document" if self.doc_open() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
@@ -820,6 +910,10 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if !self.doc_open() {
+            ui.weak("No document is open. Open a sheet or board from the Projects panel.");
+            return;
+        }
         // Board Planning Mode shows its regions, not the copper options.
         if self.plan_props(ui) {
             return;
@@ -868,29 +962,6 @@ impl Shell {
             }
             return;
         }
-        ui.label(if schematic { "Document Options" } else { "Board" });
-        egui::Grid::new("props").num_columns(2).show(ui, |ui| {
-            ui.label("Units");
-            ui.label(if self.units_mm { "mm" } else { "mils" });
-            ui.end_row();
-            ui.label("Snap Grid");
-            ui.label(prefs::grid_label(if doc.kind == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() }));
-            ui.end_row();
-            if doc.kind == DocKind::Schematic {
-                ui.label("Visible Grid");
-                let mut on = prefs::sheet_grid_visible();
-                if ui.checkbox(&mut on, "").changed() {
-                    let _ = prefs::set_sheet_grid_visible(on);
-                }
-                ui.end_row();
-            }
-            if doc.kind == DocKind::Pcb {
-                ui.label("Current Layer");
-                ui.label(self.layers[self.active_layer].name);
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
         if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }
@@ -899,7 +970,7 @@ impl Shell {
 
 #[cfg(test)]
 mod active_bar_tests {
-    use super::canvas::active_bar_hold;
+    use super::tool_bar::hold as active_bar_hold;
     use super::*;
 
     #[test]
@@ -927,6 +998,12 @@ mod active_bar_tests {
     }
 }
 
+/// Commands that edit the open sheet or board by hand. Checks, Update PCB, output files and the
+/// rest of the project's commands need no open tab.
+fn document_command(command: &str) -> bool {
+    ["edit.", "sch.place.", "pcb.place.", "pcb.route."].iter().any(|p| command.starts_with(p))
+}
+
 /// What a board's drawing was made from: anything that changes when the drawing does.
 fn board_key(edits: u64, index: usize, board: &pcb::Board, drag: Option<coppercraft_model::geom::Point>, show: &panels::Show) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -934,10 +1011,6 @@ fn board_key(edits: u64, index: usize, board: &pcb::Board, drag: Option<coppercr
     (edits, index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
     (drag.map(|d| (d.x, d.y)), show.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
     h.finish()
-}
-
-fn soon_heading(ui: &mut egui::Ui, label: &str) {
-    ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
 /// Height a menu may take below the cursor without leaving the window, with room for its frame.
@@ -1008,6 +1081,9 @@ impl eframe::App for Shell {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.v3_frame(frame);
+        if let Some(gpu) = frame.wgpu_render_state() {
+            view::budget::set_largest(gpu.device.limits().max_buffer_size);
+        }
         let ctx = ui.ctx().clone();
         if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
             if self.dev.frame == 0 && i < self.docs.len() {
@@ -1024,6 +1100,7 @@ impl eframe::App for Shell {
         self.cross_frame();
         self.cross_follow(&ctx);
         self.auto_panels();
+        self.open_dropped(&ctx);
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);

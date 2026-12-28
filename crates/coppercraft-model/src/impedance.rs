@@ -283,7 +283,7 @@ const STEP: Coord = 100;
 pub fn ps_per_mm(stack: &LayerStack, layer: Layer, width: Coord) -> Result<f64, String> {
     /// The speed of light, mm per ps.
     const C: f64 = 0.299_792_458;
-    let si = row_of(stack, layer).ok_or_else(|| format!("the layer stack does not list {layer:?} (Layer Stack Manager, or pcb.stackup)"))?;
+    let si = row_of(stack, layer).ok_or_else(|| format!("the layer stack does not list {} (Layer Stack Manager, or pcb.stackup)", layer.word()))?;
     let (top, bot) = default_refs(stack, si);
     let line = Section { w: (width as f64 / 1e6).max(REACH.0), ..geometry(stack, si, top, bot, false)?.line };
     Ok(line.effective_dk().sqrt() / C)

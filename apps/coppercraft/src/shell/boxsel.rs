@@ -176,10 +176,9 @@ pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(p
 /// The sheet items a box `r` selects: parts, wires, labels, ports, junctions, text and the rest.
 pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
-    let touches = |i: &sch::Item| match &i.kind {
-        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_hits(w[0], w[1], r)),
-        sch::Kind::BusEntry { a, b } | sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_hits(*a, *b, r),
-        _ => view::sheet_item_box(i).intersects(&r),
+    let touches = |i: &sch::Item| match i.kind.path() {
+        Some(pts) => pts.windows(2).any(|w| seg_hits(w[0], w[1], r)),
+        None => view::sheet_item_box(i).intersects(&r),
     };
     s.items.iter().filter(|i| view::sch_shown(&i.kind)).filter(|i| if window { within(view::sheet_item_box(i)) } else { touches(i) }).map(|i| i.id.0).collect()
 }
@@ -319,6 +318,17 @@ mod tests {
         let hidden = (view::pick_sheet(&s, at, 1), sheet_hits(&s, r, true), sheet_hits(&s, r, false));
         view::SHOW_NO_ERC.store(true, Relaxed);
         assert_eq!(hidden, (None, vec![], vec![]));
+    }
+
+    #[test]
+    fn touching_takes_a_polyline_along_its_path_not_its_box() {
+        let mut s = sch::Sheet::default();
+        let pts = vec![mm(0.0, 0.0), mm(10.0, 0.0), mm(10.0, 10.0)];
+        s.items.push(sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Shape(sch::Shape::Polyline { points: pts, width: 254_000 }) }.into());
+        // The empty corner of the polyline's box holds none of it.
+        assert!(sheet_hits(&s, Rect::new(mm(2.0, 2.0), mm(4.0, 4.0)), false).is_empty());
+        // A box across a leg takes it.
+        assert_eq!(sheet_hits(&s, Rect::new(mm(4.0, -1.0), mm(6.0, 1.0)), false), vec![1]);
     }
 
     #[test]

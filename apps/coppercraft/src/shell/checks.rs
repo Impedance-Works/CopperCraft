@@ -71,7 +71,7 @@ pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: 
 /// Thin lines for the unrouted connections.
 pub fn draw_rats(p: &egui::Painter, xf: &view::Xf, rats: &[Rat]) {
     for r in rats {
-        p.line_segment([xf.p(r.a), xf.p(r.b)], Stroke::new(1.0, Color32::from_rgb(0xE8, 0xE8, 0xB0)));
+        p.line_segment([xf.p(r.a), xf.p(r.b)], Stroke::new(1.0, view::palette().unrouted()));
     }
 }
 
@@ -146,8 +146,9 @@ fn draw_connection_badge(p: &egui::Painter, at: Pos2, style: MarkStyle) -> Pos2 
     let dx = if at.x + 24.0 > clip.right() { -14.0 } else { 14.0 };
     let dy = if at.y - 24.0 < clip.top() { 14.0 } else { -14.0 };
     let c = at + vec2(dx, dy);
-    let ink = if style == MarkStyle::Open { Color32::from_rgb(255, 199, 115) } else { Color32::from_rgb(138, 216, 254) };
-    let dark = Color32::from_rgb(22, 27, 34);
+    let palette = view::palette();
+    let ink = if style == MarkStyle::Open { palette.open_mark() } else { palette.thermal_mark() };
+    let dark = palette.mark_ground();
     p.line_segment([at, c], Stroke::new(2.5, dark));
     p.line_segment([at, c], Stroke::new(1.0, ink));
     p.circle(c, 8.5, dark, Stroke::new(1.3, ink));
@@ -262,21 +263,25 @@ fn screen_polys(m: &DrcMarker, xf: &view::Xf) -> Vec<Vec<Pos2>> {
 
 fn draw_rule_marker(p: &egui::Painter, at: Pos2, count: usize) {
     let diamond = |r: f32| vec![at + vec2(0.0, -r), at + vec2(r, 0.0), at + vec2(0.0, r), at + vec2(-r, 0.0)];
-    p.add(Shape::convex_polygon(diamond(9.5), Color32::from_rgb(22, 27, 34), Stroke::NONE));
-    p.add(Shape::closed_line(diamond(9.5), Stroke::new(2.0, Color32::from_rgb(0x30, 0xFF, 0x70))));
-    p.add(Shape::closed_line(diamond(11.25), Stroke::new(1.5, Color32::WHITE)));
+    let palette = view::palette();
+    let white = view::on_board(Color32::WHITE);
+    p.add(Shape::convex_polygon(diamond(9.5), palette.mark_ground(), Stroke::NONE));
+    p.add(Shape::closed_line(diamond(9.5), Stroke::new(2.0, palette.rule_mark())));
+    p.add(Shape::closed_line(diamond(11.25), Stroke::new(1.5, white)));
     let label = match count {
         0 | 1 => "!".to_string(),
         2..=99 => count.to_string(),
         _ => "99+".to_string(),
     };
-    p.text(at, Align2::CENTER_CENTER, label, FontId::proportional(11.0), Color32::WHITE);
+    p.text(at, Align2::CENTER_CENTER, label, FontId::proportional(11.0), white);
 }
 
 fn draw_rule_area(p: &egui::Painter, polys: &[Vec<Pos2>], clip: Rect) {
-    let dark = Color32::from_rgb(22, 27, 34);
-    let green = Color32::from_rgb(0x30, 0xFF, 0x70);
-    let fill = Color32::from_rgba_unmultiplied(0, 0, 0, 120);
+    let palette = view::palette();
+    let (dark, green) = (palette.mark_ground(), palette.rule_mark());
+    // What the hatching stands on: the copper under it, shaded on a dark board and faded on a light one.
+    let [r, g, b, _] = dark.to_array();
+    let fill = palette.or_classic(Color32::from_rgba_unmultiplied(r, g, b, 120), Color32::from_rgba_unmultiplied(0, 0, 0, 120));
     let good: Vec<&[Pos2]> = polys.iter().map(Vec::as_slice).filter(|poly| poly.len() >= 3).collect();
     for poly in good.iter().copied() {
         if is_convex(poly) {
@@ -288,7 +293,7 @@ fn draw_rule_area(p: &egui::Painter, polys: &[Vec<Pos2>], clip: Rect) {
             p.line_segment([a, b], Stroke::new(1.2, green));
         }
     }
-    for (width, color) in [(4.0, dark), (1.8, Color32::WHITE)] {
+    for (width, color) in [(4.0, dark), (1.8, view::on_board(Color32::WHITE))] {
         for poly in &good {
             p.add(Shape::closed_line(Vec::from(*poly), Stroke::new(width, color)));
         }
@@ -445,7 +450,7 @@ impl Shell {
     /// DRC of every board, with no report tabs.
     pub(super) fn check_every_board(&mut self) {
         // The board in front comes last, so its violations are the ones marked on the canvas.
-        let front = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index);
+        let front = self.board_index();
         let mut boards: Vec<usize> = (0..self.session.project.boards.len()).collect();
         boards.sort_by_key(|&b| Some(b) == front);
         self.check_boards(boards.into_iter());
@@ -657,7 +662,7 @@ impl Shell {
         };
         self.engine_job("outjob.run", json!({"board": board, "dir": dir}), move |shell, v| match v {
             Some(v) => shell.fab_outputs_done(board, from, &v),
-            // Not in `engine`, because the Output Job tab shows its own runs' errors.
+            // Not in `engine`, because the Export Set tab shows its own runs' errors.
             None => {
                 if let Some(e) = shell.messages.last().cloned() {
                     let name = shell.messages.source.clone();
@@ -685,7 +690,7 @@ impl Shell {
             return;
         };
         self.pn_open_doc(DocKind::Schematic, sheet);
-        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.sheet() == Some(sheet)) else { return };
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(3.0);
         d.fit = None;
@@ -693,7 +698,7 @@ impl Shell {
 
     /// Show board `board` centred on `at`, zoomed in enough to see the spot.
     pub(super) fn go_to(&mut self, board: usize, at: Point) {
-        let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else { return };
+        let Some(i) = self.docs.iter().position(|d| d.board() == Some(board)) else { return };
         self.active = i;
         let d = &mut self.docs[i];
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
@@ -815,12 +820,12 @@ mod tests {
         assert_eq!(erc_target(&s.session.project, &pin_ref), Some((target, c.placement.apply(pin.hot()))));
 
         s.rebuild_docs();
-        assert!(s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        assert!(s.docs.iter().any(|d| d.sheet() == Some(sheet)));
         s.pn_close_doc(DocKind::Schematic, sheet);
-        assert!(!s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        assert!(!s.docs.iter().any(|d| d.sheet() == Some(sheet)));
         s.go_to_sheet(target, at);
         let doc = &s.docs[s.active];
-        assert_eq!((doc.kind, doc.index), (DocKind::Schematic, sheet));
+        assert_eq!(doc.sheet(), Some(sheet));
         assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
         assert!(doc.zoom >= 3.0 && doc.fit.is_none());
     }

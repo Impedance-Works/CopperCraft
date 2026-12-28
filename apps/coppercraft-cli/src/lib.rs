@@ -210,7 +210,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "convert" => {
             let (Some(src), Some(out)) = (args.get(1), args.get(2)) else { return Err("convert needs an Altium or KiCad file and an output folder: convert design.PrjPcb out/".into()) };
-            let mut s = coppercraft_engine::session();
+            let mut s = session(None)?;
             let t = std::time::Instant::now();
             let kicad = std::path::Path::new(src).extension().is_some_and(|e| ["kicad_pro", "kicad_pcb", "kicad_sch"].iter().any(|k| e == *k));
             let r = s.run(if kicad { "project.import_kicad" } else { "project.import_altium" }, json!({"path": src})).map_err(|e| e.to_string())?;

@@ -44,10 +44,10 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
         let b = board_mut(s, a.board)?;
         let list = || b.stack.layers.iter().enumerate().map(|(i, l)| row(i, l)).collect::<Vec<_>>();
         let Some(which) = a.layer else { return Ok(json!({"layers": list(), "thickness_mm": to_mm(b.thickness())})) };
-        let names = || b.stack.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ");
+        let names = || b.stack.layers.iter().map(|l| l.shown()).collect::<Vec<_>>().join(", ");
         let i = match &which {
             Value::Number(n) => n.as_u64().map(|n| n as usize).filter(|n| *n < b.stack.layers.len()),
-            Value::String(n) => b.stack.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n.trim())).or_else(|| {
+            Value::String(n) => b.stack.layers.iter().position(|l| l.is_named(n)).or_else(|| {
                 // "Core" is "Core 1" on a board with one core.
                 let mut hits = (0..b.stack.layers.len()).filter(|i| b.stack.layers[*i].name.strip_suffix(" 1").is_some_and(|x| x.eq_ignore_ascii_case(n.trim())));
                 hits.next().filter(|_| !b.stack.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&format!("{} 2", n.trim()))))

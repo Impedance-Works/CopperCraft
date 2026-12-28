@@ -19,9 +19,11 @@ struct A {
     board: usize,
     path: Option<PathBuf>,
     variant: Option<String>,
+    #[serde(default)]
+    preview: bool,
 }
 
-cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `board` as one STEP file (AP214, millimetres, Z up with the board's bottom face at z = 0): the laminate with its holes and slots, and a coloured solid for every fitted component's body (`variant` decides which parts are fitted: default the active variant, \"\" for the base design), named by designator. Bodies match the 3D view: they are built from each footprint's body outline, courtyard or pads, and a part's own 3D model is not exported yet (the warnings count them). Mechanical CAD tools read it to check fit in an enclosure. `path` is a .step or .stp file or a folder, relative to the project's folder; default `Project Outputs/<project>-3D.step`.", edits: false, effect: Files,
+cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `board` as one STEP file (AP214, millimetres, Z up with the board's bottom face at z = 0): the laminate with its holes and slots, and a coloured solid for every fitted component's body (`variant` decides which parts are fitted: default the active variant, \"\" for the base design), named by designator. Bodies match the 3D view: they are built from each footprint's body outline, courtyard or pads, and a part's own 3D model is not exported yet (the warnings count them). Mechanical CAD tools read it to check fit in an enclosure. `path` is a .step or .stp file or a folder, relative to the project's folder; default `Project Outputs/<project>-3D.step`. `dir` is the file's folder and `list` gives the one file written with its size and whether it replaces the old one; `preview: true` writes nothing and makes no folder.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.step", v)?;
@@ -37,11 +39,16 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         };
         let is_file = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"));
         let path = if is_file { path } else { path.join(format!("{}-3D.step", p.name)) };
-        if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
+        let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        let (_, list) = super::staged::export(&dir, &[], a.preview, |out| {
+            std::fs::write(out.join(&name), &step).map_err(|e| format!("could not write {}: {e}", path.display()))
+        })?;
+        let mut out = json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "variant": variant, "warnings": warnings, "dir": dir, "list": list});
+        if a.preview {
+            out["preview"] = json!(true);
         }
-        std::fs::write(&path, &step).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
-        Ok(json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "variant": variant, "warnings": warnings}))
+        Ok(out)
     });
 
 #[cfg(test)]
@@ -66,5 +73,34 @@ mod tests {
         assert!(r["solids"].as_u64().unwrap() > 1);
         assert!(s.run("export.step", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_preview_lists_the_file_and_a_refusal_keeps_the_folder() {
+        let root = std::env::temp_dir().join(format!("coppercraft-step-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": root.join("led.ccprj")})).unwrap();
+        let dir = root.join("out");
+        let file = dir.join("led.step");
+        let preview = s.run("export.step", json!({"path": file, "preview": true})).unwrap();
+        assert_eq!(preview["preview"], json!(true));
+        assert!(!dir.exists(), "the preview made the folder");
+        let real = s.run("export.step", json!({"path": file})).unwrap();
+        let names = |r: &serde_json::Value| r["list"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&preview), names(&real));
+        assert_eq!(names(&real), vec!["led.step".to_string()]);
+        assert_eq!(preview["dir"], real["dir"]);
+        assert_eq!(std::path::Path::new(real["dir"].as_str().unwrap()), dir);
+        assert_eq!(real["list"][0]["replaces"], json!(false));
+        let again = s.run("export.step", json!({"path": file})).unwrap();
+        assert_eq!(again["list"][0]["replaces"], json!(true));
+        let snapshot = |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect::<std::collections::BTreeMap<_, _>>();
+        let before = snapshot(&dir);
+        let e = s.run("export.step", json!({"path": file, "board": 3})).unwrap_err().to_string();
+        assert!(e.contains("no board 3"), "{e}");
+        assert_eq!(snapshot(&dir), before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

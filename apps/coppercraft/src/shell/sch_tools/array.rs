@@ -3,7 +3,7 @@
 //! put down following the cursor before it.
 
 use super::{ARRAY_DIRECTION, Tool};
-use crate::shell::Shell;
+use crate::shell::{Shell, prop_rows as rows};
 use crate::view;
 use coppercraft_engine::commands::PASTE_ARRAY_LIMIT;
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
@@ -68,7 +68,15 @@ impl Default for Smart {
     }
 }
 
-const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
+/// What the names can become: (engine key, label).
+const PASTE_AS: [(&str, &str); 5] = [("automatic", "Automatic"), ("net_labels", "Net labels"), ("ports", "Ports"), ("power_ports", "Power ports"), ("text", "Text")];
+
+/// The choices of `ARRAY_DIRECTION`, in its order.
+const DIRECTION: [(usize, &str, &str); 3] = [
+    (0, "Vertical", "Down each column first, then across"),
+    (1, "Horizontal", "Across each row first, then down"),
+    (2, "None", "The copies keep the same number"),
+];
 
 impl Smart {
     /// The edit.smart_paste parameters, or None when there are no names to paste.
@@ -80,7 +88,7 @@ impl Smart {
             None => return None,
         }
         if self.kind > 0 {
-            p["as"] = json!(PASTE_AS[self.kind]);
+            p["as"] = json!(PASTE_AS[self.kind].0);
         }
         for (key, v) in [("row_step", self.row_step), ("column_step", self.col_step)] {
             if v != 0 {
@@ -90,46 +98,41 @@ impl Smart {
         Some(p)
     }
 
-    /// The options as rows of the Properties grid.
+    /// The options as rows of the tool's panel.
     pub fn ui(&mut self, ui: &mut Ui) {
-        ui.label("Names");
-        ui.add(egui::TextEdit::multiline(&mut self.names).hint_text("one per line, or empty for the last copy").desired_rows(3));
-        ui.end_row();
-        ui.label("Paste as");
-        egui::ComboBox::from_id_salt("smart_paste_as").selected_text(PASTE_AS[self.kind].replace('_', " ")).show_ui(ui, |ui| {
-            for (i, name) in PASTE_AS.iter().enumerate() {
-                ui.selectable_value(&mut self.kind, i, name.replace('_', " "));
-            }
+        rows::row(ui, "Names", "One name per line; empty uses the names in the last copy", |ui| {
+            rows::lines(ui, &mut self.names, "One per line, or empty for the last copy");
         });
-        ui.end_row();
+        rows::row(ui, "Paste as", "What each name becomes", |ui| {
+            rows::dropdown(ui, ui.available_width(), PASTE_AS[self.kind].1, |ui| {
+                for (i, (_, label)) in PASTE_AS.iter().enumerate() {
+                    if ui.selectable_label(i == self.kind, *label).clicked() {
+                        self.kind = i;
+                    }
+                }
+            });
+        });
         let number = |ui: &mut Ui, label: &str, tip: &str, v: egui::DragValue| {
-            ui.label(label);
-            ui.add(v).on_hover_text(tip);
-            ui.end_row();
+            rows::row(ui, label, tip, |ui| rows::number(ui, v));
         };
-        let step = |v| egui::DragValue::new(v).speed(10).range(0..=1_000_000).custom_formatter(|n, _| if n == 0.0 { "automatic".into() } else { format!("{n:.0}") });
-        number(ui, "Name step (mil)", "From one name to the next", egui::DragValue::new(&mut self.step).speed(10).range(10..=1_000_000));
+        let step = |v| egui::DragValue::new(v).speed(10).range(0..=1_000_000).custom_formatter(|n, _| if n == 0.0 { "Automatic".into() } else { format!("{n:.0} mil") }).custom_parser(|t| t.trim().trim_end_matches("mil").trim().parse().ok());
+        number(ui, "Name step", "From one name to the next", egui::DragValue::new(&mut self.step).speed(10).range(10..=1_000_000).suffix(" mil"));
         number(ui, "Rows", "How many times the whole list is repeated downwards", egui::DragValue::new(&mut self.rows).range(1..=PASTE_ARRAY_LIMIT as u32));
-        number(ui, "Row step (mil)", "From one copy of the list to the one below; 0 just clears it", step(&mut self.row_step));
+        number(ui, "Row step", "From one copy of the list to the one below; 0 just clears it", step(&mut self.row_step));
         number(ui, "Columns", "How many times the whole list is repeated to the right", egui::DragValue::new(&mut self.cols).range(1..=100));
-        number(ui, "Column step (mil)", "From one copy of the list to the one beside it; 0 just clears it", step(&mut self.col_step));
-        increment_ui(ui, "smart_paste_direction", &mut self.increment, &mut self.direction);
-        ui.weak("Click where the first name goes");
+        number(ui, "Col step", "From one copy of the list to the one beside it; 0 just clears it", step(&mut self.col_step));
+        increment_ui(ui, &mut self.increment, &mut self.direction);
     }
 }
 
 /// Text increment and its Direction, for both arrays.
-pub fn increment_ui(ui: &mut Ui, id: &str, increment: &mut i64, direction: &mut usize) {
-    ui.label("Text increment");
-    ui.add(egui::DragValue::new(increment));
-    ui.end_row();
-    ui.label("Direction");
-    egui::ComboBox::from_id_salt(id).selected_text(ARRAY_DIRECTION[(*direction).min(2)].0).show_ui(ui, |ui| {
-        for (i, (label, _)) in ARRAY_DIRECTION.iter().enumerate() {
-            ui.selectable_value(direction, i, *label);
+pub fn increment_ui(ui: &mut Ui, increment: &mut i64, direction: &mut usize) {
+    rows::row(ui, "Increment", "How much the trailing number of each copy counts up", |ui| rows::number(ui, egui::DragValue::new(increment)));
+    rows::row(ui, "Direction", "Which way the trailing number counts when the array repeats", |ui| {
+        if let Some(i) = rows::segmented(ui, ui.available_width(), (*direction).min(2), &DIRECTION) {
+            *direction = i;
         }
     });
-    ui.end_row();
 }
 
 /// What an array command would put on the sheet, drawn at the cursor before the click.

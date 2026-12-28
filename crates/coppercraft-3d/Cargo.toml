@@ -13,6 +13,7 @@ coppercraft-render = { path = "../coppercraft-render" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
 coppercraft-kicad = { path = "../coppercraft-kicad" }
 i_overlay = "9.3"
+rayon = "1.12"
 earcutr = "0.4"
 foldhash = "0.2"
 # SolidCraft's viewport (orbit camera, scene description, CPU rasterizer) and the mesh and value

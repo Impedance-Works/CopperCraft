@@ -2,8 +2,10 @@
 //! what was there as it was.
 
 use super::{Error, dir_of};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// What one file is to become.
 pub(super) struct Change<'a> {
@@ -60,7 +62,38 @@ pub(super) fn write_all(changes: &[Change]) -> Result<Vec<PathBuf>, Error> {
     }
     match failed {
         Some((path, e)) => Err(refused(&path, &e, &w.undo())),
-        None => Ok(w.finish()),
+        None => {
+            let old = w.finish();
+            clean_temps(changes);
+            Ok(old)
+        }
+    }
+}
+
+/// Remove old temporary files beside the files written, left by a save that was killed.
+fn clean_temps(changes: &[Change]) {
+    let now = SystemTime::now();
+    let mut wrote: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for c in changes.iter().filter(|c| c.bytes.is_some()) {
+        if let Some(name) = c.path.file_name().and_then(|n| n.to_str()) {
+            wrote.entry(dir_of(&c.path)).or_default().insert(name.to_string());
+        }
+    }
+    for (dir, names) in wrote {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some((file, pid)) = tmp_file(&name) else { continue };
+            if !is_leftover(&name) || !names.contains(file) || pid == std::process::id() {
+                continue;
+            }
+            let path = e.path();
+            let Ok(meta) = path.symlink_metadata() else { continue };
+            let old = meta.modified().ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > Duration::from_secs(60 * 60));
+            if meta.file_type().is_file() && old {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -201,6 +234,16 @@ pub fn is_leftover(name: &str) -> bool {
         _ => false,
     };
     ours && made(tail)
+}
+
+/// The file a hidden temporary name belongs to and the process that wrote it: `.X.ccsch.tmp123` is
+/// `X.ccsch` and `123`.
+fn tmp_file(name: &str) -> Option<(&str, u32)> {
+    let (file, tail) = name.strip_prefix('.')?.rsplit_once(".tmp")?;
+    if !digits(tail) {
+        return None;
+    }
+    Some((file, tail.parse().ok()?))
 }
 
 /// The file a hidden old copy's name belongs to: `.X.ccprj.old123` is `X.ccprj`.

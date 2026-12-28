@@ -9,8 +9,8 @@ pub(super) fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
 
 pub(super) const VERTEX_KEYS: [&str; 8] = ["VX", "VY", "KIND", "CX", "CY", "SA", "EA", "R"];
 
-/// Write an edited pour into its Polygons6 record `i`: net, name, pour order, island removal and
-/// outline. The fill stays as Altium poured it: it moves with a pour moved whole and takes a new
+/// Write an edited pour into its Polygons6 record `i`: net, name, island removal and outline.
+/// Its place in the pour order is for [`write_orders`]. The fill stays as Altium poured it: it moves with a pour moved whole and takes a new
 /// net with it, and a warning asks for a repour in Altium whenever the outline or net changed.
 /// Returns whether anything was written.
 pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<NetId>), (was, was_net): (&Pour, Option<NetId>), file: &str, report: &mut Report) -> bool {
@@ -49,10 +49,6 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         let name = crate::pcb::polygon_name(&now.name);
         if name != was.name {
             rec.set("NAME", &crate::pcb::polygon_codes(&name));
-            any = true;
-        }
-        if now.order != was.order {
-            rec.set("POURINDEX", &now.order.to_string());
             any = true;
         }
         if now.remove_islands != was.remove_islands {
@@ -238,6 +234,49 @@ pub(super) fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
     wrote
 }
 
+/// The pours of `b` from the polygons of `file`, by record. Not those on internal planes, whose
+/// number means nothing.
+fn numbered<'a>(b: &'a Board, file: &'a str) -> impl Iterator<Item = (usize, &'a Pour)> {
+    b.items.iter().chain(&b.shelved).filter_map(move |it| match (&it.kind, &it.origin) {
+        (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" && !matches!(p.layer, Layer::Plane(_)) => Some((o.index as usize, p)),
+        _ => None,
+    })
+}
+
+/// A board imported before the import put inner pours first ([`coppercraft_pour::inner_first`])
+/// has the numbers of the file, and so has `reference` then: that is no change made here.
+pub(super) fn file_orders(board: &Board, reference: &mut Board, doc: &PcbDoc, file: &str) {
+    let polys = doc.polygons();
+    let raw = |i: usize| polys.get(i).map(|r| crate::pcb::pour_order(r, i));
+    if numbered(board, file).any(|(i, p)| raw(i) != Some(p.order)) {
+        return;
+    }
+    let new: Vec<_> = numbered(reference, file).filter_map(|(i, p)| raw(i).filter(|n| *n != p.order).map(|n| (i, n))).collect();
+    for it in reference.items.iter_mut().filter(|it| !new.is_empty() && matches!(it.kind, Kind::Pour(_))) {
+        let at = it.origin.as_ref().filter(|o| o.stream == "Polygons6").map(|o| o.index as usize);
+        if let (Some((_, n)), Kind::Pour(p)) = (new.iter().find(|x| Some(x.0) == at), &mut it.kind) {
+            p.order = *n;
+        }
+    }
+}
+
+/// Write the pour order. While nobody changed it here the file keeps its numbers, also where the
+/// import read others. Once a pour has another number, or there is a new one, all get those of the
+/// board, or the file would mix two orders. Returns the polygons it wrote.
+pub(super) fn write_orders(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str) -> Vec<u32> {
+    let was: BTreeMap<usize, u32> = numbered(reference, file).map(|(i, p)| (i, p.order)).collect();
+    let new = board.items.iter().chain(&board.shelved).any(|it| it.origin.is_none() && matches!(it.kind, Kind::Pour(_)));
+    if !new && numbered(board, file).all(|(i, p)| was.get(&i).is_none_or(|n| *n == p.order)) {
+        return vec![];
+    }
+    let polys = doc.polygons();
+    let put: Vec<(usize, u32)> = numbered(board, file).filter(|(i, p)| polys.get(*i).is_some_and(|r| crate::pcb::pour_order(r, *i) != p.order)).map(|(i, p)| (i, p.order)).collect();
+    for (i, n) in &put {
+        doc.polygons_mut()[*i].set("POURINDEX", &n.to_string());
+    }
+    put.into_iter().map(|(i, _)| i as u32).collect()
+}
+
 /// The pours whose copper in the file, which is what Altium poured, no longer suits the board:
 /// their fill is not the imported one, or something they are poured around or from changed.
 /// Judged against `reference`, the board as the file has it, so an untouched board has none.
@@ -353,7 +392,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
     let Some(stale) = stale else { return };
-    copper::add_fill(doc, p.layer, &p.fill, file);
+    copper::add_fill(doc, cv, p.layer, &p.fill);
     *report.added.entry("Regions6".into()).or_default() += p.fill.len();
     if stale && p.fill.is_empty() {
         warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");

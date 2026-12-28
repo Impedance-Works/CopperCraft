@@ -5,7 +5,7 @@
 
 use super::Shell;
 use super::tools::{Click, Tool};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb;
@@ -152,7 +152,7 @@ impl Shell {
                     Some(net) => {
                         self.engine_start(command, json!({"board": board, "net": net}));
                     }
-                    None => self.messages.push(if command.ends_with("gloss_net") { "Gloss Net: select a track of the net to gloss first" } else { "Fan Out Net: select a track or via of the net first" }.into()),
+                    None => self.messages.push(if command.ends_with("gloss_net") { "Smooth Net: select a track of the net to smooth first" } else { "Fan Out Net: select a track or via of the net first" }.into()),
                 }
                 return true;
             }
@@ -268,7 +268,7 @@ impl Shell {
     /// The preview: the bent track, the stretched ends or the slice line, to the cursor.
     pub(super) fn track_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) {
         let Tool::Track { op, from } = &self.tool else { return };
-        let st = Stroke::new(1.5, Color32::WHITE);
+        let st = Stroke::new(1.5, on_board(Color32::WHITE));
         let Some((q, id)) = *from else {
             p.circle_stroke(xf.p(at), 4.0, st);
             return;
@@ -294,7 +294,7 @@ impl Shell {
                 }
             }
             Op::Slice => {
-                p.line_segment([xf.p(q), xf.p(at)], Stroke::new(1.5, Color32::from_rgb(0xFF, 0x60, 0x60)));
+                p.line_segment([xf.p(q), xf.p(at)], Stroke::new(1.5, on_board(Color32::from_rgb(0xFF, 0x60, 0x60))));
             }
             Op::Reposition => {
                 // The part's pads, moved so its origin sits on the cursor.
@@ -306,7 +306,7 @@ impl Shell {
                             p.circle_stroke(xf.p(Point { x: w.x - o.x + at.x, y: w.y - o.y + at.y }), 3.0, st);
                         }
                     }
-                    p.text(xf.p(at) + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, &c.designator, egui::FontId::proportional(13.0), Color32::WHITE);
+                    p.text(xf.p(at) + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, &c.designator, egui::FontId::proportional(13.0), on_board(Color32::WHITE));
                 }
             }
             Op::Component | Op::Physical | Op::ReRoute => {}

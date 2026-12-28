@@ -7,26 +7,8 @@ use coppercraft_model::pcb::{self, Board, Layer};
 
 fn layer(board: &Board, l: Layer) -> String {
     match l {
-        Layer::Copper(n) => {
-            let last = board.stack.copper_count().max(2) - 1;
-            match n as usize {
-                0 => "Top Layer".into(),
-                n if n == last => "Bottom Layer".into(),
-                n => format!("Mid-Layer {n}"),
-            }
-        }
-        Layer::Plane(n) => format!("Internal Plane {}", n + 1),
-        Layer::TopOverlay => "Top Overlay".into(),
-        Layer::BottomOverlay => "Bottom Overlay".into(),
-        Layer::TopPaste => "Top Paste".into(),
-        Layer::BottomPaste => "Bottom Paste".into(),
-        Layer::TopSolder => "Top Solder".into(),
-        Layer::BottomSolder => "Bottom Solder".into(),
-        Layer::Mechanical(n) => format!("Mechanical {n}"),
-        Layer::KeepOut => "Keep-Out Layer".into(),
-        Layer::DrillGuide => "Drill Guide".into(),
-        Layer::DrillDrawing => "Drill Drawing".into(),
-        Layer::MultiLayer => "Multi-Layer".into(),
+        Layer::Copper(n) if usize::from(n) >= board.stack.copper_count().max(2) => format!("Mid-Layer {n}"),
+        l => l.title(board.stack.copper_count().max(2)),
     }
 }
 

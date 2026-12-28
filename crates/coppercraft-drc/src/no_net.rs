@@ -12,23 +12,10 @@ impl Ctx<'_> {
             return;
         }
         let loose = |o: &Obj| o.net.is_none() && matches!(o.key, ItemRef::Item(_)) && matches!(self.infos[o.info].kind, Track | Arc | Via | Fill | Region);
-        let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| loose(&self.objs[i])).collect();
-        idx.sort_by_key(|&i| (self.objs[i].layer, self.objs[i].geo.bbox.min.x));
+        let idx: Vec<usize> = (0..self.objs.len()).filter(|&i| loose(&self.objs[i])).collect();
         let mut uf = self.copper_islands();
-        for (n, &i) in idx.iter().enumerate() {
-            let a = &self.objs[i];
-            for &j in &idx[n + 1..] {
-                let b = &self.objs[j];
-                if b.layer != a.layer || b.geo.bbox.min.x as f64 > a.geo.bbox.max.x as f64 + TOUCH {
-                    break;
-                }
-                if distance_within(&a.geo, &b.geo, TOUCH + 1.0).is_some_and(|(d, _)| d <= TOUCH) {
-                    uf.union(i, j);
-                }
-            }
-        }
+        connected::join_touching(&mut uf, idx.iter().map(|&at| connected::Piece { at, layer: self.objs[at].layer, group: (), geo: &self.objs[at].geo }).collect());
         // In the order they were drawn, each object once.
-        idx.sort_unstable();
         let (mut pieces, mut place): (Vec<Vec<usize>>, HashMap<usize, usize>) = (vec![], HashMap::new());
         for i in idx {
             let at = *place.entry(uf.find(i)).or_insert(pieces.len());

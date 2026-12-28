@@ -6,12 +6,13 @@
 
 use super::*;
 use book::Gaps;
+use cross::Keep;
 use coppercraft_model::geom::{Rect, pt};
 use coppercraft_model::pcb::{NetId, Pour};
 use coppercraft_model::rules::values::{Joins, PlaneConnect};
 use coppercraft_shapes::Info;
 use flat::Geo;
-use geo::Shape;
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Join {
@@ -125,13 +126,17 @@ pub(crate) struct Rules<'a> {
     connect: Vec<&'a Rule>,
     /// The clearance and connect rules for the whole board.
     wide: (Option<&'a Rule>, Option<&'a Rule>),
+    /// Whether holes are vias, and the rules for them, by what rules tell apart.
+    known: RefCell<Table<book::Alike, ForHole<'a>>>,
 }
+
+type ForHole<'a> = (bool, Option<&'a Rule>, Option<&'a Rule>);
 
 impl<'a> Rules<'a> {
     pub fn of(book: &'a Book) -> Rules<'a> {
         let rules = &book.board.rules;
         let (clear, connect) = (RuleKind::PlaneClearance, RuleKind::PlaneConnect);
-        Rules { book, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
+        Rules { book, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)), known: RefCell::default() }
     }
 
     /// What the plane does at a hole, `ours` if it joins, by the rules `clear` and `connect`.
@@ -144,16 +149,24 @@ impl<'a> Rules<'a> {
         if ours { join(connect, if via { o.vias } else { o.pads }, clearance, via) } else { Join::Clear(clearance) }
     }
 
-    /// The join at hole `c`, and the one the board-wide rules alone would give it.
-    fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> (Join, Join) {
-        let scope = self.book.info(c);
-        let via = scope.as_ref().is_some_and(|sc| sc.kind == ObjectKind::Via);
+    /// The join at hole `c`.
+    fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Join {
+        let (ours, (via, clear, connect)) = self.at(c, on);
+        Self::by(ours, s, o, via, clear, connect)
+    }
+
+    /// Whether the plane joins hole `c`, and the rules for it.
+    fn at(&self, c: &Cu, on: &On) -> (bool, ForHole<'a>) {
+        let ask = || {
+            let scope = self.book.info(c);
+            (scope.as_ref().is_some_and(|sc| sc.kind == ObjectKind::Via), first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()))
+        };
+        let rules = self.book.source(c).map_or_else(ask, |(item, _)| *self.known.borrow_mut().entry(self.book.alike(c, item)).or_insert_with(ask));
         // The hole joins the plane, or the split of it that it sits in, if they share its net.
         // A plane never reaches into a split of another net, whether it has one of its own or not.
         // Finding the split is slow, so only for a hole of the plane's own net.
         let ours = matches!(c.role, Role::Hole(true)) && c.net.is_some() && c.net == on.net && on.net_at(c.at) == c.net;
-        let how = Self::by(ours, s, o, via, first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()));
-        (how, Self::by(ours, s, o, via, self.wide.0, self.wide.1))
+        (ours, rules)
     }
 
     /// Whether any rule covers only some holes, by their class, part or name.
@@ -163,8 +176,9 @@ impl<'a> Rules<'a> {
 
     /// The join at hole `c` when a scoped rule makes it differ from the board-wide rules' one.
     pub fn special(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Option<Join> {
-        let (how, wide) = self.hole(c, on, s, o);
-        (how != wide).then_some(how)
+        let (ours, (via, clear, connect)) = self.at(c, on);
+        let how = Self::by(ours, s, o, via, clear, connect);
+        (how != Self::by(ours, s, o, via, self.wide.0, self.wide.1)).then_some(how)
     }
 }
 
@@ -173,20 +187,21 @@ pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSett
     let rules = Rules::of(clear.book);
     // Nothing out of this box can shape the fill, and a small area must not pay for the whole layer.
     let near = geo::bounds(allowed.iter().flatten().flatten());
-    let mut obstacles: Vec<Contour> = vec![];
+    let mut obstacles: Vec<tiles::Obstacle> = vec![];
+    let mut cuts: Vec<(&Cu, f64)> = vec![];
     let mut cut = BTreeSet::new();
+    let mut round: Table<[u64; 6], Shapes> = Table::default();
     for split in taken(on.splits, on.idx, net) {
-        Geo::Poly(vec![split.1.outline.clone()]).grown_near(clear.to_pour(split.3) as f64, tol, &near, &mut obstacles);
+        obstacles.push(tiles::Obstacle::of(&Geo::Poly(vec![split.1.outline.clone()]), clear.to_pour(split.3) as f64));
         cut.insert(split.3);
     }
     // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
     // through a neighbour's spokes and copper.
-    let (mut gaps, mut holed): (Vec<Contour>, Vec<Shape>) = (vec![], vec![]);
     for c in cu {
         match c.role {
             Role::Hole(_) => {}
             Role::Cutout => {
-                c.geo.grown_near(0.0, tol, &near, &mut obstacles);
+                cuts.push((c, 0.0));
                 continue;
             }
             // Altium's planes ignore keep-outs: only the pullback keeps them off the board edge.
@@ -195,40 +210,51 @@ pub(crate) fn fill(clear: &Gaps, cu: &[&Cu], on: &On, s: &Settings, o: &PourSett
             Role::Copper if c.item.is_some_and(|i| cut.contains(&i)) => continue,
             // Other copper on the plane layer (another pour, a region) keeps clear if it is not ours.
             Role::Copper if net.is_none() || c.net != net => {
-                c.geo.grown_near(clear.to(c) as f64, tol, &near, &mut obstacles);
+                cuts.push((c, clear.to(c) as f64));
                 continue;
             }
             // A plane has no pads: the hole stands for each pad and via.
             _ => continue,
         }
-        match rules.hole(c, on, s, o).0 {
+        match rules.hole(c, on, s, o) {
             Join::Direct => {}
-            Join::Clear(clearance) => c.geo.grown_near(clearance, tol, &near, &mut obstacles),
+            Join::Clear(clearance) => cuts.push((c, clearance)),
             Join::Relief { expansion, gap, width, spokes } => {
-                let (mut outer, mut inner) = (vec![], vec![]);
-                c.geo.grown_near(expansion + gap, tol, &near, &mut outer);
-                if outer.is_empty() {
+                let (lo, hi) = c.geo.bounds();
+                if !near.grow((expansion + gap + tol).ceil() as Coord + 1000).meets(&geo::Bounds { lo: geo::ip(lo), hi: geo::ip(hi) }) {
                     continue;
                 }
-                c.geo.grown(expansion, tol, &mut inner);
-                // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
-                let bars = crate::spoke_bars(c, SPOKES_AT, spokes, expansion + gap, width, |d| match c.geo {
-                    Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
-                    _ => c.at,
-                });
-                let ring = geo::op(&geo::union(&outer), &geo::union(&inner), OverlayRule::Difference);
-                for piece in geo::op(&ring, &geo::union(&bars), OverlayRule::Difference) {
-                    if piece.len() == 1 { gaps.extend(piece) } else { holed.push(piece) }
-                }
+                let shape = match c.geo {
+                    // A board has thousands of round holes, and only a few sizes of them.
+                    Geo::Cap(at, b, r) if at == b => {
+                        let size = [r.to_bits(), expansion.to_bits(), gap.to_bits(), width.to_bits(), u64::from(spokes), c.angle.to_bits()];
+                        let there = round.entry(size).or_insert_with(|| relief(&Cu { geo: Geo::Cap(Point::ZERO, Point::ZERO, r), ..(*c).clone() }, (expansion, gap, width, spokes), tol));
+                        let to = |p: &geo::Ip| geo::Ip::new(p.x + at.x, p.y + at.y);
+                        there.iter().map(|sh| sh.iter().map(|c| c.iter().map(to).collect()).collect()).collect()
+                    }
+                    _ => relief(c, (expansion, gap, width, spokes), tol),
+                };
+                obstacles.extend(shape.into_iter().map(tiles::Obstacle::shape));
             }
         }
     }
-    let mut fill = geo::op(allowed, &geo::union(&obstacles), OverlayRule::Difference);
-    fill = geo::op(&fill, &geo::union(&gaps), OverlayRule::Difference);
-    if !holed.is_empty() {
-        fill = geo::op(&fill, &holed, OverlayRule::Difference);
-    }
-    geo::open(&fill, s.min_width as f64 / 2.0, tol)
+    obstacles.extend(tiles::Obstacle::all(&cuts));
+    tiles::thin(&mut obstacles);
+    tiles::fill(allowed, &obstacles, &[], s.min_width as f64 / 2.0, tol)
+}
+
+/// The air gap of the relief of hole `c`, less its own spokes.
+fn relief(c: &Cu, (expansion, gap, width, spokes): (f64, f64, f64, u8), tol: f64) -> Shapes {
+    let (mut outer, mut inner) = (vec![], vec![]);
+    c.geo.grown(expansion + gap, tol, &mut outer);
+    c.geo.grown(expansion, tol, &mut inner);
+    // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
+    inner.extend(crate::spoke_bars(c, SPOKES_AT, spokes, expansion + gap, width, |d| match c.geo {
+        Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
+        _ => c.at,
+    }));
+    let around = geo::bounds(outer.iter().flatten());
+    cross::shapes(cross::sure(&outer, &inner, Keep::Less, false, &around))
 }
 
 /// A pour on an internal plane: the plane, its net's name and its outline.

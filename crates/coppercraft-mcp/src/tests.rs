@@ -139,7 +139,7 @@ fn a_screenshot_of_a_layer_the_board_does_not_have_is_refused() {
     for unknown in ["paper", "all"] {
         assert_eq!(shot(json!(unknown))["isError"], true, "{unknown}: a picture came back");
     }
-    for has in [json!("bottom"), json!("Bottom Layer"), json!("copper"), json!("copper1"), json!({"copper": 3}), json!("silk"), json!("top_overlay"), json!("multi_layer"), json!("multilayer"), json!("top_solder"), json!({"mechanical": 1})] {
+    for has in [json!("bottom"), json!("Bottom Layer"), json!("copper"), json!("copper1"), json!({"copper": 3}), json!("silk"), json!("silkscreen"), json!("top_overlay"), json!("Top Silkscreen"), json!("multi_layer"), json!("multilayer"), json!("top_solder"), json!({"mechanical": 1})] {
         let r = shot(has.clone());
         assert_ne!(r["isError"], true, "{has}: {r}");
     }

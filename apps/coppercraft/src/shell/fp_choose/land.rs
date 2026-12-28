@@ -48,33 +48,34 @@ fn mm(nm: i64) -> String {
 
 /// A size between two points: a line with a bar at each end, broken for the words.
 fn size(p: &Painter, a: Pos2, b: Pos2, text: &str) {
-    let line = Stroke::new(1.0, LINE);
+    let line = Stroke::new(1.0, view::on_board(LINE));
     let flat = a.y == b.y;
     let end = if flat { vec2(0.0, 5.0) } else { vec2(5.0, 0.0) };
     p.line_segment([a - end, a + end], line);
     p.line_segment([b - end, b + end], line);
-    let words = p.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
+    let ink = view::on_board(Color32::WHITE);
+    let words = p.layout_no_wrap(text.into(), FontId::proportional(12.0), ink);
     let middle = a + (b - a) / 2.0;
     if flat {
         let half = words.size().x / 2.0 + 6.0;
         if (b.x - a.x).abs() > 2.0 * half + 8.0 {
             p.line_segment([a, middle - vec2(half, 0.0)], line);
             p.line_segment([middle + vec2(half, 0.0), b], line);
-            p.galley(middle - words.size() / 2.0, words, Color32::WHITE);
+            p.galley(middle - words.size() / 2.0, words, ink);
         } else {
             p.line_segment([a, b], line);
-            p.galley(middle + vec2(-words.size().x / 2.0, 6.0), words, Color32::WHITE);
+            p.galley(middle + vec2(-words.size().x / 2.0, 6.0), words, ink);
         }
     } else {
         p.line_segment([a, b], line);
-        p.galley(middle + vec2(9.0, -words.size().y / 2.0), words, Color32::WHITE);
+        p.galley(middle + vec2(9.0, -words.size().y / 2.0), words, ink);
     }
 }
 
 /// Draw `fp` with its sizes into a space of `height`, and `other` outlined over it.
 pub(super) fn draw(ui: &mut Ui, height: f32, fp: &Footprint, dims: &Dims, other: Option<&Footprint>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 8.0, PAPER);
+    ui.painter().rect_filled(rect, 8.0, view::palette().picture_ground(PAPER));
     let p = ui.painter_at(rect);
     // Room for the sizes on every side, so that the pads stay in the middle.
     let mut shown = LAYERS.to_vec();
@@ -101,7 +102,7 @@ pub(super) fn draw(ui: &mut Ui, height: f32, fp: &Footprint, dims: &Dims, other:
 fn outline(p: &Painter, xf: &Xf, fp: &Footprint) {
     for pad in pads(fp) {
         let r = coppercraft_parts::tidy::pad_rect(pad);
-        p.rect_stroke(Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), CornerRadius::ZERO, Stroke::new(1.5, Color32::WHITE), StrokeKind::Middle);
+        p.rect_stroke(Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), CornerRadius::ZERO, Stroke::new(1.5, view::on_board(Color32::WHITE)), StrokeKind::Middle);
     }
 }
 

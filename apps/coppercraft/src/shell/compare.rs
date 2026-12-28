@@ -85,7 +85,7 @@ fn dashed_box(p: &Painter, xf: &view::Xf, r: GRect, c: Color32) {
     let (a, b) = (xf.p(r.min), xf.p(r.max));
     let r = egui::Rect::from_two_pos(a, b).expand(3.0);
     let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    p.extend(Shape::dashed_line(&pts, Stroke::new(1.5, c), 6.0, 4.0));
+    p.extend(view::dashes(p.clip_rect(), &pts, Stroke::new(1.5, c), 6.0, 4.0));
 }
 
 fn tint_box(p: &Painter, xf: &view::Xf, r: GRect, c: Color32) {
@@ -105,7 +105,7 @@ impl Shell {
     fn compare_versions(&mut self, from: &str, to: Option<&str>) {
         self.show_panel("view.panel.differences");
         let Some(path) = self.session.path.clone() else {
-            self.messages.push("Show Differences: the project has not been saved yet; save it and make a revision in Storage Manager first".into());
+            self.messages.push("Show Differences: the project has not been saved yet; save it and make a revision in History first".into());
             return;
         };
         let (file, from, to) = (path.clone(), from.to_string(), to.map(String::from));
@@ -125,7 +125,10 @@ impl Shell {
     pub(super) fn compare_choose(&mut self) {
         let kind = self.kind();
         let count = if kind == DocKind::Pcb { self.session.project.boards.len() } else { self.session.project.sheets.len() };
-        let current = self.docs.get(self.active).map_or(0, |d| d.index);
+        let current = match kind {
+            DocKind::Pcb => self.board_index(),
+            DocKind::Schematic => self.sheet_index(),
+        }.unwrap_or(0);
         let revisions = self.compare_revisions();
         let mode = usize::from(revisions.as_ref().map_or(true, Vec::is_empty) && count > 1);
         let other = (0..count).find(|i| *i != current).unwrap_or(0);
@@ -136,7 +139,11 @@ impl Shell {
     /// so a document that is a copy of the other compares cleanly.
     fn compare_documents(&mut self, other: usize) {
         let kind = self.kind();
-        let Some(current) = self.docs.get(self.active).map(|d| d.index) else { return };
+        let current = match kind {
+            DocKind::Pcb => self.board_index(),
+            DocKind::Schematic => self.sheet_index(),
+        };
+        let Some(current) = current else { return };
         let mut from = self.session.project.clone();
         let label = match kind {
             DocKind::Pcb => {
@@ -169,7 +176,10 @@ impl Shell {
     pub(super) fn compare_chooser(&mut self, ctx: &egui::Context) {
         let Some(mut c) = self.cmp.chooser.take() else { return };
         let kind = self.kind();
-        let current = self.docs.get(self.active).map_or(0, |d| d.index);
+        let current = match kind {
+            DocKind::Pcb => self.board_index(),
+            DocKind::Schematic => self.sheet_index(),
+        }.unwrap_or(0);
         let names: Vec<(usize, String)> = if kind == DocKind::Pcb {
             self.session.project.boards.iter().enumerate().map(|(i, b)| (i, b.name.clone())).collect()
         } else {
@@ -194,7 +204,7 @@ impl Shell {
                     }
                 });
                 if revs.is_none() {
-                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: save one in Storage Manager", String::as_str));
+                    ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: save one in History", String::as_str));
                 }
                 ui.add_enabled_ui(!others.is_empty(), |ui| {
                     ui.radio_value(&mut c.mode, 1, "Another document");
@@ -246,10 +256,11 @@ impl Shell {
         let Some(doc) = self.docs.get(self.active) else { return };
         let (on, now) = (if doc.kind == DocKind::Schematic { "sheet" } else { "board" }, &self.session.project);
         let doc_id = match doc.kind {
-            DocKind::Schematic => now.sheets.get(doc.index).map(|s| s.id.0),
-            DocKind::Pcb => now.boards.get(doc.index).map(|b| b.id.0),
+            DocKind::Schematic => doc.sheet().and_then(|i| now.sheets.get(i)).map(|s| s.id.0),
+            DocKind::Pcb => doc.board().and_then(|i| now.boards.get(i)).map(|b| b.id.0),
         };
         let Some(doc_id) = doc_id else { return };
+        let ink = |c| if on == "board" { view::on_board(c) } else { c };
         let here = || c.changes.iter().filter(|x| x.on == on && x.doc.is_some_and(|d| d.0 == doc_id));
         // Removed objects: ghosts from the old revision.
         let gone: Vec<u64> = here().filter(|x| x.change == ChangeKind::Removed).filter_map(|x| x.id.map(|i| i.0)).collect();
@@ -261,16 +272,16 @@ impl Shell {
             match x.change {
                 ChangeKind::Removed => {
                     if let Some(r) = object_box(&c.from, on, doc_id, id) {
-                        dashed_box(p, &xf, r, REMOVED);
+                        dashed_box(p, &xf, r, ink(REMOVED));
                     }
                 }
                 k => {
                     let new = object_box(now, on, doc_id, id);
                     if let Some(r) = new {
-                        tint_box(p, &xf, r, color(k));
+                        tint_box(p, &xf, r, ink(color(k)));
                     }
                     if k == ChangeKind::Changed && let Some(old) = object_box(&c.from, on, doc_id, id).filter(|o| Some(*o) != new) {
-                        dashed_box(p, &xf, old, CHANGED);
+                        dashed_box(p, &xf, old, ink(CHANGED));
                     }
                 }
             }
@@ -317,7 +328,7 @@ fn load(path: &Path, rev: &str, to: Option<String>) -> Result<Loaded, String> {
     let file = coppercraft_model::file::locate(path).map_err(|e| e.to_string())?;
     let repo = coppercraft_vcs::open(&file).map_err(|e| e.to_string())?;
     let log = repo.log(200).map_err(|e| e.to_string())?;
-    let newest = log.first().ok_or("there are no revisions yet; save one in Storage Manager first")?;
+    let newest = log.first().ok_or("there are no revisions yet; save one in History first")?;
     let at = |rev: &str| repo.project_at(rev, &file).map_err(|e| e.to_string());
     let (rev, label) = match rev {
         "HEAD" => (newest.id.clone(), format!("the last revision ({} {})", newest.short, newest.message)),
@@ -339,7 +350,7 @@ mod tests {
         s.session.run("sch.sheet.add", json!({"name": "Second"})).unwrap();
         s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.rebuild_docs();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == 1).expect("the second sheet is open");
+        s.active = s.docs.iter().position(|d| d.sheet() == Some(1)).expect("the second sheet is open");
         s.dispatch("project.show_differences");
         let c = s.cmp.chooser.as_ref().expect("Show Differences asks what to compare");
         assert_eq!(c.mode, 1, "an unsaved project has no revisions, so the other-document choice is on");

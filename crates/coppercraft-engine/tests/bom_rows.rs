@@ -212,10 +212,11 @@ fn a_variant_that_is_gone_stops_every_output() {
     let r = s.run("project.variant.rename", json!({"variant": "Lite", "name": "Basic"})).unwrap();
     assert!(r["warning"].as_str().unwrap().contains("j.ccoutjob"), "{r}");
     let gone = json!({"variant": "Lite", "path": dir.join("x.csv"), "board": 0});
+    let table = json!({"variant": "Lite", "board": 0});
     let run = json!({"job": j, "dir": dir, "export_anyway": true});
     let xml = json!({"variant": "Lite", "path": dir.join("x.xml")});
     let xlsx = json!({"variant": "Lite", "path": dir.join("x.xlsx"), "export_anyway": true});
-    for (id, p) in [("outjob.run", &run), ("reports.export_csv", &gone), ("reports.export_xlsx", &xlsx), ("reports.bill_of_materials", &gone), ("reports.pick_place", &gone), ("export.ipc2581", &xml), ("export.step", &xml)] {
+    for (id, p) in [("outjob.run", &run), ("reports.export_csv", &gone), ("reports.export_xlsx", &xlsx), ("reports.bill_of_materials", &table), ("reports.pick_place", &table), ("export.ipc2581", &xml), ("export.step", &xml)] {
         let e = s.run(id, p.clone()).unwrap_err().to_string();
         assert!(e.contains("Lite") && e.contains("Basic"), "{id}: {e}");
     }

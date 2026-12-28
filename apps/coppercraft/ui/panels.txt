@@ -1,12 +1,12 @@
 Projects  view.panel.projects  dock=left  editors=sch,pcb
 Navigator  view.panel.navigator  dock=left  editors=sch,pcb
 Components  view.panel.components  dock=right  editors=sch,pcb
-Manufacturer Part Search  view.panel.manufacturer_part_search  dock=right  editors=sch,pcb
+Find Parts  view.panel.manufacturer_part_search  dock=right  editors=sch,pcb
 Properties  view.panel.properties  dock=right  editors=sch,pcb
 Messages  view.panel.messages  dock=right  editors=sch,pcb
 Agents  view.panel.agents  dock=right  editors=sch,pcb
 Log  view.panel.log  dock=bottom  editors=sch,pcb
-Storage Manager  view.panel.storage_manager  dock=bottom  editors=sch,pcb
+History  view.panel.storage_manager  dock=bottom  editors=sch,pcb
 Differences  view.panel.differences  dock=bottom  editors=sch,pcb
 Snippets  view.panel.snippets  dock=right  editors=sch,pcb
 To-Do  view.panel.todo  dock=bottom  editors=sch,pcb
@@ -15,5 +15,5 @@ SCH List  view.panel.sch_list  dock=bottom  editors=sch
 PCB  view.panel.pcb  dock=left  editors=pcb
 PCB Filter  view.panel.pcb_filter  dock=left  editors=pcb
 PCB List  view.panel.pcb_list  dock=bottom  editors=pcb
-View Configuration  view.panel.view_configuration  dock=right  editors=sch,pcb
+Layers and Display  view.panel.view_configuration  dock=right  editors=sch,pcb
 PCB Rules and Violations  view.panel.pcb_rules_and_violations  dock=bottom  editors=pcb

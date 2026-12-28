@@ -9,12 +9,15 @@
 //! gap, as in Altium.
 
 use super::Shell;
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::tools::{Click, Tool, len};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Board, NetId};
 use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::json;
+use solidcraft_theme::Tokens;
 use std::cell::RefCell;
 
 const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
@@ -326,21 +329,21 @@ impl Shell {
     pub(super) fn tune_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::Tune(t) = &self.tool else { return false };
         let c = xf.p(at);
-        p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, Color32::WHITE));
-        p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, Color32::WHITE));
+        p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, on_board(Color32::WHITE)));
+        p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, on_board(Color32::WHITE)));
         let Some(board) = self.board_index() else { return true };
         let Some(b) = self.session.project.boards.get(board) else { return true };
         let Some(s) = &t.start else {
             if let Some((_, a, e, w, _)) = track_at(b, at, (6.0 / xf.zoom * view::NM_PER_MIL) as Coord, &|l| self.can_pick(l)) {
-                p.line_segment([xf.p(a), xf.p(e)], Stroke::new(xf.len(w).max(2.0), Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 90)));
+                p.line_segment([xf.p(a), xf.p(e)], Stroke::new(xf.len(w).max(2.0), on_board(Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 90))));
             }
             return true;
         };
         let Some(v) = self.tune_preview(t, at) else { return true };
         for path in v.paths.iter().filter(|x| x.len() > 1) {
-            p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), MEANDER)));
+            p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), on_board(MEANDER))));
         }
-        p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, MEANDER));
+        p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, on_board(MEANDER)));
         let diff = v.after - s.target;
         let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
         let col = if ok { OK } else { SHORT };
@@ -357,7 +360,7 @@ impl Shell {
         p.rect_stroke(rect, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
         p.galley(at_px + vec2(5.0, 3.0), galley, col);
         if let Some(e) = &v.error {
-            p.text(rect.left_bottom() + vec2(0.0, 4.0), Align2::LEFT_TOP, e, FontId::proportional(11.0), SHORT);
+            p.text(rect.left_bottom() + vec2(0.0, 4.0), Align2::LEFT_TOP, e, FontId::proportional(11.0), on_board(SHORT));
         }
         true
     }
@@ -368,86 +371,73 @@ impl Shell {
         let Tool::Tune(t) = &self.tool else { return false };
         let mut t = (**t).clone();
         let focus = std::mem::take(&mut self.opts.focus);
-        ui.strong(t.name());
-        let b = t.start.as_ref().and_then(|s| self.session.project.boards.get(s.board));
-        match (&t.start, b) {
-            (Some(s), Some(b)) => {
+        let mm = self.units_mm;
+        let name = t.name().trim_start_matches("Interactive ");
+        let next = if t.start.is_some() {
+            "Move along the track to grow the meanders, then click to keep them or right-click to drop them."
+        } else {
+            match t.mode {
+                Mode::Single => "Click a track of the net to lengthen.",
+                Mode::Pair => "Click a track of a routed pair: both nets grow together beside it.",
+                Mode::Skew => "Click a track of the shorter net of a pair to bring it up to its partner.",
+            }
+        };
+        tool_rows::panel(ui, name, next, |ui| {
+            if let Some(s) = &t.start
+                && let Some(b) = self.session.project.boards.get(s.board)
+            {
                 let (after, partner) = t.preview.borrow().as_ref().map_or((s.before, None), |(_, v)| (v.after, v.partner));
                 let diff = after - s.target;
                 let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
-                egui::Grid::new("tune_gauge").num_columns(2).show(ui, |ui| {
-                    ui.label("Net");
-                    ui.label(b.net_name(s.net).unwrap_or("?"));
-                    ui.end_row();
-                    ui.label("Length");
-                    ui.label(format!("{} mm", mm(after)));
-                    ui.end_row();
+                let ink = Tokens::get().text;
+                rows::section(ui, |ui| {
+                    rows::say(ui, "Net", "", b.net_name(s.net).unwrap_or("?"), ink);
+                    rows::say(ui, "Length", "", &super::panels::len_text(after, mm), ink);
                     if let (Some(l), Some((_, other))) = (partner, &s.pair) {
-                        ui.label("Partner");
-                        ui.label(format!("{} {} mm", b.net_name(*other).unwrap_or("?"), mm(l)));
-                        ui.end_row();
+                        rows::say(ui, "Partner", "", &format!("{} {}", b.net_name(*other).unwrap_or("?"), super::panels::len_text(l, mm)), ink);
                     }
-                    ui.label("Target");
-                    ui.label(format!("{} mm", mm(s.target)));
-                    ui.end_row();
-                    ui.label("From");
-                    ui.label(&s.source);
-                    ui.end_row();
-                    ui.label("Difference");
-                    ui.colored_label(if ok { OK } else { SHORT }, format!("{}{} mm", if diff >= 0 { "+" } else { "" }, mm(diff)));
-                    ui.end_row();
-                    ui.label("Tolerance");
-                    ui.label(s.tolerance.map_or("none (exact)".to_string(), |x| format!("{} mm", mm(x))));
-                    ui.end_row();
+                    rows::say(ui, "Target", &format!("From {}", s.source), &super::panels::len_text(s.target, mm), ink);
+                    rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, super::panels::len_text(diff, mm)), if ok { OK } else { SHORT });
+                    rows::say(ui, "Tolerance", "The allowed difference", &s.tolerance.map_or("None (exact)".to_string(), |x| super::panels::len_text(x, mm)), ink);
                 });
-                hint(ui, "Move along the track to grow the meanders; click to keep them, right-click to drop them. 1/2 amplitude, 3/4 gap.");
             }
-            _ => hint(
-                ui,
-                match t.mode {
-                    Mode::Single => "Click a track of the net to lengthen.",
-                    Mode::Pair => "Click a track of a routed pair: both nets grow together beside it.",
-                    Mode::Skew => "Click a track of the shorter net of a pair to bring it up to its partner.",
-                },
-            ),
-        }
-        if t.mode != Mode::Skew {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Target").strong());
-            egui::Grid::new("tune_target").num_columns(2).show(ui, |ui| {
-                ui.label("Target length");
-                let r = ui.add(egui::TextEdit::singleline(&mut t.target).hint_text("from rules").desired_width(90.0));
-                if focus {
-                    r.request_focus();
-                }
-                ui.end_row();
+            if t.mode != Mode::Skew {
+                rows::section(ui, |ui| {
+                    rows::heading(ui, "Length");
+                    tool_rows::length_focus(ui, "Target", "The length to reach", &mut t.target, "From rules", mm, focus);
+                    rows::note(ui, "Leave empty to match the longest net of the same rule.");
+                });
+            }
+            rows::section(ui, |ui| {
+                rows::heading(ui, "Pattern");
+                let mut style = t.style;
+                rows::row(ui, "Style", "How the bumps are shaped", |ui| {
+                    let choices = coppercraft_route::Style::ALL.map(|s| (s, title(s), match s {
+                        coppercraft_route::Style::Accordion => "Bumps side by side",
+                        coppercraft_route::Style::Trombone => "One wide U, as high as needed",
+                        coppercraft_route::Style::Sawtooth => "Teeth",
+                    }));
+                    if let Some(s) = rows::segmented(ui, ui.available_width(), style, &choices) {
+                        style = s;
+                    }
+                });
+                t.style = style;
+                let mut corners = t.corners;
+                rows::row(ui, "Corners", "How the bumps turn at their corners", |ui| {
+                    let choices = coppercraft_route::Corners::ALL.map(|c| (c, corners_title(c), match c {
+                        coppercraft_route::Corners::Rounded => "Arcs, with smaller ones where there is little room",
+                        coppercraft_route::Corners::Lines => "45 degree lines",
+                        coppercraft_route::Corners::Square => "Square corners",
+                    }));
+                    if let Some(c) = rows::segmented(ui, ui.available_width(), corners, &choices) {
+                        corners = c;
+                    }
+                });
+                t.corners = corners;
+                let amp_hint = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
+                tool_rows::length(ui, "Amplitude", "How far a bump stands out. Keys 1 and 2 change it", &mut t.amplitude, amp_hint, mm);
+                tool_rows::length(ui, "Gap", "Space between a bump's legs. Keys 3 and 4 change it", &mut t.gap, "3 x width", mm);
             });
-            hint(ui, if t.mode == Mode::Pair { "Empty: the longest net under the pair's MatchedLengths rule." } else { "Empty: the longest net under its MatchedLengths rule, else its pair partner." });
-        }
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("Pattern").strong());
-        egui::Grid::new("tune_pattern").num_columns(2).show(ui, |ui| {
-            ui.label("Style");
-            egui::ComboBox::from_id_salt("tune_style").selected_text(title(t.style)).show_ui(ui, |ui| {
-                for s in coppercraft_route::Style::ALL {
-                    ui.selectable_value(&mut t.style, s, title(s));
-                }
-            });
-            ui.end_row();
-            ui.label("Corners");
-            egui::ComboBox::from_id_salt("tune_corners").selected_text(corners_title(t.corners)).show_ui(ui, |ui| {
-                for c in coppercraft_route::Corners::ALL {
-                    ui.selectable_value(&mut t.corners, c, corners_title(c));
-                }
-            });
-            ui.end_row();
-            ui.label("Amplitude");
-            let amp = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
-            ui.add(egui::TextEdit::singleline(&mut t.amplitude).hint_text(amp).desired_width(90.0));
-            ui.end_row();
-            ui.label("Gap");
-            ui.add(egui::TextEdit::singleline(&mut t.gap).hint_text("3 x width").desired_width(90.0));
-            ui.end_row();
         });
         let Tool::Tune(cur) = &self.tool else { return true };
         if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style, cur.corners) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style, t.corners) {
@@ -463,7 +453,6 @@ impl Shell {
             }
         }
         self.tool = Tool::Tune(Box::new(t));
-        ui.add_space(8.0);
         true
     }
 
@@ -476,11 +465,6 @@ impl Shell {
         self.messages.push(format!("{name}: {said}"));
         true
     }
-}
-
-/// A grey note that wraps to the panel width.
-fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
 }
 
 fn title(s: coppercraft_route::Style) -> &'static str {

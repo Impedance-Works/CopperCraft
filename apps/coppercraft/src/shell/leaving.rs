@@ -23,7 +23,8 @@ fn remove_command(kind: DocKind, i: usize, file: Option<&std::path::Path>) -> (&
 impl Shell {
     /// The sheet or board in front, for the menu command `what` that takes it out of the project.
     fn vw_leaving(&mut self, what: &str) -> Option<(DocKind, usize)> {
-        let Some((kind, i, name)) = self.docs.get(self.active).filter(|d| d.index < super::panels::PART_DOC).map(|d| (d.kind, d.index, d.name.clone())) else {
+        let front = self.docs.get(self.active).and_then(|d| d.sheet().map(|i| (DocKind::Schematic, i, d.name.clone())).or_else(|| d.board().map(|i| (DocKind::Pcb, i, d.name.clone()))));
+        let Some((kind, i, name)) = front else {
             self.messages.push(format!("{what}: open the sheet or board first"));
             return None;
         };

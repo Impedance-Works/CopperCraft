@@ -118,7 +118,7 @@ pub fn join_duplicates(board: &Board, pair: &Pair, des: &str, layer: Layer, widt
         let Some(m) = main.first() else { continue };
         jobs.extend(dups.into_iter().map(|d| (net, d, m.at, m.reach)));
     }
-    let lp = ix.world.layer_pos(layer).ok_or_else(|| format!("{layer:?} is not a copper layer of this board"))?;
+    let lp = ix.world.layer_pos(layer).ok_or_else(|| format!("{} is not a copper layer of this board", layer.word()))?;
     let probe = ix.world.info(board, ObjectKind::Via, Some(pair.pos), None, Some(mm(0.3)));
     let via = ix.world.preferred_via(&probe).unwrap_or((mm(0.6), mm(0.3)));
     let span = (layers.len() > 1).then(|| (layers[0], layers[layers.len() - 1]));

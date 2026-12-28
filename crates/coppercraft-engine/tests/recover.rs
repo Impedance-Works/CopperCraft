@@ -4,6 +4,11 @@ use coppercraft_engine::autosave;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Wait for the timer's background write to finish.
+fn finish(timer: &mut autosave::Timer) {
+    timer.wait().expect("an autosave is running").expect("the autosave failed");
+}
+
 #[test]
 fn autosave_is_offered_back_after_a_crash() {
     let dir = std::env::temp_dir().join(format!("coppercraft-engine-recover-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -26,6 +31,7 @@ fn autosave_is_offered_back_after_a_crash() {
         let wrote = timer.tick(&s);
         assert_eq!(wrote.is_some(), i == 19, "change {}", i + 1);
     }
+    finish(&mut timer);
     let edited = s.project.clone();
     assert!(dir.join(".coppercraft/autosave/LED Board/autosave.ccprj").exists());
     let repo = coppercraft_vcs::open(&dir).unwrap();
@@ -168,6 +174,7 @@ fn the_timer_autosaves_part_edits_alone() {
     edit_part(&mut s, &dir);
     s.dirty = false;
     assert!(timer.tick(&s).expect("a part edit is due").is_ok());
+    finish(&mut timer);
     let pending = autosave::pending(&s, Some(&file)).unwrap();
     assert_eq!(pending.parts, ["LOCAL-R"]);
     assert!(!autosave::dir_for(&file).join("autosave.ccprj").exists(), "the project has no unsaved change to keep");
@@ -757,6 +764,46 @@ fn a_recovery_matches_sheets_to_their_files_by_id() {
         coppercraft_model::file::open(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Recovering when the saved project cannot be read keeps its documents marked as changed, and
+/// discarding is refused instead of taking them for ones that were never saved.
+#[test]
+fn discarding_a_recovery_whose_saved_file_cannot_be_read_is_refused() {
+    let dir = scratch("unreadable-saved");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    crash(&s);
+    std::fs::write(&file, "not a project").unwrap();
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    again.run("project.recover", json!({"path": file})).unwrap();
+    let recovered = again.project.clone();
+    let e = again.run("project.discard_changes", json!({"documents": ["Main"], "remove_unsaved": true})).unwrap_err().to_string();
+    assert!(e.contains("cannot be read") && e.contains("Save to keep what is open here"), "{e}");
+    assert_eq!(again.project, recovered, "the sheets stay");
+    assert!(again.document_changes().sheets.iter().all(|&changed| changed), "{:?}", again.document_changes().sheets);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A readable saved project still puts the recovered documents back when their changes are discarded.
+#[test]
+fn discarding_a_recovery_with_a_readable_saved_file_still_works() {
+    let dir = scratch("readable-saved");
+    let (mut s, file) = saved_project(&dir);
+    let saved = s.project.sheets.clone();
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    crash(&s);
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    again.run("project.recover", json!({"path": file})).unwrap();
+    assert_ne!(again.project.sheets, saved);
+    again.run("project.discard_changes", json!({"documents": ["Main"]})).unwrap();
+    assert_eq!(again.project.sheets, saved);
+    assert!(again.document_changes().sheets.iter().all(|&changed| !changed));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A folder let go of is free at once, also while the program is starting another one (git, curl),

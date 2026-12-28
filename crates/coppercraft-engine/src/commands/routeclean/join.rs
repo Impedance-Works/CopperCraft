@@ -1,5 +1,5 @@
 //! After an edit, straight tracks of one net, layer and width that continue or overlap each other
-//! where it changed something become one, as Gloss Selected does on request.
+//! where it changed something become one, as Smooth Selected Tracks does on request.
 
 use super::auto::{line_box, only_near};
 use super::{Joining, Near, Pads, gloss_pass, one_line};

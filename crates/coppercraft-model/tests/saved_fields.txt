@@ -1,0 +1,815 @@
+AltiumLink.away:BTreeMap<String,String> skip_serializing_if=BTreeMap::is_empty
+AltiumLink.elsewhere:bool skip_serializing_if=std::ops::Not::not
+AltiumLink.files:BTreeMap<String,String>
+AltiumLink.path:PathBuf
+Arc.centre:Point
+Arc.radius:Coord
+Arc.start:f64
+Arc.sweep:f64
+Blanket.hidden:Vec<String> skip_serializing_if=Vec::is_empty
+Blanket.name:String skip_serializing_if=String::is_empty
+Blanket.params:Vec<Param>
+Blanket.points:Vec<Point>
+Blanket.tag:Option<(Point,f64)> skip_serializing_if=Option::is_none
+BoardHeader.file:String
+BoardHeader.format:String
+BoardHeader.id:Id
+BoardHeader.imported:u32 skip_serializing_if=is_zero
+BoardHeader.layer_pairs:Vec<(u8,u8)> skip_serializing_if=Vec::is_empty
+BoardHeader.name:String
+BoardHeader.not_held:Vec<String> skip_serializing_if=Vec::is_empty
+BoardHeader.schematic_constraints:pcb::SchematicConstraints skip_serializing_if=pcb::SchematicConstraints::is_empty
+BoardHeader.stackup:Option<pcb::ChosenStackup> skip_serializing_if=Option::is_none
+BoardLine rename_all=snake_case
+BoardLine::Array
+BoardLine::Array.0:pcb::EmbeddedBoard
+BoardLine::Class
+BoardLine::Class.0:pcb::NetClass
+BoardLine::Component
+BoardLine::Component.0:pcb::Component
+BoardLine::ComponentClass
+BoardLine::ComponentClass.0:pcb::ComponentClass
+BoardLine::Cutout
+BoardLine::Cutout.0:Vec<pcb::Edge>
+BoardLine::Fab
+BoardLine::Fab.0:pcb::FabSpec
+BoardLine::Impedance
+BoardLine::Impedance.0:crate::impedance::ImpedanceProfile
+BoardLine::Item
+BoardLine::Item.0:pcb::Item
+BoardLine::KeepoutKinds
+BoardLine::KeepoutKinds.0:pcb::KeepOutKinds
+BoardLine::Net
+BoardLine::Net.0:pcb::Net
+BoardLine::Options
+BoardLine::Options.0:pcb::BoardOptions
+BoardLine::Outline
+BoardLine::Outline.0:pcb::Edge
+BoardLine::OwnSettings
+BoardLine::OwnSettings.0:pcb::OwnSettings
+BoardLine::PadClass
+BoardLine::PadClass.0:pcb::PadClass
+BoardLine::Pair
+BoardLine::Pair.0:pcb::DiffPair
+BoardLine::PairClass
+BoardLine::PairClass.0:pcb::PairClass
+BoardLine::PolygonClass
+BoardLine::PolygonClass.0:pcb::PolygonClass
+BoardLine::Room
+BoardLine::Room.0:OldRoom
+BoardLine::Rule
+BoardLine::Rule.0:pcb::Rule
+BoardLine::Shelved
+BoardLine::Shelved.0:pcb::Item
+BoardLine::Stack
+BoardLine::Stack.0:pcb::StackLayer
+BoardLine::Stripped
+BoardLine::Stripped.0:pcb::Stripped
+BoardLine::Table
+BoardLine::Table.0:pcb::FabTable
+BoardLine::Union
+BoardLine::Union.0:pcb::Union
+BoardOptions.grid:Option<Coord> skip_serializing_if=Option::is_none
+BoardOptions.hidden:bool skip_serializing_if=std::ops::Not::not
+BoardOptions.hidden_layers:Vec<Layer> skip_serializing_if=Vec::is_empty
+BoardOptions.max_violations:Option<usize> skip_serializing_if=Option::is_none
+BoardOptions.mm:Option<bool> skip_serializing_if=Option::is_none
+BoardOptions.origin:Point
+BoardOptions.regions:Vec<RegionName> skip_serializing_if=Vec::is_empty
+BoardOptions.splits:Vec<SplitLine> skip_serializing_if=Vec::is_empty
+BoardOptions.text_font:TextFont skip_serializing_if=TextFont::is_default
+BoardOptions.waivers:Vec<DrcWaiver> skip_serializing_if=Vec::is_empty
+BoardPlacement.at:Point
+BoardPlacement.mirror:bool
+BoardPlacement.rotation:f64
+Body.file:String skip_serializing_if=String::is_empty
+Body.height:Coord
+Body.layer:Layer
+Body.model:Option<Id>
+Body.origin:Option<Origin> skip_serializing_if=Option::is_none
+Body.outline:Vec<Point>
+Body.params:Vec<Param>
+Body.placement:Option<ModelPlacement> skip_serializing_if=Option::is_none
+Body.standoff:Coord
+ChannelPart.designator:String
+ChannelPart.part:u32
+ChosenStackup.assumed:Vec<usize> skip_serializing_if=Vec::is_empty
+ChosenStackup.changed:bool skip_serializing_if=std::ops::Not::not
+ChosenStackup.fab:String skip_serializing_if=String::is_empty
+ChosenStackup.id:String
+ChosenStackup.name:String
+ChosenStackup.read:String skip_serializing_if=String::is_empty
+ChosenStackup.source:String skip_serializing_if=String::is_empty
+ComponentClass.components:Vec<String>
+ComponentClass.name:String
+Dash rename_all=snake_case
+Dash::DashDot
+Dash::Dashed
+Dash::Dotted
+Dash::Solid
+DeviceItem.attrs:PartAttrs skip_serializing_if=PartAttrs::is_default
+DeviceItem.description:String skip_serializing_if=String::is_empty
+DeviceItem.footprints:Vec<String> skip_serializing_if=Vec::is_empty
+DeviceItem.id:Id
+DeviceItem.params:Vec<Param> skip_serializing_if=Vec::is_empty
+DeviceItem.pins:Vec<String> skip_serializing_if=Vec::is_empty
+DiffPair.name:String
+DiffPair.negative:String
+DiffPair.positive:String
+DimFormat rename_all=snake_case
+DimFormat::Brackets
+DimFormat::Plain
+DimFormat::Unit
+DimKind rename_all=snake_case
+DimKind::Aligned
+DimKind::Angular
+DimKind::Baseline
+DimKind::Center
+DimKind::Coordinate
+DimKind::Datum
+DimKind::Diameter
+DimKind::Leader
+DimKind::Linear
+DimKind::Ordinate
+DimKind::Radial
+DimUnit rename_all=snake_case
+DimUnit::In
+DimUnit::Mil
+DimUnit::Mm
+Dimension.angle:f64 skip_serializing_if=is_zero_f
+Dimension.format:DimFormat
+Dimension.kind:DimKind
+Dimension.label_at:Option<Point> skip_serializing_if=Option::is_none
+Dimension.layer:Layer
+Dimension.line_width:Coord
+Dimension.offset:Coord skip_serializing_if=is_zero
+Dimension.points:Vec<Point>
+Dimension.precision:u8
+Dimension.prefix:String skip_serializing_if=String::is_empty
+Dimension.step:Coord skip_serializing_if=is_zero
+Dimension.suffix:String skip_serializing_if=String::is_empty
+Dimension.text:String skip_serializing_if=String::is_empty
+Dimension.text_height:Coord
+Dimension.unit:DimUnit
+DisplayModes.others:Vec<(u32,Vec<String>)>
+DisplayModes.shown:u32
+DocRef.id:Id
+DocRef.path:String
+DrcWaiver.items:Vec<String>
+DrcWaiver.kind:String
+DrcWaiver.message:String
+DrcWaiver.reason:String
+Edge rename_all=snake_case
+Edge tag=edge
+Edge::Arc
+Edge::Arc.arc:Arc
+Edge::Line
+Edge::Line.a:Point
+Edge::Line.b:Point
+EmbeddedBoard.at:Point
+EmbeddedBoard.child:String
+EmbeddedBoard.cols:u32
+EmbeddedBoard.id:Id
+EmbeddedBoard.mirror:bool
+EmbeddedBoard.rotation:f64
+EmbeddedBoard.rows:u32
+EmbeddedBoard.spacing:Point
+Expansion.mask:Option<Coord> skip_serializing_if=Option::is_none
+Expansion.paste:Option<Coord> skip_serializing_if=Option::is_none
+Expansion.tented:Sides skip_serializing_if=Sides::is_none
+FabRules.checked:String
+FabRules.name:String
+FabRules.silk_min_text_height:Coord
+FabRules.silk_min_width:Coord
+FabRules.source:String
+FabSpec.finish:String
+FabSpec.mask:String
+FabSpec.rules:Option<FabRules> skip_serializing_if=Option::is_none
+FabSpec.silk:String
+FabTable.at:Point
+FabTable.height:Coord
+FabTable.id:Id
+FabTable.kind:TableKind
+FabTable.layer:Layer
+Footprint.bodies:Vec<Body>
+Footprint.description:String
+Footprint.items:Vec<Item>
+Footprint.name:String
+FrameAlign rename_all=snake_case
+FrameAlign::Centre
+FrameAlign::Left
+FrameAlign::Right
+FrameStyle.align:FrameAlign
+FrameStyle.border_color:Option<u32> skip_serializing_if=Option::is_none
+FrameStyle.border_width:Option<LineWidth> skip_serializing_if=Option::is_none
+FrameStyle.clip:bool skip_serializing_if=std::ops::Not::not
+FrameStyle.collapsed:bool skip_serializing_if=std::ops::Not::not
+FrameStyle.fill_color:Option<u32> skip_serializing_if=Option::is_none
+FrameStyle.no_wrap:bool
+FrameStyle.underline:bool skip_serializing_if=std::ops::Not::not
+Guide.at:crate::geom::Coord
+Guide.vertical:bool
+HarnessConnector.at:Point
+HarnessConnector.entries:Vec<HarnessEntry>
+HarnessConnector.exit:Option<i64> skip_serializing_if=Option::is_none
+HarnessConnector.side:Side
+HarnessConnector.size:Point
+HarnessConnector.type_name:String
+HarnessEntry.name:String
+HarnessEntry.offset:i64
+HarnessType.name:String
+HarnessType.signals:Vec<String>
+Hole.diameter:Coord
+Hole.plated:bool
+Hole.slot:Option<Coord>
+Id transparent
+Id.0:u64
+Image.a:Point
+Image.b:Point
+Image.border:bool
+Image.hash:String
+Image.keep_aspect:bool
+ImpedanceProfile.differential:bool skip_serializing_if=std::ops::Not::not
+ImpedanceProfile.gap:Option<Coord> skip_serializing_if=Option::is_none
+ImpedanceProfile.gap_ratio:Option<f64> skip_serializing_if=Option::is_none
+ImpedanceProfile.layers:Vec<ProfileLayer> skip_serializing_if=Vec::is_empty
+ImpedanceProfile.name:String
+ImpedanceProfile.solder_mask:bool skip_serializing_if=std::ops::Not::not
+ImpedanceProfile.target:f64
+Justify rename_all=snake_case
+Justify::BottomCentre
+Justify::BottomLeft
+Justify::BottomRight
+Justify::MiddleCentre
+Justify::MiddleLeft
+Justify::MiddleRight
+Justify::TopCentre
+Justify::TopLeft
+Justify::TopRight
+KeepOutKinds.id:Id
+KeepOutKinds.kinds:Vec<KeptOut>
+KeptOut rename_all=snake_case
+KeptOut::Copper
+KeptOut::SmdPad
+KeptOut::ThroughPad
+KeptOut::Track
+KeptOut::Via
+Label.angle:f64
+Label.at:Point
+Label.font:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_default
+Label.justify:Justify skip_serializing_if=is_bottom_left
+Label.size:i64 skip_serializing_if=is_zero
+Label.text:String
+Layer rename_all=snake_case
+Layer::BottomOverlay
+Layer::BottomPaste
+Layer::BottomSolder
+Layer::Copper
+Layer::Copper.0:u8
+Layer::DrillDrawing
+Layer::DrillGuide
+Layer::KeepOut
+Layer::Mechanical
+Layer::Mechanical.0:u8
+Layer::MultiLayer
+Layer::Plane
+Layer::Plane.0:u8
+Layer::TopOverlay
+Layer::TopPaste
+Layer::TopSolder
+LibraryPin.name:String
+LibraryPin.path:String
+LibraryPin.rev:String
+LibraryPin.url:String
+LineStyle.color:Option<u32> skip_serializing_if=Option::is_none
+LineStyle.width:Option<LineWidth> skip_serializing_if=Option::is_none
+LineWidth rename_all=snake_case
+LineWidth::Large
+LineWidth::Medium
+LineWidth::Small
+LineWidth::Smallest
+LogoRef.path:String
+ModelPlacement.angle:f64
+ModelPlacement.dz:Coord
+ModelPlacement.offset:Point
+ModelPlacement.rotation:[f64;3]
+ModelPlacement.scale:[f64;3] skip_serializing_if=ModelPlacement::is_actual_size
+ModelRef.id:Id
+ModelRef.name:String
+ModelRef.path:String
+Net.name:String
+NetClass.name:String
+NetClass.nets:Vec<String>
+NetId transparent
+NetId.0:u32
+OldRoom.bottom:bool
+OldRoom.name:String
+OldRoom.outline:Vec<crate::geom::Point>
+Origin.file:String
+Origin.index:u32
+Origin.stream:String
+OwnSettings.id:Id
+Pad.angle:f64
+Pad.at:Point
+Pad.bottom:Option<(PadShape,Point)>
+Pad.expansion:Expansion skip_serializing_if=Expansion::is_empty
+Pad.hole:Option<Hole>
+Pad.layer:Layer
+Pad.mid:Option<(PadShape,Point)> skip_serializing_if=Option::is_none
+Pad.name:String
+Pad.net:Option<NetId>
+Pad.shape:PadShape
+Pad.size:Point
+PadClass.name:String
+PadClass.pads:Vec<String>
+PadShape rename_all=snake_case
+PadShape::Octagon
+PadShape::Rect
+PadShape::Round
+PadShape::RoundRect
+PadShape::RoundRect.0:u8
+PairClass.name:String
+PairClass.pairs:Vec<String>
+Param.name:String
+Param.value:String
+ParamText.angle:f64
+ParamText.at:Point
+ParamText.justify:Justify
+ParamText.name:String
+ParamText.show_name:bool skip_serializing_if=std::ops::Not::not
+ParamText.size:i64
+ParamType rename_all=snake_case
+ParamType::Boolean
+ParamType::Float
+ParamType::Integer
+ParamType::String
+ParameterSet.angle:f64
+ParameterSet.at:Point
+ParameterSet.hidden:Vec<String> skip_serializing_if=Vec::is_empty
+ParameterSet.name:String skip_serializing_if=String::is_empty
+ParameterSet.params:Vec<Param>
+ParameterSet.types:std::collections::BTreeMap<String,ParamType> skip_serializing_if=std::collections::BTreeMap::is_empty
+PartAttrs.channels:std::collections::BTreeMap<String,ChannelPart> skip_serializing_if=std::collections::BTreeMap::is_empty
+PartAttrs.design_item_id:String skip_serializing_if=String::is_empty
+PartAttrs.kind:PartType
+PartAttrs.locked:bool
+PartRef untagged
+PartRef::BoardPart
+PartRef::BoardPart.board_part:Id
+PartRef::BoardPart.was:String skip_serializing_if=String::is_empty
+PartRef::Legacy
+PartRef::Legacy.0:String
+PartRef::Name
+PartRef::Name.name:String
+PartRef::Part
+PartRef::Part.part:String
+PartRef::Part.was:String skip_serializing_if=String::is_empty
+PartType rename_all=snake_case
+PartType::Graphical
+PartType::Jumper
+PartType::Mechanical
+PartType::NetTie
+PartType::NetTieInBom
+PartType::Standard
+PartType::StandardNoBom
+Pin.angle:f64
+Pin.at:Point
+Pin.electrical:PinType
+Pin.hidden:bool
+Pin.hidden_net:Option<String> skip_serializing_if=Option::is_none
+Pin.hide_name:bool skip_serializing_if=std::ops::Not::not
+Pin.hide_number:bool skip_serializing_if=std::ops::Not::not
+Pin.length:i64
+Pin.name:String
+Pin.name_size:i64 skip_serializing_if=is_zero
+Pin.no_connect:bool skip_serializing_if=std::ops::Not::not
+Pin.number:String
+Pin.number_size:i64 skip_serializing_if=is_zero
+Pin.own_name:Option<String> skip_serializing_if=Option::is_none
+Pin.part:u32
+PinType rename_all=snake_case
+PinType::HiZ
+PinType::Input
+PinType::Io
+PinType::OpenCollector
+PinType::OpenEmitter
+PinType::Output
+PinType::Passive
+PinType::Power
+PinType::PowerOutput
+Placement.at:Point
+Placement.mirror:bool
+Placement.rotation:f64
+Ply rename_all=snake_case
+Ply::Core
+Ply::Prepreg
+Point.x:Coord
+Point.y:Coord
+Polygon.holes:Vec<Vec<Point>>
+Polygon.outline:Vec<Point>
+PolygonClass.name:String
+PolygonClass.polygons:Vec<String>
+Port.align:PortAlign skip_serializing_if=PortAlign::is_center
+Port.at:Point
+Port.font:Font skip_serializing_if=Font::is_default
+Port.height:i64
+Port.io:PortIo
+Port.name:String
+Port.style:PortStyle skip_serializing_if=PortStyle::is_auto
+Port.text_color:Option<u32> skip_serializing_if=Option::is_none
+Port.vertical:bool
+Port.width:i64
+PortAlign rename_all=snake_case
+PortAlign::Center
+PortAlign::Left
+PortAlign::Right
+PortIo rename_all=snake_case
+PortIo::Bidirectional
+PortIo::Input
+PortIo::OffSheet
+PortIo::Output
+PortIo::Unspecified
+PortStyle rename_all=snake_case
+PortStyle::Auto
+PortStyle::Left
+PortStyle::LeftRight
+PortStyle::None
+PortStyle::Right
+Pour.fill:crate::Shared<Vec<Polygon>>
+Pour.layer:Layer
+Pour.name:String
+Pour.net:Option<NetId>
+Pour.order:u32
+Pour.outline:Vec<Point>
+Pour.poured:u64 skip_serializing_if=is_unset
+Pour.remove_islands:bool
+Pour.settings:PourSettings skip_serializing_if=PourSettings::is_empty
+PourConnect rename_all=snake_case
+PourConnect tag=style
+PourConnect::Direct
+PourConnect::None
+PourConnect::Relief
+PourConnect::Relief.air_gap:Coord
+PourConnect::Relief.angle:f64
+PourConnect::Relief.spokes:u8
+PourConnect::Relief.width:Coord
+PourSettings.clearance:Option<Coord> skip_serializing_if=Option::is_none
+PourSettings.edge_clearance:Option<Coord> skip_serializing_if=Option::is_none
+PourSettings.min_island:Option<i64> skip_serializing_if=Option::is_none
+PourSettings.min_width:Option<Coord> skip_serializing_if=Option::is_none
+PourSettings.pads:Option<PourConnect> skip_serializing_if=Option::is_none
+PourSettings.remove_dead:bool skip_serializing_if=std::ops::Not::not
+PourSettings.vias:Option<PourConnect> skip_serializing_if=Option::is_none
+PowerPort.angle:f64
+PowerPort.at:Point
+PowerPort.font:Font skip_serializing_if=Font::is_default
+PowerPort.label:Point skip_serializing_if=label_unmoved
+PowerPort.net:String
+PowerPort.show_net:bool
+PowerPort.style:PowerStyle
+PowerStyle rename_all=snake_case
+PowerStyle::Arrow
+PowerStyle::Bar
+PowerStyle::Circle
+PowerStyle::Earth
+PowerStyle::GostArrow
+PowerStyle::GostBar
+PowerStyle::GostEarth
+PowerStyle::GostPowerGround
+PowerStyle::PowerGround
+PowerStyle::SignalGround
+PowerStyle::Wave
+ProfileLayer.bottom_ref:Option<Layer> skip_serializing_if=Option::is_none
+ProfileLayer.layer:Layer
+ProfileLayer.off:bool skip_serializing_if=std::ops::Not::not
+ProfileLayer.top_ref:Option<Layer> skip_serializing_if=Option::is_none
+ProjectHeader.altium:Option<crate::AltiumLink> skip_serializing_if=Option::is_none
+ProjectHeader.font:pcb::TextFont skip_serializing_if=pcb::TextFont::is_default
+ProjectHeader.format:String
+ProjectHeader.name:String
+ProjectHeader.next_id:u64
+ProjectLine rename_all=snake_case
+ProjectLine::Board
+ProjectLine::Board.0:DocRef
+ProjectLine::HarnessType
+ProjectLine::HarnessType.0:crate::sch::HarnessType
+ProjectLine::Image
+ProjectLine::Image.0:LogoRef
+ProjectLine::Library
+ProjectLine::Library.0:LibraryPin
+ProjectLine::Logo
+ProjectLine::Logo.0:LogoRef
+ProjectLine::Model
+ProjectLine::Model.0:ModelRef
+ProjectLine::Param
+ProjectLine::Param.0:Param
+ProjectLine::Sheet
+ProjectLine::Sheet.0:DocRef
+ProjectLine::Variant
+ProjectLine::Variant.0:StoredVariant
+RegionKind rename_all=snake_case
+RegionKind::BoardCutout
+RegionKind::Copper
+RegionKind::Cutout
+RegionKind::KeepOut
+RegionKind::Teardrop
+RegionName.at:Point
+RegionName.name:String
+Rule written by hand
+SchematicConstraints.members:Vec<NetClass>
+SchematicConstraints.pairs:Vec<DiffPair>
+Shape rename_all=snake_case
+Shape tag=shape
+Shape::Arc
+Shape::Arc.arc:Arc
+Shape::Arc.width:i64
+Shape::Bezier
+Shape::Bezier.points:Vec<Point>
+Shape::Bezier.width:i64
+Shape::Ellipse
+Shape::Ellipse.centre:Point
+Shape::Ellipse.filled:bool
+Shape::Ellipse.radius:Point
+Shape::Ellipse.width:i64
+Shape::Line
+Shape::Line.a:Point
+Shape::Line.b:Point
+Shape::Line.width:i64
+Shape::Polygon
+Shape::Polygon.filled:bool
+Shape::Polygon.points:Vec<Point>
+Shape::Polygon.width:i64
+Shape::Polyline
+Shape::Polyline.points:Vec<Point>
+Shape::Polyline.width:i64
+Shape::Rect
+Shape::Rect.a:Point
+Shape::Rect.b:Point
+Shape::Rect.filled:bool
+Shape::Rect.width:i64
+Shape::RoundRect
+Shape::RoundRect.a:Point
+Shape::RoundRect.b:Point
+Shape::RoundRect.filled:bool
+Shape::RoundRect.radius:Point
+Shape::RoundRect.width:i64
+Shape::Text
+Shape::Text.0:Text
+Shared written by hand
+SheetEntry.font:Font skip_serializing_if=Font::is_default
+SheetEntry.io:PortIo
+SheetEntry.name:String
+SheetEntry.offset:i64
+SheetEntry.side:Side
+SheetFrame.border_color:Option<u32> skip_serializing_if=Option::is_none
+SheetFrame.hide_border:bool skip_serializing_if=std::ops::Not::not
+SheetFrame.hide_zones:bool skip_serializing_if=std::ops::Not::not
+SheetFrame.margin:i64 skip_serializing_if=is_zero
+SheetFrame.sheet_color:Option<u32> skip_serializing_if=Option::is_none
+SheetFrame.x_zones:u32 skip_serializing_if=is_zero_u32
+SheetFrame.y_zones:u32 skip_serializing_if=is_zero_u32
+SheetHeader.device_items:std::collections::BTreeMap<Id,sch::DeviceItem> skip_serializing_if=std::collections::BTreeMap::is_empty
+SheetHeader.display_unit:Option<u8> skip_serializing_if=Option::is_none
+SheetHeader.file:String
+SheetHeader.format:String
+SheetHeader.frame:sch::SheetFrame skip_serializing_if=sch::SheetFrame::is_default
+SheetHeader.guides:Vec<sch::Guide> skip_serializing_if=Vec::is_empty
+SheetHeader.id:Id
+SheetHeader.imported:u32 skip_serializing_if=is_zero
+SheetHeader.name:String
+SheetHeader.params:Vec<Param>
+SheetHeader.port_xrefs:bool skip_serializing_if=std::ops::Not::not
+SheetHeader.size:crate::geom::Point
+SheetHeader.system_font:sch::Font skip_serializing_if=sch::Font::is_default
+SheetHeader.template:String skip_serializing_if=String::is_empty
+SheetLine rename_all=snake_case
+SheetLine::Item
+SheetLine::Item.0:Stacked<sch::Item>
+SheetSymbol.at:Point
+SheetSymbol.entries:Vec<SheetEntry>
+SheetSymbol.file:String
+SheetSymbol.file_font:Font skip_serializing_if=Font::is_default
+SheetSymbol.name:String
+SheetSymbol.name_font:Font skip_serializing_if=Font::is_default
+SheetSymbol.size:Point
+Side rename_all=snake_case
+Side::Bottom
+Side::Left
+Side::Right
+Side::Top
+Sides.bottom:bool skip_serializing_if=std::ops::Not::not
+Sides.top:bool skip_serializing_if=std::ops::Not::not
+SplitLine.a:Point
+SplitLine.b:Point
+SplitLine.id:Id
+StackKind rename_all=snake_case
+StackKind::Dielectric
+StackKind::Overlay
+StackKind::Paste
+StackKind::Plane
+StackKind::Signal
+StackKind::SolderMask
+StackLayer.altium:Option<u8> skip_serializing_if=Option::is_none
+StackLayer.dielectric_constant:Option<f64>
+StackLayer.kind:StackKind
+StackLayer.layer:Option<Layer>
+StackLayer.material:String
+StackLayer.name:String
+StackLayer.ply:Option<Ply> skip_serializing_if=Option::is_none
+StackLayer.thickness:Coord
+Stacked.item:T
+Stacked.was:Vec<u64> skip_serializing_if=Vec::is_empty
+Stacked.z:Option<i64> skip_serializing_if=Option::is_none
+StoredVariant.active:bool skip_serializing_if=std::ops::Not::not
+StoredVariant.name:String
+StoredVariant.not_fitted:Vec<PartRef>
+StoredVariant.overrides:Vec<(PartRef,Param)>
+Stripped.id:Id
+Stripped.layers:Vec<Layer>
+Stripped.pad:Option<String> skip_serializing_if=Option::is_none
+Symbol.modes:Option<DisplayModes> skip_serializing_if=Option::is_none
+Symbol.pins:Vec<Pin>
+Symbol.shapes:Vec<Shape>
+Symbol.styles:Vec<Style> skip_serializing_if=Vec::is_empty
+TableKind rename_all=snake_case
+TableKind::Drill
+TableKind::LayerStack
+TextBox.height:Coord
+TextBox.justify:u8
+TextBox.width:Coord
+TextFont rename_all=snake_case
+TextFont tag=kind
+TextFont::Stroke
+TextFont::StrokeAltium
+TextFont::TrueType
+TextFont::TrueType.bold:bool skip_serializing_if=std::ops::Not::not
+TextFont::TrueType.family:String
+TextFont::TrueType.italic:bool skip_serializing_if=std::ops::Not::not
+TextFrame.a:Point
+TextFrame.author:String skip_serializing_if=String::is_empty
+TextFrame.b:Point
+TextFrame.border:bool
+TextFrame.color:Option<u32> skip_serializing_if=Option::is_none
+TextFrame.fill:bool
+TextFrame.font:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_default
+TextFrame.note:bool
+TextFrame.size:i64
+TextFrame.style:FrameStyle skip_serializing_if=FrameStyle::is_default
+TextFrame.text:String
+Union.id:Id
+Union.members:Vec<Id>
+Via.at:Point
+Via.diameter:Coord
+Via.from:Layer
+Via.hole:Coord
+Via.mask:ViaMask skip_serializing_if=ViaMask::is_tented
+Via.to:Layer
+ViaMask.expansion:Option<Coord> skip_serializing_if=Option::is_none
+ViaMask.open:Sides skip_serializing_if=Sides::is_none
+ViaMask.protection:Option<ViaProtection> skip_serializing_if=Option::is_none
+ViaProtection::IIIa
+ViaProtection::IIIb
+ViaProtection::IIa
+ViaProtection::IIb
+ViaProtection::IVa
+ViaProtection::IVb
+ViaProtection::Ia
+ViaProtection::Ib
+ViaProtection::V
+ViaProtection::VII
+ViaProtection::VIa
+ViaProtection::VIb
+frame::Font::Inter
+frame::Font::Plain
+frame::Font::Serif
+frame::Style rename_all=snake_case
+frame::Style::Caption
+frame::Style::Label
+frame::Style::Strong
+frame::Style::Value
+pcb::Component.designator:String
+pcb::Component.footprint:Footprint
+pcb::Component.id:Id
+pcb::Component.locked:bool
+pcb::Component.origin:Option<Origin> skip_serializing_if=Option::is_none
+pcb::Component.params:Vec<Param>
+pcb::Component.part:String skip_serializing_if=String::is_empty
+pcb::Component.placement:BoardPlacement
+pcb::Component.unique_id:String
+pcb::Item.id:Id
+pcb::Item.kind:Kind
+pcb::Item.net:Option<NetId> skip_serializing_if=Option::is_none
+pcb::Item.origin:Option<Origin> skip_serializing_if=Option::is_none
+pcb::Kind rename_all=snake_case
+pcb::Kind tag=type
+pcb::Kind::Arc
+pcb::Kind::Arc.arc:Arc
+pcb::Kind::Arc.layer:Layer
+pcb::Kind::Arc.width:Coord
+pcb::Kind::Dimension
+pcb::Kind::Dimension.0:crate::dimension::Dimension
+pcb::Kind::Fill
+pcb::Kind::Fill.a:Point
+pcb::Kind::Fill.angle:f64
+pcb::Kind::Fill.b:Point
+pcb::Kind::Fill.layer:Layer
+pcb::Kind::Pad
+pcb::Kind::Pad.0:Pad
+pcb::Kind::Pour
+pcb::Kind::Pour.0:Pour
+pcb::Kind::Region
+pcb::Kind::Region.kind:RegionKind
+pcb::Kind::Region.layer:Layer
+pcb::Kind::Region.polygon:Polygon
+pcb::Kind::Text
+pcb::Kind::Text.0:Text
+pcb::Kind::Track
+pcb::Kind::Track.a:Point
+pcb::Kind::Track.b:Point
+pcb::Kind::Track.layer:Layer
+pcb::Kind::Track.width:Coord
+pcb::Kind::Via
+pcb::Kind::Via.0:Via
+pcb::Text.angle:f64
+pcb::Text.at:Point
+pcb::Text.font:TextFont skip_serializing_if=TextFont::is_default
+pcb::Text.height:Coord
+pcb::Text.layer:Layer
+pcb::Text.mirror:bool
+pcb::Text.stroke:Coord
+pcb::Text.text:String
+pcb::Text.text_box:Option<TextBox> skip_serializing_if=Option::is_none
+sch::Item.id:Id
+sch::Item.kind:Kind
+sch::Item.origin:Option<Origin> skip_serializing_if=Option::is_none
+sch::Item.style:Style skip_serializing_if=Style::is_default
+sch::Kind rename_all=snake_case
+sch::Kind tag=type
+sch::Kind::Blanket
+sch::Kind::Blanket.0:Blanket
+sch::Kind::Bus
+sch::Kind::Bus.points:Vec<Point>
+sch::Kind::Bus.style:LineStyle skip_serializing_if=LineStyle::is_default
+sch::Kind::BusEntry
+sch::Kind::BusEntry.a:Point
+sch::Kind::BusEntry.b:Point
+sch::Kind::CompileMask
+sch::Kind::CompileMask.a:Point
+sch::Kind::CompileMask.b:Point
+sch::Kind::Component
+sch::Kind::Component.0:Component
+sch::Kind::HarnessConnector
+sch::Kind::HarnessConnector.0:HarnessConnector
+sch::Kind::Image
+sch::Kind::Image.0:Image
+sch::Kind::Junction
+sch::Kind::Junction.at:Point
+sch::Kind::NetLabel
+sch::Kind::NetLabel.0:Label
+sch::Kind::NoErc
+sch::Kind::NoErc.at:Point
+sch::Kind::NoErc.violation:Option<String> skip_serializing_if=Option::is_none
+sch::Kind::ParameterSet
+sch::Kind::ParameterSet.0:ParameterSet
+sch::Kind::Port
+sch::Kind::Port.0:Port
+sch::Kind::PowerPort
+sch::Kind::PowerPort.0:PowerPort
+sch::Kind::Shape
+sch::Kind::Shape.0:Shape
+sch::Kind::SheetSymbol
+sch::Kind::SheetSymbol.0:SheetSymbol
+sch::Kind::SignalHarness
+sch::Kind::SignalHarness.name:String skip_serializing_if=String::is_empty
+sch::Kind::SignalHarness.points:Vec<Point>
+sch::Kind::Text
+sch::Kind::Text.0:Text
+sch::Kind::TextFrame
+sch::Kind::TextFrame.0:TextFrame
+sch::Kind::Wire
+sch::Kind::Wire.points:Vec<Point>
+sch::Kind::Wire.style:LineStyle skip_serializing_if=LineStyle::is_default
+sch::graphics::Text.angle:f64
+sch::graphics::Text.at:Point
+sch::graphics::Text.font:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_default
+sch::graphics::Text.justify:Justify
+sch::graphics::Text.size:i64
+sch::graphics::Text.text:String
+sch::parts::Component.attrs:PartAttrs skip_serializing_if=PartAttrs::is_default
+sch::parts::Component.description:String
+sch::parts::Component.designator:String
+sch::parts::Component.footprints:Vec<String>
+sch::parts::Component.lib_ref:String
+sch::parts::Component.params:Vec<Param>
+sch::parts::Component.part:u32
+sch::parts::Component.part_count:u32
+sch::parts::Component.placement:Placement
+sch::parts::Component.shown:Option<Vec<crate::params::ParamText>> skip_serializing_if=Option::is_none
+sch::parts::Component.symbol:Symbol
+sch::parts::Component.unique_id:String
+sch::style::Font.face:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_default
+sch::style::Font.size:i64 skip_serializing_if=is_zero
+sch::style::Style.color:Option<u32> skip_serializing_if=Option::is_none
+sch::style::Style.dash:Dash skip_serializing_if=Dash::is_solid
+sch::style::Style.fill:Option<u32> skip_serializing_if=Option::is_none
+sch::style::Style.hollow:bool skip_serializing_if=std::ops::Not::not

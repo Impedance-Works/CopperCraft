@@ -1,4 +1,4 @@
-//! What the Storage Manager lists: the project's revisions, change orders and releases in one
+//! What History lists: the project's revisions, change orders and releases in one
 //! history. Git is read off the window's thread, as for the marks in Projects: when files are
 //! saved, on coming back to the window, and now and then while a panel that shows it is open.
 
@@ -196,7 +196,7 @@ pub fn rows(history: Option<&History>, orders: &[ChangeOrder], today: Date) -> V
             size: if o.undone { "Undone".into() } else { count(o.changes.len(), "change") },
             who: o.by.clone(),
             when: when(o.time(), today),
-            id: format!("ECO {}", i + 1),
+            id: format!("#{}", i + 1),
             undone: o.undone,
             time: o.time(),
         })

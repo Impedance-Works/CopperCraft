@@ -1,5 +1,5 @@
 //! Panels that come forward by themselves, from ui/panel_triggers.txt: Properties when a tool
-//! starts or changes, a part is picked to place, or something is selected, Messages when a check or output job reports errors. Each
+//! starts or changes, a part is picked to place, or something is selected, Messages when a check or export set reports errors. Each
 //! fires on the change, not every frame, so a tab the user picks afterwards stays picked.
 
 use super::Shell;

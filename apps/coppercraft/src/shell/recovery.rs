@@ -371,6 +371,9 @@ impl Shell {
         if self.session.dirty {
             ctx.request_repaint_after(self.rec.timer.every);
         }
+        if self.rec.timer.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
             self.hold_close(ctx);
         }
@@ -465,6 +468,10 @@ impl Shell {
     }
 
     fn carry_out(&mut self, ctx: &egui::Context, after: After) {
+        // Closing tabs keeps the project open: the autosave can finish behind it.
+        if !matches!(after, After::Tabs(_)) && let Some(Err(e)) = self.rec.timer.wait() {
+            self.messages.push(e);
+        }
         match after {
             After::Window => {
                 self.rec.may_close = true;
@@ -532,7 +539,12 @@ pub(super) fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str
 
 /// The question about an autosave of the project called `name`.
 fn offer_text(name: &str, p: &autosave::Pending) -> String {
-    let older = if p.older_than_files { " The files were saved elsewhere since, by another window or git: if you recover it, the next save asks before it replaces them." } else { "" };
+    let newer = match p.newer.len() {
+        0 => "The files were".into(),
+        n @ 1..=5 => format!("{} {}", p.newer.join(", "), if n == 1 { "was" } else { "were" }),
+        n => format!("{} and {} more files were", p.newer[..4].join(", "), n - 4),
+    };
+    let older = if p.older_than_files { format!(" {newer} saved elsewhere since, by another window or git: if you recover it, the next save asks before it replaces anything.") } else { String::new() };
     format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}.{older} Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts))
 }
 
@@ -770,7 +782,79 @@ mod tests {
         }
         let text = asked();
         assert!(text.contains("saved elsewhere since"), "{text}");
+        assert!(text.contains("Theirs.ccsch, Work.ccprj"), "the files are named: {text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The question about the work a crash left is answered with `button`; returns what it said.
+    fn answer(ctx: &egui::Context, s: &mut Shell, button: &str) -> String {
+        use super::super::popout::fake;
+        fake::pass(ctx, vec![], |ui| s.recovery(ui.ctx()));
+        let text = fake::pass(ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+        let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
+        for events in fake::click(at) {
+            fake::pass(ctx, events, |ui| s.recovery(ui.ctx()));
+        }
+        text.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The document in front, when it has a tab and Home is not over it.
+    fn in_front(s: &Shell) -> Option<(super::super::DocKind, super::super::Page)> {
+        let doc = s.docs.get(s.active).filter(|_| !s.home.active && !s.pn_none_open())?;
+        Some((doc.kind, doc.page))
+    }
+
+    /// #1286: a saved project opens with its tabs closed, and behind Home at start. Recover shows
+    /// it; Discard leaves that as it is.
+    #[test]
+    fn recovering_a_saved_project_shows_it() {
+        use super::super::{DocKind, Page};
+        for (resuming, button) in [(false, "Recover"), (true, "Recover"), (true, "Discard")] {
+            let ctx = super::super::popout::fake::context();
+            let mut s = Shell::new(&ctx, None);
+            let dir = std::env::temp_dir().join(format!("cc-recover-shown-{resuming}-{button}-{}", std::process::id()));
+            let file = dir.join("Work.ccprj");
+            std::fs::create_dir_all(&dir).unwrap();
+            s.engine_now("project.save", serde_json::json!({"path": file})).unwrap();
+            s.engine("sch.place.text", serde_json::json!({"sheet": 0, "at": [0, 0], "text": "Lost"})).unwrap();
+            coppercraft_engine::autosave::write(&s.session).unwrap();
+            s.no_project();
+            s.home_show();
+            s.home.resuming = resuming;
+            s.open_reporting(&file);
+            assert!(s.pn_none_open() && s.home.active == resuming, "the case under test");
+            answer(&ctx, &mut s, button);
+            let recovered = button == "Recover";
+            assert_eq!(s.session.project.sheets[0].items.len(), usize::from(recovered));
+            assert_eq!(in_front(&s), recovered.then_some((DocKind::Schematic, Page::Design(0))), "{button}, at start: {resuming}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// #1286: the same for a project that was never saved, and for a part open without a project.
+    #[test]
+    fn recovering_what_was_never_saved_shows_it() {
+        use super::super::{DocKind, Page};
+        for part in [false, true] {
+            let ctx = super::super::popout::fake::context();
+            let mut s = Shell::new(&ctx, None);
+            let dir = std::env::temp_dir().join(format!("cc-recover-unsaved-{part}-{}", std::process::id()));
+            let mut crashed = coppercraft_engine::session();
+            crashed.unsaved_autosave = dir.join("crashed");
+            let work = if part { ("part.new", serde_json::json!({"id": "LOST-1", "prefix": "U"})) } else { ("pcb.board.add", serde_json::json!({"name": "Lost"})) };
+            crashed.run(work.0, work.1).unwrap();
+            crashed.dirty = !part;
+            coppercraft_engine::autosave::write(&crashed).unwrap();
+            coppercraft_engine::autosave::let_go(&crashed);
+            s.no_project();
+            s.session.unsaved_autosave = dir.join("own");
+            s.home_show();
+            s.offer_recovery(None);
+            answer(&ctx, &mut s, "Recover");
+            let (kind, page) = in_front(&s).unwrap_or_else(|| panic!("nothing in front, a part: {part}"));
+            assert!(if part { matches!(page, Page::Part(_)) } else { (kind, page) == (DocKind::Pcb, Page::Design(0)) }, "{part}: {page:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A shell on a project saved in a folder of its own, with a change not saved yet.

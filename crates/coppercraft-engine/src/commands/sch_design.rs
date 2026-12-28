@@ -1,7 +1,7 @@
 //! Schematic Design menu: netlists in other formats, the project's own part library built from
 //! the sheets, and net class and differential pair marking from the Tools menu.
 
-use crate::{Command, Error, Session, params};
+use crate::{no_params, Command, Error, Session, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch;
 use serde::Deserialize;
@@ -140,7 +140,8 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
 
 cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board); a KiCad symbol placed with several footprints is a part for each, such as `R-R_0402`. Needs a saved project. Returns the `added` ids and the `path`.", edits: false, effect: Files,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.design.make_schematic_library", v)?;
         let Some(path) = s.project_lib_path() else {
             return Err(Error::Refused("save the project first (project.save), so the library has a place to live".into()));
         };
@@ -192,7 +193,8 @@ fn pair_base(name: &str) -> Option<(String, bool)> {
 
 cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pair Nets", "Find nets that are the two sides of a pair by their names (USB_D+ and USB_D-, CLK_P and CLK_N, RX_DP and RX_DN) and mark each with a differential pair directive on one of its wires, so the board gets the pair. Pairs already marked are left alone. Returns the `pairs` marked and the `skipped` nets with no wire.", edits: true,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.tools.mark_differential_pair_nets", v)?;
         let nl = coppercraft_connect::netlist(&s.project);
         let mut found: std::collections::BTreeMap<String, (Option<String>, Option<String>)> = Default::default();
         for n in nl.nets.iter().filter(|n| !n.pins.is_empty()) {

@@ -1,12 +1,13 @@
 //! The sheet files of a KiCad schematic, each read once, and every place they are used in.
 
+use super::symbol::unit_at;
 use super::{Age, Format, tree};
 use crate::import::child_text;
 use crate::sexpr::Node;
 use crate::util::read_text;
 use coppercraft_connect::channels::MAX_SHEETS;
 use coppercraft_model::altium_link::free_name;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 const SCHEMATIC: Format = Format { head: "kicad_sch", what: "schematic", oldest: 20_231_120, nine: 20_240_101, ten: 20_250_115, newest: 20_260_306 };
@@ -176,6 +177,66 @@ impl Tree {
         }
         self.uses.push(here);
         below.into_iter().try_for_each(|u| self.place(u))
+    }
+
+    /// Give the uses whose parts have other units sheets of their own, named after the first with
+    /// " (2)" and so on, and point the sheet symbols of those uses at them.
+    pub fn split_units(&mut self, project: &str) {
+        let at: HashMap<String, usize> = self.uses.iter().enumerate().map(|(i, u)| (u.path.clone(), i)).collect();
+        let parent: Vec<Option<usize>> = self.uses.iter().map(|u| u.above.last().and_then(|_| u.path.rsplit_once('/').and_then(|(p, _)| at.get(p).copied()))).collect();
+        type Below = Vec<(String, usize)>;
+        let mut children: Vec<Below> = vec![vec![]; self.uses.len()];
+        for (i, p) in parent.iter().enumerate() {
+            if let Some(p) = *p {
+                let id = self.uses[i].path.rsplit('/').next().unwrap_or("").to_string();
+                children[p].push((id, i));
+            }
+        }
+        let mut seen: HashMap<(usize, Vec<u32>, Below), usize> = HashMap::new();
+        let mut class = vec![0usize; self.uses.len()];
+        for i in (0..self.uses.len()).rev() {
+            let u = &self.uses[i];
+            let units: Vec<u32> = self.files[u.file].root.find_all("symbol").map(|n| unit_at(n, &u.path, project)).collect();
+            let mut below: Below = children[i].iter().map(|(id, c)| (id.clone(), class[*c])).collect();
+            below.sort();
+            let next = seen.len();
+            class[i] = *seen.entry((u.file, units, below)).or_insert(next);
+        }
+        let (mut files, mut numbers) = (HashMap::new(), HashMap::new());
+        let mut taken: BTreeSet<String> = self.files.iter().map(|f| f.name.to_lowercase()).collect();
+        for i in 0..self.uses.len() {
+            let orig = self.uses[i].file;
+            let file = match files.get(&class[i]).copied() {
+                Some(f) => f,
+                None => {
+                    let f = if files.values().any(|&f| f == orig) {
+                        let src = &self.files[orig];
+                        let (stem, end) = src.name.rfind('.').map_or((src.name.as_str(), ""), |d| src.name.split_at(d));
+                        let k = numbers.entry(orig).or_insert(2);
+                        let name = loop {
+                            let candidate = format!("{stem} ({}){end}", *k);
+                            *k += 1;
+                            if taken.insert(candidate.to_lowercase()) { break candidate; }
+                        };
+                        let file = File { path: src.path.clone(), name, root: src.root.clone() };
+                        self.files.push(file);
+                        self.files.len() - 1
+                    } else {
+                        orig
+                    };
+                    files.insert(class[i], f);
+                    f
+                }
+            };
+            self.uses[i].file = file;
+            if let Some(p) = parent[i] {
+                let id = self.uses[i].path.rsplit('/').next().unwrap_or("").to_string();
+                let mut above = self.uses[p].above.clone();
+                above.push((self.uses[p].file, id.clone()));
+                self.uses[i].above = above;
+                self.below.insert((self.uses[p].file, id), file);
+            }
+        }
     }
 
     /// The sheet symbol with this file and uuid.

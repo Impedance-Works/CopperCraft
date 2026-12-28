@@ -232,6 +232,8 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
             #[serde(default)] enabled: Option<bool>,
             #[serde(default)] comment: Option<String>,
             #[serde(default)] values: Map<String, Value>,
+            /// rules.list says these of a rule, which may be passed back as it came.
+            #[serde(default, rename = "warnings")] _warnings: Option<serde::de::IgnoredAny>,
         }
         let a: A = params("rules.set", v)?;
         for (field, q) in [("scope1", &a.scope1), ("scope2", &a.scope2)] {

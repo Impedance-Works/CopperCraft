@@ -5,7 +5,7 @@ use super::dialog::{Part, Popup, Size, button, main_button};
 use super::keys::Keys;
 use super::presets::{self, Preset};
 use super::prop_rows::segmented_in;
-use super::{Shell, prefs};
+use super::{Shell, accent, prefs};
 use coppercraft_keymap::Context;
 use coppercraft_update::Channel;
 use egui::{Align2, Color32, CursorIcon, FontId, Frame, Margin, Painter, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
@@ -109,14 +109,14 @@ impl Shell {
             self.prefs_apply(&p);
             prefs::apply_theme(ctx);
         } else if skip {
-            solidcraft_theme::set_dark(prefs::get().dark);
+            accent::set_dark(prefs::get().dark);
             prefs::apply_theme(ctx);
             if let Err(e) = prefs::set_set_up_done(true) {
                 self.messages.push(e);
             }
         } else {
             if let Some(dark) = theme {
-                solidcraft_theme::set_dark(dark);
+                accent::set_dark(dark);
                 prefs::apply_theme(ctx);
             }
             self.set_up.open = Some(p);
@@ -145,7 +145,7 @@ fn card(ui: &mut Ui, size: egui::Vec2, on: bool, name: &str, add: impl FnOnce(&P
 fn color_card(ui: &mut Ui, width: f32, dark: bool, on: bool) -> bool {
     let name = if dark { "Dark" } else { "Light" };
     card(ui, vec2(width, COLOR_CARD), on, name, |p, rect, t| {
-        let shown = if dark { Tokens::dark() } else { Tokens::light() };
+        let shown = accent::tokens(dark);
         let frame = Rect::from_min_size(pos2(rect.left() + 16.0, rect.top() + 12.0), vec2(rect.width() - 32.0, 46.0));
         p.rect(frame, 6.0, shown.panel, Stroke::new(1.0, shown.border), StrokeKind::Inside);
         let inset = frame.shrink(4.0);

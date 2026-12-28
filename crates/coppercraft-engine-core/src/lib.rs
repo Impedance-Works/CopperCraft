@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 
 pub mod footprints;
 mod messages;
+pub use messages::check_summary;
 mod turn;
 use footprints::{Alone, chosen_id, is_folder};
 
@@ -63,6 +64,21 @@ impl Command {
     /// and `Files`, the most careful answer, for one that says nothing.
     pub fn effect(&self) -> Effect {
         self.stated.unwrap_or(if self.edits { Effect::Edits } else { Effect::Files })
+    }
+
+    /// Whether the command throws away the design that is open, so that unsaved work goes with it.
+    /// A front end with a window asks first, and an agent answers it with `discard_unsaved`.
+    pub fn drops_unsaved(&self) -> bool {
+        self.effect() == Effect::Replaces || self.id == "vcs.discard"
+    }
+
+    /// `params` without `discard_unsaved`, where the command [`drops_unsaved`](Self::drops_unsaved):
+    /// it is for the front end, and with no window there is nothing for it to do.
+    fn own_params(&self, mut params: Value) -> Value {
+        if self.drops_unsaved() && let Some(p) = params.as_object_mut() {
+            p.remove("discard_unsaved");
+        }
+        params
     }
 }
 
@@ -118,6 +134,8 @@ impl Sel {
 }
 
 mod discard;
+mod options;
+pub use options::{Unknown, refuse_unknown, unknown};
 pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
 mod make_way;
@@ -139,6 +157,8 @@ pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.c
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,
+    /// A recovery could not read the saved project, so the baseline is empty rather than the file.
+    document_baseline_unreadable: bool,
     /// Each open part as it was opened or last saved, by id.
     saved_parts: std::collections::HashMap<String, coppercraft_parts::Part>,
     project_generation: u64,
@@ -272,7 +292,8 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -303,6 +324,12 @@ impl Session {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
+    /// The sheets the project lists but was opened without, as their files were missing. Until it
+    /// is opened with them, the open sheets are not the whole schematic.
+    pub fn sheets_not_opened(&self) -> Vec<String> {
+        self.path.as_deref().map(|p| coppercraft_model::file::sheets_not_opened(&self.project, p)).unwrap_or_default()
+    }
+
     /// Fill in what title blocks show by themselves: the revision from version control and the
     /// date of the last save or commit. Opening, saving and committing call it.
     pub fn refresh_stamp(&mut self) {
@@ -327,7 +354,9 @@ impl Session {
         self.path = path;
         (self.way, self.ids_saved) = (None, 0);
         if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
-            self.project.left.know(&header, &[]);
+            // A listed file that was not there stays listed when the project is saved.
+            let missing = coppercraft_model::file::missing_documents(&self.project, &header);
+            self.project.left.know(&header, &missing);
         }
         self.find_originals();
         self.see_disk();
@@ -346,6 +375,7 @@ impl Session {
         self.dirty = false;
         self.reset_history();
         self.refresh_stamp();
+        self.document_baseline_unreadable = false;
         self.record_saved_documents();
     }
 
@@ -601,7 +631,7 @@ impl Session {
     pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
-        (cmd.run)(self, params)
+        (cmd.run)(self, cmd.own_params(params))
     }
 
     /// Run one command. On error the project is left as it was. An editing command that another
@@ -609,6 +639,7 @@ impl Session {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
+        let params = cmd.own_params(params);
         // Each result gets a `message` sentence for the Messages panel (messages.rs).
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
@@ -616,6 +647,7 @@ impl Session {
         if !cmd.edits {
             let result = (cmd.run)(self, params);
             if result.is_ok() && matches!(id, "project.save" | "project.save_as") {
+                self.document_baseline_unreadable = false;
                 self.record_saved_documents();
             }
             return result.map(said);
@@ -780,7 +812,7 @@ impl Session {
         self.project.left = saved.project.left;
         self.ids_saved = self.ids_saved.max(saved.ids_saved);
         self.project.next_id = self.project.next_id.max(self.ids_saved);
-        (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
+        (self.path, self.on_disk, self.document_baseline, self.document_baseline_unreadable, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.document_baseline_unreadable, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
         self.load_project_parts();
         self.move_history();
@@ -803,9 +835,33 @@ fn by_name(cmd: &Command, params: &Value) -> Result<()> {
     Err(Error::Params { command: cmd.id.into(), msg: format!("give each parameter by name in an object, such as {}, not as a list or a single value. Nothing was run", (cmd.example)()) })
 }
 
-/// Parse a command's params into its own type, with a message that names the command.
+/// Parse a command's params into its own type, with a message that names the command. An option
+/// the type does not read is refused, naming the one probably meant.
 pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+    let out = parse(command, &v)?;
+    match options::unknown::<T>(&v) {
+        u if u.is_empty() => Ok(out),
+        u => Err(Error::Refused(u.iter().map(|u| options::refusal(command, &u.path, u.meant.as_deref())).collect::<Vec<_>>().join("; "))),
+    }
+}
+
+/// [`params`] for a command that reads some of its options here and hands the rest on to code
+/// that calls [`params`] on them, which is where an unknown one is refused.
+pub fn params_part<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    parse(command, v)
+}
+
+/// For a command that takes no options.
+pub fn no_params(command: &str, v: Value) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct None {}
+    if v.is_null() { return Ok(()) }
+    params::<None>(command, v).map(drop)
+}
+
+fn parse<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    T::deserialize(v).map_err(|e| options::explain(command, v, e.to_string()))
 }
 
 /// Every .cclib file under `dir` (not inside `.git`), in path order. A link to a folder is not

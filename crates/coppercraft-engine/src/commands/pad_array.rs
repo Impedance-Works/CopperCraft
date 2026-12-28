@@ -37,6 +37,12 @@ struct A {
     first: Option<u64>,
     #[serde(default)]
     angle: f64,
+    /// What every pad shares, as pcb.place.pad takes it.
+    size: Option<Value>,
+    hole: Option<Value>,
+    shape: Option<Value>,
+    layer: Option<Value>,
+    net: Option<Value>,
 }
 
 fn one() -> usize {
@@ -103,15 +109,14 @@ pub fn next_number(b: &pcb::Board, prefix: &str) -> u64 {
 cmd!(PLACE_PAD_ARRAY, "pcb.place.pad_array", "Pad Array", "Place a row, grid or circle of free pads in one step: test points, a connector of loose pads, mounting pads round a hole. Rows: `count` pads from `at`, each `pitch` [dx, dy] on from the last, and with `rows` and `row_pitch` the row repeats. Circle: `count` pads on `radius` round the centre `at`, from angle `from` every `step` degrees (default evenly all round), turned with the circle unless `turn` is false. Pads are named `prefix` plus a number from `first` (default the next free one). Size, hole, shape, layer, net and angle are as pcb.place.pad. Returns the pad `ids` and `names`.", edits: true,
     example: json!({"board": 0, "at": ["5mm", "5mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm", "prefix": "TP", "net": "GND"}),
     run: |s, v| {
-        let a: A = params("pcb.place.pad_array", v.clone())?;
+        let a: A = params("pcb.place.pad_array", v)?;
         let spots = spots(&a)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
         let first = a.first.unwrap_or_else(|| next_number(b, &a.prefix));
         let place = s.command("pcb.place.pad").ok_or_else(|| Error::Refused("pcb.place.pad is missing".into()))?;
-        // What every pad shares, as pcb.place.pad takes it.
         let mut one = json!({"board": a.board});
-        for k in ["size", "hole", "shape", "layer", "net"] {
-            if let Some(x) = v.get(k).filter(|x| !x.is_null()) {
+        for (k, x) in [("size", &a.size), ("hole", &a.hole), ("shape", &a.shape), ("layer", &a.layer), ("net", &a.net)] {
+            if let Some(x) = x {
                 one[k] = x.clone();
             }
         }

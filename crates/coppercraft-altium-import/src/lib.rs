@@ -291,6 +291,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             spent[1] += m.elapsed();
         } else {
             let doc = coppercraft_altium::pcb::PcbDoc::read(&d).map_err(read_err)?;
+            if let Some(e) = pcb::damaged(&name, &doc) {
+                return Err(e);
+            }
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);

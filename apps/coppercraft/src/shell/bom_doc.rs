@@ -6,7 +6,7 @@ use super::bom_table::{Bill, CHECKS, Col, Filter, Line, Look, Status, Table, cou
 use super::prop_rows::arrow_button;
 use super::dialog::{Kept, Part, Popup, Size, button, main_button};
 use super::reports::{VariantPick, variant_choice};
-use super::{DocKind, Shell, bom_export, panels::PART_DOC};
+use super::{DocKind, Page, Shell, bom_export};
 use coppercraft_engine::Session;
 use coppercraft_outjob::BomSettings;
 use egui::{Align, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -14,10 +14,6 @@ use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 use std::collections::HashSet;
 use std::rc::Rc;
-
-/// The BOM tab's index: above the part editor's, below the Layer Stack Managers'.
-pub(super) const BOM_DOC: usize = PART_DOC + PART_DOC / 32;
-const _: () = assert!(BOM_DOC > PART_DOC && BOM_DOC + 1_000_000 < super::stack_doc::STACK_DOC);
 
 /// What a bill was worked out from: the edits, the project, the library and the request.
 type Asked = (u64, u64, usize, String);
@@ -193,12 +189,12 @@ enum Act {
 }
 
 impl Shell {
-    pub(super) fn bom_docs(&self) -> Option<(String, DocKind, usize)> {
-        self.bom.open.then(|| (format!("{} [BOM]", self.session.project.name), DocKind::Pcb, BOM_DOC))
+    pub(super) fn bom_docs(&self) -> Option<(String, DocKind, Page)> {
+        self.bom.open.then(|| (format!("{} [BOM]", self.session.project.name), DocKind::Pcb, Page::Bom))
     }
 
     pub(super) fn bom_is(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| d.index == BOM_DOC)
+        self.docs.get(i).is_some_and(|d| d.page == Page::Bom)
     }
 
     /// Open (or show) the BOM tab, of the board in front when there is one.
@@ -208,7 +204,7 @@ impl Shell {
         }
         self.bom.open = true;
         self.rebuild_docs();
-        if let Some(d) = self.docs.iter().position(|d| d.index == BOM_DOC) {
+        if let Some(d) = self.docs.iter().position(|d| d.page == Page::Bom) {
             self.active = d;
             self.home.active = false;
             self.tool = super::tools::Tool::Select;

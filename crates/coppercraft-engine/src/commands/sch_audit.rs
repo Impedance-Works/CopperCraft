@@ -1,7 +1,7 @@
 //! Schematic Tools menu: find a component, number sheets, the footprint table, the component rule
 //! check, swapping a part for another and resetting unique identifiers.
 
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::{Param, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -104,7 +104,8 @@ fn footprint_now<'a>(s: &'a Session, c: &'a sch::Component) -> &'a str {
 
 cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint (`missing`), leaving out parts marked as not on the board.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.tools.footprint_manager", v)?;
         let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
         let on_board = |d: &str| s.project.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
         let mut rows: Vec<Value> = comps(s).into_iter().map(|(si, id, c)| json!({
@@ -239,7 +240,8 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
 
 cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.tools.component_rule_check", v)?;
         let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
         let mut findings: Vec<Value> = vec![];
         for (si, id, c) in comps(s) {
@@ -353,7 +355,8 @@ pub(super) fn unique_letters(mut n: u64) -> String {
 
 cmd!(RESET_UNIQUE_IDS, "sch.tools.reset_unique_identifiers", "Reset Unique Identifiers", "Give every schematic component a fresh unique id (the link between a schematic part and its board part). Board parts linked by the old id, or by designator, take the new one, so nothing comes unlinked. Use it after copying a project, so the copy does not share ids with the original. Parts of one multi-part component keep sharing one id.", edits: true,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.tools.reset_unique_identifiers", v)?;
         let mut by_designator: std::collections::BTreeMap<String, (String, String)> = Default::default();
         let mut count = 0;
         let ids: Vec<coppercraft_model::Id> = (0..s.project.sheets.iter().map(|sh| sh.items.len()).sum::<usize>()).map(|_| s.project.new_id()).collect();

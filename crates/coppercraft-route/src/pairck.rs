@@ -58,8 +58,9 @@ fn across(a: Point, b: Point, p: Point) -> (f64, f64) {
 /// Warnings for one pair: tracks off the DiffPairsRouting width, coupled runs off its gap, and
 /// vias of one net with no via of the other beside them. Ties under a connector with two pads on
 /// a pair net (USB-C) are not layer changes, and the short stubs into pads are left out.
-pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
-    let w = World::new(board);
+///
+/// Of `w` it asks only the rules, so [`World::rules_only`] will do: make one for all the pairs.
+pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
     let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
     let (np, nn) = (name(pair.pos), name(pair.neg));
     let spots = pads(board, [pair.pos, pair.neg]);
@@ -77,7 +78,7 @@ pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
             _ => continue,
         };
         let Some(l) = w.layer_pos(layer) else { continue };
-        let ((wlo, whi), _) = limits(&w, board, pair, l);
+        let ((wlo, whi), _) = limits(w, board, pair, l);
         if width < wlo - SLACK || width > whi + SLACK {
             *off_width.entry((n, layer, width)).or_default() += len;
         }
@@ -86,7 +87,7 @@ pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
         }
     }
     for ((n, layer, width), len) in off_width {
-        let ((wlo, whi), _) = limits(&w, board, pair, w.layer_pos(layer).unwrap_or(0));
+        let ((wlo, whi), _) = limits(w, board, pair, w.layer_pos(layer).unwrap_or(0));
         let want = if wlo == whi { format!("{:.3} mm", to_mm(wlo)) } else { format!("{:.3} to {:.3} mm", to_mm(wlo), to_mm(whi)) };
         out.push(format!("{} has {:.2} mm of {:.3} mm track on {}; DiffPairsRouting asks {want}", name(n), len / 1e6, to_mm(width), layer_name(board, layer)));
     }
@@ -102,8 +103,8 @@ pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
     for (&(_, layer), ps) in segs.iter().filter(|((k, _), _)| *k == 0) {
         let Some(ns) = segs.get(&(1, layer)) else { continue };
         let l = w.layer_pos(layer).unwrap_or(0);
-        let (_, (glo, ghi)) = limits(&w, board, pair, l);
-        let cap = max_uncoupled(&w, board, pair, l);
+        let (_, (glo, ghi)) = limits(w, board, pair, l);
+        let cap = max_uncoupled(w, board, pair, l);
         limit = match (limit, cap) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -152,7 +153,7 @@ pub fn pair_geometry(board: &Board, pair: &Pair) -> Vec<String> {
         off_gap.extend(wide);
     }
     for ((layer, g), len) in off_gap {
-        let (_, (glo, ghi)) = limits(&w, board, pair, w.layer_pos(layer).unwrap_or(0));
+        let (_, (glo, ghi)) = limits(w, board, pair, w.layer_pos(layer).unwrap_or(0));
         let want = if glo == ghi { format!("{:.3} mm", to_mm(glo)) } else { format!("{:.3} to {:.3} mm", to_mm(glo), to_mm(ghi)) };
         out.push(format!("{np}/{nn} run {:.2} mm side by side at a {:.3} mm gap on {}; DiffPairsRouting asks {want}", len / 1e6, to_mm(g), layer_name(board, layer)));
     }

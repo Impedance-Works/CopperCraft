@@ -161,6 +161,15 @@ fn interactive_partial_keeps_what_fits() {
 }
 
 #[test]
+fn a_line_on_the_keepout_layer_is_named_a_keepout() {
+    let mut s = session();
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::KeepOut, a: p(15.0, 5.0), b: p(15.0, 15.0), width: mm(0.1) } }.into());
+    let r: Value = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "stop", "partial": true})).unwrap();
+    assert_eq!(r["blocked"], json!([format!("keepout {}", id.0)]), "{r}");
+}
+
+#[test]
 fn pads_on_other_nets_are_refused() {
     let mut s = session();
     part(&mut s, "U1", p(15.0, 10.0), 1, 1.0, false);

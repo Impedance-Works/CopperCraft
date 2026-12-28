@@ -73,14 +73,19 @@ impl Session {
         self.path.is_none() && self.dirty && doc(&self.project, id).is_some_and(|d| d.has_work())
     }
 
+    /// A recovery could not read the project's saved file: the empty baseline does not say what it held.
+    pub fn set_document_baseline_unreadable(&mut self, unreadable: bool) {
+        self.document_baseline_unreadable = unreadable;
+    }
+
     /// The project as it was last read or saved: nothing, when no file has it yet. A session that
     /// does not track saves reads it.
     fn saved_project(&self) -> Result<Project> {
         let Some(path) = &self.path else { return Ok(Project::default()) };
-        if let Some(base) = &self.document_baseline {
+        if let Some(base) = self.document_baseline.as_ref().filter(|_| !self.document_baseline_unreadable) {
             return Ok(base.project.clone());
         }
-        let mut p = file::open(path).map_err(|e| Error::Refused(format!("nothing was discarded: {} cannot be read ({e})", path.display())))?;
+        let mut p = file::open(path).map_err(|e| Error::Refused(format!("nothing was discarded: {} cannot be read ({e}). Save to keep what is open here", path.display())))?;
         coppercraft_connect::variants::load(&mut p);
         Ok(p)
     }

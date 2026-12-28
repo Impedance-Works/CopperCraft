@@ -22,6 +22,8 @@ pub(super) mod tests {
         pub ctx: egui::Context,
         pub s: Shell,
         time: f64,
+        /// What the last frame told a screen reader: each label and where it is.
+        pub said: Vec<(String, egui::Rect)>,
     }
 
     impl Rig {
@@ -36,7 +38,7 @@ pub(super) mod tests {
                 s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mm"), "100mm"]})).unwrap();
             }
             s.session.selection.clear();
-            let mut r = Self { ctx, s, time: 0.0 };
+            let mut r = Self { ctx, s, time: 0.0, said: vec![] };
             // Past the start, when the panels have settled.
             for _ in 0..35 {
                 r.frame(vec![]);
@@ -58,6 +60,12 @@ pub(super) mod tests {
                 s.search_window(ui.ctx());
             });
             out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+            self.said = nodes.iter().filter_map(|(_, n)| {
+                let b = n.bounds()?;
+                let at = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+                Some((n.label()?.to_string(), at))
+            }).collect();
         }
 
         pub fn press(&mut self, key: Key) {

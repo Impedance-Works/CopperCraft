@@ -22,7 +22,6 @@ const BOARD: &[u8] = include_bytes!("../assets/brand/splash.jpg");
 const TILE: &[u8] = include_bytes!("../assets/brand/png/logo-168.png");
 /// The name in white, so it takes any tint.
 const NAME: &[u8] = include_bytes!("../assets/brand/png/name.png");
-const LOGO: &[u8] = include_bytes!("../assets/brand/png/logo-128.png");
 #[cfg(not(target_os = "macos"))]
 const ICON: &[u8] = include_bytes!("../assets/brand/png/logo-256.png");
 
@@ -80,11 +79,6 @@ fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
     let img = image::load_from_memory(bytes).expect("bundled art").to_rgba8();
     let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
     ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
-}
-
-/// The 128 px logo and the white name, for the Home page.
-pub fn home_textures(ctx: &egui::Context) -> [TextureHandle; 2] {
-    [texture(ctx, "home-logo", LOGO), texture(ctx, "home-name", NAME)]
 }
 
 /// The window size of an automated run, the same on every machine so shots and `ui:x,y` clicks
@@ -293,6 +287,7 @@ impl Boot {
             inbox,
         };
         if splash {
+            crate::shell::accent::set_dark(crate::shell::prefs::get().dark);
             solidcraft_theme::apply(ctx);
             boot.art = Some(Art::load(ctx));
             boot.phase = Phase::Splash;

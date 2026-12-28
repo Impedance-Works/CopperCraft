@@ -7,6 +7,7 @@ use super::*;
 use crate::routing::on_layer;
 use coppercraft_model::pairs::scoped_pairs;
 use coppercraft_rules::values::MatchedLengths;
+use rayon::prelude::*;
 
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -48,16 +49,17 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
         return vec![];
     }
     let cx = Ctx::flatten(board, &rules);
+    let items = length::NetItems::of(board);
     let pairs = diff_pairs(board);
     let mut out = cx
-        .length_groups(board, &pairs)
+        .length_groups(board, &pairs, &items)
         .into_iter()
         .map(|(rule, pair, list)| {
             let m = matched(rule);
             let by_delay = m.use_delay == Some(true);
             let longest = list.iter().map(|e| e.1).fold(0.0, f64::max);
             let nets = if by_delay {
-                let ps = net_delays(board, list.iter().map(|e| e.0));
+                let ps = length::delays_with(board, list.iter().map(|e| e.0), &cx.copper, &items);
                 let slowest = ps.iter().flatten().map(|d| d.ps).fold(0.0, f64::max);
                 list.iter().enumerate().map(|(i, e)| {
                     let nm_per_ps = ps.as_ref().map_or(0.0, |p| p[i].nm_per_ps());
@@ -222,11 +224,11 @@ impl Run {
     }
 }
 
-fn runs(board: &Board, net: NetId) -> Vec<Run> {
-    board
-        .items
+fn runs(items: &length::NetItems, net: NetId) -> Vec<Run> {
+    items
+        .pieces(net)
         .iter()
-        .filter(|i| i.net == Some(net))
+        .copied()
         .filter_map(|i| match &i.kind {
             pcb::Kind::Track { layer, a, b, width } => Some(Run { id: i.id, layer: *layer, a: *a, b: *b, arc: None, width: *width, len: ((b.x - a.x) as f64).hypot((b.y - a.y) as f64) }),
             pcb::Kind::Arc { layer, arc, width } => Some(Run { id: i.id, layer: *layer, a: arc.centre, b: arc.centre, arc: Some(*arc), width: *width, len: arc.radius as f64 * arc.sweep.abs().to_radians() }),
@@ -241,34 +243,41 @@ fn mm3(v: f64) -> String {
 
 impl<'a> Ctx<'a> {
     pub(crate) fn hispeed(&mut self, board: &Board) {
-        if !of_kind(self.rules, &RuleKind::DiffPairsRouting).is_empty() {
+        let diff = !of_kind(self.rules, &RuleKind::DiffPairsRouting).is_empty();
+        let matched = !of_kind(self.rules, &RuleKind::MatchedLengths).is_empty();
+        let lengths = !of_kind(self.rules, &RuleKind::Length).is_empty();
+        if !(diff || matched || lengths) {
+            return;
+        }
+        let items = length::NetItems::of(board);
+        if diff {
             // Altium: a pair's widths are for its Differential Pairs Routing rule, "and not" for a
             // Width rule. A track that rule gives no width keeps the Width rule's verdict. On a
             // board that defines its pairs, nets only named like one are no pair here.
             let mut judged = HashSet::new();
             for p in &scoped_pairs(board) {
-                self.diff_pair(board, p, &mut judged);
+                self.diff_pair(board, p, &mut judged, &items);
             }
             self.out.retain(|v| v.kind != Kind::Width || !matches!(v.items[..], [ItemRef::Item(id)] if judged.contains(&id)));
         }
-        if !of_kind(self.rules, &RuleKind::MatchedLengths).is_empty() {
-            self.matched_lengths(board, &diff_pairs(board));
+        if matched {
+            self.matched_lengths(board, &diff_pairs(board), &items);
         }
-        if !of_kind(self.rules, &RuleKind::Length).is_empty() {
-            self.net_lengths(board);
+        if lengths {
+            self.net_lengths(board, &items);
         }
     }
 
     /// Each routed net's length against its Length rule's MINLIMIT and MAXLIMIT,
     /// measured as MatchedLengths does. A net with nothing routed has no length to judge.
-    fn net_lengths(&mut self, board: &Board) {
+    fn net_lengths(&mut self, board: &Board, items: &length::NetItems) {
         for n in 0..board.nets.len() {
             let net = NetId(n as u32);
-            let rs = runs(board, net);
+            let rs = runs(items, net);
             let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
             let info = self.run_info(board, longest);
             let Some(rule) = applicable(self.rules, &RuleKind::Length, &info, None) else { continue };
-            let len = length::length_of(board, net);
+            let len = length::length_of_with(board, net, &self.copper, items);
             // unverified key: no corpus sample
             let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
             let name = board.net_name(net).unwrap_or("?");
@@ -290,8 +299,8 @@ impl<'a> Ctx<'a> {
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and
     /// its uncoupled length limit then applies to those layers together.
-    fn diff_pair(&mut self, board: &Board, p: &Pair, judged: &mut HashSet<Id>) {
-        let (pos, neg) = (runs(board, p.pos), runs(board, p.neg));
+    fn diff_pair(&mut self, board: &Board, p: &Pair, judged: &mut HashSet<Id>, items: &length::NetItems) {
+        let (pos, neg) = (runs(items, p.pos), runs(items, p.neg));
         let mut seen = HashSet::new();
         let mut groups: Vec<(&Rule, HashMap<Layer, Coord>)> = vec![];
         for run in pos.iter().chain(&neg) {
@@ -397,17 +406,16 @@ impl<'a> Ctx<'a> {
     /// The routed nets under each MatchedLengths rule: (net, length, middle of its longest run,
     /// that run). A within-pair rule's groups are per pair (the second field names it).
     #[allow(clippy::type_complexity)]
-    fn length_groups<'p>(&self, board: &Board, pairs: &'p [Pair]) -> Vec<(&'a Rule, Option<&'p str>, Vec<(NetId, f64, Point, Id)>)> {
-        let mut groups: Vec<(&Rule, Option<&str>, Vec<(NetId, f64, Point, Id)>)> = vec![];
+    fn length_groups<'p>(&self, board: &Board, pairs: &'p [Pair], items: &length::NetItems) -> Vec<(&'a Rule, Option<&'p str>, Vec<(NetId, f64, Point, Id)>)> {
         let rules = of_kind(self.rules, &RuleKind::MatchedLengths);
-        for n in 0..board.nets.len() {
-            let net = NetId(n as u32);
-            let rs = runs(board, net);
-            let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
+        let per_net: Vec<Vec<(&'a Rule, Option<&'p str>, (NetId, f64, Point, Id))>> = (0..board.nets.len() as u32).into_par_iter().map(NetId).map(|net| {
+            let rs = runs(items, net);
+            let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { return vec![] };
             let info = self.run_info(board, longest);
             let pair = pairs.iter().find(|p| p.pos == net || p.neg == net).map(|p| p.name.as_str());
             let q = InPair { info: &info, pair };
             let mut measured = None;
+            let mut out = vec![];
             // The best within-pair rule (for a net in a pair) and the best group rule, each.
             for within in [true, false] {
                 let key = if within { pair } else { None };
@@ -415,23 +423,27 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let Some(&rule) = rules.iter().find(|r| within_pair(r) == within && r.applies(&q, None)) else { continue };
-                let len = *measured.get_or_insert_with(|| length::length_of(board, net));
-                let entry = (net, len, longest.mid(), longest.id);
-                match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
-                    Some((_, _, list)) => list.push(entry),
-                    None => groups.push((rule, key, vec![entry])),
-                }
+                let len = *measured.get_or_insert_with(|| length::length_of_with(board, net, &self.copper, items));
+                out.push((rule, key, (net, len, longest.mid(), longest.id)));
+            }
+            out
+        }).collect();
+        let mut groups: Vec<(&'a Rule, Option<&'p str>, Vec<(NetId, f64, Point, Id)>)> = vec![];
+        for (rule, key, entry) in per_net.into_iter().flatten() {
+            match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
+                Some((_, _, list)) => list.push(entry),
+                None => groups.push((rule, key, vec![entry])),
             }
         }
         groups
     }
 
     /// Nets under one MatchedLengths rule must be within its tolerance of the longest of them.
-    fn matched_lengths(&mut self, board: &Board, pairs: &[Pair]) {
-        for (rule, pair, list) in self.length_groups(board, pairs) {
+    fn matched_lengths(&mut self, board: &Board, pairs: &[Pair], items: &length::NetItems) {
+        for (rule, pair, list) in self.length_groups(board, pairs, items) {
             let m = matched(rule);
             if m.use_delay == Some(true) {
-                self.matched_delays(board, rule, m.delay_tolerance, pair, &list);
+                self.matched_delays(board, rule, m.delay_tolerance, pair, &list, items);
                 continue;
             }
             let Some(tol) = m.tolerance.map(|t| t.0 as f64) else { continue };
@@ -449,12 +461,12 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`Self::matched_lengths`] for a rule in delay units: `tol` ps of the slowest net.
-    fn matched_delays(&mut self, board: &Board, rule: &Rule, tol: Option<f64>, pair: Option<&str>, list: &[(NetId, f64, Point, Id)]) {
+    fn matched_delays(&mut self, board: &Board, rule: &Rule, tol: Option<f64>, pair: Option<&str>, list: &[(NetId, f64, Point, Id)], items: &length::NetItems) {
         /// Rounding of the tracks' ends to nanometres, ps.
         const SLACK_PS: f64 = 0.001;
         let Some(tol) = tol else { return };
         let tag = label(rule, &format!("{tol}ps"));
-        let ps = match net_delays(board, list.iter().map(|e| e.0)) {
+        let ps = match length::delays_with(board, list.iter().map(|e| e.0), &self.copper, items) {
             Ok(ps) => ps,
             Err(e) => {
                 let message = format!("{tag}: the tolerance is a time, and how fast signals travel on this board is not known, so these nets are not checked: {e}");
@@ -494,6 +506,41 @@ mod tests {
     fn track(b: &mut Board, net: u32, a: Point, e: Point, width: Coord) {
         let id = Id(b.items.len() as u64 + 1);
         b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a, b: e, width } }.into());
+    }
+
+    fn add_item(b: &mut Board, net: u32, kind: pcb::Kind) -> Id {
+        let id = Id(b.items.len() as u64 + 1);
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind }.into());
+        id
+    }
+
+    fn trace(b: &mut Board, net: u32, layer: u8, a: (f64, f64), e: (f64, f64), width: f64) {
+        add_item(b, net, pcb::Kind::Track { layer: Layer::Copper(layer), a: pt(mm(a.0), mm(a.1)), b: pt(mm(e.0), mm(e.1)), width: mm(width) });
+    }
+
+    fn pad_at(b: &mut Board, net: u32, at: (f64, f64)) {
+        add_item(b, net, pcb::Kind::Pad(Pad { name: net.to_string(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+    }
+
+    fn via_at(b: &mut Board, net: u32, at: (f64, f64)) {
+        add_item(b, net, pcb::Kind::Via(Via { at: pt(mm(at.0), mm(at.1)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }));
+    }
+
+    fn slow_runs(board: &Board, net: NetId) -> Vec<Run> {
+        board
+            .items
+            .iter()
+            .filter(|i| i.net == Some(net))
+            .filter_map(|i| match &i.kind {
+                pcb::Kind::Track { layer, a, b, width } => Some(Run { id: i.id, layer: *layer, a: *a, b: *b, arc: None, width: *width, len: ((b.x - a.x) as f64).hypot((b.y - a.y) as f64) }),
+                pcb::Kind::Arc { layer, arc, width } => Some(Run { id: i.id, layer: *layer, a: arc.centre, b: arc.centre, arc: Some(*arc), width: *width, len: arc.radius as f64 * arc.sweep.abs().to_radians() }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn run_key(r: &Run) -> (Id, Layer, Point, Point, Option<coppercraft_geom::Arc>, Coord, f64) {
+        (r.id, r.layer, r.a, r.b, r.arc, r.width, r.len)
     }
 
     fn kinds(b: &Board) -> Vec<Kind> {
@@ -888,5 +935,144 @@ mod tests {
         let w: Vec<_> = v.iter().filter(|v| v.kind == Kind::UncheckedScope).collect();
         assert!(w.len() == 1 && w[0].message.contains("has no Dk: set it with pcb.stackup.layer"), "{w:?}");
         assert!(length_groups(&b)[0].nets[0].target.is_err());
+    }
+
+    #[test]
+    fn grouped_lengths_and_groups_match_the_slow_scan() {
+        use crate::length::tests::{fast_way_of, slow_way_of};
+        type Group = (String, Option<String>, Vec<(NetId, f64, Point, Id)>);
+        let row = |n, kind| pcb::StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let core = || pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: mm(1.5), material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+        let stack = pcb::LayerStack { layers: vec![row(0, pcb::StackKind::Signal), core(), row(1, pcb::StackKind::Signal)] };
+        let mut matched = Rule::new(RuleKind::MatchedLengths, "Bus", 1);
+        matched.set_scope1("All");
+        matched.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.5))), ..Default::default() }));
+        let mut length_rule = Rule::new(RuleKind::Length, "Length", 2);
+        length_rule.set_scope1("All");
+        length_rule.set("MINLIMIT", coppercraft_rules::format_length(mm(14.0)));
+        length_rule.set("MAXLIMIT", coppercraft_rules::format_length(mm(20.0)));
+        let mut b = Board { nets: (0..30).map(|i| Net { name: format!("N{i}") }).collect(), rules: vec![matched.clone(), length_rule], stack, ..Default::default() };
+        for i in 0..30u32 {
+            let y = i as f64 * 20.0;
+            let span = 10.0 + (i % 7) as f64;
+            match i % 4 {
+                0 => {
+                    let mid = span / 2.0;
+                    pad_at(&mut b, i, (0.0, y));
+                    pad_at(&mut b, i, (span, y));
+                    trace(&mut b, i, 0, (0.0, y), (mid, y), 0.2);
+                    via_at(&mut b, i, (mid, y));
+                    trace(&mut b, i, 1, (mid, y), (span, y), 0.2);
+                    via_at(&mut b, i, (span, y));
+                }
+                1 => {
+                    let mid = span / 2.0;
+                    pad_at(&mut b, i, (0.0, y));
+                    pad_at(&mut b, i, (span, y));
+                    pad_at(&mut b, i, (mid, y));
+                    trace(&mut b, i, 0, (0.0, y), (span, y), 0.2);
+                    trace(&mut b, i, 0, (mid, y), (mid, y + 3.0), 0.2);
+                    pad_at(&mut b, i, (mid, y + 3.0));
+                }
+                2 => {
+                    pad_at(&mut b, i, (0.0, y));
+                    pad_at(&mut b, i, (span, y));
+                    trace(&mut b, i, 0, (0.0, y), (0.0, y - 3.0), 0.2);
+                    trace(&mut b, i, 0, (0.0, y - 3.0), (span, y - 3.0), 0.2);
+                    trace(&mut b, i, 0, (span, y - 3.0), (span, y), 0.2);
+                    trace(&mut b, i, 0, (0.0, y), (0.0, y + 3.0), 0.4);
+                    trace(&mut b, i, 0, (0.0, y + 3.0), (span, y + 3.0), 0.4);
+                    trace(&mut b, i, 0, (span, y + 3.0), (span, y), 0.4);
+                }
+                _ => {
+                    pad_at(&mut b, i, (0.0, y));
+                    pad_at(&mut b, i, (span, y));
+                    add_item(&mut b, i, pcb::Kind::Arc { layer: Layer::Copper(0), arc: coppercraft_geom::Arc { centre: pt(mm(span / 2.0), mm(y)), radius: mm(span / 2.0), start: 180.0, sweep: 180.0 }, width: mm(0.2) });
+                }
+            }
+        }
+        let copper = Copper::of(&b);
+        let items = crate::length::NetItems::of(&b);
+        let slow_ways: Vec<_> = (0..b.nets.len()).map(|n| slow_way_of(&b, NetId(n as u32))).collect();
+        let slow_lens: Vec<f64> = slow_ways.iter().map(|w| w.iter().map(|s| s.2).sum()).collect();
+        for n in 0..b.nets.len() {
+            let net = NetId(n as u32);
+            let fast = fast_way_of(&b, net, &copper, &items);
+            assert_eq!(fast, slow_ways[n], "net {net:?}");
+            assert_eq!(net_length(&b, net), slow_lens[n].round() as Coord, "net {net:?}");
+            let fast_runs: Vec<_> = runs(&items, net).iter().map(run_key).collect();
+            let slow_rs: Vec<_> = slow_runs(&b, net).iter().map(run_key).collect();
+            assert_eq!(fast_runs, slow_rs, "net {net:?}");
+        }
+        let rules = effective_rules(&b);
+        let cx = Ctx::flatten(&b, &rules);
+        let pairs = diff_pairs(&b);
+        let ml_rules = of_kind(&rules, &RuleKind::MatchedLengths);
+        let mut slow_groups: Vec<Group> = vec![];
+        for n in 0..b.nets.len() {
+            let net = NetId(n as u32);
+            let rs = slow_runs(&b, net);
+            let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
+            let info = cx.run_info(&b, longest);
+            let pair = pairs.iter().find(|p| p.pos == net || p.neg == net).map(|p| p.name.as_str());
+            let q = InPair { info: &info, pair };
+            let mut measured = None;
+            for within in [true, false] {
+                let key = if within { pair } else { None };
+                if within && key.is_none() {
+                    continue;
+                }
+                let Some(&rule) = ml_rules.iter().find(|r| within_pair(r) == within && r.applies(&q, None)) else { continue };
+                let len = *measured.get_or_insert(slow_lens[n]);
+                let entry = (net, len, longest.mid(), longest.id);
+                let key = key.map(str::to_string);
+                let title = rule.name().to_string();
+                match slow_groups.iter_mut().find(|(r, p, _)| *r == title && *p == key) {
+                    Some((_, _, list)) => list.push(entry),
+                    None => slow_groups.push((title, key, vec![entry])),
+                }
+            }
+        }
+        let fast_groups: Vec<_> = cx.length_groups(&b, &pairs, &items).into_iter().map(|(r, p, l)| (r.name().to_string(), p.map(str::to_string), l)).collect();
+        assert_eq!(fast_groups, slow_groups);
+        let public = length_groups(&b);
+        assert_eq!(public.len(), 1);
+        let slow_max = slow_groups[0].2.iter().map(|e| e.1).fold(0.0, f64::max);
+        assert_eq!(public[0].rule, "Bus");
+        for (entry, net) in slow_groups[0].2.iter().zip(&public[0].nets) {
+            assert_eq!(net.net, entry.0);
+            assert_eq!(net.length, entry.1.round() as Coord);
+            assert_eq!(net.target, Ok::<Coord, String>(slow_max.round() as Coord));
+        }
+        let mut want: Vec<(Kind, String, Point, Vec<ItemRef>)> = vec![];
+        let tol = mm(0.5) as f64;
+        let tag = label(&matched, &mm_str(mm(0.5)));
+        let name = |n: NetId| b.net_name(n).unwrap_or("?").to_string();
+        let Some(&(top, top_len, _, _)) = slow_groups[0].2.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { unreachable!() };
+        for &(net, len, at, id) in &slow_groups[0].2 {
+            if top_len - len > tol + SLACK {
+                let message = format!("{tag}: net {} is {} long, {} shorter than {} ({}); lengthen it to within the tolerance", name(net), mm3(len), mm3(top_len - len), name(top), mm3(top_len));
+                want.push((Kind::MatchedLength, message, at, vec![ItemRef::Item(id)]));
+            }
+        }
+        for n in 0..b.nets.len() {
+            let net = NetId(n as u32);
+            let rs = slow_runs(&b, net);
+            let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { continue };
+            let info = cx.run_info(&b, longest);
+            let Some(rule) = applicable(&rules, &RuleKind::Length, &info, None) else { continue };
+            let len = slow_lens[n];
+            let (min, max) = (rule.length("MINLIMIT").map(|l| l.0 as f64), rule.length("MAXLIMIT").map(|l| l.0 as f64));
+            let msg = match (min, max) {
+                (Some(lo), _) if lo > 0.0 && len + SLACK < lo => Some(format!("net {} is {} long, {} under the {} minimum; lengthen it", name(net), mm3(len), mm3(lo - len), mm3(lo))),
+                (_, Some(hi)) if hi > 0.0 && len > hi + SLACK => Some(format!("net {} is {} long, {} over the {} maximum; shorten it", name(net), mm3(len), mm3(len - hi), mm3(hi))),
+                _ => None,
+            };
+            if let Some(m) = msg {
+                want.push((Kind::NetLength, format!("{}: {m}", label(rule, "")), longest.mid(), vec![ItemRef::Item(longest.id)]));
+            }
+        }
+        let got: Vec<_> = check(&b).into_iter().filter(|v| matches!(v.kind, Kind::MatchedLength | Kind::NetLength)).map(|v| (v.kind, v.message, v.at, v.items)).collect();
+        assert_eq!(got, want);
     }
 }

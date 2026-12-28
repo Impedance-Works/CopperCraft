@@ -262,7 +262,10 @@ impl Shell {
             }
             Target::Component(d) => {
                 params["designators"] = json!([d]);
-                params["footprint"] = params["from"].take();
+                if let Some(o) = params.as_object_mut() {
+                    let from = o.remove("from").unwrap_or_default();
+                    o.insert("footprint".into(), from);
+                }
                 self.engine("sch.tools.footprint_manager.set", params)
             }
             Target::Placed(board, d) => self.engine("pcb.component.set", json!({"board": board, "designator": d, "footprint": params["from"]})),

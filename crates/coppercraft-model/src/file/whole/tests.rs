@@ -199,6 +199,37 @@ fn a_save_touches_no_file_that_stays_the_same() {
     }
 }
 
+#[test]
+fn a_save_removes_old_temporary_files_of_its_own_files() {
+    let p = before();
+    let (dir, to) = saved("whole-temps", &p, "Demo.ccprj");
+    let pid = std::process::id() + 1;
+    let old = format!(".Power.ccsch.tmp{pid}");
+    let fresh = format!(".Power.ccsch.tmp{}", pid + 1);
+    let own = format!(".Power.ccsch.tmp{}", std::process::id());
+    let another = format!(".Other.ccsch.tmp{pid}");
+    let copy = format!(".Power.ccsch.old{pid}");
+    let notes = ".notes.tmp5".to_string();
+    for name in [&old, &fresh, &own, &another, &copy, &notes] {
+        std::fs::write(dir.0.join(name), "leftover").unwrap();
+    }
+    let set = |name: &str, at: std::time::SystemTime| {
+        std::fs::File::options().write(true).open(dir.0.join(name)).unwrap().set_modified(at).unwrap();
+    };
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    for name in [&old, &own, &another, &copy, &notes] {
+        set(name.as_str(), long_ago);
+    }
+    set(&fresh, std::time::SystemTime::now());
+    save(&p, &to).unwrap();
+    assert!(!dir.0.join(&old).exists(), "an old temporary file of a saved document goes");
+    assert!(dir.0.join(&fresh).exists(), "a fresh temporary file stays");
+    assert!(dir.0.join(&own).exists(), "this process's temporary file stays");
+    assert!(dir.0.join(&another).exists(), "a temporary file of another document stays");
+    assert!(dir.0.join(&copy).exists(), "an old copy stays");
+    assert!(dir.0.join(&notes).exists(), "a user's own file stays");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_keeps_its_permissions() {

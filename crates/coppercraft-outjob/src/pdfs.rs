@@ -942,7 +942,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         .layers
         .iter()
         .filter(|l| l.kind != StackKind::Paste)
-        .map(|l| vec![l.name.clone(), kind(l.kind).into(), l.material.clone(), if l.thickness > 0 { fmt_mm(l.thickness) } else { String::new() }, l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default()])
+        .map(|l| vec![l.shown().to_string(), kind(l.kind).into(), l.material.clone(), if l.thickness > 0 { fmt_mm(l.thickness) } else { String::new() }, l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default()])
         .chain(std::iter::once(vec!["Finished".into(), String::new(), String::new(), fmt_mm(b.thickness()), String::new()]))
         .collect();
     Table::new(&header, &rows, &[false, false, false, true, true], 7.5, panel).draw(&mut p, (px, top), y, (0, 0));

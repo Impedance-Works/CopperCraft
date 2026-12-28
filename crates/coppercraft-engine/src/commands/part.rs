@@ -6,7 +6,7 @@ mod symbol;
 mod footprint;
 
 use super::{Len, P};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, Session, params, params_part};
 use coppercraft_model::geom::{Arc, Coord, Point, Rect, mm, pt};
 use coppercraft_model::{Id, Param, pcb, sch};
 use coppercraft_parts::Part;
@@ -112,15 +112,15 @@ fn pad_shape(s: &str) -> Result<pcb::PadShape> {
     })
 }
 
-/// A footprint graphics layer by name: silk (top overlay), courtyard (Mechanical 15) and the rest.
+/// A footprint graphics layer by name: silk (the top silkscreen), courtyard (Mechanical 15) and the rest.
 pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
-        "silk" | "topsilk" | "topoverlay" | "overlay" => pcb::Layer::TopOverlay,
+        "silk" | "topsilk" | "topoverlay" | "overlay" | "topsilkscreen" | "silkscreen" => pcb::Layer::TopOverlay,
         "courtyard" | "mechanical15" | "mech15" => pcb::Layer::COURTYARD,
         "assembly" | "mechanical13" | "mech13" => pcb::Layer::Mechanical(13),
         "top" | "toplayer" | "copper" => pcb::Layer::Copper(0),
         "keepout" => pcb::Layer::KeepOut,
-        "bottomoverlay" | "bottomsilk" => pcb::Layer::BottomOverlay,
+        "bottomoverlay" | "bottomsilk" | "bottomsilkscreen" => pcb::Layer::BottomOverlay,
         l if let Some(n) = l.strip_prefix("mechanical").or_else(|| l.strip_prefix("mech")).and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=32).contains(n)) => pcb::Layer::Mechanical(n),
         l => return Err(Error::Refused(format!("`{l}` is not a footprint layer (use silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout)"))),
     })

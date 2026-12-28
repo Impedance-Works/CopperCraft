@@ -446,6 +446,45 @@ fn recovering_keeps_what_got_a_known_id() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1191: the files changed places in the project since the autosave, as after a git pull: a sheet
+/// added first, the others turned round and one renamed. Each sheet and board here is saved to its
+/// own file all the same, found by its id.
+#[test]
+fn recovering_saves_each_document_to_its_own_file() {
+    for old in [false, true] {
+        let dir = temp("recover-own-file");
+        let (mut a, mut b, file) = two(&dir);
+        for name in ["Two", "Three"] { add(&mut a, name) }
+        run(&mut a, "project.save", json!({}));
+        run(&mut b, "project.open", json!({"path": file}));
+        let id_in = |f: &str| serde_json::from_str::<Value>(std::fs::read_to_string(dir.join(f)).unwrap().lines().next().unwrap()).unwrap()["id"].clone();
+        let files = ["Main.ccsch", "Two.ccsch", "Three.ccsch", "Two.ccpcb", "Three.ccpcb"];
+        let ids = files.map(id_in);
+        for (k, r) in [(0, "R1"), (1, "R2"), (2, "R3")] { part(&mut a, k, r) }
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        add(&mut b, "Theirs");
+        b.project.sheets.reverse();
+        b.project.boards.reverse();
+        run(&mut b, "sch.sheet.set", json!({"sheet": 2, "name": "Zwei"}));
+        run(&mut b, "project.save", json!({}));
+        // A pull gives its files a time of its own: before the autosave, so 0.2.0's says nothing of them.
+        let day = std::time::Duration::from_secs(86400);
+        for f in std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().is_file()) {
+            std::fs::File::options().write(true).open(f.path()).unwrap().set_modified(std::time::SystemTime::now() - day).unwrap();
+        }
+        let mut c = recover(&file);
+        save_recovered(&mut c, &[dir.join("Theirs.ccsch"), dir.join("Theirs.ccpcb")]);
+        assert_eq!(files.map(id_in), ids, "0.2.0: {old}");
+        let mut got = sheets(&open(&file));
+        got.sort();
+        assert_eq!(got, [of("Main", &["R1"]), of("Theirs", &[]), of("Three", &["R3"]), of("Two", &["R2"])], "0.2.0: {old}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// #1191: an unsaved change of the sheets' order is work the files lack.
 #[test]
 fn an_unsaved_order_is_offered_with_the_files_saved_since() {

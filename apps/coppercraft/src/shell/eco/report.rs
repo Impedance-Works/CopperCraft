@@ -28,7 +28,7 @@ pub fn csv(list: &List) -> String {
 
 /// The same by group, for reading.
 pub fn text(title: &str, list: &List, notes: &[String]) -> String {
-    let mut out = format!("Engineering Change Order: {title}\n");
+    let mut out = format!("Review Changes: {title}\n");
     let mut group = "";
     for r in &list.rows {
         let l = &r.line;

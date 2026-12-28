@@ -421,7 +421,7 @@ impl LogView {
 }
 
 impl Shell {
-    /// The Log panel: command results, exports and output jobs, file and agent activity, with
+    /// The Log panel: command results, exports and export sets, file and agent activity, with
     /// time, source and level; filter by level or text, copy what is shown, clear.
     pub(super) fn log_panel(&mut self, ui: &mut egui::Ui) {
         let counts: Vec<usize> = [Sev::Error, Sev::Warning, Sev::Info].iter().map(|&s| self.messages.items.iter().filter(|m| m.dest() == Dest::Log && m.sev == s).count()).collect();

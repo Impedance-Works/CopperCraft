@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cclib;
 pub mod generate;
+pub mod marks;
 pub mod ipc;
 pub mod pintable;
 pub mod multi;
@@ -260,6 +261,10 @@ impl Part {
     /// The kind of part a newcomer filters by, from the designator prefix.
     pub fn category(&self) -> &'static str {
         kind_of_prefix(&self.prefix).name
+    }
+    /// The Type placed instances get, from the `ComponentKind` parameter; Standard when it has none.
+    pub fn part_type(&self) -> coppercraft_model::sch::PartType {
+        self.param(coppercraft_model::pcb::COMPONENT_KIND).and_then(coppercraft_model::sch::PartType::named).unwrap_or_default()
     }
 }
 

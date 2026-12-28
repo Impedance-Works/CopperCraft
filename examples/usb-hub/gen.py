@@ -108,6 +108,7 @@ for des, (p, x, y, rot, value, extra) in AT.items():
         prm["rotation"] = rot
     prm["value"] = value
     cmd("sch.place.part", **prm, **extra)
+cmd("sch.place.part", sheet=0, part="CopperCraft-Logo-M", at=pos(11500, 1900), designator="LOGO1")
 
 # Connectors, ESD arrays and CC resistors.
 for j, d, (p, n), y in ports:
@@ -427,6 +428,7 @@ for n, layer in (("GND", None), ("+3V3", None), ("VBUS", "bottom")):
     cmd("pcb.fanout", **p)
 for layer, n in ((1, "GND"), (2, "+3V3"), (3, "VBUS")):
     cmd("pcb.pour.add", board=0, layer=layer, net=n, points=outline)
+cmd("pcb.component.place", board=0, designator="LOGO1", at=["30mm", "13.4mm"])
 cmd("pcb.designators.tidy", board=0)
 cmd("pcb.place.text", board=0, at=["30mm", "8mm"], text="USB HUB TEST", height="1.5mm")
 cmd("pcb.place.text", board=0, at=["30mm", "5.5mm"], text="90R DIFF / 4 LAYER", height="1mm")

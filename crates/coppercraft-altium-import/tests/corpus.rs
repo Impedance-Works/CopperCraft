@@ -166,6 +166,11 @@ fn pcb_counts_match_the_raw_records() {
         // shows them: the geometry has real webs under the board's own sliver rule, and no
         // report says whether Altium's batch DRC flagged them too.
         let all: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|x| x.kind.severity() == "error").collect();
+        // The exports and the net status count the ratsnest's lines: as many as the rule check finds.
+        let (open, lines) = (all.iter().filter(|x| x.kind == coppercraft_drc::Kind::Unrouted).count(), coppercraft_drc::ratsnest(&b).len());
+        let asked = coppercraft_drc::evaluated_rules(&b).iter().any(|r| r.0 == coppercraft_model::pcb::RuleKind::UnRoutedNet);
+        println!("open connections {lines} by the rule check {open} {}", if open == lines { "pass" } else if asked { "FAIL" } else { "not checked" });
+        assert!(open == lines || !asked, "the rule check and the ratsnest find the same connections open");
         let slivers = all.iter().filter(|x| x.kind == coppercraft_drc::Kind::MaskSliver).count();
         let v: Vec<_> = all.into_iter().filter(|x| x.kind != coppercraft_drc::Kind::MaskSliver || altium_drc(&f).is_some()).collect();
         println!("mask slivers {slivers}");

@@ -209,3 +209,50 @@ fn change_orders_stay_when_altium_is_loaded() {
         s.run("edit.undo", json!({})).unwrap();
     }
 }
+
+/// The import puts a pour mostly inside a larger one before it. A board saved before it did has the
+/// numbers of the file: no change anybody made, and it keeps them, as does an order chosen here.
+#[test]
+fn a_pour_order_from_before_is_no_change() {
+    let b = Bench::new("again-pour-order");
+    let mut s = b.open();
+    for [x0, y0, x1, y1] in [["1mm", "5mm", "40mm", "39mm"], ["20mm", "2mm", "30mm", "15mm"], ["45mm", "5mm", "59mm", "39mm"]] {
+        s.run("pcb.pour.add", json!({"board": 0, "layer": "bottom", "points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]})).unwrap();
+    }
+    s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    b.to_altium(&mut s, true);
+    let file = b.prj.with_file_name("Board.PcbDoc");
+    let mut doc = PcbDoc::read(&file).unwrap();
+    (0..3).for_each(|k| doc.polygons_mut()[k].set("POURINDEX", &k.to_string()));
+    doc.to_compound().write(&file).unwrap();
+    let set = |s: &mut Session, to: Option<[u32; 3]>| {
+        let mut pours: Vec<_> = s.project.boards[0].items.iter_mut().filter_map(|i| if let Kind::Pour(p) = &mut i.kind { Some(p) } else { None }).collect();
+        if let Some(to) = to {
+            pours.iter_mut().zip(to).for_each(|(p, n)| (p.order, p.poured) = (n, 0));
+        }
+        let now = [0, 1, 2].map(|k| pours[k].order);
+        coppercraft_pour::adopt(&mut s.project.boards[0]);
+        now
+    };
+    let (mut fresh, mut old, mut chosen) = (b.open(), b.open(), b.open());
+    assert_eq!(set(&mut fresh, None), [1, 0, 2]);
+    set(&mut old, Some([0, 1, 2]));
+    set(&mut chosen, Some([2, 1, 0]));
+    b.in_altium(|s| {
+        place(s, "R2", "25mm", "20mm");
+        let id = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Pour(_))).nth(1).unwrap().id.0;
+        s.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "rim"})).unwrap();
+    });
+    let numbers: Vec<_> = PcbDoc::read(&file).unwrap().polygons().iter().map(|r| r.get_i64("POURINDEX")).collect();
+    assert_eq!(numbers, [Some(0), Some(1), Some(2)], "the file keeps its own");
+    for (s, here, want) in [(&mut fresh, 0, [1, 0, 2]), (&mut old, 0, [0, 1, 2])] {
+        let r = changes(s);
+        assert_eq!((&r["can_keep"], r["here"].as_array().map(Vec::len), r["theirs"].as_array().map(Vec::len)), (&json!(true), Some(here), Some(2)), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((set(s, None), at(s, "R2")), (want, (25, 20)));
+        let named = s.project.boards[0].items.iter().any(|i| matches!(&i.kind, Kind::Pour(p) if p.name == "rim"));
+        assert!(named);
+    }
+    let r = changes(&mut chosen);
+    assert!(r["here"].as_array().is_some_and(|v| !v.is_empty()), "{r:#}");
+}

@@ -66,6 +66,42 @@ fn another_project_is_replaced_only_with_overwrite() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `convert` keeps the copy of the Altium files as they were read, so a change made there before
+/// the project is first opened is listed by name.
+#[test]
+fn convert_keeps_the_altium_files_as_they_were_read() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-convert-altium-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let cli = |args: &[&str]| cli_in(&dir.join("home"), args);
+    let altium = dir.join("altium");
+    let run = |s: &mut coppercraft_engine::Session, id: &str, v: serde_json::Value| -> serde_json::Value { s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}")) };
+    let mut made = coppercraft_engine::session();
+    run(&mut made, "project.new", json!({"name": "Mine"}));
+    run(&mut made, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut made, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"}));
+    run(&mut made, "export.altium", json!({"dir": &altium}));
+    let source = altium.join("Mine.PrjPcb");
+    let folder = dir.join("converted");
+    let (ok, text) = cli(&["convert", &source.to_string_lossy(), &folder.to_string_lossy()]);
+    assert!(ok, "{text}");
+
+    let mut other = coppercraft_engine::session();
+    run(&mut other, "project.import_altium", json!({"path": &source}));
+    let id = other.project.sheets[0].items.iter().find_map(|i| matches!(i.kind, coppercraft_model::sch::Kind::Component(_)).then_some(i.id)).unwrap();
+    run(&mut other, "edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "1000mil", "dy": 0}));
+    let edited = dir.join("edited");
+    run(&mut other, "export.altium", json!({"dir": &edited}));
+    for f in std::fs::read_dir(&edited).unwrap().flatten() {
+        std::fs::copy(f.path(), altium.join(f.file_name())).unwrap();
+    }
+
+    let converted = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "ccprj")).unwrap();
+    let (ok, text) = cli(&["do", "project.altium_changes", "--open", &converted.to_string_lossy()]);
+    assert!(ok && text.contains(r#""state": "changed""#) && text.contains("R1 moved") && !text.contains("no copy of the files"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `delete_file` moves the sheet's file to the system's own Trash, here one in a home of the test's.
 #[cfg(target_os = "linux")]
 #[test]

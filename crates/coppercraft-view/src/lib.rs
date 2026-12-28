@@ -1,8 +1,11 @@
 //! Drawing the model: schematic sheets and boards, with egui's painter. Colours follow the
 //! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
 
+mod palette;
 mod par;
 mod pick;
+#[cfg(any(test, feature = "test-helpers"))]
+mod scene;
 mod thumb;
 mod track_names;
 mod words;
@@ -11,21 +14,25 @@ mod layers;
 mod board_draw;
 mod find;
 
+pub use palette::{ColorSet, DRAWN_BLUE, USER_COLORS, UserColors, on_board, palette};
+#[cfg(any(test, feature = "test-helpers"))]
+pub use scene::scene;
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, tailed_box, text_mark};
 #[cfg(test)]
 use sheet_draw::{laid_out, symbol_stroke_joins, text_frame, underline};
 use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape, sheet_items, text};
-pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, power_port, sheet_cached};
-pub(crate) use sheet_draw::text_in;
+pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, port, power_port, sheet_cached};
+pub use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
-pub use layers::{board_layers, board_side, default_layer_color, layer_color, layer_name, placed_kind, seen_kind};
+pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind, seen_kind};
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
 use board_draw::{bounds, drill, owners, prim, primitives};
 pub use board_draw::{board, board_cached};
+pub mod budget;
 use find::wire_joints;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
 pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
 
@@ -38,9 +45,9 @@ use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
 use coppercraft_model::{Id, part_text, pcb, sch};
 use coppercraft_render::sch_palette::*;
-use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, pos2, vec2};
 
-/// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
+/// Layers and Display on a schematic: what the sheet shows. Exports and checks do not change.
 pub static SHOW_NO_ERC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Parameter sets (differential pair and rule directives), blankets and compile masks.
 pub static SHOW_DIRECTIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -52,7 +59,7 @@ pub static SHOW_DIFF_PAIRS: std::sync::atomic::AtomicBool = std::sync::atomic::A
 pub static SHOW_PARAMETERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// Whether View Configuration shows items of this kind. A hidden item is not drawn and cannot be
+/// Whether Layers and Display shows items of this kind. A hidden item is not drawn and cannot be
 /// clicked or box-selected.
 pub fn sch_shown(kind: &sch::Kind) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
@@ -110,17 +117,17 @@ pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
 }
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// View Configuration > View Options: net names inside pads, inside vias and along tracks.
+/// Layers and Display > View Options: net names inside pads, inside vias and along tracks.
 /// View > Show Net Names turns all three on or off together.
 pub static SHOW_PAD_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_VIA_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_TRACK_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// View Configuration > 3D Bodies: each footprint body's outline on its mechanical layer.
+/// Layers and Display > 3D Bodies: each footprint body's outline on its mechanical layer.
 pub static SHOW_BODIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Held by a test that turns [`SHOW_BODIES`] off or counts on it being on.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub static BODIES_OFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// View Configuration > Special Strings: footprint strings such as `.Designator` and `.Comment`
+/// Layers and Display > Special Strings: footprint strings such as `.Designator` and `.Comment`
 /// drawn as their values; off shows the strings as typed.
 pub static SHOW_SPECIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -128,7 +135,7 @@ fn show_special() -> bool {
     SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The object kinds of View Configuration's Object Visibility, in its order.
+/// The object kinds of Layers and Display's Object Visibility, in its order.
 pub const OBJECT_KINDS: [&str; 9] = ["Pads", "Vias", "Tracks", "Arcs", "Polygons", "Regions", "Fills", "Texts", "Dimensions"];
 /// How opaque each of [`OBJECT_KINDS`] is drawn on the board, in percent.
 pub static OPACITY: [std::sync::atomic::AtomicU8; 9] = [const { std::sync::atomic::AtomicU8::new(100) }; 9];
@@ -254,7 +261,7 @@ fn glow_text(p: &egui::Painter, xf: &Xf, of: impl FnOnce() -> coppercraft_model:
 
 /// A grip on a selected item `id`, at `at`: point `index` of an item with point grips (a wire,
 /// bus, signal harness, line, polyline, polygon, bezier or blanket), or edge or corner `index`
-/// (in [`Handle::ALL`]) of a box such as a sheet symbol.
+/// (in [`Handle::ALL`]) of a box such as a sheet symbol, or end `index` of a port.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -296,12 +303,19 @@ pub fn grip_frame(kind: &sch::Kind) -> Option<Rect> {
     }
 }
 
-/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, and
-/// on the corners and edges of a box, but not on top of an entry.
+/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, two
+/// at the ends of a port, and on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
-        if let Some(points) = vertex_points(&i.kind) {
+        if let sch::Kind::Port(p) = &i.kind {
+            let handles = if p.vertical { [Handle::Bottom, Handle::Top] } else { [Handle::Left, Handle::Right] };
+            for (handle, at) in handles.into_iter().zip(coppercraft_connect::port_ends(p)) {
+                if let Some(index) = Handle::ALL.iter().position(|(h, _)| *h == handle) {
+                    out.push(Grip { id: i.id.0, index, at });
+                }
+            }
+        } else if let Some(points) = vertex_points(&i.kind) {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
         } else if let Some(r) = grip_frame(&i.kind) {
             let on = commands::edge_points(&i.kind);
@@ -459,17 +473,17 @@ impl SheetGhost {
         Self { sheet, cache }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn len(&self) -> usize {
         self.sheet.items.len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn designators(&self) -> Vec<String> {
         self.sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn items(&self) -> impl Iterator<Item = &sch::Item> {
         self.sheet.items.iter().map(|i| &**i)
     }
@@ -552,13 +566,13 @@ impl LayerLook {
         Self { layer, color, visible, dim: 1.0 }
     }
 
-    /// `color` as strong as `dim`: see-through, and opaque as it would look over the grey `ground`. Tracks,
+    /// `color` as strong as `dim`: see-through, and opaque as it would look over `ground`. Tracks,
     /// pads and text take the second, so where two of them overlap (every corner of a track) the layer
     /// stays one even colour. A pour is one shape, so it can stay see-through and show the layers under it.
-    fn dimmed(color: Color32, dim: f32, ground: u8) -> (Color32, Color32) {
+    fn dimmed(color: Color32, dim: f32, ground: Color32) -> (Color32, Color32) {
         let c = color.gamma_multiply(dim);
-        let rest = f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0;
-        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| v.saturating_add(rest.round() as u8));
+        let rest = |ground: u8| (f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0).round() as u8;
+        let [r, g, b] = [(c.r(), ground.r()), (c.g(), ground.g()), (c.b(), ground.b())].map(|(v, g)| v.saturating_add(rest(g)));
         (c, Color32::from_rgba_premultiplied(r, g, b, color.a()))
     }
 }
@@ -630,6 +644,47 @@ pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape
         Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
     };
     Shape::Vec((0..ends.len()).map(run).collect())
+}
+
+/// The dashes of the line through `pts` (screen points) that `clip` shows. A line is as many dashes
+/// longer as it is zoomed in, so one round the whole board has millions close up. They are counted
+/// from the line's start, on screen or not, so they stay put on it while it is panned.
+pub fn dashes(clip: egui::Rect, pts: &[Pos2], stroke: Stroke, dash: f32, gap: f32) -> Vec<Shape> {
+    let clip = clip.expand(stroke.width);
+    let (dash, period) = (f64::from(dash), f64::from(dash + gap));
+    let (mut out, mut before) = (vec![], 0.0);
+    for l in pts.windows(2) {
+        let (a, along) = (l[0], l[1] - l[0]);
+        let len = f64::from(along.x).hypot(f64::from(along.y));
+        // How far along the line, as parts of it, it enters and leaves the view.
+        let (mut from, mut to) = (0.0f64, 1.0f64);
+        for (at, d, lo, hi) in [(a.x, along.x, clip.left(), clip.right()), (a.y, along.y, clip.top(), clip.bottom())] {
+            let [at, d, lo, hi] = [at, d, lo, hi].map(f64::from);
+            if d != 0.0 {
+                let (s, t) = ((lo - at) / d, (hi - at) / d);
+                (from, to) = (from.max(s.min(t)), to.min(s.max(t)));
+            } else if at < lo || at > hi {
+                to = -1.0;
+            }
+        }
+        if len > 0.0 && from < to {
+            let (from, to) = (before + from * len, before + to * len);
+            let at = |s: f64| {
+                let part = (s - before) / len;
+                pos2((f64::from(a.x) + f64::from(along.x) * part) as f32, (f64::from(a.y) + f64::from(along.y) * part) as f32)
+            };
+            let mut start = (from / period).floor() * period;
+            while start < to {
+                let (s, e) = (start.max(from), (start + dash).min(to));
+                if s < e {
+                    out.push(Shape::line_segment([at(s), at(e)], stroke));
+                }
+                start += period;
+            }
+        }
+        before += len;
+    }
+    out
 }
 
 type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
@@ -775,6 +830,10 @@ pub struct BoardCache {
     prims: Vec<Prim>,
     owners: Vec<Owner>,
     tess: Vec<Option<Tess>>,
+    /// The longer side of each primitive's bounds.
+    across: Vec<Coord>,
+    /// [`budget::heavy`].
+    heavy: bool,
     tree: rstar::RTree<Entry>,
     layers: Vec<(pcb::Layer, Vec<usize>)>,
     /// The board less its cutouts, and every edge of it: the outline's and the openings'.
@@ -826,6 +885,8 @@ impl BoardCache {
             pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
             _ => None,
         });
+        self.across = vec![0; self.prims.len()];
+        self.heavy = budget::heavy(self.prims.iter().zip(&self.tess).map(|((_, k, _), t)| (k, t.as_ref())));
         let entries: Vec<Entry> = self
             .prims
             .iter()
@@ -833,6 +894,7 @@ impl BoardCache {
             .enumerate()
             .filter_map(|(i, ((_, k, _), t))| {
                 let r = bounds(k, t.as_ref());
+                self.across[i] = if r.is_empty() { 0 } else { r.width().max(r.height()) };
                 (!r.is_empty()).then(|| Entry::new(rstar::primitives::Rectangle::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y]), i))
             })
             .collect();
@@ -890,10 +952,6 @@ pub struct Lit<'a> {
     pub rest: f32,
 }
 
-/// The grey a dimmed layer fades into: about what the pours of the other layers add up to, so dimmed
-/// tracks read as faded and not as dark holes in them.
-const DIM_GROUND: u8 = 0x48;
-
 /// How bright the rest is while it is only dimmed.
 pub const DIMMED: f32 = 0.22;
 
@@ -937,13 +995,14 @@ struct Sink {
     /// The fills since the last shape.
     mesh: egui::Mesh,
     clip: egui::Rect,
+    metal: Color32,
+    /// How strongly a pour covers what is under it ([`Palette::pour`]).
+    pour: Option<f32>,
 }
 
 
-/// The colour of what is selected.
 /// What the active variant changes.
 pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
-pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
 
 /// A pin's number beside its line from `a` (body end) to `b`, as a sheet and the symbol editor show it.
 pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point, font: &sch::Font) {
@@ -1018,4 +1077,4 @@ impl BoardGhost {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

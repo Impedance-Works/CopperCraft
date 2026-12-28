@@ -234,7 +234,7 @@ fn parse_layers(v: &Value, b: &pcb::Board) -> Result<Option<Vec<pcb::Layer>>, St
         let name = item.as_str().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
         match name.as_str() {
             "copper" => out.extend(coppercraft_model::copper::layers(b)),
-            "silk" | "overlay" => out.extend([pcb::Layer::TopOverlay, pcb::Layer::BottomOverlay]),
+            "silk" | "silkscreen" | "overlay" => out.extend([pcb::Layer::TopOverlay, pcb::Layer::BottomOverlay]),
             "multi" | "multilayer" => out.push(pcb::Layer::MultiLayer),
             "all" => return Err("name the layers to draw, such as \"copper\" and \"silk\", or leave `layers` out for all but mask and paste".into()),
             n => {

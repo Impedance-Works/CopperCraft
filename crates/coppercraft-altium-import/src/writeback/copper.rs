@@ -2,7 +2,7 @@
 //! ShapeBasedRegions6 has vertices. Free copper, cutouts and keepouts, those of a part, and the
 //! copper of a pour.
 
-use super::{Owner, footprint_layer, set_net};
+use super::{Conv, Owner, footprint_layer, set_net};
 use crate::keepout;
 use coppercraft_altium::pcb::{self as ap, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::Id;
@@ -85,7 +85,7 @@ fn only(b: &Board) -> BTreeMap<Id, u8> {
 /// [`Known::keep_out`] says what a keepout keeps out. `false` when the file has no such layer or
 /// the shape is one a new region cannot say yet: a board cutout with a hole in it, or a keepout
 /// that is on neither copper nor the keepout layer.
-pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
+pub(super) fn add_region(doc: &mut PcbDoc, cv: &Conv, owner: Option<Owner>, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>) -> bool {
     let pl = owner.map(|o| o.c.placement.xf()).unwrap_or_default();
     if kind == RegionKind::BoardCutout {
         let ring: Vec<Point> = polygon.outline.iter().map(|&p| pl.apply(p)).collect();
@@ -98,7 +98,7 @@ pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, p
     }
     let Some(code) = super::shapes::code(kind, layer) else { return false };
     let flip = owner.filter(|o| o.c.bottom()).map(|o| o.flip);
-    let Some(on) = footprint_layer(doc, file, flip, layer) else { return false };
+    let Some(on) = footprint_layer(cv, flip, layer) else { return false };
     push(doc, &on, code, -1, polygon, |p| pl.apply(p), |region| {
         region.set_component(owner.map(|o| o.index));
         region.set_keepout(kind == RegionKind::KeepOut);
@@ -110,8 +110,8 @@ pub(super) fn add_region(doc: &mut PcbDoc, owner: Option<Owner>, layer: Layer, p
 }
 
 /// Write `fill` as the copper of the file's last polygon. The net is the polygon's.
-pub(super) fn add_fill(doc: &mut PcbDoc, layer: Layer, fill: &[Polygon], file: &str) {
-    let Some(on) = footprint_layer(doc, file, None, layer) else { return };
+pub(super) fn add_fill(doc: &mut PcbDoc, cv: &Conv, layer: Layer, fill: &[Polygon]) {
+    let Some(on) = footprint_layer(cv, None, layer) else { return };
     let Some(polygon) = doc.polygons().len().checked_sub(1).and_then(|n| u16::try_from(n).ok()) else { return };
     for (k, piece) in (0..).zip(fill) {
         push(doc, &on, "0", k, piece, |p| p, |region| region.patch(5, &polygon.to_le_bytes()));

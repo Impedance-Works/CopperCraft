@@ -570,6 +570,7 @@ pub fn all() -> Vec<Part> {
     v.push(usb_c_16p());
     v.push(crate::multi::dual_opamp());
     v.extend(crate::devices::all());
+    v.extend(crate::marks::all());
     v
 }
 
@@ -589,14 +590,32 @@ pub const GENERATORS: &[(&str, &str)] = &[
     ("qfp", "pins (multiple of 4), pitch (mm), body (mm square), lead_span (mm, optional), ep ([w, h], optional)"),
 ];
 
+/// The params a quick generator reads, after lowercasing.
+pub fn params_of(generator: &str) -> &'static [&'static str] {
+    match generator.to_ascii_lowercase().as_str() {
+        "soic" => &["pins", "pitch"],
+        "tssop" | "sot23" | "sot-23" | "jst_ph" => &["pins"],
+        "chip" => &["size"],
+        "pin_header" => &["rows", "cols"],
+        "qfn" => &["pins", "pitch", "body", "ep"],
+        "qfp" => &["pins", "pitch", "body", "lead_span", "ep"],
+        "dfn" => &["pins", "pitch", "body_w", "body_h", "ep"],
+        _ => &[],
+    }
+}
+
 /// A footprint from a generator name and its params (see [`GENERATORS`]). The error says what is
 /// wrong and what to send instead.
 pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint, String> {
-    let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    let get = |k: &str| {
+        debug_assert!(params_of(generator).contains(&k), "`{k}` is not in params_of({generator})");
+        p.get(k)
+    };
+    let num = |k: &str| get(k).and_then(|v| v.as_f64());
     let need = |k: &str| num(k).ok_or_else(|| format!("footprint `{generator}` needs `{k}` (a number); params: {}", GENERATORS.iter().find(|g| g.0 == generator).map(|g| g.1).unwrap_or("")));
     let int = |k: &str| need(k).map(|v| v as usize);
     let ep = || -> Result<Option<(f64, f64)>, String> {
-        match p.get("ep") {
+        match get("ep") {
             None | Some(serde_json::Value::Null) => Ok(None),
             Some(v) => match v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()) {
                 Some(a) if a.len() == 2 => Ok(Some((a[0], a[1]))),
@@ -615,7 +634,7 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
         },
         "chip" => {
             // The IPC-7351B chip land from the same size table the standard library uses.
-            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0201 to 2512, such as 0603")?;
+            let size = get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0201 to 2512, such as 0603")?;
             crate::ipc::generate("chip", &serde_json::json!({"size": size}))?.0
         }
         "pin_header" => {

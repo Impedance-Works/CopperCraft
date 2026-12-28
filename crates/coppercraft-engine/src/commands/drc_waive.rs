@@ -6,8 +6,10 @@ use super::board_mut;
 use super::drc_report::item_words;
 use crate::{Command, Error, params};
 use coppercraft_drc::Violation;
+use coppercraft_model::layer_name::shown_in;
 use coppercraft_model::pcb::{Board, BoardOptions, DrcWaiver};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -41,14 +43,15 @@ pub(crate) fn split(b: &Board, found: Vec<Violation>) -> Found {
     if waivers.is_empty() {
         return Found { open: found, ..Default::default() };
     }
-    let mut by_message: HashMap<&str, Vec<usize>> = HashMap::new();
+    // By the message in today's words: one saved before a layer's shown name changed still holds.
+    let mut by_message: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, w) in waivers.iter().enumerate() {
-        by_message.entry(&w.message).or_default().push(i);
+        by_message.entry(shown_in(&w.message)).or_default().push(i);
     }
     let mut used = vec![false; waivers.len()];
     let mut out = Found::default();
     for v in found {
-        let hit = by_message.get(v.message.as_str()).and_then(|list| {
+        let hit = by_message.get(&shown_in(&v.message)).and_then(|list| {
             let items = sorted(v.items.iter().map(|i| i.to_string()).collect());
             list.iter().copied().find(|&i| waivers[i].kind == kind_text(&v) && waivers[i].items == items)
         });
@@ -71,6 +74,17 @@ struct Named {
     #[serde(default)]
     items: Vec<Value>,
     message: String,
+    /// The rest of what pcb.drc says of a violation, so that one can be passed back as it came.
+    #[serde(default, rename = "at")]
+    _at: Option<IgnoredAny>,
+    #[serde(default, rename = "area")]
+    _area: Option<IgnoredAny>,
+    #[serde(default, rename = "objects")]
+    _objects: Option<IgnoredAny>,
+    #[serde(default, rename = "severity")]
+    _severity: Option<IgnoredAny>,
+    #[serde(default, rename = "reason")]
+    _reason: Option<IgnoredAny>,
 }
 
 impl Named {
@@ -82,7 +96,7 @@ impl Named {
 }
 
 fn same(a: &DrcWaiver, b: &DrcWaiver) -> bool {
-    a.kind == b.kind && a.items == b.items && a.message == b.message
+    a.kind == b.kind && a.items == b.items && shown_in(&a.message) == shown_in(&b.message)
 }
 
 cmd!(PCB_DRC_WAIVE, "pcb.drc.waive", "Waive Violation", "Accept one design rule violation, with the reason. Pass `violation` as pcb.drc returned it (its `kind`, `items` and `message`). pcb.drc then lists it under `waived` with the reason and no longer counts it. The waiver is saved with the board and holds only for this violation as it was measured: if the objects or the distance change, the violation is reported again. Fix the board or the rule when you can; waive only what the board's fab or datasheet allows.", edits: true,

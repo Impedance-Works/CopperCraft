@@ -11,6 +11,7 @@ use crate::altium_rest::rest;
 use crate::altium_names;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
+use coppercraft_pour::{adopt, inner_first, pour_ids};
 use coppercraft_altium_import::{ISLANDS_REV, OWN_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
@@ -419,6 +420,40 @@ fn give_own(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// A board imported before inner pours were put first ([`inner_first`]) has the pour order of the
+/// file, as has one where somebody chose that again. That is no change made here or in Altium, so
+/// the imports made now get the order of ours.
+fn keep_pour_order(ours: &Board, base: &mut Board, theirs: Option<&mut Board>) {
+    let orders = |b: &Board| -> HashMap<Id, u32> { b.items.iter().filter_map(|i| if let pcb::Kind::Pour(p) = &i.kind { Some((i.id, p.order)) } else { None }).collect() };
+    let (have, read) = (orders(ours), orders(base));
+    if read.iter().all(|(id, n)| have.get(id).is_none_or(|h| h == n)) {
+        return;
+    }
+    let give = |b: &mut Board| for i in &mut b.items {
+        let n = have.get(&i.id).copied();
+        if let (Some(n), pcb::Kind::Pour(p)) = (n, &mut i.kind) {
+            // Without the hash, which has the order in it, for `adopt` to make again.
+            (p.order, p.poured) = (n, 0);
+        }
+    };
+    // Those of each layer in turn, without the ones deleted here.
+    let fill = |b: &Board| {
+        let mut v: Vec<(String, Id)> = pour_ids(b).into_iter().filter(|id| have.contains_key(id)).filter_map(|id| b.items.iter().find_map(|i| if let pcb::Kind::Pour(p) = &i.kind { (i.id == id).then(|| (format!("{:?}", p.layer), id)) } else { None })).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    let mut now = base.clone();
+    now.items.retain(|i| !matches!(i.kind, pcb::Kind::Pour(_)) || have.contains_key(&i.id));
+    give(&mut now);
+    if !inner_first(&mut now) || fill(&now) != fill(base) {
+        return;
+    }
+    for b in theirs.into_iter().filter(|t| orders(t) == read).chain([base]) {
+        give(b);
+        adopt(b);
+    }
+}
+
 /// Give the boards of `ours` the pad, polygon and differential pair classes their files had, where
 /// it has none of a kind: it was imported before those were read, as no command here deletes one.
 /// Their members follow what was renamed or deleted here since.
@@ -590,6 +625,12 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     origins.give(&mut ours);
     ours.next_id = next;
     trip_of_rules(&mut base, &mut ours, &theirs);
+    for b in &mut base.boards {
+        if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
+            let there = theirs.boards.iter_mut().find(|x| x.id == like.id);
+            keep_pour_order(like, b, there.map(|x| &mut **x));
+        }
+    }
     for b in base.boards.iter_mut().chain(&mut theirs.boards) {
         if let Some(like) = ours.boards.iter().find(|x| x.id == b.id) {
             one_rule_order(b, like);

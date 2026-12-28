@@ -466,7 +466,7 @@ impl Shell {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let t = Tokens::get();
-                if picture(ui, wide, t.control_fill, "Symbol", "Double-click to edit the symbol", |painter, r| symbol(painter, r, &p.part.symbol, p.symbol, t.accent)) {
+                if picture(ui, wide, t.control_fill, "Symbol", "Double-click to edit the symbol", |painter, r| symbol(painter, r, &p.part.symbol, p.symbol, crate::shell::accent::DRAWN_BLUE)) {
                     *act = Some(Do::Edit(id.clone()));
                 }
                 let name = if p.part.footprint.name.is_empty() { "No footprint" } else { &p.part.footprint.name };

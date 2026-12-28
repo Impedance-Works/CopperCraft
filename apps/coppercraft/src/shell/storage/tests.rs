@@ -116,10 +116,10 @@ fn the_history_is_one_list_newest_first_by_kind_and_by_words() {
     (undone.id, undone.undone, undone.direction) = (300_000_000, true, Direction::ToSchematic);
     let all = rows(Some(&h), &[order, undone], jiff::civil::date(2026, 12, 19));
     // The release stands for the revision it made; an order of a revision's second is under it.
-    assert_eq!(all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["v1", "c2", "ECO 2", "ECO 1", "c1"]);
+    assert_eq!(all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["v1", "c2", "#2", "#1", "c1"]);
     assert_eq!((all[0].what.as_str(), all[2].size.as_str(), all[2].undone), ("v1, First order", "Undone", true));
     let of = |kind, find: &str| all.iter().filter(|r| shown(r, kind, find)).map(|r| r.id.as_str()).collect::<Vec<_>>();
-    assert_eq!(of(Kind::Order, ""), ["ECO 2", "ECO 1"]);
+    assert_eq!(of(Kind::Order, ""), ["#2", "#1"]);
     assert_eq!(of(Kind::Revision, ""), ["c2", "c1"]);
     assert_eq!(of(Kind::Release, ""), ["v1"]);
     assert_eq!(of(Kind::All, "BIGGER ana"), ["c2"]);
@@ -137,7 +137,7 @@ fn the_panel_lists_everything_and_shows_what_is_picked() {
             assert!(has(&texts, part), "{part} at {size}: {texts:?}");
         }
         // The newest is the change order made after the last revision.
-        assert!(has(&texts, "ECO 3: Schematic to"), "{texts:?}");
+        assert!(has(&texts, "Change Order 3: Schematic to"), "{texts:?}");
         assert!(texts.iter().any(|t| t.0 == "3k3"), "{texts:?}");
         assert!(texts.iter().all(|t| t.1.right() <= size.x + 1.0), "nothing is past the edge at {size}: {:?}", texts.iter().filter(|t| t.1.right() > size.x + 1.0).collect::<Vec<_>>());
         click(&ctx, &mut s, size, &texts, "Bigger resistor");
@@ -180,7 +180,7 @@ fn a_change_order_exports_as_csv_and_text() {
     let csv = detail::export(1, order, false);
     assert!(csv.starts_with("Action,Affected Object,From,To\r\n") && csv.lines().count() == order.changes.len() + 1, "{csv}");
     let text = detail::export(1, order, true);
-    assert!(text.starts_with("ECO 1: Schematic to ") && text.contains("Add Components"), "{text}");
+    assert!(text.starts_with("Change Order 1: Schematic to ") && text.contains("Add Components"), "{text}");
 }
 
 #[test]
@@ -208,6 +208,7 @@ fn a_folder_without_git_says_so_and_still_lists_change_orders() {
         return; // The temporary folder is itself in a repository here.
     }
     let texts = settle(&ctx, &mut s, WIDE);
+    assert!(has(&texts, "This project has no history yet.") && !has(&texts, "not in a git repository"), "{texts:?}");
     assert!(has(&texts, "Start version control") && has(&texts, "Schematic to") && !has(&texts, "Save revision"), "{texts:?}");
     click(&ctx, &mut s, WIDE, &texts, "Start version control");
     let texts = settle(&ctx, &mut s, WIDE);

@@ -2,64 +2,14 @@
 
 use super::*;
 
-/// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the default.
+/// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the colour set's.
 pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
-    if crate::shell::prefs::layer_colors_changed()
-        && let Some(c) = crate::shell::prefs::layer_color(&layer_name(l, copper))
-    {
-        return rgb(c);
-    }
-    default_layer_color(l, copper)
+    USER_COLORS.get().and_then(|user| (user.layer_color)(&|| layer_name(l, copper))).map_or_else(|| palette().layer(l, copper), rgb)
 }
 
-/// Altium's default layer colours. Copper `n` between top and bottom is Mid-Layer `n`.
-pub fn default_layer_color(l: pcb::Layer, copper: usize) -> Color32 {
-    use pcb::Layer::*;
-    const MID: [u32; 8] = [0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF, 0x00FFFF, 0x800080, 0xFF00FF, 0x808000];
-    const PLANE: [u32; 4] = [0x008000, 0x800000, 0x808000, 0x008080];
-    const MECH: [u32; 16] = [
-        0xFF00FF, 0x800080, 0x008000, 0x808000, 0xFF6600, 0x0080FF, 0x00FF80, 0xFFAAFF, 0xB0B000, 0x80FFFF, 0x6699FF, 0xFF9999, 0xCC66FF, 0x99FF66, 0x00CCCC, 0xFFCC66,
-    ];
-    let pick = |t: &[u32], n: u8| rgb(t[(n.max(1) as usize - 1) % t.len()]);
-    match l {
-        Copper(0) => rgb(0xFF0000),
-        Copper(n) if n as usize + 1 >= copper => rgb(0x0000FF),
-        Copper(n) => pick(&MID, n),
-        Plane(n) => pick(&PLANE, n + 1),
-        Mechanical(n) => pick(&MECH, n),
-        TopOverlay => rgb(0xFFFF00),
-        BottomOverlay => rgb(0x808000),
-        TopPaste => rgb(0x808080),
-        BottomPaste => rgb(0x800000),
-        TopSolder => rgb(0x800080),
-        BottomSolder => rgb(0xFF00FF),
-        KeepOut => rgb(0xFF00FF),
-        DrillGuide => rgb(0x800000),
-        DrillDrawing => rgb(0xFF002A),
-        MultiLayer => rgb(0xC0C0C0),
-    }
-}
-
-/// Altium's default name for a layer on a board with `copper` copper layers.
+/// The name of a layer on a board with `copper` copper layers.
 pub fn layer_name(l: pcb::Layer, copper: usize) -> String {
-    use pcb::Layer::*;
-    match l {
-        Copper(0) => "Top Layer".into(),
-        Copper(n) if n as usize + 1 >= copper => "Bottom Layer".into(),
-        Copper(n) => format!("Mid-Layer {n}"),
-        Plane(n) => format!("Internal Plane {}", n + 1),
-        Mechanical(n) => format!("Mechanical {n}"),
-        TopOverlay => "Top Overlay".into(),
-        BottomOverlay => "Bottom Overlay".into(),
-        TopPaste => "Top Paste".into(),
-        BottomPaste => "Bottom Paste".into(),
-        TopSolder => "Top Solder".into(),
-        BottomSolder => "Bottom Solder".into(),
-        KeepOut => "Keep-Out Layer".into(),
-        DrillGuide => "Drill Guide".into(),
-        DrillDrawing => "Drill Drawing".into(),
-        MultiLayer => "Multi-Layer".into(),
-    }
+    l.title(copper)
 }
 
 /// The board's layer tabs in Altium's order with their names: copper and planes in stack order
@@ -107,47 +57,15 @@ pub fn seen_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
 pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -> pcb::Kind {
-    let pl = c.placement.xf();
-    let mut k = k.clone();
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
-    match &mut k {
-        pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
-        pcb::Kind::Arc { layer, arc, .. } => {
-            *layer = side(*layer);
-            let s = pl.apply(arc.start_point());
-            arc.centre = pl.apply(arc.centre);
-            arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
-            if pl.mirror {
-                arc.sweep = -arc.sweep;
-            }
-        }
-        pcb::Kind::Pad(pad) => {
-            pad.layer = side(pad.layer);
-            pad.at = pl.apply(pad.at);
-            pad.angle = pl.angle(pad.angle);
-        }
-        pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-        pcb::Kind::Text(t) => {
-            *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
-            if special {
-                t.text = part_text::special(c, &t.text);
-            }
-        }
-        pcb::Kind::Region { layer, polygon, .. } => {
-            *layer = side(*layer);
-            polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
-        }
-        pcb::Kind::Fill { layer, a, b, angle } => {
-            *layer = side(*layer);
-            shape::place_fill(a, b, angle, &pl);
-        }
-        pcb::Kind::Pour(_) => {}
-        pcb::Kind::Dimension(d) => {
-            d.layer = side(d.layer);
-            d.transform(&pl);
+    let mut out = coppercraft_render::placed_kind(c, k, flip);
+    if let (pcb::Kind::Text(t), pcb::Kind::Text(own)) = (&mut out, k) {
+        if special {
+            t.text = part_text::special(c, &own.text);
+        } else {
+            t.text.clone_from(&own.text);
         }
     }
-    k
+    out
 }
 
 pub(super) fn bottom_side(l: pcb::Layer) -> bool {

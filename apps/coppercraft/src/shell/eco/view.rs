@@ -28,7 +28,7 @@ pub(super) fn show(e: &mut Eco, ctx: &egui::Context) -> Act {
     let mut act = Act::default();
     let mut typing = false;
     let subtitle = e.subtitle.clone();
-    let shown = Popup { id: "eco", title: "Engineering Change Order", subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, part| {
+    let shown = Popup { id: "eco", title: "Review Changes", subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, part| {
         ui.style_mut().override_font_id = Some(FontId::proportional(TEXT));
         match part {
             Part::Body => body(e, ui, &mut act, &mut typing),
@@ -226,7 +226,7 @@ fn tick_box(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     ui.painter().rect(at, 4, if full { t.accent } else { t.field }, Stroke::new(1.0, if full { t.accent } else { edge }), egui::StrokeKind::Inside);
     let line: &[(f32, f32)] = if mixed { &[(4.0, 8.0), (12.0, 8.0)] } else if *on { &[(3.5, 8.0), (6.8, 11.5), (12.5, 4.5)] } else { &[] };
     if !line.is_empty() {
-        ui.painter().line(line.iter().map(|&(x, y)| at.min + vec2(x, y)).collect(), Stroke::new(1.8, Color32::WHITE));
+        ui.painter().line(line.iter().map(|&(x, y)| at.min + vec2(x, y)).collect(), Stroke::new(1.8, t.on_accent));
     }
     let clicked = r.clicked();
     if clicked { *on = !*on }
@@ -319,7 +319,7 @@ fn buttons(e: &Eco, ui: &mut Ui, act: &mut Act) {
     act.execute = main_button(ui, &execute, e.can_execute()).clicked();
     act.validate = ui.add_enabled_ui(e.can_validate(), |ui| button(ui, "Validate Changes")).inner.on_hover_text("Try the ticked changes on a copy of the design and mark each one that can be made").clicked();
     act.report = ui.add_enabled_ui(!e.list.rows.is_empty(), |ui| button(ui, "Report Changes...")).inner.on_hover_text("Write this list to a CSV or text file").clicked();
-    act.history = button(ui, "View All ECOs").on_hover_text("Every change order made in this project, in Storage Manager").clicked();
+    act.history = button(ui, "View All Change Orders").on_hover_text("Every change order made in this project, in History").clicked();
 }
 
 fn status(e: &Eco, ui: &mut Ui) {

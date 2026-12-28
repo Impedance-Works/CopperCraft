@@ -4,12 +4,12 @@
 //! and only the active document keeps a tab of its own.
 
 use super::footprint_tools::save::Then;
-use super::{Doc, DocKey, DocKind, Shell, doc_windows, icons, panels::PART_DOC, popout, tools};
+use super::{Doc, DocKey, DocKind, Page, Shell, doc_windows, icons, popout, tools};
 use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
 
 /// The document types, by icon name (see [`icons::doc`]), with their grouped tab label.
-const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Output Job"), ("gerber", "Gerber"), ("drc", "DRC Report")];
+const TYPES: [(&str, &str); 9] = [("schematic", "Schematic"), ("pcb", "PCB"), ("panel", "Panel"), ("symbol", "Symbol"), ("footprint", "Footprint"), ("bom", "Bill of Materials"), ("outjob", "Export Set"), ("gerber", "Gerber"), ("drc", "DRC Report")];
 
 /// What a click on the tabs asked for, done after they are drawn.
 pub(super) enum Act {
@@ -151,58 +151,42 @@ fn icon_of(ty: &str) -> &str {
 }
 
 impl Shell {
-    pub(super) fn doc_key(&self, kind: DocKind, index: usize) -> Option<DocKey> {
-        if index >= super::outjob_doc::OUTJOB_DOC {
-            return super::outjob_doc::oj_path(index).map(DocKey::OutputJob);
+    pub(super) fn doc_key(&self, kind: DocKind, page: Page) -> Option<DocKey> {
+        match page {
+            Page::Design(i) => self.pn_doc_id(kind, i).map(|id| DocKey::Design(kind, id)),
+            Page::Part(i) => self.session.editing.get(i).map(|p| DocKey::Part(kind, p.id.clone())),
+            Page::Bom => Some(DocKey::Bom),
+            Page::Stack(i) => self.pn.stacks.get(i).map(|&id| DocKey::Stack(id)),
+            Page::Report(i) => {
+                let report = self.check_reports.get(i)?;
+                Some(if report.erc { DocKey::Erc } else { DocKey::Drc(report.board_id) })
+            }
+            Page::Gerber(_) => self.gv.gv_path(page).map(DocKey::Gerber),
+            Page::OutputJob(_) => self.oj.oj_path(page).map(DocKey::OutputJob),
         }
-        if index >= super::gerber_doc::GERBER_DOC {
-            return super::gerber_doc::gv_path(index).map(DocKey::Gerber);
-        }
-        if index >= super::drc_doc::DRC_DOC {
-            let report = self.check_reports.get(index - super::drc_doc::DRC_DOC)?;
-            return Some(if report.erc { DocKey::Erc } else { DocKey::Drc(report.board_id) });
-        }
-        if index >= super::stack_doc::STACK_DOC {
-            return self.pn.stacks.get(index - super::stack_doc::STACK_DOC).map(|&id| DocKey::Stack(id));
-        }
-        if index >= super::bom_doc::BOM_DOC {
-            return Some(DocKey::Bom);
-        }
-        if index >= PART_DOC {
-            return self.session.editing.get(index - PART_DOC).map(|p| DocKey::Part(kind, p.id.clone()));
-        }
-        self.pn_doc_id(kind, index).map(|id| DocKey::Design(kind, id))
     }
 
     /// The document type of the tab at `i` (a key of [`TYPES`]).
     fn dt_type(&self, i: usize) -> &'static str {
         let d = &self.docs[i];
-        if self.oj_is(i) {
-            return "outjob";
-        }
-        if self.dr_is(i) {
-            return "drc";
-        }
-        if self.gv_is(i) {
-            return "gerber";
-        }
-        if self.st_is(i) {
-            return "pcb";
-        }
-        if self.bom_is(i) {
-            return "bom";
-        }
-        match (d.kind, d.index >= PART_DOC) {
-            (DocKind::Schematic, true) => "symbol",
-            (DocKind::Pcb, true) => "footprint",
-            (DocKind::Schematic, false) => "schematic",
-            (DocKind::Pcb, false) => {
-                if self.session.project.boards.get(d.index).is_some_and(|b| !b.arrays.is_empty()) {
-                    "panel"
-                } else {
-                    "pcb"
+        let other = if d.kind == DocKind::Schematic { "symbol" } else { "footprint" };
+        match d.page {
+            Page::OutputJob(_) => if self.oj_is(i) { "outjob" } else { other },
+            Page::Report(_) => if self.dr_is(i) { "drc" } else { other },
+            Page::Gerber(_) => if self.gv_is(i) { "gerber" } else { other },
+            Page::Stack(_) => if self.st_is(i) { "pcb" } else { other },
+            Page::Bom => if self.bom_is(i) { "bom" } else { other },
+            Page::Part(_) => other,
+            Page::Design(_) => match d.kind {
+                DocKind::Schematic => "schematic",
+                DocKind::Pcb => {
+                    if d.board().and_then(|i| self.session.project.boards.get(i)).is_some_and(|b| !b.arrays.is_empty()) {
+                        "panel"
+                    } else {
+                        "pcb"
+                    }
                 }
-            }
+            },
         }
     }
 
@@ -215,19 +199,18 @@ impl Shell {
         }
     }
 
-    pub(super) fn document_changed(&self, kind: DocKind, index: usize) -> bool {
-        if let Some(b) = self.st_board_of(index) {
-            return self.document_changes.boards.get(b).copied().unwrap_or(false);
-        }
-        if index >= PART_DOC {
-            return self.document_changes.parts.get(index - PART_DOC).is_some_and(|&(symbol, footprint)| {
+    pub(super) fn document_changed(&self, kind: DocKind, page: Page) -> bool {
+        match page {
+            Page::Stack(_) => self.st_board_of(page).and_then(|b| self.document_changes.boards.get(b)).copied().unwrap_or(false),
+            Page::Part(i) => self.document_changes.parts.get(i).is_some_and(|&(symbol, footprint)| {
                 if kind == DocKind::Schematic { symbol } else { footprint }
-            });
+            }),
+            Page::Design(i) => match kind {
+                DocKind::Schematic => self.document_changes.sheets.get(i),
+                DocKind::Pcb => self.document_changes.boards.get(i),
+            }.copied().unwrap_or(false),
+            Page::Bom | Page::Report(_) | Page::Gerber(_) | Page::OutputJob(_) => false,
         }
-        match kind {
-            DocKind::Schematic => self.document_changes.sheets.get(index),
-            DocKind::Pcb => self.document_changes.boards.get(index),
-        }.copied().unwrap_or(false)
     }
 
     /// The strip of document tabs above the editor; the tabs stand on its bottom edge.
@@ -242,7 +225,7 @@ impl Shell {
         let i = i.unwrap_or(self.active);
         match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i) || self.bom_is(i)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
-            (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
+            (Some(DocKind::Pcb), false) => crate::view::palette().workspace(),
             _ => solidcraft_theme::Tokens::get().file_background,
         }
     }
@@ -259,7 +242,7 @@ impl Shell {
         // Each tab is its padding, icon, name and close button.
         let font = egui::TextStyle::Button.resolve(ui.style());
         let labels: Vec<_> = self.docs.iter().map(|doc| {
-            if self.document_changed(doc.kind, doc.index) { format!("{} *", doc.name) } else { doc.name.clone() }
+            if self.document_changed(doc.kind, doc.page) { format!("{} *", doc.name) } else { doc.name.clone() }
         }).collect();
         let width: f32 = here.iter().map(|&i| &labels[i]).map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
         let count = types.len();
@@ -292,7 +275,7 @@ impl Shell {
                     if of.is_empty() {
                         continue;
                     }
-                    let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].index));
+                    let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].page));
                     let marker = if dirty { " *" } else { "" };
                     // Room at the end of the name for the arrow, which is drawn: the font may have no such letter.
                     let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, true);
@@ -453,8 +436,8 @@ impl Shell {
     }
 
     pub(super) fn dt_is_dirty(&self, doc: &Doc) -> bool {
-        self.document_changed(doc.kind, doc.index)
-            || matches!(&doc.key, DocKey::Part(_, part) if self.closed_part_tabs.iter().any(|(id, kind)| id == part && self.document_changed(*kind, doc.index)))
+        self.document_changed(doc.kind, doc.page)
+            || matches!(&doc.key, DocKey::Part(_, part) if self.closed_part_tabs.iter().any(|(id, kind)| id == part && self.document_changed(*kind, doc.page)))
     }
 
     pub(super) fn dt_need_save(&mut self, keys: &[DocKey]) -> bool {
@@ -504,7 +487,7 @@ impl Shell {
     /// Close the tab at `i`; a sheet or board stays in the project, a part closes its editor.
     fn dt_close(&mut self, i: usize) {
         let Some(d) = self.docs.get(i) else { return };
-        let (kind, index) = (d.kind, d.index);
+        let (kind, page) = (d.kind, d.page);
         if self.oj_is(i) {
             self.oj_close(i);
         } else if self.gv_is(i) {
@@ -515,19 +498,23 @@ impl Shell {
             self.st_close(i);
         } else if self.bom_is(i) {
             self.bom_close();
-        } else if index >= PART_DOC {
-            if let Some(part) = self.session.editing.get(index - PART_DOC) {
-                let id = part.id.clone();
-                if self.docs.iter().any(|doc| doc.index == index && doc.kind != kind) {
-                    self.closed_part_tabs.push((id, kind));
-                    self.rebuild_docs();
-                } else {
-                    self.closed_part_tabs.retain(|(part, _)| part != &id);
-                    self.engine("part.close", json!({"part": id}));
-                }
-            }
         } else {
-            self.pn_close_doc(kind, index);
+            match page {
+                Page::Design(index) => self.pn_close_doc(kind, index),
+                Page::Part(index) => {
+                    if let Some(part) = self.session.editing.get(index) {
+                        let id = part.id.clone();
+                        if self.docs.iter().any(|doc| doc.page == page && doc.kind != kind) {
+                            self.closed_part_tabs.push((id, kind));
+                            self.rebuild_docs();
+                        } else {
+                            self.closed_part_tabs.retain(|(part, _)| part != &id);
+                            self.engine("part.close", json!({"part": id}));
+                        }
+                    }
+                }
+                Page::Bom | Page::Stack(_) | Page::Report(_) | Page::Gerber(_) | Page::OutputJob(_) => {}
+            }
         }
         if self.pn_none_open() {
             self.home_show();
@@ -567,25 +554,25 @@ mod tests {
     fn moving_a_tab_preserves_the_active_document_and_view_across_rebuilds() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.engine("sch.sheet.add", json!({"name": "Second"})).unwrap();
-        let from = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic && doc.index == 1).unwrap();
+        let from = shell.docs.iter().position(|doc| doc.sheet() == Some(1)).unwrap();
         shell.active = from;
         shell.docs[from].zoom = 0.42;
         shell.dt_move(from, 0, false);
         shell.rebuild_docs();
         assert_eq!(shell.active, 0);
-        assert_eq!(shell.docs[0].index, 1);
+        assert_eq!(shell.docs[0].page, Page::Design(1));
         assert_eq!(shell.docs[0].zoom, 0.42);
         shell.dt_move(1, 0, false);
         assert_eq!(shell.active, 1);
-        assert_eq!(shell.docs[1].index, 1);
+        assert_eq!(shell.docs[1].page, Page::Design(1));
     }
 
     #[test]
     fn confirmation_never_closes_the_document_that_replaced_a_removed_tab() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.engine("sch.sheet.add", json!({"name": "Second"})).unwrap();
-        let original = shell.doc_key(DocKind::Schematic, 0).unwrap();
-        let remaining = shell.doc_key(DocKind::Schematic, 1).unwrap();
+        let original = shell.doc_key(DocKind::Schematic, Page::Design(0)).unwrap();
+        let remaining = shell.doc_key(DocKind::Schematic, Page::Design(1)).unwrap();
         shell.session.project.sheets.remove(0);
         shell.rebuild_docs();
         shell.dt_finish_close(vec![original]);

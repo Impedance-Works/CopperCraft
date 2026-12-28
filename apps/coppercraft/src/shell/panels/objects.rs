@@ -5,7 +5,7 @@
 use crate::shell::dialog::{Part, Popup, Size, button, main_button, take_enter};
 use super::len_text;
 use crate::shell::bom_table::{self, Bill};
-use crate::shell::{DocKind, Shell};
+use crate::shell::Shell;
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::Rect as GRect;
@@ -141,7 +141,7 @@ impl Shell {
         let s = self.pn.similar.as_ref()?;
         let sheets: Option<Vec<usize>> = match s.scope {
             0 => None,
-            1 => Some(self.docs.iter().filter(|d| d.kind == DocKind::Schematic).map(|d| d.index).collect()),
+            1 => Some(self.docs.iter().filter_map(|d| d.sheet()).collect()),
             _ => Some((0..self.session.project.sheets.len()).collect()),
         };
         Some(json!({"item": s.item, "same": s.same, "different": s.different, "select": select, "add": !s.clear, "sheets": sheets}))
@@ -295,24 +295,23 @@ impl Shell {
             s.count = found["count"].as_u64().unwrap_or(0) as usize;
         }
         let items: Vec<Sel> = serde_json::from_value(found["items"].clone()).unwrap_or_default();
-        let Some(doc) = self.docs.get(self.active).map(|d| (d.kind, d.index)) else { return };
-        let here: Vec<u64> = items.iter().filter_map(|i| match (*i, doc) {
-            (Sel::Sheet { sheet, id }, (DocKind::Schematic, d)) if sheet == d => Some(id),
-            (Sel::Board { board, id }, (DocKind::Pcb, d)) if board == d => Some(id),
+        let Some((sheet, board)) = self.docs.get(self.active).map(|d| (d.sheet(), d.board())) else { return };
+        let here: Vec<u64> = items.iter().filter_map(|i| match (*i, sheet, board) {
+            (Sel::Sheet { sheet: s, id }, Some(d), _) if s == d => Some(id),
+            (Sel::Board { board: b, id }, _, Some(d)) if b == d => Some(id),
             _ => None,
         }).collect();
-        if doc.0 == DocKind::Schematic {
+        if let Some(i) = sheet {
             self.pn.sch_mask = None;
             if mask {
-                self.pn.mask_sheet(doc.1, here.clone());
+                self.pn.mask_sheet(i, here.clone());
             }
         }
         if zoom {
-            let r = match doc {
-                (DocKind::Schematic, i) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union)),
-                (DocKind::Pcb, i) => self.session.project.boards.get(i).and_then(|b| {
-                    view::owners_box(b, &here.iter().map(|&id| (id, 0)).collect())
-                }),
+            let r = match (sheet, board) {
+                (Some(i), _) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union)),
+                (_, Some(i)) => self.session.project.boards.get(i).and_then(|b| view::owners_box(b, &here.iter().map(|&id| (id, 0)).collect())),
+                _ => None,
             };
             if let Some(r) = r {
                 self.pn_zoom_to(r);
@@ -421,7 +420,7 @@ impl Shell {
             }
             (Part::Status, _) => {
                 let n = table.map_or(0, |t| t.0.lines.len());
-                ui.label(format!("{n} placements, as Output Jobs write them. Click one to select it on the board."));
+                ui.label(format!("{n} placements, as Export Sets write them. Click one to select it on the board."));
             }
         });
         self.pn.pnp_open = !shown.close && !close;

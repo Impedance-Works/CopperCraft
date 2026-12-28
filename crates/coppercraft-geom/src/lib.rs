@@ -323,6 +323,28 @@ pub fn ring_area(ring: &[Point]) -> f64 {
     (0..n).map(|i| ring[i].cross(ring[(i + 1) % n]) as f64).sum::<f64>() / 2.0
 }
 
+/// Convex hull, counter-clockwise, no collinear points.
+pub fn convex_hull(mut p: Vec<Point>) -> Vec<Point> {
+    p.sort_by_key(|q| (q.x, q.y));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let mut h: Vec<Point> = Vec::with_capacity(p.len() * 2);
+    let push = |h: &mut Vec<Point>, start: usize, q: Point| {
+        while h.len() >= start + 2 && (h[h.len() - 1] - h[h.len() - 2]).cross(q - h[h.len() - 2]) <= 0 {
+            h.pop();
+        }
+        h.push(q);
+    };
+    p.iter().for_each(|&q| push(&mut h, 0, q));
+    h.pop();
+    let start = h.len();
+    p.iter().rev().for_each(|&q| push(&mut h, start, q));
+    h.pop();
+    h
+}
+
 /// Whether no ring through `points` can enclose anything: there are none, or all lie on one line.
 /// Unlike a [`ring_area`] of 0, this is not so for a figure of eight.
 pub fn on_one_line(points: &[Point]) -> bool {
@@ -337,6 +359,9 @@ pub fn ring_contains(ring: &[Point], p: Point) -> bool {
     let mut inside = false;
     for i in 0..n {
         let (a, b) = (ring[i], ring[(i + 1) % n]);
+        if (a.y > p.y && b.y > p.y) || (a.y < p.y && b.y < p.y) {
+            continue;
+        }
         if distance_to_segment(p, a, b) == 0.0 {
             return true;
         }
@@ -446,6 +471,19 @@ mod tests {
         sq.holes.push(vec![pt(4, 4), pt(6, 4), pt(6, 6), pt(4, 6)]);
         assert_eq!(sq.area(), 96.0);
         assert!(!sq.contains(pt(5, 5)));
+    }
+
+    #[test]
+    fn hull_of_a_square_and_inner_point_is_the_square() {
+        let h = convex_hull(vec![pt(0, 0), pt(10, 0), pt(10, 10), pt(0, 10), pt(5, 5)]);
+        assert_eq!(h.len(), 4);
+        assert!(ring_area(&h) > 0.0);
+    }
+
+    #[test]
+    fn hull_drops_doubles_and_edge_points() {
+        let h = convex_hull(vec![pt(10, 10), pt(0, 0), pt(10, 0), pt(0, 10), pt(5, 5), pt(10, 10), pt(5, 0)]);
+        assert_eq!(h, vec![pt(0, 0), pt(10, 0), pt(10, 10), pt(0, 10)]);
     }
 
     #[test]

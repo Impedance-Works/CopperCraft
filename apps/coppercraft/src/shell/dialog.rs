@@ -157,7 +157,7 @@ pub enum Size {
     Note { width: u16, foot: &'static str },
     /// Properties and forms.
     Medium,
-    /// Tables and lists: ECO, Footprint Manager, Rules, and the like.
+    /// Tables and lists: Review Changes, Footprint Manager, Rules, and the like.
     Large,
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
@@ -545,7 +545,7 @@ pub fn button_when(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respon
 /// The popup's main action, filled with the accent colour. Say what it will do ("Place 10 Pads").
 pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
-    styled_button(ui, egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE)).fill(t.accent), enabled)
+    styled_button(ui, egui::Button::new(egui::RichText::new(text).color(t.on_accent)).fill(t.accent), enabled)
 }
 
 /// A one-line text field.
@@ -609,7 +609,7 @@ pub fn either_or<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
 
 /// What a row or a filter is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code, reason = "the ECO window uses these next")]
+#[allow(dead_code, reason = "the Review Changes window uses these next")]
 pub enum Mark {
     Added,
     Changed,
@@ -619,7 +619,7 @@ pub enum Mark {
 }
 
 /// The small square sign for a [`Mark`]; hover names it.
-#[allow(dead_code, reason = "the ECO window uses this next")]
+#[allow(dead_code, reason = "the Review Changes window uses this next")]
 pub fn mark(ui: &mut egui::Ui, kind: Mark, side: f32) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
     let (colour, name, lines): (_, _, &[&[(f32, f32)]]) = match kind {
@@ -641,7 +641,7 @@ pub fn mark(ui: &mut egui::Ui, kind: Mark, side: f32) -> egui::Response {
 }
 
 /// A filter with its count, lit when chosen.
-#[allow(dead_code, reason = "the ECO window uses this next")]
+#[allow(dead_code, reason = "the Review Changes window uses this next")]
 pub fn chip(ui: &mut egui::Ui, text: &str, count: usize, on: bool, kind: Option<Mark>) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
     let edge = if on { t.accent } else { t.dialog_rule };

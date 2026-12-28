@@ -1,6 +1,6 @@
-//! The Engineering Change Order as data. `pcb.update_from_schematic` and `sch.update_from_pcb`
+//! The Review Changes as data. `pcb.update_from_schematic` and `sch.update_from_pcb`
 //! list what they change (`preview`) and take a list of changes to leave out (`leave_out`), for
-//! the change order window, scripts and agents alike. A change that cannot be made without one
+//! the Review Changes window, scripts and agents alike. A change that cannot be made without one
 //! that is left out (a pad's net without its part) is left out with it.
 
 mod forward;
@@ -15,6 +15,9 @@ use crate::{Error, Result, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+/// What to do about a sheet the project was opened without.
+pub(super) const PUT_BACK: &str = "put the file back beside the project (from git or a backup) and open the project again (project.open), or, if the sheet is not wanted any more, take its line out of the .ccprj file and open it again";
 
 /// What a change does, in the order the change order lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -201,6 +204,11 @@ fn sort(changes: &mut [Change]) {
 /// Run `update` as `options` ask: all of it, only for the list, or without the changes left out.
 /// What it made is kept as a change order of `of`.
 pub(super) fn run(s: &mut Session, options: &Options, of: Of, mut update: impl FnMut(&mut Session, &mut Gate) -> Result<Value>) -> Result<Value> {
+    // The parts of a sheet that is not open would look deleted.
+    let absent = s.sheets_not_opened();
+    if !absent.is_empty() {
+        return Err(Error::Refused(format!("this project was opened without {}, whose file was missing, so its parts cannot be compared with the board: {PUT_BACK}", absent.join(", "))));
+    }
     if !options.preview && options.leave_out.is_none() {
         let mut gate = Gate::default();
         let mut out = update(s, &mut gate)?;

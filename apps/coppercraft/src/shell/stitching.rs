@@ -101,7 +101,7 @@ impl Shell {
 
     pub(super) fn stitch_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::StitchArea { first } = self.tool else { return false };
-        let c = Color32::from_rgb(120, 170, 255);
+        let c = view::on_board(Color32::from_rgb(120, 170, 255));
         let font = egui::FontId::proportional(11.0);
         match first {
             Some(a) => {

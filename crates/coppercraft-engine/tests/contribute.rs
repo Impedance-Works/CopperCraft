@@ -208,7 +208,7 @@ type Placed = (Vec<String>, Vec<(String, i64, i64)>, Option<String>);
 fn on_board(s: &mut Session, part: &str) -> Placed {
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
-    s.run("pcb.board.add", json!({"name": "B", "outline": [["0mm", "0mm"], ["50mm", "0mm"], ["50mm", "50mm"], ["0mm", "50mm"]]})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
     assert_eq!(r["warnings"], json!([]));
     let c = &s.project.boards[0].components[0];

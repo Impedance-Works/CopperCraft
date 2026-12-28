@@ -111,6 +111,8 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
     let items: std::collections::HashMap<u64, &pcb::Item> = b.items.iter().filter(|i| ids.contains(&i.id.0)).map(|i| (i.id.0, &**i)).collect();
     let parts: std::collections::HashMap<u64, &pcb::Component> = b.components.iter().filter(|c| ids.contains(&c.id.0)).map(|c| (c.id.0, &**c)).collect();
     let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
+    let fill = palette().selected_fill(fill);
+    let line = Stroke::new(palette().outline(line.width), line.color);
     for sel in sels {
         let (rings, bounds) = match *sel {
             Sel::Board { id, .. } => match (parts.get(&id), items.get(&id)) {
@@ -135,7 +137,7 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
 }
 
 /// One selected object: along its `rings`, else round its box.
-fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: u8) {
+fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: Color32) {
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
@@ -146,7 +148,7 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
             });
             let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
             if !(left && right) {
-                p.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, fill), Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
             }
             p.add(closed_line(pts, line));
         }
@@ -209,7 +211,7 @@ pub fn no_erc(p: &egui::Painter, c: Pos2, r: f32, specific: bool, width: f32) {
 pub fn sheet_entry(p: &egui::Painter, xf: &Xf, symbol: &sch::SheetSymbol, entry: &sch::SheetEntry, highlighted: bool) {
     let h = entry.font.height();
     let layout = sch::entry_look(symbol, entry, h);
-    let ink = if highlighted { solidcraft_theme::Tokens::get().accent } else { rgb(ENTRY_LINE) };
+    let ink = if highlighted { DRAWN_BLUE } else { rgb(ENTRY_LINE) };
     p.add(Shape::convex_polygon(layout.outline().iter().map(|q| xf.p(*q)).collect(),
         fill_rgb(ENTRY_FILL), Stroke::new(if highlighted { 2.0 } else { 1.0 + glow_px() }, ink)));
     name_in(p, xf, &entry.font.face, sch::LabelPlace { text: entry.name.clone(), at: layout.text_at, anchor: layout.anchor, size: h, angle: layout.angle, flipped: false }, ink);
@@ -334,17 +336,18 @@ pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) 
 pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> {
     let hit = |font: &pcb::TextFont, l: &sch::LabelPlace| !l.text.is_empty() && label_box(font, l).inflate(tol).contains(q);
     let room = sch::LabelRoom::new(sheet);
+    let system = &sheet.system_font.face;
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
         let (d, v) = room.labels(c);
         let name = label_owner(c);
-        if hit(&part_text::get(c, part_text::DESIGNATOR_TEXT).font, &d) {
+        if hit(&part_text::drawn_font(c, part_text::DESIGNATOR_TEXT, system), &d) {
             Some(format!("D:{name}"))
-        } else if let Some(v) = v.filter(|v| hit(&part_text::get(c, part_text::COMMENT_TEXT).font, v)) {
+        } else if let Some(v) = v.filter(|v| hit(&part_text::drawn_font(c, part_text::COMMENT_TEXT, system), v)) {
             Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(&pcb::TextFont::Stroke, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(system, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
 }
@@ -353,11 +356,12 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
 /// as [`sch_label_at`] does.
 pub fn sch_labels_in(sheet: &sch::Sheet, take: impl Fn(coppercraft_model::geom::Rect) -> bool) -> Vec<String> {
     let room = sch::LabelRoom::new(sheet);
+    let system = &sheet.system_font.face;
     let of = |i: &sch::Item| {
         let sch::Kind::Component(c) = &i.kind else { return vec![] };
         let (d, v) = room.labels(c);
         let both = [("D", part_text::DESIGNATOR_TEXT, Some(d)), ("C", part_text::COMMENT_TEXT, v)];
-        both.into_iter().filter(|(_, which, l)| l.as_ref().is_some_and(|l| !l.text.is_empty() && take(label_box(&part_text::get(c, which).font, l)))).map(|(k, ..)| format!("{k}:{}", label_owner(c))).collect()
+        both.into_iter().filter(|(_, which, l)| l.as_ref().is_some_and(|l| !l.text.is_empty() && take(label_box(&part_text::drawn_font(c, which, system), l)))).map(|(k, ..)| format!("{k}:{}", label_owner(c))).collect()
     };
     sheet.items.iter().flat_map(|i| of(i)).collect()
 }

@@ -1,8 +1,8 @@
-//! PDF documents (File > Smart PDF): the schematic, the assembly drawing, the fabrication
+//! PDF documents (File > Schematic PDF): the schematic, the assembly drawing, the fabrication
 //! drawing and the bill of materials, each with a title block whose revision comes from version control.
 
 use super::design::{output_name, project_dir};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, Session, params, params_part};
 use coppercraft_model::{Param, Project};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -109,13 +109,17 @@ cmd!(EXPORT_PDF_BOM, "export.pdf.bom", "Bill of Materials PDF", "Write the bill 
     run: |s, v| {
         #[derive(Deserialize)]
         struct BomArgs { path: Option<PathBuf> }
-        let a: BomArgs = params("export.pdf.bom", v.clone())?;
+        let a: BomArgs = params_part("export.pdf.bom", &v)?;
         let mut sub = v;
         if let Some(o) = sub.as_object_mut() {
             o.remove("path");
             o.entry("export_anyway").or_insert(json!(false));
         }
-        let mut t = s.run("reports.bill_of_materials", sub)?;
+        // The table's own options are refused by it, so say the command that was run.
+        let mut t = s.run("reports.bill_of_materials", sub).map_err(|e| match e {
+            Error::Refused(m) => Error::Refused(m.replace("for reports.bill_of_materials", "for export.pdf.bom")),
+            e => e,
+        })?;
         let bad = |e: serde_json::Error| Error::Refused(format!("could not read the table: {e}"));
         let table = (serde_json::from_value(t["columns"].take()).map_err(bad)?, serde_json::from_value::<Vec<Vec<String>>>(t["rows"].take()).map_err(bad)?);
         let (p, rows) = (document_project(s), table.1.len());
@@ -141,7 +145,7 @@ mod tests {
         s.run("vcs.commit", json!({"message": "first"})).unwrap();
         let short = s.run("vcs.log", json!({})).unwrap()["commits"][0]["short"].as_str().unwrap().to_string();
         for (cmd, file, pages) in [("export.pdf.schematic", "Schematic", 1), ("export.pdf.assembly", "Assembly", 2), ("export.pdf.fab_drawing", "Fab-Drawing", 1), ("export.pdf.bom", "BOM", 1)] {
-            let r = s.run(cmd, json!({"board": 0})).unwrap();
+            let r = s.run(cmd, if cmd.ends_with("schematic") { json!({}) } else { json!({"board": 0}) }).unwrap();
             let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
             assert!(path.ends_with(format!("Project Outputs/{}-{file}.pdf", s.project.name)), "{path:?}");
             assert_eq!(r["pages"], pages, "{cmd}");

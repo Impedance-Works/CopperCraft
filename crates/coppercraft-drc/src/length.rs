@@ -10,6 +10,60 @@ use std::collections::BinaryHeap;
 /// overlap their neighbours by a few microns.
 const MEET: f64 = 5_000.0;
 
+/// The board's pads, tracks, arcs and vias grouped by net, each net's in board order.
+pub(crate) struct NetItems<'a> {
+    pieces: Vec<Vec<&'a Item>>,
+    pads: Vec<Vec<(&'a Item, Place<'a>)>>,
+}
+
+fn bucket<T>(lists: &mut Vec<Vec<T>>, net: NetId) -> &mut Vec<T> {
+    let i = net.0 as usize;
+    if lists.len() <= i {
+        lists.resize_with(i + 1, Vec::new);
+    }
+    &mut lists[i]
+}
+
+impl<'a> NetItems<'a> {
+    pub(crate) fn of(board: &'a Board) -> NetItems<'a> {
+        let mut out = NetItems { pieces: vec![], pads: vec![] };
+        for i in &board.items {
+            let item = &**i;
+            match &item.kind {
+                pcb::Kind::Pad(p) => {
+                    if let Some(net) = p.net.or(item.net) {
+                        bucket(&mut out.pads, net).push((item, Place::FREE));
+                    }
+                }
+                pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) => {
+                    if let Some(net) = item.net {
+                        bucket(&mut out.pieces, net).push(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for c in &board.components {
+            let place = Place::of(c);
+            for item in &c.footprint.items {
+                let pcb::Kind::Pad(p) = &item.kind else { continue };
+                if let Some(net) = p.net.or(item.net) {
+                    bucket(&mut out.pads, net).push((item, place));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn pieces(&self, net: NetId) -> &[&'a Item] {
+        self.pieces.get(net.0 as usize).map_or(&[][..], Vec::as_slice)
+    }
+
+    fn pads(&self, net: NetId) -> &[(&'a Item, Place<'a>)] {
+        self.pads.get(net.0 as usize).map_or(&[][..], Vec::as_slice)
+    }
+}
+
 /// A place on one copper layer.
 struct Node {
     at: Point,
@@ -67,6 +121,59 @@ impl Path<'_> {
         let t = (-dq + (dq * dq - dd * (q.dot(q) as f64 - radius * radius)).max(0.0).sqrt()) / dd;
         Some(pt(a.x + (d.x as f64 * t).round() as Coord, a.y + (d.y as f64 * t).round() as Coord))
     }
+
+    /// A box around the path.
+    fn bbox(&self) -> Rect {
+        match self.kind {
+            pcb::Kind::Track { a, b, .. } => Rect::new(*a, *b),
+            pcb::Kind::Arc { arc, .. } => Rect::new(pt(arc.centre.x - arc.radius, arc.centre.y - arc.radius), pt(arc.centre.x + arc.radius, arc.centre.y + arc.radius)),
+            _ => Rect::EMPTY,
+        }
+    }
+}
+
+/// One net's nodes and paths in a grid, to find those near a pad without trying every one.
+struct Index {
+    nodes: HashMap<usize, coppercraft_geom::RectGrid>,
+    paths: HashMap<usize, coppercraft_geom::RectGrid>,
+}
+
+impl Index {
+    const CELL: Coord = 1_000_000;
+
+    fn new() -> Index {
+        Index { nodes: HashMap::new(), paths: HashMap::new() }
+    }
+
+    fn node(&mut self, k: usize, n: &Node) {
+        let bbox = Rect::new(n.at, n.at).inflate(n.reach.max(MEET).ceil() as Coord);
+        self.nodes.entry(n.layer).or_insert_with(|| coppercraft_geom::RectGrid::new(Self::CELL)).insert(k, bbox);
+    }
+
+    fn path(&mut self, k: usize, layer: usize, bbox: Rect) {
+        self.paths.entry(layer).or_insert_with(|| coppercraft_geom::RectGrid::new(Self::CELL)).insert(k, bbox);
+    }
+
+    fn near(grids: &HashMap<usize, coppercraft_geom::RectGrid>, layer: usize, bbox: Rect) -> Vec<usize> {
+        let mut out = vec![];
+        if let Some(grid) = grids.get(&layer) {
+            grid.any_candidate(bbox, |k, _| {
+                out.push(k);
+                false
+            });
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn near_nodes(&self, layer: usize, bbox: Rect) -> Vec<usize> {
+        Self::near(&self.nodes, layer, bbox)
+    }
+
+    fn near_paths(&self, layer: usize, bbox: Rect) -> Vec<usize> {
+        Self::near(&self.paths, layer, bbox)
+    }
 }
 
 /// How long a join is, and how wide the copper it runs along.
@@ -108,10 +215,10 @@ impl<'a> Net<'a> {
         on
     }
 
-    fn of(board: &'a Board, net: NetId, copper: &Copper) -> Net<'a> {
+    fn of(board: &Board, net: NetId, copper: &Copper, items: &NetItems<'a>) -> Net<'a> {
         let heights = heights(board, copper);
         let mut n = Net::default();
-        for i in board.items.iter().filter(|i| i.net == Some(net)) {
+        for i in items.pieces(net).iter().copied() {
             let (layer, a, b, width, len) = match &i.kind {
                 pcb::Kind::Track { layer, a, b, width } => (*layer, *a, *b, *width, a.distance(*b)),
                 pcb::Kind::Arc { layer, arc, width } => (*layer, arc.start_point(), arc.end_point(), *width, arc.radius as f64 * arc.sweep.abs().to_radians()),
@@ -128,19 +235,22 @@ impl<'a> Net<'a> {
             let ends = (n.node(a, layer, half), n.node(b, layer, half));
             n.paths.push(Path { kind: &i.kind, ends, half, len });
         }
-        let free = board.items.iter().map(|i| (&**i, Place::FREE));
-        let placed = board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i, Place::of(c))));
-        for (i, place) in free.chain(placed) {
+        let mut index = Index::new();
+        for (k, node) in n.nodes.iter().enumerate() {
+            index.node(k, node);
+        }
+        for (k, p) in n.paths.iter().enumerate() {
+            index.path(k, n.nodes[p.ends.0].layer, p.bbox());
+        }
+        for &(i, place) in items.pads(net) {
             let pcb::Kind::Pad(p) = &i.kind else { continue };
-            if p.net.or(i.net) == Some(net) {
-                n.pad(p, place, copper, &heights);
-            }
+            n.pad(p, place, copper, &heights, &mut index);
         }
         n
     }
 
     /// A pad, with everything that ends on it joined straight to its centre.
-    fn pad(&mut self, p: &Pad, place: Place, copper: &Copper, heights: &[f64]) {
+    fn pad(&mut self, p: &Pad, place: Place, copper: &Copper, heights: &[f64], index: &mut Index) {
         let (at, angle) = (place.p(p.at), place.angle(p.angle));
         let mut on: Vec<_> = copper.pad(p, place).filter(|o| o.here).map(|o| (o.at, o.size, pad_geo(at, angle, o.shape, o.size))).collect();
         on.sort_unstable_by_key(|o| o.0);
@@ -151,7 +261,7 @@ impl<'a> Net<'a> {
             let Some(geo) = geo else { continue };
             // How far a spot is from the pad's copper, when that is within `reach`.
             let off = |q: Point, reach: f64| geo.bbox.inflate(reach.ceil() as Coord).contains(q).then(|| distance(&Geo::capsule(q, q, 0), &geo).0).filter(|d| *d <= reach);
-            for k in 0..others {
+            for k in index.near_nodes(layer, geo.bbox) {
                 let n = &self.nodes[k];
                 if n.layer == layer && let Some(d) = off(n.at, n.reach.max(MEET)) {
                     let to = if d <= MEET { &mut self.links } else { &mut self.laps };
@@ -159,7 +269,7 @@ impl<'a> Net<'a> {
                 }
             }
             let short = size.x.min(size.y) as f64 / 2.0;
-            for k in 0..self.paths.len() {
+            for k in index.near_paths(layer, geo.bbox.inflate(MEET.ceil() as Coord)) {
                 let p = &self.paths[k];
                 if self.nodes[p.ends.0].layer != layer {
                     continue;
@@ -176,6 +286,9 @@ impl<'a> Net<'a> {
                     self.links.push((m, e, (q.distance(at), wide)));
                 }
             }
+        }
+        for k in others..self.nodes.len() {
+            index.node(k, &self.nodes[k]);
         }
     }
 
@@ -328,7 +441,11 @@ pub fn net_length(board: &Board, net: NetId) -> Coord {
 }
 
 pub(crate) fn length_of(board: &Board, net: NetId) -> f64 {
-    Net::of(board, net, &Copper::of(board)).way().iter().map(|s| s.len).sum()
+    length_of_with(board, net, &Copper::of(board), &NetItems::of(board))
+}
+
+pub(crate) fn length_of_with(board: &Board, net: NetId, copper: &Copper, items: &NetItems) -> f64 {
+    Net::of(board, net, copper, items).way().iter().map(|s| s.len).sum()
 }
 
 /// How long a signal takes along a net.
@@ -351,10 +468,15 @@ impl Delay {
 /// the user types in for one. The error says what the stack lacks.
 pub fn net_delays(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Result<Vec<Delay>, String> {
     let copper = Copper::of(board);
+    let items = NetItems::of(board);
+    delays_with(board, nets, &copper, &items)
+}
+
+pub(crate) fn delays_with(board: &Board, nets: impl IntoIterator<Item = NetId>, copper: &Copper, items: &NetItems) -> Result<Vec<Delay>, String> {
     let mut speeds: HashMap<(Layer, Coord), f64> = HashMap::new();
     let mut delay = |net| {
         let mut out = Delay { ps: 0.0, routed: 0.0 };
-        for s in Net::of(board, net, &copper).way().iter().filter(|s| s.len > 0.0) {
+        for s in Net::of(board, net, copper, items).way().iter().filter(|s| s.len > 0.0) {
             let Some(layer @ Layer::Copper(_)) = s.layer.map(|l| copper.0[l]) else { continue };
             let width = s.width.round() as Coord;
             let ps_per_mm = match speeds.get(&(layer, width)) {
@@ -370,8 +492,85 @@ pub fn net_delays(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn slow_way_of(board: &Board, net: NetId) -> Vec<(Option<usize>, f64, f64)> {
+        let copper = Copper::of(board);
+        let heights = heights(board, &copper);
+        let mut n = Net::default();
+        for i in board.items.iter().filter(|i| i.net == Some(net)) {
+            let (layer, a, b, width, len) = match &i.kind {
+                pcb::Kind::Track { layer, a, b, width } => (*layer, *a, *b, *width, a.distance(*b)),
+                pcb::Kind::Arc { layer, arc, width } => (*layer, arc.start_point(), arc.end_point(), *width, arc.radius as f64 * arc.sweep.abs().to_radians()),
+                pcb::Kind::Via(v) => {
+                    if let Some((a, b)) = copper.via(v, Place::FREE) {
+                        n.barrel(v.at, a..=b, v.diameter as f64 / 2.0, &heights);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(layer) = copper.pos(layer) else { continue };
+            let half = width as f64 / 2.0;
+            let ends = (n.node(a, layer, half), n.node(b, layer, half));
+            n.paths.push(Path { kind: &i.kind, ends, half, len });
+        }
+        let free = board.items.iter().map(|i| (&**i, Place::FREE));
+        let placed = board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i, Place::of(c))));
+        for (i, place) in free.chain(placed) {
+            let pcb::Kind::Pad(p) = &i.kind else { continue };
+            if p.net.or(i.net) == Some(net) {
+                slow_pad(&mut n, p, place, &copper, &heights);
+            }
+        }
+        steps(&n)
+    }
+
+    fn slow_pad(n: &mut Net<'_>, p: &Pad, place: Place, copper: &Copper, heights: &[f64]) {
+        let (at, angle) = (place.p(p.at), place.angle(p.angle));
+        let mut on: Vec<_> = copper.pad(p, place).filter(|o| o.here).map(|o| (o.at, o.size, pad_geo(at, angle, o.shape, o.size))).collect();
+        on.sort_unstable_by_key(|o| o.0);
+        let others = n.nodes.len();
+        let mine = n.barrel(at, on.iter().map(|o| o.0), 0.0, heights);
+        n.pads.extend(mine.first());
+        for (m, (layer, size, geo)) in mine.into_iter().zip(on) {
+            let Some(geo) = geo else { continue };
+            let off = |q: Point, reach: f64| geo.bbox.inflate(reach.ceil() as Coord).contains(q).then(|| distance(&Geo::capsule(q, q, 0), &geo).0).filter(|d| *d <= reach);
+            for k in 0..others {
+                let node = &n.nodes[k];
+                if node.layer == layer && let Some(d) = off(node.at, node.reach.max(MEET)) {
+                    let to = if d <= MEET { &mut n.links } else { &mut n.laps };
+                    to.push((m, k, (node.at.distance(at), node.reach * 2.0)));
+                }
+            }
+            let short = size.x.min(size.y) as f64 / 2.0;
+            for k in 0..n.paths.len() {
+                let path = &n.paths[k];
+                if n.nodes[path.ends.0].layer != layer {
+                    continue;
+                }
+                let slant = || match path.kind {
+                    pcb::Kind::Track { a, b, .. } if Rect::new(*a, *b).intersects(&geo.bbox) => Some(distance(&Geo::capsule(*a, *b, 0), &geo)).filter(|(d, _)| *d <= 0.0).map(|(_, q)| q),
+                    _ => None,
+                };
+                let wide = path.half * 2.0;
+                let across = path.beside(at).filter(|q| off(*q, MEET).is_some()).or_else(slant);
+                for q in [path.leaves(at, short), across].into_iter().flatten() {
+                    let e = n.node(q, layer, 0.0);
+                    n.links.push((m, e, (q.distance(at), wide)));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn fast_way_of(board: &Board, net: NetId, copper: &Copper, items: &NetItems) -> Vec<(Option<usize>, f64, f64)> {
+        steps(&Net::of(board, net, copper, items))
+    }
+
+    fn steps(n: &Net<'_>) -> Vec<(Option<usize>, f64, f64)> {
+        n.way().into_iter().map(|s| (s.layer, s.width, s.len)).collect()
+    }
 
     const N: NetId = NetId(0);
 

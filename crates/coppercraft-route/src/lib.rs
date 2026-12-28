@@ -458,7 +458,7 @@ impl InteractiveRoute {
     /// Fix the head and drop a through via at its end that leads to `to`, which may be an internal
     /// plane. A plated hole of the net already there leads to it as it is: no second via is added.
     pub fn end_in_via(&mut self, to: Layer) -> Result<NewVia, String> {
-        let next = self.ix.world.layer_pos(to).ok_or_else(|| format!("{to:?} is not a copper layer of this board"))?;
+        let next = self.ix.world.layer_pos(to).ok_or_else(|| format!("{} is not a copper layer of this board", to.word()))?;
         if next == self.layer {
             return Err("the route is already on that layer".into());
         }

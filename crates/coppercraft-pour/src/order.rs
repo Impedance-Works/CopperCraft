@@ -6,6 +6,9 @@ use coppercraft_model::Shared;
 use coppercraft_model::pcb::NetId;
 use geo::{Bounds, area, op};
 
+mod inner;
+pub use inner::inner_first;
+
 /// Less area than this is rounding, not copper (nm²: a square of 10 µm).
 const NOTHING: f64 = 1e8;
 
@@ -72,25 +75,27 @@ pub(crate) fn sequence(board: &Board) -> Vec<usize> {
             within[*o].push(*i);
         }
     }
+    within_first(&all, &within)
+}
+
+/// `all`, but with those in `within` of each one just before it. By item index, as `within` is.
+fn within_first(all: &[usize], within: &[Vec<usize>]) -> Vec<usize> {
     fn put(i: usize, within: &[Vec<usize>], done: &mut [bool], out: &mut Vec<usize>) {
         if !std::mem::replace(&mut done[i], true) {
             within[i].iter().for_each(|k| put(*k, within, done, out));
             out.push(i);
         }
     }
-    let (mut done, mut out) = (vec![false; board.items.len()], Vec::with_capacity(all.len()));
-    all.iter().for_each(|i| put(*i, &within, &mut done, &mut out));
+    let (mut done, mut out) = (vec![false; within.len()], Vec::with_capacity(all.len()));
+    all.iter().for_each(|i| put(*i, within, &mut done, &mut out));
     out
 }
 
 /// A pour on a layer: its item index, drawn outline and box.
 type Drawn<'a> = (usize, &'a [Point], Bounds);
 
-/// The pours of `all` of other nets that each one lies wholly inside, on its layer, by their drawn
-/// outlines: a repour never changes it. A pour of its own net takes nothing from it, and filled
-/// before that one it could have no copper to join. Two of no net do block each other. Of two with one outline neither is inside the other. Internal planes
-/// are left out: there the smaller pour takes its area whatever the order.
-fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
+/// The pours of `all` on each copper layer that is no internal plane, in the order of `all`.
+fn drawn<'a>(board: &'a Board, all: &[usize]) -> BTreeMap<usize, Vec<Drawn<'a>>> {
     let layers = Copper::of(board);
     let mut by_layer: BTreeMap<usize, Vec<Drawn>> = BTreeMap::new();
     for &i in all {
@@ -98,15 +103,28 @@ fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
             by_layer.entry(l).or_default().push((i, &p.outline, geo::bounds(geo::polygon(std::slice::from_ref(&p.outline)).iter().flatten())));
         }
     }
+    by_layer
+}
+
+/// Whether the pours at `i` and `o` take copper from each other: two of one net do not, two of no net do.
+fn rival(board: &Board, i: usize, o: usize) -> bool {
     let net = |i: usize| match &board.items[i].kind {
         Kind::Pour(p) => p.net.or(board.items[i].net),
         _ => None,
     };
+    i != o && (net(i).is_none() || net(i) != net(o))
+}
+
+/// The pours of `all` of other nets that each one lies wholly inside, on its layer, by their drawn
+/// outlines: a repour never changes it. A pour of its own net takes nothing from it, and filled
+/// before that one it could have no copper to join. Two of no net do block each other. Of two with one outline neither is inside the other. Internal planes
+/// are left out: there the smaller pour takes its area whatever the order.
+fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
     let shape = |o: &[Point]| geo::union(&geo::polygon(&[o.to_vec()]));
     let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for pours in by_layer.values() {
+    for pours in drawn(board, all).values() {
         for (i, inner, small) in pours {
-            for (o, outer, _) in pours.iter().filter(|(o, _, b)| o != i && (net(*i).is_none() || net(*i) != net(*o)) && b.has(small.lo) && b.has(small.hi)) {
+            for (o, outer, _) in pours.iter().filter(|(o, _, b)| rival(board, *i, *o) && b.has(small.lo) && b.has(small.hi)) {
                 // A corner outside says no at once, before any cutting.
                 if !inner.iter().all(|q| coppercraft_model::outline::near(outer, *q, 20_000)) {
                     continue;

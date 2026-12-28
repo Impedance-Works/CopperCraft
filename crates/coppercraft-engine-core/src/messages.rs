@@ -123,10 +123,14 @@ fn align_grid(v: &Value, p: &Value) -> String {
 
 fn check(what: &str, v: &Value) -> String {
     let (count, errors) = (num(&v["count"]), num(&v["errors"]));
+    check_summary(what, count, errors, v.get("warnings").map_or(count.saturating_sub(errors), num))
+}
+
+/// A rule check's result as a sentence: "Design rule check: 3 problems (1 error, 2 warnings)".
+pub fn check_summary(what: &str, count: u64, errors: u64, warnings: u64) -> String {
     if count == 0 {
         return format!("{what}: no problems");
     }
-    let warnings = v.get("warnings").map_or(count.saturating_sub(errors), num);
     let mut parts = vec![n(errors, "error", "errors")];
     if warnings > 0 {
         parts.push(n(warnings, "warning", "warnings"));

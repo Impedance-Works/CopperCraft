@@ -3,12 +3,15 @@
 //! one engine command.
 
 use super::Shell;
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::tools::{Click, Tool, len, xy};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_model::geom::Point;
 use coppercraft_model::pcb;
 use egui::{Color32, Shape, Stroke};
 use serde_json::{Value, json};
+use solidcraft_theme::Tokens;
 
 /// What an area tool makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +125,25 @@ pub fn layer_arg(l: pcb::Layer, copper: &[pcb::Layer]) -> Value {
     }
 }
 
-const CONNECT: [(&str, &str); 4] = [("relief", "Relief, 90"), ("relief45", "Relief, 45"), ("direct", "Direct"), ("none", "No connect")];
+const CONNECT: [(&str, &str); 4] = [("relief", "Relief"), ("relief45", "Relief, 45 degrees"), ("direct", "Direct"), ("none", "No Connect")];
+
+/// A Net row of `nets`, with `none` for no choice and the eyedropper that picks one from the canvas.
+pub(super) fn net_row(ui: &mut egui::Ui, salt: &str, tip: &str, none: &str, net: &mut Option<String>, nets: &[String]) {
+    let mut picked = None;
+    rows::row(ui, "Net", tip, |ui| {
+        let shown = net.as_deref().unwrap_or(none);
+        let choices = std::iter::once((none, net.is_none(), None)).chain(nets.iter().map(|n| (n.as_str(), net.as_deref() == Some(n.as_str()), Some(n.clone()))));
+        if let Some(choice) = super::props::choose(ui, ui.available_width() - 30.0, shown, choices) {
+            picked = Some(choice);
+        }
+        if let Some(name) = super::net_pick::button(ui, salt) {
+            picked = Some(Some(name));
+        }
+    });
+    if let Some(choice) = picked {
+        *net = choice;
+    }
+}
 
 impl Shell {
     /// The engine's name for layer `l` of the active board.
@@ -246,9 +267,9 @@ impl Shell {
         let c = xf.p(at);
         let keep = matches!(kind, Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack);
         let col = match kind {
-            _ if keep => Color32::from_rgb(0xFF, 0x40, 0xC0),
-            Area::BoardCutout => Color32::from_rgb(0xFF, 0xD0, 0x40),
-            Area::PourCutout => Color32::from_gray(0xE0),
+            _ if keep => on_board(Color32::from_rgb(0xFF, 0x40, 0xC0)),
+            Area::BoardCutout => on_board(Color32::from_rgb(0xFF, 0xD0, 0x40)),
+            Area::PourCutout => on_board(Color32::from_gray(0xE0)),
             _ => self.layers.get(self.active_layer).map_or(Color32::WHITE, |l| l.color),
         };
         let st = Stroke::new(1.5, col);
@@ -276,7 +297,7 @@ impl Shell {
                 p.add(Shape::line(pts, st));
             }
             if let Some(first) = points.first().filter(|f| **f == at && points.len() >= 3 && !kind.open()) {
-                p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, Color32::WHITE));
+                p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, on_board(Color32::WHITE)));
             }
         }
         p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, col));
@@ -288,70 +309,92 @@ impl Shell {
     pub(super) fn area_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
         let Tool::Area { kind, .. } = self.tool else { return false };
         let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
-        let active = self.layers.get(self.active_layer).map(|l| (l.name, l.id.is_copper())).unwrap_or(("Top Layer", true));
-        ui.strong(kind.name());
-        ui.weak(kind.hint());
-        let a = &mut self.areas;
-        egui::Grid::new("area_props").num_columns(2).show(ui, |ui| {
-            ui.label("Layer");
-            match kind {
-                Area::BoardCutout => ui.label("Every layer (cuts the board)"),
-                Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack => {
-                    ui.checkbox(&mut a.keepout_all, "All layers");
-                    ui.end_row();
-                    ui.label("");
-                    ui.weak(if a.keepout_all || !active.1 { "Keep-Out Layer".to_string() } else { format!("{} only", active.0) })
-                }
-                Area::PourCutout if !active.1 => ui.label("Top Layer (pick a copper layer below)"),
-                _ => ui.label(format!("{} (the active layer)", active.0)),
-            };
-            ui.end_row();
-            match kind {
-                Area::Fill | Area::Region if active.1 => {
-                    ui.label("Net");
-                    if let Some(n) = super::net_pick::combo(ui, "area_net", a.net.as_deref(), &nets, Some("No Net")) {
-                        a.net = n;
+        let active_copper = self.layers.get(self.active_layer).is_some_and(|l| l.id.is_copper());
+        let mm = self.units_mm;
+        let mut net = self.areas.net.clone();
+        let mut keepout_all = self.areas.keepout_all;
+        let mut width = if kind == Area::KeepoutTrack { self.areas.keepout_width.clone() } else { self.areas.line_width.clone() };
+        tool_rows::panel(ui, kind.name(), kind.hint(), |ui| {
+            rows::section(ui, |ui| {
+                match kind {
+                    Area::BoardCutout => {
+                        rows::say(ui, "Layer", "A board cutout cuts through every layer of the board", "Every layer", Tokens::get().text);
                     }
-                    ui.end_row();
+                    Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack => {
+                        let all = rows::row(ui, "Layers", "Keep every layer clear, or only the active layer", |ui| {
+                            rows::segmented(ui, ui.available_width(), keepout_all, &[(true, "All", "Keep every layer clear"), (false, "This layer", "Keep only the active layer clear")])
+                        });
+                        if let Some(all) = all {
+                            keepout_all = all;
+                        }
+                        if !keepout_all {
+                            self.tool_layer(ui, "The layer the keepout goes on", |_| true);
+                        }
+                    }
+                    _ => {
+                        let copper = kind == Area::PourCutout || (matches!(kind, Area::Fill | Area::Region) && active_copper);
+                        let tip = if copper { "The copper layer the shape goes on" } else { "The layer the shape goes on" };
+                        self.tool_layer(ui, tip, |l| !copper || l.is_copper());
+                    }
                 }
-                Area::Line | Area::Rectangle | Area::KeepoutTrack => {
-                    ui.label("Width");
-                    ui.text_edit_singleline(if kind == Area::KeepoutTrack { &mut a.keepout_width } else { &mut a.line_width });
-                    ui.end_row();
+                let has_net = matches!(kind, Area::Fill | Area::Region) && active_copper;
+                let has_width = matches!(kind, Area::Line | Area::Rectangle | Area::KeepoutTrack);
+                if has_net {
+                    net_row(ui, "area_net", "The net it is on", "No Net", &mut net, &nets);
                 }
-                _ => {}
-            }
+                if has_width {
+                    let tip = match kind {
+                        Area::KeepoutTrack => "Width of the keepout line",
+                        Area::Rectangle => "Width of the rectangle outline",
+                        _ => "Width of the line",
+                    };
+                    tool_rows::length(ui, "Width", tip, &mut width, "", mm);
+                }
+            });
         });
-        ui.add_space(8.0);
+        self.areas.net = net;
+        self.areas.keepout_all = keepout_all;
+        if kind == Area::KeepoutTrack {
+            self.areas.keepout_width = width;
+        } else {
+            self.areas.line_width = width;
+        }
         true
     }
 
     /// The pour tool's extra settings, below its net and layer.
     pub(super) fn pour_props(&mut self, ui: &mut egui::Ui) {
-        let a = &mut self.areas;
-        egui::Grid::new("pour_props").num_columns(2).show(ui, |ui| {
-            ui.label("Clearance");
-            ui.add(egui::TextEdit::singleline(&mut a.clearance).hint_text("board rule"));
-            ui.end_row();
-            ui.label("Islands");
-            ui.checkbox(&mut a.remove_islands, "Remove dead copper");
-            ui.end_row();
-            ui.label("Pad connect");
-            egui::ComboBox::from_id_salt("pour_connect").selected_text(CONNECT.iter().find(|c| c.0 == a.connect).map_or("", |c| c.1)).show_ui(ui, |ui| {
-                for (k, label) in CONNECT {
-                    ui.selectable_value(&mut a.connect, k, label);
-                }
+        let mm = self.units_mm;
+        let mut clearance = self.areas.clearance.clone();
+        let mut connect = self.areas.connect;
+        let mut spoke_width = self.areas.spoke_width.clone();
+        let mut air_gap = self.areas.air_gap.clone();
+        let mut remove_islands = self.areas.remove_islands;
+        rows::section(ui, |ui| {
+            tool_rows::length(ui, "Clearance", "How far the pour stays from other copper", &mut clearance, "Board rule", mm);
+            rows::row(ui, "Pad joins", "How pads on the net join the pour", |ui| {
+                let now = CONNECT.iter().find(|c| c.0 == connect).map_or("", |c| c.1);
+                rows::dropdown(ui, ui.available_width(), now, |ui| {
+                    for (k, label) in CONNECT {
+                        if ui.selectable_label(connect == k, label).clicked() {
+                            connect = k;
+                        }
+                    }
+                });
             });
-            ui.end_row();
-            if a.connect.starts_with("relief") {
-                ui.label("Spoke width");
-                ui.add(egui::TextEdit::singleline(&mut a.spoke_width).hint_text("board rule"));
-                ui.end_row();
-                ui.label("Air gap");
-                ui.add(egui::TextEdit::singleline(&mut a.air_gap).hint_text("board rule"));
-                ui.end_row();
+            if connect.starts_with("relief") {
+                tool_rows::length(ui, "Spokes", "Width of the spokes that join pads to the pour", &mut spoke_width, "Board rule", mm);
+                tool_rows::length(ui, "Air gap", "Gap between a pad and the pour around it", &mut air_gap, "Board rule", mm);
+            }
+            if let Some(on) = rows::toggle(ui, "Remove islands", "Takes away copper that joins nothing", remove_islands) {
+                remove_islands = on;
             }
         });
+        self.areas.clearance = clearance;
+        self.areas.connect = connect;
+        self.areas.spoke_width = spoke_width;
+        self.areas.air_gap = air_gap;
+        self.areas.remove_islands = remove_islands;
     }
 }
 

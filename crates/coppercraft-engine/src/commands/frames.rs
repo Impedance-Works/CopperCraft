@@ -2,7 +2,7 @@
 //! show, and the revision and date stamp they fill in by themselves.
 
 use super::sheets::{SheetFields, apply_sheet_fields};
-use crate::{Command, Error, params};
+use crate::{no_params, Command, Error, params};
 use coppercraft_model::frame::{self, Fields, Orientation, Stamp};
 use coppercraft_model::geom::to_mm;
 use coppercraft_model::{Param, sch};
@@ -146,7 +146,8 @@ cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template
 
 cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The sheet templates this project can use (its own `templates/*.ccsheet` first, then the built-in ones) and the paper sizes sheets can be.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.sheet.template.list", v)?;
         let own: Vec<&str> = s.project.templates.iter().map(|t| t.name.as_str()).collect();
         let templates: Vec<Value> = frame::templates(&s.project).iter().map(|t| json!({"name": t.name, "description": t.description, "from": if own.contains(&t.name.as_str()) { "project" } else { "built-in" }})).collect();
         let papers: Vec<Value> = frame::PAPERS.iter().map(|p| json!({"size": p.name, "label": p.label, "landscape_mm": [to_mm(p.width), to_mm(p.height)]})).collect();

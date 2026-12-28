@@ -45,6 +45,14 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
     }
 }
 
+fn tag(t: &str) -> String {
+    t.split('"').nth(3).unwrap().to_string()
+}
+
+fn test_via(mask: pcb::ViaMask) -> pcb::Item {
+    pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) }
+}
+
 pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
@@ -267,10 +275,12 @@ fn a_missing_model_file_leaves_the_project_open_and_the_model_listed() {
     std::fs::write(&file, &p.models[0].step).unwrap();
     save(&bare, &header).unwrap();
     assert_eq!(open_bare().models, p.models);
-    // Any other document it names is still needed.
+    // A sheet whose file is missing is left out and named (#1294).
     let sheet = tree(&dir).into_keys().find(|f| f.ends_with(".ccsch")).unwrap();
     std::fs::remove_file(dir.join(&sheet)).unwrap();
-    assert!(open(&header).unwrap_err().to_string().contains(&sheet));
+    let bare = open_bare();
+    assert_eq!(bare.sheets.len() + 1, p.sheets.len());
+    assert_eq!(missing_documents(&bare, &header).iter().map(|e| listed_name(&e.rel)).collect::<Vec<_>>(), [sheet]);
 }
 
 #[test]
@@ -398,20 +408,18 @@ fn newer_files_are_refused_plainly() {
 /// the file (#936). Anything else keeps the number they read.
 #[test]
 fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
-    let tag = |t: &str| t.split('"').nth(3).unwrap().to_string();
     let p = sample();
     let (sheet, board) = (&*p.sheets[0], &*p.boards[0]);
     assert_eq!((tag(&sheet_text(sheet).unwrap()), tag(&board_text(board).unwrap())), ("ccsch 1".into(), "ccpcb 1".into()));
 
-    let via = |mask| pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) };
     let body = |file: &str, scale| pcb::Body { model: None, layer: pcb::Layer::TopOverlay, outline: vec![], standoff: 0, height: 0, params: vec![], placement: Some(pcb::ModelPlacement { offset: pt(0, 0), angle: 0.0, rotation: [0.0; 3], dz: 0, scale }), file: file.into(), origin: None };
     let sides = pcb::Sides { top: true, bottom: false };
     let waiver = pcb::DrcWaiver { kind: "clearance".into(), items: vec![], message: "m".into(), reason: "r".into() };
     type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
-    let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
+    let kept: [Edit; 2] = [&|b| b.items.push(test_via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
     let lost: [Edit; 14] = [
-        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
-        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
+        &|b| b.items.push(test_via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
+        &|b| b.shelved.push(test_via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
         &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
         &|b| b.components[0].footprint.bodies.push(body("${LIB}/a.step", [1.0; 3])),
         &|b| b.components[0].footprint.bodies.push(body("", [2.0; 3])),
@@ -427,7 +435,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     ];
     let newest: [Edit; 2] = [
         &|b| { b.not_held.push("w".into()); b.own_settings.push(pcb::OwnSettings { id: Id(900) }) },
-        &|b| b.items.push(via(pcb::ViaMask { protection: Some(pcb::ViaProtection::VII), ..Default::default() }).into()),
+        &|b| b.items.push(test_via(pcb::ViaMask { protection: Some(pcb::ViaProtection::VII), ..Default::default() }).into()),
     ];
     for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).chain(newest.iter().map(|e| (e, "ccpcb 4"))).enumerate() {
         let mut b = board.clone();
@@ -476,6 +484,20 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
+}
+
+#[test]
+fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
+    let board = |protection| {
+        let mut c = component(2, "U1", 0);
+        c.footprint.items = vec![test_via(pcb::ViaMask { protection, ..Default::default() })];
+        let b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), components: vec![c.into()], ..Default::default() };
+        board_text(&b).unwrap()
+    };
+    let text = board(Some(pcb::ViaProtection::VII));
+    assert_eq!(tag(&text), "ccpcb 4");
+    assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text);
+    assert_eq!(tag(&board(None)), "ccpcb 1");
 }
 
 #[test]
@@ -1098,6 +1120,51 @@ fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
     assert_eq!(document_names(&tree(&dir)), document_names(&files));
     assert_eq!(std::fs::read_to_string(&header).unwrap().lines().filter(|l| l.contains(&format!("\"path\":\"{sheet}\""))).count(), 1);
     assert_eq!(open(&header).unwrap(), p);
+}
+
+/// #1246: somebody else's entry whose file is missing, with the id of a new document here and
+/// another name, keeps its place in the list when the autosave knows nothing.
+#[test]
+fn a_missing_file_of_another_name_is_not_ours_when_the_autosave_knows_nothing() {
+    for sheet in [true, false] {
+        let dir = scratch(if sheet { "recovered-ghost-sheet" } else { "recovered-ghost-board" });
+        let (mut p, header, _) = saved_project(&dir);
+        let id = p.new_id();
+        let (kind, ext) = if sheet { ("sheet", SHEET_EXT) } else { ("board", BOARD_EXT) };
+        let ghost = format!("Theirs.{ext}");
+        let text = std::fs::read_to_string(&header).unwrap();
+        std::fs::write(&header, format!("{text}{{\"{kind}\":{{\"id\":{},\"path\":\"{ghost}\"}}}}\n", id.0)).unwrap();
+        if sheet {
+            p.sheets.push(sch::Sheet::new(id, "Mine", "Mine.ccsch".into()).into());
+        } else {
+            p.boards.push(pcb::Board::new(id, "Mine").into());
+        }
+        let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+        assert!(known.iter().all(|e| e.rel != ghost), "{known:?}");
+        p.left.knew(&header, known);
+        let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+        assert!(saved.warnings.iter().any(|w| w.contains(&ghost) && w.contains("is missing")), "{:?}", saved.warnings);
+        let now = std::fs::read_to_string(&header).unwrap();
+        assert!(now.contains(&format!("\"path\":\"{ghost}\"")) && now.contains(&format!("\"path\":\"Mine.{ext}\"")), "{now}");
+        assert!(dir.join(format!("Mine.{ext}")).is_file() && !dir.join(&ghost).exists());
+    }
+}
+
+/// A document whose name was taken has its id in its file's name, which is still its own.
+#[test]
+fn a_missing_file_is_known_by_each_name_a_save_gives() {
+    let dir = scratch("recovered-numbered");
+    let (mut p, header, _) = saved_project(&dir);
+    let id = p.new_id();
+    p.sheets.push(sch::Sheet::new(id, "A/B", "A.ccsch".into()).into());
+    let text = std::fs::read_to_string(&header).unwrap();
+    let n = id.0;
+    for (file, ours) in [("A_B".into(), true), ("a_b".into(), true), (format!("A_B-{n}"), true), (format!("A_B-{n}-2"), true), ("A_B-7".into(), false), (format!("A_B-{n}5"), false), ("A_Bus".into(), false), ("A".into(), false)] {
+        let file: String = file;
+        std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":{n},\"path\":\"{file}.ccsch\"}}}}\n")).unwrap();
+        let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+        assert_eq!(known.iter().any(|e| e.id == id), ours, "{file}");
+    }
 }
 
 #[test]

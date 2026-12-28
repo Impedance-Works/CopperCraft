@@ -3,7 +3,7 @@
 
 use super::P;
 use super::sch_audit::{ORDER_FIELDS, order_value};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, Session, no_params, params, params_part};
 use coppercraft_connect::channels;
 use coppercraft_connect::variants::{Index, of_alternate};
 use coppercraft_model::variant::covers;
@@ -222,7 +222,8 @@ fn new_name(p: &Project, name: &str, except: Option<usize>) -> Result<String> {
 
 cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, and the designators it does not fit. A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator. `entries` are what the variant holds: each names a part itself (`part`, a key that stays the same when the part is renamed), with its `designator` now, the names boards that are behind call it (`boards`) and `dormant` when the part is gone.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("project.variant.list", v)?;
         let p = &s.project;
         Ok(json!({"variants": p.variants.iter().map(|v| variant_json(p, v)).collect::<Vec<_>>(), "active": p.active_variant().map(|v| v.name.clone()), "components": designators(p)}))
     });
@@ -247,7 +248,7 @@ cmd!(ADD, "project.variant.add", "Add Variant", "Add a variant called `name`. Ev
         Ok(json!({"variant": s.project.variants.len() - 1, "name": name}))
     });
 
-/// The Output Job files beside the project that build variant `name`, or an output of it.
+/// The Export Set files beside the project that build variant `name`, or an output of it.
 fn jobs_of(project: Option<&std::path::Path>, name: &str) -> Vec<String> {
     let Some(dir) = project.map(super::design::project_dir) else { return vec![] };
     let builds = |f: &std::path::Path| std::fs::read_to_string(f).ok().and_then(|t| coppercraft_outjob::OutJob::parse(&t).ok())
@@ -255,7 +256,7 @@ fn jobs_of(project: Option<&std::path::Path>, name: &str) -> Vec<String> {
     coppercraft_outjob::OutJob::files_in(&dir).iter().filter(|f| builds(f)).filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
 }
 
-cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `variant` (its name or index) to `name`. Output jobs that build it by name stop until they have the new one: `warning` names those beside the project and how to set it.", edits: true,
+cmd!(RENAME, "project.variant.rename", "Rename Variant", "Rename variant `variant` (its name or index) to `name`. Export sets that build it by name stop until they have the new one: `warning` names those beside the project and how to set it.", edits: true,
     example: json!({"variant": "Lite", "name": "Basic"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -486,7 +487,8 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
 
 cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Reference", "A table of every component in the schematic: designator, value, footprint, the sheet it is on, its library part, whether it is on a board yet and whether the active variant fits it, as `columns` and `rows` sorted by sheet then designator.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("reports.component_cross_reference", v)?;
         let p = &s.project;
         let on_board = |d: &str| p.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
         // One row per designator: a multi-part component lists every sheet its parts are on.
@@ -518,7 +520,8 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
 
 cmd!(HIERARCHY, "reports.report_project_hierarchy", "Report Project Hierarchy", "The sheet tree: top sheets (no sheet symbol stands for them) with the sheets their sheet symbols stand for under them, as `tree` (each node has `sheet`, `name`, `symbol` and `children`) and as indented `text`. A sheet nothing reaches is listed at the top level.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("reports.report_project_hierarchy", v)?;
         let p = &s.project;
         // Children of each sheet, through its sheet symbols, in drawing order.
         let kids: Vec<Vec<(usize, String)>> = p.sheets.iter().map(|sh| sh.items.iter().filter_map(|i| match &i.kind {
@@ -562,7 +565,7 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(default)] report: Option<String>, path: std::path::PathBuf }
-        let a: A = params("reports.export_csv", v.clone())?;
+        let a: A = params_part("reports.export_csv", &v)?;
         let id = match a.report.as_deref().unwrap_or("bill_of_materials") {
             "bill_of_materials" | "bom" => "reports.bill_of_materials",
             "pick_place" | "pnp" => {
@@ -597,7 +600,7 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"], "warnings": list("warnings"), "problems": list("problems")}))
     });
 
-cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. `variant` \"[No Variations]\" is the base design with every part, whichever variant is active. \"[Current Variant]\" (or empty, for the job) follows the project's active variant, and \"[Job Variant]\" (or empty, for an output) the job's. `builds` says what it builds now. Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check.", edits: false, effect: Files,
+cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Export Set builds, as the Variant choice in the Export Set editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. `variant` \"[No Variations]\" is the base design with every part, whichever variant is active. \"[Current Variant]\" (or empty, for the job) follows the project's active variant, and \"[Job Variant]\" (or empty, for an output) the job's. `builds` says what it builds now. Every output that is not the same in all variants follows it: BOM, pick and place, schematic and assembly PDF, IPC-2581, STEP and the design check.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "Lite"}),
     run: |s, v| {
         #[derive(Deserialize)]

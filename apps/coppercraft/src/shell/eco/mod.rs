@@ -1,4 +1,4 @@
-//! Design > Update PCB Document: the Engineering Change Order window. It lists what
+//! Design > Update PCB Document: the Review Changes window. It lists what
 //! `pcb.update_from_schematic` would change (the command's own `preview`), by kind of change and
 //! each with a tick, and runs the command without the unticked ones, as one step to undo. Design >
 //! Update Schematics in Project uses the same window the other way, with `sch.update_from_pcb`, and
@@ -12,7 +12,7 @@ pub(super) mod view;
 
 pub(super) use list::Line;
 use super::update_symbols::{self, LibraryUpdate};
-use super::{DocKind, Fit, Shell, fp_choose};
+use super::{Fit, Shell, fp_choose};
 use coppercraft_engine::Session;
 use coppercraft_engine::commands::eco::Change;
 use coppercraft_model::file::DocNames;
@@ -413,7 +413,7 @@ impl Shell {
             if back {
                 return;
             }
-            if let Some(i) = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
+            if let Some(i) = shell.docs.iter().position(|d| d.board() == Some(board)) {
                 shell.active = i;
                 shell.docs[i].fit = Some(Fit::Objects);
             }

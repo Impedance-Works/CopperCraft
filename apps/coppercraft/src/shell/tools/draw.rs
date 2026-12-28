@@ -1,6 +1,10 @@
 //! What a tool shows: the selection, the preview under the pointer and its Properties.
 
 use super::*;
+use super::super::{font_pick, prop_rows as rows, tool_rows};
+use coppercraft_keymap::Context;
+use coppercraft_model::pcb::TextFont;
+use solidcraft_theme::Tokens;
 
 impl Shell {
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
@@ -31,7 +35,7 @@ impl Shell {
     /// click, or else what a click at `hover` would take.
     fn hot_pick(&self, hover: Option<Point>, tol: Coord, colour: Color32) -> Option<(Sel, Stroke)> {
         if let Some(row) = self.pick_list_row() {
-            return Some((row, Stroke::new(2.0, Color32::WHITE)));
+            return Some((row, Stroke::new(2.0, on_board(Color32::WHITE))));
         }
         let (all, next) = self.next_picks(hover?, tol);
         all.get(next).map(|s| (*s, Stroke::new(1.0, colour.gamma_multiply(0.5))))
@@ -96,7 +100,7 @@ impl Shell {
             }
         }
         if let Some(index) = board {
-            let stroke = Stroke::new(1.5, view::SELECTED);
+            let stroke = Stroke::new(1.5, view::palette().selected());
             let grips = self.poly_shown();
             view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips), stroke, 40);
             view::board_selected(p, xf, index, project, &self.cross.whole, stroke, 15);
@@ -153,7 +157,7 @@ impl Shell {
             Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
             Tool::Pick { corner, .. } => {
                 if let Some(a) = *corner {
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), xf.p(at)), 0.0, Stroke::new(1.0, super::super::selmore::LINE), egui::StrokeKind::Middle);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), xf.p(at)), 0.0, Stroke::new(1.0, self.canvas_ink(super::super::selmore::LINE)), egui::StrokeKind::Middle);
                 }
             }
             Tool::Tune(_) => {
@@ -164,7 +168,7 @@ impl Shell {
             }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
-                cross(Color32::WHITE);
+                cross(on_board(Color32::WHITE));
             }
             Tool::PlacePart { part: id, rotation } => {
                 match self.session.library.get(id) {
@@ -179,7 +183,7 @@ impl Shell {
                     }
                     None => {}
                 }
-                cross(if self.board_index().is_some() { Color32::WHITE } else { navy });
+                cross(if self.board_index().is_some() { on_board(Color32::WHITE) } else { navy });
             }
             Tool::Power { net, style } => {
                 let style = power_style(net, *style);
@@ -210,8 +214,8 @@ impl Shell {
             Tool::Via => {
                 let d = len(&self.opts.via_diameter).unwrap_or(600_000);
                 let h = len(&self.opts.via_hole).unwrap_or(300_000);
-                p.circle_filled(c, xf.len(d / 2).max(2.0), Color32::from_gray(0xC0));
-                p.circle_filled(c, xf.len(h / 2).max(1.0), Color32::from_gray(0x40));
+                p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().metal());
+                p.circle_filled(c, xf.len(h / 2).max(1.0), view::palette().hole());
             }
         }
     }
@@ -224,104 +228,164 @@ impl Shell {
         if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
             return;
         }
-        if self.tool != Tool::Select {
-            ui.strong(self.tool.name());
-            // Drawn under the grid, where a sentence wraps.
-            let mut hint = None;
-            egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
-                match &mut self.tool {
-                    Tool::Power { net, style } => {
-                        ui.label("Net");
-                        if net_name(ui, net, std::mem::take(&mut self.opts.focus)) {
-                            self.opts.power_net = net.clone();
-                        }
-                        ui.end_row();
-                        ui.label("Style");
-                        let styles: Vec<(Option<sch::PowerStyle>, &str)> = std::iter::once((None, "Automatic")).chain(sch::PowerStyle::ALL.iter().map(|s| (Some(*s), s.label()))).collect();
-                        let name = styles.iter().find(|(candidate, _)| *candidate == *style).map_or("Automatic", |(_, name)| *name);
-                        egui::ComboBox::from_id_salt("power_port_style").selected_text(name).show_ui(ui, |ui| {
-                            for (value, label) in styles {
-                                ui.selectable_value(style, value, label);
+        if self.tool == Tool::Select {
+            return;
+        }
+        let title = self.tool.name();
+        match self.tool.clone() {
+            Tool::Power { mut net, mut style } => {
+                let focus = std::mem::take(&mut self.opts.focus);
+                let styles: Vec<(Option<sch::PowerStyle>, &str)> = std::iter::once((None, "Automatic")).chain(sch::PowerStyle::ALL.iter().map(|s| (Some(*s), s.label()))).collect();
+                let mut renamed = false;
+                tool_rows::panel(ui, title, "Click to place a power port; Esc ends.", |ui| {
+                    rows::section(ui, |ui| {
+                        rows::row(ui, "Net", "The net the power port names", |ui| {
+                            if net_name(ui, &mut net, focus) {
+                                renamed = true;
                             }
                         });
-                    }
-                    Tool::Label { text } => {
-                        ui.label("Net Name");
-                        if net_name(ui, text, std::mem::take(&mut self.opts.focus)) {
-                            self.opts.label = text.clone();
-                        }
-                        ui.end_row();
-                        ui.label("Numbering");
-                        ui.checkbox(&mut self.opts.increment_label, "Increment numeric suffix");
-                        ui.end_row();
-                        ui.label("Rotation");
-                        let turn = &mut self.ssnap.turn;
-                        egui::ComboBox::from_id_salt("label_rotation").selected_text(format!("{:.0} degrees", turn.rem_euclid(360.0))).show_ui(ui, |ui| {
-                            for a in [0.0, 90.0, 180.0, 270.0] {
-                                ui.selectable_value(turn, a, format!("{a:.0} degrees"));
-                            }
+                        let name = styles.iter().find(|(candidate, _)| *candidate == style).map_or("Automatic", |(_, name)| *name);
+                        rows::row(ui, "Style", "The shape of the power port", |ui| {
+                            rows::dropdown(ui, ui.available_width(), name, |ui| {
+                                for &(value, label) in &styles {
+                                    if ui.selectable_label(style == value, label).clicked() {
+                                        style = value;
+                                    }
+                                }
+                            });
                         });
-                        ui.end_row();
-                        ui.label("Justification");
-                        super::super::panels::justify_pick(ui, "label_justify", &mut self.opts.label_justify);
-                        ui.end_row();
-                        ui.label("");
-                        ui.vertical(|ui| {
-                            if let Some(f) = super::super::font_pick::picker_as(ui, "label_font", "Font", &self.opts.label_font, "Default") {
-                                self.opts.label_font = f;
-                            }
-                        });
-                    }
-                    Tool::PlacePart { part, rotation } => {
-                        ui.label("Part");
-                        ui.label(part.as_str());
-                        ui.end_row();
-                        ui.label("Rotation");
-                        ui.label(format!("{rotation:.0} (Space)"));
-                    }
-                    Tool::Via => {
-                        ui.label("Diameter");
-                        ui.text_edit_singleline(&mut self.opts.via_diameter);
-                        ui.end_row();
-                        ui.label("Hole");
-                        ui.text_edit_singleline(&mut self.opts.via_hole);
-                    }
-                    Tool::Track { op, from } => {
-                        hint = Some(op.prompt(from.is_some()));
-                    }
-                    Tool::Lasso { points } => {
-                        hint = Some(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
-                    }
-                    Tool::Pick { area, corner } => {
-                        hint = Some(match (super::super::selmore::AREAS[*area].2, corner.is_some()) {
-                            (false, _) => "Click an object to select it or take it out of the selection",
-                            (true, false) => "Click two opposite corners, or drag from one to the other",
-                            (true, true) => "Click the opposite corner",
-                        });
-                    }
-                    Tool::Wire { .. } => {
-                        ui.label("Width");
-                        egui::ComboBox::from_id_salt("wire_width").selected_text(self.opts.wire_width.clone()).show_ui(ui, |ui| {
-                            for w in coppercraft_model::sch::LineWidth::ALL {
-                                ui.selectable_value(&mut self.opts.wire_width, w.label().to_string(), w.label());
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Colour");
-                        let ok = self.opts.wire_color.trim().is_empty() || coppercraft_model::sch_look::parse_hex6(&self.opts.wire_color).is_some();
-                        let edit = egui::TextEdit::singleline(&mut self.opts.wire_color).hint_text("#000080 (theme)").desired_width(90.0);
-                        ui.add(if ok { edit } else { edit.text_color(egui::Color32::LIGHT_RED) });
-                    }
-                    _ => {
-                        hint = Some("Click to place, Esc to finish");
-                    }
+                    });
+                });
+                if renamed {
+                    self.opts.power_net = net.clone();
                 }
-                ui.end_row();
-            });
-            if let Some(hint) = hint {
-                super::super::prop_rows::note(ui, hint);
+                self.tool = Tool::Power { net, style };
             }
-            ui.add_space(8.0);
+            Tool::Label { mut text } => {
+                let focus = std::mem::take(&mut self.opts.focus);
+                let mut increment = self.opts.increment_label;
+                let mut turn = self.ssnap.turn;
+                let mut justify = self.opts.label_justify;
+                let mut font = self.opts.label_font.clone();
+                let rotate_key = self.keys.shortcut("edit.rotate", Context::Schematic);
+                let rotate_tip = rotate_key.as_deref().map_or("Turn the label".to_string(), |key| format!("Turn the label ({key})"));
+                let mut renamed = false;
+                tool_rows::panel(ui, title, "Click to place a net label; Esc ends.", |ui| {
+                    rows::section(ui, |ui| {
+                        rows::row(ui, "Net name", "The net the label names", |ui| {
+                            if net_name(ui, &mut text, focus) {
+                                renamed = true;
+                            }
+                        });
+                        if let Some(on) = rows::toggle(ui, "Numbering", "Add one to the number at the end of each label placed", increment) {
+                            increment = on;
+                        }
+                        rows::row(ui, "Rotation", rotate_tip.as_str(), |ui| {
+                            let now = turn.rem_euclid(360.0);
+                            if let Some(a) = rows::segmented(ui, ui.available_width(), now, &[
+                                (0.0, "0", "Read to the right"),
+                                (90.0, "90", "Turned a quarter to the left"),
+                                (180.0, "180", "Upside down"),
+                                (270.0, "270", "Turned a quarter to the right"),
+                            ]) {
+                                turn = a;
+                            }
+                        });
+                        rows::row(ui, "Justify", "Which point of the label sits on the anchor", |ui| {
+                            super::super::panels::justify_pick(ui, &mut justify);
+                        });
+                        rows::row(ui, "Font", "The font of the label", |ui| {
+                            let now = font.clone();
+                            rows::dropdown(ui, ui.available_width(), font_pick::name(&now, "Default"), |ui| {
+                                if let Some(f) = font_pick::choices(ui, Some(&now), "Default") {
+                                    font = f;
+                                }
+                            });
+                        });
+                        if let TextFont::TrueType { family, bold, italic } = &mut font {
+                            if coppercraft_gerber::ttf::has_bold(family)
+                                && let Some(on) = rows::toggle(ui, "Bold", "", *bold)
+                            {
+                                *bold = on;
+                            }
+                            if let Some(on) = rows::toggle(ui, "Italic", "", *italic) {
+                                *italic = on;
+                            }
+                        }
+                    });
+                });
+                if renamed {
+                    self.opts.label = text.clone();
+                }
+                self.tool = Tool::Label { text };
+                self.opts.increment_label = increment;
+                self.ssnap.turn = turn;
+                self.opts.label_justify = justify;
+                self.opts.label_font = font;
+            }
+            Tool::Via => {
+                let mm = self.units_mm;
+                let mut diameter = self.opts.via_diameter.clone();
+                let mut hole = self.opts.via_hole.clone();
+                tool_rows::panel(ui, title, "Click to place a via; Esc ends.", |ui| {
+                    rows::section(ui, |ui| {
+                        rows::say(ui, "Net", "The net of the copper the via lands on", "From what is under it", Tokens::get().text);
+                        tool_rows::length(ui, "Diameter", "The diameter of the via's copper", &mut diameter, "", mm);
+                        tool_rows::length(ui, "Hole", "The diameter of the drilled hole", &mut hole, "", mm);
+                    });
+                });
+                self.opts.via_diameter = diameter;
+                self.opts.via_hole = hole;
+            }
+            Tool::Wire { .. } => {
+                let mut width = self.opts.wire_width.clone();
+                let mut color = self.opts.wire_color.clone();
+                tool_rows::panel(ui, title, "Click to place wire corners; right-click or Esc ends the wire.", |ui| {
+                    rows::section(ui, |ui| {
+                        let now = sch::LineWidth::parse(&width).unwrap_or(sch::LineWidth::Small);
+                        rows::row(ui, "Width", "The width of the wire", |ui| {
+                            if let Some(w) = rows::segmented(ui, ui.available_width(), now, &[
+                                (sch::LineWidth::Smallest, "Smallest", "The thinnest line"),
+                                (sch::LineWidth::Small, "Small", "A thin line"),
+                                (sch::LineWidth::Medium, "Medium", "A medium line"),
+                                (sch::LineWidth::Large, "Large", "The thickest line"),
+                            ]) {
+                                width = w.label().to_string();
+                            }
+                        });
+                        tool_rows::color(ui, "Color", "A color as #RRGGBB; leave empty for the theme color", &mut color, Color32::from_rgb(0, 0, 0x80));
+                    });
+                });
+                self.opts.wire_width = width;
+                self.opts.wire_color = color;
+            }
+            Tool::Track { op, from } => {
+                let prompt = op.prompt(from.is_some());
+                let mut c = prompt.chars();
+                let sentence = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+                tool_rows::panel(ui, title, &sentence, |_| {});
+            }
+            Tool::Lasso { points } => {
+                let sentence = if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" };
+                tool_rows::panel(ui, title, sentence, |_| {});
+            }
+            Tool::Pick { area, corner } => {
+                let sentence = match (super::super::selmore::AREAS[area].2, corner.is_some()) {
+                    (false, _) => "Click an object to select it or take it out of the selection",
+                    (true, false) => "Click two opposite corners, or drag from one to the other",
+                    (true, true) => "Click the opposite corner",
+                };
+                tool_rows::panel(ui, title, sentence, |_| {});
+            }
+            Tool::Junction => {
+                tool_rows::panel(ui, title, "Click where two wires cross to join them. Esc ends.", |_| {});
+            }
+            Tool::NoErc => {
+                tool_rows::panel(ui, title, "Click a pin or wire the check should leave alone. Esc ends.", |_| {});
+            }
+            _ => {
+                tool_rows::panel(ui, title, "Click to place, Esc to finish", |_| {});
+            }
         }
     }
 }
@@ -332,25 +396,24 @@ const COMMON_NETS: &[&str] = &["GND", "VBUS", "+3V3", "+5V", "+12V", "VCC", "AGN
 /// A net name field with the common names in a dropdown; `focus` puts the cursor in it (Tab while
 /// placing). Returns true when the name changed.
 pub(super) fn net_name(ui: &mut egui::Ui, name: &mut String, focus: bool) -> bool {
-    ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(name).desired_width(110.0));
-        if focus {
-            r.request_focus();
-        }
-        let mut changed = r.changed();
-        egui::ComboBox::from_id_salt("common_nets").selected_text("").width(24.0).show_ui(ui, |ui| {
-            for n in COMMON_NETS {
-                if ui.selectable_label(name == n, *n).clicked() {
-                    *name = n.to_string();
-                    changed = true;
-                }
+    let gap = ui.spacing().item_spacing.x;
+    let width = (ui.available_width() - 52.0 - gap * 2.0).max(60.0);
+    let r = rows::entry(ui, egui::vec2(width, rows::CONTROL), name, "", false);
+    if focus {
+        r.request_focus();
+    }
+    let mut changed = r.changed();
+    rows::dropdown(ui, 32.0, "", |ui| {
+        for &n in COMMON_NETS {
+            if ui.selectable_label(name == n, n).clicked() {
+                *name = n.to_string();
+                changed = true;
             }
-        });
-        if let Some(n) = super::super::net_pick::button(ui, "sch_net_name") {
-            *name = n;
-            changed = true;
         }
-        changed
-    })
-    .inner
+    });
+    if let Some(n) = super::super::net_pick::button(ui, "sch_net_name") {
+        *name = n;
+        changed = true;
+    }
+    changed
 }

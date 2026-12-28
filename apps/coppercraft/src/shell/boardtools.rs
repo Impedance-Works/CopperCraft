@@ -3,9 +3,12 @@
 //! Every change is an engine command.
 
 use super::Shell;
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::tools::{Click, Tool, len, xy};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
+use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb;
 use egui::{Align2, Color32, FontId, Shape, Stroke};
@@ -143,13 +146,18 @@ impl Shell {
         }
     }
 
+    /// The colour `c` of a mark that is drawn on boards and sheets alike, for the one in front.
+    pub(super) fn canvas_ink(&self, c: Color32) -> Color32 {
+        if self.board_index().is_some() { on_board(c) } else { c }
+    }
+
     pub(super) fn copper_count(&self) -> usize {
         self.board_index().and_then(|b| self.session.project.boards.get(b)).map_or(2, |b| b.stack.copper_count().max(2))
     }
 
     /// The preview of a board tool at the snapped cursor. False when the tool is not one of these.
     pub(super) fn board_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
-        let c = xf.p(at);
+        let (c, shape) = (xf.p(at), on_board(SHAPE));
         let cross = |col: Color32| {
             p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, col));
             p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, col));
@@ -157,20 +165,20 @@ impl Shell {
         match &self.tool {
             Tool::Shape { points, rect: true } => {
                 if let Some(&a) = points.first() {
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, shape), egui::StrokeKind::Middle);
                     let size = |v: Coord| super::panels::len_text(v.abs(), self.units_mm);
-                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{} x {}", size(at.x - a.x), size(at.y - a.y)), FontId::proportional(12.0), SHAPE);
+                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{} x {}", size(at.x - a.x), size(at.y - a.y)), FontId::proportional(12.0), shape);
                 }
-                cross(SHAPE);
+                cross(shape);
             }
             Tool::Arrange { corner } => {
                 if let Some(a) = *corner {
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, shape), egui::StrokeKind::Middle);
                 }
-                cross(SHAPE);
+                cross(shape);
             }
             Tool::Shape { points, .. } | Tool::Pour { points } => {
-                let col = if matches!(self.tool, Tool::Pour { .. }) { self.layers[self.active_layer].color } else { SHAPE };
+                let col = if matches!(self.tool, Tool::Pour { .. }) { self.layers[self.active_layer].color } else { shape };
                 let mut pts: Vec<egui::Pos2> = points.iter().map(|q| xf.p(*q)).collect();
                 pts.push(c);
                 p.add(Shape::line(pts.clone(), Stroke::new(1.5, col)));
@@ -178,20 +186,20 @@ impl Shell {
                     p.extend(Shape::dashed_line(&[c, pts[0]], Stroke::new(1.0, col), 6.0, 4.0));
                 }
                 if let Some(first) = points.first().filter(|f| **f == at && points.len() >= 3) {
-                    p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, Color32::WHITE));
+                    p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, on_board(Color32::WHITE)));
                 }
                 cross(col);
             }
             Tool::Text => {
                 let h = xf.len(len(&self.opts.text_height).unwrap_or(1_000_000)).max(6.0);
                 p.text(c, Align2::LEFT_BOTTOM, &self.opts.text, FontId::proportional(h), self.layers[self.active_layer].color);
-                cross(Color32::WHITE);
+                cross(on_board(Color32::WHITE));
             }
             Tool::Hole => {
                 let d = len(&self.opts.hole).unwrap_or(3_200_000);
-                p.circle_filled(c, xf.len(d / 2).max(2.0), Color32::from_gray(0x40));
-                p.circle_stroke(c, xf.len(d / 2).max(2.0), Stroke::new(1.0, Color32::from_gray(0xC0)));
-                cross(Color32::WHITE);
+                p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().hole());
+                p.circle_stroke(c, xf.len(d / 2).max(2.0), Stroke::new(1.0, view::palette().metal()));
+                cross(on_board(Color32::WHITE));
             }
             _ => return false,
         }
@@ -200,70 +208,79 @@ impl Shell {
 
     /// Properties for a board tool. False when the tool is not one of these.
     pub(super) fn board_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
-        let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
-        let layer = self.layers[self.active_layer].name;
-        let (title, hint) = match &self.tool {
-            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners, or drag from one to the other"),
-            Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
-            Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, press Enter or right click to pour"),
-            Tool::Arrange { .. } => ("Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area"),
-            Tool::Text => ("String", "Click to place; Space rotates"),
-            Tool::Hole => ("Hole", "Click to place a non-plated hole"),
-            _ => return false,
-        };
-        ui.strong(title);
-        ui.weak(hint);
-        // A pour goes on the active layer, or the top layer when that is not copper (board_finish).
-        let coppers: Vec<(usize, &'static str)> = self.layers.iter().enumerate().filter(|(_, l)| matches!(l.id, pcb::Layer::Copper(_))).map(|(i, l)| (i, l.name)).collect();
-        let mut active = self.active_layer;
-        let opts = &mut self.opts;
-        egui::Grid::new("board_tool_props").num_columns(2).show(ui, |ui| {
-            match &self.tool {
-                Tool::Shape { .. } => {
-                    ui.label("Corner Radius");
-                    ui.text_edit_singleline(&mut opts.corner_radius);
-                }
-                Tool::Pour { .. } => {
-                    ui.label("Net");
-                    if let Some(n) = super::net_pick::combo(ui, "pour_net", opts.pour_net.as_deref(), &nets, Some("No Net")) {
-                        opts.pour_net = n;
-                    }
-                    ui.end_row();
-                    ui.label("Layer");
-                    let shown = coppers.iter().find(|c| c.0 == active).or(coppers.first()).map_or(layer, |c| c.1);
-                    egui::ComboBox::from_id_salt("pour_layer").selected_text(shown).show_ui(ui, |ui| {
-                        for &(i, name) in &coppers {
-                            ui.selectable_value(&mut active, i, name);
+        if matches!(self.tool, Tool::Shape { .. }) {
+            let (title, hint) = if matches!(self.tool, Tool::Shape { rect: true, .. }) {
+                ("Board Shape", "Click two opposite corners, or drag from one to the other")
+            } else {
+                ("Board Shape", "Click each corner; click the first again, or right click, to close")
+            };
+            let mm = self.units_mm;
+            let mut radius = self.opts.corner_radius.clone();
+            tool_rows::panel(ui, title, hint, |ui| {
+                rows::section(ui, |ui| {
+                    tool_rows::length(ui, "Radius", "Corner radius of the board outline", &mut radius, "", mm);
+                });
+            });
+            self.opts.corner_radius = radius;
+            return true;
+        }
+        if matches!(self.tool, Tool::Pour { .. }) {
+            let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+            let mut net = self.opts.pour_net.clone();
+            tool_rows::panel(ui, "Polygon Pour", "Click each corner; click the first again or right click to pour", |ui| {
+                rows::section(ui, |ui| {
+                    super::areas::net_row(ui, "pour_net", "The net it is on", "No Net", &mut net, &nets);
+                    // A pour goes on a copper layer, or the top layer when the active layer is not copper (board_finish).
+                    self.tool_layer(ui, "The copper layer the pour goes on", |l| matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)));
+                });
+                self.pour_props(ui);
+            });
+            self.opts.pour_net = net;
+            return true;
+        }
+        if matches!(self.tool, Tool::Arrange { .. }) {
+            tool_rows::panel(ui, "Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area", |_| {});
+            return true;
+        }
+        if matches!(self.tool, Tool::Text) {
+            let mm = self.units_mm;
+            let mut text = self.opts.text.clone();
+            let mut height = self.opts.text_height.clone();
+            let mut rotation = self.opts.text_rotation;
+            let turn = match self.keys.shortcut("edit.rotate", Context::Pcb) {
+                Some(key) => format!("Turn the text ({key})"),
+                None => "Turn the text".into(),
+            };
+            tool_rows::panel(ui, "String", "Click to place the string", |ui| {
+                rows::section(ui, |ui| {
+                    tool_rows::text(ui, "Text", "The text to place", &mut text, "", false);
+                    self.tool_layer(ui, "The layer the text goes on", |_| true);
+                    tool_rows::length(ui, "Height", "Height of the characters", &mut height, "", mm);
+                    rows::row(ui, "Rotation", &turn, |ui| {
+                        let choices = [(0.0, "0", "Upright"), (90.0, "90", "A quarter turn"), (180.0, "180", "A half turn"), (270.0, "270", "Three quarters of a turn")];
+                        if let Some(a) = rows::segmented(ui, ui.available_width(), rotation, &choices) {
+                            rotation = a;
                         }
                     });
-                }
-                Tool::Text => {
-                    ui.label("Layer");
-                    ui.label(format!("{layer} (the active layer)"));
-                    ui.end_row();
-                    ui.label("Text");
-                    ui.text_edit_singleline(&mut opts.text);
-                    ui.end_row();
-                    ui.label("Height");
-                    ui.text_edit_singleline(&mut opts.text_height);
-                    ui.end_row();
-                    ui.label("Rotation");
-                    ui.label(format!("{:.0}", opts.text_rotation));
-                }
-                Tool::Hole => {
-                    ui.label("Diameter");
-                    ui.text_edit_singleline(&mut opts.hole);
-                }
-                _ => {}
-            }
-            ui.end_row();
-        });
-        self.active_layer = active;
-        if matches!(self.tool, Tool::Pour { .. }) {
-            self.pour_props(ui);
+                });
+            });
+            self.opts.text = text;
+            self.opts.text_height = height;
+            self.opts.text_rotation = rotation;
+            return true;
         }
-        ui.add_space(8.0);
-        true
+        if matches!(self.tool, Tool::Hole) {
+            let mm = self.units_mm;
+            let mut hole = self.opts.hole.clone();
+            tool_rows::panel(ui, "Hole", "Click to place a non-plated hole", |ui| {
+                rows::section(ui, |ui| {
+                    tool_rows::length(ui, "Diameter", "Diameter of the hole through the board", &mut hole, "", mm);
+                });
+            });
+            self.opts.hole = hole;
+            return true;
+        }
+        false
     }
 
     /// Keys that act on what is being placed, dragged or routed, before their usual meaning.

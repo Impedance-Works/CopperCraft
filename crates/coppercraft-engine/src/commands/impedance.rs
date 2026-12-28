@@ -40,7 +40,7 @@ fn copper(b: &pcb::Board, arg: &LayerArg) -> crate::Result<pcb::Layer> {
     }
     let l = layer(b, arg)?;
     if !b.stack.layers.iter().any(|x| x.layer == Some(l) && matches!(x.kind, StackKind::Signal | StackKind::Plane)) {
-        return Err(Error::Refused(format!("{l:?} is not a copper layer of the stack (pcb.stackup lists them)")));
+        return Err(Error::Refused(format!("{} is not a copper layer of the stack (pcb.stackup lists them)", l.word())));
     }
     Ok(l)
 }

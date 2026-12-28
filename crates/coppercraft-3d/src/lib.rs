@@ -231,13 +231,15 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         None if display && b.items.len() >= 4_096 && !wanted.is_empty()
             && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) =>
         {
-            // The board and model builders share immutable design data. Keep the
-            // model provider on the worker that owns it, alongside its body cache.
-            std::thread::scope(|scope| {
-                let board = scope.spawn(build_board);
-                let parts = build_parts();
-                (board.join().unwrap(), parts)
-            })
+            // The board and model builders share immutable design data. Keep the model provider on
+            // this thread, which owns it, alongside its body cache, and the board on the threads
+            // this one belongs to: a window's job must not take the ones the window draws with.
+            let mut board = None;
+            let parts = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| board = Some(build_board()));
+                build_parts()
+            });
+            (board.expect("the scope waited for the board"), parts)
         }
         None => (build_board(), build_parts()),
     };
@@ -418,6 +420,13 @@ pub fn png(b: &Board3d, view: &str, w: usize, h: usize) -> Result<Vec<u8>, Strin
     let (w, h) = (fit(w), fit(h));
     let cam = camera(b, view, w as f64 / h.max(1) as f64)?;
     solidcraft_viewport::render_png(&scene(b), &cam, w.max(1), h.max(1)).ok_or_else(|| "could not encode the 3D picture".into())
+}
+
+/// The board alone on a clear background, from a named view ([`camera`]), in straight RGBA.
+pub fn cutout(b: &Board3d, view: &str, w: usize, h: usize) -> Result<solidcraft_viewport::Canvas, String> {
+    let (w, h) = (w.clamp(1, MAX_SIDE), h.clamp(1, MAX_SIDE));
+    let cam = camera(b, view, w as f64 / h as f64)?;
+    Ok(solidcraft_viewport::render_transparent(&scene(b), &cam, w, h))
 }
 
 /// The radius the camera's clip planes keep in view.

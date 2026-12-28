@@ -422,7 +422,7 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
         pads.push(p);
     }
     let layer = opts.layer.or_else(|| pads.iter().find_map(|p| p.layer)).unwrap_or(layers[0]);
-    let l = ix.world.layer_pos(layer).ok_or_else(|| format!("{layer:?} is not a copper layer of this board"))?;
+    let l = ix.world.layer_pos(layer).ok_or_else(|| format!("{} is not a copper layer of this board", layer.word()))?;
     let layer = layers[l];
     for (p, r) in pads.iter().zip([&a.pos, &a.neg, &b.pos, &b.neg]) {
         if p.layer.is_some_and(|x| ix.world.layer_pos(x) != Some(l)) {
@@ -491,6 +491,16 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
     }
     centre.push(eb.m);
     let centre = search::dedup(centre);
+    // Two tracks side by side have no way round a point where the line turns straight back.
+    if let Some(w) = centre.windows(3).find(|w| (w[1] - w[0]).cross(w[2] - w[1]) == 0 && (w[1] - w[0]).dot(w[2] - w[1]) < 0) {
+        let (x, y) = (w[1].x as f64 / 1e6, w[1].y as f64 / 1e6);
+        return Err(if opts.through.is_empty() {
+            let (from, to) = (a.pos.split('.').next().unwrap_or_default(), b.pos.split('.').next().unwrap_or_default());
+            format!("the {} pair would turn straight back on itself at ({x:.3}, {y:.3}) mm: {from} and {to} are too close for the pair to leave its pads (move a part further away, or give through points)", pair.name)
+        } else {
+            format!("the {} pair would turn straight back on itself at ({x:.3}, {y:.3}) mm (move or leave out the through point there)", pair.name)
+        });
+    }
     // Two nanometres over half the pitch, so rounding never brings the tracks inside the gap.
     let sp = if pos_left { s + 2.0 } else { -s - 2.0 };
     let mut paths = [offset(&centre, sp), offset(&centre, -sp)];

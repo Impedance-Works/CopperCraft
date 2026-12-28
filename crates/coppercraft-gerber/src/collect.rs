@@ -123,7 +123,7 @@ pub fn check_vias(board: &Board) -> Result<(), String> {
     let copper = Copper::of(board);
     let name = |l: Layer| match l {
         Layer::Copper(i) => format!("copper layer {}", u16::from(i) + 1),
-        l => format!("{l:?}"),
+        l => l.word(),
     };
     let mut bad = vec![];
     let mut note = |v: &Via, at: Point, owner: &str| {

@@ -1,5 +1,6 @@
 //! Opening and running an export from the export window: looking first, then writing.
 
+use super::engine_run::waits_for_footprints;
 use super::export_window::{Act, ExportWindow, Kind, State, listing};
 use super::jobs::Worker;
 use super::{Shell, dialog, export_anyway, outjob_doc, prefs};
@@ -12,7 +13,10 @@ const BUSY: &str = "Another task is still running. Wait for it to finish, then t
 impl Shell {
     pub(super) fn export_open(&mut self, kind: &'static Kind, params: Value) {
         let key = self.export_key(kind);
-        let folder = key.as_deref().and_then(prefs::export_folder).or_else(|| outjob_doc::project_dir(self.session.path.as_deref()).map(|d| d.join(kind.folder)));
+        let folder = key.as_deref().and_then(prefs::export_folder).or_else(|| match self.session.path.as_deref() {
+            Some(path) if kind.folder.is_empty() => Some(prefs::output_dir(path)),
+            path => outjob_doc::project_dir(path).map(|d| d.join(kind.folder)),
+        });
         let project = self.project_file();
         self.export = Some(ExportWindow::open(kind, project, folder, params));
         self.export_look();
@@ -93,20 +97,29 @@ impl Shell {
             return;
         };
         let mut params = base;
-        params["dir"] = json!(folder.clone());
+        params[kind.param] = json!(folder.clone());
         params["preview"] = json!(true);
-        self.export_job(kind, params, false, move |shell, got| shell.export_looked(run, &folder, got));
+        self.export_job(kind, params, false, move |shell, got| shell.export_looked(kind, run, &folder, got));
     }
 
-    fn export_looked(&mut self, run: u64, folder: &Path, got: Result<Result<Value, Error>, String>) {
-        let Some(win) = self.export.as_mut() else { return };
+    fn export_looked(&mut self, kind: &'static Kind, run: u64, folder: &Path, got: Result<Result<Value, Error>, String>) {
+        let Some(win) = self.export.as_ref() else { return };
         if win.run != run || win.folder.as_deref() != Some(folder) {
             return;
         }
-        match got {
-            Ok(Ok(v)) => win.state = State::Ready(listing(&v)),
-            Ok(Err(e)) => win.state = failed(&e),
-            Err(why) => win.state = State::Failed(why),
+        let state = match got {
+            Ok(Ok(v)) => State::Ready(listing(&v)),
+            Ok(Err(e)) if waits_for_footprints(&e) => {
+                self.export = None;
+                let title = self.session.command(kind.command).map(|c| c.title).unwrap_or(kind.command);
+                self.need_for_files(title);
+                return;
+            }
+            Ok(Err(e)) => failed(&e),
+            Err(why) => State::Failed(why),
+        };
+        if let Some(win) = self.export.as_mut() {
+            win.state = state;
         }
     }
 
@@ -126,7 +139,7 @@ impl Shell {
             return;
         };
         let mut params = base;
-        params["dir"] = json!(folder.clone());
+        params[kind.param] = json!(folder.clone());
         if anyway {
             params["export_anyway"] = json!(true);
         }
@@ -199,7 +212,16 @@ fn failed(e: &Error) -> State {
 }
 
 fn folder_title(kind: &Kind) -> &'static str {
-    if kind.id == "kicad" { "Folder for the KiCad project" } else { "Folder for Gerber and drill files" }
+    match kind.id {
+        "kicad" => "Folder for the KiCad project",
+        "gerber" => "Folder for Gerber and drill files",
+        "drill" => "Folder for the drill files",
+        "pnp" => "Folder for the pick and place file",
+        "netlist" => "Folder for the netlist",
+        "ipc2581" => "Folder for the IPC-2581 file",
+        "step" => "Folder for the STEP file",
+        _ => "Folder for the files",
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +307,37 @@ mod tests {
         assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Done(_)), "the export finished");
         assert_eq!(files_in(&dir), listed, "the files are those the listing named");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_output_kind_opens_lists_writes_and_finishes() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let root = std::env::temp_dir().join(format!("cc-export-run-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        let out = prefs::output_dir(&project);
+        for kind in KINDS.iter().filter(|k| !matches!(k.id, "kicad" | "gerber")) {
+            let _ = std::fs::remove_dir_all(&out);
+            shell.export_open(kind, json!({"board": 0}));
+            finish(&ctx, &mut shell);
+            let win = shell.export.as_ref().expect("the window is open");
+            let mut listed: Vec<String> = match &win.state {
+                State::Ready(l) => l.files.iter().map(|f| f.name.replace('\\', "/")).collect(),
+                _ => panic!("{}: the preview did not end ready", kind.id),
+            };
+            assert!(!listed.is_empty(), "{}: the preview listed files", kind.id);
+            assert!(!out.exists(), "{}: the preview wrote nothing", kind.id);
+            listed.sort();
+            shell.export_start(false);
+            finish(&ctx, &mut shell);
+            assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Done(_)), "{}: the export finished", kind.id);
+            assert_eq!(files_in(&out), listed, "{}: the files are those the listing named", kind.id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

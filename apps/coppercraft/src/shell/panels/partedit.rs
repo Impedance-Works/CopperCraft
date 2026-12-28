@@ -1,7 +1,7 @@
 //! The symbol and footprint editor. A part open for editing (`part.open`, `part.new`) shows as two
-//! document tabs: its symbol on a schematic canvas and its footprint on a PCB canvas. Their doc
-//! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
-//! or boards by index finds them. Every change runs a `part.*` command.
+//! document tabs: its symbol on a schematic canvas and its footprint on a PCB canvas. Their page is
+//! `Page::Part` with the part's place in `Session::editing`, so nothing that reads sheets or boards
+//! by index finds them. Every change runs a `part.*` command.
 
 mod check;
 mod clip;
@@ -19,7 +19,8 @@ pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};
 use super::super::boxsel::BoxSel;
-use super::super::{DocKind, Shell, grid};
+use super::super::tool_bar::{self, Cell, Face};
+use super::super::{DocKind, Page, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
 use super::with_unit;
 use pick::{hit, mark, sym_text};
@@ -29,9 +30,9 @@ use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
-/// Doc indexes from here up are parts in the editor, not sheets or boards.
-pub(in crate::shell) const PART_DOC: usize = usize::MAX / 2;
 const MIL: Coord = 25_400;
+/// What is selected, and what a click would select.
+const HL: Color32 = Color32::from_rgb(0x30, 0xA0, 0xFF);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub(in crate::shell) enum PeTool {
@@ -75,6 +76,45 @@ impl PeTool {
             PeTool::Fill => "Fill",
             PeTool::Region => "Solid Region",
             PeTool::Keepout => "Keepout Region",
+        }
+    }
+    fn icon(self) -> &'static str {
+        match self {
+            PeTool::Select => "select",
+            PeTool::Text => "text",
+            PeTool::Pad => "pad",
+            PeTool::Pin => "pin",
+            PeTool::Line => "line",
+            PeTool::Silk => "silkscreen",
+            PeTool::Rect => "rectangle",
+            PeTool::RoundRect => "round-rectangle",
+            PeTool::Polygon => "polygon-outline",
+            PeTool::Ellipse => "ellipse",
+            PeTool::Bezier => "bezier",
+            PeTool::Arc => "arc",
+            PeTool::ThPad => "hole-pad",
+            PeTool::Fill => "fill",
+            PeTool::Region => "region",
+            PeTool::Keepout => "keepout",
+            PeTool::Courtyard => "courtyard",
+        }
+    }
+    /// The keys that start it and how it ends, for its tooltip.
+    fn keys(self, symbol: bool) -> &'static str {
+        match self {
+            PeTool::Pin => " (P, P)",
+            PeTool::Line => " (P, L)",
+            PeTool::Rect => " (P, R)",
+            PeTool::Text => if symbol { " (P, T)" } else { " (P, S)" },
+            PeTool::Arc => " (P, A)",
+            PeTool::RoundRect => " (P, O)",
+            PeTool::Polygon => " (P, Y); right click to finish",
+            PeTool::Ellipse => " (P, E)",
+            PeTool::Bezier => " (P, B); 4, 7, 10... points, right click to finish",
+            PeTool::Fill => " (P, F)",
+            PeTool::Region => " (P, R); right click to finish",
+            PeTool::Keepout => "; no copper may enter it; right click to finish",
+            _ => "",
         }
     }
     fn command(self) -> &'static str {
@@ -256,21 +296,32 @@ fn unit_letter(unit: u32) -> char {
     (b'A' + (unit.clamp(1, 26) - 1) as u8) as char
 }
 
+/// The datasheet's recommended pads as outlines, each with its name.
+fn datasheet_pads(p: &egui::Painter, xf: &view::Xf, part: &coppercraft_parts::Part) {
+    let ds = view::on_board(Color32::from_rgb(0xFF, 0xB0, 0x20));
+    for q in coppercraft_parts::datasheet::recorded_pads(part) {
+        let nm = |v: f64| (v * 1e6) as Coord;
+        let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
+        p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
+        p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
+    }
+}
+
 impl Shell {
     /// The open part and whether its symbol (not its footprint) is the active document.
     pub(in crate::shell) fn pe_active(&self) -> Option<(coppercraft_parts::Part, bool)> {
-        let d = self.docs.get(self.active).filter(|d| d.index >= PART_DOC)?;
-        Some((self.session.editing.get(d.index - PART_DOC)?.clone(), d.kind == DocKind::Schematic))
+        let d = self.docs.get(self.active)?;
+        Some((self.session.editing.get(d.page.part()?)?.clone(), d.kind == DocKind::Schematic))
     }
 
     /// Whether a part's symbol or footprint tab is the active document.
     pub(in crate::shell) fn in_part_tab(&self) -> bool {
-        self.docs.get(self.active).is_some_and(|d| d.index >= PART_DOC)
+        self.docs.get(self.active).is_some_and(|d| d.page.part().is_some())
     }
 
     /// A part's symbol tab is the active document (its chords replace the schematic's).
     pub(in crate::shell) fn pe_symbol_active(&self) -> bool {
-        self.docs.get(self.active).is_some_and(|d| d.index >= PART_DOC && d.kind == DocKind::Schematic)
+        self.docs.get(self.active).is_some_and(|d| d.page.part().is_some() && d.kind == DocKind::Schematic)
     }
 
     /// `params` with the unit being drawn, for a multi-unit part.
@@ -283,12 +334,12 @@ impl Shell {
 
     /// Document tabs for the parts open in the editor: symbol and footprint each, and one for a
     /// footprint open on its own.
-    pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, usize)> {
+    pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, Page)> {
         self.session.editing.iter().enumerate().flat_map(|(i, p)| {
             let alone = coppercraft_engine::commands::footprint::is_footprint(&p.id);
             [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
                 .filter(move |(kind, _)| (!alone || *kind == DocKind::Pcb) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
-                .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, PART_DOC + i))
+                .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, Page::Part(i)))
         }).collect()
     }
 
@@ -321,7 +372,7 @@ impl Shell {
             self.rebuild_docs();
         }
         if let Some(i) = self.session.editing.iter().position(|p| p.id == id)
-            && let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind)
+            && let Some(d) = self.docs.iter().position(|d| d.page == Page::Part(i) && d.kind == kind)
         {
             self.active = d;
             self.home.active = false;
@@ -491,7 +542,7 @@ impl Shell {
             "part.close" => {
                 self.closed_part_tabs.retain(|(id, _)| id != &part.id);
                 self.pe_run("part.close", json!({}));
-                self.active = self.docs.iter().position(|d| d.index < PART_DOC).unwrap_or(0);
+                self.active = self.docs.iter().position(|d| d.page.design().is_some()).unwrap_or(0);
             }
             c => return self.pe_clip_command(c, &part, symbol),
         }
@@ -641,12 +692,13 @@ impl Shell {
         super::super::pointer::show(&resp, wheel_over_panel, if panning { super::super::pointer::Action::Panning } else { super::super::pointer::Action::Idle });
         let xf = doc.xf(rect);
         let p = ui.painter_at(rect);
-        let (bg, line) = if symbol { (Color32::from_rgb(0xFF, 0xFC, 0xF8), Color32::from_gray(0xE4)) } else { (Color32::from_gray(0x1C), Color32::from_gray(0x30)) };
+        let colors = view::palette();
+        let (bg, line) = if symbol { (Color32::from_rgb(0xFF, 0xFC, 0xF8), Color32::from_gray(0xE4)) } else { (colors.picture_ground(Color32::from_gray(0x1C)), colors.or_classic(colors.grid()[1], Color32::from_gray(0x30))) };
         p.rect_filled(rect, 0.0, bg);
         grid(&p, rect, doc, if symbol { 100.0 } else { 1000.0 / 25.4 }, line);
         // The origin, which becomes the part's handle when it is placed.
         let o = xf.p(Point::default());
-        let oc = if symbol { Color32::from_rgb(0x80, 0x00, 0x00) } else { Color32::WHITE };
+        let oc = if symbol { Color32::from_rgb(0x80, 0x00, 0x00) } else { view::on_board(Color32::WHITE) };
         p.line_segment([o - vec2(10.0, 0.0), o + vec2(10.0, 0.0)], Stroke::new(1.0, oc));
         p.line_segment([o - vec2(0.0, 10.0), o + vec2(0.0, 10.0)], Stroke::new(1.0, oc));
         let hover = self.pointer(&resp, &xf);
@@ -678,13 +730,7 @@ impl Shell {
             view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
             // The datasheet's recommended pads as outlines over ours, to see the difference.
             if self.pn.pe.land {
-                let ds = Color32::from_rgb(0xFF, 0xB0, 0x20);
-                for q in coppercraft_parts::datasheet::recorded_pads(&part) {
-                    let nm = |v: f64| (v * 1e6) as Coord;
-                    let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
-                    p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
-                    p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
-                }
+                datasheet_pads(&p, &xf, &part);
             }
         }
         // Clicks, and a preview of what the next click makes.
@@ -697,7 +743,7 @@ impl Shell {
             self.pe_box_frame(&p, &xf, &part, symbol, h);
         }
         // The selection, and more faintly what a click here would select.
-        let (st, hl) = (&self.pn.pe, Color32::from_rgb(0x30, 0xA0, 0xFF));
+        let (st, hl) = (&self.pn.pe, if symbol { HL } else { view::on_board(HL) });
         if st.tool == PeTool::Select && !st.paste && st.boxsel.is_none() && st.grab.is_none()
             && let Some(h) = hover.filter(|_| !resp.is_pointer_button_down_on()).and_then(|h| hit(&part, symbol, h, tol, st.unit))
         {
@@ -814,7 +860,7 @@ impl Shell {
 
     fn pe_preview(&self, p: &egui::Painter, xf: &view::Xf, symbol: bool, at: Point) {
         let st = &self.pn.pe;
-        let ink = if symbol { Color32::from_rgb(0x00, 0x00, 0x80) } else { Color32::WHITE };
+        let ink = if symbol { Color32::from_rgb(0x00, 0x00, 0x80) } else { view::on_board(Color32::WHITE) };
         let s = Stroke::new(1.0, ink);
         match st.tool {
             PeTool::Select => {}
@@ -882,95 +928,58 @@ impl Shell {
         }
     }
 
-    /// The editor's tool strip across the top of the canvas.
+    /// The editor's tool bar, hanging from the top of the canvas as on a sheet or board.
     fn pe_toolbar(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool, part: &coppercraft_parts::Part) {
+        enum Act {
+            Run(&'static str),
+            Unit(u32),
+            HideLand,
+            Contribute,
+        }
         let tools: &[PeTool] = if symbol { &PeTool::SYMBOL } else { &PeTool::FOOTPRINT };
-        let (mut chosen, mut switch, mut contribute) = (None, None, false);
-        // The editor's Active Bar: floating, centred at the top of the free canvas, as on a sheet or board.
-        let free = crate::shell::docking::bar_area(canvas);
-        egui::Area::new(egui::Id::unique("part_tools"))
-            .pivot(Align2::CENTER_TOP)
-            .fixed_pos(pos2(free.center().x, free.top() + 6.0))
-            .order(egui::Order::Foreground)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
-                    ui.set_max_width(free.width() - 18.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for &t in tools {
-                            let keys = match t {
-                                PeTool::Pin => " (P, P)",
-                                PeTool::Line => " (P, L)",
-                                PeTool::Rect => " (P, R)",
-                                PeTool::Text => if symbol { " (P, T)" } else { " (P, S)" },
-                                PeTool::Arc => " (P, A)",
-                                PeTool::RoundRect => " (P, O)",
-                                PeTool::Polygon => " (P, Y); right click to finish",
-                                PeTool::Ellipse => " (P, E)",
-                                PeTool::Bezier => " (P, B); 4, 7, 10... points, right click to finish",
-                                PeTool::Fill => " (P, F)",
-                                PeTool::Region => " (P, R); right click to finish",
-                                PeTool::Keepout => "; no copper may enter it; right click to finish",
-                                _ => "",
-                            };
-                            if tool_button(ui, t, self.pn.pe.tool == t).on_hover_text(format!("{}{keys}", t.name())).clicked() {
-                                chosen = Some(t.command());
-                            }
-                        }
-                        ui.separator();
-                        if symbol && ui.button("Pins").on_hover_text("Component Pin Editor: every pin in a table to edit").clicked() {
-                            chosen = Some("part.pin_editor");
-                        }
-                        if symbol && ui.button("From Pins").on_hover_text("Lay out a box symbol from a pasted pin table").clicked() {
-                            chosen = Some("part.pins");
-                        }
-                        if symbol {
-                            // Part A, Part B: the units of a multi-unit part, each drawn on its own.
-                            ui.separator();
-                            for n in 1..=part.unit_count() {
-                                if ui.selectable_label(self.pn.pe.unit.min(part.unit_count()) == n, unit_letter(n).to_string()).on_hover_text(format!("Part {}", unit_letter(n))).clicked() {
-                                    switch = Some(n);
-                                }
-                            }
-                            if ui.button("+").on_hover_text("Add a part (unit) drawn on its own, as one gate of a dual op-amp, starting from this one's body (part.unit.add)").clicked() {
-                                chosen = Some("part.unit.add");
-                            }
-                            if part.unit_count() > 1 && ui.button("-").on_hover_text("Remove this part (unit) with its pins (part.unit.remove)").clicked() {
-                                chosen = Some("part.unit.remove");
-                            }
-                        }
-                        if !symbol && ui.button("Wizard").on_hover_text("Work the footprint out from the datasheet's package numbers (IPC-7351B)").clicked() {
-                            chosen = Some("part.wizard");
-                        }
-                        if !symbol && ui.button("Fit Courtyard").on_hover_text("A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)").clicked() {
-                            chosen = Some("part.courtyard.fit");
-                        }
-                        if !symbol && !coppercraft_parts::datasheet::recorded_pads(part).is_empty() {
-                            let on = self.pn.pe.land;
-                            if ui.selectable_label(on, "Datasheet").on_hover_text("Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)").clicked() {
-                                if on { self.pn.pe.land = false } else { chosen = Some("part.compare_land_pattern") }
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Save").on_hover_text("Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)").clicked() {
-                            chosen = Some("part.save");
-                        }
-                        if !coppercraft_engine::commands::footprint::is_footprint(&part.id)
-                            && ui.button("Contribute...").on_hover_text("Send this part to a shared library, with nothing of this project in it").clicked()
-                        {
-                            contribute = true;
-                        }
-                    });
-                });
-            });
-        if let Some(n) = switch {
-            self.pe_command(&format!("part.unit:{n}"));
+        let units: Vec<(u32, String)> = (1..=part.unit_count()).map(|n| (n, unit_letter(n).to_string())).collect();
+        let icon = |t: PeTool| Cell::new(Face::Icon(t.icon()), t.name(), format!("{}{}", t.name(), t.keys(symbol))).on(self.pn.pe.tool == t);
+        let mut bar: Vec<(Cell, Act)> = tools.iter().map(|&t| (icon(t), Act::Run(t.command()))).collect();
+        let split = || (Cell::split(), Act::Run(""));
+        let text = |label: &'static str, tip: &str, command| (Cell::new(Face::Text(label), label, tip), Act::Run(command));
+        bar.push(split());
+        if symbol {
+            bar.push(text("Pins", "Component Pin Editor: every pin in a table to edit", "part.pin_editor"));
+            bar.push(text("From Pins", "Lay out a box symbol from a pasted pin table", "part.pins"));
+            bar.push(split());
+            // Part A, Part B: the units of a multi-unit part, each drawn on its own.
+            let shown = self.pn.pe.unit.min(part.unit_count());
+            bar.extend(units.iter().map(|(n, letter)| (Cell::new(Face::Text(letter), letter, format!("Part {letter}")).on(shown == *n), Act::Unit(*n))));
+            bar.push(text("+", "Add a part (unit) drawn on its own, as one gate of a dual op-amp, starting from this one's body (part.unit.add)", "part.unit.add"));
+            if units.len() > 1 {
+                bar.push(text("-", "Remove this part (unit) with its pins (part.unit.remove)", "part.unit.remove"));
+            }
+        } else {
+            bar.push(text("Wizard", "Work the footprint out from the datasheet's package numbers (IPC-7351B)", "part.wizard"));
+            bar.push(text("Fit Courtyard", "A courtyard 0.25 mm around the pads and silk (part.courtyard.fit)", "part.courtyard.fit"));
+            if !coppercraft_parts::datasheet::recorded_pads(part).is_empty() {
+                let (cell, run) = text("Datasheet", "Outline the manufacturer's recommended land pattern over the pads and list the differences in Messages (part.compare_land_pattern)", "part.compare_land_pattern");
+                bar.push((cell.on(self.pn.pe.land), if self.pn.pe.land { Act::HideLand } else { run }));
+            }
         }
-        if let Some(c) = chosen {
-            self.pe_command(c);
+        bar.push(split());
+        bar.push(text("Save", "Write the part into its .cclib library; placing the part then uses this version (Ctrl+S)", "part.save"));
+        if !coppercraft_engine::commands::footprint::is_footprint(&part.id) {
+            bar.push((Cell::new(Face::Text("Contribute..."), "Contribute...", "Send this part to a shared library, with nothing of this project in it"), Act::Contribute));
         }
-        if contribute {
-            self.contribute_open(vec![part.id.clone()]);
+        let (cells, acts): (Vec<Cell>, Vec<Act>) = bar.into_iter().unzip();
+        let mut chosen = None;
+        tool_bar::strip(ui.ctx(), egui::Id::unique("part_tools"), canvas, &cells, |_, i, button, _, _| {
+            if button.clicked() {
+                chosen = acts.get(i);
+            }
+        });
+        match chosen {
+            Some(Act::Run(command)) => drop(self.pe_command(command)),
+            Some(Act::Unit(n)) => drop(self.pe_command(&format!("part.unit:{n}"))),
+            Some(Act::HideLand) => self.pn.pe.land = false,
+            Some(Act::Contribute) => self.contribute_open(vec![part.id.clone()]),
+            None => {}
         }
     }
 
@@ -989,40 +998,6 @@ impl Shell {
     pub(in crate::shell) fn pn_add_library(&mut self) {
         self.pn.libs_open = true;
     }
-}
-
-/// A part editor tool as an Active Bar icon, lit while it is the current tool.
-fn tool_button(ui: &mut Ui, t: PeTool, on: bool) -> egui::Response {
-    let size = 26.0;
-    let (r, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
-    let v = ui.style().interact(&resp);
-    if on {
-        ui.painter().rect_filled(r, 3.0, ui.visuals().selection.bg_fill);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(r, 3.0, v.bg_fill);
-    }
-    let ink = if on { ui.visuals().selection.stroke.color } else { v.fg_stroke.color };
-    let icon = match t {
-        PeTool::Select => "select",
-        PeTool::Text => "text",
-        PeTool::Pad => "pad",
-        PeTool::Pin => "pin",
-        PeTool::Line => "line",
-        PeTool::Silk => "silkscreen",
-        PeTool::Rect => "rectangle",
-        PeTool::RoundRect => "round-rectangle",
-        PeTool::Polygon => "polygon-outline",
-        PeTool::Ellipse => "ellipse",
-        PeTool::Bezier => "bezier",
-        PeTool::Arc => "arc",
-        PeTool::ThPad => "hole-pad",
-        PeTool::Fill => "fill",
-        PeTool::Region => "region",
-        PeTool::Keepout => "keepout",
-        PeTool::Courtyard => "courtyard",
-    };
-    super::super::icons::paint(ui.painter(), r.shrink(size * 0.18), icon, ink);
-    resp
 }
 
 /// A symbol's text string, anchored by its justification and turned by its angle.

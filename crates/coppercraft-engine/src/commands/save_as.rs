@@ -36,7 +36,7 @@ fn library_models(lib: &Path) -> Vec<PathBuf> {
 }
 
 /// The files of the old project folder that Save As brings along, as paths inside it: part
-/// libraries with the 3D models their parts name, Output Job and rules files, git's ignore and
+/// libraries with the 3D models their parts name, Export Set and rules files, git's ignore and
 /// attributes lists, sheet templates, and the libraries the project lists by a path inside its
 /// folder. Nothing else: the folder may be Documents. The project's own library (`own_lib`) is
 /// left out, as it is written again under the new name, but its models are in.
@@ -345,7 +345,10 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     }
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
+    let mut absent = s.sheets_not_opened();
     let (path, kept) = save_to(s, &a.path, lib.as_ref())?;
+    let still = coppercraft_model::file::sheets_not_opened(&s.project, &path);
+    absent.retain(|n| !still.contains(n));
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library was written under the new name, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
@@ -368,14 +371,16 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     s.load_project_parts();
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
-    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept).collect();
+    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept)
+        .chain(absent.iter().map(|n| format!("{n} was missing when the project was opened, so it is not in the project saved here, and Update PCB there takes its parts off the board. To bring it along, put its file back, open the old project and save it here again")))
+        .collect();
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);
     Ok((out, old, moved))
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Export Set and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         let (mut out, old, moved) = save_elsewhere(s, v, false)?;
@@ -396,7 +401,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Export Set and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty, on_disk) = (s.project.clone(), s.path.clone(), s.dirty, s.on_disk.clone());

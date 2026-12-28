@@ -52,7 +52,7 @@ pub struct ErcViolation {
 }
 
 impl ErcViolation {
-    fn blocking(&self) -> bool {
+    pub(super) fn blocking(&self) -> bool {
         matches!(self.severity, "error" | "fatal")
     }
 }
@@ -380,8 +380,8 @@ fn library_checks(s: &Session, opts: &ErcOptions) -> Vec<(ErcViolation, bool)> {
     }).collect()
 }
 
-/// The electrical rules, and what they need the library for.
-fn erc_with_library(s: &Session) -> Vec<ErcViolation> {
+/// The electrical rules, and what they need the library for: what `sch.erc` reports.
+pub(super) fn erc_with_library(s: &Session) -> Vec<ErcViolation> {
     erc_at(s, &ErcOptions::from_params(&s.project.params))
 }
 
@@ -399,7 +399,7 @@ fn violation_json(p: &Project, x: &ErcViolation) -> Value {
     j
 }
 
-fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
+pub(super) fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     let errors = v.iter().filter(|x| x.blocking()).count();
     let list: Vec<Value> = v.iter().map(|x| violation_json(p, x)).collect();
     json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
@@ -408,6 +408,11 @@ fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
 cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with (but an unwired supply pin warns), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found. `show_not_reported: true` adds `not_reported`: what the checks and the pairs of types at No Report would say, so you can see what turning one on would bring. `types` on a violation names the row and column of the connection matrix that gave its level.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(rename = "show_not_reported")] _quiet: Option<Value>, #[serde(rename = "show_suppressed")] _suppressed: Option<Value> }
+        if !v.is_null() {
+            params::<A>("sch.erc", v.clone())?;
+        }
         let opts = ErcOptions::from_params(&s.project.params);
         let quiet = v["show_not_reported"].as_bool().unwrap_or(false);
         let mut found = erc_at(s, &if quiet { opts.all_reported() } else { opts.clone() });
@@ -506,17 +511,31 @@ fn off_board(b: &pcb::Board) -> Vec<String> {
 }
 
 #[derive(Serialize)]
-struct Check {
-    name: &'static str,
-    ok: bool,
+pub(super) struct Check {
+    pub name: &'static str,
+    pub ok: bool,
     /// Blocking checks decide `ready`; the others are advice.
-    blocking: bool,
-    count: usize,
-    details: Vec<Value>,
+    pub blocking: bool,
+    pub count: usize,
+    pub details: Vec<Value>,
     /// How many of `count` are not in `details`, and how to see them.
     #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<String>,
-    fix: String,
+    pub fix: String,
+}
+
+/// What `design.check` says about a board.
+#[derive(Serialize)]
+pub(super) struct DesignCheck {
+    /// Every blocking check passes.
+    pub ready: bool,
+    /// The blocking checks that do not.
+    pub failing: Vec<&'static str>,
+    board: Value,
+    fab: Option<String>,
+    panel: Value,
+    diff_pairs: Vec<Value>,
+    pub checks: Vec<Check>,
 }
 
 impl Check {
@@ -539,208 +558,218 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, variant: Option<String>, limit: Option<usize> }
         let a: A = params("design.check", v)?;
-        let chosen = a.variant.as_deref().map(|v| super::variants::with_active(&s.project, v)).transpose()?;
-        let p = chosen.as_ref().unwrap_or(&s.project);
-        p.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", a.board)))?;
-        // A panel is checked with every copy of its embedded boards in place.
-        let flat = super::pour::flat_for_checks(p, a.board).map_err(Error::Refused)?;
-        let b = &flat;
-        let (panel, panel_fails) = super::panelize::panel_checks(p, a.board, b);
-        // Panel copies (`R1_3`) answer to the schematic part they came from.
-        let sch_name = |d: &str| -> String { if panel.is_null() { d.to_string() } else { coppercraft_model::panel::base_designator(d).unwrap_or(d).to_string() } };
-        let mut checks = vec![];
-        checks.push(check("outline", true, if b.outline.is_empty() { vec![json!("the board has no outline")] } else { vec![] }, "pcb.outline.rect or pcb.outline.polygon"));
-        // Advice: there may be no way past it but a new import, which loses the edits made here.
-        checks.push(check("import_age", false, coppercraft_gerber::import_warnings(b).into_iter().map(Value::from).collect(), "import the Altium project again (project.import_altium) and use the new project, making again any changes made here since: checks and fab files of this one can be wrong"));
-
-        // The parts the board should have, one for each channel of a repeated sheet.
-        let parts = coppercraft_connect::channels::parts(p).project;
-        let e = erc_with_library(s);
-        let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
-        checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
-
-        let drc = super::design::drc(p, b).open;
-        let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::Unrouted);
-        let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::KeepOut);
-        let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::MatchedLength);
-        let (no_net, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::NoNet);
-        let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning");
-        checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
-        checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
-
-        let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(p));
-        let view = p.active_variant().map(|v| index.view(p, v, Some(b)));
-        let active = view.as_ref();
-        // Variant entries go by part: say which apply to nothing, and which parts they cannot find.
-        let (mut broken, mut dormant) = (vec![], vec![]);
-        if p.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty()) {
-            let unkeyed = coppercraft_connect::variants::unkeyed(&index, &p.variants, b);
-            if !unkeyed.is_empty() {
-                broken.push(json!(format!("no variant entry applies to {}: the board does not say which schematic part it is (pcb.update_from_schematic)", unkeyed.join(", "))));
-            }
-            for v in &p.variants {
-                for r in index.dormant(p, v) {
-                    let key = serde_json::to_string(r).unwrap_or_default();
-                    let live = index.key(r.was()).is_some() || b.components.iter().any(|c| c.designator == r.was());
-                    let line = json!(format!("variant {}: the entry for {} applies to no part of the schematic{}; drop it with project.variant.exclude {{\"designators\": [{key}]}}{}", v.name, r.was(), if live { format!(", and the {} there is now is fitted", r.was()) } else { String::new() }, if live { format!(", then mark {} if the variant should leave it off (project.variant.fit)", r.was()) } else { String::new() }));
-                    if live || matches!(r, coppercraft_model::PartRef::Name { .. }) { broken.push(line) } else { dormant.push(line) }
-                }
-            }
-        }
-        checks.push(check("variants", true, broken, "fix each listed entry; project.variant.list shows every variant's entries"));
-        checks.push(check("dormant_variant_entries", false, dormant, "drop entries for parts that are gone with project.variant.exclude"));
-        // The parameters its BOM line is made from. The BOM drops a part with a DNP parameter.
-        let bill = super::bom_checks::rows(s, p, Some(b), active.map(|v| v.name.as_str()))?;
-        let mut lines: Vec<&coppercraft_outjob::Line> = bill.lines.iter().collect();
-        lines.sort_by_key(|l| l.index);
-        let design = coppercraft_connect::channels::parts(p);
-        let sch_parts = coppercraft_outjob::Parts::new(&design, &index, Some(b));
-        let filled = |params: &[coppercraft_model::Param], n: &str| param(params, n).is_some_and(|v| !v.trim().is_empty());
-        // What one of the parts that are bought lacks.
-        let without = |lacks: &dyn Fn(&coppercraft_outjob::Line) -> bool| -> Vec<&pcb::Component> {
-            lines.iter().filter(|l| l.fitted && l.in_bom && lacks(l)).map(|l| &*b.components[l.index]).collect()
-        };
-        // The variant whose field it is when `c` lacks `n`: it fits an alternate, or empties the part's own.
-        let lacks_in = |c: &pcb::Component, n: &str| active.filter(|v| v.alternate(&c.designator).is_some() || filled(&coppercraft_outjob::built_params(&c.designator, &c.params, sch_parts.of(c), None), n));
-        let named = |c: &pcb::Component, n: &str| match lacks_in(c, n) {
-            Some(v) => v.alternate(&c.designator).map_or_else(|| format!("{} (emptied in variant {})", c.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", c.designator, v.name)),
-            None => c.designator.clone(),
-        };
-        // Those are set in the variant, not on the schematic part.
-        let fix = |missing: &[&pcb::Component], name: &str, own: &str| {
-            let theirs: Vec<_> = missing.iter().filter_map(|c| Some((c, lacks_in(c, name)?))).collect();
-            let Some((c, v)) = theirs.first() else { return own.to_string() };
-            let set = format!("project.variant.set_param {} for a part the variant changes", json!({"variant": v.name, "designator": sch_name(&c.designator), "name": name, "value": "..."}));
-            if theirs.len() == missing.len() { set } else { format!("{own}; {set}") }
-        };
-        let mut no_mpn = without(&|l| !filled(&l.params, "MPN"));
-        no_mpn.sort_by_key(|c| json!(c.designator).to_string());
-        checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
-
-        let mut unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
-        unann.dedup();
-        // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
-        let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
-        // The BOM takes a number from `LCSC Part #` as well.
-        let mut no_lcsc = without(&|l| jlc && !filled(&l.params, "LCSC") && !filled(&l.params, "LCSC Part #") && !l.designator.starts_with("FID"));
-        no_lcsc.sort_by_key(|c| json!(format!("{}: no LCSC number", c.designator)).to_string());
-        checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
-        checks.push(check("value", false, without(&|l| !filled(&l.params, "Value") && !l.designator.starts_with("FID")).iter().map(|c| json!(format!("{}: no Value or Comment, so its BOM line has nothing to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
-        for kind in ["value_part_number", "alternate_footprint", "only_on_board"] {
-            let (details, fix) = bill.findings.iter().find(|f| f.kind == kind).map_or((vec![], ""), |f| (f.details.iter().map(|d| json!(d)).collect(), f.fix.as_str()));
-            checks.push(check(kind, false, details, fix));
-        }
-        checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
-        // Outputs and assemblers tell parts apart by designator. `?` ones are the check above.
-        let mut by_name: BTreeMap<&str, Vec<&pcb::Component>> = BTreeMap::new();
-        for c in b.components.iter().map(|c| &**c).filter(|c| !c.designator.is_empty() && !c.designator.ends_with('?')) {
-            by_name.entry(&c.designator).or_default().push(c);
-        }
-        let shared = by_name.iter().filter(|(_, parts)| parts.len() > 1).map(|(d, parts)| {
-            let each: Vec<String> = parts.iter().map(|c| format!("id {} at ({:.3}, {:.3}) mm on the {}", c.id.0, to_mm(c.placement.at.x), to_mm(c.placement.at.y), if c.bottom() { "bottom" } else { "top" })).collect();
-            json!(format!("{d} is used by {} parts: {}", parts.len(), each.join("; ")))
-        });
-        checks.push(check("unique_designators", true, shared.collect(), "delete the extra copy: edit.delete {\"items\": [{\"id\": <id>, \"in\": \"board\", \"board\": <board>}]}; if a second part is wanted, add it to the schematic with its own designator and run pcb.update_from_schematic"));
-
-        // Board against schematic: every part present, every pad on the schematic's net, and the
-        // value, order fields and DNP the outputs take from the board not left over from before an edit.
-        let found = board_match::compare(s, p, b, &parts, &sch_name);
-        checks.push(check("board_matches_schematic", true, found.wrong, "pcb.update_from_schematic {}"));
-        checks.push(check("net_names", false, found.names, "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names"));
-        checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
-        checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
-        checks.push(check("copper_on_no_net", false, no_net.iter().map(|x| json!({"message": x.message, "at": x.at, "items": x.items})).collect(), "pcb.set_net to put each listed piece on its net, or edit.delete it; copper drawn for looks can stay"));
-        checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
-        // Differential pairs: each routed pair's two lengths against its MatchedLengths tolerance.
-        // The verdict is DRC's MatchedLengths check, which also covers net classes.
-        let mut pairs = vec![];
-        let unmatched: Vec<Value> = lengths.iter().map(|x| json!(x.message)).collect();
-        let mut geometry = vec![];
-        for pr in coppercraft_route::pairs(b) {
-            let (lp, ln) = (coppercraft_drc::net_length(b, pr.pos), coppercraft_drc::net_length(b, pr.neg));
-            if lp == 0 || ln == 0 {
-                continue;
-            }
-            geometry.extend(coppercraft_route::pair_geometry(b, &pr).into_iter().map(Value::from));
-            let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
-            let mut report = json!(coppercraft_route::skew(b, &pr));
-            (report["pair"], report["nets"], report["lengths"]) = (json!(pr.name), json!([np, nn]), json!([lp, ln]));
-            pairs.push(report);
-        }
-        checks.push(check("matched_lengths", true, unmatched, "lengthen each listed net to within the tolerance of the longest (route it with a small detour); for a pair, route it again with pcb.route.diff_pair so both run side by side"));
-        checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));
-
-        // Advice that does not block.
-        checks.push(check("acute_angles", false, coppercraft_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
-        checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
-        let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
-        // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part
-        // and status: one part's components differ when a footprint was chosen for some of them.
-        let mut by_part: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-        let mut gone: Vec<Value> = vec![];
-        // The active variant's alternates are checked in place of the parts they replace.
-        let view = p.active_variant().map(|v| index.view(p, v, None));
-        let active = view.as_ref().filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
-        let channels = active.map(|_| coppercraft_connect::channels::expand(p).channels_of()).unwrap_or_default();
-        for (_, c) in p.sch_components() {
-            if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.footprint_source(id).is_none()) {
-                gone.push(json!(format!("{}: its footprint was chosen from `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)));
-                continue;
-            }
-            let mut own = vec![c.designator.clone()];
-            if let Some(v) = active {
-                let names = channels.get(&c.designator).cloned().unwrap_or_else(|| own.clone());
-                let (alternates, rest): (Vec<_>, Vec<_>) = names.into_iter().partition(|d| v.alternate(d).is_some());
-                if !alternates.is_empty() {
-                    own = rest;
-                }
-                for d in alternates {
-                    let id = v.alternate(&d).unwrap_or_default();
-                    let status = s.library.get(id).map_or_else(|| v.value(&d, "Verified").unwrap_or("no"), |alt| super::choosefp::alternate_trust(s, c, alt).label());
-                    if status != "yes" {
-                        by_part.entry((format!("{id}, the alternate in variant {}", v.name), status.to_string())).or_default().push(d);
-                    }
-                }
-                if own.is_empty() {
-                    continue;
-                }
-            }
-            let status = match s.library.get(&c.lib_ref) {
-                _ if super::choosefp::changed(s, c) => "no".to_string(),
-                Some(part) => part.trust().label().to_string(),
-                None => param(&c.params, "Verified").unwrap_or("no").to_string(),
-            };
-            if status != "yes" {
-                by_part.entry((c.lib_ref.clone(), status)).or_default().extend(own);
-            }
-        }
-        let unverified_parts: Vec<Value> = gone.into_iter().chain(by_part.into_iter().map(|((id, status), ds)| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
-            ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" })))).collect();
-        checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
-        checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part (one placed by hand only when `designators` names it), or pcb.text.move one by hand"));
-        checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so its footprint's board edge mark (Mechanical 14), or the front of its body when it has none, is on the board outline; rotate it so the mouth faces out"));
-        checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
-        if b.components.is_empty() {
-            checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));
-        }
-
-        // Against the rules in force, when they came from a fab rules template.
-        let fab = super::templates::capability(b);
-        if let Some((_, fails)) = &fab {
-            checks.push(check("fab", true, fails.clone(), "fix each item, or import another fab's rules with project.add_template"));
-        }
-        if !panel.is_null() {
-            checks.push(check("panel", true, panel_fails, "change rows, cols or rails (pcb.panel.auto again), or move the listed copper in from the V-scores"));
-        }
-        checks.iter_mut().for_each(|c| c.cut(a.limit.unwrap_or(50)));
-        let ready = checks.iter().all(|c| c.ok || !c.blocking);
-        let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
-        let size = if b.outline.is_empty() { Value::Null } else {
-            let r: coppercraft_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
-            json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
-        };
-        Ok(json!({"ready": ready, "failing": failing, "board": {"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}, "fab": fab.map(|(v, _)| v), "panel": panel, "diff_pairs": pairs, "checks": checks}))
+        Ok(json!(design_check(s, a.board, a.variant.as_deref(), a.limit.unwrap_or(50))?))
     });
+
+/// The checks of `design.check`. `variant` as in the command; `limit` cuts each list, 0 keeps all.
+pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, limit: usize) -> Result<DesignCheck, Error> {
+    let chosen = variant.map(|v| super::variants::with_active(&s.project, v)).transpose()?;
+    let p = chosen.as_ref().unwrap_or(&s.project);
+    p.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (pcb.board.add first)", board)))?;
+    // A panel is checked with every copy of its embedded boards in place.
+    let flat = super::pour::flat_for_checks(p, board).map_err(Error::Refused)?;
+    let b = &flat;
+    let (panel, panel_fails) = super::panelize::panel_checks(p, board, b);
+    // Panel copies (`R1_3`) answer to the schematic part they came from.
+    let sch_name = |d: &str| -> String { if panel.is_null() { d.to_string() } else { coppercraft_model::panel::base_designator(d).unwrap_or(d).to_string() } };
+    let mut checks = vec![];
+    let absent = s.sheets_not_opened();
+    checks.push(check("sheets_opened", true, absent.iter().map(|n| json!(format!("{n} was missing when the project was opened, so its parts and connections are not in this check"))).collect(), super::eco::PUT_BACK));
+    checks.push(check("outline", true, if b.outline.is_empty() { vec![json!("the board has no outline")] } else { vec![] }, "pcb.outline.rect or pcb.outline.polygon"));
+    // Advice: there may be no way past it but a new import, which loses the edits made here.
+    checks.push(check("import_age", false, coppercraft_gerber::import_warnings(b).into_iter().map(Value::from).collect(), "import the Altium project again (project.import_altium) and use the new project, making again any changes made here since: checks and fab files of this one can be wrong"));
+
+    // The parts the board should have, one for each channel of a repeated sheet.
+    let parts = coppercraft_connect::channels::parts(p).project;
+    let e = erc_with_library(s);
+    let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
+    checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
+
+    let drc = super::design::drc(p, b).open;
+    let (unrouted, other): (Vec<_>, Vec<_>) = drc.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::Unrouted);
+    let (keepouts, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::KeepOut);
+    let (lengths, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::MatchedLength);
+    let (no_net, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind == coppercraft_drc::Kind::NoNet);
+    let (overhang, other): (Vec<_>, Vec<_>) = other.into_iter().partition(|x| x.kind.severity() == "warning");
+    checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
+    checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
+
+    let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(p));
+    let view = p.active_variant().map(|v| index.view(p, v, Some(b)));
+    let active = view.as_ref();
+    // Variant entries go by part: say which apply to nothing, and which parts they cannot find.
+    let (mut broken, mut dormant) = (vec![], vec![]);
+    if p.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty()) {
+        let unkeyed = coppercraft_connect::variants::unkeyed(&index, &p.variants, b);
+        if !unkeyed.is_empty() {
+            broken.push(json!(format!("no variant entry applies to {}: the board does not say which schematic part it is (pcb.update_from_schematic)", unkeyed.join(", "))));
+        }
+        for v in &p.variants {
+            for r in index.dormant(p, v) {
+                let key = serde_json::to_string(r).unwrap_or_default();
+                let live = index.key(r.was()).is_some() || b.components.iter().any(|c| c.designator == r.was());
+                let line = json!(format!("variant {}: the entry for {} applies to no part of the schematic{}; drop it with project.variant.exclude {{\"designators\": [{key}]}}{}", v.name, r.was(), if live { format!(", and the {} there is now is fitted", r.was()) } else { String::new() }, if live { format!(", then mark {} if the variant should leave it off (project.variant.fit)", r.was()) } else { String::new() }));
+                if live || matches!(r, coppercraft_model::PartRef::Name { .. }) { broken.push(line) } else { dormant.push(line) }
+            }
+        }
+    }
+    checks.push(check("variants", true, broken, "fix each listed entry; project.variant.list shows every variant's entries"));
+    checks.push(check("dormant_variant_entries", false, dormant, "drop entries for parts that are gone with project.variant.exclude"));
+    // The parameters its BOM line is made from. The BOM drops a part with a DNP parameter.
+    let bill = super::bom_checks::rows(s, p, Some(b), active.map(|v| v.name.as_str()))?;
+    let mut lines: Vec<&coppercraft_outjob::Line> = bill.lines.iter().collect();
+    lines.sort_by_key(|l| l.index);
+    let design = coppercraft_connect::channels::parts(p);
+    let sch_parts = coppercraft_outjob::Parts::new(&design, &index, Some(b));
+    let filled = |params: &[coppercraft_model::Param], n: &str| param(params, n).is_some_and(|v| !v.trim().is_empty());
+    // What one of the parts that are bought lacks.
+    let without = |lacks: &dyn Fn(&coppercraft_outjob::Line) -> bool| -> Vec<&pcb::Component> {
+        lines.iter().filter(|l| l.fitted && l.in_bom && lacks(l)).map(|l| &*b.components[l.index]).collect()
+    };
+    // The variant whose field it is when `c` lacks `n`: it fits an alternate, or empties the part's own.
+    let lacks_in = |c: &pcb::Component, n: &str| active.filter(|v| v.alternate(&c.designator).is_some() || filled(&coppercraft_outjob::built_params(&c.designator, &c.params, sch_parts.of(c), None), n));
+    let named = |c: &pcb::Component, n: &str| match lacks_in(c, n) {
+        Some(v) => v.alternate(&c.designator).map_or_else(|| format!("{} (emptied in variant {})", c.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", c.designator, v.name)),
+        None => c.designator.clone(),
+    };
+    // Those are set in the variant, not on the schematic part.
+    let fix = |missing: &[&pcb::Component], name: &str, own: &str| {
+        let theirs: Vec<_> = missing.iter().filter_map(|c| Some((c, lacks_in(c, name)?))).collect();
+        let Some((c, v)) = theirs.first() else { return own.to_string() };
+        let set = format!("project.variant.set_param {} for a part the variant changes", json!({"variant": v.name, "designator": sch_name(&c.designator), "name": name, "value": "..."}));
+        if theirs.len() == missing.len() { set } else { format!("{own}; {set}") }
+    };
+    let mut no_mpn = without(&|l| !filled(&l.params, "MPN"));
+    no_mpn.sort_by_key(|c| json!(c.designator).to_string());
+    checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
+
+    let mut unann: Vec<Value> = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(p)).sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
+    unann.dedup();
+    // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
+    let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
+    // The BOM takes a number from `LCSC Part #` as well.
+    let mut no_lcsc = without(&|l| jlc && !filled(&l.params, "LCSC") && !filled(&l.params, "LCSC Part #") && !l.designator.starts_with("FID"));
+    no_lcsc.sort_by_key(|c| json!(format!("{}: no LCSC number", c.designator)).to_string());
+    checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
+    checks.push(check("value", false, without(&|l| !filled(&l.params, "Value") && !l.designator.starts_with("FID")).iter().map(|c| json!(format!("{}: no Value or Comment, so its BOM line has nothing to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
+    for kind in ["value_part_number", "alternate_footprint", "only_on_board"] {
+        let (details, fix) = bill.findings.iter().find(|f| f.kind == kind).map_or((vec![], ""), |f| (f.details.iter().map(|d| json!(d)).collect(), f.fix.as_str()));
+        checks.push(check(kind, false, details, fix));
+    }
+    checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
+    // Outputs and assemblers tell parts apart by designator. `?` ones are the check above.
+    let mut by_name: BTreeMap<&str, Vec<&pcb::Component>> = BTreeMap::new();
+    for c in b.components.iter().map(|c| &**c).filter(|c| !c.designator.is_empty() && !c.designator.ends_with('?')) {
+        by_name.entry(&c.designator).or_default().push(c);
+    }
+    let shared = by_name.iter().filter(|(_, parts)| parts.len() > 1).map(|(d, parts)| {
+        let each: Vec<String> = parts.iter().map(|c| format!("id {} at ({:.3}, {:.3}) mm on the {}", c.id.0, to_mm(c.placement.at.x), to_mm(c.placement.at.y), if c.bottom() { "bottom" } else { "top" })).collect();
+        json!(format!("{d} is used by {} parts: {}", parts.len(), each.join("; ")))
+    });
+    checks.push(check("unique_designators", true, shared.collect(), "delete the extra copy: edit.delete {\"items\": [{\"id\": <id>, \"in\": \"board\", \"board\": <board>}]}; if a second part is wanted, add it to the schematic with its own designator and run pcb.update_from_schematic"));
+
+    // Board against schematic: every part present, every pad on the schematic's net, and the
+    // value, order fields and DNP the outputs take from the board not left over from before an edit.
+    let found = board_match::compare(s, p, b, &parts, &sch_name);
+    let whole = absent.is_empty();
+    let update = if whole { "pcb.update_from_schematic {}" } else { super::eco::PUT_BACK };
+    checks.push(check("board_matches_schematic", true, found.wrong, update));
+    checks.push(check("net_names", false, found.names, if !whole { update } else { "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names" }));
+    checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
+    checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
+    checks.push(check("copper_on_no_net", false, no_net.iter().map(|x| json!({"message": x.message, "at": x.at, "items": x.items})).collect(), "pcb.set_net to put each listed piece on its net, or edit.delete it; copper drawn for looks can stay"));
+    checks.push(check("keepouts", true, keepouts.iter().map(|x| json!(x.message)).collect(), "move the copper out of the keepout, or delete the keepout"));
+    // Differential pairs: each routed pair's two lengths against its MatchedLengths tolerance.
+    // The verdict is DRC's MatchedLengths check, which also covers net classes.
+    let mut pairs = vec![];
+    let unmatched: Vec<Value> = lengths.iter().map(|x| json!(x.message)).collect();
+    let mut geometry = vec![];
+    let rules = coppercraft_drc::world::World::rules_only(b);
+    for pr in coppercraft_route::pairs(b) {
+        let (lp, ln) = (coppercraft_drc::net_length(b, pr.pos), coppercraft_drc::net_length(b, pr.neg));
+        if lp == 0 || ln == 0 {
+            continue;
+        }
+        geometry.extend(coppercraft_route::pair_geometry(&rules, b, &pr).into_iter().map(Value::from));
+        let (np, nn) = (b.net_name(pr.pos).unwrap_or("?"), b.net_name(pr.neg).unwrap_or("?"));
+        let mut report = json!(coppercraft_route::skew(b, &pr));
+        (report["pair"], report["nets"], report["lengths"]) = (json!(pr.name), json!([np, nn]), json!([lp, ln]));
+        pairs.push(report);
+    }
+    checks.push(check("matched_lengths", true, unmatched, "lengthen each listed net to within the tolerance of the longest (route it with a small detour); for a pair, route it again with pcb.route.diff_pair so both run side by side"));
+    checks.push(check("diff_pair_geometry", false, geometry, "route the pair again with pcb.route.diff_pair, which uses the DiffPairsRouting width and gap and changes layer through a via pair; or change the rule (rules.set DiffPairsRouting) if the stackup needs other numbers"));
+
+    // Advice that does not block.
+    checks.push(check("acute_angles", false, coppercraft_drc::acute_angles(b).iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "reroute each listed corner so the tracks meet at 90 degrees or more (two 45-degree bends); acid traps can over-etch"));
+    checks.push(check("erc_warnings", false, warns.iter().map(|x| json!(x.message)).collect(), ""));
+    let unverified: Vec<Value> = b.components.iter().filter(|c| c.footprint.name.to_ascii_lowercase().contains("verify") || c.footprint.description.to_ascii_lowercase().contains("verify")).map(|c| json!(format!("{}: footprint {} is drawn from memory; check it against the datasheet before ordering", c.designator, c.footprint.name))).collect();
+    // Parts nobody checked against a datasheet (AGENTS.md rule 6), one line per library part
+    // and status: one part's components differ when a footprint was chosen for some of them.
+    let mut by_part: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut gone: Vec<Value> = vec![];
+    // The active variant's alternates are checked in place of the parts they replace.
+    let view = p.active_variant().map(|v| index.view(p, v, None));
+    let active = view.as_ref().filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
+    let channels = active.map(|_| coppercraft_connect::channels::expand(p).channels_of()).unwrap_or_default();
+    for (_, c) in p.sch_components() {
+        if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.footprint_source(id).is_none()) {
+            gone.push(json!(format!("{}: its footprint was chosen from `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)));
+            continue;
+        }
+        let mut own = vec![c.designator.clone()];
+        if let Some(v) = active {
+            let names = channels.get(&c.designator).cloned().unwrap_or_else(|| own.clone());
+            let (alternates, rest): (Vec<_>, Vec<_>) = names.into_iter().partition(|d| v.alternate(d).is_some());
+            if !alternates.is_empty() {
+                own = rest;
+            }
+            for d in alternates {
+                let id = v.alternate(&d).unwrap_or_default();
+                let status = s.library.get(id).map_or_else(|| v.value(&d, "Verified").unwrap_or("no"), |alt| super::choosefp::alternate_trust(s, c, alt).label());
+                if status != "yes" {
+                    by_part.entry((format!("{id}, the alternate in variant {}", v.name), status.to_string())).or_default().push(d);
+                }
+            }
+            if own.is_empty() {
+                continue;
+            }
+        }
+        let status = match s.library.get(&c.lib_ref) {
+            _ if super::choosefp::changed(s, c) => "no".to_string(),
+            Some(part) => part.trust().label().to_string(),
+            None => param(&c.params, "Verified").unwrap_or("no").to_string(),
+        };
+        if status != "yes" {
+            by_part.entry((c.lib_ref.clone(), status)).or_default().extend(own);
+        }
+    }
+    let unverified_parts: Vec<Value> = gone.into_iter().chain(by_part.into_iter().map(|((id, status), ds)| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
+        ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" })))).collect();
+    checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
+    checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part (one placed by hand only when `designators` names it), or pcb.text.move one by hand"));
+    checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so its footprint's board edge mark (Mechanical 14), or the front of its body when it has none, is on the board outline; rotate it so the mouth faces out"));
+    checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
+    if b.components.is_empty() {
+        checks.push(check("empty", false, vec![json!("the board has no components")], "pcb.update_from_schematic {}"));
+    }
+
+    // Against the rules in force, when they came from a fab rules template.
+    let fab = super::templates::capability(b);
+    if let Some((_, fails)) = &fab {
+        checks.push(check("fab", true, fails.clone(), "fix each item, or import another fab's rules with project.add_template"));
+    }
+    if !panel.is_null() {
+        checks.push(check("panel", true, panel_fails, "change rows, cols or rails (pcb.panel.auto again), or move the listed copper in from the V-scores"));
+    }
+    checks.iter_mut().for_each(|c| c.cut(limit));
+    let ready = checks.iter().all(|c| c.ok || !c.blocking);
+    let failing: Vec<&str> = checks.iter().filter(|c| !c.ok && c.blocking).map(|c| c.name).collect();
+    let size = if b.outline.is_empty() { Value::Null } else {
+        let r: coppercraft_model::geom::Rect = b.outline.iter().flat_map(|e| match e { pcb::Edge::Line { a, b } => vec![*a, *b], pcb::Edge::Arc { arc } => { let r = arc.bbox(); vec![r.min, r.max] } }).collect();
+        json!({"width_mm": to_mm(r.width()), "height_mm": to_mm(r.height())})
+    };
+    Ok(DesignCheck { ready, failing, board: json!({"name": b.name, "size": size, "components": b.components.len(), "copper_layers": b.stack.copper_count()}), fab: fab.map(|(v, _)| v), panel, diff_pairs: pairs, checks })
+}
 
 #[cfg(test)]
 mod tests {
@@ -913,7 +942,7 @@ mod tests {
         for (designator, x) in [("R1", "1000mil"), ("R2", "2000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": designator})).unwrap();
         }
-        s.run("sch.connect", json!({"sheet": 0, "from": "R1.2", "to": "R2.1"})).unwrap();
+        s.run("sch.connect", json!({"from": "R1.2", "to": "R2.1"})).unwrap();
         for item in &mut s.project.sheets[0].items {
             let sch::Kind::Component(c) = &mut item.kind else { continue };
             let pin = if c.designator == "R1" { "2" } else { "1" };

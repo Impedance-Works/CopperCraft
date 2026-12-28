@@ -1,7 +1,7 @@
 //! Keyboard: egui key events become `coppercraft_keymap` strokes; chords resolve to commands, and while a
 //! chord is half typed its next keys show in a hint popup, like Altium's accelerator menus.
 
-use super::{DocKind, Shell};
+use super::{Doc, DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::{geom::segment_distance, pcb::{Kind, Layer}};
@@ -267,6 +267,9 @@ impl Shell {
     }
 
     pub(super) fn context(&self) -> Context {
+        if !self.doc_open() {
+            return Context::Any;
+        }
         match self.kind() {
             DocKind::Schematic => Context::Schematic,
             DocKind::Pcb => Context::Pcb,
@@ -568,17 +571,20 @@ impl Shell {
                 self.engine(command, json!({}));
             }
             "edit.deselect.all_on_current_document" => {
-                let p = match self.docs.get(self.active).map(|d| (d.kind, d.index)) {
-                    Some((DocKind::Pcb, i)) => json!({"board": i}),
-                    Some((_, i)) => json!({"sheet": i}),
-                    None => return true,
+                let p = if let Some(i) = self.board_index() {
+                    json!({"board": i})
+                } else if let Some(i) = self.sheet_index() {
+                    json!({"sheet": i})
+                } else {
+                    return true;
                 };
                 self.st.selected_entry = None;
                 self.engine(command, p);
             }
             "edit.deselect.all_open_documents" => {
-                let of = |k: DocKind| self.docs.iter().filter(|d| d.kind == k).map(|d| d.index).collect::<Vec<_>>();
-                let p = json!({"sheets": of(DocKind::Schematic), "boards": of(DocKind::Pcb)});
+                let sheets: Vec<usize> = self.docs.iter().filter_map(Doc::sheet).collect();
+                let boards: Vec<usize> = self.docs.iter().filter_map(Doc::board).collect();
+                let p = json!({"sheets": sheets, "boards": boards});
                 self.st.selected_entry = None;
                 self.engine(command, p);
             }
@@ -638,6 +644,9 @@ impl Shell {
 
     /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
     pub(super) fn key_command(&mut self, c: &str) {
+        if !self.doc_open() && matches!(c, "place.backspace" | "place.enter") {
+            return;
+        }
         if c != "edit.properties" {
             self.keys.pcb_tab_selection = None;
         }
@@ -1037,7 +1046,7 @@ mod tests {
             let mut shell = Shell::new(&ctx, None);
             shell.set_keymap(Keys::altium().base);
             shell.home.active = false;
-            shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
+            shell.active = shell.docs.iter().position(|d| d.board().is_some()).unwrap();
             let run = |shell: &mut Shell, id, args| shell.session.run(id, args).unwrap();
             run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["5mm", "2mm"], ["10mm", 0]], "width": "0.25mm"}));
             run(&mut shell, "pcb.place.via", json!({"board": 0, "at": ["10mm", 0], "diameter": "0.6mm", "hole": "0.3mm"}));
@@ -1100,7 +1109,7 @@ mod tests {
         assert_eq!(k.press_text("G", Context::Pcb, false).as_deref(), Some("view.grids.set_snap_grid"));
         assert_eq!(k.press_text("T", Context::Pcb, false), None);
         assert_eq!(k.press_text("M", Context::Pcb, false).as_deref(), Some("pcb.tools.reset_error_markers"));
-        // L flips the layer while a part is in hand and otherwise opens View Configuration.
+        // L flips the layer while a part is in hand and otherwise opens Layers and Display.
         assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
         assert_eq!(k.press_text("L", Context::Pcb, false).as_deref(), Some("view.view_configuration"));
     }

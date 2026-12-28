@@ -169,7 +169,7 @@ impl Repo {
     }
 
     fn need_remote(&self) -> Result<(String, String)> {
-        let url = self.remote_url().ok_or_else(|| msg("no remote is set; give its address with vcs.remote.set (Storage Manager > Remote)"))?;
+        let url = self.remote_url().ok_or_else(|| msg("no remote is set; give its address with vcs.remote.set (History > Remote)"))?;
         let branch = self.branch().ok_or_else(|| msg("HEAD is not on a branch; check out a branch first"))?;
         Ok((url, branch))
     }

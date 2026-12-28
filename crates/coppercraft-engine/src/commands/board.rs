@@ -1,6 +1,6 @@
 //! Board furniture: free-form outlines, mounting holes, text, copper fills and keepouts.
 
-use super::nettools::layer_label;
+use super::nettools::layer_words;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
@@ -55,7 +55,7 @@ pub(crate) fn layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
 /// A copper layer by number or name.
 pub(crate) fn copper_layer(b: &pcb::Board, l: &LayerArg) -> Result<pcb::Layer> {
     let found = layer(b, l)?;
-    copper::position(&copper::layers(b), found).map(|_| found).ok_or_else(|| Error::Refused(format!("{} is not a copper layer (use top, bottom, a number from 0 at the top, or its name in the layer stack)", layer_label(b, found))))
+    copper::position(&copper::layers(b), found).map(|_| found).ok_or_else(|| Error::Refused(format!("{} is not a copper layer (use top, bottom, a number from 0 at the top, or its name in the layer stack)", layer_words(b, found))))
 }
 
 pub(crate) fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {

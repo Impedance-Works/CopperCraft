@@ -436,6 +436,36 @@ fn kicad_reads_repeated_sheets_with_their_channel_names() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// A repeated sheet in Global scope: its label joins the channels under the name as drawn, in our netlist and in KiCad's.
+#[test]
+fn a_repeated_sheets_label_stays_as_drawn_in_global_scope() {
+    let mut top = Draw::new(1, "Top");
+    symbol(&mut top, "Left", "Ch", 100.0, &[]);
+    symbol(&mut top, "Right", "Ch", 40.0, &[]);
+    let mut ch = Draw::new(2, "Ch");
+    ch.r("R10", 100.0, 100.0).wire(&[(105.08, 100.0), (120.0, 100.0)]).label(120.0, 100.0, "SIG");
+    ch.r("R11", 100.0, 80.0).wire(&[(105.08, 80.0), (115.0, 80.0)]).power(115.0, 80.0, "GND");
+    let p = scoped(project(vec![top, ch]), "Global");
+    let nl = coppercraft_connect::netlist(&p);
+    assert_eq!(nl.net_of("R10.1", "2"), nl.net_of("R10.2", "2"));
+    assert_eq!(nl.net_of("R11.1", "2"), nl.net_of("R11.2", "2"));
+    assert_ne!(nl.net_of("R10.1", "2"), nl.net_of("R11.1", "2"));
+    let dir = temp_dir("repeated-label");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text = std::fs::read_to_string(dir.join("Ch.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+    let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
+    let labels: Vec<_> = ["label", "global_label"].into_iter().flat_map(|k| root.find_all(k).map(move |n| (k, n.arg(0).unwrap_or("").to_string()))).collect();
+    assert_eq!(labels, [("global_label", "SIG".to_string())]);
+    assert!(text.contains("(power global)"), "{text}");
+    assert!(root.find_all("symbol").any(|s| s.find_all("property").any(|f| f.arg(0) == Some("Value") && f.arg(1) == Some("GND"))), "{text}");
+    match kicad_cli() {
+        Some(cli) => assert_eq!(differences(&cli, &p, "repeated-label"), None),
+        None => eprintln!("kicad-cli not found, skipping"),
+    }
+}
+
 /// The symbols of a written sheet by reference: (dnp, on_board, the references of its instances).
 fn symbols(dir: &Path, file: &str) -> Vec<(String, String, Vec<String>)> {
     let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();

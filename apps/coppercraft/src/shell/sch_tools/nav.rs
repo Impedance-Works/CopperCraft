@@ -77,7 +77,7 @@ impl Shell {
             return;
         };
         self.engine("edit.select", json!({"items": parts}));
-        let Some(d) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else {
+        let Some(d) = self.docs.iter().position(|d| d.board() == Some(board)) else {
             self.messages.push("Show in Editor: the board is closed; open it from the Projects panel".into());
             return;
         };

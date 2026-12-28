@@ -143,8 +143,8 @@ impl Shell {
 
     pub(super) fn on_doc(&self, doc: usize, s: &Sel) -> bool {
         match (self.docs.get(doc), s) {
-            (Some(d), Sel::Sheet { sheet, .. }) => d.kind == DocKind::Schematic && d.index == *sheet,
-            (Some(d), Sel::Board { board, .. } | Sel::Part { board, .. }) => d.kind == DocKind::Pcb && d.index == *board,
+            (Some(d), Sel::Sheet { sheet, .. }) => d.sheet() == Some(*sheet),
+            (Some(d), Sel::Board { board, .. } | Sel::Part { board, .. }) => d.board() == Some(*board),
             _ => false,
         }
     }
@@ -356,7 +356,7 @@ impl Shell {
         let both = super::prefs::get().cross_net || name.is_none();
         // It takes the place of what a panel lit up.
         self.pn.lit = None;
-        let on_board = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Pcb);
+        let on_board = self.board_index().is_some();
         let board = name.as_deref().and_then(|n| self.session.project.boards.iter().enumerate().find_map(|(i, b)| b.net(n).map(|id| (i, id))));
         self.net_hl = if both || on_board { board } else { None };
         (self.cross.hl_seen, self.cross.net) = (self.net_hl, if both || !on_board { name } else { None });

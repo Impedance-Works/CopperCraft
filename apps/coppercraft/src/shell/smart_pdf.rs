@@ -1,4 +1,4 @@
-//! File > Smart PDF: the schematic, assembly drawing and fabrication drawing as PDFs.
+//! File > Schematic PDF: the schematic, assembly drawing and fabrication drawing as PDFs.
 
 use super::Shell;
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ impl Shell {
             ids.extend(["export.pdf.assembly", "export.pdf.fab_drawing"]);
         }
         if ids.is_empty() {
-            self.messages.push("Smart PDF: nothing to print yet (add a schematic sheet or a board first)".into());
+            self.messages.push("Schematic PDF: nothing to print yet (add a schematic sheet or a board first)".into());
         }
         self.smart_pdf_next(ids.into_iter(), json!({"board": board, "path": dir}), None);
     }
@@ -37,7 +37,8 @@ impl Shell {
             }
             return;
         };
-        let p = if id == "export.pdf.schematic" { self.page_setup_params(params.clone()) } else { params.clone() };
+        // The schematic is of every sheet: it takes no `board`.
+        let p = if id == "export.pdf.schematic" { self.page_setup_params(json!({"path": params["path"]})) } else { params.clone() };
         self.engine_job(id, p, move |shell, v| {
             let failed = if v.is_none() { Some(shell.notice.clone()) } else { failed };
             for w in v.iter().flat_map(|v| v["warnings"].as_array()).flatten() {
@@ -75,5 +76,37 @@ impl Shell {
         if let Err(e) = super::dialog::launch(path) {
             self.messages.push(format!("Print: could not open the PDF viewer ({e}); open {} yourself", path.display()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_pdf_writes_the_schematic_and_both_board_drawings() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-smart-pdf-{}", std::process::id()));
+        for (id, params) in [
+            ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "2000mil"], "designator": "R1"})),
+            ("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})),
+            ("pcb.update_from_schematic", json!({})),
+            ("project.save", json!({"path": dir.join("Smart.ccprj")})),
+        ] {
+            shell.session.run(id, params).unwrap();
+        }
+        shell.smart_pdf(0);
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the PDFs never finished");
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let out = super::super::prefs::output_dir(shell.session.path.as_deref().unwrap());
+        let written = std::fs::read_dir(&out).map_or(0, |files| files.flatten().filter(|f| f.path().extension().is_some_and(|x| x == "pdf")).count());
+        let said: Vec<String> = shell.messages.items.iter().map(|m| m.text.clone()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, 3, "{said:?}");
     }
 }

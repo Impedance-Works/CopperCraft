@@ -739,7 +739,7 @@ mod tests {
             s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", (format!("{}mil", 1000 * (1 + sheet) + if designator == "R2" { 2000 } else { 0 }))], "designator": designator})).unwrap();
         }
         s.rebuild_docs();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == 0).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet() == Some(0)).unwrap();
         let ctx = egui::Context::default();
         frame(&mut s, &ctx, 900.0, vec![]);
         let at = |shown: &[(String, egui::Rect)], t: &str| shown.iter().find(|x| x.0 == t).map(|x| x.1);

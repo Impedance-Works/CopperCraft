@@ -23,6 +23,7 @@ Align
   Align Vertical Centers                        edit.align.align_vertical_centers icon=align-centre-y
   Distribute Vertically                         edit.align.distribute_vertically icon=distribute-y
   Align To Grid                                 edit.align.align_to_grid icon=align-grid
+---
 Route
   Interactive Routing                           pcb.route.interactive icon=route
   Interactive Differential Pair Routing         pcb.route.differential_pair icon=route-pair
@@ -46,6 +47,7 @@ Polygon and Fill
   Solid Region                                  pcb.place.solid_region icon=region
   Solid Region (Board Cutout)                   pcb.place.solid_region_board_cutout icon=board-cutout
   Fill                                          pcb.place.fill icon=fill
+---
 Draw
   Line                                          pcb.place.line icon=line
   Rectangle                                     pcb.place.rectangle icon=rectangle
@@ -68,6 +70,7 @@ Dimension
   Baseline Dimension                            pcb.place.dimension.baseline icon=dimension-baseline
   Center Dimension                              pcb.place.dimension.center icon=dimension-centre
   Ordinate Dimension                            pcb.place.dimension.ordinate icon=dimension-ordinate
+---
 Snapping
   Snap Options...                               view.snap.options icon=snap-options
   Snap To Objects                               view.grids.toggle_electrical_grid icon=snap-objects

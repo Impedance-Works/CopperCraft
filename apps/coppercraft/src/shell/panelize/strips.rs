@@ -81,19 +81,14 @@ pub(super) fn values(project: &Project, bi: usize) -> Values {
     out
 }
 
-/// The colour of a `{Value}`.
-fn blue(ui: &egui::Ui) -> Color32 {
-    if ui.visuals().dark_mode { Color32::from_rgb(0x7D, 0xAE, 0xFF) } else { Tokens::get().accent }
-}
-
-/// `text` with its values in blue, and those there are none of in red.
-fn coloured(text: &str, values: &Values, font: &FontId, plain: Color32, blue: Color32, red: Color32) -> LayoutJob {
+/// `text` with its values in the accent, and those there are none of in red.
+fn coloured(text: &str, values: &Values, font: &FontId, plain: Color32, accent: Color32, red: Color32) -> LayoutJob {
     let known = |n: &str| values.iter().flat_map(|g| &g.1).any(|v| coppercraft_model::frame::key(&v.0) == coppercraft_model::frame::key(n));
     let (mut job, mut from) = (LayoutJob::default(), 0);
     let mut add = |s: &str, c: Color32| job.append(s, 0.0, TextFormat::simple(font.clone(), c));
     for (at, name) in text_values(text) {
         add(&text[from..at.start], plain);
-        add(&text[at.clone()], if known(name) { blue } else { red });
+        add(&text[at.clone()], if known(name) { accent } else { red });
         from = at.end;
     }
     add(&text[from..], plain);
@@ -117,7 +112,8 @@ pub(super) fn insert(text: &mut String, at: Option<usize>, name: &str) -> usize 
 
 /// The list of values; the name of the one picked.
 fn list(ui: &mut egui::Ui, values: &Values) -> Option<String> {
-    let (t, blue) = (Tokens::get(), blue(ui));
+    let t = Tokens::get();
+    let accent = t.accent;
     let font = FontId::proportional(t.font_label);
     let mut picked = None;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -131,7 +127,7 @@ fn list(ui: &mut egui::Ui, values: &Values) -> Option<String> {
                 if resp.hovered() {
                     ui.painter().rect_filled(r, 3, t.accent_soft);
                 }
-                let left = ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("{{{name}}}"), font.clone(), blue);
+                let left = ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("{{{name}}}"), font.clone(), accent);
                 let mut job = LayoutJob::simple_singleline(if now.trim().is_empty() { "none".into() } else { now.clone() }, font.clone(), t.text_dim);
                 job.wrap = egui::text::TextWrapping::truncate_at_width((r.right() - left.right() - 16.0).max(20.0));
                 let value = ui.painter().layout_job(job);
@@ -156,8 +152,8 @@ fn row(ui: &mut egui::Ui, (label, id): (&str, &str), text: &mut String, values: 
         });
         let id = egui::Id::unique(("panel strip text", id));
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let (plain, blue) = (ui.visuals().text_color(), blue(ui));
-        let mut paint = |ui: &egui::Ui, s: &dyn egui::TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_job(coloured(s.as_str(), values, &font, plain, blue, t.error)));
+        let (plain, accent) = (ui.visuals().text_color(), t.accent);
+        let mut paint = |ui: &egui::Ui, s: &dyn egui::TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_job(coloured(s.as_str(), values, &font, plain, accent, t.error)));
         ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.control_border);
         ui.add(egui::TextEdit::singleline(text).id(id).layouter(&mut paint).desired_width(ui.available_width() - 56.0).margin(egui::Margin::symmetric(8, 5)));
         let plus = button(ui, "+").on_hover_text("Insert a value");

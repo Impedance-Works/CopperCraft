@@ -88,13 +88,19 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
 /// one, whose parts are closed; returns their ids.
 fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>, other: bool) -> crate::Result<Vec<String>> {
     let p = coppercraft_model::file::open(autosave).map_err(|e| Error::Refused(format!("the autosave {} cannot be read ({e}); discard it with {{\"discard\": true}}", autosave.display())))?;
-    let saved = if s.tracks_document_saves() {
-        path.as_deref().and_then(|file| coppercraft_model::file::open(file).ok()).map(|mut p| {
-            coppercraft_connect::variants::load(&mut p);
-            p
-        })
+    let (saved, unreadable) = if s.tracks_document_saves() {
+        match path.as_deref() {
+            Some(file) => match coppercraft_model::file::open(file) {
+                Ok(mut p) => {
+                    coppercraft_connect::variants::load(&mut p);
+                    (Some(p), false)
+                }
+                Err(_) => (None, true),
+            },
+            None => (None, false),
+        }
     } else {
-        None
+        (None, false)
     };
     let closed = if other { super::close_parts(s) } else { vec![] };
     let known = path.as_deref().zip(autosave.parent()).and_then(|(file, dir)| crate::autosave::known(&p, file, dir));
@@ -103,6 +109,7 @@ fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>, o
         s.knew(known, seen);
     }
     s.restore_document_baseline(saved.as_ref());
+    s.set_document_baseline_unreadable(unreadable);
     s.dirty = true;
     s.edits += 1;
     Ok(closed)

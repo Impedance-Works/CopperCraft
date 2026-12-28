@@ -1,7 +1,7 @@
 //! A small picture of one board object, for the list of what is under a click. It is drawn once,
 //! by the board's own [`prim`], and then only moved into place each frame.
 
-use super::{NM_PER_MIL, Sink, Tess, Xf, drill, kind_outline, layer_of, part_item, placed_kind, prim, rgb};
+use super::{NM_PER_MIL, Sink, Tess, Xf, drill, kind_outline, layer_of, palette, part_item, placed_kind, prim};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Point, Polygon, Rect};
 use coppercraft_model::pcb::{self, Kind, Layer};
@@ -34,7 +34,7 @@ pub fn thumb(b: &pcb::Board, own: Option<&Kind>, id: u64, item: Option<u64>, nea
 /// [`thumb`] of any shapes.
 pub fn thumb_of(kinds: &[Kind], near: Point, colour: &dyn Fn(Layer) -> Color32) -> Vec<Shape> {
     let Some(xf) = view_of(kinds, near) else { return vec![] };
-    let mut sink = Sink { shapes: vec![], mesh: Default::default(), clip: egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE) };
+    let mut sink = Sink::over(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE));
     for k in kinds {
         let c = colour(layer_of(k));
         match k {
@@ -43,7 +43,7 @@ pub fn thumb_of(kinds: &[Kind], near: Point, colour: &dyn Fn(Layer) -> Color32) 
             k => prim(&mut sink, &xf, k, None, c, 1.0),
         }
         if let Some((at, diameter)) = drill(k) {
-            sink.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
+            sink.circle_filled(xf.p(at), xf.len(diameter / 2), palette().hole());
         }
     }
     sink.close();

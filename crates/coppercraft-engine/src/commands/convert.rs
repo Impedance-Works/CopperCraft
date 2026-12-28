@@ -1,7 +1,7 @@
 //! Tools > Convert: lines and tracks, arcs to tracks, exploding a component into free
 //! primitives, and unions (objects that select as one).
 
-use super::nettools::{layer_label, layer_of};
+use super::nettools::{layer_label, layer_of, layer_words};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::flip::Flip;
@@ -55,7 +55,7 @@ fn relayer(s: &mut Session, name: &str, v: Value, from: fn(pcb::Layer) -> bool, 
         None => default,
     };
     if from(to) {
-        return Err(Error::Refused(format!("{} is not a layer to convert {what} onto: pick {}", layer_label(b, to), if signal(default) { "a copper signal layer" } else { "a mechanical, silk or other drawing layer" })));
+        return Err(Error::Refused(format!("{} is not a layer to convert {what} onto: pick {}", layer_words(b, to), if signal(default) { "a copper signal layer" } else { "a mechanical, silk or other drawing layer" })));
     }
     let net = match &a.net {
         Some(n) if signal(to) => Some(b.net(n).ok_or_else(|| Error::Refused(format!("no net {n} on the board (net names are case sensitive)")))?),

@@ -59,7 +59,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             for i in &mut clip.board_items {
                 let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
                 if copper && !l.is_copper() {
-                    return Err(Error::Refused(format!("the clipboard has copper on a net and {l:?} is not copper: paste onto a copper layer, or set keep_nets false")));
+                    return Err(Error::Refused(format!("the clipboard has copper on a net and {} is not copper: paste onto a copper layer, or set keep_nets false", l.word())));
                 }
                 if let pcb::Kind::Text(t) = &mut i.kind {
                     move_text(t, l, was_last, last, true);

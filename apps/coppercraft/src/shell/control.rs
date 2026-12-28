@@ -119,8 +119,8 @@ fn listen(ctx: &egui::Context) -> Result<(u16, String, Receiver<ControlRequest>)
 /// Returns whether there was one.
 fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Error> {
     // project.recover with `discard` only throws away an autosave.
-    let swaps = s.command(id).is_some_and(|c| c.effect() == coppercraft_engine::Effect::Replaces) && !(id == "project.recover" && params["discard"] == true);
-    if !swaps && id != "vcs.discard" {
+    let loses = s.command(id).is_some_and(|c| c.drops_unsaved()) && !(id == "project.recover" && params["discard"] == true);
+    if !loses {
         return Ok(false);
     }
     let discard = params.as_object_mut().and_then(|p| p.remove("discard_unsaved")).is_some_and(|v| v == true);
@@ -129,9 +129,7 @@ fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Erro
         return Ok(false);
     }
     if discard {
-        let kept = autosave::dir_of(s).exists();
-        autosave::clear(s);
-        return Ok(kept);
+        return Ok(autosave::clear(s));
     }
     let mut unsaved = vec![];
     if s.dirty {
@@ -231,6 +229,9 @@ impl Shell {
                     Err(e) => self.messages.push(format!("Agent: {id}: {e}")),
                 }
                 self.rebuild_docs();
+                if let Ok(v) = &r {
+                    self.show_recovered(v);
+                }
                 r.map_err(|e| e.to_string())
             }
             "command.script" => {
@@ -251,6 +252,7 @@ impl Shell {
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
+                        out.iter().for_each(|v| self.show_recovered(v));
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
                         Ok(coppercraft_engine::script_reply(&p["steps"], &out))
                     }
@@ -416,7 +418,7 @@ mod tests {
         assert_eq!(shell.docs.len(), documents, "the same project keeps its tabs");
         run(&mut shell, "project.new", &json!({"name": "Other"})).unwrap();
         run(&mut shell, "project.open", &json!({"path": file, "discard_unsaved": true})).unwrap();
-        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.index)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, 0)]);
+        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.page)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, super::super::Page::Design(0))]);
         assert!(!shell.pn_none_open());
         let _ = std::fs::remove_dir_all(dir);
     }

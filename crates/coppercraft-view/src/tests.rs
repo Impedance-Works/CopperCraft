@@ -63,22 +63,6 @@ fn a_designator_is_grabbed_where_it_is_drawn() {
     }
 }
 
-/// The shapes one frame of `draw` adds, flattened.
-pub(crate) fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
-    fn flat(s: Shape, out: &mut Vec<Shape>) {
-        match s {
-            Shape::Vec(v) => v.into_iter().for_each(|s| flat(s, out)),
-            s => out.push(s),
-        }
-    }
-    let ctx = egui::Context::default();
-    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw(&ui.ctx().layer_painter(egui::LayerId::background())));
-    out.textures_delta.clear();
-    let mut shapes = vec![];
-    out.shapes.into_iter().for_each(|cs| flat(cs.shape, &mut shapes));
-    shapes
-}
-
 #[test]
 fn a_hidden_pin_number_is_not_drawn_on_the_canvas() {
     use coppercraft_model::sch::{Component, Pin, PinType, Symbol};
@@ -497,7 +481,7 @@ fn a_dimmed_layer_does_not_brighten_where_its_copper_overlaps() {
         _ => None,
     }).collect();
     let want = rgb(0x0000FF).gamma_multiply(0.4);
-    let grey = (0.6 * f32::from(DIM_GROUND)).round() as u8;
+    let grey = (0.6 * f32::from(palette().dim_ground(false).r())).round() as u8;
     assert_eq!(copper, [Color32::from_rgb(grey, grey, want.b() + grey); 4]);
     assert!(shapes.iter().any(|s| matches!(s, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == want.a()))));
 }
@@ -838,6 +822,30 @@ fn a_zoomed_out_outline_stays_inside_its_own_bounds() {
 }
 
 #[test]
+fn only_the_dashes_in_view_are_drawn_and_they_stay_put() {
+    let stroke = Stroke::new(1.0, Color32::WHITE);
+    let ends = |shapes: Vec<Shape>| -> Vec<[Pos2; 2]> {
+        shapes.into_iter().map(|s| if let Shape::LineSegment { points, .. } = s { points } else { panic!("a dash is a line") }).collect()
+    };
+    let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 50.0));
+    // A square with only its top side in view, a million pixels long.
+    let side = 1_000_000.0;
+    let ring = |x: f32| [(x, 10.0), (x + side, 10.0), (x + side, 10.0 + side), (x, 10.0 + side), (x, 10.0)].map(|(x, y)| egui::pos2(x, y));
+    let close = ends(dashes(view, &ring(-500_000.0), stroke, 6.0, 4.0));
+    assert!((10..=12).contains(&close.len()), "{} dashes", close.len());
+    assert!(close.iter().flatten().all(|q| q.y == 10.0 && view.expand(2.0).contains(*q)));
+    assert!(close.contains(&[egui::pos2(20.0, 10.0), egui::pos2(26.0, 10.0)]));
+    // Panned by 3 px, each dash moves by 3 px.
+    let panned = ends(dashes(view, &ring(-499_997.0), stroke, 6.0, 4.0));
+    assert!(panned.contains(&[egui::pos2(23.0, 10.0), egui::pos2(29.0, 10.0)]));
+    // All in view, they go round the corners.
+    let small = [(10.0, 10.0), (18.0, 10.0), (18.0, 20.0)].map(|(x, y)| egui::pos2(x, y));
+    let expect = [[(10.0, 10.0), (16.0, 10.0)], [(18.0, 12.0), (18.0, 18.0)]].map(|l| l.map(|(x, y)| egui::pos2(x, y)));
+    assert_eq!(ends(dashes(view, &small, stroke, 6.0, 4.0)), expect);
+    assert!(dashes(view, &[egui::pos2(-9.0, -9.0), egui::pos2(300.0, -9.0)], stroke, 6.0, 4.0).is_empty());
+}
+
+#[test]
 fn what_is_lit_is_a_net_a_part_or_one_of_its_pads() {
     let item = |id, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind };
     let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(1_000_000, 0), width: 200_000 };
@@ -1002,4 +1010,39 @@ fn a_text_frames_underline_is_below_the_words_it_was_drawn_with() {
         }
     });
     out.textures_delta.clear();
+}
+
+/// A mirrored, turned part's primitives land as the renderer places them: `seen_kind` adds only
+/// the pad side swap, and both flip a blind via's layers on the bottom side.
+#[test]
+fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
+    let mm = 1_000_000;
+    let kinds = [
+        pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(-mm, 0), b: pt(mm, 0), width: mm / 4 },
+        pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc: coppercraft_model::geom::Arc::from_angles(pt(0, 0), mm, 10.0, 80.0), width: mm / 4 },
+        pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(-mm, -mm), b: pt(mm, mm), angle: 15.0 },
+        pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: coppercraft_model::geom::Polygon::new(vec![pt(0, 0), pt(mm, 0), pt(0, mm)]), kind: pcb::RegionKind::Copper },
+        pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle: 20.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect,
+            size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None,
+            expansion: Default::default(), hole: None, net: None,
+        }),
+        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
+        pcb::Kind::Via(pcb::Via { at: pt(mm, -mm), diameter: mm / 2, hole: mm / 4, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }),
+    ];
+    let items = kinds.into_iter().enumerate().map(|(n, kind)| pcb::Item { id: coppercraft_model::Id(n as u64 + 1), origin: None, net: None, kind }).collect();
+    let c = pcb::Component {
+        part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "U9".into(),
+        placement: coppercraft_model::geom::BoardPlacement { at: pt(3 * mm, 4 * mm), rotation: 30.0, mirror: true },
+        footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false,
+    };
+    // Four copper layers, so the blind via's inner end flips too.
+    let flip = Flip::new(4, &[]);
+    let placed = coppercraft_render::placed(&c, flip);
+    for (i, item) in c.footprint.items.iter().enumerate() {
+        let seen = seen_kind(&c, &item.kind, flip, false);
+        // `Place::text` fills special strings and `placed_text` does not; this text is plain, so
+        // `special = false` leaves both as typed.
+        assert_eq!(seen, placed[i], "item {i}");
+    }
 }

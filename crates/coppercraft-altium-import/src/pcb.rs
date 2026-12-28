@@ -389,6 +389,49 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
+/// The farthest a corner may be from the origin: 10 m, in nm.
+const FARTHEST: f64 = 10_000_000_000.0;
+
+/// Whether a corner is not a finite place or lies more than 10 m from the origin.
+fn far(x: f64, y: f64) -> bool {
+    let side = |v: f64| !v.is_finite() || v.abs() > FARTHEST;
+    side(x) || side(y)
+}
+
+/// The kind of object in `d` with a corner that is not finite or more than 10 m from the origin: a
+/// region, polygon, board outline or 3D body.
+fn far_object(d: &PcbDoc) -> Option<&'static str> {
+    let ring_far = |v: &[ap::Vertex]| v.iter().any(|q| far(ap::units::units_f_to_nm(q.x), ap::units::units_f_to_nm(q.y)));
+    let outline_far = |r: &PropRecord| {
+        let v = r.values();
+        let side_far = |s: String| coppercraft_model::rules::parse_length(&s).is_none_or(|nm| far(nm as f64, 0.0));
+        r.pairs().iter().filter_map(|(k, _)| k.strip_prefix("VX").filter(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).any(|n| ["VX", "VY"].iter().any(|p| v.get(&format!("{p}{n}")).is_some_and(side_far)))
+    };
+    if d.regions().iter().any(|r| ring_far(&r.outline(false)) || r.holes(false).unwrap_or_default().iter().any(|h| ring_far(h))) {
+        return Some("region");
+    }
+    if d.polygons().iter().any(outline_far) {
+        return Some("polygon");
+    }
+    if d.board().is_some_and(outline_far) {
+        return Some("board outline");
+    }
+    if d.bodies().iter().any(|b| ring_far(&b.outline(false))) {
+        return Some("3D body");
+    }
+    None
+}
+
+/// A damaged board: a corner in a region, polygon, board outline or 3D body is more than 10 m from
+/// the origin or not a finite number.
+pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
+    let kind = far_object(d)?;
+    Some(crate::Error::Read {
+        path: file.into(),
+        msg: format!("the {kind} has a corner that is more than 10 m from the origin or is not a finite number, so the file is damaged: open the file in Altium and save it again, or use an older copy"),
+    })
+}
+
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
 /// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
 /// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
@@ -929,7 +972,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             layer,
             outline,
             net: netid,
-            order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
+            order: pour_order(pr, i),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: if rev >= ISLANDS_REV { PourSettings { remove_dead: netid.is_none() && pr.get_bool("REMOVEDEAD") == Some(true), min_island: smallest_island(pr), ..pour_settings(pr) } } else { pour_settings(pr) },
             fill: if shelved { Default::default() } else { fill.into() },
@@ -941,6 +984,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             b.shelved.push(it);
         }
     }
+    // By its numbers Altium would fill some pours after a larger one they lie in, and it does not.
+    coppercraft_pour::inner_first(&mut b);
     bodies(project, d, &cx, &frames, &mut b, warnings);
     let made = planes(d, &cx, &mut b, project, rev, warnings);
     if rev >= MASK_REV {
@@ -955,6 +1000,11 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.extend(lost.map(|w| format!("{file}: {w}")));
     }
     (b, made)
+}
+
+/// The place in the pour order that polygon record `i` gives itself.
+pub(crate) fn pour_order(r: &PropRecord, i: usize) -> u32 {
+    r.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32)
 }
 
 /// A model's name without the folders it was picked from, which are somebody's own.
@@ -1371,6 +1421,37 @@ mod tests {
         let Edge::Arc { arc } = &e[2] else { panic!("arc expected") };
         assert!(arc.start_point().distance(pt(254_000, 254_000)) < 2.0);
         assert!(arc.end_point().distance(pt(0, 254_000)) < 2.0);
+    }
+
+    /// A far corner in a region is damage; a normal region still imports.
+    #[test]
+    fn a_region_corner_more_than_10_m_away_is_damage() {
+        use coppercraft_altium::pcb::{OutlineVertex, build};
+        let props = PropRecord::from_pairs(&[("V7_LAYER", "TOP"), ("KIND", "0")]);
+        let ring = [(0, 0), (400_000, 0), (400_000, 400_000)].map(|(x, y)| OutlineVertex { x, y, arc: None });
+        let region = |at: f64| {
+            let mut r = build::region(1, &props, &ring, false);
+            assert!(r.set_vertex(false, 0, at, at));
+            r
+        };
+        let doc = || {
+            let mut d = PcbDoc::from_compound(Default::default());
+            d.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "32"), ("LAYER32NEXT", "0")]));
+            d
+        };
+        let mut far_doc = doc();
+        far_doc.regions_mut().push(region(4_000_000_000.0));
+        let e = damaged("Board.PcbDoc", &far_doc).expect("damaged").to_string();
+        assert!(e.contains("Board.PcbDoc") && e.contains("region") && e.contains("more than 10 m from the origin") && e.contains("file is damaged") && e.contains("Altium") && e.contains("older copy"), "{e}");
+        let mut nan_doc = doc();
+        nan_doc.regions_mut().push(region(f64::NAN));
+        assert!(damaged("Board.PcbDoc", &nan_doc).is_some(), "a non-finite corner is damage");
+        let mut good = doc();
+        good.regions_mut().push(region(0.0));
+        assert!(damaged("Board.PcbDoc", &good).is_none());
+        let mut project = Project::default();
+        let b = board(&mut project, &good, "Board.PcbDoc", &mut vec![]);
+        assert!(b.items.iter().any(|i| matches!(i.kind, Kind::Region { .. })));
     }
 }
 

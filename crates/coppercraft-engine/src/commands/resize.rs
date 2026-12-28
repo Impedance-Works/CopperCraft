@@ -1,5 +1,6 @@
 //! Dragging the edges and corners of a box on a sheet, as Altium's selection handles do. Entries
 //! stay where they are on edges that hold still, and take their wires along on edges that move.
+//! A port resizes by its two ends, which change its width.
 
 use super::follow::{Held, line};
 use super::turn::area;
@@ -93,6 +94,7 @@ pub fn frame(kind: &Kind) -> Option<Rect> {
     Some(match kind {
         Kind::SheetSymbol(x) => area(x.at, x.size),
         Kind::HarnessConnector(c) => area(c.at, c.size),
+        Kind::Port(p) => sch::port_box(p),
         Kind::Shape(Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. }) | Kind::TextFrame(sch::TextFrame { a, b, .. }) | Kind::Image(sch::Image { a, b, .. }) | Kind::CompileMask { a, b } => Rect::new(*a, *b),
         Kind::Shape(Shape::Ellipse { centre, radius, .. }) => Rect::new(*centre - *radius, *centre + *radius),
         Kind::Blanket(b) if b.points.len() > 1 => b.bbox(),
@@ -100,11 +102,12 @@ pub fn frame(kind: &Kind) -> Option<Rect> {
     })
 }
 
-/// What sits on the edges of a sheet symbol or harness connector: its point, edge and name.
+/// What sits on the edges of a sheet symbol, harness connector or port: its point, edge and name.
 pub fn edge_points(kind: &Kind) -> Vec<(Point, Side, &str)> {
     match kind {
         Kind::SheetSymbol(x) => x.entries.iter().map(|e| (entry_point(x, e), e.side, e.name.as_str())).collect(),
         Kind::HarnessConnector(c) => c.entries.iter().map(|e| (harness::entry_point(c, e), harness::entry_side(c), e.name.as_str())).chain([(harness::exit_point(c), c.side, "the harness")]).collect(),
+        Kind::Port(p) => port_ends(p).into_iter().zip(if p.vertical { [Side::Bottom, Side::Top] } else { [Side::Left, Side::Right] }).map(|(q, side)| (q, side, p.name.as_str())).collect(),
         _ => vec![],
     }
 }
@@ -125,6 +128,11 @@ fn fit(kind: &mut Kind, from: Rect, to: Rect) {
             c.entries.iter_mut().for_each(|e| e.offset += by);
             (c.at, c.size, c.exit) = (at, size, c.exit.map(|e| e + shift(c.side)));
         }
+        Kind::Port(p) => {
+            let mut ends = port_ends(p);
+            ends.iter_mut().for_each(map);
+            (p.at, p.width) = (ends[0], if p.vertical { ends[1].y - ends[0].y } else { ends[1].x - ends[0].x });
+        }
         Kind::Shape(Shape::RoundRect { a, b, radius, .. }) => {
             [a, b].into_iter().for_each(map);
             *radius = pt(radius.x.min(size.x / 2), radius.y.min(size.y / 2));
@@ -142,6 +150,17 @@ const CLEAR: Coord = 2_540_000;
 /// The smallest an edge is dragged to: one grid step for what carries entries, else 10 mil.
 fn smallest(kind: &Kind) -> Coord {
     if matches!(kind, Kind::SheetSymbol(_) | Kind::HarnessConnector(_)) { CLEAR } else { 254_000 }
+}
+
+/// A port resizes by its two ends only: left and right, or bottom and top when it is vertical.
+fn check_port_handle(kind: &Kind, handle: Handle) -> Result<()> {
+    let Kind::Port(p) = kind else { return Ok(()) };
+    let ok = if p.vertical { matches!(handle, Handle::Bottom | Handle::Top) } else { matches!(handle, Handle::Left | Handle::Right) };
+    if ok {
+        return Ok(());
+    }
+    let (direction, ends) = if p.vertical { ("vertical", "bottom or top") } else { ("horizontal", "left or right") };
+    Err(Error::Refused(format!("a {direction} port has two ends: use handle {ends}")))
 }
 
 /// Whether a line or port ends at `p` or a line runs through it.
@@ -181,7 +200,7 @@ impl Resize {
 
     fn frame(&self, s: &Session) -> Result<Rect> {
         let kind = self.kind(s)?;
-        frame(kind).ok_or_else(|| Error::Refused(format!("a {} has no edges to drag: resize sheet symbols, harness connectors, rectangles, ellipses, text frames, notes, images, compile masks and blankets (sch.wire.vertex moves the corners of a wire, bus or harness)", kind.title().to_lowercase())))
+        frame(kind).ok_or_else(|| Error::Refused(format!("a {} has no edges to drag: resize sheet symbols, harness connectors, ports, rectangles, ellipses, text frames, notes, images, compile masks and blankets (sch.wire.vertex moves the corners of a wire, bus or harness)", kind.title().to_lowercase())))
     }
 
     fn edit(&self, s: &mut Session, change: impl FnOnce(&mut Kind)) -> Result<()> {
@@ -255,6 +274,7 @@ impl Resize {
 
     /// Move the edges of `handle` to those of `to`, refusing a change to any net.
     fn run(&mut self, s: &mut Session, handle: Handle, to: Rect) -> Result<()> {
+        check_port_handle(self.kind(s)?, handle)?;
         let before = (!edge_points(self.kind(s)?).is_empty()).then(|| nets(s));
         let (x, y) = handle.edges();
         for side in [x, y].into_iter().flatten() {
@@ -282,19 +302,24 @@ impl Resize {
 /// edges of `handle`. Too small a size is refused with the smallest one.
 pub(super) fn to_size(s: &mut Session, (sheet, id): (usize, u64), handle: Handle, (w, h): (Option<Coord>, Option<Coord>)) -> Result<Value> {
     let mut job = Resize { sheet, id, stop: None, lines: 0, added: 0, marks: 0 };
+    check_port_handle(job.kind(s)?, handle)?;
+    let port = matches!(job.kind(s)?, Kind::Port(_));
     let mut to = job.frame(s)?;
     let (x, y) = handle.edges();
     for (size, side, what) in [(w, x, "width"), (h, y, "height")] {
         let Some(size) = size else { continue };
+        let Some(side) = side else {
+            if port { continue; }
+            return Err(Error::Refused(format!("that edge does not change the {what}: use a corner `handle`, such as bottom_right")));
+        };
         if size <= 0 {
             return Err(Error::Refused(format!("the {what} must be more than zero")));
         }
         match side {
-            Some(Side::Left) => to.min.x = to.max.x - size,
-            Some(Side::Right) => to.max.x = to.min.x + size,
-            Some(Side::Top) => to.max.y = to.min.y + size,
-            Some(Side::Bottom) => to.min.y = to.max.y - size,
-            None => return Err(Error::Refused(format!("that edge does not change the {what}: use a corner `handle`, such as bottom_right"))),
+            Side::Left => to.min.x = to.max.x - size,
+            Side::Right => to.max.x = to.min.x + size,
+            Side::Top => to.max.y = to.min.y + size,
+            Side::Bottom => to.min.y = to.max.y - size,
         }
     }
     job.run(s, handle, to)?;
@@ -306,7 +331,7 @@ pub(super) fn to_size(s: &mut Session, (sheet, id): (usize, u64), handle: Handle
     job.result(s)
 }
 
-cmd!(SCH_RESIZE, "sch.resize", "Resize", "Resize the box `id` on `sheet` by an edge or corner, as dragging a handle of a selected one does: a sheet symbol, harness connector, rectangle, rounded rectangle, ellipse, text frame, note, image, compile mask or blanket. `handle` is left, right, top, bottom, top_left, top_right, bottom_left or bottom_right (the default). Give `by` [x, y], how far that edge or corner goes, or `size` [width, height]. Entries keep their place on edges that hold still, and a sheet symbol or harness connector stops shrinking 100 mil past its outermost entry (`stopped_at` in the result). Entries on a dragged edge go with it, their wires, buses, harnesses and labels following; a size that would change a net is refused. A corner of an image that keeps its proportions keeps them.", edits: true,
+cmd!(SCH_RESIZE, "sch.resize", "Resize", "Resize the box `id` on `sheet` by an edge or corner, as dragging a handle of a selected one does: a sheet symbol, harness connector, port, rectangle, rounded rectangle, ellipse, text frame, note, image, compile mask or blanket. `handle` is left, right, top, bottom, top_left, top_right, bottom_left or bottom_right (the default); a port resizes only by its two ends: left or right when it is horizontal, bottom or top when it is vertical. Give `by` [x, y], how far that edge or corner goes, or `size` [width, height]. Moving a port's end changes its width, and moving its left or bottom end changes its start so the other end stays put. Entries keep their place on edges that hold still, and a sheet symbol or harness connector stops shrinking 100 mil past its outermost entry (`stopped_at` in the result). Entries on a dragged edge go with it, their wires, buses, harnesses and labels following; a size that would change a net is refused. A corner of an image that keeps its proportions keeps them.", edits: true,
     example: json!({"sheet": 0, "id": 12, "handle": "right", "by": ["500mil", 0]}),
     run: |s, v| {
         #[derive(Deserialize)]

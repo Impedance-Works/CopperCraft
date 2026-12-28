@@ -7,8 +7,8 @@ File
       Schematic Library                         app.new.library.schematic_library
       PCB Library                               app.new.library.pcb_library
       Component Library Package                 app.new.library.component_library_package
-    Output Job File                             app.new.output_job_file
-    Output Job from Template
+    Export Set                                  app.new.output_job_file
+    Export Set from Template
       JLCPCB                                    template.outjob.jlcpcb
       PCBWay                                    template.outjob.pcbway
       Custom...                                 template.outjob.custom
@@ -51,7 +51,7 @@ File
     STEP 3D...                                  app.export.step_3d
     Netlist...                                  app.export.netlist
   ---
-  Smart PDF...                                  app.smart_pdf
+  Schematic PDF...                              app.smart_pdf
   Print Preview...                              app.print_preview
   Print...                                      app.print
   Default Prints...                             app.default_prints
@@ -162,7 +162,7 @@ View
   Pan                                           view.pan
   Refresh                                       view.refresh
   ---
-  View Configuration...                         view.view_configuration
+  Layers and Display...                         view.view_configuration
   Full Screen                                   view.full_screen
   Panels # the panels of ui/panels.txt come first (outline::Ui::load)
     Explorer                                    view.panel.explorer
@@ -206,13 +206,13 @@ Project
     PCB                                         project.add_new_to_project.pcb
     Schematic Library                           project.add_new_to_project.schematic_library
     PCB Library                                 project.add_new_to_project.pcb_library
-    Output Job File                             project.add_new_to_project.output_job_file
+    Export Set                                  project.add_new_to_project.output_job_file
     Draftsman Document                          project.add_new_to_project.draftsman_document
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
   Delete File...                                project.delete_file
   Show Differences...                           project.show_differences
-  Output Jobs                                   project.output_jobs
+  Export Sets                                   project.output_jobs
   Variants...                                   project.variants
   Version Control
     Save Revision...                            project.version_control.commit

@@ -6,11 +6,13 @@
 mod area;
 mod bodies;
 mod connect;
+mod connected;
 mod drills;
 mod fab;
 mod geom;
 mod hispeed;
 mod holes;
+mod keepout;
 mod length;
 mod material;
 mod mfg;
@@ -44,6 +46,7 @@ use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::RuleValues;
 use coppercraft_model::rules::{self as coppercraft_rules, Clearances, ObjectInfo, ObjectKind, applicable, of_kind};
 use coppercraft_shapes::{self as shapes, Copper, Nets, Place, Removed, covers, font, slot_length};
+use connected::{Uf, pad_islands};
 use geom::{Geo, distance, distance_within, hole_geo, pad_geo};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -707,32 +710,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Start with copies of one continuous primitive joined, such as a via on several layers.
-    /// A pour can produce several isolated polygons, so its pieces must contact other copper.
-    fn copper_islands(&self) -> Uf {
-        let mut uf = Uf::new(self.objs.len());
-        let mut first = HashMap::new();
-        for (i, o) in self.objs.iter().enumerate() {
-            if self.infos[o.info].kind == ObjectKind::Polygon || self.unplated.contains(&o.owner) {
-                continue;
-            }
-            if let Some(&j) = first.get(&o.owner) {
-                uf.union(i, j);
-            } else {
-                first.insert(o.owner, i);
-            }
-        }
-        uf
-    }
-
-    /// One object for each island of each netted pad, pads in order. A non-plated pad has a
-    /// side on each layer: the sides with nothing joined to them are left out when another has,
-    /// and count as one when none has.
-    fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
-        let pads: Vec<_> = self.objs.iter().enumerate().filter(|(_, o)| o.is_pad && o.net.is_some()).map(|(i, o)| (o.owner, i)).collect();
-        pad_islands(&pads, &self.unplated, uf)
-    }
-
     /// The nets that each piece of net tie copper on no net joins: those of the tie's pads that it
     /// touches, itself or through other copper of the tie. A pad is no such piece.
     fn tie_nets(&self) -> HashMap<usize, HashSet<NetId>> {
@@ -769,12 +746,11 @@ impl<'a> Ctx<'a> {
         bare.filter_map(|i| Some((i, nets.get(&uf.find(i))?.clone()))).collect()
     }
 
-    /// Clearance, shorts and connectivity, from one sweep over each layer.
+    /// Clearance and shorts, from one sweep over each layer, then what is not connected.
     fn pairs(&mut self, board: &Board) {
         let clearances = Clearances::of(self.rules);
-        // At least TOUCH, so copper that near is joined on a board without a clearance too.
+        // At least TOUCH, so copper of two nets that near is a short on a board without a clearance too.
         let margin = clearances.reach().max(TOUCH as Coord);
-        let mut uf = self.copper_islands();
         let tie_nets = self.tie_nets();
         let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
@@ -795,23 +771,16 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     let (oi, oj) = (&self.objs[i], &self.objs[j]);
-                    let same = oi.net.is_some() && oi.net == oj.net;
-                    // Pieces of one pour join only where they touch; other pieces of one item never clash.
-                    if !same && (oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none())) || same && uf.find(i) == uf.find(j) {
+                    // Copper of one net, on no net, or of one item never clashes.
+                    if oi.net == oj.net || oi.owner == oj.owner {
                         continue;
                     }
                     // A net tie joins its nets on purpose.
-                    if !same && (self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net)) {
+                    if self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
                     let Some((d, at)) = distance_within(&oi.geo, &oj.geo, margin as f64 + 1.0) else { continue };
-                    if same {
-                        if d <= TOUCH {
-                            uf.union(i, j);
-                        }
-                        continue;
-                    }
                     let both = oi.net.is_some() && oj.net.is_some();
                     let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
                     let (kind, message) = if both && d <= TOUCH {
@@ -850,7 +819,7 @@ impl<'a> Ctx<'a> {
             }
         }
         self.out.extend(found);
-        self.unrouted(board, &mut uf);
+        self.unrouted(board, &mut self.connected());
         self.no_net(board);
     }
 
@@ -947,46 +916,6 @@ impl PartialOrd for ItemRef {
 impl Ord for ItemRef {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.to_string().cmp(&other.to_string())
-    }
-}
-
-/// The islands of `pads`, given as owner and object, one owner's together: see [`Ctx::pad_islands`].
-fn pad_islands(pads: &[(usize, usize)], unplated: &HashSet<usize>, uf: &mut Uf) -> Vec<(usize, usize)> {
-    let mut size: HashMap<usize, usize> = HashMap::new();
-    for i in 0..uf.0.len() {
-        *size.entry(uf.find(i)).or_default() += 1;
-    }
-    let mut out = vec![];
-    for sides in pads.chunk_by(|a, b| a.0 == b.0) {
-        let mut roots: Vec<(usize, usize)> = sides.iter().map(|&(_, i)| (uf.find(i), i)).collect();
-        if unplated.contains(&sides[0].0) && roots.iter().any(|(r, _)| size[r] > 1) {
-            roots.retain(|(r, _)| size[r] > 1);
-        } else {
-            roots.truncate(1);
-        }
-        out.extend(roots);
-    }
-    out
-}
-
-struct Uf(Vec<usize>);
-
-impl Uf {
-    fn new(n: usize) -> Uf {
-        Uf((0..n).collect())
-    }
-    fn find(&mut self, mut i: usize) -> usize {
-        while self.0[i] != i {
-            self.0[i] = self.0[self.0[i]];
-            i = self.0[i];
-        }
-        i
-    }
-    fn union(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        if a != b {
-            self.0[a.max(b)] = a.min(b);
-        }
     }
 }
 

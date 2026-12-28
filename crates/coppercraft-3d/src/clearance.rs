@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use cad_mesh::Mesh;
 use cad_values::Vec3;
-use coppercraft_geom::{Point, Rect, pt};
+use coppercraft_geom::{Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb;
 
 use crate::geo::Builder;
@@ -295,7 +295,7 @@ pub fn slabs(b: &pcb::Board, models: &dyn Models) -> Vec<Slab> {
                     let nm = |f: f64| (f * 1e6).round() as i64;
                     let start = if spans { (face, face) } else { (f64::MAX, f64::MIN) };
                     let (lo, hi) = vs.iter().fold(start, |(lo, hi), v| (lo.min(v.z), hi.max(v.z)));
-                    let hull = hull(vs.iter().map(|v| pt(nm(v.x), nm(v.y))).collect());
+                    let hull = convex_hull(vs.iter().map(|v| pt(nm(v.x), nm(v.y))).collect());
                     if hull.len() >= 3 {
                         out.push(Slab { component: i, designator: c.designator.clone(), hull, z: (nm(lo), nm(hi)), kind: if far && kind == SlabKind::MadeUp { SlabKind::Leads } else { kind } });
                     }
@@ -347,29 +347,6 @@ fn parts(m: &Mesh) -> Vec<Vec<usize>> {
         out[group[r]].push(i);
     }
     out
-}
-
-/// Convex hull, counter-clockwise (Andrew's monotone chain).
-pub fn hull(mut p: Vec<Point>) -> Vec<Point> {
-    p.sort_by_key(|q| (q.x, q.y));
-    p.dedup();
-    if p.len() < 3 {
-        return p;
-    }
-    let cross = |o: Point, a: Point, b: Point| (a.x - o.x) as i128 * (b.y - o.y) as i128 - (a.y - o.y) as i128 * (b.x - o.x) as i128;
-    let mut h: Vec<Point> = Vec::with_capacity(p.len() * 2);
-    for pass in 0..2 {
-        let start = h.len();
-        let it: Box<dyn Iterator<Item = &Point>> = if pass == 0 { Box::new(p.iter()) } else { Box::new(p.iter().rev()) };
-        for &q in it {
-            while h.len() >= start + 2 && cross(h[h.len() - 2], h[h.len() - 1], q) <= 0 {
-                h.pop();
-            }
-            h.push(q);
-        }
-        h.pop();
-    }
-    h
 }
 
 #[cfg(test)]

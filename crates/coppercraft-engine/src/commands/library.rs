@@ -1,9 +1,10 @@
 //! Making parts that are not in the library yet.
 
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, refuse_unknown, Command, Error, Result, Session, params};
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
@@ -49,6 +50,13 @@ struct CreatePart {
     pins_csv: Option<String>,
     #[serde(default)]
     footprint: Option<FootprintArg>,
+    /// Where the part goes, read by library.create_part itself.
+    #[serde(default, rename = "replace")]
+    _replace: Option<IgnoredAny>,
+    #[serde(default, rename = "library")]
+    _library: Option<IgnoredAny>,
+    #[serde(default, rename = "file")]
+    _file: Option<IgnoredAny>,
 }
 
 /// The names of `pins` or `pins_csv` are missing: a symbol of bare numbers cannot be wired safely.
@@ -81,8 +89,11 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         // Datasheet numbers through the IPC-7351B equations, as part.footprint.generate.
         Some(FootprintArg::Gen(v)) if v.get("ipc").is_some() => {
             let kind = v["ipc"].as_str().ok_or_else(|| Error::Refused(format!("`ipc` is a package kind: {}", coppercraft_parts::ipc::KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))?;
+            refuse_unknown("library.create_part", "footprint.", &v, &["ipc", "dims", "density"])?;
+            let dims = v.get("dims").unwrap_or(&Value::Null);
+            refuse_unknown("library.create_part", "footprint.dims.", dims, coppercraft_parts::ipc::dims_of(kind))?;
             let density = coppercraft_parts::ipc::Density::parse(v.get("density").and_then(Value::as_str).unwrap_or("")).map_err(Error::Refused)?;
-            let (fp, record) = coppercraft_parts::ipc::generate_at(kind, v.get("dims").unwrap_or(&Value::Null), density).map_err(Error::Refused)?;
+            let (fp, record) = coppercraft_parts::ipc::generate_at(kind, dims, density).map_err(Error::Refused)?;
             if let Some(number) = record["dims"]["ep_name"].as_str()
                 && !pins.iter().any(|pin| pin.number == number)
             {
@@ -95,6 +106,11 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         }
         Some(FootprintArg::Gen(v)) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
+            // An unknown generator has no names to check: `footprint_for` says which ones there are.
+            let known = coppercraft_parts::generate::params_of(g);
+            if !known.is_empty() {
+                refuse_unknown("library.create_part", "footprint.", &v, &[known, &["generator"]].concat())?;
+            }
             let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
             super::part_3d::add_estimated_body(&mut fp);
             fp
@@ -447,8 +463,11 @@ cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin ta
 
 cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes: the quick ones (`generator`) and the IPC-7351B ones from datasheet numbers (`ipc`, with the `dims` they read and an example).", edits: false, effect: Reads,
     example: json!({}),
-    run: |_, _| Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
-        .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect())));
+    run: |_, v| {
+        no_params("library.footprints", v)?;
+        Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
+        .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect()))
+    });
 
 /// Which kind of part id a verification change may touch: only parts kept in the project's library can change.
 fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {

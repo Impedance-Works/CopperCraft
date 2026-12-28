@@ -175,7 +175,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
             if editable {
                 f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(v.mask.open)));
                 f.add("Solder mask", "Protection", "protection", Ed::Pick(PROTECTION), V::Str(protection_word(v.mask.protection)));
-                f.add("Solder mask", "Opening past pad", "mask_expansion", Ed::Len, v.mask.expansion.map_or(V::Str("rule"), V::Len));
+                f.add("Solder mask", "Past pad", "mask_expansion", Ed::Len, v.mask.expansion.map_or(V::Str("rule"), V::Len));
             }
         }
         Kind::Pad(p) => {
@@ -209,7 +209,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
                     Default::default()
                 };
                 f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(open)));
-                f.add("Solder mask", "Opening past pad", "mask_expansion", Ed::Len, p.expansion.mask.map_or(V::Str("rule"), V::Len));
+                f.add("Solder mask", "Past pad", "mask_expansion", Ed::Len, p.expansion.mask.map_or(V::Str("rule"), V::Len));
             }
         }
         Kind::Pour(p) => {
@@ -328,7 +328,7 @@ struct Bucket {
 
 impl Shell {
     fn layer_name(&self, l: Layer) -> String {
-        self.layers.iter().find(|x| x.id == l).map_or(format!("{l:?}"), |x| x.name.to_string())
+        self.layers.iter().find(|x| x.id == l).map_or_else(|| l.word(), |x| x.name.to_string())
     }
 
     /// The layers and nets the lists of the panel offer for `board`.
@@ -535,7 +535,7 @@ fn corners_row(v: &mut View, k: &Kind) {
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
     rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
-    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip, or Ctrl-click an edge: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
+    v.corner_help = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip, or Ctrl-click an edge: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
 }
 
 /// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
@@ -569,7 +569,12 @@ fn title(k: &Kind) -> &'static str {
         Kind::Via(_) => "Via",
         Kind::Pad(_) => "Pad",
         Kind::Fill { .. } => "Fill",
-        Kind::Region { .. } => "Region",
+        Kind::Region { kind, .. } => match kind {
+            pcb::RegionKind::KeepOut => "Keepout",
+            pcb::RegionKind::Cutout => "Polygon Pour Cutout",
+            pcb::RegionKind::BoardCutout => "Board Cutout",
+            pcb::RegionKind::Copper | pcb::RegionKind::Teardrop => "Region",
+        },
         Kind::Text(_) => "Text",
         Kind::Pour(_) => "Polygon Pour",
         Kind::Dimension(d) => d.kind.title(),

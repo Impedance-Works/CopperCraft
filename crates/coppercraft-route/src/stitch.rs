@@ -4,8 +4,8 @@
 //! are repoured around the new copper afterwards).
 
 use coppercraft_drc::Info;
-use coppercraft_drc::world::{Shape, World, distance};
-use coppercraft_geom::{Coord, Point, Polygon, Rect, distance_to_segment, pt};
+use coppercraft_drc::world::{Keep, Shape, World, distance};
+use coppercraft_geom::{Coord, Point, Polygon, Rect, convex_hull, distance_to_segment, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, Layer, NetId, PadShape};
 use coppercraft_model::rules::ObjectKind;
@@ -161,28 +161,6 @@ fn spots(board: &Board, w: &World) -> Vec<Spot> {
     out
 }
 
-/// Convex hull, counter-clockwise.
-fn hull(mut p: Vec<Point>) -> Vec<Point> {
-    p.sort_by_key(|q| (q.x, q.y));
-    p.dedup();
-    if p.len() < 3 {
-        return p;
-    }
-    let mut h: Vec<Point> = vec![];
-    for pass in 0..2 {
-        let start = h.len();
-        let it: Box<dyn Iterator<Item = &Point>> = if pass == 0 { Box::new(p.iter()) } else { Box::new(p.iter().rev()) };
-        for &q in it {
-            while h.len() >= start + 2 && (h[h.len() - 1] - h[h.len() - 2]).cross(q - h[h.len() - 2]) <= 0 {
-                h.pop();
-            }
-            h.push(q);
-        }
-        h.pop();
-    }
-    h
-}
-
 /// Copper already accepted in this run, so new pieces clear each other too.
 struct Placed {
     layers: Vec<usize>,
@@ -232,7 +210,15 @@ impl Fit {
             if !k.layers.iter().any(|l| layers.contains(l)) {
                 continue;
             }
-            let need = if k.cutout { self.w.edge_clearance(info) as f64 } else { 0.0 };
+            let need = match k.keep {
+                Keep::Out => 0.0,
+                Keep::Cutout => self.w.edge_clearance(info) as f64,
+                // One on this net, or with no gap to it, lets it in.
+                Keep::Line(i) => match self.w.clearance(info, &self.w.infos[i]) {
+                    gap if gap <= 0 || net.is_some() && k.net == net => continue,
+                    gap => gap as f64 - 1.0,
+                },
+            };
             if k.shape.bbox.inflate(need as Coord + 1).intersects(&shape.bbox) && distance(shape, &k.shape).0 <= need {
                 return false;
             }
@@ -311,7 +297,7 @@ fn drop_shape(s: &Spot, e: Point, q: Point, width: Coord, o: &TeardropOptions) -
     }).collect();
     pts.push(at(tail, hw));
     pts.push(at(tail, -hw));
-    let h = hull(pts);
+    let h = convex_hull(pts);
     (h.len() >= 3).then_some(h)
 }
 
@@ -491,13 +477,6 @@ mod tests {
             let e = stitch(&board, NetId(0), 2_540_000, ViaSpec { diameter: 600_000, hole: 300_000 }, area, None).unwrap_err();
             assert!(e.starts_with("GND has no filled pour to stitch"), "{e}");
         }
-    }
-
-    #[test]
-    fn hull_of_a_square_and_inner_point_is_the_square() {
-        let h = hull(vec![pt(0, 0), pt(10, 0), pt(10, 10), pt(0, 10), pt(5, 5)]);
-        assert_eq!(h.len(), 4);
-        assert!(coppercraft_geom::ring_area(&h) > 0.0);
     }
 
     #[test]

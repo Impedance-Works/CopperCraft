@@ -1,4 +1,4 @@
-//! The body of an Output Job tab: header, readiness strip, outputs and container cards.
+//! The body of an Export Set tab: header, readiness strip, outputs and container cards.
 
 use super::*;
 
@@ -31,7 +31,7 @@ enum Act {
 struct LinkDrag(String);
 
 impl Shell {
-    /// The editor area of an Output Job tab. Returns false when the active tab is not one.
+    /// The editor area of an Export Set tab. Returns false when the active tab is not one.
     pub(in crate::shell) fn oj_canvas(&mut self, ui: &mut Ui) -> bool {
         let Some(path) = self.oj_active() else { return false };
         let t = solidcraft_theme::Tokens::get();
@@ -44,7 +44,7 @@ impl Shell {
         let job = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| OutJob::parse(&t).map_err(|e| e.to_string())) {
             Ok(j) => j,
             Err(e) => {
-                ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Output Job from Template", path.display()));
+                ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Export Set from Template", path.display()));
                 return true;
             }
         };
@@ -54,19 +54,30 @@ impl Shell {
         // With no variants there is nothing to choose, unless the job still names one that is gone.
         let choose = !variants.is_empty() || job.variant.iter().chain(job.containers.iter().flat_map(|c| &c.outputs).filter_map(|o| o.variant.as_ref())).any(|v| !v.is_empty());
         let boards: Vec<String> = self.session.project.boards.iter().map(|b| b.name.clone()).collect();
-        let board = state(|s| {
-            s.board = s.board.min(boards.len().saturating_sub(1));
-            s.board
-        });
+        let board = {
+            self.oj.board = self.oj.board.min(boards.len().saturating_sub(1));
+            self.oj.board
+        };
         let board_name = boards.get(board).cloned().unwrap_or_default();
         let project = self.session.project.name.clone();
         let proj_dir = project_dir(self.session.path.as_deref());
         let outputs_rel = crate::shell::prefs::get().output_dir;
         let jlc = job.name.to_ascii_lowercase().contains("jlc") || job.containers.iter().flat_map(|c| &c.outputs).any(|o| matches!(&o.kind, Kind::PickAndPlace(p) if p.jlcpcb));
         let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(ui.ctx(), board, jlc, job.builds(None, active.as_deref()).filter(|v| variants.iter().any(|n| n == v)).unwrap_or("")) };
-        let done = state(|s| s.done.clone());
+        let done = self.oj.done.clone();
         let desc = job.extra.get("description").and_then(Value::as_str).unwrap_or("").to_string();
         let row_h = t.control_height.max(24.0);
+        let sel = self.oj.selected.clone().filter(|(p, _)| *p == path).map(|(_, id)| id);
+        let focus = self.oj.focus.clone().filter(|(p, _)| *p == path).map(|(_, c)| c);
+        let by_name = |n: &str| job.containers.iter().position(|c| c.name == n);
+        // The container lit up: the one under the pointer last frame, else the picked one, else the picked output's.
+        let lit = self.oj.hot.filter(|&i| i < job.containers.len()).or_else(|| focus.as_deref().and_then(by_name)).or_else(|| sel.as_deref().and_then(|id| id.split_once('/')).and_then(|(c, _)| by_name(c)));
+        let runs: Vec<(String, u64, bool)> = self.oj.runs.iter().filter(|r| r.0 == path).map(|r| (r.1.clone(), r.2, r.3)).collect();
+        let mut hot = None;
+        let mut board_pick = None;
+        let mut select_output = None;
+        let mut focus_pick = None;
+        let mut rename = None;
 
         egui::ScrollArea::both().id_salt("outjob-editor").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
@@ -81,7 +92,7 @@ impl Shell {
                         ui.spacing_mut().item_spacing.y = t.space_2;
                         ui.label(RichText::new(&job.name).size(t.font_heading).strong().color(t.text));
                         let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                        ui.label(RichText::new(format!("Output Job  ·  {file}")).size(t.font_small).color(t.text_dim)).on_hover_text(path.display().to_string());
+                        ui.label(RichText::new(format!("Export Set  ·  {file}")).size(t.font_small).color(t.text_dim)).on_hover_text(path.display().to_string());
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let go = primary(ui, "Generate All", vec2(150.0, t.form_button_height.max(34.0)));
@@ -113,7 +124,7 @@ impl Shell {
                     egui::ComboBox::from_id_salt("outjob-board").selected_text(if boards.is_empty() { "[No Board]".to_string() } else { format!("{board_name}.ccpcb") }).show_ui(ui, |ui| {
                         for (i, b) in boards.iter().enumerate() {
                             if ui.selectable_label(i == board, format!("{b}.ccpcb")).clicked() {
-                                state(|s| s.board = i);
+                                board_pick = Some(i);
                             }
                         }
                     });
@@ -157,17 +168,10 @@ impl Shell {
             // Where the page is too narrow for every column it scrolls sideways, so the wires never cross them.
             let fixed_w = 14.0 + 24.0 + src_w + var_w + on_w + cfg_w + port_w + 7.0 * t.space_8;
             let table_w = (w - cards_w - gutter).max(fixed_w + 110.0);
-            let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
-            let focus = state(|s| s.focus.clone()).filter(|(p, _)| *p == path).map(|(_, c)| c);
-            let by_name = |n: &str| job.containers.iter().position(|c| c.name == n);
-            // The container lit up: the one under the pointer last frame, else the picked one, else the picked output's.
-            let lit = state(|s| s.hot).filter(|&i| i < job.containers.len()).or_else(|| focus.as_deref().and_then(by_name)).or_else(|| sel.as_deref().and_then(|id| id.split_once('/')).and_then(|(c, _)| by_name(c)));
-            let mut hot = None;
             let mut ports: Vec<(usize, egui::Pos2, bool)> = vec![];
             let mut sockets = vec![None::<egui::Pos2>; job.containers.len()];
             let mut drag_from: Option<(egui::Pos2, Color32)> = None;
             let dragging = egui::DragAndDrop::has_payload_of_type::<LinkDrag>(ui.ctx());
-            let runs: Vec<(String, u64, bool)> = state(|s| s.runs.iter().filter(|r| r.0 == path).map(|r| (r.1.clone(), r.2, r.3)).collect());
             let offset = crate::shell::msgs::utc_offset();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -205,7 +209,7 @@ impl Shell {
                                     ui.painter().rect_filled(row, t.radius_sm, t.accent_soft);
                                 }
                                 if rresp.clicked() {
-                                    state(|s| (s.selected, s.focus) = (Some((path.clone(), id.clone())), None));
+                                    select_output = Some(id.clone());
                                 }
                                 if rresp.double_clicked() {
                                     act = Some(Act::Configure(id.clone()));
@@ -215,7 +219,7 @@ impl Shell {
                                         act = Some(Act::Configure(id.clone()));
                                     }
                                     if ui.button("Rename...").clicked() {
-                                        state(|s| s.rename = Some((path.clone(), id.clone(), o.name.clone(), false)));
+                                        rename = Some((path.clone(), id.clone(), o.name.clone(), false));
                                     }
                                     ui.menu_button("Write To", |ui| {
                                         for (k, other) in job.containers.iter().enumerate() {
@@ -351,11 +355,11 @@ impl Shell {
                             p.galley(egui::pos2(hr.left() + 28.0, hr.center().y - g.size().y / 2.0), g, t.text);
                             p.text(egui::pos2(hr.right(), hr.center().y), egui::Align2::RIGHT_CENTER, if c.zip { "Zip" } else { "Folder Structure" }, egui::FontId::proportional(t.font_small), t.text_dim);
                             if hresp.clicked() {
-                                state(|s| (s.focus, s.selected) = (if picked { None } else { Some((path.clone(), c.name.clone())) }, None));
+                                focus_pick = Some((c.name.clone(), picked));
                             }
                             hresp.on_hover_text("Click to light up the outputs written into this container; right-click to rename, zip or delete it").context_menu(|ui| {
                                 if ui.button("Rename...").clicked() {
-                                    state(|s| s.rename = Some((path.clone(), c.name.clone(), c.name.clone(), true)));
+                                    rename = Some((path.clone(), c.name.clone(), c.name.clone(), true));
                                 }
                                 if ui.button(if c.zip { "Write a Folder" } else { "Write One Zip File" }).clicked() {
                                     act = Some(Act::Zip(c.name.clone(), !c.zip));
@@ -500,9 +504,22 @@ impl Shell {
             if let (Some((a, colour)), Some(to)) = (drag_from, ui.ctx().pointer_latest_pos()) {
                 wire(ui, a, to, egui::Stroke::new(2.0, colour));
             }
-            state(|s| s.hot = hot);
-
         });
+        if let Some(i) = board_pick {
+            self.oj.board = i;
+        }
+        if let Some(id) = select_output {
+            self.oj.selected = Some((path.clone(), id));
+            self.oj.focus = None;
+        }
+        if let Some((name, picked)) = focus_pick {
+            self.oj.focus = (!picked).then(|| (path.clone(), name));
+            self.oj.selected = None;
+        }
+        if let Some(r) = rename {
+            self.oj.rename = Some(r);
+        }
+        self.oj.hot = hot;
         match act {
             Some(Act::Enable(output, on)) => {
                 self.engine("outjob.output.enable", json!({"job": path, "output": output, "enabled": on}));
@@ -516,7 +533,7 @@ impl Shell {
                 if let Some((_, o)) = found {
                     let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
                     let title = format!("{}: {}", o.name, kind_title(&o.kind));
-                    state(|s| s.config = Some(Config { job: path.clone(), output, title, fields: fields(&settings), large: false }));
+                    self.oj.config = Some(Config { job: path.clone(), output, title, fields: fields(&settings), large: false });
                 }
             }
             Some(Act::Go(go)) => {
@@ -539,20 +556,23 @@ impl Shell {
             Some(Act::Preview(p)) => self.gv_open(p),
             Some(Act::Add(kind)) => {
                 if let Some(o) = self.engine("outjob.output.add", json!({"job": path, "kind": kind})).and_then(|v| v["output"].as_str().map(String::from)) {
-                    state(|s| s.selected = Some((path.clone(), o)));
+                    self.oj.selected = Some((path.clone(), o));
                 }
             }
             Some(Act::Move(output, by)) => {
                 self.engine("outjob.output.move", json!({"job": path, "output": output, "by": by}));
             }
             Some(Act::Delete(output)) => {
-                if self.engine("outjob.output.delete", json!({"job": path, "output": output})).is_some() {
-                    state(|s| s.selected = s.selected.take().filter(|(_, id)| *id != output));
+                if self.engine("outjob.output.delete", json!({"job": path, "output": output})).is_some()
+                    && let Some(sel) = self.oj.selected.take().filter(|(_, id)| *id != output)
+                {
+                    self.oj.selected = Some(sel);
                 }
             }
             Some(Act::Link(output, container)) => {
                 if let Some(o) = self.engine("outjob.output.link", json!({"job": path, "output": output, "container": container})).and_then(|v| v["output"].as_str().map(String::from)) {
-                    state(|s| (s.selected, s.focus) = (Some((path.clone(), o)), None));
+                    self.oj.selected = Some((path.clone(), o));
+                    self.oj.focus = None;
                 }
             }
             Some(Act::Source(output, source)) => {
@@ -560,15 +580,18 @@ impl Shell {
             }
             Some(Act::AddContainer(kind)) => {
                 if let Some(c) = self.engine("outjob.container.add", json!({"job": path, "kind": kind})).and_then(|v| v["container"].as_str().map(String::from)) {
-                    state(|s| (s.focus, s.selected) = (Some((path.clone(), c)), None));
+                    self.oj.focus = Some((path.clone(), c));
+                    self.oj.selected = None;
                 }
             }
             Some(Act::Zip(container, zip)) => {
                 self.engine("outjob.container.set", json!({"job": path, "container": container, "zip": zip}));
             }
             Some(Act::DeleteContainer(container)) => {
-                if self.engine("outjob.container.delete", json!({"job": path, "container": container})).is_some() {
-                    state(|s| s.focus = s.focus.take().filter(|(_, c)| *c != container));
+                if self.engine("outjob.container.delete", json!({"job": path, "container": container})).is_some()
+                    && let Some(focus) = self.oj.focus.take().filter(|(_, c)| *c != container)
+                {
+                    self.oj.focus = Some(focus);
                 }
             }
             None => {}

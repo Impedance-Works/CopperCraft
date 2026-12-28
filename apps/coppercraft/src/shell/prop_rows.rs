@@ -91,7 +91,9 @@ fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Optio
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add(egui::Label::new(RichText::new(title).font(bold(ui, 20.0)).strong()).truncate());
-            ui.add(egui::Label::new(dim(under, note_size(ui))).truncate());
+            if !under.is_empty() {
+                ui.add(egui::Label::new(dim(under, note_size(ui))).truncate());
+            }
         });
     };
     let mut clicked = false;
@@ -112,7 +114,7 @@ fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Optio
             }
         }
     }
-    ui.add_space(14.0);
+    ui.add_space(if under.is_empty() { 5.0 } else { 14.0 });
     clicked
 }
 
@@ -325,6 +327,39 @@ pub fn entry(ui: &mut Ui, size: egui::Vec2, text: &mut String, hint: &str, wrong
     ui.add_sized(size, text_box(ui, text, hint, focused, wrong).font(font).id(id).min_size(size).desired_width(size.x - 20.0))
 }
 
+/// A box of several lines, the width of its row.
+pub fn lines(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
+    let id = ui.next_auto_id().with("lines");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (size, width) = (text_size(ui), ui.available_width());
+    ui.add(lines_box(text, hint, focused, size, width).id(id))
+}
+
+/// The box of [`lines`], its text `size` high.
+pub fn lines_box<'a>(text: &'a mut String, hint: &str, focused: bool, size: f32, width: f32) -> egui::TextEdit<'a> {
+    let mut frame = box_frame(focused, false, 10);
+    (frame.inner_margin.top, frame.inner_margin.bottom) = (7, 7);
+    egui::TextEdit::multiline(text).hint_text(hint.to_string()).font(FontId::proportional(size)).frame(frame).desired_rows(3).desired_width(width)
+}
+
+/// A number that is dragged or typed, in a box the width of its row.
+pub fn number(ui: &mut Ui, value: egui::DragValue) -> Response {
+    let t = Tokens::get();
+    let size = vec2(ui.available_width(), CONTROL);
+    ui.scope(|ui| {
+        let edge = Stroke::new(1.0, t.control_border);
+        let w = &mut ui.visuals_mut().widgets;
+        for (v, stroke) in [(&mut w.inactive, edge), (&mut w.hovered, Stroke::new(1.0, t.accent)), (&mut w.active, Stroke::new(1.0, t.accent))] {
+            (v.weak_bg_fill, v.bg_fill, v.bg_stroke, v.corner_radius, v.expansion) = (t.control_fill, t.control_fill, stroke, 6.into(), 0.0);
+        }
+        ui.style_mut().drag_value_text_style = egui::TextStyle::Body;
+        ui.spacing_mut().button_padding.x = 10.0;
+        ui.spacing_mut().interact_size = size;
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center).with_main_justify(true).with_main_align(egui::Align::Min), |ui| ui.add(value)).inner
+    })
+    .inner
+}
+
 /// The text size of a control this high: a window's low ones have a side panel's.
 fn font_of(ui: &Ui, height: f32) -> f32 {
     if height < CONTROL { TEXT } else { text_size(ui) }
@@ -379,6 +414,18 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
         ui.data_mut(|d| d.remove::<String>(id));
     }
     None
+}
+
+/// How `width` is shared by choices whose names are this wide: equally when every name fits with
+/// room at its sides, else each its name and an equal part of what is left. None when that is too
+/// little to tell them apart.
+fn shares(width: f32, names: Vec<f32>) -> Option<Vec<f32>> {
+    let count = names.len() as f32;
+    if names.iter().all(|n| n + 12.0 <= width / count) {
+        return Some(vec![width / count; names.len()]);
+    }
+    let spare = (width - names.iter().sum::<f32>()) / count;
+    (spare >= 5.0).then(|| names.into_iter().map(|n| n + spare).collect())
 }
 
 /// A box that opens a menu of choices.
@@ -448,13 +495,27 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: 
 /// [`segmented`] of a set size.
 pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, choices: &[(T, &str, &str)]) -> Option<T> {
     let t = Tokens::get();
+    let font = FontId::proportional(font_of(ui, size.y));
+    let names = choices.iter().map(|(_, name, _)| ui.painter().layout_no_wrap((*name).into(), font.clone(), t.text).size().x).collect();
+    let Some(widths) = shares(size.x - 6.0 - 2.0 * (choices.len() as f32 - 1.0), names) else {
+        let mut out = None;
+        dropdown_in(ui, size, choices.iter().find(|(value, ..)| *value == now).map_or("", |(_, name, _)| *name), |ui| {
+            for (value, name, tip) in choices {
+                if ui.selectable_label(*value == now, *name).on_hover_text(*tip).clicked() && *value != now {
+                    out = Some(*value);
+                }
+            }
+        });
+        return out;
+    };
     let (rect, base) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(rect, 6.0, t.control_fill, Stroke::new(1.0, t.control_border), StrokeKind::Inside);
     let inner = rect.shrink(3.0);
-    let each = (inner.width() - 2.0 * (choices.len() as f32 - 1.0)) / choices.len() as f32;
+    let mut left = 0.0;
     let mut out = None;
     for (i, (value, name, tip)) in choices.iter().enumerate() {
-        let at = Rect::from_min_size(inner.min + vec2(i as f32 * (each + 2.0), 0.0), vec2(each, inner.height()));
+        let at = Rect::from_min_size(inner.min + vec2(left, 0.0), vec2(widths[i], inner.height()));
+        left += widths[i] + 2.0;
         let r = ui.interact(at, base.id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(*tip);
         let on = *value == now;
         r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, if name.is_ascii() { *name } else { *tip }));
@@ -468,7 +529,7 @@ pub fn segmented_in<T: PartialEq + Copy>(ui: &mut Ui, size: egui::Vec2, now: T, 
         match arrow(name) {
             Some(to) => paint_arrow(ui, at.center(), to, c),
             None => {
-                ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(font_of(ui, size.y)), c);
+                ui.painter().text(at.center(), Align2::CENTER_CENTER, name, font.clone(), c);
             }
         }
         if r.clicked() && !on {

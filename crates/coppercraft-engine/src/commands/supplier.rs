@@ -1,8 +1,8 @@
-//! Manufacturer Part Search: look a part up in the JLCPCB / LCSC parts library, attach its numbers to
+//! Find Parts: look a part up in the JLCPCB / LCSC parts library, attach its numbers to
 //! a placed component, or make a library part from it. Only the query text leaves the machine.
 
 use super::sheets;
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, Session, params, params_part};
 use coppercraft_model::{Id, sch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -145,7 +145,7 @@ pub fn warm(dir: PathBuf, fixture: Option<PathBuf>, query: &str, limit: usize) -
     lookup_in(&dir, fixture.as_deref(), query.trim(), limit.clamp(1, 100), false, false).map(|_| ()).map_err(|e| e.to_string())
 }
 
-cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false, effect: Files,
+cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Find Parts", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false, effect: Files,
     example: json!({"query": "AMS1117", "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -234,7 +234,8 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
             out: Option<String>,
         }
         let custom = ["pins", "pins_csv", "footprint"].iter().any(|k| v.get(*k).is_some());
-        let a: A = params("part.supplier.create", v.clone())?;
+        // With pins of its own, what else is given describes the part, as for library.create_part.
+        let a: A = if custom { params_part("part.supplier.create", &v)? } else { params("part.supplier.create", v.clone())? };
         let id = a.id.clone().unwrap_or_else(|| a.mpn.trim().to_string());
         if id.is_empty() {
             return Err(Error::Refused("`mpn` is empty; take it from a part.search.supplier result".into()));
@@ -250,11 +251,17 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
             }
             let drawn = package.filter(|_| v.get("footprint").is_none()).map(|p| p.footprint);
             let mut b = v;
+            if let Some(o) = b.as_object_mut() {
+                o.retain(|k, _| !["package", "category", "lcsc", "out"].contains(&k.as_str()));
+            }
             b["id"] = json!(id);
             if a.description.is_empty() {
                 b["description"] = json!(a.category);
             }
-            let (mut part, guessed) = super::library::build_part_on(s, &b, drawn)?;
+            let (mut part, guessed) = super::library::build_part_on(s, &b, drawn).map_err(|e| match e {
+                Error::Refused(m) => Error::Refused(m.replace("for library.create_part", "for part.supplier.create")),
+                e => e,
+            })?;
             if let Some(e) = super::library::unnamed(&part) {
                 return Err(e);
             }

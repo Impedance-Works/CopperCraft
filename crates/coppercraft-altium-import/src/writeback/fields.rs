@@ -5,7 +5,7 @@ use super::*;
 /// The fields we write back for one object, in board space and Altium units, or `None` with the
 /// reason it cannot be written.
 pub(super) fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, String> {
-    let lay = |l: Layer| cv.side(pl, l).ok_or_else(|| format!("layer {l:?} has no Altium layer in this file"));
+    let lay = |l: Layer| cv.side(pl, l).ok_or_else(|| format!("layer {} has no Altium layer in this file", l.word()));
     let net = cv.net(it.net).ok_or_else(|| "its net is new (add the net in Altium first)".to_string())?;
     Ok(match &it.kind {
         Kind::Track { layer, a, b, width } => {
@@ -29,7 +29,7 @@ pub(super) fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<
             // A part's via may end on an internal plane, held by its place in the stack once the
             // part has been on the bottom ([`Ctx::flip_via`]).
             let id = |l: Layer| if pl.is_some() { cv.cx.place(l).map(|k| f64::from(cv.cx.copper[k])) } else { cv.layer(l) };
-            let l = |l: Layer| id(l).ok_or_else(|| format!("layer {l:?} has no Altium layer in this file"));
+            let l = |l: Layer| id(l).ok_or_else(|| format!("layer {} has no Altium layer in this file", l.word()));
             let v = if pl.is_some_and(|pl| pl.mirror) { v.flipped(|l| cv.cx.flip_via(l)) } else { v.clone() };
             let tented = |open: bool| f64::from(u8::from(!open));
             vec![net, u(p.x), u(p.y), u(v.diameter), u(v.hole), l(v.from)?, l(v.to)?, tented(v.mask.open.top), tented(v.mask.open.bottom), v.mask.expansion.map_or(UNSET, u)]

@@ -440,7 +440,7 @@ impl Shell {
                 continue;
             }
             let Some(doc) = self.doc_at(&key).map(|i| &self.docs[i]) else { continue };
-            let title = format!("{}{}", doc.name, if self.document_changed(doc.kind, doc.index) { " *" } else { "" });
+            let title = format!("{}{}", doc.name, if self.document_changed(doc.kind, doc.page) { " *" } else { "" });
             let closed = popout::window(ctx, id(win), &title, out, false, |ui| self.doc_window(ui, win, blocked));
             if closed || self.windows.closing.contains(&win) {
                 self.window_close(ctx, win);
@@ -1047,7 +1047,7 @@ mod tests {
         rig.main(vec![]);
         rig.main(vec![]);
         assert!(rig.own.is_empty() && !rig.shell.quitting());
-        assert!(rig.shell.session.dirty && rig.shell.document_changed(DocKind::Pcb, 0));
+        assert!(rig.shell.session.dirty && rig.shell.document_changed(DocKind::Pcb, crate::shell::Page::Design(0)));
         assert_eq!(rig.board_part("R1").unwrap().1, pt(12_000_000, 9_000_000));
         assert!(rig.shell.docs.iter().any(|d| d.kind == DocKind::Pcb), "still open, as a tab");
     }
@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn a_dialog_opened_from_a_document_window_comes_forward_and_leaves_that_document_active() {
-        for (open, title) in [((|s| s.open_rules_editor(0)) as fn(&mut Shell), "PCB Rules and Constraints Editor"), (|s| s.open_eco(0), "Engineering Change Order")] {
+        for (open, title) in [((|s| s.open_rules_editor(0)) as fn(&mut Shell), "PCB Rules and Constraints Editor"), (|s| s.open_eco(0), "Review Changes")] {
             let mut rig = Rig::apart(&format!("dialog-{}", title.len()));
             let (_, at) = rig.board_part("R1").unwrap();
             rig.click(true, at, Modifiers::NONE);
@@ -1284,7 +1284,7 @@ mod tests {
         assert!(own != ViewportId::ROOT && out.viewport_output[&own].commands.contains(&ViewportCommand::Focus));
     }
 
-    /// #1121: going to 3D and back leaves the panels as they were, with View Configuration in
+    /// #1121: going to 3D and back leaves the panels as they were, with Layers and Display in
     /// front, docked or floating, and with the board in a window of its own.
     #[test]
     fn three_d_and_back_keeps_the_panels() {

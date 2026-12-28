@@ -30,7 +30,7 @@ pub(super) use schprops::{fields as sch_fields, justify_pick, waived};
 pub(in crate::shell) mod stack;
 pub(in crate::shell) mod stack_draw;
 mod partedit;
-pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
+pub(super) use partedit::{PeTool, footprint_source};
 mod project;
 mod project_find;
 mod project_libs;
@@ -55,7 +55,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// What View Configuration shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
+/// What Layers and Display shows: object kinds (by [`view::OBJECT_KINDS`]), the ratsnest, and
 /// how layers other than the current one are drawn.
 pub struct Show {
     pub kinds: [bool; 9],
@@ -66,7 +66,7 @@ pub struct Show {
     pub single: bool,
     /// How single layer mode treats the other layers.
     pub single_style: SingleStyle,
-    /// View Configuration's tab: Layers & Colors or View Options.
+    /// Layers and Display's tab: Layers & Colors or View Options.
     pub tab: u8,
     /// List only the layers that have something on them.
     pub used_only: bool,
@@ -183,7 +183,7 @@ pub struct State {
     lib_out: Option<Result<String, String>>,
     /// The command that waits there for a yes to the library's address, its parameters and the address.
     lib_asked: Option<(&'static str, serde_json::Value, String)>,
-    /// The Manufacturer Part Search panel: the text typed, the running background search (its
+    /// The Find Parts panel: the text typed, the running background search (its
     /// answer arrives here) and the rest of it.
     pub(super) sup_query: String,
     pub(super) sup_job: Option<supplier::SupplierJob>,
@@ -280,7 +280,7 @@ impl State {
         (self.sch_mask, self.lit) = (None, None);
     }
 
-    /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
+    /// The board as the canvas should draw it, without the object kinds hidden in Layers and Display.
     pub fn board_view<'a>(&self, b: &'a pcb::Board) -> std::borrow::Cow<'a, pcb::Board> {
         let s = &self.show;
         if s.kinds.iter().all(|on| *on) {
@@ -393,11 +393,11 @@ impl Shell {
     // ---- helpers shared by the panels
 
     fn pn_board(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+        self.board_index()
     }
 
     fn pn_sheet(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
+        self.sheet_index()
     }
 
     /// A typed length: a bare number is in the current units.
@@ -449,8 +449,11 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
 }
 
 /// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
-pub(super) fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
-    cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
+pub(super) fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str) -> Option<String> {
+    // Only a cell being typed in keeps its text from one frame to the next.
+    let focused = cells.contains_key(&super::prop_rows::window_key(ui, key.clone()));
+    let (size, width) = (super::prop_rows::text_size(ui), ui.available_width());
+    cell_as(ui, cells, key, now, |buf| super::prop_rows::lines_box(buf, "", focused, size, width))
 }
 
 /// A small coloured square, as the layer swatches.

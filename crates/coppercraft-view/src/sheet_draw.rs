@@ -123,7 +123,7 @@ pub(super) fn letter(face: &coppercraft_gerber::ttf::Face, c: char, family: &str
 /// default font. In both, text set by its bottom stands on the bottom of its line ([`sch::text_baseline`]).
 /// Outlines are tessellated once per text and placement and kept.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+pub fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
         return text(p, xf, at, s, size, anchor, angle, color);
     };
@@ -194,6 +194,14 @@ pub(super) fn name_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb:
     for line in lines {
         p.line_segment(line.map(|q| xf.p(q)), xf.stroke(look::overbar_w(l.size), 1.0, color));
     }
+}
+
+/// Draw a port in `style`: its outline and its name.
+pub fn port(p: &egui::Painter, xf: &Xf, port: &sch::Port, style: &sch::Style) {
+    let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
+    p.add(Shape::convex_polygon(outline, fill_rgb(style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(style.color.unwrap_or(PORT_LINE)))));
+    let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
+    name_in(p, xf, &port.font.face, sch::LabelPlace { text: port.name.clone(), at, anchor: (anchor, 0.5), size: port.font.height(), angle, flipped: false }, rgb(port.text_color.unwrap_or(PORT_TEXT)));
 }
 
 /// Draw a net label.
@@ -306,12 +314,7 @@ pub(super) fn sheet_items(
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
             sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
-            sch::Kind::Port(port) => {
-                let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
-                p.add(Shape::convex_polygon(outline, fill_rgb(item.style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(item.style.color.unwrap_or(PORT_LINE)))));
-                let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
-                name_in(p, xf, &port.font.face, sch::LabelPlace { text: port.name.clone(), at, anchor: (anchor, 0.5), size: port.font.height(), angle, flipped: false }, rgb(port.text_color.unwrap_or(PORT_TEXT)));
-            }
+            sch::Kind::Port(port) => self::port(p, xf, port, &item.style),
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, fill_rgb(SHEET_FILL), Stroke::new(1.0 + glow_px(), rgb(SHEET_LINE)), egui::StrokeKind::Middle);
@@ -637,14 +640,15 @@ pub(super) fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: 
     }
     let (d, v) = labels;
     use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
-    text_in(p, xf, &part_text::get(c, DESIGNATOR_TEXT).font, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
+    let face = |name| part_text::drawn_font(c, name, &pins.face);
+    text_in(p, xf, &face(DESIGNATOR_TEXT), d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text_in(p, xf, &part_text::get(c, COMMENT_TEXT).font, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
+        text_in(p, xf, &face(COMMENT_TEXT), v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     let params = if SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) { coppercraft_model::params::component_params(c) } else { vec![] };
     for (_, l) in params {
-        text(p, xf, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
+        text_in(p, xf, &pins.face, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.

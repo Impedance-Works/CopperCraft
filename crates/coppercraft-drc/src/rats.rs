@@ -77,7 +77,7 @@ pub(crate) struct Joined {
 /// pieces can be apart, and for a pad with a hole that is not plated.
 pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
     let cx = Ctx::flatten(board, &[]);
-    let mut uf = touching(&cx, cx.copper_islands());
+    let mut uf = cx.connected();
     let mut reach: HashMap<usize, Coord> = HashMap::new();
     for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| cx.infos[o.info].kind == ObjectKind::Polygon) {
         let (r, b) = (reach.entry(uf.find(i)).or_default(), o.geo.bbox);
@@ -93,29 +93,42 @@ pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
     out
 }
 
-/// `uf` with the copper of one net that touches joined, layer by layer.
-fn touching(cx: &Ctx, mut uf: Uf) -> Uf {
-    let objs = &cx.objs;
-    for layer in 0..cx.copper.count() {
-        let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
-        idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
-        for (k, &i) in idx.iter().enumerate() {
-            let bi = objs[i].geo.bbox.inflate(TOUCH as Coord);
-            for &j in &idx[k + 1..] {
-                let bj = objs[j].geo.bbox;
-                if bj.min.x > bi.max.x {
-                    break;
-                }
-                if bj.min.y > bi.max.y || bj.max.y < bi.min.y || objs[i].net != objs[j].net || uf.find(i) == uf.find(j) {
-                    continue;
-                }
-                if geom::touches(&objs[i].geo, &objs[j].geo, TOUCH) {
-                    uf.union(i, j);
-                }
+/// The closest pair of points between two islands, as its squared distance and the two points.
+fn closest(a: &[Point], b: &[Point]) -> Option<(i128, Point, Point)> {
+    let mut best: Option<(i128, Point, Point)> = None;
+    for &pa in a {
+        for &pb in b {
+            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
+            let d = dx * dx + dy * dy;
+            if best.is_none_or(|(bd, ..)| d < bd) {
+                best = Some((d, pa, pb));
             }
         }
     }
-    uf
+    best
+}
+
+/// Joins the islands of one net into a spanning tree of rats, shortest first.
+pub(crate) fn join(net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>) {
+    // Prim's algorithm over islands; the cost of joining two is their closest pad pair. Each
+    // island left keeps its nearest joined one. Of equal distances the first island counts.
+    let mut left: Vec<usize> = (1..islands.len()).collect();
+    let mut nearest: Vec<Option<(i128, usize, Point, Point)>> = vec![None; islands.len()];
+    let mut from = 0;
+    while !left.is_empty() {
+        for &to in &left {
+            if let Some((d, a, b)) = closest(&islands[from].1, &islands[to].1)
+                && nearest[to].is_none_or(|(nd, n, ..)| (d, from) < (nd, n))
+            {
+                nearest[to] = Some((d, from, a, b));
+            }
+        }
+        let next = left.iter().filter_map(|&to| nearest[to].map(|n| (n, to))).min_by_key(|((d, n, ..), to)| (*d, *n, *to));
+        let Some(((_, _, a, b), to)) = next else { break };
+        out.push(Rat { net, a, b });
+        left.retain(|&l| l != to);
+        from = to;
+    }
 }
 
 fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
@@ -125,45 +138,28 @@ fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
     for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
         uf.union(i, k);
     }
-    let mut uf = touching(&cx, uf);
-    // Per net, the pad centres of each island.
+    let mut uf = cx.touching(uf);
+    // Per net, the pad centres of each island; and where in the net's list an island is.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
+    let mut places: HashMap<(NetId, usize), usize> = HashMap::new();
     for (root, i) in cx.pad_islands(&mut uf) {
         let o = &objs[i];
         let Some(net) = o.net else { continue };
         let list = nets.entry(net).or_default();
         let at = o.geo.bbox.centre();
-        match list.iter_mut().find(|(r, _)| *r == root) {
-            Some((_, pts)) => pts.push(at),
-            None => list.push((root, vec![at])),
+        match places.get(&(net, root)) {
+            Some(&k) => list[k].1.push(at),
+            None => {
+                places.insert((net, root), list.len());
+                list.push((root, vec![at]));
+            }
         }
     }
     let mut nets: Vec<_> = nets.into_iter().collect();
     nets.sort_by_key(|(n, _)| *n);
     let mut out = vec![];
     for (net, islands) in nets {
-        // Prim's algorithm over islands; the cost of joining two is their closest pad pair.
-        let mut joined = vec![false; islands.len()];
-        joined[0] = true;
-        for _ in 1..islands.len() {
-            let mut best: Option<(i128, usize, Point, Point)> = None;
-            for (_, ia) in islands.iter().enumerate().filter(|(a, _)| joined[*a]) {
-                for (b, ib) in islands.iter().enumerate().filter(|(b, _)| !joined[*b]) {
-                    for &pa in &ia.1 {
-                        for &pb in &ib.1 {
-                            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
-                            let d = dx * dx + dy * dy;
-                            if best.is_none_or(|(bd, ..)| d < bd) {
-                                best = Some((d, b, pa, pb));
-                            }
-                        }
-                    }
-                }
-            }
-            let Some((_, b, pa, pb)) = best else { break };
-            joined[b] = true;
-            out.push(Rat { net, a: pa, b: pb });
-        }
+        join(net, &islands, &mut out);
     }
     out
 }

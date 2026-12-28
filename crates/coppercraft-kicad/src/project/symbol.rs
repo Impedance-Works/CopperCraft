@@ -54,6 +54,23 @@ fn stacked(number: &str) -> Vec<String> {
     out
 }
 
+/// The path node of `n` for the use at `path`, preferring the project `name`.
+fn instance<'a>(n: &'a Node, path: &str, name: &str) -> Option<&'a Node> {
+    let projects: Vec<&Node> = n.find("instances").map(|i| i.find_all("project").collect()).unwrap_or_default();
+    let at = |mine: bool| projects.iter().filter(|p| (p.arg(0) == Some(name)) == mine).flat_map(|p| p.find_all("path")).find(|p| p.arg(0) == Some(path));
+    at(true).or_else(|| at(false))
+}
+
+/// The unit a symbol node gives, or 1 when it gives none.
+fn unit(n: &Node) -> u32 {
+    child_text(n, "unit").and_then(|u| u.parse().ok()).filter(|u| (1..=MAX_UNITS).contains(u)).unwrap_or(1)
+}
+
+/// The unit that symbol `n` has in the use of its sheet at `path`.
+pub(super) fn unit_at(n: &Node, path: &str, name: &str) -> u32 {
+    unit(instance(n, path, name).unwrap_or(n))
+}
+
 /// A pin of a symbol in the file, one for each of its numbers.
 fn pins(n: &Node, unit: u32, def: &Node, tilde: bool, other: &dyn Fn(&str) -> Option<String>) -> Vec<Pin> {
     let mut pin = symbol_pin(n);
@@ -324,14 +341,8 @@ impl Sx<'_> {
     /// What the symbol is called in each use of this sheet.
     fn units(&mut self, n: &Node) -> Vec<Unit> {
         let own = |name: &str| n.find_all("property").find(|p| p.arg(0) == Some(name)).and_then(|p| p.arg(1)).unwrap_or("").to_string();
-        let unit = |n: &Node| child_text(n, "unit").and_then(|u| u.parse().ok()).filter(|u| (1..=MAX_UNITS).contains(u)).unwrap_or(1);
-        let projects: Vec<&Node> = n.find("instances").map(|i| i.find_all("project").collect()).unwrap_or_default();
-        let at = |path: &str, mine: bool| {
-            let of = projects.iter().filter(|p| (p.arg(0) == Some(self.name)) == mine);
-            of.flat_map(|p| p.find_all("path")).find(|p| p.arg(0) == Some(path))
-        };
         let mut lost = false;
-        let out = self.uses.iter().map(|u| match at(&u.path, true).or_else(|| at(&u.path, false)) {
+        let out = self.uses.iter().map(|u| match instance(n, &u.path, self.name) {
             Some(p) => Unit { designator: child_text(p, "reference").unwrap_or("").into(), part: unit(p), variants: p.find_all("variant").cloned().collect() },
             None => {
                 lost = true;

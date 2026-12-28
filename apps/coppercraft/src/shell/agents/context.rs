@@ -101,7 +101,7 @@ impl Shell {
         if let Some(d) = self.agents_doc() {
             c["document"] = json!({"name": d.name, "kind": if d.kind == DocKind::Pcb { "board" } else { "schematic" }});
             match &d.key {
-                DocKey::Design(..) => c["document"]["index"] = json!(d.index),
+                DocKey::Design(..) => c["document"]["index"] = json!(d.sheet().or_else(|| d.board())),
                 DocKey::Part(kind, id) => c["document"] = json!({"part": id, "view": if *kind == DocKind::Pcb { "footprint" } else { "symbol" }}),
                 _ => {}
             }

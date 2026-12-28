@@ -532,7 +532,8 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
 #[test]
 fn netlist_formats_list_every_part_and_net() {
     let p = led_project();
-    let parts: Vec<String> = p.sch_components().map(|(_, k)| k.designator.clone()).collect();
+    // The logo is only a print: it has no pins to list.
+    let parts: Vec<String> = p.sch_components().map(|(_, k)| k.designator.clone()).filter(|d| d != "LOGO1").collect();
     assert!(!parts.is_empty());
     for f in NetlistFormat::ALL {
         let mut w = vec![];
@@ -582,7 +583,8 @@ fn pads_and_telesis_netlists_write_channel_parts_without_a_dot() {
 #[test]
 fn a_project_without_a_board_makes_its_schematic_outputs() {
     let mut p = led_project();
-    let parts = p.sch_components().count();
+    // The logo is not something to buy.
+    let parts = p.sch_components().filter(|(_, k)| k.designator != "LOGO1").count();
     p.boards.clear();
     let root = scratch("noboard");
     let mut job = OutJob::new("t");

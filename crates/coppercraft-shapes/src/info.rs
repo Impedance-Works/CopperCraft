@@ -7,7 +7,7 @@ use coppercraft_model::pairs::scoped_pairs;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId, RegionKind};
 use coppercraft_model::rules::query::{Literal, TEXT_PROPERTIES};
 use coppercraft_model::rules::{Expr, Func, ObjectInfo, ObjectKind};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Altium's built-in class of every pad.
 const ALL_PADS: &str = "All Pads";
@@ -31,12 +31,13 @@ impl Classed {
     }
 }
 
-/// The net classes and the differential pair of each net, by net number, and the classes of
-/// each pair.
+/// The net classes and the differential pair of each net, by net number, the classes of each
+/// pair, and the component classes of each part, by its designator in lower case.
 #[derive(Debug, Clone, Default)]
 pub struct Nets {
     nets: Vec<(Vec<String>, Option<String>)>,
     pair_classes: HashMap<String, Vec<String>>,
+    part_classes: HashMap<String, Vec<String>>,
     classed: Classed,
 }
 
@@ -61,7 +62,14 @@ impl Nets {
                 }
             }
         }
-        Nets { nets, pair_classes, classed: Classed::of(board) }
+        let mut part_classes: HashMap<String, Vec<String>> = HashMap::new();
+        for class in &board.component_classes {
+            let members: HashSet<String> = class.components.iter().map(|m| m.to_ascii_lowercase()).collect();
+            for m in members {
+                part_classes.entry(m).or_default().push(class.name.clone());
+            }
+        }
+        Nets { nets, pair_classes, part_classes, classed: Classed::of(board) }
     }
 }
 
@@ -112,11 +120,11 @@ impl Info {
 
     /// A whole part: its designator, footprint, side and component classes.
     pub fn part(board: &Board, c: &Component) -> Info {
-        Info { layer: Some(if c.bottom() { "Bottom Layer" } else { "Top Layer" }.into()), ..Info::new(ObjectKind::Component).of(board, c) }
+        Info { layer: Some(if c.bottom() { "Bottom Layer" } else { "Top Layer" }.into()), ..Info::new(ObjectKind::Component).of(board, c, board.component_classes_of(&c.designator)) }
     }
 
-    fn of(self, board: &Board, c: &Component) -> Info {
-        Info { part_classes: board.component_classes_of(&c.designator), component: Some(c.designator.clone()), component_on_board: board.copied.parts.get(&c.designator).cloned(), footprint: Some(c.footprint.name.clone()), ..self }
+    fn of(self, board: &Board, c: &Component, part_classes: Vec<String>) -> Info {
+        Info { part_classes, component: Some(c.designator.clone()), component_on_board: board.copied.parts.get(&c.designator).cloned(), footprint: Some(c.footprint.name.clone()), ..self }
     }
 
     /// A free object of the board, or one of the part `comp`.
@@ -148,7 +156,7 @@ impl Info {
         info.keepout = layer == Layer::KeepOut || matches!(item.kind, Kind::Region { kind: RegionKind::KeepOut, .. });
         info.layer = copper.name(layer, comp.is_some_and(|c| Place::of(c).mirror()));
         match comp {
-            Some(c) => info.of(board, c),
+            Some(c) => info.of(board, c, nets.part_classes.get(&c.designator.to_ascii_lowercase()).cloned().unwrap_or_default()),
             None => info,
         }
     }

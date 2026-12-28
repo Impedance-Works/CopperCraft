@@ -1,4 +1,4 @@
-//! Route > Glossing, Retrace Selected and Remove Loops: tidy routing that is already on the
+//! Route > Smooth Tracks, Retrace Selected and Remove Loops: tidy routing that is already on the
 //! board without rerouting it.
 
 pub(super) mod auto;
@@ -686,14 +686,14 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
         0 => {
             let ids: BTreeSet<u64> = a.items.clone().map(|v| v.into_iter().collect()).unwrap_or_else(|| s.selection.iter().filter_map(|x| match x { Sel::Board { board, id } if *board == a.board => Some(*id), _ => None }).collect());
             if ids.is_empty() {
-                return Err(Error::Refused("select the tracks to gloss first, or give their ids as `items`".into()));
+                return Err(Error::Refused("select the tracks to smooth first, or give their ids as `items`".into()));
             }
             Some(ids)
         }
         _ => None,
     };
     if scope == 1 && a.net.is_none() {
-        return Err(Error::Refused("give the `net` to gloss, such as \"GND\"".into()));
+        return Err(Error::Refused("give the `net` to smooth, such as \"GND\"".into()));
     }
     let b = board_mut(s, a.board)?;
     let nets = nets_of(b, if scope == 1 { &a.net } else { &None })?;
@@ -717,15 +717,15 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     Ok(json!({"merged": merged, "removed": removed}))
 }
 
-cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Gloss Selected", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
+cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Smooth Selected Tracks", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_selected", v, 0));
 
-cmd!(GLOSS_NET, "pcb.route.glossing.gloss_net", "Gloss Net", "Gloss every track of `net` as Gloss Selected does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
+cmd!(GLOSS_NET, "pcb.route.glossing.gloss_net", "Smooth Net", "Smooth every track of `net` as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_net", v, 1));
 
-cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Gloss All", "Gloss every net on the board as Gloss Selected does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
+cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Smooth All Tracks", "Smooth every net on the board as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_all", v, 2));
 

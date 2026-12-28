@@ -1,7 +1,7 @@
 //! The project's documents: the file names they save to and which have a tab open; and the badge
 //! that says how far a part can be trusted.
 
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Page, Shell};
 use coppercraft_model::file::{DocNames, doc_names};
 
 impl Shell {
@@ -21,23 +21,24 @@ impl Shell {
     }
 
     /// The document tabs to show: every sheet and board not closed, named by its file.
-    pub(in crate::shell) fn pn_open_docs(&mut self) -> Vec<(String, DocKind, usize)> {
+    pub(in crate::shell) fn pn_open_docs(&mut self) -> Vec<(String, DocKind, Page)> {
         let names = self.pn_names();
         let p = &self.session.project;
-        let all: Vec<(String, DocKind, usize, u64)> = p
+        let all: Vec<(String, DocKind, Page, u64)> = p
             .sheets
             .iter()
             .enumerate()
-            .map(|(i, s)| (names.sheets.get(i).cloned().unwrap_or_else(|| s.name.clone()), DocKind::Schematic, i, s.id.0))
-            .chain(p.boards.iter().enumerate().map(|(i, b)| (names.boards.get(i).cloned().unwrap_or_else(|| b.name.clone()), DocKind::Pcb, i, b.id.0)))
+            .map(|(i, s)| (names.sheets.get(i).cloned().unwrap_or_else(|| s.name.clone()), DocKind::Schematic, Page::Design(i), s.id.0))
+            .chain(p.boards.iter().enumerate().map(|(i, b)| (names.boards.get(i).cloned().unwrap_or_else(|| b.name.clone()), DocKind::Pcb, Page::Design(i), b.id.0)))
             .collect();
         let mut docs: Vec<_> = all.iter().filter(|d| !self.pn.closed.contains(&d.3)).map(|d| (d.0.clone(), d.1, d.2)).collect();
         docs.extend(self.pe_docs());
         docs.extend(self.dr_docs());
         docs.extend(self.st_docs());
         docs.extend(self.bom_docs());
-        docs.extend(crate::shell::gerber_doc::docs());
-        docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
+        docs.extend(self.gv.docs());
+        let dir = crate::shell::outjob_doc::project_dir(self.session.path.as_deref());
+        docs.extend(self.oj.docs(dir.as_deref()));
         // Keep a backing document when there are no actual tabs.
         if docs.is_empty() {
             docs.extend(all.into_iter().take(1).map(|d| (d.0, d.1, d.2)));
@@ -76,13 +77,18 @@ impl Shell {
     /// its first board. The Projects tree opens the others.
     pub(in crate::shell) fn pn_show_first(&mut self) {
         self.pn_opened();
+        self.pn_open_first();
+    }
+
+    /// Show the project's first schematic, or its first board.
+    pub(in crate::shell) fn pn_open_first(&mut self) {
         let kind = if self.session.project.sheets.is_empty() { DocKind::Pcb } else { DocKind::Schematic };
         self.pn_open_doc(kind, 0);
     }
 
     /// No document tab is open (the editor keeps the first document behind an empty page).
     pub(in crate::shell) fn pn_none_open(&self) -> bool {
-        self.docs.iter().all(|d| d.index < super::PART_DOC && self.pn_doc_id(d.kind, d.index).is_some_and(|id| self.pn.closed.contains(&id)))
+        self.docs.iter().all(|d| d.page.design().is_some_and(|i| self.pn_doc_id(d.kind, i).is_some_and(|id| self.pn.closed.contains(&id))))
     }
 
     pub(in crate::shell) fn pn_doc_id(&self, kind: DocKind, i: usize) -> Option<u64> {
@@ -100,7 +106,7 @@ impl Shell {
         {
             self.rebuild_docs();
         }
-        if let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.index == i) {
+        if let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i)) {
             self.active = at;
             self.home.active = false;
         }

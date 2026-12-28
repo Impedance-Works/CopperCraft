@@ -6,7 +6,6 @@ use super::msgs::{Kind, Sev};
 use coppercraft_engine::Sel;
 use coppercraft_model::sch;
 use serde_json::json;
-use std::cell::RefCell;
 
 #[derive(Clone)]
 struct Pending {
@@ -17,18 +16,11 @@ struct Pending {
     names: String,
 }
 
-thread_local! {
-    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
+#[derive(Default)]
+pub(super) struct State {
+    pending: Option<Pending>,
     /// A part was dragged out of the panel to replace with: its drop must not place one too.
-    static DROP_DRAG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn set(p: Option<Pending>) {
-    PENDING.with(|x| *x.borrow_mut() = p);
-}
-
-fn pending() -> Option<Pending> {
-    PENDING.with(|x| x.borrow().clone())
+    drop_drag: bool,
 }
 
 impl Shell {
@@ -49,7 +41,7 @@ impl Shell {
         };
         found.retain(|f| f.0 == sheet);
         let names = found.iter().map(|f| f.2.as_str()).collect::<Vec<_>>().join(", ");
-        set(Some(Pending { project: self.session.project_replacement(), sheet, ids: found.iter().map(|f| f.1).collect(), names }));
+        self.rp.pending = Some(Pending { project: self.session.project_replacement(), sheet, ids: found.iter().map(|f| f.1).collect(), names });
         self.tool = super::tools::Tool::Select;
         self.opts.search_focus = true;
         self.show_panel("view.panel.components");
@@ -57,14 +49,14 @@ impl Shell {
 
     /// Drop a pending replace: another project is opening.
     pub(super) fn replace_forget(&mut self) {
-        set(None);
+        self.rp.pending = None;
     }
 
     fn replace_pending(&mut self) -> Option<Pending> {
-        if pending().is_some_and(|p| p.project != self.session.project_replacement()) {
+        if self.rp.pending.as_ref().is_some_and(|p| p.project != self.session.project_replacement()) {
             self.replace_forget();
         }
-        pending()
+        self.rp.pending.clone()
     }
 
     /// Library part `part` was picked: true when that was the answer to Replace Component.
@@ -73,8 +65,8 @@ impl Shell {
         let Some(out) = self.engine("sch.component.replace", json!({"sheet": p.sheet, "ids": p.ids, "part": part})) else {
             return true; // Refused, with the reason in Messages: another part may still fit.
         };
-        set(None);
-        DROP_DRAG.set(true);
+        self.rp.pending = None;
+        self.rp.drop_drag = true;
         let warnings: Vec<String> = out["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string)).collect();
         let summary = format!("{} is now {part}, {} thing(s) to check", p.names, warnings.len());
         self.messages.note(Sev::Info, Kind::Transfer, "", summary).source = "Replace Component".into();
@@ -89,7 +81,7 @@ impl Shell {
 
     /// The reminder of what the next pick does, with a way out.
     pub(super) fn replace_window(&mut self, ctx: &egui::Context) {
-        if DROP_DRAG.take() {
+        if std::mem::take(&mut self.rp.drop_drag) {
             egui::DragAndDrop::clear_payload(ctx);
         }
         let Some(p) = self.replace_pending() else { return };
@@ -104,7 +96,7 @@ impl Shell {
             });
         });
         if cancel {
-            set(None);
+            self.rp.pending = None;
         }
     }
 }
@@ -116,13 +108,13 @@ mod tests {
     #[test]
     fn a_pending_replace_does_not_outlive_its_project() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        let ask = || set(Some(Pending { project: 0, sheet: 0, ids: vec![1], names: "R1".into() }));
-        ask();
+        let ask = |shell: &mut Shell| shell.rp.pending = Some(Pending { project: 0, sheet: 0, ids: vec![1], names: "R1".into() });
+        ask(&mut shell);
         shell.replace_project_session(coppercraft_engine::session_with(coppercraft_model::Project::new("Other")));
-        assert!(pending().is_none(), "a new session");
-        ask();
+        assert!(shell.rp.pending.is_none(), "a new session");
+        ask(&mut shell);
         shell.session.replace(coppercraft_model::Project::new("Third"), None);
         assert!(!shell.replace_take("RES-0805"), "the same session with another project");
-        assert!(pending().is_none());
+        assert!(shell.rp.pending.is_none());
     }
 }

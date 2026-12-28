@@ -243,7 +243,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
             (None, None) => pcb::Layer::Copper(0),
         };
         if !l.is_copper() {
-            return Err(Error::Refused(format!("a pad goes on copper, not {l:?}: use top, bottom or a copper number")));
+            return Err(Error::Refused(format!("a pad goes on copper, not {}: use top, bottom or a copper number", l.word())));
         }
         let net = net_id(b, a.net);
         let shape = a.shape.pad();

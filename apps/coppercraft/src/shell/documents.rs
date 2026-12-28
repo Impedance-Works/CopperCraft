@@ -81,13 +81,14 @@ impl Shell {
         self.cross.net = None;
         (self.live, self.drag, self.drag_view) = (None, None, None);
         self.tool = tools::Tool::Select;
-        planning::forget();
-        jump::forget();
+        self.plan.forget();
+        self.jumps.forget();
     }
 
     fn reset_project_references(&mut self) {
         self.replace_forget();
         self.sheet_cache = Default::default();
+        self.bar = Default::default();
         self.board_cache = Default::default();
         self.layer_views = Default::default();
         self.tiles.forget();
@@ -99,7 +100,7 @@ impl Shell {
         self.bom.forget();
         self.align.pours.forget();
         self.page.forget();
-        outjob_doc::forget();
+        self.oj.forget();
         self.st.hierarchy_parents.clear();
         self.st.menu = None;
         self.st.selected_entry = None;
@@ -134,6 +135,19 @@ impl Shell {
         }
     }
 
+    /// After a command that said `v`: work it got back from an autosave is shown. A saved project
+    /// opens with its tabs closed, maybe behind Home, and recovering it changes neither.
+    pub(super) fn show_recovered(&mut self, v: &serde_json::Value) {
+        let Some(from) = v["recovered"].as_str() else { return };
+        let p = &self.session.project;
+        let shown = p.sheets.iter().map(|s| s.id.0).chain(p.boards.iter().map(|b| b.id.0)).any(|id| !self.pn.closed.contains(&id));
+        // Only parts came back when it is no project: theirs are the tabs to show.
+        if !shown && from.ends_with(".ccprj") {
+            self.pn_open_first();
+        }
+        self.home.active &= self.pn_none_open();
+    }
+
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     pub(super) fn open(&mut self, path: &std::path::Path) {
         if gerber_doc::is_fab(path) {
@@ -154,7 +168,7 @@ impl Shell {
             let listed = self.session.run("library.add", json!({"path": path})).is_ok();
             self.show_panel("view.panel.projects");
             if parts.len() > 1 {
-                self.messages.push(format!("{} holds {} parts, listed under Component Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
+                self.messages.push(format!("{} holds {} parts, listed under Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
@@ -164,9 +178,9 @@ impl Shell {
 
     /// One document tab per sheet and per board.
     pub(super) fn rebuild_docs(&mut self) {
-        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().filter_map(|(name, kind, i)| {
-            let key = self.doc_key(kind, i)?;
-            Some(Doc::new(key, name, kind, i))
+        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().filter_map(|(name, kind, page)| {
+            let key = self.doc_key(kind, page)?;
+            Some(Doc::new(key, name, kind, page))
         }).collect();
         let previous = |doc: &Doc| self.docs.iter().position(|old| old.key == doc.key);
         docs.sort_by_key(|doc| previous(doc).unwrap_or(usize::MAX));

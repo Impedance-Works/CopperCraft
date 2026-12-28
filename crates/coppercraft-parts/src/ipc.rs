@@ -176,6 +176,24 @@ pub fn lands(span: Dim, lead: Dim, width: Dim, f: Fillet) -> (f64, f64, f64) {
     ((z + g) / 4.0, (z - g) / 2.0, x)
 }
 
+/// The dims keys a kind reads, after lowercasing and dropping `-` and `_`.
+pub fn dims_of(kind: &str) -> &'static [&'static str] {
+    match kind.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+        "chip" => &["size", "body_l", "body_w", "terminal"],
+        "soic" | "tssop" | "msop" | "ssop" | "sop" | "sot23" => &["pins", "pitch", "span", "lead_len", "lead_w", "body_w", "body_l"],
+        "sot223" => &["pitch", "span", "lead_len", "lead_w", "tab_w", "body_w", "body_l"],
+        "qfn" => &["pins", "pitch", "body", "lead_len", "lead_w", "ep", "paste", "ep_name", "lead_overrides"],
+        "dfn" | "son" => &["pins", "pitch", "body_w", "body_l", "lead_len", "lead_w", "ep", "paste", "ep_name", "lead_overrides"],
+        "qfp" | "lqfp" | "tqfp" => &["pins", "pitch", "span", "lead_len", "lead_w", "body"],
+        "header" | "pinheader" => &["pitch", "rows", "cols", "drill", "pad"],
+        "bga" => &["rows", "cols", "pitch", "ball", "body"],
+        "usbc" | "usbtypec" => &USBC_FIELDS,
+        "osccc" | "crystal" | "oscillator" => &["pins", "pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "pitch_y", "gap_y", "outer_y", "body_l", "body_w", "name"],
+        "sodfl" | "sod" => &["pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "body_l", "body_w", "name"],
+        _ => &[],
+    }
+}
+
 /// Reads the dims object and records every number used, defaults included.
 struct Dims<'a> {
     kind: &'a str,
@@ -187,6 +205,10 @@ struct Dims<'a> {
 }
 
 impl<'a> Dims<'a> {
+    fn get(&self, key: &str) -> Option<&'a Value> {
+        debug_assert!(dims_of(self.kind).contains(&key), "`{key}` is not in dims_of({})", self.kind);
+        self.given.get(key)
+    }
     fn parse(v: &Value) -> Option<Dim> {
         match v {
             Value::Number(n) => n.as_f64().map(|x| Dim::new(x, x)),
@@ -200,7 +222,7 @@ impl<'a> Dims<'a> {
         }
     }
     fn dim_or(&mut self, key: &str, default: Option<Dim>) -> Result<Dim, String> {
-        let d = match self.given.get(key) {
+        let d = match self.get(key) {
             Some(v) => Self::parse(v).filter(|d| d.min >= 0.0).ok_or_else(|| format!("`{key}` must be mm as [min, max], a number, or {{\"nom\", \"tol\"}}; got {v}"))?,
             None => default.ok_or_else(|| format!("`{}` needs `{key}` ({}) from the package drawing, in mm as [min, max]", self.kind, describe(key)))?,
         };
@@ -214,7 +236,7 @@ impl<'a> Dims<'a> {
         Ok(self.dim_or(key, default.map(|v| Dim::new(v, v)))?.nom())
     }
     fn count(&mut self, key: &str, default: Option<usize>) -> Result<usize, String> {
-        let n = match self.given.get(key) {
+        let n = match self.get(key) {
             Some(v) => v.as_u64().map(|n| n as usize).ok_or_else(|| format!("`{key}` must be a whole number; got {v}"))?,
             None => default.ok_or_else(|| format!("`{}` needs `{key}` ({})", self.kind, describe(key)))?,
         };
@@ -222,7 +244,7 @@ impl<'a> Dims<'a> {
         Ok(n)
     }
     fn text(&self, key: &str) -> Option<String> {
-        self.given.get(key).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}"))))
+        self.get(key).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}"))))
     }
     fn note(&mut self, key: &str, v: Value) {
         self.used.insert(key.into(), v);
@@ -433,7 +455,7 @@ fn chip(d: &mut Dims) -> Result<Footprint, String> {
     let term = d.dim_or("terminal", defaults.and_then(|x| t(x.2)))?;
     if let Some(s) = &size {
         d.note("size", json!(s));
-        if d.given.get("body_l").is_none() {
+        if d.get("body_l").is_none() {
             d.note("defaults", json!("typical chip resistor sizes; replace with the part's datasheet numbers"));
         }
     }
@@ -652,7 +674,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     };
     let lead = d.dim("lead_len")?;
     let lead_w = d.dim("lead_w")?;
-    let ep = match d.given.get("ep") {
+    let ep = match d.get("ep") {
         None | Some(Value::Null) => None,
         Some(v) => {
             let a: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
@@ -665,7 +687,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     };
     // Datasheets number the exposed pad after the last pin (pin 37 of a 36-pin QFN); `ep_name`
     // keeps another name, such as "EP".
-    let ep_name = match d.given.get("ep_name") {
+    let ep_name = match d.get("ep_name") {
         None | Some(Value::Null) => (pins + 1).to_string(),
         Some(Value::String(t)) if t.trim().is_empty() => (pins + 1).to_string(),
         Some(Value::String(t)) => t.trim().to_string(),
@@ -705,7 +727,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     let x = fit_width(x, pitch);
     // Leads that differ from the rest (wider ground leads, say): each group's numbers go through
     // the same equations.
-    let overrides = d.given.get("lead_overrides").filter(|v| !v.is_null());
+    let overrides = d.get("lead_overrides").filter(|v| !v.is_null());
     let differ = match overrides {
         Some(v) => mixed::lead_overrides(v, pins, if dual { pins / 2 } else { pins / 4 }, pitch, x, (lead, lead_w), &land)?,
         None => Default::default(),
@@ -862,6 +884,16 @@ pub(crate) mod tests {
             v.push((format!("{kind} {dims}"), generate(kind, &dims).unwrap().0));
         }
         v
+    }
+
+    #[test]
+    fn kinds_examples_only_use_names_dims_of_knows() {
+        for (kind, _, ex) in KINDS {
+            let dims: Value = serde_json::from_str(ex).unwrap();
+            for key in dims.as_object().unwrap().keys() {
+                assert!(dims_of(kind).contains(&key.as_str()), "{kind}: `{key}` is not in dims_of");
+            }
+        }
     }
 
     #[test]

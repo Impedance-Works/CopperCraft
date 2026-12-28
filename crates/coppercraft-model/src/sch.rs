@@ -219,6 +219,17 @@ impl Kind {
             Kind::Image(_) => "Image",
         }
     }
+
+    /// The points of a wire, bus, signal harness, bus entry, line or polyline; `None` for anything else.
+    pub fn path(&self) -> Option<Vec<Point>> {
+        match self {
+            Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => Some(points.clone()),
+            Kind::BusEntry { a, b } => Some(vec![*a, *b]),
+            Kind::Shape(Shape::Line { a, b, .. }) => Some(vec![*a, *b]),
+            Kind::Shape(Shape::Polyline { points, .. }) => Some(points.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// The compile masks of `sheet`.

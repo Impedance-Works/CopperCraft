@@ -5,7 +5,7 @@
 
 mod view;
 
-use super::{DocKind, Shell};
+use super::Shell;
 use coppercraft_engine::commands::stackup_apply::{Plan, plan};
 use coppercraft_engine::stackups::{self as cat, Filter, Stackup, Status, Widths};
 use coppercraft_model::geom::Coord;
@@ -218,7 +218,7 @@ impl Shell {
             return self.messages.push("Only shelved polygons are in the way: unshelve them with Tools > Polygon Pours > Polygon Manager, then delete or move them".into());
         }
         self.engine("edit.select", json!({"items": items}));
-        let Some(d) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else {
+        let Some(d) = self.docs.iter().position(|d| d.board() == Some(board)) else {
             return self.messages.push("They are selected; open the board from the Projects panel to see them".into());
         };
         self.active = d;

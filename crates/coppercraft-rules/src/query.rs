@@ -700,9 +700,15 @@ fn eq_ci(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// Layer names compare without spaces, dashes or case: `Top Layer` = `TopLayer`.
+/// Layer names compare without spaces, dashes or case: `Top Layer` = `TopLayer`. A silkscreen layer
+/// goes by its old name too: `Top Silkscreen` = `Top Overlay`.
 fn layer_key(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect()
+    let key: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect();
+    match key.as_str() {
+        "topsilkscreen" => "topoverlay".into(),
+        "bottomsilkscreen" => "bottomoverlay".into(),
+        _ => key,
+    }
 }
 
 fn layer_eq(a: &str, b: &str) -> bool {
@@ -925,6 +931,28 @@ mod tests {
         let mut seen = vec![];
         Query::parse("not (IsVia and Foo) or Net = 'A'").unwrap().expr.each(&mut |e| seen.push(matches!(e, Expr::Unsupported(_) | Expr::Cmp(..))));
         assert_eq!(seen.iter().filter(|s| **s).count(), 2);
+    }
+
+    #[test]
+    fn a_silkscreen_layer_goes_by_its_old_and_its_new_name() {
+        struct Track(&'static str);
+        impl ObjectInfo for Track {
+            fn kind(&self) -> ObjectKind {
+                ObjectKind::Track
+            }
+            fn layer(&self) -> Option<&str> {
+                Some(self.0)
+            }
+        }
+        let m = |q: &str, on: &'static str| Query::parse(q).unwrap().matches(&Track(on));
+        for on in ["Top Overlay", "Top Silkscreen", "TopOverlay"] {
+            for q in ["OnLayer('Top Overlay')", "OnLayer('Top Silkscreen')", "OnLayer('topsilkscreen')", "Layer = 'Top Overlay'", "Layer = 'Top Silkscreen'", "Layer <> 'Bottom Silkscreen'"] {
+                assert!(m(q, on), "{q} on {on}");
+            }
+            for q in ["OnLayer('Bottom Silkscreen')", "Layer = 'Bottom Overlay'", "Layer <> 'Top Silkscreen'", "Layer <> 'Top Overlay'"] {
+                assert!(!m(q, on), "{q} on {on}");
+            }
+        }
     }
 
     #[test]

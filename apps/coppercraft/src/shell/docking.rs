@@ -24,8 +24,8 @@ use std::collections::VecDeque;
 
 const WORKSPACE: &str = "coppercraft.main";
 /// The panels open in the default layout: (panel, section it opens in). Projects at the top left;
-/// Components and Properties tabbed on the right with Messages below them.
-const DEFAULT_OPEN: [(&str, &str); 4] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right.below")];
+/// Components, Properties and Messages tabbed on the right.
+const DEFAULT_OPEN: [(&str, &str); 4] = [("projects", "left"), ("components", "right"), ("properties", "right"), ("messages", "right")];
 
 /// A change to the layout asked for by a menu command or a dev hook, applied at the end of the frame.
 pub(super) enum Request {
@@ -283,6 +283,8 @@ fn section(name: &str) -> SectionId {
 /// How wide a side dock is until the user drags it, and what it was before 0.2.
 const SIDE: f32 = 320.0;
 const OLD_SIDE: f32 = 280.0;
+/// The default width of the right dock: room for the whole names of its three tabs.
+const RIGHT: f32 = 340.0;
 /// The record of [`SIDE`] in a layout.json: one without it holds the old default.
 const SIDE_KEY: &str = "side_dock";
 
@@ -320,8 +322,8 @@ fn zone_name(zone: Zone) -> &'static str {
     }
 }
 
-/// The default layout: Projects on the left, Components and Properties tabbed on the right,
-/// Messages below them.
+/// The default layout: Projects on the left, Components, Properties and Messages
+/// tabbed on the right.
 pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
     let mut service = LayoutService::new(registry.clone(), Layout::empty(WorkspaceId::new(WORKSPACE)?), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 })?;
     let mut mutations = vec![];
@@ -334,9 +336,6 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
         }
         let destination = if made.contains(&sec) {
             Destination::JoinTab { section: section(sec), index: usize::MAX }
-        } else if let Some(above) = sec.strip_suffix(".below") {
-            made.push(sec);
-            Destination::Relative { section: section(above), placement: RelativePlacement::Below, new_section: section(sec), new_column: None, size: Size { width: SIDE, height: 220.0 } }
         } else {
             made.push(sec);
             let zone = match sec {
@@ -344,7 +343,7 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
                 "bottom" => Zone::Bottom,
                 _ => Zone::Right,
             };
-            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: SIDE, height: 400.0 } };
+            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: if zone == Zone::Right { RIGHT } else { SIDE }, height: 400.0 } };
             Destination::NewSection { section: section(sec), index: 0, location: SectionLocation::Dock { zone }, size }
         };
         mutations.push(Mutation::Open { kind, instance: InstanceId::new(id)?, destination: Some(destination) });
