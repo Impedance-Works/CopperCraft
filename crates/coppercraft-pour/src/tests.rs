@@ -675,15 +675,39 @@ fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
     let mut b = plain();
     let ids = [0.0, 6.0].map(|x| add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(x), 0), pt(mm(x + 4.0), mm(10.0))));
     let (before, s) = (b.clone(), Settings::default());
-    let stopped = watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s));
+    // On one thread, as two pours that begin together are both told as the first.
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let stopped = one.install(|| watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s)));
     assert!(matches!(stopped, Err(Error::Stopped)));
     assert!(b == before, "a stopped repour changed the board");
     let heard = Arc::new(Mutex::new(vec![]));
     let to = heard.clone();
     watch(Arc::new(move |step, done, total| { to.lock().unwrap().push((step.to_string(), done, total)); true }), || repour_many(&mut b, &ids, &s)).unwrap();
     let heard = heard.lock().unwrap();
-    assert_eq!(heard.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(), [(0, 2), (1, 2)]);
+    let told: Vec<(usize, usize)> = heard.iter().map(|h| (h.1, h.2)).collect();
+    assert_eq!(told.first(), Some(&(0, 2)), "{told:?}");
+    assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{told:?}");
+    assert!(told.iter().all(|&(done, total)| done < total && total == 2), "{told:?}");
     assert!(heard.iter().all(|h| h.0.starts_with("Pouring ")), "{heard:?}");
+}
+
+/// Many pours starting together still report counts that strictly rise.
+#[test]
+fn a_repour_of_many_pours_tells_counts_that_rise() {
+    use coppercraft_model::progress::watch;
+    use std::sync::{Arc, Mutex};
+    let mut b = plain();
+    let ids: Vec<Id> = (0..12).map(|i| {
+        let x = mm(5.0) * i;
+        add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(x, 0), pt(x + mm(1.0), mm(10.0)))
+    }).collect();
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    watch(Arc::new(move |_, done, total| { to.lock().unwrap().push((done, total)); true }), || repour_many(&mut b, &ids, &Settings::default())).unwrap();
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.first(), Some(&(0, 12)), "{heard:?}");
+    assert!(heard.windows(2).all(|w| w[0].0 < w[1].0), "{heard:?}");
+    assert!(heard.iter().all(|&(done, total)| done < total && total == 12), "{heard:?}");
 }
 
 /// A 10 mm board with an internal plane between two signal layers, as an Altium import has it.

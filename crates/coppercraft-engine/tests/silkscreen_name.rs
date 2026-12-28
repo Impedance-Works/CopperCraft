@@ -3,6 +3,7 @@
 
 use coppercraft_engine::Session;
 use coppercraft_model::file::{read_board, write_board};
+use coppercraft_model::layer_name::stored_in;
 use coppercraft_model::pcb::{Kind, Layer, StackKind, StackLayer};
 use serde_json::{Value, json};
 
@@ -86,8 +87,7 @@ fn a_waiver_saved_with_the_old_name_still_holds() {
 }
 
 /// A rule scoped with the old name, as 0.2.2 saved it, stays as written and checks as it does with the
-/// new one. That the query matches the layer by either name is tested in coppercraft-rules: the
-/// checker gives a silkscreen object no layer name, so no `OnLayer` scope picks one there.
+/// new one, and only on that side of the board.
 #[test]
 fn a_rule_saved_with_the_old_name_gives_the_same_check() {
     let found = |scope: &str| {
@@ -98,13 +98,28 @@ fn a_rule_saved_with_the_old_name_gives_the_same_check() {
         s.run("rules.set", json!({"name": "Ink", "kind": "SilkToSilkClearance", "scope1": scope, "scope2": "All", "values": {"SILKTOSILKCLEARANCE": "1mm"}})).unwrap();
         let saved = write_board(&s.project.boards[0]).unwrap();
         s.project.boards[0] = read_board(&saved).unwrap().into();
-        assert!(write_board(&s.project.boards[0]).unwrap() == saved && saved.contains(scope.split('\'').nth(1).unwrap()));
+        let stored = stored_in(scope);
+        assert!(write_board(&s.project.boards[0]).unwrap() == saved && saved.contains(stored.split('\'').nth(1).unwrap()), "{scope} -> {stored}");
         s.run("pcb.drc", json!({"board": 0})).unwrap()["violations"].clone()
     };
     let old = found("OnLayer('Top Overlay')");
     assert_eq!(old, found("OnLayer('Top Silkscreen')"));
     assert_eq!(old, found("OnLayer('TopOverlay')"));
-    assert!(old.to_string().contains("silk_to_silk"), "{old}");
+    assert!(old.to_string().contains("Ink"), "{old}");
+    for other in ["OnLayer('Bottom Silkscreen')", "OnLayer('Bottom Overlay')", "OnLayer('Top Layer')"] {
+        assert!(!found(other).to_string().contains("Ink"), "{other}");
+    }
+}
+
+/// A scope typed with the new silkscreen name is saved with the old one.
+#[test]
+fn a_scope_typed_with_the_new_name_is_saved_with_the_old_one() {
+    let mut s = session();
+    let r = s.run("rules.set", json!({"name": "Ink", "kind": "SilkToSilkClearance", "scope1": "OnLayer('Bottom Silkscreen')", "scope2": "All", "values": {"SILKTOSILKCLEARANCE": "1mm"}})).unwrap();
+    assert_eq!(r["rule"]["scope1"], "OnLayer('Bottom Overlay')");
+    assert_eq!(s.project.boards[0].rules.iter().find(|r| r.name() == "Ink").unwrap().scope1(), "OnLayer('Bottom Overlay')");
+    let listed = s.run("rules.list", json!({"board": 0})).unwrap();
+    assert_eq!(listed["rules"].as_array().unwrap().iter().find(|r| r["name"] == "Ink").unwrap()["scope1"], "OnLayer('Bottom Overlay')");
 }
 
 /// Altium's files keep Altium's name.

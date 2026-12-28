@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packages the universal Mac app into dist/. OTHER_BINARY is the Apple Silicon program, built on the
-# Intel Mac with ONLY_OTHER=<file> scripts/bundle-macos.sh.
+# Intel Mac with ONLY_OTHER=<file> scripts/bundle-macos.sh. With OWN_BINARY, the Intel one, nothing is compiled here.
 #   COPPERCRAFT_VERSION=0.2.1 OTHER_BINARY=<file> scripts/ci/package-macos.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."

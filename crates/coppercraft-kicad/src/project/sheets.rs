@@ -16,7 +16,7 @@ const SCHEMATIC: Format = Format { head: "kicad_sch", what: "schematic", oldest:
 const DEEPEST: usize = 100;
 
 pub(super) struct File {
-    path: PathBuf,
+    pub path: PathBuf,
     /// Its path from the project's folder, with `/` between folders. One outside it has only a name.
     pub name: String,
     pub root: Node,
@@ -53,7 +53,7 @@ pub(super) struct Tree {
 }
 
 /// `path` without `.` and `..`, as far as it can be told without the disk.
-fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

@@ -73,6 +73,12 @@ pub struct Contents {
 }
 
 impl Contents {
+    /// The path of every 3D model named in the file, to change.
+    pub fn models_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let alone = self.footprints.iter_mut().flat_map(|f| &mut f.bodies).map(|b| &mut b.file).filter(|f| !f.is_empty());
+        self.parts.iter_mut().flat_map(Part::models_mut).chain(alone)
+    }
+
     /// Every footprint in the file, once for each part that names it and once for each that stands alone.
     pub fn all_footprints(&self) -> impl Iterator<Item = &Footprint> {
         self.parts.iter().map(|p| &p.footprint).chain(&self.footprints)

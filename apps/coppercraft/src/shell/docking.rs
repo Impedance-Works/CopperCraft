@@ -679,11 +679,7 @@ impl Shell {
         let mut d = match self.docking.take() {
             Some(d) => d,
             None => match Docking::new(&self.ui.panels) {
-                Ok(d) => {
-                    // The bold and medium families the panel tabs and titles are set in.
-                    solidcraft_ui_kit::type_face::install_weight_families(ui.ctx());
-                    Box::new(d)
-                }
+                Ok(d) => Box::new(d),
                 Err(e) => {
                     self.messages.push(format!("panels: {e}"));
                     FREE.set(Some(capacity));

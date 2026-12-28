@@ -736,10 +736,18 @@ fn default_colour(c: &Component) -> Rgb {
     if c.footprint.name.to_ascii_uppercase().starts_with("R_") { RESISTOR } else { PLASTIC }
 }
 
-/// The body made from the footprint, for a part with no model (or one that is not read yet). A KiCad
-/// part that names no model is one with nothing to see, such as a test point or a logo.
+/// Whether a part with no model and no body of its own has nothing to see: one with no pads and no
+/// height given, such as a logo, or a KiCad part that names no model, such as a test point.
+fn flat(c: &Component) -> bool {
+    let pads = c.footprint.items.iter().any(|i| matches!(i.kind, pcb::Kind::Pad(_)));
+    let tall = ["Height", pcb::COMPONENT_HEIGHT].iter().any(|k| coppercraft_model::param(&c.params, k).and_then(length_mm).is_some_and(|h| h > 0.0));
+    let printed = !pads && !tall;
+    c.footprint.bodies.is_empty() && (printed || c.origin.as_ref().is_some_and(|o| o.is_kicad())) && models_of(c).is_empty()
+}
+
+/// The body made from the footprint, for a part with no model (or one that is not read yet).
 pub fn generated(c: &Component, frame: &Frame) -> Body3d {
-    if c.footprint.bodies.is_empty() && c.origin.as_ref().is_some_and(|o| o.is_kicad()) && models_of(c).is_empty() {
+    if flat(c) {
         return Body3d { designator: c.designator.clone(), source: Source::Generated { from: "nothing" }, height: 0.0, bottom: frame.bottom, pieces: vec![] };
     }
     let h = default_height(c);

@@ -593,6 +593,27 @@ fn every_board_keeps_its_classes_and_rules() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A class's pair width and gap come back from its DiffPairsRouting rule, and the Default class
+/// from the board-wide one; a board without pair rules keeps the defaults.
+#[test]
+fn pair_sizes_of_classes_reach_the_project() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.classes.push(NetClass { name: "Usb".into(), nets: vec!["SIG".into()] });
+    b.rules.push(rule(pcb::RuleKind::DiffPairsRouting, "PowerPairs", &[("SCOPE1EXPRESSION", "InNetClass('Power')"), ("TOPLAYER_PREFWIDTH", "0.13mm"), ("MOSTFREQGAP", "0.18mm")]));
+    b.rules.push(rule(pcb::RuleKind::DiffPairsRouting, "UsbPairs", &[("SCOPE1EXPRESSION", "InDifferentialPairClass('Usb')"), ("TOPLAYER_PREFWIDTH", "0.11mm"), ("MOSTFREQGAP", "0.16mm")]));
+    b.rules.push(rule(pcb::RuleKind::DiffPairsRouting, "Pairs", &[("SCOPE1EXPRESSION", "All"), ("TOPLAYER_PREFWIDTH", "0.3mm"), ("MOSTFREQGAP", "0.4mm")]));
+    let dir = temp_dir("pairs");
+    let read = |p: &Project, name: &str| -> Vec<(f64, f64)> {
+        let files = coppercraft_kicad::write_project(p, &dir, name).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&files.project).unwrap()).unwrap();
+        json["net_settings"]["classes"].as_array().unwrap().iter().map(|c| (c["diff_pair_width"].as_f64().unwrap(), c["diff_pair_gap"].as_f64().unwrap())).collect()
+    };
+    assert_eq!(read(&p, "demo"), vec![(0.3, 0.4), (0.13, 0.18), (0.11, 0.16)]);
+    assert_eq!(read(&project(), "plain"), vec![(0.2, 0.25), (0.2, 0.25)]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn pictures_left_out_are_named_by_sheet() {
     let mut p = project();
@@ -691,6 +712,38 @@ fn kicad_never_prints_a_reference_of_its_own() {
     let references: Vec<&str> = board.split("(property \"Reference\"").skip(1).map(|s| s.split("(property").next().unwrap()).collect();
     assert_eq!(references.len(), 2);
     assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
+}
+
+#[test]
+fn parts_say_when_they_are_left_out_of_bom_or_pick_and_place() {
+    let mut p = project();
+    p.boards[0].components.truncate(1);
+    p.boards[0].components[0].footprint.items.retain(|i| !matches!(&i.kind, pcb::Kind::Pad(p) if p.hole.is_some()));
+    let base = p.boards[0].components[0].clone();
+    let param = |name: &str, value: &str| coppercraft_model::Param { name: name.into(), value: value.into() };
+    let part = |d: &str, kind: Option<&str>, pick: Option<&str>| {
+        let mut c = base.clone();
+        c.designator = d.into();
+        c.unique_id = format!("uid-{d}");
+        if let Some(k) = kind {
+            c.params.push(param(pcb::COMPONENT_KIND, k));
+        }
+        if let Some(v) = pick {
+            c.params.push(param(pcb::PICK_AND_PLACE, v));
+        }
+        c
+    };
+    p.boards[0].components.extend([
+        part("R2", Some("Standard (No BOM)"), None),
+        part("R3", None, Some("No")),
+        part("R4", Some("Standard (No BOM)"), Some("No")),
+    ]);
+    let dir = temp_dir("part-attr");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let attrs: Vec<&str> = board.split("(attr ").skip(1).map(|s| s.split(')').next().unwrap()).collect();
+    assert_eq!(attrs, ["smd", "smd exclude_from_bom", "smd exclude_from_pos_files", "smd exclude_from_pos_files exclude_from_bom"]);
 }
 
 /// A part's `.Designator` and `.Comment` text follow the part in KiCad too.

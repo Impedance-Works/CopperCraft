@@ -73,9 +73,9 @@ impl Shell {
                 let grid = super::panels::grid_param(super::prefs::board_grid(), self.units_mm);
                 self.engine_start("edit.align.move_all_components_origin_to_grid", json!({"board": b, "grid": grid}));
             }
-            "pcb.designators.tidy" => {
+            "pcb.designators.tidy" | "pcb.silk.tidy" => {
                 let Some(b) = board else { return false };
-                self.engine_start("pcb.designators.tidy", json!({"board": b}));
+                self.tidy_texts(command, b);
             }
             "edit.align.align" | "pcb.tools.component_placement.align_components" => self.align.win = Some(Win::Align),
             "edit.align.position_component_text" => {

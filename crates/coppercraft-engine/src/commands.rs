@@ -111,6 +111,7 @@ mod drc_waive;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod silk;
 mod texts;
 pub(crate) use texts::{owned, part_item, part_kind};
 mod annotate;
@@ -143,6 +144,7 @@ mod staged;
 mod find;
 mod labels;
 mod wire_vertex;
+mod carry;
 pub mod libs;
 pub mod supplier;
 pub mod library;
@@ -198,6 +200,7 @@ pub mod stackup;
 pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
+mod stack_moves;
 mod board_edit;
 pub mod polygon_vertex;
 pub mod pad_array;
@@ -252,6 +255,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
+    v.extend(silk::all());
     v.extend(texts::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());
@@ -410,10 +414,13 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             save_as::check_disk(s, &to, a.overwrite)?;
             s.project_lib(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
-        let lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
+        let mut lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
         let fate = coppercraft_model::file::destination(&s.project, &path).ok().and_then(|to| save_as::over(s, &to));
-        let (path, kept) = save_as::save_to(s, &path, lib.as_ref()).inspect_err(|_| s.project.name = name)?;
+        let (path, kept, moved) = save_as::save_to(s, &path, lib.as_mut()).inspect_err(|_| s.project.name = name)?;
         s.path = Some(path.clone());
+        if let Some(moved) = moved {
+            s.follow_models(moved);
+        }
         if let Some(lib) = lib {
             s.wrote_project_lib(lib);
         }

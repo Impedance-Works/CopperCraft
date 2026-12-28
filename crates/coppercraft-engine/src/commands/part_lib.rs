@@ -85,12 +85,13 @@ cmd!(PART_RENAME, "part.rename", "Rename Component", "Rename a part to `to`, in 
                 p.id = to.clone();
                 changed.push(p.clone());
             }
-            write(path, &c)?;
+            let moved = write(s, path, &mut c)?;
             if let Some(i) = s.project_parts.iter().position(|p| *p == old) {
                 s.project_parts[i] = to.clone();
                 forget(s, &old);
             }
             reload(s, path, &changed);
+            s.follow_models(moved);
         }
         if let Some(p) = s.editing.iter_mut().find(|p| p.id == old) {
             p.id = to.clone();
@@ -163,12 +164,13 @@ cmd!(PART_DELETE, "part.delete", "Remove Component", "Remove a part from its lib
             for f in gone.into_iter().map(|p| p.footprint).filter(|f| !f.name.is_empty()) {
                 if !c.all_footprints().any(|g| g.name.eq_ignore_ascii_case(&f.name)) && !coppercraft_parts::starter().iter().any(|p| p.footprint == f) { c.footprints.push(f) }
             }
-            write(path, &c)?;
+            let moved = write(s, path, &mut c)?;
             if s.project_parts.contains(&id) {
                 s.project_parts.retain(|p| *p != id);
                 forget(s, &id);
             }
             reload(s, path, &[]);
+            s.follow_models(moved);
         }
         s.editing.retain(|p| p.id != id);
         s.part_files.remove(&id);

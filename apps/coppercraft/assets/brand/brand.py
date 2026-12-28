@@ -2,12 +2,15 @@
 """The CopperCraft brand files, all made from the mark and colours of the website.
 
     python3 apps/coppercraft/assets/brand/brand.py               (macOS: needs swiftc, iconutil and Pillow)
-    python3 apps/coppercraft/assets/brand/brand.py --font F.ttf  draw the name again (also needs fontTools)
+    python3 apps/coppercraft/assets/brand/brand.py --font F.ttf  draw the words again (also needs fontTools)
+    python3 apps/coppercraft/assets/brand/brand.py --badge       only the "Designed in" badge
 
 Written here: logo.svg (the tile), logo-mono.svg (black, for paper), wordmark.svg (mark and name),
 png/logo-<size>.png (window, splash, Home, Linux and Windows icons), png/name.png (splash and
 Home; white, so the app can tint it) and Coppercraft.icns. For sheets:
-templates/sheets/logo-mono-256.png. For the README: docs/images/header.svg. The document icons are made by scripts/doctype_icons.py
+templates/sheets/logo-mono-256.png. For the README: docs/images/header.svg. The "Designed in" badge:
+images/designed-in.svg for the README of any board, and crates/coppercraft-parts/src/badge.txt, its
+letters as polygons for the badge parts. The document icons are made by scripts/doctype_icons.py
 and splash.jpg by render/splash.py.
 
 The name is Archivo 800 at 112% width, as in the website's header, kept as outlines in wordmark.svg.
@@ -22,7 +25,7 @@ ROOT = os.path.normpath(os.path.join(BRAND, "../../../.."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from doctype_icons import BODY, COPPER, CUTS, Renderer  # noqa: E402
 
-BLACK, SILK = "#14110f", "#f4f1e8"
+BLACK, SILK, GOLD = "#14110f", "#f4f1e8", "#d9ae4c"
 SIZES = (16, 24, 32, 48, 64, 128, 168, 256)  # 168 is the splash's, at 2x
 WIDTH, HEIGHT = 74, 64  # the mark's own box
 
@@ -46,31 +49,77 @@ def tile(size=96, margin=0.0, radius=20 / 96, scale=1.0):
             f'<g transform="translate({x:g} {y:g}) scale({k:g})">{mark()}</g>')
 
 
-def name_path(ttf):
-    """"CopperCraft" as one path, 1000 units to the em, with the baseline at y = 0."""
+def words_path(ttf, words="CopperCraft", weight=800, width=112, spacing=-20):
+    """The words as one path, 1000 units to the em, with the baseline at y = 0."""
     from fontTools.pens.svgPathPen import SVGPathPen
     from fontTools.pens.transformPen import TransformPen
     from fontTools.ttLib import TTFont
     from fontTools.varLib.instancer import instantiateVariableFont
 
-    font = instantiateVariableFont(TTFont(ttf), {"wght": 800, "wdth": 112})
+    font = instantiateVariableFont(TTFont(ttf), {"wght": weight, "wdth": width})
     glyphs, cmap, k = font.getGlyphSet(), font.getBestCmap(), 1000 / font["head"].unitsPerEm
     pen, x = SVGPathPen(glyphs, ntos=lambda v: f"{v:.0f}"), 0.0
-    for c in "CopperCraft":
+    for c in words:
         g = glyphs[cmap[ord(c)]]
         g.draw(TransformPen(pen, (k, 0, 0, -k, x, 0)))
-        x += g.width * k - (34 if c == "f" else 20)  # letter-spacing: -0.02em; the bars of f and t just meet
+        x += g.width * k + spacing - (14 if c == "f" else 0)  # the bars of f and t just meet
     return pen.getCommands()
 
 
+def rings(path, x, y, k):
+    """The closed outlines of a path of M, H, V, L, Q and Z, moved and scaled, with curves as short lines."""
+    out, at = [], (0.0, 0.0)
+    for cmd, nums in re.findall(r"([A-Z])([^A-Z]*)", path):
+        v = [float(n) for n in re.findall(r"-?[\d.]+", nums)]
+        if cmd == "M":
+            out.append([])
+        if cmd in "ML":
+            to = [(v[i], v[i + 1]) for i in range(0, len(v), 2)]
+        elif cmd in "HV":
+            to = [(n, at[1]) if cmd == "H" else (at[0], n) for n in v]
+        elif cmd == "Q":
+            to, a = [], at
+            for i in range(0, len(v), 4):
+                b, c = (v[i], v[i + 1]), (v[i + 2], v[i + 3])
+                to += [tuple((1 - t) ** 2 * p + 2 * t * (1 - t) * q + t * t * r for p, q, r in zip(a, b, c)) for t in (0.25, 0.5, 0.75, 1)]
+                a = c
+        elif cmd == "Z":
+            continue
+        else:
+            sys.exit(f"brand.py cannot read {cmd} in a path")
+        out[-1] += to
+        at = to[-1]
+    return [[(x + px * k, y + py * k) for px, py in r] for r in out]
+
+
+def badge(name, made):
+    """The badge that says a board was made here: 364 by 88, the gold mark, then two lines as tall as it."""
+    lines = [(made, 98.6, 30, 0.019), (name, 97.8, 68.5, 0.037)]
+    paths = "".join(f'<path{i} d="{d}" transform="translate({x} {y}) scale({k})"/>' for (d, x, y, k), i in zip(lines, (' id="made"', "")))
+    text = (f'<rect width="364" height="88" rx="14" fill="{BLACK}"/><rect x="1.5" y="1.5" width="361" height="85" rx="12.5" fill="none" stroke="{SILK}" stroke-width="3"/>'
+            f'<g transform="translate(15 12)">{mark(GOLD, GOLD)}</g><g fill="{SILK}">{paths}</g>')
+    with open(os.path.join(ROOT, "images/designed-in.svg"), "w") as out:
+        out.write(svg(364, 88, text, "For the README of a board made in CopperCraft."))
+    with open(os.path.join(ROOT, "crates/coppercraft-parts/src/badge.txt"), "w") as out:
+        out.write("# The letters of the Designed in CopperCraft badge, an outline a line, in hundredths of its units, y down. Made by brand.py.\n")
+        for ring in (r for line in lines for r in rings(*line)):
+            points = list(dict.fromkeys((round(x * 100), round(y * 100)) for x, y in ring))
+            out.write(" ".join(f"{x},{y}" for x, y in points) + "\n")
+
+
 def main():
-    if len(sys.argv) not in (1, 3) or (len(sys.argv) == 3 and sys.argv[1] != "--font"):
+    args = sys.argv[1:]
+    if args not in ([], ["--badge"]) and (len(args) != 2 or args[0] != "--font"):
         sys.exit(__doc__)
     path = lambda *p: os.path.join(BRAND, *p)
-    if len(sys.argv) == 3:
-        name = name_path(sys.argv[2])
+    if len(args) == 2:
+        name, made = words_path(args[1]), words_path(args[1], "Designed in", 600, 100, 30)
     else:
         name = re.search(r'id="name" d="([^"]+)"', open(path("wordmark.svg")).read()).group(1)
+        made = re.search(r'id="made" d="([^"]+)"', open(os.path.join(ROOT, "images/designed-in.svg")).read()).group(1)
+    badge(name, made)
+    if args == ["--badge"]:
+        return
     xs, ys = [], []
     for cmd, nums in re.findall(r"([A-Z])([^A-Z]*)", name):
         v = [float(n) for n in re.findall(r"-?\d+", nums)]

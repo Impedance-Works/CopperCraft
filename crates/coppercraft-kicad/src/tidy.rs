@@ -136,3 +136,98 @@ impl Corners {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::layers::LayerMap;
+    use crate::pcb::{BoardItems, Frame, edge_node, footprint_items};
+    use crate::util::mm;
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{Arc, Placement, Point};
+    use coppercraft_model::pcb::{Board, Edge, Expansion, Item, Kind, Layer, Pad, PadShape, RegionKind};
+    use coppercraft_model::geom::Polygon;
+
+    // Each of these is what a new file is tidied of. A save over KiCad's own files (`imported`)
+    // writes what is there.
+
+    fn at(x: i64, y: i64) -> Point {
+        Point { x, y }
+    }
+
+    fn map(imported: bool) -> LayerMap {
+        LayerMap { imported, ..LayerMap::new(&Board::default()) }
+    }
+
+    fn item(kind: Kind) -> Item {
+        Item { id: Id::default(), net: None, origin: None, kind }
+    }
+
+    /// `kind` as a part's item.
+    fn in_part(imported: bool, kind: Kind) -> String {
+        let frame = Frame::placed(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
+        footprint_items(&map(imported), &frame, None, &[item(kind).into()], "s", &|_| vec![]).0.iter().map(|n| n.to_text()).collect()
+    }
+
+    fn pad(paste: Option<i64>) -> Pad {
+        let expansion = Expansion { paste, ..Default::default() };
+        Pad { name: "1".into(), at: Point::ZERO, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: at(1_000_000, 1_000_000), bottom: None, mid: None, expansion, hole: None, net: None }
+    }
+
+    #[test]
+    fn an_open_courtyard_moves_in_a_new_file_only() {
+        let line = || Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width: 50_000 };
+        assert!(in_part(false, line()).contains("F.Fab"));
+        assert!(in_part(true, line()).contains("F.CrtYd"));
+    }
+
+    #[test]
+    fn a_pad_with_no_paste_leaves_the_layer_in_a_new_file_only() {
+        let kind = || Kind::Pad(pad(Some(-600_000)));
+        let new = in_part(false, kind());
+        assert!(!new.contains("F.Paste") && !new.contains("solder_paste_margin"), "{new}");
+        let saved = in_part(true, kind());
+        assert!(saved.contains("F.Paste") && saved.contains("solder_paste_margin"), "{saved}");
+    }
+
+    #[test]
+    fn a_keepout_lets_parts_over_it_in_a_new_file_only() {
+        let outline = vec![at(0, 0), at(1_000_000, 0), at(0, 1_000_000)];
+        let kind = || Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: outline.clone(), holes: vec![] }, kind: RegionKind::KeepOut };
+        assert!(in_part(false, kind()).contains("(footprints allowed)"));
+        assert!(in_part(true, kind()).contains("(footprints not_allowed)"));
+    }
+
+    /// The items of `b` the way the two writers make them.
+    fn on_board(imported: bool, b: &Board, i: usize) -> String {
+        let (lm, names, removed) = (map(imported), Default::default(), |_: Id, _: Point, _: Option<&str>| vec![]);
+        let writer = BoardItems::new(&lm, b, &names, &removed);
+        let writer = if imported { writer } else { writer.join_arcs(b) };
+        writer.nodes(&b.items[i], 0, "s").iter().map(|n| n.to_text()).collect()
+    }
+
+    #[test]
+    fn a_free_pad_is_as_it_was_in_a_save() {
+        let b = Board { items: vec![item(Kind::Pad(pad(None))).into()], ..Default::default() };
+        assert!(on_board(false, &b, 0).contains("board_only"));
+        let saved = on_board(true, &b, 0);
+        assert!(saved.contains("Coppercraft:Pad") && !saved.contains("board_only") && !saved.contains("Datasheet"), "{saved}");
+    }
+
+    #[test]
+    fn arc_ends_are_joined_in_a_new_file_only() {
+        let arc = Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: Point::ZERO, radius: 1_000_000, start: 0.0, sweep: 90.0 }, width: 100_000 };
+        let track = Kind::Track { layer: Layer::Copper(0), a: at(1_000_000, 40), b: at(2_000_000, 0), width: 100_000 };
+        let b = Board { items: vec![item(arc).into(), item(track).into()], ..Default::default() };
+        let joined = format!("(start {} {})", mm(1_000_000), -mm(40));
+        assert!(on_board(false, &b, 0).contains(&joined));
+        assert!(!on_board(true, &b, 0).contains(&joined));
+    }
+
+    /// A save writes each edge by itself; only a new file leaves out what is too short to cut.
+    #[test]
+    fn short_edges_are_left_out_of_a_new_file_only() {
+        let short = Edge::Line { a: Point::ZERO, b: at(100, 0) };
+        assert!(super::joined_edges(std::slice::from_ref(&short)).is_empty());
+        assert!(edge_node(&short, 50_000, "s").to_text().contains("Edge.Cuts"));
+    }
+}

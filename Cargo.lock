@@ -805,6 +805,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-ui",
  "coppercraft-update",
  "coppercraft-vcs",
  "coppercraft-view",
@@ -842,6 +843,7 @@ dependencies = [
  "coppercraft-gerber",
  "coppercraft-kicad",
  "coppercraft-model",
+ "coppercraft-models",
  "coppercraft-parts",
  "coppercraft-render",
  "coppercraft-shapes",
@@ -1178,6 +1180,16 @@ dependencies = [
  "coppercraft-model",
  "i_overlay",
  "ttf-parser",
+]
+
+[[package]]
+name = "coppercraft-ui"
+version = "0.2.3"
+dependencies = [
+ "coppercraft-update",
+ "egui",
+ "solidcraft-theme",
+ "solidcraft-ui-kit",
 ]
 
 [[package]]

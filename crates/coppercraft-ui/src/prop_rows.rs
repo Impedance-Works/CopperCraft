@@ -5,7 +5,7 @@
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, ViewportId, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
-use super::eco::view::bold;
+use super::fonts::bold;
 use super::panel_rows::TEXT;
 
 /// The gap from the panel's edge to its contents.
