@@ -256,8 +256,9 @@ fn spots(about: Rect, size: Point, out: Coord) -> impl Iterator<Item = Rect> {
 pub(super) type Failed = Vec<(HashSet<Point>, usize)>;
 
 /// Find a place for the texts in `mine` of `parts` and a line to one of them. No use looking where
-/// one for no more texts, with every end this one has, was in `failed`.
-pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Label], comp: impl Fn(usize) -> Component, floor: Coord, half: Coord, failed: &mut Failed) -> Option<Found> {
+/// one for no more texts, with every end this one has, was in `failed`. Text goes down to `floor`
+/// high, and lines are drawn with half width `half`.
+pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Label], comp: impl Fn(usize) -> Component, (floor, half): (Coord, Coord), failed: &mut Failed) -> Option<Found> {
     let side = labels.iter().find(|l| l.part == parts[0])?.side;
     let bodies: Vec<(usize, Rect)> = parts.iter().filter_map(|&p| space.bodies[p].map(|h| (p, h.bbox))).collect();
     let about = bodies.iter().fold(Rect::EMPTY, |r, b| r.union(b.1));

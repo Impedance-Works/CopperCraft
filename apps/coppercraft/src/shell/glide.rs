@@ -6,6 +6,7 @@ use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Text};
 use coppercraft_model::Id;
 use serde_json::json;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Seconds a text is on its way, and between the first one leaving and the last.
@@ -130,7 +131,7 @@ impl Glide {
     }
 
     /// The board without what moves, and that where it is by now.
-    pub(super) fn frame(&mut self, b: &Board, now: f64, panels: &State) -> (&Board, Board) {
+    fn frame(&mut self, b: &Board, now: f64, panels: &State) -> (&Board, Board) {
         // The clock starts once the first frame, which prepares the board, is done.
         let age = held().unwrap_or_else(|| if self.still.is_some() { now - *self.since.get_or_insert(now) } else { 0.0 });
         let moving = panels.board_view(&self.at(b, age)).into_owned();
@@ -139,6 +140,22 @@ impl Glide {
         }
         (self.still.get_or_insert_default(), moving)
     }
+}
+
+/// The board as it is drawn, and what is drawn over it: the texts on the move, when there are any.
+pub(super) fn view<'a>(glide: &'a mut Option<Glide>, b: &'a Board, now: f64, panels: &State) -> (Cow<'a, Board>, Option<Board>) {
+    match glide {
+        Some(g) => {
+            let (still, moving) = g.frame(b, now, panels);
+            (Cow::Borrowed(still), Some(moving))
+        }
+        None => (panels.board_view(b), None),
+    }
+}
+
+/// The mark of the design `mark` stands for, another while texts are on the move over it.
+pub(super) fn mark(mark: u64, moving: &Option<Board>) -> u64 {
+    if moving.is_some() { !mark } else { mark }
 }
 
 impl Shell {

@@ -93,7 +93,7 @@ fn set_apart(b: &Board, placer: &mut Placer, mine: Vec<usize>, mut stuck: Vec<us
             // A box has all the texts of its parts; one part alone, the ones with no place.
             let take: Vec<usize> = parts.iter().flat_map(|p| &movable[p]).copied().filter(|n| parts.len() > 1 || stuck.contains(n)).collect();
             let was: Vec<_> = take.iter().map(|&n| (n, placer.take(n))).collect();
-            found = callout::find(&placer.space, &parts, &take, labels, |p| (*b.components[p]).clone(), floor, half, &mut failed);
+            found = callout::find(&placer.space, &parts, &take, labels, |p| (*b.components[p]).clone(), (floor, half), &mut failed);
             if found.is_some() {
                 break;
             }
@@ -219,11 +219,12 @@ fn pass(b: &mut Board, ways: Ways, mut id: impl FnMut() -> Id) -> Done {
             let (side, lines) = (usize::from(c.placement.mirror), callout::drawn(c, k));
             let holds = |of: &[usize]| lines.as_ref().is_some_and(|l| callout::holds(&space, side, owner, l, &of.iter().map(|&n| &labels[n]).collect::<Vec<_>>()));
             let asked = ways.only.is_none() || named(owner) || texts.iter().any(|&n| named(labels[n].part));
-            if asked && !(texts.len() == k.texts.len() && holds(&texts)) {
+            if asked && (texts.len() != k.texts.len() || !holds(&texts)) {
                 // One with text that must stay, as of a locked part, is kept for what is still in it.
                 let (within, out): (Vec<usize>, Vec<usize>) = texts.iter().copied().partition(|&n| holds(&[n]));
                 let fixed = c.locked && !ways.again && !named(owner);
-                if !fixed && !(within.iter().any(|&n| !wanted(&labels[n])) && holds(&within)) {
+                let kept = within.iter().any(|&n| !wanted(&labels[n])) && holds(&within);
+                if !fixed && !kept {
                     freed.extend(texts);
                     return false;
                 }
