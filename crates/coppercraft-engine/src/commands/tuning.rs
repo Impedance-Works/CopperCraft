@@ -201,6 +201,16 @@ fn same_shape(a: &TuningSettings, b: &TuningSettings) -> bool {
     plain(a) == plain(b)
 }
 
+/// Which side of a track the bumps go: +1 for the left.
+pub(super) fn side(name: Option<&str>) -> Result<Option<i8>> {
+    match name {
+        None => Ok(None),
+        Some("left") => Ok(Some(1)),
+        Some("right") => Ok(Some(-1)),
+        Some(x) => Err(Error::Refused(format!("side {x} is not \"left\" or \"right\""))),
+    }
+}
+
 cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `amplitude` is how far its bumps stand out, `space` the copper to copper space between their legs, `corners` \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to`, or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track. The bumps keep the clearance rules. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
     example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
     run: |s, v| {
@@ -210,12 +220,7 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length 
         let b = board_ref(s, a.board)?;
         let t = b.tuning(id).ok_or_else(|| Error::Refused("the pattern is gone".into()))?;
         let settings = changed(b, t, &a)?;
-        let side = match a.side.as_deref() {
-            None => None,
-            Some("left") => Some(1),
-            Some("right") => Some(-1),
-            Some(x) => return Err(Error::Refused(format!("side {x} is not \"left\" or \"right\""))),
-        };
+        let side = side(a.side.as_deref())?;
         let run = if a.from.is_some() || a.to.is_some() {
             let base = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b))).ok_or_else(|| Error::Refused("this pattern does not say what track it replaced".into()))?;
             Some((a.from.map_or(base.0, P::pt), a.to.map_or(base.1, P::pt)))

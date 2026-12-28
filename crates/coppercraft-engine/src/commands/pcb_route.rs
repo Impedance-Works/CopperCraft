@@ -685,12 +685,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
         let len = |n: pcb::NetId| coppercraft_drc::net_length(b, n);
-        let side = match a.side.as_deref() {
-            None => None,
-            Some("left") => Some(1),
-            Some("right") => Some(-1),
-            Some(x) => return Err(Error::Refused(format!("side {x} is not \"left\" or \"right\""))),
-        };
+        let side = super::tuning::side(a.side.as_deref())?;
         let mut along = None;
         let mut item_net = None;
         if let Some(i) = a.item {

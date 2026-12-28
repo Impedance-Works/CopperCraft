@@ -231,8 +231,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(needs::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
-    v.extend(nettools::all());
-    v.extend(tuning::all());
+    v.extend(nettools::all().into_iter().chain(tuning::all()));
     v.extend(convert::all());
     v.extend(padvia::all());
     v.extend(netedit::all());
