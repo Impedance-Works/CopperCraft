@@ -341,6 +341,19 @@ fn board_extras_reach_the_files() {
     assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
 }
 
+/// A class's clearance in KiCad is held against everything, so a narrower rule does not set it.
+#[test]
+fn a_clearance_rule_with_a_narrower_side_is_not_a_class_clearance() {
+    let mut p = project();
+    for (name, other) in [("PolygonGap", "inPoly"), ("TrackGap", "(InNetClass('Power')) and (iswire)")] {
+        p.boards[0].rules.push(rule(pcb::RuleKind::Clearance, name, &[("SCOPE1EXPRESSION", other), ("SCOPE2EXPRESSION", "(InNetClass('Fast') or InNetClass('Power'))"), ("GAP", "0.5mm")]));
+    }
+    let dir = temp_dir("narrowclass");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&files.project).unwrap()).unwrap();
+    assert_eq!(json["net_settings"]["classes"][1]["clearance"], 0.15);
+}
+
 /// A 10 mm square of copper with a 2 mm square hole in the middle.
 fn holed(layer: Layer, kind: pcb::RegionKind) -> pcb::Item {
     let square = |a: f64, b: f64| vec![pt(mm(a), mm(a)), pt(mm(b), mm(a)), pt(mm(b), mm(b)), pt(mm(a), mm(b))];

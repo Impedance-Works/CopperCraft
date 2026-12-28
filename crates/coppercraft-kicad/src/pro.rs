@@ -94,6 +94,14 @@ fn class(name: &str, d: &Defaults, clearance: f64, track: f64, pair_width: f64, 
     })
 }
 
+/// Whether a clearance rule holds these classes apart from everything. A class's clearance in KiCad
+/// does, so a rule with a narrower other side or a further condition would be asked of too much.
+fn against_all(a: &str, b: &str) -> bool {
+    let all = |s: &str| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("all");
+    let classes = |s: &str| s.to_lowercase().replace(['(', ' '], "").split("')").all(|p| p.is_empty() || p.trim_start_matches("or").starts_with("innetclass'"));
+    (all(a) && classes(b)) || (all(b) && classes(a))
+}
+
 /// A scoped rule's value for a net class, when its scope names the class.
 fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> {
     let clean = |s: &str| s.to_lowercase().replace(' ', "");
@@ -103,7 +111,10 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
         let s = clean(s);
         funcs.iter().any(|f| s.contains(&format!("{f}{name}")))
     };
-    coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter().filter(|r| names(r.scope1()) || names(r.scope2())).find_map(|r| r.length(key)).map(|l| mm(l.0))
+    coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter()
+        .filter(|r| names(r.scope1()) || names(r.scope2()))
+        .filter(|r| kind != RuleKind::Clearance || against_all(r.scope1(), r.scope2()))
+        .find_map(|r| r.length(key)).map(|l| mm(l.0))
 }
 
 /// KiCad's own limits, where a board says nothing of them.
