@@ -129,9 +129,7 @@ fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Erro
         return Ok(false);
     }
     if discard {
-        let kept = autosave::dir_of(s).exists();
-        autosave::clear(s);
-        return Ok(kept);
+        return Ok(autosave::clear(s));
     }
     let mut unsaved = vec![];
     if s.dirty {

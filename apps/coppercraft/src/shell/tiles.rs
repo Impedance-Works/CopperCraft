@@ -234,8 +234,8 @@ impl Shell {
                 let Some(bi) = doc.board() else { return };
                 let Some(board) = project.boards.get(bi) else { return };
                 board_ground(&p, rect, doc);
-                if planning::is_on(bi) {
-                    return planning::draw(&p, &xf, bi, board);
+                if self.plan.is_on(bi) {
+                    return planning::draw(&p, &xf, &self.plan, bi, board);
                 }
                 let Some(super::flat::Flat { board, .. }) = self.flats.get(project, bi) else { return };
                 let board = &*board;

@@ -4,6 +4,11 @@ use coppercraft_engine::autosave;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Wait for the timer's background write to finish.
+fn finish(timer: &mut autosave::Timer) {
+    timer.wait().expect("an autosave is running").expect("the autosave failed");
+}
+
 #[test]
 fn autosave_is_offered_back_after_a_crash() {
     let dir = std::env::temp_dir().join(format!("coppercraft-engine-recover-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -26,6 +31,7 @@ fn autosave_is_offered_back_after_a_crash() {
         let wrote = timer.tick(&s);
         assert_eq!(wrote.is_some(), i == 19, "change {}", i + 1);
     }
+    finish(&mut timer);
     let edited = s.project.clone();
     assert!(dir.join(".coppercraft/autosave/LED Board/autosave.ccprj").exists());
     let repo = coppercraft_vcs::open(&dir).unwrap();
@@ -168,6 +174,7 @@ fn the_timer_autosaves_part_edits_alone() {
     edit_part(&mut s, &dir);
     s.dirty = false;
     assert!(timer.tick(&s).expect("a part edit is due").is_ok());
+    finish(&mut timer);
     let pending = autosave::pending(&s, Some(&file)).unwrap();
     assert_eq!(pending.parts, ["LOCAL-R"]);
     assert!(!autosave::dir_for(&file).join("autosave.ccprj").exists(), "the project has no unsaved change to keep");

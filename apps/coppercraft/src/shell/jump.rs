@@ -214,7 +214,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{DocKind, planning, tools::Tool};
+    use super::super::{DocKind, tools::Tool};
 
     #[test]
     fn every_report_in_the_menu_is_asked_only_for_what_it_reads() {
@@ -237,7 +237,7 @@ mod tests {
         let bi = s.board_index().unwrap();
         s.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
         s.dispatch("view.board_planning_mode");
-        assert!(s.plan_on() && planning::is_on(bi));
+        assert!(s.plan_on() && s.plan.is_on(bi));
         s.net_hl = Some((bi, coppercraft_model::pcb::NetId(0)));
         s.cross.net = Some("GND".into());
         s.tool = Tool::Wire { points: vec![] };
@@ -247,7 +247,7 @@ mod tests {
         s.jumps.back.push((active, Point { x: 0, y: 0 }));
         s.jumps.forward.push((active, Point { x: 1, y: 1 }));
         s.replace_project_session(coppercraft_engine::session());
-        assert!(!planning::is_on(bi));
+        assert!(!s.plan.is_on(bi));
         assert_eq!(s.net_hl, None);
         assert_eq!(s.cross.net, None);
         assert!(matches!(s.tool, Tool::Select));

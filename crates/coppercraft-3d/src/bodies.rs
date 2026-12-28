@@ -736,8 +736,12 @@ fn default_colour(c: &Component) -> Rgb {
     if c.footprint.name.to_ascii_uppercase().starts_with("R_") { RESISTOR } else { PLASTIC }
 }
 
-/// The body made from the footprint, for a part with no model (or one that is not read yet).
+/// The body made from the footprint, for a part with no model (or one that is not read yet). A KiCad
+/// part that names no model is one with nothing to see, such as a test point or a logo.
 pub fn generated(c: &Component, frame: &Frame) -> Body3d {
+    if c.footprint.bodies.is_empty() && c.origin.as_ref().is_some_and(|o| o.is_kicad()) && models_of(c).is_empty() {
+        return Body3d { designator: c.designator.clone(), source: Source::Generated { from: "nothing" }, height: 0.0, bottom: frame.bottom, pieces: vec![] };
+    }
     let h = default_height(c);
     let (local, from) = generate(c, h, frame.through);
     let pieces = local.on_board(frame);

@@ -16,7 +16,6 @@ use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
 use serde_json::json;
-use std::cell::RefCell;
 
 /// What a save offers to bring up to date.
 #[derive(Clone)]
@@ -52,7 +51,7 @@ enum BoardMenu {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     /// Set Reference > Location: the next click on the footprint becomes its origin.
     origin_pick: bool,
     /// After a save: the placed parts to bring up to date.
@@ -63,15 +62,6 @@ struct State {
     menu: Option<BoardMenu>,
     /// Tab while placing: Properties puts the keyboard in its first field.
     focus: bool,
-}
-
-thread_local! {
-    /// Per thread, as only the window's uses it, and tests that run side by side each have their own.
-    static STATE: RefCell<State> = RefCell::default();
-}
-
-fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with_borrow_mut(f)
 }
 
 fn mm(c: Coord) -> String {
@@ -98,7 +88,7 @@ impl Shell {
         self.tool = Tool::Select;
         self.pn.pe = Default::default();
         self.docs[d].fit = Some(Fit::Objects);
-        state(|s| s.origin_pick = false);
+        self.ld.origin_pick = false;
         self.show_panel("view.panel.properties");
     }
 
@@ -144,10 +134,10 @@ impl Shell {
 
     /// Edit Footprint on a board component (the canvas menu's, else the one selected).
     fn lib_edit_component(&mut self) {
-        let picked = state(|s| match s.menu.take() {
+        let picked = match self.ld.menu.take() {
             Some(BoardMenu::Component(board, d)) => Some((board, d)),
             _ => None,
-        }).or_else(|| {
+        }.or_else(|| {
             self.session.selection.iter().find_map(|s| match *s {
                 coppercraft_engine::Sel::Board { board, id } => self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| (board, c.designator.clone())),
                 _ => None,
@@ -204,13 +194,13 @@ impl Shell {
         if let Some(p) = &prompt {
             self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.saved(), p.scope()));
         }
-        state(|s| s.prompt = prompt);
+        self.ld.prompt = prompt;
     }
 
     /// Update From Library for the parts the last save offered: the change order that gives them
     /// the saved part's footprint.
     fn lib_update_placed(&mut self) {
-        let Some(p) = state(|s| s.prompt.take()) else { return };
+        let Some(p) = self.ld.prompt.take() else { return };
         self.open_eco_library(super::update_symbols::Job::Footprints { part: p.part, placed: p.placed });
     }
 
@@ -244,7 +234,7 @@ impl Shell {
                 return true;
             }
             "part.update_placed.skip" => {
-                state(|s| s.prompt = None);
+                self.ld.prompt = None;
                 return true;
             }
             c if c.starts_with("part.edit_footprint:") => {
@@ -273,7 +263,7 @@ impl Shell {
             return false;
         };
         if command.starts_with("part.tool.") {
-            state(|s| s.origin_pick = false);
+            self.ld.origin_pick = false;
             return false;
         }
         if matches!(command, "app.save" | "app.save_as" | "part.save") {
@@ -307,12 +297,12 @@ impl Shell {
             }
             "edit.set_reference.location" | "edit.origin.set" => {
                 self.pe_command("part.tool.select");
-                state(|s| s.origin_pick = true);
+                self.ld.origin_pick = true;
                 self.messages.push("Set Reference: click the point that becomes the footprint's origin".into());
             }
-            "app.cancel" if state(|s| std::mem::take(&mut s.origin_pick)) => {}
+            "app.cancel" if std::mem::take(&mut self.ld.origin_pick) => {}
             "edit.properties.tool" => {
-                state(|s| s.focus = true);
+                self.ld.focus = true;
                 self.show_panel("view.panel.properties");
             }
             _ => return false,
@@ -327,14 +317,14 @@ impl Shell {
             return false;
         }
         self.opts.paused = true;
-        state(|s| s.focus = true);
+        self.ld.focus = true;
         self.show_panel("view.panel.properties");
         true
     }
 
     /// Properties asks whether to put the keyboard in its first field (once, after Tab).
-    pub(super) fn lib_take_focus(&self) -> bool {
-        state(|s| std::mem::take(&mut s.focus))
+    pub(super) fn lib_take_focus(&mut self) -> bool {
+        std::mem::take(&mut self.ld.focus)
     }
 
     /// A click on a part canvas, before the part editor's tools: nothing while paused by Tab, and Set
@@ -343,10 +333,10 @@ impl Shell {
         if self.opts.paused {
             return true;
         }
-        if !state(|s| s.origin_pick) {
+        if !self.ld.origin_pick {
             return false;
         }
-        state(|s| s.origin_pick = false);
+        self.ld.origin_pick = false;
         let Some((part, false)) = self.pe_active() else { return true };
         if left {
             let at = pt((raw.x as f64 / 50_000.0).round() as Coord * 50_000, (raw.y as f64 / 50_000.0).round() as Coord * 50_000);
@@ -358,20 +348,20 @@ impl Shell {
     }
 
     /// The other parts sharing `part`'s footprint in the library it saves to (cached by file time).
-    pub(super) fn lib_shared(&self, part: &coppercraft_parts::Part) -> Vec<String> {
+    pub(super) fn lib_shared(&mut self, part: &coppercraft_parts::Part) -> Vec<String> {
         let Some(path) = part_fp::save_path(&self.session, &part.id) else { return vec![] };
         let key = (part.id.clone(), part.footprint.name.clone(), std::fs::metadata(&path).and_then(|m| m.modified()).ok());
-        if let Some(v) = state(|s| s.shared.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+        if let Some(v) = self.ld.shared.as_ref().filter(|(k, _)| *k == key).map(|(_, v)| v.clone()) {
             return v;
         }
         let v: Vec<String> = part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().map(|p| p.id).collect();
-        state(|s| s.shared = Some((key, v.clone())));
+        self.ld.shared = Some((key, v.clone()));
         v
     }
 
     /// Over a part canvas: in a footprint tab, Set Reference's hint; in either, the Update From Library offer after a save.
     pub(super) fn lib_overlay(&mut self, ui: &mut Ui, canvas: egui::Rect, symbol: bool) {
-        let pick = !symbol && state(|s| s.origin_pick);
+        let pick = !symbol && self.ld.origin_pick;
         if pick {
             egui::Area::new(egui::Id::unique("lib_fp_note")).fixed_pos(canvas.left_bottom() + vec2(12.0, -40.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(6.0).show(ui, |ui| {
@@ -379,7 +369,7 @@ impl Shell {
                 });
             });
         }
-        let Some(p) = state(|s| s.prompt.clone()) else { return };
+        let Some(p) = self.ld.prompt.clone() else { return };
         let mut choice = None;
         let shown = Popup { id: "update_from_library", title: "Update From Library", subtitle: "", size: Size::Small }.show(ui.ctx(), |ui, part| match part {
             Part::Body => {
@@ -472,9 +462,9 @@ impl Shell {
             } else {
                 None
             };
-            state(|s| s.menu = menu);
+            self.ld.menu = menu;
         }
-        let Some(menu) = state(|s| s.menu.clone()) else { return };
+        let Some(menu) = self.ld.menu.clone() else { return };
         let mut chosen = None;
         match menu {
             BoardMenu::Component(_, d) => {
@@ -515,7 +505,7 @@ impl Shell {
             if c == "pcb.edit_footprint" {
                 self.lib_command(c);
             } else {
-                state(|s| s.menu = None);
+                self.ld.menu = None;
                 self.dispatch(c);
             }
         }

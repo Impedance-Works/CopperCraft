@@ -371,6 +371,9 @@ impl Shell {
         if self.session.dirty {
             ctx.request_repaint_after(self.rec.timer.every);
         }
+        if self.rec.timer.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         if ctx.input(|i| i.viewport().visible()) == Some(false) {
             self.hold_close(ctx);
         }
@@ -465,6 +468,10 @@ impl Shell {
     }
 
     fn carry_out(&mut self, ctx: &egui::Context, after: After) {
+        // Closing tabs keeps the project open: the autosave can finish behind it.
+        if !matches!(after, After::Tabs(_)) && let Some(Err(e)) = self.rec.timer.wait() {
+            self.messages.push(e);
+        }
         match after {
             After::Window => {
                 self.rec.may_close = true;

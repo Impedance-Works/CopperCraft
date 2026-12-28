@@ -5,7 +5,6 @@
 //! the pcb.design.board_shape.* tools.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
 
 use super::board_edit::Edit;
 use super::prop_rows as rows;
@@ -51,7 +50,7 @@ impl PlanTool {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     /// Boards (by index) in Board Planning Mode, each with the selected region's point (a point
     /// inside it, so the selection follows the region when the lines change).
     on: HashMap<usize, Option<Point>>,
@@ -59,25 +58,17 @@ struct State {
     name: Option<(usize, Point, String)>,
 }
 
-thread_local! {
-    // Per thread, so parallel tests with their own shells never see each other's modes.
-    static STATE: &'static Mutex<State> = Box::leak(Box::default());
-}
+impl State {
+    /// Whether board `index` is shown in Board Planning Mode.
+    pub(super) fn is_on(&self, index: usize) -> bool {
+        self.on.contains_key(&index)
+    }
 
-fn st() -> MutexGuard<'static, State> {
-    STATE.with(|s| *s).lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Whether board `index` is shown in Board Planning Mode.
-pub(super) fn is_on(index: usize) -> bool {
-    st().on.contains_key(&index)
-}
-
-/// Turn Board Planning Mode off for every board, when another project replaces the open one.
-pub(super) fn forget() {
-    let mut s = st();
-    s.on.clear();
-    s.name = None;
+    /// Turn Board Planning Mode off for every board, when another project replaces the open one.
+    pub(super) fn forget(&mut self) {
+        self.on.clear();
+        self.name = None;
+    }
 }
 
 const BOARD: Color32 = Color32::from_rgb(0x2E, 0x6B, 0x3A);
@@ -91,8 +82,8 @@ fn ring_line(p: &egui::Painter, xf: &view::Xf, ring: &[Point], s: Stroke) {
 
 /// Draws board `bi` as Board Planning Mode shows it: each region filled (the selected one lit),
 /// the cutouts, the split lines, and each region's name and layer stack.
-pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, bi: usize, b: &pcb::Board) {
-    let selected = st().on.get(&bi).copied().flatten();
+pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, s: &State, bi: usize, b: &pcb::Board) {
+    let selected = s.on.get(&bi).copied().flatten();
     let regions = planning::regions(b);
     if regions.is_empty() {
         p.text(xf.screen, Align2::CENTER_CENTER, "No board shape: Board Shape > Redefine Board Shape draws one", FontId::proportional(14.0), Color32::from_gray(0xB0));
@@ -160,7 +151,7 @@ impl Shell {
 
     /// Whether the active board document is in Board Planning Mode.
     pub(super) fn plan_on(&self) -> bool {
-        self.plan_board().is_some_and(is_on)
+        self.plan_board().is_some_and(|b| self.plan.is_on(b))
     }
 
     /// Board Planning Mode's commands. The 2D and 3D layout modes leave it and return false, so
@@ -171,7 +162,7 @@ impl Shell {
             "view.board_planning_mode" => {
                 match board {
                     Some(b) => {
-                        st().on.entry(b).or_default();
+                        self.plan.on.entry(b).or_default();
                         // Planning is a 2D view: leave 3D if it was on.
                         self.v3_command("view.2d_layout_mode");
                         self.tool = Tool::Select;
@@ -183,7 +174,7 @@ impl Shell {
             }
             "view.2d_layout_mode" | "view.3d_layout_mode" => {
                 if let Some(b) = board {
-                    st().on.remove(&b);
+                    self.plan.on.remove(&b);
                 }
                 return false;
             }
@@ -197,8 +188,8 @@ impl Shell {
             return true;
         };
         // Split lines belong to planning: their tools switch to it, as Altium's do.
-        if matches!(tool, PlanTool::Split { .. } | PlanTool::Remove) && !is_on(b) {
-            st().on.insert(b, None);
+        if matches!(tool, PlanTool::Split { .. } | PlanTool::Remove) && !self.plan.is_on(b) {
+            self.plan.on.insert(b, None);
             self.v3_command("view.2d_layout_mode");
         }
         self.tool = Tool::Plan(tool);
@@ -226,7 +217,7 @@ impl Shell {
                     PlanTool::Move { from: None } => PlanTool::Move { from: Some(at) },
                     PlanTool::Move { from: Some(f) } => {
                         self.engine_start("pcb.design.board_shape.move_board_shape", json!({"board": bi, "by": [at.x - f.x, at.y - f.y]}));
-                        if let Some(Some(q)) = st().on.get_mut(&bi) {
+                        if let Some(Some(q)) = self.plan.on.get_mut(&bi) {
                             *q = *q + (at - f);
                         }
                         PlanTool::Move { from: None }
@@ -239,12 +230,12 @@ impl Shell {
                 true
             }
             // Any other click is swallowed: there is nothing else here to pick or open.
-            Tool::Select if is_on(bi) => {
+            Tool::Select if self.plan.is_on(bi) => {
                 if click != Click::Left {
                     return true;
                 }
                 let hit = self.session.project.boards.get(bi).map(|b| planning::regions(b)).and_then(|r| planning::region_at(&r, raw).map(|_| raw));
-                st().on.insert(bi, hit);
+                self.plan.on.insert(bi, hit);
                 let _ = self.session.run("edit.select", json!({"items": []}));
                 true
             }
@@ -277,7 +268,7 @@ impl Shell {
     /// Properties in Board Planning Mode: the tool's hint, the selected region's name and layer
     /// stack, and every region. False when the board is not in planning mode.
     pub(super) fn plan_props(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(bi) = self.plan_board().filter(|b| is_on(*b)) else { return false };
+        let Some(bi) = self.plan_board().filter(|b| self.plan.is_on(*b)) else { return false };
         if !matches!(self.tool, Tool::Select | Tool::Plan(_)) || !self.session.selection.is_empty() {
             return false;
         }
@@ -292,7 +283,7 @@ impl Shell {
         let regions = planning::regions(b);
         let names: Vec<String> = (0..regions.len()).map(|i| planning::region_name(b, &regions, i)).collect();
         let layers = b.stack.copper_count();
-        let selected = st().on.get(&bi).copied().flatten();
+        let selected = self.plan.on.get(&bi).copied().flatten();
         let lit = selected.and_then(|q| planning::region_at(&regions, q));
         let mut rename: Option<(Point, String)> = None;
         let mut pick: Option<Option<Point>> = None;
@@ -300,11 +291,10 @@ impl Shell {
             if let (Some(i), Some(q)) = (lit, selected) {
                 rows::section(ui, |ui| {
                     rows::heading(ui, "Region");
-                    let mut s = st();
-                    if !matches!(&s.name, Some((b2, q2, _)) if *b2 == bi && *q2 == q) {
-                        s.name = Some((bi, q, names[i].clone()));
+                    if !matches!(&self.plan.name, Some((b2, q2, _)) if *b2 == bi && *q2 == q) {
+                        self.plan.name = Some((bi, q, names[i].clone()));
                     }
-                    if let Some((_, _, buf)) = s.name.as_mut() {
+                    if let Some((_, _, buf)) = self.plan.name.as_mut() {
                         rows::row(ui, "Name", "The name shown on the region", |ui| {
                             let r = rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), buf, "", false);
                             if r.lost_focus() && *buf != names[i] {
@@ -312,7 +302,6 @@ impl Shell {
                             }
                         });
                     }
-                    drop(s);
                     rows::say(ui, "Area", "The area of the region", &format!("{:.1} mm²", ring_area(&regions[i]).abs() / 1e12), Tokens::get().text);
                     rows::say(ui, "Layer Stack", "The stack of layers every region uses", &format!("Board Layer Stack ({layers} layers)"), Tokens::get().text);
                     super::soon::field_row(ui, "Sub-Stack for this region (rigid-flex)");
@@ -332,10 +321,10 @@ impl Shell {
             });
         });
         if let Some(q) = pick {
-            st().on.insert(bi, q);
+            self.plan.on.insert(bi, q);
         }
         if let Some((q, name)) = rename {
-            st().name = None;
+            self.plan.name = None;
             self.engine("pcb.board.region.set", json!({"board": bi, "at": [q.x, q.y], "name": name}));
         }
         true
@@ -364,7 +353,7 @@ mod tests {
         assert_eq!(planning::regions(&shell.session.project.boards[bi]).len(), 2);
         shell.tool = Tool::Select;
         shell.plan_click(coppercraft_model::geom::pt(mm(40.0), mm(10.0)), coppercraft_model::geom::pt(mm(40.0), mm(10.0)), Click::Left);
-        assert!(st().on.get(&bi).copied().flatten().is_some());
+        assert!(shell.plan.on.get(&bi).copied().flatten().is_some());
         shell.dispatch("view.3d_layout_mode");
         assert!(!shell.plan_on());
         shell.dispatch("view.board_planning_mode");

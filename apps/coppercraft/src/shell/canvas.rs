@@ -120,8 +120,8 @@ impl Shell {
             DocKind::Pcb => {
                 board_ground(&p, rect, doc);
                 if let Some(bi) = doc.board() {
-                    if let Some(board) = project.boards.get(bi).filter(|_| planning::is_on(bi)) {
-                        planning::draw(&p, &xf, bi, board);
+                    if let Some(board) = project.boards.get(bi).filter(|_| self.plan.is_on(bi)) {
+                        planning::draw(&p, &xf, &self.plan, bi, board);
                     } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, bi) {
                         // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
                         let board = &*board;

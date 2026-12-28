@@ -22,7 +22,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where KiCad keeps its stock models when `KICAD10_3DMODEL_DIR` is not set.
-const KICAD_MODELS: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels";
+static KICAD_MODELS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mut places = vec!["/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels".to_string(), "/usr/share/kicad/3dmodels".into(), "/usr/local/share/kicad/3dmodels".into()];
+    if cfg!(windows) {
+        places = ["10.0", "9.0", "8.0"].iter().map(|v| format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels")).collect();
+    }
+    places.iter().find(|p| std::path::Path::new(p).is_dir()).unwrap_or(&places[0]).clone()
+});
 
 /// The models of one project: its embedded STEP files and any file a footprint names.
 pub struct StepModels<'a> {
@@ -67,7 +73,7 @@ pub fn expand(path: &str) -> Option<PathBuf> {
         out.push_str(&rest[..at]);
         let end = rest[at..].find('}')? + at;
         let name = &rest[at + 2..end];
-        let value = std::env::var(name).ok().or_else(|| (name.starts_with("KICAD") && name.ends_with("_3DMODEL_DIR")).then(|| KICAD_MODELS.to_string()))?;
+        let value = std::env::var(name).ok().or_else(|| (name.starts_with("KICAD") && name.ends_with("_3DMODEL_DIR")).then(|| KICAD_MODELS.clone()))?;
         out.push_str(&value);
         rest = &rest[end + 1..];
     }

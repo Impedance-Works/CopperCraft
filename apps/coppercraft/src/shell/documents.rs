@@ -81,7 +81,7 @@ impl Shell {
         self.cross.net = None;
         (self.live, self.drag, self.drag_view) = (None, None, None);
         self.tool = tools::Tool::Select;
-        planning::forget();
+        self.plan.forget();
         self.jumps.forget();
     }
 

@@ -496,3 +496,18 @@ fn a_pad_with_a_hole_shows_copper_where_the_gerbers_have_it() {
         }
     }
 }
+
+/// KiCad shows nothing for a part without a model, such as a test point.
+#[test]
+fn a_kicad_part_that_names_no_model_has_no_invented_body() {
+    let mut board = usb_board();
+    let u1 = board.components.iter().position(|c| c.designator == "U1").unwrap();
+    board.components[u1].footprint.bodies.clear();
+    board.components[u1].params.clear();
+    let shown = |b: &pcb::Board| tris(&build(b, &NoModels), What::Body(u1));
+    assert!(shown(&board) > 0);
+    board.components[u1].origin = Some(coppercraft_model::Origin { file: "a.kicad_pcb".into(), stream: String::new(), index: 0 });
+    assert_eq!(shown(&board), 0);
+    board.components[u1].footprint.bodies.push(pcb::Body { file: "gone.step".into(), ..pcb::Body::for_model(vec![], None) });
+    assert!(shown(&board) > 0, "a model that is missing leaves a body in its place");
+}

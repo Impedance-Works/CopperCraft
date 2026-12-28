@@ -61,11 +61,11 @@ fn dirs(s: &Session, path: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// Where the session autosaves the project at `path`: the folder it holds, or the next one with no
 /// work in it that nobody holds, after the one that waits.
-fn own_dir(s: &Session, path: &Path) -> PathBuf {
-    if let Some((_, held)) = numbered(path).into_iter().find(|(_, d)| mine(s, d)) {
+fn own_dir_of(by: &Path, waiting: Option<&Waiting>, path: &Path) -> PathBuf {
+    if let Some((_, held)) = numbered(path).into_iter().find(|(_, d)| mine_by(by, d)) {
         return held;
     }
-    let waits = s.waiting.as_ref().filter(|w| real(&dir_for(&w.path)) == real(&dir_for(path)));
+    let waits = waiting.filter(|w| real(&dir_for(&w.path)) == real(&dir_for(path)));
     let mut n = waits.map_or(1, |w| w.number + 1);
     while live(&nth(path, n)) || pending_in(&nth(path, n), None).is_some() {
         n += 1;
@@ -73,9 +73,14 @@ fn own_dir(s: &Session, path: &Path) -> PathBuf {
     nth(path, n)
 }
 
+/// The autosave folder for the project at `path`, or the session's own while it has no file.
+fn session_dir(path: Option<&Path>, by: &Path, waiting: Option<&Waiting>) -> PathBuf {
+    path.map_or_else(|| by.to_path_buf(), |p| own_dir_of(by, waiting, p))
+}
+
 /// The session's autosave folder: its project's, or its own while the project has no file.
 pub fn dir_of(s: &Session) -> PathBuf {
-    s.path.as_deref().map_or_else(|| s.unsaved_autosave.clone(), |p| own_dir(s, p))
+    session_dir(s.path.as_deref(), &s.unsaved_autosave, s.waiting.as_ref())
 }
 
 /// The autosave folder a session holds.
@@ -103,8 +108,12 @@ fn locks() -> std::sync::MutexGuard<'static, Vec<Held>> {
 }
 
 fn mine(s: &Session, dir: &Path) -> bool {
+    mine_by(&s.unsaved_autosave, dir)
+}
+
+fn mine_by(by: &Path, dir: &Path) -> bool {
     let dir = real(dir);
-    locks().iter().any(|h| h.by == s.unsaved_autosave && h.dir == dir)
+    locks().iter().any(|h| h.by == by && h.dir == dir)
 }
 
 /// Whether a running session holds `dir`, here or in another window.
@@ -121,7 +130,11 @@ fn live(dir: &Path) -> bool {
 
 /// Hold `dir` for the session; false when another one does.
 fn hold(s: &Session, dir: &Path) -> Result<bool, String> {
-    if mine(s, dir) && dir.join(LOCK).exists() {
+    hold_by(&s.unsaved_autosave, dir)
+}
+
+fn hold_by(by: &Path, dir: &Path) -> Result<bool, String> {
+    if mine_by(by, dir) && dir.join(LOCK).exists() {
         return Ok(true);
     }
     std::fs::create_dir_all(dir).map_err(failed(dir))?;
@@ -133,23 +146,29 @@ fn hold(s: &Session, dir: &Path) -> Result<bool, String> {
     let dir = real(dir);
     let mut all = locks();
     all.retain(|h| h.dir != dir);
-    all.push(Held { by: s.unsaved_autosave.clone(), dir, lock });
+    all.push(Held { by: by.to_path_buf(), dir, lock });
     Ok(true)
 }
 
-/// Hold the session's autosave folder, another one if a window took it first.
-fn hold_own(s: &Session) -> Result<PathBuf, String> {
+/// Hold the autosave folder, another one if a window took it first.
+fn hold_dir(path: Option<&Path>, by: &Path, waiting: Option<&Waiting>) -> Result<PathBuf, String> {
     loop {
-        let dir = dir_of(s);
-        if hold(s, &dir)? || s.path.is_none() {
+        let dir = session_dir(path, by, waiting);
+        if hold_by(by, &dir)? || path.is_none() {
             return Ok(dir);
         }
     }
 }
 
+/// Hold the session's autosave folder, another one if a window took it first.
+fn hold_own(s: &Session) -> Result<PathBuf, String> {
+    hold_dir(s.path.as_deref(), &s.unsaved_autosave, s.waiting.as_ref())
+}
+
 /// Let go of the session's autosaves, as when its program ends: it leaves the project, and what is
 /// there is offered to who opens it next.
 pub fn let_go(s: &Session) {
+    let _files = lock_files();
     locks().retain(|h| h.by != s.unsaved_autosave);
 }
 
@@ -173,25 +192,33 @@ fn failed(dir: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("autosave to {}: {e}", dir.display())
 }
 
-/// Write `parts.json` in `dir` for the open parts with unsaved edits, or remove it when there are none.
-fn write_parts(s: &Session, dir: &Path) -> Result<(), String> {
+/// The open parts with unsaved edits and what the session knows about each.
+fn parts_of(s: &Session) -> Parts {
     let edited = s.edited_parts();
-    let file = dir.join(PARTS);
-    if edited.is_empty() {
-        return match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(dir)(e)),
-            _ => Ok(()),
-        };
-    }
     let of = |id: &String| edited.iter().any(|p| p.id == *id);
-    let parts = Parts {
+    Parts {
         parts: edited.iter().map(|p| (*p).clone()).collect(),
         saved: edited.iter().filter_map(|p| Some((p.id.clone(), s.saved_part(&p.id)?.clone()))).collect(),
         files: s.part_files.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
         footprint_base: s.footprint_base.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
         copied_from: s.copied_from.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
-    };
-    put(dir, PARTS, &parts)
+    }
+}
+
+/// Write `parts.json` in `dir` for `parts`, or remove it when there are none.
+fn put_parts(parts: &Parts, dir: &Path) -> Result<(), String> {
+    if parts.parts.is_empty() {
+        return match std::fs::remove_file(dir.join(PARTS)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(dir)(e)),
+            _ => Ok(()),
+        };
+    }
+    put(dir, PARTS, parts)
+}
+
+/// Write `parts.json` in `dir` for the open parts with unsaved edits, or remove it when there are none.
+fn write_parts(s: &Session, dir: &Path) -> Result<(), String> {
+    put_parts(&parts_of(s), dir)
 }
 
 /// Write `what` to the file `name` in `dir`.
@@ -204,9 +231,9 @@ fn put(dir: &Path, name: &str, what: &impl Serialize) -> Result<(), String> {
 }
 
 /// Note in `dir` what the session knows of the project on disk.
-fn write_known(s: &Session, dir: &Path) -> Result<(), String> {
-    let header = s.path.as_deref().and_then(|p| locate(p).ok());
-    match header.and_then(|h| Known::new(s.project.left.known(h.parent()?)?.clone(), &s.on_disk, &h)) {
+fn write_known(path: Option<&Path>, project: &coppercraft_model::Project, on_disk: &Seen, dir: &Path) -> Result<(), String> {
+    let header = path.and_then(|p| locate(p).ok());
+    match header.and_then(|h| Known::new(project.left.known(h.parent()?)?.clone(), on_disk, &h)) {
         Some(known) => put(dir, KNOWN, &known),
         None => match std::fs::remove_file(dir.join(KNOWN)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(dir)(e)),
@@ -291,26 +318,80 @@ fn remove_project(dir: &Path) {
     }
 }
 
+/// What an autosave write reads of the session, taken on the window's thread before it goes to
+/// another one.
+struct Snapshot {
+    path: Option<PathBuf>,
+    unsaved: PathBuf,
+    waiting: Option<Waiting>,
+    dirty: bool,
+    project: coppercraft_model::Project,
+    on_disk: Seen,
+    parts: Parts,
+}
+
+impl Snapshot {
+    fn of(s: &Session) -> Snapshot {
+        Snapshot { path: s.path.clone(), unsaved: s.unsaved_autosave.clone(), waiting: s.waiting.clone(), dirty: s.dirty, project: s.project.clone(), on_disk: s.on_disk.clone(), parts: parts_of(s) }
+    }
+
+    fn dir_of(&self) -> PathBuf {
+        session_dir(self.path.as_deref(), &self.unsaved, self.waiting.as_ref())
+    }
+
+    /// Autosave this copy: its project if that has unsaved changes, and its open parts that have.
+    /// Returns the autosave's .ccprj.
+    fn write(&self) -> Result<PathBuf, String> {
+        let dir = hold_dir(self.path.as_deref(), &self.unsaved, self.waiting.as_ref())?;
+        // The folder ignores itself, so git never sees it even without our .gitignore line.
+        if let Some(top) = dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".coppercraft")) {
+            let ignore = top.join(".gitignore");
+            if !ignore.exists() {
+                let _ = std::fs::write(ignore, "*\n");
+            }
+        }
+        #[cfg(test)]
+        self.pause();
+        if self.dirty {
+            // First: a crash between the two must not leave the project without it.
+            write_known(self.path.as_deref(), &self.project, &self.on_disk, &dir)?;
+            coppercraft_model::file::save_mirror(&self.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+        } else {
+            remove_project(&dir);
+        }
+        put_parts(&self.parts, &dir)?;
+        Ok(dir.join(PROJECT))
+    }
+}
+
+/// A gate that keeps autosave writes and their clean-up apart, held for the whole of either.
+struct Files;
+
+static FILES: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+fn lock_files() -> Files {
+    let (lock, ready) = &FILES;
+    let mut held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    while *held {
+        held = ready.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    *held = true;
+    Files
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let (lock, ready) = &FILES;
+        *lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        ready.notify_one();
+    }
+}
+
 /// Autosave the session: its project if that has unsaved changes, and its open parts that have.
 /// Returns the autosave's .ccprj.
 pub fn write(s: &Session) -> Result<PathBuf, String> {
-    let dir = hold_own(s)?;
-    // The folder ignores itself, so git never sees it even without our .gitignore line.
-    if let Some(top) = dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".coppercraft")) {
-        let ignore = top.join(".gitignore");
-        if !ignore.exists() {
-            let _ = std::fs::write(ignore, "*\n");
-        }
-    }
-    if s.dirty {
-        // First: a crash between the two must not leave the project without it.
-        write_known(s, &dir)?;
-        coppercraft_model::file::save_mirror(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
-    } else {
-        remove_project(&dir);
-    }
-    write_parts(s, &dir)?;
-    Ok(dir.join(PROJECT))
+    let _files = lock_files();
+    Snapshot::of(s).write()
 }
 
 /// Remove an autosave folder (and let go of its lock first, or Windows keeps the folder).
@@ -331,19 +412,26 @@ fn remove_own(s: &Session, dir: &Path) {
     }
 }
 
-/// Remove the session's autosave: the user chose to drop its unsaved work.
-pub fn clear(s: &Session) {
-    remove_own(s, &dir_of(s));
+/// Remove the session's autosave: the user chose to drop its unsaved work. Returns whether there
+/// was one, also when it was still being written.
+pub fn clear(s: &Session) -> bool {
+    let _files = lock_files();
+    let dir = dir_of(s);
+    let had = dir.exists();
+    remove_own(s, &dir);
+    had
 }
 
 /// Throw away what is autosaved of the project at `path`, except in another window.
 pub fn discard(s: &Session, path: &Path) {
+    let _files = lock_files();
     dirs(s, path).collect::<Vec<_>>().iter().for_each(|d| remove(d));
 }
 
 /// Throw away the autosave in `dir`, one of the project at `path`. What the session autosaved
 /// while it waited stays. Returns another one, which then waits.
 pub fn throw_away(s: &mut Session, path: &Path, dir: &Path) -> Option<Pending> {
+    let _files = lock_files();
     let waited = waiting(s, dir).is_some();
     let left = parts_only(s, path, dir).then(|| stale(path, dir)).flatten();
     let next = if left.is_some() {
@@ -370,7 +458,9 @@ pub fn recovered(s: &mut Session, path: &Path, dir: &Path, left: Option<Pending>
     if let Some(left) = left {
         wait_for(s, path, &left);
         write(s)?;
+        let _files = lock_files();
         std::fs::remove_file(dir.join(PARTS)).map_err(failed(dir))?;
+        drop(_files);
         wait_for(s, path, &left);
         return Ok(Some(left));
     }
@@ -382,6 +472,7 @@ pub fn recovered(s: &mut Session, path: &Path, dir: &Path, left: Option<Pending>
     if numbered(path).iter().any(|(_, d)| mine(s, d) && real(d) != real(dir)) {
         // It has a place already. Parts that were open stay open.
         write(s)?;
+        let _files = lock_files();
         remove(dir);
     } else if !hold(s, dir)? {
         write(s)?;
@@ -421,7 +512,8 @@ fn real(p: &Path) -> PathBuf {
 /// another file, or nowhere), have nothing the files lack, except parts still open with unsaved
 /// edits, which stay autosaved. One still [`waiting`] stays as it is, and is returned.
 pub fn saved(s: &Session, old: Option<&Path>) -> Option<Pending> {
-    let was = old.map_or_else(|| s.unsaved_autosave.clone(), |p| own_dir(s, p));
+    let _files = lock_files();
+    let was = old.map_or_else(|| s.unsaved_autosave.clone(), |p| own_dir_of(&s.unsaved_autosave, s.waiting.as_ref(), p));
     let dir = dir_of(s);
     remove_own(s, &was);
     remove_own(s, &dir);
@@ -445,6 +537,7 @@ pub fn get_back(s: &Session) -> String {
 
 /// After a part is saved or closed: take it out of the autosave, if there is one.
 pub fn parts_changed(s: &Session) {
+    let _files = lock_files();
     let dir = dir_of(s);
     if dir.join(PARTS).exists() {
         let _ = write_parts(s, &dir);
@@ -565,6 +658,11 @@ fn abandoned(s: &Session) -> Option<(PathBuf, Pending)> {
 /// The autosave to offer back: for the project at `path`, one with parts or with work its own
 /// files lack, newer than them if there is one; with no `path`, what a never-saved session left when it crashed.
 pub fn pending(s: &Session, path: Option<&Path>) -> Option<Pending> {
+    let _files = lock_files();
+    pending_held(s, path)
+}
+
+fn pending_held(s: &Session, path: Option<&Path>) -> Option<Pending> {
     match path {
         Some(path) => last(s, path).map(|(_, p)| p),
         None => abandoned(s).map(|(_, p)| p),
@@ -574,6 +672,7 @@ pub fn pending(s: &Session, path: Option<&Path>) -> Option<Pending> {
 /// [`pending`] for the project being opened from `path`. An autosaved project that is in the files
 /// already goes, or it would be offered as lost work once they change again.
 pub fn on_open(s: &Session, path: &Path) -> Option<Pending> {
+    let _files = lock_files();
     for dir in dirs(s, path).collect::<Vec<_>>() {
         if whole(path, &dir).is_some_and(|p| p.older_than_files && in_files(path, &p.autosave)) {
             remove_project(&dir);
@@ -582,11 +681,12 @@ pub fn on_open(s: &Session, path: &Path) -> Option<Pending> {
             }
         }
     }
-    pending(s, Some(path))
+    pending_held(s, Some(path))
 }
 
 /// The folder of the autosave to recover: the one that waits, or the one [`pending`] offers.
 pub fn pending_dir(s: &Session, path: Option<&Path>) -> Option<PathBuf> {
+    let _files = lock_files();
     match path {
         Some(path) => dirs(s, path).find(|d| waiting(s, d).is_some()).or_else(|| last(s, path).map(|(dir, _)| dir)),
         None => abandoned(s).map(|(dir, _)| dir),
@@ -596,6 +696,7 @@ pub fn pending_dir(s: &Session, path: Option<&Path>) -> Option<PathBuf> {
 /// Remove an autosave another session left (found by [`pending_dir`]): the shared folder of
 /// older versions loses only its own files, never the sessions' folders in it.
 pub fn remove_abandoned(s: &Session, dir: &Path) {
+    let _files = lock_files();
     if s.unsaved_autosave.parent() == Some(dir) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| !e.path().is_dir()) {
             let _ = std::fs::remove_file(e.path());
@@ -610,30 +711,82 @@ pub fn remove_abandoned(s: &Session, dir: &Path) {
 pub struct Timer {
     last: std::time::Instant,
     edits: u64,
+    tried: u64,
     pub every: std::time::Duration,
     pub commands: u64,
+    running: Option<Running>,
+}
+
+struct Running {
+    handle: std::thread::JoinHandle<Result<PathBuf, String>>,
+    edits: u64,
 }
 
 impl Default for Timer {
     fn default() -> Self {
-        Timer { last: std::time::Instant::now(), edits: 0, every: std::time::Duration::from_secs(60), commands: 20 }
+        Timer { last: std::time::Instant::now(), edits: 0, tried: 0, every: std::time::Duration::from_secs(60), commands: 20, running: None }
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        if let Some(running) = self.running.take() {
+            let _ = running.handle.join();
+        }
     }
 }
 
 impl Timer {
-    /// Autosave if due. Returns the file written, or the error to show.
     /// Count from now: as after a save, or when another project is opened.
     pub fn reset(&mut self, s: &Session) {
         self.last = std::time::Instant::now();
         self.edits = s.edits;
+        self.tried = s.edits;
     }
 
+    /// Whether a write is running in the background.
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    fn complete(&mut self, running: Running) -> Result<PathBuf, String> {
+        let edits = running.edits;
+        let result = running.handle.join().map_err(|_| "autosave stopped unexpectedly".to_string()).and_then(|r| r);
+        if result.is_ok() {
+            self.edits = edits;
+        }
+        result
+    }
+
+    fn poll(&mut self) -> Option<Result<PathBuf, String>> {
+        if !self.running.as_ref()?.handle.is_finished() {
+            return None;
+        }
+        let running = self.running.take()?;
+        Some(self.complete(running))
+    }
+
+    /// Wait for a running write to finish. Returns what it wrote, or why it failed.
+    pub fn wait(&mut self) -> Option<Result<PathBuf, String>> {
+        let running = self.running.take()?;
+        Some(self.complete(running))
+    }
+
+    /// Autosave if due. Returns the file being written, or the error to show. The write runs in
+    /// the background; [`Timer::wait`] waits for it.
     pub fn tick(&mut self, s: &Session) -> Option<Result<PathBuf, String>> {
-        if s.edits < self.edits {
+        if let Some(Err(e)) = self.poll() {
+            return Some(Err(e));
+        }
+        if self.running.is_some() {
+            return None;
+        }
+        // Never less than at the last try, which may have failed: another project was opened.
+        if s.edits < self.tried {
             self.reset(s);
         }
         let changed = s.edits != self.edits;
-        let due = changed && (self.last.elapsed() >= self.every || s.edits >= self.edits + self.commands);
+        let due = changed && (self.last.elapsed() >= self.every || s.edits >= self.tried + self.commands);
         if !due {
             return None;
         }
@@ -642,8 +795,194 @@ impl Timer {
             self.reset(s);
             return None;
         }
+        let snapshot = Snapshot::of(s);
+        let path = snapshot.dir_of().join(PROJECT);
+        let edits = s.edits;
+        // Before it starts: one that cannot is tried again when due, not every frame.
         self.last = std::time::Instant::now();
-        self.edits = s.edits;
-        Some(write(s))
+        self.tried = edits;
+        let files = lock_files();
+        let spawned = std::thread::Builder::new().name("coppercraft-autosave".into()).spawn(move || {
+            let _files = files;
+            snapshot.write()
+        });
+        match spawned {
+            Ok(handle) => {
+                self.running = Some(Running { handle, edits });
+                Some(Ok(path))
+            }
+            Err(e) => Some(Err(format!("autosave could not start: {e}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+static PAUSE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+impl Snapshot {
+    fn pause(&self) {
+        let hook = PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("coppercraft-autosave-{name}-{}-{}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn saved_in(name: &str) -> (Session, PathBuf, PathBuf) {
+        let dir = scratch(name);
+        let mut s = crate::session();
+        s.track_document_saves();
+        s.unsaved_autosave = dir.join("unsaved/own");
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let file = dir.join("project/Board.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        (s, file, dir)
+    }
+
+    fn set_pause(hook: impl FnOnce() + Send + 'static) {
+        *PAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    fn finish(timer: &mut Timer) {
+        timer.wait().expect("an autosave is running").expect("the autosave failed");
+    }
+
+    fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut all = vec![];
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(at) = stack.pop() {
+            for e in std::fs::read_dir(&at).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    all.push((path.strip_prefix(dir).unwrap().to_path_buf(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn an_edit_during_a_write_is_autosaved_later() {
+        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, file, dir) = saved_in("during-edit");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        set_pause(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        let mut timer = Timer::default();
+        timer.every = Duration::ZERO;
+        timer.reset(&s);
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "One"})).unwrap();
+        assert!(timer.tick(&s).is_some(), "the first autosave is due");
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Two"})).unwrap();
+        release_tx.send(()).unwrap();
+        finish(&mut timer);
+        assert!(timer.tick(&s).is_some(), "the edit made during the write is still due");
+        finish(&mut timer);
+        let text: String = tree(&dir_for(&file)).iter().map(|(_, bytes)| String::from_utf8_lossy(bytes)).collect();
+        assert!(text.contains("One") && text.contains("Two"), "{text}");
+        let_go(&s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_clean_up_during_a_write_leaves_no_autosave_files() {
+        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, file, dir) = saved_in("cleanup-during");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        set_pause(move || {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        let mut timer = Timer::default();
+        timer.every = Duration::ZERO;
+        timer.reset(&s);
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "One"})).unwrap();
+        assert!(timer.tick(&s).is_some(), "the autosave is due");
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let session = &s;
+            scope.spawn(move || {
+                started_tx.send(clear(session)).unwrap();
+            });
+            let early = started_rx.recv_timeout(Duration::from_millis(300));
+            release_tx.send(()).unwrap();
+            assert!(early.is_err(), "the clean-up waits for the write");
+            assert!(started_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "it removed the autosave that was being written");
+        });
+        finish(&mut timer);
+        assert!(!dir_for(&file).exists(), "the autosave folder is gone");
+        assert!(pending(&s, Some(&file)).is_none(), "nothing is offered");
+        let_go(&s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_write_is_tried_again_without_a_new_edit() {
+        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, file, dir) = saved_in("failed");
+        let mut timer = Timer::default();
+        timer.every = Duration::ZERO;
+        timer.reset(&s);
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "One"})).unwrap();
+        // A file where the autosave folders go.
+        let all = dir_for(&file).parent().unwrap().to_path_buf();
+        let _ = std::fs::remove_dir_all(&all);
+        std::fs::create_dir_all(all.parent().unwrap()).unwrap();
+        std::fs::write(&all, "").unwrap();
+        assert!(timer.tick(&s).is_some(), "the autosave is due");
+        assert!(timer.wait().unwrap().is_err(), "there is no folder to write to");
+        std::fs::remove_file(&all).unwrap();
+        assert!(timer.tick(&s).is_some(), "the work is still due");
+        finish(&mut timer);
+        assert!(pending(&s, Some(&file)).is_some(), "it is autosaved now");
+        assert!(timer.tick(&s).is_none(), "and not again");
+        let_go(&s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_background_autosave_matches_one_written_at_once() {
+        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, file, dir) = saved_in("same");
+        let mut timer = Timer::default();
+        timer.every = Duration::ZERO;
+        timer.reset(&s);
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Same"})).unwrap();
+        write(&s).unwrap();
+        let old = tree(&dir_for(&file));
+        let_go(&s);
+        std::fs::remove_dir_all(dir_for(&file)).unwrap();
+        assert!(timer.tick(&s).is_some(), "the autosave is due");
+        finish(&mut timer);
+        assert_eq!(tree(&dir_for(&file)), old);
+        let_go(&s);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
