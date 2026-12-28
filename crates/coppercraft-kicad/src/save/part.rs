@@ -1,0 +1,391 @@
+//! Edits of a part on the board, written into its KiCad footprint.
+
+use super::board::{Grouped, Sides, grouped, net_of};
+use super::item::{Log, Writer, object};
+use super::merge::{identified, place as place_at, points, ten, without};
+use crate::models::Written;
+use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
+use crate::sexpr::{Doc, Edits, Node, Ref, node};
+use crate::util::norm_angle;
+use coppercraft_model::geom::{BoardPlacement, Point};
+use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer};
+use coppercraft_model::Param;
+use coppercraft_model::sch::PartType;
+use std::collections::{HashMap, HashSet};
+
+/// The items of a part, both as it was and as it is now where the part was.
+struct OnPart<'a> {
+    s: &'a Sides<'a>,
+    parts: [&'a Component; 2],
+    place: BoardPlacement,
+}
+
+impl Writer for OnPart<'_> {
+    fn nodes(&self, now: bool, it: &Item) -> Vec<Node> {
+        let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
+        let frame = Frame::placed(self.place.xf());
+        let (nodes, _) = footprint_items(&self.s.lm, &frame, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec());
+        self.s.ten(now, it, nodes)
+    }
+
+    fn links(&self, now: bool, it: &Item) -> (String, Vec<Layer>) {
+        let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
+        let removed = if let Kind::Pad(p) = &it.kind { b.stripped_layers(c.id, Some(&p.name)) } else { &[] };
+        (net_of(b, it), removed.to_vec())
+    }
+
+    fn point(&self, p: Point) -> (f64, f64) {
+        Frame::placed(self.place.xf()).pt(p)
+    }
+
+    fn delta(&self, d: Point, zone: bool) -> (i64, i64) {
+        if zone {
+            let xf = self.place.xf();
+            let d = xf.apply(d) - xf.apply(Point::ZERO);
+            return (d.x, -d.y);
+        }
+        (d.x, if self.place.mirror { d.y } else { -d.y })
+    }
+}
+
+/// The field `name` of a footprint.
+fn property<'a>(old: Ref<'a>, name: &str) -> Option<Ref<'a>> {
+    old.find_all("property").find(|p| p.word(0) == name)
+}
+
+/// Set the second word of a field.
+fn say<'a>(e: &mut Edits<'a>, p: Ref<'a>, value: &str) {
+    if let Some(v) = p.arg(1).filter(|_| p.word(1) != value) {
+        e.replace(v, &Node::Str(value.into()));
+    }
+}
+
+fn params<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &[Param], now: &[Param], fab: &str, log: &mut Log, seed: &str) {
+    let of = |all: &[Param], name: &str| all.iter().find(|p| p.name == name).map(|p| p.value.clone());
+    let mut names: Vec<&str> = was.iter().chain(now).map(|p| p.name.as_str()).filter(|n| *n != COMPONENT_KIND).collect();
+    let mut seen = HashSet::new();
+    names.retain(|n| seen.insert(*n));
+    for name in names {
+        let (a, b) = (of(was, name), of(now, name));
+        if a == b {
+            continue;
+        }
+        let empty = b.as_ref().is_none_or(String::is_empty);
+        match (property(old, name), b) {
+            // KiCad gives every footprint these.
+            (Some(p), _) if empty && !matches!(name, "Value" | "Datasheet" | "Description") => {
+                if let Some(u) = p.value("uuid") {
+                    log.gone.insert(u.into_owned());
+                }
+                e.remove(p);
+            }
+            (Some(p), b) => say(e, p, &b.unwrap_or_default()),
+            (None, Some(b)) if !empty => {
+                let u = (0..).map(|k| crate::util::uuid(&format!("{seed}/{name}/{k}"))).find(|u| !log.uuids.contains(u)).unwrap_or_default();
+                log.uuids.insert(u.clone());
+                let n = identified(field(name, &b, fab, true, "n", false), &u);
+                match old.find_all("property").last() {
+                    Some(p) => e.insert_after(p, &n),
+                    None => e.append(old, &n),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Put `(name yes)` on, or take it off.
+fn flag<'a>(e: &mut Edits<'a>, old: Ref<'a>, name: &str, on: bool) {
+    match old.find(name) {
+        Some(n) if on => e.replace(n, &node(name).atom("yes")),
+        Some(n) => e.remove(n),
+        None if on => e.append(old, &node(name).atom("yes")),
+        None => {}
+    }
+}
+
+/// Write what was done to a part, but not to its place, into the footprint `old`. `fitted` says
+/// whether it is one to fit, as it was and as it is.
+pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Component, now: &Component, (fitted, twice): ((bool, bool), &HashSet<String>), log: &mut Log) {
+    let fab = if was.placement.mirror { "B.Fab" } else { "F.Fab" };
+    if was.designator != now.designator {
+        let own = old.find_all("fp_text").find(|t| t.word(0) == "reference");
+        if let Some(p) = property(old, "Reference").or(own) {
+            say(e, p, &now.designator);
+        }
+    }
+    params(e, old, &was.params, &now.params, fab, log, &format!("coppercraft/{}", now.id.0));
+    if was.locked != now.locked {
+        flag(e, old, "locked", now.locked);
+    }
+    if was.footprint.description != now.footprint.description {
+        match old.find("descr") {
+            Some(d) => e.replace(d, &node("descr").str(&now.footprint.description)),
+            None => e.append(old, &node("descr").str(&now.footprint.description)),
+        }
+    }
+    if was.footprint.name != now.footprint.name
+        && let Some(name) = old.arg(0)
+    {
+        let nick = old.word(0).rsplit_once(':').map(|(n, _)| format!("{n}:")).unwrap_or_default();
+        e.replace(name, &Node::Str(format!("{nick}{}", now.footprint.name)));
+    }
+    let kinds = (was.kind().unwrap_or_default(), now.kind().unwrap_or_default());
+    let mut words = if kinds.0 != kinds.1 { type_words(kinds.1).to_vec() } else { vec![] };
+    if fitted.0 != fitted.1 {
+        words.push(("dnp", !fitted.1));
+    }
+    attrs(e, old, &words);
+    let w = OnPart { s, parts: [was, now], place: was.placement };
+    let Grouped { of: mut groups, new, .. } = grouped(&w, was.footprint.items.iter(), now.footprint.items.iter());
+    for n in old.lists() {
+        if let Some(p) = n.value("uuid").filter(|u| !twice.contains(&**u)).and_then(|u| groups.remove(&*u)) {
+            object(e, &w, n, &p, log);
+        }
+    }
+    for it in new {
+        let nodes = w.nodes(true, it);
+        if let ([n], Some(p)) = (&nodes[..], shown_field(old, it)) {
+            show(e, p, n);
+            log.placed.insert(it.id, vec![p.value("uuid").unwrap_or_default().into_owned()]);
+            continue;
+        }
+        for n in nodes {
+            let n = log.named(n, it.id);
+            e.append(old, &n);
+        }
+    }
+}
+
+/// The hidden field that a new text of a part shows.
+fn shown_field<'a>(old: Ref<'a>, it: &Item) -> Option<Ref<'a>> {
+    let Kind::Text(t) = &it.kind else { return None };
+    let name = match t.text.as_str() {
+        ".Designator" => "Reference",
+        ".Comment" => "Value",
+        _ => return None,
+    };
+    property(old, name).filter(|p| p.find("hide").is_some())
+}
+
+/// Show the field `p` where and as the text `n` is.
+fn show<'a>(e: &mut Edits<'a>, p: Ref<'a>, n: &Node) {
+    let Node::List(kept) = without(p.to_node(), &["at", "layer", "hide", "unlocked", "effects"]) else { return };
+    let look = ["at", "unlocked", "layer", "effects"].iter().filter_map(|c| n.find(c).cloned());
+    e.replace(p, &Node::List(kept.into_iter().chain(look).collect()));
+}
+
+/// The words of `(attr ..)` that say what type a part is, and whether they are there.
+fn type_words(kind: PartType) -> [(&'static str, bool); 2] {
+    [("exclude_from_bom", !kind.in_bom()), ("board_only", !kind.on_board())]
+}
+
+/// Put words in the part's `(attr ..)`, or take them out.
+fn attrs<'a>(e: &mut Edits<'a>, old: Ref<'a>, words: &[(&str, bool)]) {
+    let had = old.find("attr").map(Ref::to_node);
+    let new = worded(had.clone().unwrap_or(node("attr")), words);
+    let empty = matches!(&new, Node::List(v) if v.len() < 2);
+    match old.find("attr") {
+        Some(a) if empty => e.remove(a),
+        Some(a) if had.as_ref() != Some(&new) => e.replace(a, &new),
+        None if !empty => e.append(old, &new),
+        _ => {}
+    }
+}
+
+fn worded(attr: Node, words: &[(&str, bool)]) -> Node {
+    let Node::List(mut v) = attr else { return attr };
+    for (word, on) in words {
+        let has = v.iter().skip(1).any(|c| c.text() == Some(word));
+        if *on && !has {
+            v.push(Node::Atom((*word).into()));
+        } else if !on {
+            v.retain(|c| c.text() != Some(word));
+        }
+    }
+    Node::List(v)
+}
+
+/// A part that KiCad did not have.
+pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitted: bool, log: &mut Log) -> Node {
+    let b = s.now;
+    let n = component_node(&s.lm, &Nets { board: b, names: &s.none }, c, "", "", path, "n", &|id, _, pad| b.stripped_layers(id, pad).to_vec(), &Written::default());
+    let mut n = ten(n, s.names(true)).unwrap_or(node("footprint"));
+    let known = ["Value", "Datasheet", "Description"];
+    let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
+    if let Node::List(v) = &mut n {
+        v[1] = Node::Str(super::board::footprint_name(root, &c.footprint.name));
+        for p in c.params.iter().filter(|p| p.name != COMPONENT_KIND && !p.value.is_empty()) {
+            let old = v.iter_mut().find(|f| f.head() == Some("property") && f.arg(0) == Some(&p.name)).filter(|_| known.contains(&p.name.as_str()));
+            match old {
+                Some(Node::List(f)) => f[2] = Node::Str(p.value.clone()),
+                _ => {
+                    let at = v.iter().rposition(|f| f.head() == Some("property")).map_or(v.len(), |i| i + 1);
+                    v.insert(at, field(&p.name, &p.value, fab, true, "n", false));
+                }
+            }
+        }
+        // The Value is a field the footprint's own text shows, where it has one.
+        v.iter_mut().filter(|f| f.head() == Some("property") && f.arg(0) == Some("Value")).for_each(|f| {
+            if let Node::List(f) = f && !f.iter().any(|c| c.head() == Some("hide")) {
+                f.push(node("hide").atom("yes"));
+            }
+        });
+        let words = [&type_words(c.kind().unwrap_or_default())[..], &[("dnp", !fitted)]].concat();
+        v.iter_mut().filter(|a| a.head() == Some("attr")).for_each(|a| *a = worded(a.clone(), &words));
+        // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
+        let items = c.footprint.items.iter().filter(|i| !matches!(i.kind, Kind::Via(_) | Kind::Pour(_)));
+        let mut ids = items.flat_map(|i| match &i.kind { Kind::Dimension(d) => vec![i.id; d.shapes().len()], _ => vec![i.id] });
+        for f in v.iter_mut() {
+            let ours = f.head() == Some("property");
+            if f.find("uuid").is_some() {
+                let id = if ours { c.id } else { ids.next().unwrap_or(c.id) };
+                *f = if ours { log.anonymous(f.clone()) } else { log.named(f.clone(), id) };
+            }
+        }
+    }
+    log.named(n, c.id)
+}
+
+/// Move the parts in `moved` to where they are now.
+pub(super) fn place(text: &str, s: &Sides, moved: &HashMap<String, (&Component, &Component)>) -> Result<String, String> {
+    if moved.is_empty() {
+        return Ok(text.into());
+    }
+    let doc = Doc::parse(text)?;
+    let mut e = Edits::new(&doc);
+    for n in doc.root().find_all("footprint") {
+        if let Some((was, now)) = n.value("uuid").and_then(|u| moved.get(&*u)) {
+            move_part(&mut e, s, n, was.placement, now.placement);
+        }
+    }
+    e.apply()
+}
+
+fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, now: BoardPlacement) {
+    let flip = was.mirror != now.mirror;
+    let turn = |a: f64| {
+        let own = if was.mirror { was.rotation - a } else { a - was.rotation };
+        norm_angle(if now.mirror { now.rotation - own } else { own + now.rotation })
+    };
+    if let Some(at) = n.find("at") {
+        place_at(e, at, (now.at.x, -now.at.y), norm_angle(now.rotation));
+    }
+    let across = |(x, y): (i64, i64)| (x, if flip { -y } else { y });
+    for c in n.lists() {
+        match c.head() {
+            "zone" => {
+                let (a, b) = (was.xf(), now.xf());
+                points(e, c, &|(x, y)| {
+                    let p = b.apply(a.unapply(Point { x, y: -y }));
+                    (p.x, -p.y)
+                });
+            }
+            "pad" | "property" | "fp_text" => {
+                let mut across_the_point = false;
+                if let Some(at) = c.find("at") {
+                    let (x, y) = across((at.nm(0).unwrap_or(0), at.nm(1).unwrap_or(0)));
+                    let angle = at.num(2).unwrap_or(0.0);
+                    place_at(e, at, (x, y), turn(angle));
+                    // KiCad turns such a text about its point to keep it readable, and ours turns in
+                    // its place. The other side is seen top to bottom, so a text there is half a turn on.
+                    let reads = |a: f64| if !c.flag("unlocked") && (90.001..=270.001).contains(&norm_angle(a)) { a + 180.0 } else { a };
+                    let ours = turn(reads(angle)) + if flip { 180.0 } else { 0.0 };
+                    if c.head() != "pad" && (norm_angle(reads(turn(angle)) - ours) - 180.0).abs() < 0.01 {
+                        across_the_point = true;
+                    }
+                }
+                justified(e, c, flip, across_the_point);
+                if flip {
+                    mirrored(e, c);
+                }
+            }
+            h if flip && h.starts_with("fp_") => points(e, c, &across),
+            _ => {}
+        }
+        if flip {
+            c.find("layer").into_iter().chain(c.find("layers")).chain(c.find_all("filled_polygon").filter_map(|f| f.find("layer"))).for_each(|l| other_side(e, s, l));
+        }
+    }
+    if flip && let Some(l) = n.find("layer") {
+        other_side(e, s, l);
+    }
+}
+
+/// Swap the layers named in `list` for those across the board.
+fn other_side<'a>(e: &mut Edits<'a>, s: &Sides, list: Ref<'a>) {
+    let copper: Vec<&str> = s.lm.copper.iter().map(|c| c.1.as_str()).collect();
+    for l in list.children().skip(1) {
+        let Some(name) = l.text() else { continue };
+        let new = match copper.iter().position(|c| *c == name) {
+            Some(i) => copper[copper.len() - 1 - i].to_string(),
+            None => match name.split_once('.') {
+                Some(("F", k)) => format!("B.{k}"),
+                Some(("B", k)) => format!("F.{k}"),
+                _ => continue,
+            },
+        };
+        if new != name {
+            e.replace(l, &Node::Str(new));
+        }
+    }
+}
+
+/// Set the text `c` as seen from the other side (`flip`), or on the other side of its point (`across`).
+fn justified<'a>(e: &mut Edits<'a>, c: Ref<'a>, flip: bool, across: bool) {
+    let Some(effects) = c.find("effects").filter(|_| flip || across) else { return };
+    let Some(j) = effects.find("justify") else {
+        if flip {
+            e.append(effects, &node("justify").atom("mirror"));
+        }
+        return;
+    };
+    let old = j.to_node();
+    let Node::List(mut v) = old.clone() else { return };
+    if across {
+        for w in v.iter_mut().skip(1) {
+            let to = match w.text() {
+                Some("left") => "right",
+                Some("right") => "left",
+                Some("top") => "bottom",
+                Some("bottom") => "top",
+                _ => continue,
+            };
+            *w = Node::Atom(to.into());
+        }
+    }
+    if flip {
+        let had = v.len();
+        v.retain(|w| w.text() != Some("mirror"));
+        if v.len() == had {
+            v.push(Node::Atom("mirror".into()));
+        }
+    }
+    let new = Node::List(v);
+    match &new {
+        Node::List(v) if v.len() < 2 => e.remove(j),
+        _ if new != old => e.replace(j, &new),
+        _ => {}
+    }
+}
+
+/// What the pad `c` has in its own frame, seen from the other side.
+fn mirrored<'a>(e: &mut Edits<'a>, c: Ref<'a>) {
+    let down = |n: Ref<'a>, i: usize| n.arg(i).zip(n.nm(i)).filter(|(_, v)| *v != 0).map(|(r, v)| (r, super::merge::length(-v)));
+    let offset = c.find("drill").and_then(|d| d.find("offset")).and_then(|o| down(o, 1));
+    let delta = c.find("rect_delta").and_then(|d| down(d, 0));
+    offset.into_iter().chain(delta).for_each(|(r, n)| e.replace(r, &n));
+    if let Some(ch) = c.find("chamfer") {
+        for w in ch.children().skip(1) {
+            let new = match w.raw().split_once('_') {
+                Some(("top", s)) => format!("bottom_{s}"),
+                Some(("bottom", s)) => format!("top_{s}"),
+                _ => continue,
+            };
+            e.replace(w, &Node::Atom(new));
+        }
+    }
+    if let Some(p) = c.find("primitives") {
+        points(e, p, &|(x, y)| (x, -y));
+    }
+}

@@ -316,6 +316,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     for d in shared_names(&read.parts) {
         cx.notes.note("parts have the same designator; give each its own (Tools > Annotation)", &d);
     }
+    out.net_names = cx.nets.names();
     let stripped = cx.stripped(&read.ends);
     let mut items = std::mem::take(&mut cx.items);
     items.extend(std::mem::take(&mut cx.pours).in_order());
@@ -371,4 +372,4 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
 }
 
 /// The variant that leaves out what KiCad marks Do not populate.
-pub(super) const VARIANT: &str = "KiCad";
+pub(crate) const VARIANT: &str = "KiCad";

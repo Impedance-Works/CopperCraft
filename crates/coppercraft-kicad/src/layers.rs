@@ -11,6 +11,8 @@ pub struct LayerMap {
     /// Total copper layers KiCad is told about (even, at least two).
     pub total: usize,
     pub edge_free: bool,
+    /// Mechanical layers go by the names an import gave them, not by their numbers.
+    pub imported: bool,
 }
 
 fn copper_of(b: &Board) -> Vec<Layer> {
@@ -89,7 +91,7 @@ impl LayerMap {
             copper.push((Layer::Copper(1), "B.Cu".into(), false, None));
         }
         let edge_free = b.outline.is_empty() && b.cutouts.iter().all(|c| c.is_empty());
-        LayerMap { copper, total, edge_free }
+        LayerMap { copper, total, edge_free, imported: false }
     }
 
     /// The KiCad names of all copper layers including padding inner layers, top to bottom, with
@@ -142,7 +144,9 @@ impl LayerMap {
             Layer::TopSolder => f("F.Mask", "B.Mask"),
             Layer::BottomSolder => f("B.Mask", "F.Mask"),
             Layer::Mechanical(n) => {
-                if n == 1 && self.edge_free {
+                if let Some(name) = crate::project::layers::drawing(n, flip).filter(|_| self.imported) {
+                    name
+                } else if n == 1 && self.edge_free {
                     "Edge.Cuts".into()
                 } else if Layer::Mechanical(n) == Layer::COURTYARD {
                     f("F.CrtYd", "B.CrtYd")

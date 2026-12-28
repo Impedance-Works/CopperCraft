@@ -856,12 +856,13 @@ pub(crate) fn nets_of(files: &[(String, String)], root: &str) -> Result<Netlist,
     Ok(nets)
 }
 
-pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], settings: &Value, out: &mut Imported) -> Result<(), String> {
+/// Read the sheets below the top sheets `tops`. Returns their files.
+pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], settings: &Value, out: &mut Imported) -> Result<Vec<PathBuf>, String> {
     import_given(dir, name, tops, HashMap::new(), settings, out)
 }
 
 /// The same, where the files in `given` have the text there.
-fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashMap<PathBuf, String>, settings: &Value, out: &mut Imported) -> Result<(), String> {
+fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashMap<PathBuf, String>, settings: &Value, out: &mut Imported) -> Result<Vec<PathBuf>, String> {
     let roots: Vec<PathBuf> = tops.iter().map(|t| t.0.clone()).collect();
     let mut tree = Tree::open(dir, &roots, given, &mut out.warnings, &mut out.info)?;
     tree.split_units(name);
@@ -882,5 +883,5 @@ fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashM
     name_channels(&tree, &placed, &ids, &mut out.project);
     variants(&tree, &placed, &texts, settings, out);
     link_board(&ids, out);
-    Ok(())
+    Ok(tree.files.into_iter().map(|f| f.path).collect())
 }
