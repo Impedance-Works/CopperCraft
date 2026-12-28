@@ -693,6 +693,38 @@ fn kicad_never_prints_a_reference_of_its_own() {
     assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
 }
 
+#[test]
+fn parts_say_when_they_are_left_out_of_bom_or_pick_and_place() {
+    let mut p = project();
+    p.boards[0].components.truncate(1);
+    p.boards[0].components[0].footprint.items.retain(|i| !matches!(&i.kind, pcb::Kind::Pad(p) if p.hole.is_some()));
+    let base = p.boards[0].components[0].clone();
+    let param = |name: &str, value: &str| coppercraft_model::Param { name: name.into(), value: value.into() };
+    let part = |d: &str, kind: Option<&str>, pick: Option<&str>| {
+        let mut c = base.clone();
+        c.designator = d.into();
+        c.unique_id = format!("uid-{d}");
+        if let Some(k) = kind {
+            c.params.push(param(pcb::COMPONENT_KIND, k));
+        }
+        if let Some(v) = pick {
+            c.params.push(param(pcb::PICK_AND_PLACE, v));
+        }
+        c
+    };
+    p.boards[0].components.extend([
+        part("R2", Some("Standard (No BOM)"), None),
+        part("R3", None, Some("No")),
+        part("R4", Some("Standard (No BOM)"), Some("No")),
+    ]);
+    let dir = temp_dir("part-attr");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let attrs: Vec<&str> = board.split("(attr ").skip(1).map(|s| s.split(')').next().unwrap()).collect();
+    assert_eq!(attrs, ["smd", "smd exclude_from_bom", "smd exclude_from_pos_files", "smd exclude_from_pos_files exclude_from_bom"]);
+}
+
 /// A part's `.Designator` and `.Comment` text follow the part in KiCad too.
 #[test]
 fn special_strings_in_a_footprint_become_kicad_variables() {
