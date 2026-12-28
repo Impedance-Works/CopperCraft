@@ -1225,7 +1225,9 @@ mod tests {
             }
             for c in &b.components {
                 assert!(x.contains(&format!("\"{}_{k}\"", c.designator)), "IPC-2581 has no {}_{k}", c.designator);
-                assert!(step.contains(&format!("'{}_{k}'", c.designator)), "STEP has no {}_{k}", c.designator);
+                // A printed logo has no pads and no body.
+                let solid = c.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_)));
+                assert_eq!(step.contains(&format!("'{}_{k}'", c.designator)), solid, "{}_{k} in STEP", c.designator);
             }
         }
         let _ = std::fs::remove_dir_all(&dir);

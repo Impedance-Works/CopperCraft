@@ -17,6 +17,25 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
+/// The boards of the corpus in formats we read.
+pub fn corpus() -> Vec<PathBuf> {
+    let Some(root) = std::env::var_os("COPPERCRAFT_KICAD_CORPUS") else { return vec![] };
+    let only = std::env::var("COPPERCRAFT_KICAD_BOARD").unwrap_or_default();
+    let (mut open, mut out) = (vec![PathBuf::from(root)], vec![]);
+    while let Some(d) = open.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if e.file_type().unwrap().is_dir() {
+                open.push(p);
+            } else if p.extension().is_some_and(|x| x == "kicad_pcb") && p.to_string_lossy().contains(&only) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 pub fn kicad_cli() -> Option<PathBuf> {
     for c in ["kicad-cli", "/opt/homebrew/bin/kicad-cli", "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"] {
         if Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {

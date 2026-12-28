@@ -148,6 +148,11 @@ pub(super) fn edges(n: &Node, at: &impl Fn(Xy) -> Point) -> Vec<Edge> {
     }
 }
 
+/// The edges a shape draws on the board.
+pub(crate) fn board_edges(n: &Node) -> Vec<Edge> {
+    edges(n, &crate::import::fp)
+}
+
 /// Whether the shape is one that can be filled, and is.
 fn solid(n: &Node) -> bool {
     filled(n) && !matches!(n.head(), Some("gr_line" | "fp_line" | "gr_arc" | "fp_arc" | "gr_curve" | "fp_curve"))
