@@ -261,7 +261,7 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part 
             (p.footprint, p.model3d, a.from.clone())
         } else {
             let mut p = source(s, &a.from, a.library.as_deref())?;
-            super::part_3d::whole_model_paths(s, &mut p);
+            super::part_3d::whole_model_paths(s, &mut p, super::part_fp::save_path(s, &id));
             (p.footprint, p.model3d, p.id)
         };
         super::footprint::check_link(s, &id, &footprint)?;

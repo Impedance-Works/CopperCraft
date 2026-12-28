@@ -78,7 +78,7 @@ impl Session {
             if let Some(p) = chosen_id(c).filter(|id| is_footprint(id)).and_then(|id| self.footprint_source(id))
                 && !out.iter().any(|f| f.name.eq_ignore_ascii_case(&p.footprint.name))
             {
-                out.push(p.footprint.clone());
+                out.push(self.for_own_library(p.clone()).footprint);
             }
         }
         out

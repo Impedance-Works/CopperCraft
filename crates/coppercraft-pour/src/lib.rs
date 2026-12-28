@@ -37,6 +37,7 @@ use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
@@ -364,11 +365,12 @@ struct Watch {
     done: AtomicUsize,
     total: usize,
     stopped: AtomicBool,
+    told: Mutex<Option<usize>>,
 }
 
 impl Watch {
     fn new(board: &Board, total: usize) -> Watch {
-        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false) }
+        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false), told: Mutex::new(None) }
     }
 
     /// The pour at item `idx` begins. False when the fills are not wanted any more.
@@ -376,7 +378,16 @@ impl Watch {
         let (Some(to), Kind::Pour(p)) = (&self.to, &board.items[idx].kind) else { return true };
         let name = p.net.and_then(|n| board.net_name(n)).unwrap_or(&p.name);
         let step = format!("Pouring {name} on {}", self.copper.name(p.layer, false).unwrap_or_default());
-        let go = !self.stopped.load(Relaxed) && to(&step, self.done.load(Relaxed), self.total);
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Relaxed) {
+            return false;
+        }
+        let count = self.done.load(Relaxed);
+        if told.is_some_and(|last| count <= last) {
+            return true;
+        }
+        *told = Some(count);
+        let go = to(&step, count, self.total);
         if !go {
             self.stopped.store(true, Relaxed);
         }
