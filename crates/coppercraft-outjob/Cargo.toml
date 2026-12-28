@@ -25,6 +25,7 @@ zip.workspace = true
 
 [dev-dependencies]
 coppercraft-engine = { path = "../coppercraft-engine" }
+coppercraft-skips = { path = "../coppercraft-skips" }
 
 [lints]
 workspace = true

@@ -1001,7 +1001,7 @@ mod tests {
     #[test]
     fn pdf_pixels_compare_when_poppler_is_installed() {
         if !poppler() {
-            eprintln!("poppler not found, skipping");
+            coppercraft_skips::skip("pdf_pixels_compare_when_poppler_is_installed", "poppler");
             return;
         }
         let page = |x: f64| {
