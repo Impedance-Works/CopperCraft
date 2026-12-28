@@ -1,9 +1,11 @@
 //! Length tuning: lengthen a net with meanders (bumps to one side) in its free straight tracks,
 //! keeping the clearance rules, until it reaches a target length.
 
+mod fit;
 pub mod pattern;
 mod shape;
 
+pub use fit::tune_fitted;
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Field, Index, Ob};
@@ -411,28 +413,45 @@ struct Fitted {
     paths: Vec<(Id, Path)>,
 }
 
+/// Why a net was not lengthened.
+struct Short {
+    why: String,
+    /// The length there is room to add with bumps of this size, when it is their size that matters.
+    have: Option<f64>,
+}
+
+impl From<String> for Short {
+    fn from(why: String) -> Short {
+        Short { why, have: None }
+    }
+}
+
 /// Lengthen `net` to `opts.target` with meanders in its free straight tracks.
 pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tuned, String> {
+    attempt(board, &Index::new(board), net, opts, "give a larger amplitude or smaller spacing, or ").map_err(|e| e.why)
+}
+
+/// [`tune_length`]; `size` is the advice about the size of the bumps when they do not fit.
+fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, size: &str) -> Result<Tuned, Short> {
     let name = board.net_name(net).unwrap_or("?").to_string();
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
     pattern::not_owned(board, opts)?;
     let before = net_length(board, net);
     let mut out = Tuned { net, before, after: before, target: opts.target, bumps: 0, replace: vec![] };
     if before == 0 {
-        return Err(format!("{name} has no tracks to tune (route it first)"));
+        return Err(format!("{name} has no tracks to tune (route it first)").into());
     }
     let need = (opts.target - before) as f64;
     if need < 0.0 {
-        return Err(format!("{name} is already {}, longer than the {} target (tuning only adds length: shorten the route, or tune the other net up to this one)", mm(before), mm(opts.target)));
+        return Err(format!("{name} is already {}, longer than the {} target (tuning only adds length: shorten the route, or tune the other net up to this one)", mm(before), mm(opts.target)).into());
     }
     if need < 1.0 {
         return Ok(out);
     }
-    let ix = Index::new(board);
-    let segs = segs(board, &ix, net);
+    let segs = segs(board, ix, net);
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
-        let (k, paths) = along(board, &ix, s, net, None, need, opts, al)?;
+        let (k, paths) = along(board, ix, s, net, None, need, opts, al)?;
         for (_, p) in paths {
             gained_into(&mut out, s, p, k);
         }
@@ -442,7 +461,7 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
     let mut joint = None;
     let mut parts: Vec<Seg> = vec![];
     for s in &segs {
-        let taken = joints(board, &ix, s, net);
+        let taken = joints(board, ix, s, net);
         if let Some(j) = taken.first() {
             joint.get_or_insert_with(|| format!("; on track {}, {}", s.id.0, j.what));
         }
@@ -456,7 +475,7 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
     let mut most = 0.0;
     let mut room = false;
     for (bend, single) in own.chain(ways.iter().map(|b| (*b, true))) {
-        match spread(board, &ix, net, &parts, opts, bend, need, single) {
+        match spread(board, ix, net, &parts, opts, bend, need, single) {
             Ok(done) => {
                 for (i, path, k) in done {
                     gained_into(&mut out, &parts[i], path, k);
@@ -471,15 +490,16 @@ pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tune
         }
     }
     if room {
-        return Err(format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"));
+        return Err(Short { why: format!("the meanders on {name} would break a clearance rule (give a smaller amplitude)"), have: Some(0.0) });
     }
-    Err(format!(
-        "only room for {} more on {name}, it needs {} more to reach {} (give a larger amplitude or smaller spacing, or reroute {name} with longer straight runs clear of other copper){}",
+    let why = format!(
+        "only room for {} more on {name}, it needs {} more to reach {} ({size}reroute {name} with longer straight runs clear of other copper){}",
         mm(most.round() as Coord),
         mm(need.round() as Coord),
         mm(opts.target),
         joint.unwrap_or_default()
-    ))
+    );
+    Err(Short { why, have: Some(most) })
 }
 
 /// Bumps on one stretch of track.

@@ -42,6 +42,7 @@ pub struct Straight {
 pub struct TuningSettings {
     pub style: TuningStyle,
     pub corners: TuningCorners,
+    pub size: TuningSize,
     /// The most a bump stands out from the straight run (centreline).
     pub amplitude: Coord,
     /// Copper to copper space between the legs of a bump.
@@ -86,6 +87,17 @@ pub enum TuningCorners {
     Square,
 }
 
+/// Who chooses a pattern's amplitude and space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TuningSize {
+    /// They are worked out to reach the target, again each time the pattern is changed.
+    Auto,
+    /// They are as given, and stay so.
+    #[default]
+    Manual,
+}
+
 /// Where a pattern's target length came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,7 +114,7 @@ impl Default for TuningSettings {
     fn default() -> TuningSettings {
         const MIL: Coord = 25_400;
         TuningSettings {
-            style: Default::default(), corners: Default::default(), amplitude: 0, space: 0, miter: TuningCorners::MOST, single_side: true, clip: true, target: None,
+            style: Default::default(), corners: Default::default(), size: Default::default(), amplitude: 0, space: 0, miter: TuningCorners::MOST, single_side: true, clip: true, target: None,
             target_from: Default::default(), tolerance: 0, amplitude_step: MIL, space_step: MIL,
         }
     }

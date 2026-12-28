@@ -1200,7 +1200,7 @@ fn via_protection_types_are_read_and_say_what_the_mask_needs() {
 fn tuned_board() -> pcb::Board {
     use crate::tuning::*;
     let track = |id: u64, a, b| pcb::Item { id: Id(id), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b, width: 200_000 } }.into();
-    let settings = TuningSettings { amplitude: 800_000, space: 600_000, target: Some(12_000_000), target_from: TargetFrom::Rules, ..Default::default() };
+    let settings = TuningSettings { size: TuningSize::Auto, amplitude: 800_000, space: 600_000, target: Some(12_000_000), target_from: TargetFrom::Rules, ..Default::default() };
     pcb::Board {
         id: Id(1),
         nets: vec![pcb::Net { name: "CLK".into() }],

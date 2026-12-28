@@ -682,12 +682,16 @@ TuningSettings.clip:bool
 TuningSettings.corners:TuningCorners
 TuningSettings.miter:f64
 TuningSettings.single_side:bool
+TuningSettings.size:TuningSize
 TuningSettings.space:Coord
 TuningSettings.space_step:Coord
 TuningSettings.style:TuningStyle
 TuningSettings.target:Option<Coord> skip_serializing_if=Option::is_none
 TuningSettings.target_from:TargetFrom
 TuningSettings.tolerance:Coord
+TuningSize rename_all=snake_case
+TuningSize::Auto
+TuningSize::Manual
 TuningStyle rename_all=snake_case
 TuningStyle::Accordion
 TuningStyle::Sawtooth

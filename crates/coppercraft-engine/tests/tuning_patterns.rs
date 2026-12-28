@@ -5,19 +5,19 @@ use coppercraft_engine::{Sel, Session};
 use coppercraft_model::pcb::{Board, Kind};
 use serde_json::{Value, json};
 
-const MM: i64 = 1_000_000;
+pub const MM: i64 = 1_000_000;
 
-fn session() -> Session {
+pub fn session() -> Session {
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     s
 }
 
-fn pad(s: &mut Session, name: &str, net: &str, x: f64, y: f64) {
+pub fn pad(s: &mut Session, name: &str, net: &str, x: f64, y: f64) {
     s.run("pcb.place.pad", json!({"name": name, "at": [format!("{x}mm"), format!("{y}mm")], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": net})).unwrap();
 }
 
-fn line(s: &mut Session, net: &str, a: (f64, f64), b: (f64, f64)) -> u64 {
+pub fn line(s: &mut Session, net: &str, a: (f64, f64), b: (f64, f64)) -> u64 {
     let p = |p: (f64, f64)| [format!("{}mm", p.0), format!("{}mm", p.1)];
     s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [p(a), p(b)], "width": "0.2mm", "net": net})).unwrap();
     s.project.boards[0].items.last().unwrap().id.0
@@ -54,22 +54,22 @@ fn tuned_pair() -> (Session, u64) {
     (s, id)
 }
 
-fn board(s: &Session) -> &Board {
+pub fn board(s: &Session) -> &Board {
     &s.project.boards[0]
 }
 
 /// Errors but for the pair's own rule: these tracks are drawn at a width it does not ask for.
-fn faults(s: &mut Session) -> Vec<Value> {
+pub fn faults(s: &mut Session) -> Vec<Value> {
     let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
     r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error" && v["kind"] != "diff_pair").cloned().collect()
 }
 
-fn listed(s: &mut Session) -> Vec<Value> {
+pub fn listed(s: &mut Session) -> Vec<Value> {
     s.run("pcb.tuning.list", json!({})).unwrap()["patterns"].as_array().unwrap().clone()
 }
 
 /// The pattern's copper runs end to end without a gap.
-fn joined(b: &Board, id: u64) {
+pub fn joined(b: &Board, id: u64) {
     let t = b.tuning(coppercraft_model::Id(id)).unwrap();
     for l in &t.lanes {
         let mut at = l.base[0].a;

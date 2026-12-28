@@ -6,7 +6,7 @@ use crate::{id, origin};
 use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord, units, units_to_nm};
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, Kind};
-use coppercraft_model::tuning::{Lane, Straight, TargetFrom, Tuning, TuningCorners, TuningSettings, TuningStyle, ends};
+use coppercraft_model::tuning::{Lane, Straight, TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle, ends};
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -75,6 +75,8 @@ pub(crate) fn settings(r: &PropRecord) -> Result<TuningSettings, String> {
             2 => TuningCorners::Rounded,
             m => return Err(format!("its corners are of a kind not known here (STYLE {m})")),
         },
+        // Its copper stays as it was drawn.
+        size: TuningSize::Manual,
         amplitude: need("AMPLITUDE")?,
         space: need("GAP")?,
         miter: (r.get_f64("MITTERRADIUSRATIO").unwrap_or(0.0) * 1e8).round() / 1e6,

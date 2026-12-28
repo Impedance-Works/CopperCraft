@@ -413,7 +413,11 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it along its
-   track). A change with no room is refused and changes nothing. `pcb.tuning.delete {"id": 40}` puts the straight track
+   track). A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
+   again at each `pcb.tuning.set`. Giving either makes the pattern `"manual"` (it keeps that size); `"size": "auto"` goes
+   back. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
+   Rerouting the rest of the net never changes a pattern: `difference` in the list shows how far off it is, and
+   `pcb.tuning.match_target {"id": 40}` fits it again. A change with no room is refused and changes nothing. `pcb.tuning.delete {"id": 40}` puts the straight track
    back; `pcb.tuning.convert {"id": 40}` leaves plain tracks. Do not move, cut, delete or reroute one of its tracks on its
    own: the copper stays as you left it, but the pattern becomes plain tracks (`tuning_patterns` in that result says so).
    Patterns of an Altium board come in with it and work the same, but those that go round a bend cannot be drawn again

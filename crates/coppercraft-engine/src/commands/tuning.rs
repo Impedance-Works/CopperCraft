@@ -7,7 +7,7 @@ use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Kind};
-use coppercraft_model::tuning::{TargetFrom, Tuning, TuningCorners, TuningSettings, TuningStyle};
+use coppercraft_model::tuning::{TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
 use coppercraft_model::{Id, Project, Shared};
 use coppercraft_route::pattern::{self, Applied, Redraw};
 use coppercraft_route::{TuneOptions, Tuned};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&TUNING_LIST, &TUNING_SET, &TUNING_DELETE, &TUNING_CONVERT]
+    vec![&TUNING_LIST, &TUNING_SET, &TUNING_MATCH, &TUNING_DELETE, &TUNING_CONVERT]
 }
 
 /// The patterns `ids` name, each by its own id or by one of its tracks; the selection when none.
@@ -55,7 +55,7 @@ impl Pick {
 
 /// Put the bumps of tuned nets on the board, repour what they cross and keep them as patterns:
 /// several nets tuned together (a pair) share one. The result for each net.
-pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: &TuneOptions, from: TargetFrom) -> Result<Vec<Value>> {
+pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: &TuneOptions, how: (TargetFrom, TuningSize)) -> Result<Vec<Value>> {
     let refill = s.refill_pours;
     let mut done = vec![];
     let mut made: Vec<Vec<Id>> = vec![];
@@ -69,7 +69,7 @@ pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: 
         made.push(new);
     }
     let lanes: Vec<Applied> = tuned.iter().zip(made.iter().map(Vec::as_slice)).collect();
-    let patterns = with_ids(s, board, |b, fresh| Ok(pattern::keep(b, &lanes, opts, from, fresh)))?;
+    let patterns = with_ids(s, board, |b, fresh| Ok(pattern::keep(b, &lanes, opts, how, fresh)))?;
     for d in &mut done {
         d["patterns"] = json!(patterns.iter().map(|i| i.0).collect::<Vec<_>>());
     }
@@ -99,7 +99,7 @@ fn describe(b: &pcb::Board, t: &Tuning) -> Value {
     let layer = t.lanes.first().and_then(|l| b.lane_on(l)).map(|x| super::nettools::layer_label(b, x.1));
     let short = t.settings.target.map(|x| x - length);
     let more = json!({
-        "id": t.id.0, "layer": layer, "nets": nets, "length": length, "short": short.map(|x| x.max(0)),
+        "id": t.id.0, "layer": layer, "nets": nets, "length": length, "difference": short.map(|x| -x), "short": short.map(|x| x.max(0)),
         "on_target": short.map(|x| x.abs() <= t.settings.tolerance.max(1_000)),
         "from": run.map(|r| [r.0.x, r.0.y]), "to": run.map(|r| [r.1.x, r.1.y]), "bounds": [[r.min.x, r.min.y], [r.max.x, r.max.y]],
         "items": t.members().map(|m| m.0).collect::<Vec<_>>(),
@@ -110,7 +110,7 @@ fn describe(b: &pcb::Board, t: &Tuning) -> Value {
     v
 }
 
-cmd!(TUNING_LIST, "pcb.tuning.list", "List Length Tuning Patterns", "The length tuning patterns on the board (groups of bumps that make a net longer, placed here or read from an Altium file). Each has its `id`, settings, the `items` it is made of, and each net's `length` against the `target`: `short` is how much is still missing. Lengths are in nanometres.", edits: false, effect: Reads,
+cmd!(TUNING_LIST, "pcb.tuning.list", "List Length Tuning Patterns", "The length tuning patterns on the board (groups of bumps that make a net longer, placed here or read from an Altium file). Each has its `id`, settings, the `items` it is made of, and each net's `length` against the `target`: `difference` is how much longer than the target it is (below 0: shorter), `short` how much is still missing. `size` is \"auto\" when the amplitude and space are worked out to reach the target. Lengths are in nanometres.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: Pick = params("pcb.tuning.list", v)?;
@@ -133,6 +133,7 @@ struct SetArgs {
     id: Option<u64>,
     style: Option<String>,
     corners: Option<String>,
+    size: Option<String>,
     amplitude: Option<Len>,
     #[serde(alias = "spacing")]
     space: Option<Len>,
@@ -150,6 +151,13 @@ struct SetArgs {
     to: Option<P>,
 }
 
+/// The target the rules give pattern `t` now.
+fn rules_target(b: &pcb::Board, t: &Tuning) -> Result<Coord> {
+    let groups = coppercraft_drc::length_groups(b);
+    let target = t.lanes.iter().filter_map(|l| b.lane_on(l)?.0).find_map(|x| rule_target(&groups, x).transpose()).transpose()?;
+    target.ok_or_else(|| Error::Refused("no MatchedLengths rule covers this net: give a `target`, or make one with rules.set".into()))
+}
+
 /// The settings of pattern `t` with what `a` changes.
 fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
     let mut n = t.settings.clone();
@@ -165,6 +173,13 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
         if let Some(x) = from {
             *to = x.0;
         }
+    }
+    let typed = a.amplitude.is_some() || a.space.is_some();
+    match a.size.as_deref().map(|w| word::<TuningSize>("size", w, "\"auto\" or \"manual\"")).transpose()? {
+        Some(TuningSize::Auto) if typed => return Err(Error::Refused("size \"auto\" works out the amplitude and space itself: leave out `amplitude` and `space`, or give `size` \"manual\"".into())),
+        Some(z) => n.size = z,
+        None if typed => n.size = TuningSize::Manual,
+        None => {}
     }
     if n.tolerance < 0 || n.amplitude_step <= 0 || n.space_step <= 0 {
         return Err(Error::Refused("the tolerance cannot be negative and the steps must be above 0".into()));
@@ -184,9 +199,7 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
             (n.target, n.target_from) = (Some(coppercraft_drc::net_length(b, m)), TargetFrom::Net);
         }
         (None, None, Some(TargetFrom::Rules)) => {
-            let groups = coppercraft_drc::length_groups(b);
-            let target = nets().find_map(|x| rule_target(&groups, x).transpose()).transpose()?;
-            (n.target, n.target_from) = (Some(target.ok_or_else(|| Error::Refused("no MatchedLengths rule covers this net: give a `target`, or make one with rules.set".into()))?), TargetFrom::Rules);
+            (n.target, n.target_from) = (Some(rules_target(b, t)?), TargetFrom::Rules);
         }
         (None, None, None | Some(TargetFrom::Manual)) => n.target_from = from.unwrap_or(n.target_from),
         (None, None, Some(TargetFrom::Net)) => return Err(Error::Refused("name the net to match in `match_to`".into())),
@@ -195,10 +208,11 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
     Ok(n)
 }
 
-/// What only the panel shows: changing it draws nothing.
-fn same_shape(a: &TuningSettings, b: &TuningSettings) -> bool {
-    let plain = |x: &TuningSettings| TuningSettings { target_from: TargetFrom::Manual, tolerance: 0, amplitude_step: 0, space_step: 0, ..x.clone() };
-    plain(a) == plain(b)
+/// Whether `to` differs from `was` only in what the panel shows, so there is nothing to draw. A
+/// size that is no longer worked out stays what it is.
+fn same_shape(to: &TuningSettings, was: &TuningSettings) -> bool {
+    let plain = |x: &TuningSettings| TuningSettings { size: TuningSize::Manual, target_from: TargetFrom::Manual, tolerance: 0, amplitude_step: 0, space_step: 0, ..x.clone() };
+    plain(to) == plain(was) && (to.size == was.size || to.size == TuningSize::Manual)
 }
 
 /// Which side of a track the bumps go: +1 for the left.
@@ -211,15 +225,38 @@ pub(super) fn side(name: Option<&str>) -> Result<Option<i8>> {
     }
 }
 
-cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `amplitude` is how far its bumps stand out, `space` the copper to copper space between their legs, `corners` \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to`, or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track. The bumps keep the clearance rules. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
+/// Draw pattern `id` again and repour what it crosses; the command's result.
+fn draw(s: &mut Session, board: usize, id: Id, want: &Redraw) -> Result<Value> {
+    let refill = s.refill_pours;
+    let (r, pours) = with_ids(s, board, |b, fresh| {
+        let was = b.clone();
+        let r = pattern::redraw(b, id, want, fresh).map_err(Error::Refused)?;
+        Ok((r, repour_crossed(b, &was, refill)?))
+    })?;
+    let b = board_ref(s, board)?;
+    let out = json!({
+        "pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": true, "bumps": r.bumps, "short": r.short,
+        "nets": r.nets.iter().map(|(n, before, after)| json!({"net": b.net_name(*n), "before": before, "after": after})).collect::<Vec<_>>(),
+        "repoured": pours.repoured, "stale_pours": pours.stale,
+    });
+    keep_selected(s);
+    Ok(out)
+}
+
+/// The one pattern `id` names, or the selected one.
+fn one(s: &Session, board: usize, id: Option<u64>) -> Result<Tuning> {
+    let ids = named(s, board, &id.into_iter().collect::<Vec<_>>())?;
+    let [id] = ids[..] else { return Err(Error::Refused("select one length tuning pattern, or give its `id`".into())) };
+    board_ref(s, board)?.tuning(id).cloned().ok_or_else(|| Error::Refused("the pattern is gone".into()))
+}
+
+cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". With `size` \"auto\" (as new patterns have) the amplitude, space and number of bumps are worked out to reach the target, again at each change made here. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets it to \"manual\". `corners` is \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to`, or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track. The bumps keep the clearance rules. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
     example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
     run: |s, v| {
         let a: SetArgs = params("pcb.tuning.set", v)?;
-        let id = named(s, a.board, &a.id.into_iter().collect::<Vec<_>>())?;
-        let [id] = id[..] else { return Err(Error::Refused("select one length tuning pattern, or give its `id`".into())) };
-        let b = board_ref(s, a.board)?;
-        let t = b.tuning(id).ok_or_else(|| Error::Refused("the pattern is gone".into()))?;
-        let settings = changed(b, t, &a)?;
+        let t = one(s, a.board, a.id)?;
+        let id = t.id;
+        let settings = changed(board_ref(s, a.board)?, &t, &a)?;
         let side = side(a.side.as_deref())?;
         let run = if a.from.is_some() || a.to.is_some() {
             let base = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b))).ok_or_else(|| Error::Refused("this pattern does not say what track it replaced".into()))?;
@@ -234,20 +271,26 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length 
             let b = board_ref(s, a.board)?;
             return Ok(json!({"pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": false}));
         }
-        let refill = s.refill_pours;
-        let (r, pours) = with_ids(s, a.board, |b, fresh| {
-            let was = b.clone();
-            let r = pattern::redraw(b, id, &Redraw { settings, run, side }, fresh).map_err(Error::Refused)?;
-            Ok((r, repour_crossed(b, &was, refill)?))
-        })?;
+        draw(s, a.board, id, &Redraw { settings, run, side, reach: false })
+    });
+
+cmd!(TUNING_MATCH, "pcb.tuning.match_target", "Match Target", "Fit a length tuning pattern (`id`: the pattern or one of its tracks) to its target again. Other tracks of its net changing never changes a pattern by itself: `difference` in pcb.tuning.list shows how far off it is, and this puts it right. A target from the rules is read again first. A pattern of `size` \"auto\" gets the size that reaches the target; a \"manual\" one keeps its amplitude and space, and gets more or fewer bumps. When there is no room to reach the target it is refused, with how much is missing, and nothing changes.", edits: true,
+    example: json!({"board": 0, "id": 40}),
+    run: |s, v| {
+        let a: Pick = params("pcb.tuning.match_target", v)?;
+        let t = one(s, a.board, a.id)?;
         let b = board_ref(s, a.board)?;
-        let out = json!({
-            "pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": true, "bumps": r.bumps, "short": r.short,
-            "nets": r.nets.iter().map(|(n, before, after)| json!({"net": b.net_name(*n), "before": before, "after": after})).collect::<Vec<_>>(),
-            "repoured": pours.repoured, "stale_pours": pours.stale,
-        });
-        keep_selected(s);
-        Ok(out)
+        let mut settings = t.settings.clone();
+        if settings.target_from == TargetFrom::Rules {
+            settings.target = Some(rules_target(b, &t)?);
+        }
+        let target = settings.target.ok_or_else(|| Error::Refused("this pattern has no target: give one with pcb.tuning.set".into()))?;
+        let length = t.lanes.iter().filter_map(|l| b.lane_on(l)?.0).map(|n| coppercraft_drc::net_length(b, n)).max().unwrap_or(0);
+        if (length - target).abs() <= pattern::NEAR && settings == t.settings {
+            return Ok(json!({"pattern": describe(b, &t), "redrawn": false}));
+        }
+        settings.clip = true;
+        draw(s, a.board, t.id, &Redraw { settings, run: None, side: None, reach: true })
     });
 
 /// Take patterns off the board and put their straight tracks back; what was made straight.
