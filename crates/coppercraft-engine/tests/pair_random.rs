@@ -104,14 +104,20 @@ fn faults(s: &Session, r: &Value) -> std::collections::BTreeMap<String, Vec<Stri
     w
 }
 
-fn fuzz(how: Fuzz, cases: u64, salt: u64) {
+/// The seed of case `k` of a run.
+fn seed_of(k: u64, salt: u64) -> u64 {
+    0x9E37_79B9_7F4A_7C15 ^ (k + 1).wrapping_mul(salt)
+}
+
+fn fuzz(how: Fuzz, cases: impl IntoIterator<Item = u64>, salt: u64) {
+    let cases: &Vec<u64> = &cases.into_iter().collect();
     let Fuzz { settings, auto, crowded } = how;
     let threads = 4;
     let out: Vec<(String, u64)> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..threads).map(|t| sc.spawn(move || {
             let mut notes: Vec<(String, u64)> = vec![];
-            for k in (0..cases).filter(|k| k % threads == t) {
-                let seed = 0x9E37_79B9_7F4A_7C15 ^ (k + 1).wrapping_mul(salt);
+            for &k in cases.iter().skip(t).step_by(threads) {
+                let seed = seed_of(k, salt);
                 let mut g = Rng(seed);
                 (0..5).for_each(|_| { g.next(); });
                 let turned = g.n(2) == 0;
@@ -135,7 +141,7 @@ fn fuzz(how: Fuzz, cases: u64, salt: u64) {
                         if s.project != before { notes.push(("FAILED COMMAND CHANGED THE PROJECT".into(), k)); }
                         let e = e.to_string();
                         // The router should have seen it before the last check did.
-                        if e.contains("was not laid") { notes.push(("caught by the last check".into(), k)); eprintln!("GATE {k} seed {seed:#x} {v} {e}"); }
+                        if e.contains("was not laid") { notes.push(("CAUGHT BY THE LAST CHECK".into(), k)); eprintln!("GATE {k} seed {seed:#x} {v} {e}"); }
                         if e.len() < 20 { notes.push((format!("SHORT ERROR {e}"), k)); }
                     }
                     Ok(r) => {
@@ -167,7 +173,7 @@ fn fuzz(how: Fuzz, cases: u64, salt: u64) {
     });
     let mut sum = std::collections::BTreeMap::<String, Vec<u64>>::new();
     out.into_iter().for_each(|(a, k)| sum.entry(a).or_default().push(k));
-    let seeds = |k: &[u64]| k.iter().take(8).map(|k| format!("{k} (seed {:#x})", 0x9E37_79B9_7F4A_7C15 ^ (k + 1).wrapping_mul(salt))).collect::<Vec<_>>().join(", ");
+    let seeds = |k: &[u64]| k.iter().take(8).map(|k| format!("{k} (seed {:#x})", seed_of(*k, salt))).collect::<Vec<_>>().join(", ");
     for (a, k) in &sum {
         eprintln!("FUZZ settings {settings} auto {auto} crowded {crowded}: {a}: {} {}", k.len(), seeds(k));
     }
@@ -177,22 +183,33 @@ fn fuzz(how: Fuzz, cases: u64, salt: u64) {
 
 #[test]
 fn random_pairs_with_the_same_settings_throughout() {
-    fuzz(Fuzz::default(), 400, 0x1234_5677);
+    fuzz(Fuzz::default(), 0..400, 0x1234_5677);
 }
 
 #[test]
 fn random_pairs_with_settings_changed_on_the_way() {
-    fuzz(Fuzz { settings: true, ..Default::default() }, 400, 0x7654_3211);
+    fuzz(Fuzz { settings: true, ..Default::default() }, 0..400, 0x7654_3211);
 }
 
 #[test]
 fn random_pairs_pushing_through_vias_of_other_sizes() {
-    fuzz(Fuzz { settings: true, crowded: true, auto: false }, 400, 0x3141_5927);
+    fuzz(Fuzz { settings: true, crowded: true, auto: false }, 0..400, 0x3141_5927);
 }
+
+/// Cases of longer runs where a pushed via came too near the hole of a new ground via, went over the
+/// edge of the board or came off copper that touched it, and only the last check saw it.
+#[test]
+fn random_pairs_where_a_pushed_via_went_wrong_before() {
+    fuzz(Fuzz::default(), FOUND, 0x2234_5679);
+    fuzz(Fuzz { settings: true, ..Default::default() }, FOUND, 0x8654_3213);
+    fuzz(Fuzz { settings: true, crowded: true, auto: false }, FOUND, 0x4141_5929);
+}
+
+const FOUND: [u64; 11] = [476, 1138, 1212, 1346, 1399, 1733, 1929, 2095, 2413, 2866, 2880];
 
 #[test]
 fn random_auto_pairs() {
-    fuzz(Fuzz { auto: true, ..Default::default() }, 200, 0x0BAD_CAFF);
+    fuzz(Fuzz { auto: true, ..Default::default() }, 0..200, 0x0BAD_CAFF);
 }
 
 /// The app's session against the command, with the cursor wandering between clicks.

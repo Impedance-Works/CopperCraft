@@ -295,6 +295,8 @@ pub struct InteractiveRoute {
     /// Fixed copper: layer, width when it was fixed, and the piece.
     fixed: Vec<(usize, Coord, Piece)>,
     vias: Vec<NewVia>,
+    /// Holes of the pair this route is part of, which are not on the board yet.
+    pair_holes: Vec<coppercraft_drc::world::Drill>,
     /// Pushes kept by `fix`.
     moved: Pushed,
     head: Head,
@@ -384,7 +386,7 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
     }
 
     pub fn net(&self) -> Option<NetId> {

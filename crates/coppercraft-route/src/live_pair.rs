@@ -310,6 +310,7 @@ impl InteractivePair {
     pub(crate) fn stand(&mut self, st: State) {
         self.r.moved = st.moved.clone();
         self.st = st;
+        self.r.pair_holes = self.own_holes();
     }
 
     /// Bring the engine underneath in line with the state, and forget the head.
@@ -318,6 +319,7 @@ impl InteractivePair {
         self.r.layer = run.layer;
         self.r.width = 2 * run.width + run.gap;
         self.r.moved = self.st.moved.clone();
+        self.r.pair_holes = self.own_holes();
         self.r.opts.corner = self.opts.corner;
         // What was placed or pushed since is in the way of new leads.
         self.cache.borrow_mut().clear();

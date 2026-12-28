@@ -252,11 +252,18 @@ impl InteractivePair {
             let kept = self.st.ground.len();
             let beside: Vec<_> = ground.iter().map(|&at| self.through(at)).collect();
             self.st.ground.extend(beside);
+            // Nor may a via pushed aside on the way there come too near one of their holes.
+            let w = &self.r.ix.world;
+            let nets = [self.pair.pos, self.pair.neg];
+            let mut holes = self.own_holes();
+            holes.extend([0, 1].map(|i| w.via_hole(ends[i], self.via.1, &self.via_infos[i], Some(nets[i]))));
+            self.r.pair_holes = holes;
             // The first places are the best, but none may use up what the others need.
             let before = self.r.ix.used.get();
             let head = self.plan(Goal::Ends(ends), self.press.min(PRESS / 3));
             self.press = self.press.saturating_sub(self.r.ix.used.get() - before);
             self.st.ground.truncate(kept);
+            self.r.pair_holes = self.own_holes();
             if head.reached {
                 self.undo.push(self.st.clone());
                 self.keep(head);
@@ -404,12 +411,11 @@ impl InteractivePair {
         let Some(f) = fields.first() else { return Ok(()) };
         let w = &self.r.ix.world;
         let hole = w.via_hole(at, self.via.1, f.info, f.net);
-        let clash = self.r.hole_clash(&hole, &self.st.moved).or_else(|| w.hole_clash(&hole, &self.own_holes()));
-        clash.map_or(Ok(()), |c| Err(format!("no room for a via here: {}", self.r.describe_clash(&c))))
+        self.r.hole_clash(&hole, &self.st.moved).map_or(Ok(()), |c| Err(format!("no room for a via here: {}", self.r.describe_clash(&c))))
     }
 
     /// The holes of the vias dropped so far, ground vias as well.
-    fn own_holes(&self) -> Vec<Drill> {
+    pub(crate) fn own_holes(&self) -> Vec<Drill> {
         let w = &self.r.ix.world;
         let [pos, neg] = &self.st.vias;
         let lists = [(pos, Some(self.pair.pos)), (neg, Some(self.pair.neg)), (&self.st.ground, self.ground_net())];
