@@ -2,16 +2,29 @@
 
 use super::board::{Grouped, Sides, grouped, net_of};
 use super::item::{Log, Writer, faced, object};
-use super::merge::{identified, place as place_at, points, points_but, ten, without};
+use super::merge::{identified, place as place_at, points, points_but, ten, with, without};
 use crate::models::Written;
 use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::norm_angle;
 use coppercraft_model::geom::{BoardPlacement, Point};
-use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer};
+use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer, Pad};
 use coppercraft_model::Param;
 use coppercraft_model::sch::PartType;
 use std::collections::{HashMap, HashSet};
+
+/// A bare hole with no copper round it.
+fn ringless(p: &Pad) -> bool {
+    p.hole.as_ref().is_some_and(|h| !h.plated && p.size.x <= h.slot.unwrap_or(h.diameter) && p.size.y <= h.diameter)
+}
+
+/// The pad `n` without its copper layers, where it has others. KiCad may have a hole with no ring on
+/// the mask alone, so the layers have to be told again when the hole gets a ring.
+fn uncoppered(n: Node) -> Node {
+    let Some(Node::List(v)) = n.find("layers") else { return n };
+    let rest: Vec<Node> = v.iter().filter(|l| !l.text().is_some_and(|l| l.ends_with(".Cu"))).cloned().collect();
+    if rest.len() < 2 { n } else { with(n, Node::List(rest)) }
+}
 
 /// The items of a part, both as it was and as it is now where the part was.
 struct OnPart<'a> {
@@ -26,7 +39,11 @@ impl Writer for OnPart<'_> {
         let frame = Frame::placed(self.place.xf());
         let (nodes, _) = footprint_items(&self.s.lm, &frame, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec());
         let nodes = self.s.ten(now, it, nodes);
-        if let Kind::Text(t) = &it.kind { nodes.into_iter().map(|n| faced(n, t)).collect() } else { nodes }
+        match &it.kind {
+            Kind::Text(t) => nodes.into_iter().map(|n| faced(n, t)).collect(),
+            Kind::Pad(p) if ringless(p) => nodes.into_iter().map(uncoppered).collect(),
+            _ => nodes,
+        }
     }
 
     fn links(&self, now: bool, it: &Item) -> (String, Vec<Layer>) {

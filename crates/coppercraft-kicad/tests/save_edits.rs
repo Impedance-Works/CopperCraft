@@ -10,7 +10,7 @@ use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::{Saved, save_into};
 use coppercraft_kicad::sexpr::{Doc, Ref};
 use coppercraft_model::geom::{Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, NetId, PadShape, RegionKind, TextFont};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, NetId, Pad, PadShape, RegionKind, TextFont};
 use coppercraft_model::{Param, Project};
 use small::uid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -428,6 +428,22 @@ fn a_pad_with_no_paste_that_grows() {
     c.inner(107).kind = new;
     let (_, text) = c.saved();
     assert_eq!(text.matches("\"F.Paste\"").count(), small::board().matches("\"F.Paste\"").count() - 1);
+}
+
+/// KiCad may have a bare hole on the mask alone, which would leave out the copper it is given here.
+#[test]
+fn a_bare_hole_that_gets_copper() {
+    let pad = "(pad \"\" np_thru_hole circle (at 0 3) (size 1 1) (drill 1) (layers \"*.Mask\") (uuid \"00000000-0000-4000-8000-000000000190\"))\n\t\t(pad \"1\" smd";
+    for (grown, layers) in [(100_000, "\"*.Cu\" \"*.Mask\""), (0, "\"*.Mask\"")] {
+        let mut c = Case::with("(pad \"1\" smd", pad);
+        let hole = c.inner(190);
+        hole.kind = match hole.kind.clone() {
+            Kind::Pad(p) => Kind::Pad(Pad { size: pt(p.size.x + grown, p.size.y + grown), at: p.at + pt(100_000, 0), ..p }),
+            k => k,
+        };
+        let (_, text) = c.saved();
+        assert!(text.lines().any(|l| l.contains("np_thru_hole") && l.contains(&format!("(layers {layers})"))), "{text}");
+    }
 }
 
 /// The drawn copper of a pad through the board is on every layer: more than one object for one here.
