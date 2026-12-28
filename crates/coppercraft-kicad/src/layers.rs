@@ -1,7 +1,8 @@
 //! Board layer naming: the model's layers to KiCad's.
 
-use coppercraft_model::pcb::{Board, Kind, Layer, StackKind};
-use std::collections::BTreeSet;
+use coppercraft_model::Id;
+use coppercraft_model::pcb::{Board, KeptOut, Kind, Layer, RegionKind, StackKind};
+use std::collections::{BTreeSet, HashMap};
 
 /// The copper stack of one board and the names its layers get.
 #[derive(Debug, Clone)]
@@ -11,6 +12,8 @@ pub struct LayerMap {
     /// Total copper layers KiCad is told about (even, at least two).
     pub total: usize,
     pub edge_free: bool,
+    /// Keepouts that keep out some kinds of copper only.
+    kept: HashMap<Id, Vec<KeptOut>>,
 }
 
 fn copper_of(b: &Board) -> Vec<Layer> {
@@ -63,6 +66,15 @@ fn item_layers(k: &Kind, f: &mut impl FnMut(Layer)) {
 }
 
 impl LayerMap {
+    /// The kinds of copper the region `id` keeps out: pours alone for a cutout.
+    pub fn kept_out(&self, id: Id, kind: RegionKind) -> &[KeptOut] {
+        const ALL: &[KeptOut] = &[KeptOut::Via, KeptOut::Track, KeptOut::Copper, KeptOut::SmdPad, KeptOut::ThroughPad];
+        match kind {
+            RegionKind::Cutout => &[KeptOut::Copper],
+            _ => self.kept.get(&id).map_or(ALL, Vec::as_slice),
+        }
+    }
+
     pub fn new(b: &Board) -> LayerMap {
         let layers = copper_of(b);
         let n = layers.len().max(2);
@@ -89,7 +101,8 @@ impl LayerMap {
             copper.push((Layer::Copper(1), "B.Cu".into(), false, None));
         }
         let edge_free = b.outline.is_empty() && b.cutouts.iter().all(|c| c.is_empty());
-        LayerMap { copper, total, edge_free }
+        let kept = b.keepout_kinds.iter().map(|k| (k.id, k.kinds.clone())).collect();
+        LayerMap { copper, total, edge_free, kept }
     }
 
     /// The KiCad names of all copper layers including padding inner layers, top to bottom, with

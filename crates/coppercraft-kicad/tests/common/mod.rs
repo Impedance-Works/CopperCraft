@@ -17,6 +17,21 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
+/// The project an example script makes, without the steps that write fab files.
+pub fn built(name: &str, script: &str) -> coppercraft_model::Project {
+    use serde_json::{Value, json};
+    let dir = temp_dir(name);
+    let mut steps: Vec<Value> = serde_json::from_str::<Vec<Value>>(script).unwrap();
+    steps.retain(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run")) && !s["command"].as_str().unwrap().starts_with("export."));
+    for s in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+        s["params"]["path"] = json!(dir.join(format!("{name}.ccprj")));
+    }
+    let mut s = coppercraft_engine::session();
+    s.run_script(&Value::Array(steps)).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    s.project
+}
+
 pub fn kicad_cli() -> Option<PathBuf> {
     for c in ["kicad-cli", "/opt/homebrew/bin/kicad-cli", "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"] {
         if Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {

@@ -3,6 +3,7 @@
 use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
 use crate::slit::bridged;
+use crate::tidy;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
@@ -11,7 +12,7 @@ use coppercraft_model::{Id, param};
 use coppercraft_pour::{Holed, Rings};
 use coppercraft_shapes::{Copper, PadOn, Place, slot_length};
 use coppercraft_model::pcb::{
-    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via, ViaProtection,
+    Board, Component, Edge, Expansion, Footprint, Item, KeptOut, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via, ViaProtection,
 };
 use std::collections::HashMap;
 
@@ -97,7 +98,8 @@ fn pad_layers(lm: &LayerMap, pad: &Pad, flip: bool, copper: Vec<String>) -> (&'s
             _ => return ("smd", vec![on]),
         };
         let mask = (!covered(side)).then(|| mask.into());
-        ("smd", [on].into_iter().chain(mask).chain([paste.into()]).collect())
+        let paste = (!tidy::no_paste(pad)).then(|| paste.into());
+        ("smd", [on].into_iter().chain(mask).chain(paste).collect())
     }
 }
 
@@ -170,7 +172,7 @@ fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_n
     if let Some(m) = pad.expansion.mask {
         n = n.child(node("solder_mask_margin").num(mm(m)));
     }
-    if let Some(m) = pad.expansion.paste {
+    if let Some(m) = pad.expansion.paste.filter(|_| kind != "smd" || !tidy::no_paste(pad)) {
         n = n.child(node("solder_paste_margin").num(mm(m)));
     }
     n = n.child(node("uuid").str(&uuid(seed)));
@@ -293,12 +295,14 @@ pub fn footprint_items(
     let mut out = vec![];
     let mut has_hole = false;
     let items = drawn(lm, items);
+    let open = tidy::open_courtyard(&items);
     for (i, it) in items.iter().enumerate() {
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
+        let drawn_on = |l: Layer| if open.contains(&i) { lm.name(l, fl).replace("CrtYd", "Fab") } else { lm.name(l, fl) };
         match &it.kind {
-            Kind::Track { layer, a, b, width } => out.push(line_node("fp", &|p| frame.pt(p), [*a, *b], *width, &lm.name(*layer, fl), &s)),
-            Kind::Arc { layer, arc, width } => out.push(arc_node("fp", &|p| frame.pt(p), arc, *width, &lm.name(*layer, fl), &s)),
+            Kind::Track { layer, a, b, width } => out.push(line_node("fp", &|p| frame.pt(p), [*a, *b], *width, &drawn_on(*layer), &s)),
+            Kind::Arc { layer, arc, width } => out.push(arc_node("fp", &|p| frame.pt(p), arc, *width, &drawn_on(*layer), &s)),
             Kind::Pad(p) => {
                 has_hole |= p.hole.is_some();
                 out.push(pad_node(lm, frame, nets, p, it.net, &s, &removed(p)));
@@ -317,7 +321,7 @@ pub fn footprint_items(
                 // board coordinates, unlike the footprint's graphics and pads.
                 RegionKind::Cutout | RegionKind::KeepOut => {
                     let o: Vec<Point> = polygon.outline.iter().map(|&p| frame.place.apply(p)).collect();
-                    out.push(keepout_zone(lm, *layer, fl, &o, *kind == RegionKind::Cutout, &s));
+                    out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), &s));
                 }
                 RegionKind::Copper | RegionKind::Teardrop => {
                     let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
@@ -570,13 +574,17 @@ fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, bi: usize
     let name = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "MountingHole" } else { "Pad" };
     let (x, y) = frame_pt(pad.at);
     node("footprint")
-        .str(&format!("Coppercraft:{name}"))
+        // No library: its one pad is all there is of it.
+        .str(name)
         .child(node("layer").str("F.Cu"))
         .child(node("uuid").str(&uuid(&seed)))
         .child(at_angle(x, y, 0.0))
         .child(field("Reference", &format!("H{}", i + 1), "F.SilkS", true, &format!("{seed}/ref"), false))
         .child(field("Value", name, "F.Fab", true, &format!("{seed}/val"), false))
-        .child(node("attr").atom("exclude_from_pos_files").atom("exclude_from_bom"))
+        // KiCad adds these when it saves a footprint without them.
+        .child(field("Datasheet", "", "F.Fab", true, &format!("{seed}/ds"), false))
+        .child(field("Description", "", "F.Fab", true, &format!("{seed}/desc"), false))
+        .child(node("attr").atom("board_only").atom("exclude_from_pos_files").atom("exclude_from_bom"))
         .child(pad_node(lm, &frame, Some(nets), &local, net, &seed, removed))
         .child(node("embedded_fonts").atom("no"))
 }
@@ -585,17 +593,13 @@ fn frame_pt(p: Point) -> (f64, f64) {
     (mm(p.x), -mm(p.y))
 }
 
-/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`: `pour_only`
-/// keeps out pours and nothing else (a polygon cutout), as the rules here do.
-fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour_only: bool, seed: &str) -> Node {
+/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`, that
+/// keeps out the kinds of copper in `kept`. Parts may sit over it, as they may here.
+fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], kept: &[KeptOut], seed: &str) -> Node {
     let o: Vec<_> = outline.iter().map(|&p| frame_pt(p)).collect();
     let (l, layers_all) = (lm.name(layer, flip), !layer.is_copper() || layer == Layer::MultiLayer);
-    let allow = |a: &str, v: &str| node(a).atom(v);
-    let (tracks, vias, pads, pour, fps) = if pour_only {
-        ("allowed", "allowed", "allowed", "not_allowed", "allowed")
-    } else {
-        ("not_allowed", "not_allowed", "not_allowed", "not_allowed", "not_allowed")
-    };
+    // KiCad has one setting for both kinds of pad.
+    let allow = |a: &str, of: &[KeptOut]| node(a).atom(if of.iter().any(|k| kept.contains(k)) { "not_allowed" } else { "allowed" });
     let mut z = node("zone").child(node("net").int(0)).child(node("net_name").str(""));
     z = if layers_all {
         let mut ln = node("layers");
@@ -614,11 +618,11 @@ fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour
         .child(node("filled_areas_thickness").atom("no"))
         .child(
             node("keepout")
-                .child(allow("tracks", tracks))
-                .child(allow("vias", vias))
-                .child(allow("pads", pads))
-                .child(allow("copperpour", pour))
-                .child(allow("footprints", fps)),
+                .child(allow("tracks", &[KeptOut::Track]))
+                .child(allow("vias", &[KeptOut::Via]))
+                .child(allow("pads", &[KeptOut::SmdPad, KeptOut::ThroughPad]))
+                .child(allow("copperpour", &[KeptOut::Copper]))
+                .child(allow("footprints", &[])),
         )
         .child(node("fill").child(node("thermal_gap").num(0.5)).child(node("thermal_bridge_width").num(0.5)))
         .child(node("polygon").child(pts(&o)))
@@ -632,7 +636,7 @@ fn edge_nodes(edges: &[Edge], seed: &str) -> Vec<Node> {
             Edge::Arc { arc } => arc_node("gr", &frame_pt, arc, 50_000, "Edge.Cuts", &s),
         }
     };
-    edges.iter().enumerate().map(node).collect()
+    tidy::joined_edges(edges).iter().enumerate().map(node).collect()
 }
 
 /// Everything the board writer needs about the footprint library.
@@ -700,6 +704,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
     for (k, cut) in b.cutouts.iter().enumerate() {
         n = n.children(edge_nodes(cut, &format!("pcb/{bi}/cut/{k}")));
     }
+    let mut corners = tidy::Corners::of(b);
     for (i, it) in drawn(&lm, &b.items).iter().enumerate() {
         let s = format!("pcb/{bi}/i/{i}");
         let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
@@ -734,6 +739,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
                 };
                 for (k, a) in arcs.iter().enumerate() {
                     let [st, m, e] = tx(a);
+                    let [st, e] = corners.ends(st, e);
                     n = n.child(
                         node("arc")
                             .child(xyn("start", frame_pt(st)))
@@ -780,8 +786,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
                         n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
                     }
-                    RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, true, &s)),
-                    RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, false, &s)),
+                    RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, lm.kept_out(it.id, RegionKind::Cutout), &s)),
+                    RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, lm.kept_out(it.id, RegionKind::KeepOut), &s)),
                     RegionKind::BoardCutout => {
                         let mut closed = p.clone();
                         if let Some(&f) = p.first() {

@@ -23,6 +23,7 @@ mod pro;
 mod sch;
 mod slit;
 mod symbols;
+mod tidy;
 mod util;
 pub mod wks;
 
@@ -139,7 +140,7 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], names: &HashMap<
 pub fn kicad_net_names(project: &Project) -> HashMap<String, String> {
     let project = &*coppercraft_connect::spelling::one_way(project);
     let project = &*coppercraft_connect::top::under(project);
-    Sheets::draw(project, "project", "project", &HashMap::new()).names
+    Sheets::draw(project, "project", "project", &HashMap::new(), &HashMap::new()).names
 }
 
 /// The sheets of a project as they are written.
@@ -156,7 +157,7 @@ struct Sheets<'a> {
 }
 
 impl<'a> Sheets<'a> {
-    fn draw(project: &'a Project, name: &str, nick: &str, fp_names: &HashMap<String, String>) -> Sheets<'a> {
+    fn draw(project: &'a Project, name: &str, nick: &str, fp_names: &HashMap<String, String>, fp_parts: &HashMap<(String, String), String>) -> Sheets<'a> {
         let plan = sch::plan(project, name);
         let nets = coppercraft_connect::netlist_of(&plan.design);
         let entangled = labels::entangled(&plan.design, &nets);
@@ -173,6 +174,7 @@ impl<'a> Sheets<'a> {
             fp_nick: nick,
             symlib: &mut symlib,
             fp_names,
+            fp_parts,
             plan: &plan,
             pwr_count: &mut pwr,
             paths: &mut paths,
@@ -214,6 +216,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let mut fp_names = Unique::default();
     let mut fp_by_key: HashMap<String, String> = HashMap::new();
     let mut fp_by_name: HashMap<String, String> = HashMap::new();
+    // By a board part's unique id and designator, and the footprint name it has, in lower case.
+    let mut fp_by_part: HashMap<(String, String), String> = HashMap::new();
     let pretty = dir.join(format!("{stem}.pretty"));
     std::fs::create_dir_all(&pretty).map_err(|e| io(&pretty, e))?;
     let rings: Vec<_> = project.boards.iter().map(|b| coppercraft_pour::rings_on_planes(b)).collect();
@@ -222,7 +226,13 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         for c in &b.components {
             let removed = |p: &Pad| pcb::no_pad(b, rings, c.id, p.at, Some(&p.name));
             let key = fp_key(&c.footprint, &removed);
-            if fp_by_key.contains_key(&key) {
+            let mut used = |unique: &String| {
+                for part in [&c.unique_id, &c.designator].into_iter().filter(|p| !p.is_empty()) {
+                    fp_by_part.entry((part.clone(), c.footprint.name.to_lowercase())).or_insert_with(|| unique.clone());
+                }
+            };
+            if let Some(unique) = fp_by_key.get(&key) {
+                used(unique);
                 continue;
             }
             let base = if c.footprint.name.is_empty() { "Footprint" } else { &c.footprint.name };
@@ -231,12 +241,13 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
             write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique, &models, &removed).to_text())?;
             files.footprints.push(path);
             fp_by_name.entry(c.footprint.name.clone()).or_insert_with(|| unique.clone());
+            used(&unique);
             fp_by_key.insert(key, unique);
         }
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name);
+    let Sheets { plan, files: outputs, symlib, paths, refs, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;

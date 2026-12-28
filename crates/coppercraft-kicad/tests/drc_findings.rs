@@ -1,0 +1,179 @@
+//! What KiCad's design check found on written boards that was the writer's doing. Each test reads
+//! the written text, and has kicad-cli check the board where it is installed.
+
+mod common;
+use common::*;
+use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, mm, pt};
+use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, KeepOutKinds, KeptOut, Layer, Net, NetId, Pad, PadShape, RegionKind};
+use coppercraft_model::sch::{self, Sheet};
+use coppercraft_model::{Id, Project};
+
+fn item(id: u64, kind: pcb::Kind) -> pcb::Item {
+    pcb::Item { id: Id(id), origin: None, net: None, kind }
+}
+
+fn line(layer: Layer, a: Point, b: Point) -> pcb::Item {
+    item(0, pcb::Kind::Track { layer, a, b, width: mm(0.1) })
+}
+
+fn pad(layer: Layer, size: f64) -> Pad {
+    Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Rect, size: pt(mm(size), mm(size)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }
+}
+
+fn part(designator: &str, at: Point, items: Vec<pcb::Item>) -> pcb::Component {
+    pcb::Component {
+        part: Default::default(),
+        id: Id(10),
+        origin: None,
+        designator: designator.into(),
+        placement: BoardPlacement::from_xf(Placement { at, rotation: 0.0, mirror: false }),
+        footprint: Footprint { name: "R_0805".into(), description: String::new(), items, bodies: vec![] },
+        params: vec![],
+        unique_id: format!("uid-{designator}"),
+        locked: false,
+    }
+}
+
+fn square(a: Point, side: f64) -> [Point; 4] {
+    [a, pt(a.x + mm(side), a.y), pt(a.x + mm(side), a.y + mm(side)), pt(a.x, a.y + mm(side))]
+}
+
+fn outline(corners: &[Point]) -> Vec<Edge> {
+    (0..corners.len()).map(|i| Edge::Line { a: corners[i], b: corners[(i + 1) % corners.len()] }).collect()
+}
+
+fn project(components: Vec<pcb::Component>, items: Vec<pcb::Item>) -> Project {
+    let mut p = Project::new("demo");
+    let components = components.into_iter().map(Into::into).collect();
+    let items = items.into_iter().map(Into::into).collect();
+    p.boards = vec![Board { id: Id(1), outline: outline(&square(pt(0, 0), 50.0)), components, items, ..Default::default() }.into()];
+    p
+}
+
+/// The written board's text and what KiCad finds on it (none where it is not installed).
+fn checked(p: &Project, tag: &str) -> (String, Vec<String>) {
+    let dir = temp_dir(tag);
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let found = kicad_cli().map(|cli| {
+        let report = dir.join("drc.json");
+        let o = run(&cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+        let json = std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{}", out_text(&o)));
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        ["violations", "unconnected_items"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
+    });
+    std::fs::remove_dir_all(&dir).ok();
+    (text, found.unwrap_or_default())
+}
+
+#[test]
+fn courtyard_lines_that_close_no_loop_are_drawn_on_fab() {
+    let c = square(pt(mm(-2.0), mm(-2.0)), 4.0);
+    let mut items: Vec<_> = (0..4).map(|i| line(Layer::COURTYARD, c[i], c[(i + 1) % 4])).collect();
+    items.push(line(Layer::COURTYARD, pt(mm(-0.5), 0), pt(mm(0.5), 0)));
+    items.push(line(Layer::COURTYARD, pt(0, mm(-0.5)), pt(0, mm(0.5))));
+    let (text, found) = checked(&project(vec![part("R1", pt(mm(20.0), mm(20.0)), items)], vec![]), "courtyard");
+    assert_eq!((text.matches("\"F.CrtYd\"").count() - 1, text.matches("\"F.Fab\"").count()), (4, 6), "less the layer table; with it, three fields and the crosshair");
+    assert!(!found.iter().any(|t| t == "malformed_courtyard"), "{found:?}");
+}
+
+#[test]
+fn a_keepout_writes_only_what_it_keeps_out() {
+    let area = |id| item(id, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(square(pt(mm(10.0), mm(10.0)), 5.0).to_vec()), kind: RegionKind::KeepOut });
+    let track = line(Layer::Copper(0), pt(mm(11.0), mm(12.0)), pt(mm(14.0), mm(12.0)));
+    let mut p = project(vec![], vec![area(7), track]);
+    p.boards[0].keepout_kinds = vec![KeepOutKinds { id: Id(7), kinds: vec![KeptOut::Via] }];
+    let (text, found) = checked(&p, "kinds");
+    for flag in ["(vias not_allowed)", "(tracks allowed)", "(pads allowed)", "(copperpour allowed)", "(footprints allowed)"] {
+        assert!(text.contains(flag), "{flag}");
+    }
+    assert!(!found.iter().any(|t| t == "items_not_allowed"), "{found:?}");
+    // A keepout for all copper still lets parts sit over it, as it does here.
+    p.boards[0].keepout_kinds.clear();
+    let (text, _) = checked(&p, "all-copper");
+    assert!(text.contains("(tracks not_allowed)") && text.contains("(footprints allowed)"));
+}
+
+#[test]
+fn a_paste_margin_that_leaves_no_paste_takes_the_pad_off_the_paste_layer() {
+    let mut none = pad(Layer::Copper(0), 1.0);
+    none.expansion.paste = Some(mm(-0.5));
+    let (text, found) = checked(&project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![item(0, pcb::Kind::Pad(none))])], vec![]), "paste");
+    assert!(!text.contains("(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")") && !text.contains("solder_paste_margin"), "{text}");
+    assert!(!found.iter().any(|t| t == "padstack"), "{found:?}");
+}
+
+#[test]
+fn edges_too_short_to_cut_are_left_out_of_the_outline() {
+    let mut corners = square(pt(0, 0), 50.0).to_vec();
+    corners.insert(1, pt(mm(50.0) - 3, 0));
+    let mut p = project(vec![], vec![]);
+    p.boards[0].outline = outline(&corners);
+    let (text, found) = checked(&p, "edges");
+    assert_eq!(text.matches("\"Edge.Cuts\"").count() - 1, 4, "{text}");
+    assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
+}
+
+#[test]
+fn a_pad_on_its_own_needs_no_library_and_no_schematic_part() {
+    let mut hole = pad(Layer::MultiLayer, 3.0);
+    hole.hole = Some(Hole { diameter: mm(3.0), slot: None, plated: false });
+    hole.shape = PadShape::Round;
+    let mut free = item(3, pcb::Kind::Pad(hole));
+    free.id = Id(3);
+    let mut p = project(vec![], vec![free]);
+    p.boards[0].outline = outline(&square(pt(mm(-10.0), mm(-10.0)), 30.0));
+    let (text, found) = checked(&p, "freepad");
+    assert!(text.contains("(footprint \"MountingHole\"") && text.contains("board_only"), "{text}");
+    assert!(!found.iter().any(|t| t == "lib_footprint_issues"), "{found:?}");
+}
+
+#[test]
+fn a_symbol_names_the_library_footprint_its_board_part_uses() {
+    let copper = |size| vec![item(0, pcb::Kind::Pad(pad(Layer::Copper(0), size)))];
+    let parts = vec![part("R1", pt(mm(10.0), mm(10.0)), copper(1.0)), part("R2", pt(mm(20.0), mm(10.0)), copper(1.5))];
+    let mut p = project(parts, vec![]);
+    // A symbol's footprint name may differ from the board's in case.
+    let symbol = |id, d: &str, x| {
+        let c = resistor(d, "1k", pt(mm(x), mm(100.0)), &format!("uid-{d}"));
+        sch_item(id, sch::Component { footprints: vec!["r_0805".into()], ..c })
+    };
+    let items = vec![symbol(1, "R1", 100.0).into(), symbol(2, "R2", 150.0).into()];
+    p.sheets = vec![Sheet { id: Id(2), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items, ..Default::default() }.into()];
+    let dir = temp_dir("fpnames");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let sheets: String = files.schematics.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    for name in ["demo:R_0805", "demo:R_0805_2"] {
+        assert!(board.contains(&format!("(footprint \"{name}\"")), "{name} on the board: {:?}", files.footprints);
+        assert!(sheets.contains(&format!("\"{name}\"")), "{name} on the sheet");
+    }
+}
+
+fn sch_item(id: u64, c: sch::Component) -> sch::Item {
+    common::item(id, sch::Kind::Component(c))
+}
+
+/// An arc's ends are worked out from its centre and angles, a few nanometres from the tracks it
+/// was drawn between. KiCad takes ends that are not the same point as not joined.
+#[test]
+fn an_arcs_ends_are_the_very_points_its_neighbours_end_on() {
+    let arc = |from: f64, to: f64| Arc::from_angles(pt(mm(20.0), mm(20.0)), mm(5.0), from, to);
+    let (first, second) = (arc(0.0, 37.0), arc(37.0, 90.0));
+    let near = |p: Point, by: i64| pt(p.x + by, p.y - by);
+    let end = near(second.end_point(), 30);
+    let track = |a, b| pcb::Item { net: Some(NetId(0)), ..line(Layer::Copper(0), a, b) };
+    let bend = |arc| pcb::Item { net: Some(NetId(0)), ..item(0, pcb::Kind::Arc { layer: Layer::Copper(0), arc, width: mm(0.1) }) };
+    let start = near(first.start_point(), -3);
+    let joined = Arc { radius: second.radius + 3, ..second };
+    let mut p = project(vec![], vec![track(pt(mm(25.0), mm(10.0)), start), bend(first), bend(joined), track(end, pt(mm(10.0), mm(25.0)))]);
+    p.boards[0].nets = vec![Net { name: "SIG".into() }];
+    let (text, found) = checked(&p, "arcends");
+    let at = |p: Point| format!("{} {}", coppercraft_model::geom::to_mm(p.x), -coppercraft_model::geom::to_mm(p.y));
+    for shared in [start, first.end_point(), end] {
+        assert_eq!(text.matches(&at(shared)).count(), 2, "{} in {text}", at(shared));
+    }
+    // The two outer tracks' far ends are the only loose ones.
+    assert!(!found.iter().any(|t| t == "unconnected_items") && found.iter().filter(|t| *t == "track_dangling").count() <= 2, "{found:?}");
+}
