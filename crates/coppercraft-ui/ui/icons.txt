@@ -36,6 +36,7 @@ align-bottom    T$align-right
 align-centre-y  T$align-centre-x
 distribute-y    T$distribute-x
 align-grid      *R 5,5 12,12; l 5,2.5 5,17.5; l 15,2.5 15,17.5; l 2.5,5 17.5,5; l 2.5,15 17.5,15
+tidy-silk       r 3,12 9,17.5; l 7,12 7,9 9,7; *r 9,2.5 17.5,8; *l 11.5,5.25 15,5.25
 # Wires, nets and power
 wire            *l 4,14.5 8.5,14.5 10,13 10,7 11.5,5.5 16,5.5; o 3.5,14.5 1.5; o 16.5,5.5 1.5
 bus             R 2,13.5 18,16.5; *l 6,13 6,4; *l 14,13 14,4

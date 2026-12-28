@@ -1,0 +1,83 @@
+//! The first moments of Home: the logo draws itself in the middle of a dark window, the name
+//! appears, and both go to their place at the top left while the page comes up. Any click or key
+//! ends it. `COPPERCRAFT_HOME_AT=<seconds>` stops the clock there, for pictures of it.
+
+use super::*;
+use egui::Painter;
+use egui::emath::easing::{cubic_in_out, cubic_out};
+
+/// Seconds until the logo starts to its place, and until it is there.
+const DOCK: [f32; 2] = [1.38, 2.3];
+/// When the page behind starts to show, and with it the film of the new board.
+pub(super) const SHOWS: f32 = 1.4;
+/// When the words and buttons start to come up.
+const WORDS: f32 = 2.05;
+/// The logo and the name in their place.
+pub(super) const MARK: f32 = 44.0;
+const NAME: Vec2 = vec2(151.0, 21.0);
+const VEIL: Color32 = Color32::from_rgb(9, 12, 18);
+/// The mark on its 96 by 96 tile: the C, and its two cuts.
+const C: [(f32, f32); 10] = [(22.0, 4.0), (50.0, 4.0), (40.0, 20.0), (29.0, 20.0), (20.0, 32.0), (29.0, 44.0), (40.0, 44.0), (50.0, 60.0), (22.0, 60.0), (2.0, 32.0)];
+const CUTS: [[(f32, f32); 4]; 2] = [[(54.0, 4.0), (72.0, 4.0), (62.0, 20.0), (44.0, 20.0)], [(44.0, 44.0), (62.0, 44.0), (72.0, 60.0), (54.0, 60.0)]];
+
+pub(super) enum Launch {
+    /// Everything is in its place.
+    Over,
+    /// Wanted, once no window is over Home.
+    Wanted,
+    /// Since this moment of the clock.
+    Since(f64),
+}
+
+/// How far something is that begins at `from` and takes `long`, from 0 to 1.
+pub(super) fn during(age: f32, from: f32, long: f32) -> f32 {
+    ((age - from) / long).clamp(0.0, 1.0)
+}
+
+/// How far up something of the page is, that comes `delay` after the first.
+pub(super) fn risen(age: f32, delay: f32) -> f32 {
+    cubic_out(during(age, WORDS + delay, 0.7))
+}
+
+/// The moment `COPPERCRAFT_HOME_AT` stops the clock at.
+pub(super) fn stopped() -> Option<f64> {
+    std::env::var("COPPERCRAFT_HOME_AT").ok()?.parse().ok()
+}
+
+pub(super) struct Brand {
+    logo: TextureHandle,
+    name: TextureHandle,
+}
+
+impl Brand {
+    pub fn load(ctx: &egui::Context) -> Self {
+        let logo = include_bytes!("../../../assets/brand/png/logo-256.png");
+        Self { logo: crate::splash::texture(ctx, "home-logo", logo), name: crate::splash::texture(ctx, "home-name", crate::splash::NAME) }
+    }
+
+    /// The logo and the name `age` seconds in, over `area`, going to `place`.
+    pub fn paint(&self, p: &Painter, area: Rect, place: Pos2, age: f32) {
+        let whole = vec2(MARK + 13.0 + NAME.x, MARK);
+        if age < DOCK[1] {
+            p.rect_filled(area, 0.0, VEIL.gamma_multiply(1.0 - during(age, SHOWS, DOCK[1] - SHOWS)));
+        }
+        let docked = cubic_in_out(during(age, DOCK[0], DOCK[1] - DOCK[0]));
+        let large = (area.width() * 0.7 / whole.x).min(3.3);
+        let scale = egui::lerp(large..=1.0, docked);
+        let at = (area.center() - whole * large / 2.0).lerp(place, docked);
+        let tile = Rect::from_min_size(at, Vec2::splat(MARK * scale));
+        let filled = during(age, 0.8, 0.45);
+        if filled < 1.0 {
+            let drawn = cubic_in_out(during(age, 0.0, 1.05));
+            for shape in [&C[..], &CUTS[0], &CUTS[1]] {
+                let point = |(x, y): &(f32, f32)| tile.min + vec2(x + 11.0, y + 16.0) * (tile.width() / 96.0);
+                let line: Vec<Pos2> = shape.iter().chain(&shape[..1]).map(point).collect();
+                p.line(trace::part(&line, drawn), Stroke::new(0.9 * scale, hero::ACCENT));
+            }
+        }
+        p.image(self.logo.id(), tile, stage::WHOLE, Color32::WHITE.gamma_multiply(filled));
+        let shown = cubic_out(during(age, 0.75, 0.5));
+        let name = Rect::from_min_size(pos2(tile.right() + 13.0 * scale, tile.center().y - NAME.y * scale / 2.0), NAME * scale * vec2(shown, 1.0));
+        p.image(self.name.id(), name, Rect::from_min_max(Pos2::ZERO, pos2(shown, 1.0)), hero::TEXT);
+    }
+}

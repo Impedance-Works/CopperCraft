@@ -528,3 +528,29 @@ fn a_kicad_part_that_names_no_model_has_no_invented_body() {
     board.components[u1].footprint.bodies.push(pcb::Body { file: "gone.step".into(), ..pcb::Body::for_model(vec![], None) });
     assert!(shown(&board) > 0, "a model that is missing leaves a body in its place");
 }
+
+#[test]
+fn a_studio_picture_shows_the_board_its_tracks_and_its_chip() {
+    use crate::studio::{Shot, take};
+    let b = usb_board();
+    let scene = build(&b, &NoModels);
+    let small = |s: Shot| Shot { width: 240, height: 150, rays: 4, ..s };
+    let stage = take(&scene, &b, &small(Shot::STAGE)).unwrap();
+    let at = |p: &crate::studio::Picture, x: f32, y: f32| {
+        let i = ((y * p.height as f32) as usize * p.width + (x * p.width as f32) as usize) * 4;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+    };
+    let table = at(&stage, 0.05, 0.9);
+    assert!(table[3] == 255 && table[1] < 110, "a dark table reaches the corner: {table:?}");
+    let (x, y) = stage.chip;
+    assert!((0.29..0.95).contains(&x) && (0.1..0.7).contains(&y), "the chip is on the board: {x} {y}");
+    let lit = stage.tracks.iter().filter(|t| **t > 100).count();
+    assert!(lit > 20 && lit < stage.tracks.len() / 20, "{lit} pixels are tracks");
+    assert!(stage.tracks[..240 * 10].iter().all(|t| *t == 0), "no tracks on the table");
+
+    let card = take(&scene, &b, &small(Shot::CARD)).unwrap();
+    assert_eq!(at(&card, 0.01, 0.01)[3], 0, "clear around the board");
+    let green = at(&card, 0.42, 0.45);
+    assert!(green[3] == 255 && green[1] > green[0], "solid where the board is: {green:?}");
+    assert!(take(&assembled(vec![], vec![], 1.6, 0, 0, 0), &b, &Shot::CARD).is_none(), "nothing to show");
+}

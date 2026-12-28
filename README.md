@@ -160,6 +160,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 |---|---|
 | `apps/coppercraft` | Desktop app |
 | `apps/coppercraft-cli` | Command line |
+| `coppercraft-ui` | Controls and looks the app's windows and panels share: popups, rows, icons |
 | `coppercraft-view` | Sheets and boards drawn with egui, and what is under the pointer |
 | `coppercraft-engine` | The session: every change is an undoable command |
 | `coppercraft-engine-core` | What a command is written against: the session, its history and the command type |
@@ -191,7 +192,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 
 ## Licence
 
-CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence.
+CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence. A changed version also needs [its own name and logo](TRADEMARKS.md).
 
 ## Credits
 
