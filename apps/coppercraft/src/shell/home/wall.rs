@@ -1,5 +1,5 @@
-//! Home once there are projects: a picture of each, pinned ones first, a search box, the ways to
-//! begin in the header and the examples below.
+//! Below the first window of Home once there are projects: a picture of each, pinned ones first,
+//! and the examples.
 
 use super::*;
 use super::super::export_window::tilde;
@@ -16,12 +16,32 @@ fn columns(width: f32, n: usize) -> usize {
 
 /// One project as a card says it.
 pub(super) struct Project {
-    path: PathBuf,
-    name: String,
-    folder: String,
-    when: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub folder: String,
+    pub when: String,
     pinned: bool,
-    open: bool,
+    pub open: bool,
+}
+
+impl Project {
+    pub fn path_shown(&self) -> String {
+        shown(&self.path)
+    }
+}
+
+/// The menu of a project, under the right mouse button.
+pub(super) fn project_menu(resp: &egui::Response, p: &Project) -> Option<Act> {
+    let mut act = None;
+    resp.context_menu(|ui| {
+        if ui.button(if p.pinned { "Unpin" } else { "Pin" }).clicked() {
+            act = Some(Act::Pin(p.path.clone()));
+        }
+        if ui.button("Remove from List").clicked() {
+            act = Some(Act::Forget(p.path.clone()));
+        }
+    });
+    act
 }
 
 /// `path` as a card says it.
@@ -49,17 +69,11 @@ impl Shell {
     }
 
     pub(super) fn home_wall(&mut self, ui: &mut Ui) -> Option<Act> {
-        let paths = self.home.recent.clone();
-        self.home.pictures.frame(ui.ctx(), &paths);
-        self.home.forget_temporary();
         let mut act = None;
         let full = ui.available_width();
         let (margin, gap) = margins(full);
         let width = full - 2.0 * margin;
-        ui.add_space(12.0);
-        self.home_header(ui, margin, width, &mut act);
-        ui.add_space(14.0);
-        self.home_error(ui, margin);
+        ui.add_space(24.0);
         let side = side_width(full);
         let left = side.map_or(width, |s| width - gap - s);
         ui.horizontal_top(|ui| {
@@ -79,66 +93,6 @@ impl Shell {
         }
         ui.add_space(24.0);
         act
-    }
-
-    /// "Projects", the search box and the ways to begin, on one line when they fit.
-    fn home_header(&mut self, ui: &mut Ui, margin: f32, width: f32, act: &mut Option<Act>) {
-        let t = Tokens::get();
-        let buttons: f32 = STARTS.iter().map(|s| start_width(ui, s) + 10.0).sum::<f32>() - 10.0;
-        let search = if width < 1350.0 { 270.0 } else { 400.0 };
-        let one_line = 160.0 + search + buttons <= width;
-        let id = egui::Id::unique("home-search");
-        // "/" goes to the search box, unless something is being typed.
-        // Not while a window or a menu is over Home.
-        let covered = ui.ctx().memory(|m| m.areas().visible_layer_ids().iter().any(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground)));
-        if !covered && !ui.ctx().egui_wants_keyboard_input() {
-            let slash = |e: &egui::Event| matches!(e, egui::Event::Text(s) if s == "/");
-            if ui.input(|i| i.events.iter().any(slash)) {
-                ui.input_mut(|i| i.events.retain(|e| !slash(e)));
-                ui.ctx().memory_mut(|m| m.request_focus(id));
-            }
-        }
-        let mut starts = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            for (i, s) in STARTS.iter().enumerate() {
-                if start_button(ui, s, i == 0) {
-                    *act = Some((s.act)());
-                }
-            }
-        };
-        ui.horizontal(|ui| {
-            ui.set_min_height(36.0);
-            ui.add_space(margin);
-            ui.label(RichText::new("Projects").font(title_font(ui, 26.0)).color(t.text));
-            ui.add_space(14.0);
-            let field = egui::TextEdit::singleline(&mut self.home.search).id(id).hint_text("Search name or folder").align(Align2::LEFT_CENTER).min_size(vec2(search, 36.0)).desired_width(search - 72.0).margin(egui::Margin { left: 36, right: 36, top: 8, bottom: 8 });
-            let resp = ui.add(field);
-            let edge = if resp.has_focus() { t.accent } else { t.file_border };
-            ui.painter().rect_stroke(resp.rect, 6.0, Stroke::new(1.0, edge), StrokeKind::Inside);
-            paint_glyph(ui.painter(), Rect::from_center_size(pos2(resp.rect.left() + 20.0, resp.rect.center().y), Vec2::splat(18.0)), "find", t.file_dim);
-            resp.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search name or folder"));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.home.search.clear();
-            }
-            if self.home.search.is_empty() && !resp.has_focus() {
-                let cap = Rect::from_center_size(pos2(resp.rect.right() - 22.0, resp.rect.center().y), vec2(20.0, 18.0));
-                ui.painter().rect_stroke(cap, 4.0, Stroke::new(1.0, t.file_border), StrokeKind::Inside);
-                ui.painter().text(cap.center(), Align2::CENTER_CENTER, "/", FontId::monospace(12.0), t.file_dim);
-            }
-            if one_line {
-                ui.add_space((ui.available_width() - margin - buttons).max(0.0));
-                starts(ui);
-            }
-        });
-        if !one_line {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(margin);
-                column(ui, width, |ui| {
-                    ui.horizontal_wrapped(|ui| starts(ui));
-                });
-            });
-        }
     }
 
     /// The project cards, then the examples.
@@ -218,7 +172,7 @@ impl Shell {
         let well = egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
         ui.painter().rect_filled(pic, well, if missing { t.file_background } else { shade(&t) });
         match seen.and_then(|c| c.texture.as_ref().map(|x| (x, c.cutout))).filter(|_| !missing) {
-            Some((tex, true)) => contain(ui, tex, pic.shrink(6.0), false),
+            Some((tex, true)) => contain(ui, tex, pic.shrink(6.0)),
             Some((tex, false)) => {
                 egui::Image::new((tex.id(), pic.size())).corner_radius(well).paint_at(ui, pic);
             }
@@ -241,7 +195,7 @@ impl Shell {
         let room = w - 30.0 - when.size().x;
         ui.painter().galley(pos2(r.right() - 11.0 - when.size().x, pic.bottom() + 36.0 - when.size().y / 2.0), when, t.file_dim);
         line(ui, r.left() + 11.0, pic.bottom() + 36.0, &p.folder, FontId::proportional(12.0), t.file_dim, room);
-        let resp = resp.on_hover_text(format!("{}\n{}", p.name, shown(&p.path)));
+        let resp = resp.on_hover_text(format!("{}\n{}", p.name, p.path_shown()));
         if resp.clicked() {
             act = Some(Act::Recent(p.path.clone()));
         }
@@ -264,15 +218,7 @@ impl Shell {
         if missing && corner(ui, 32.0, "remove", "Remove from list", true) {
             act = Some(Act::Forget(p.path.clone()));
         }
-        resp.context_menu(|ui| {
-            if ui.button(pin).clicked() {
-                act = Some(Act::Pin(p.path.clone()));
-            }
-            if ui.button("Remove from List").clicked() {
-                act = Some(Act::Forget(p.path.clone()));
-            }
-        });
-        act
+        act.or(project_menu(&resp, p))
     }
 
     /// The featured examples as cards, and the rest as a list beside or below them.
@@ -296,7 +242,7 @@ impl Shell {
                         ui.painter().rect_filled(r, 5.0, shade(&t));
                     }
                     if let Some(tex) = &shell.home.examples[i] {
-                        contain(ui, tex, Rect::from_min_size(r.min + vec2(2.0, 3.0), vec2(40.0, 28.0)), false);
+                        contain(ui, tex, Rect::from_min_size(r.min + vec2(2.0, 3.0), vec2(40.0, 28.0)));
                     }
                     line(ui, r.left() + 50.0, r.center().y, e.name, FontId::proportional(14.0), t.text, w - 52.0);
                     if resp.on_hover_text(format!("{}\n{}", e.name, e.about)).clicked() {
@@ -314,7 +260,7 @@ impl Shell {
                     let r = resp.rect;
                     frame(ui, r, &resp, t.file_border);
                     if let Some(tex) = &self.home.examples[i] {
-                        contain(ui, tex, Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(w - 8.0, art)), false);
+                        contain(ui, tex, Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(w - 8.0, art)));
                     }
                     line(ui, r.left() + 11.0, r.top() + art + 18.0, e.name, FontId::proportional(15.0), t.text, w - 22.0);
                     let about = wrapped(ui, e.about, 12.5, t.file_dim, w - 22.0, 2);

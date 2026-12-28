@@ -1,8 +1,11 @@
 //! The pictures on Home. One is drawn in the background after a project is saved or opened and
 //! kept as a PNG in the app data folder, named by a hash of the project's path. Home reads those
 //! files on a thread of its own, and has the ones that are missing or older than their project
-//! made in the background too, one project at a time.
+//! made in the background too, one project at a time. While Home is shown each board also gets its
+//! studio pictures (coppercraft_3d::studio), which take some seconds: the big one Home shows it in
+//! (`.jpg`), its tracks (`-lit.png`), where light can run, and a better small one.
 
+use coppercraft_3d::studio::{self, Shot};
 use coppercraft_model::Project;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use image::RgbaImage;
@@ -11,11 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The most a kept picture measures: over twice a card, for sharp high-DPI screens.
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 480;
+
+/// The size of a project's big picture: sharp enough behind a page, and made in seconds.
+const STAGE: (usize, usize) = (1600, 1000);
+/// A board with more triangles than this gets no studio pictures: they would take minutes.
+const TOO_MANY: usize = 4_000_000;
 
 pub(super) const NO_FOLDER: &str = "Folder not found";
 
@@ -28,14 +36,29 @@ pub(super) struct Card {
     pub cutout: bool,
     /// Its picture is being made.
     pub making: bool,
+    /// When its big picture was made, if there is one.
+    pub stage: Option<SystemTime>,
+    /// Its big picture is missing or older than the project.
+    unstaged: bool,
 }
 
 /// What the threads tell Home.
 enum News {
-    /// What is missing, the picture, and whether to make a new one.
-    Read(PathBuf, Option<&'static str>, Option<ColorImage>, bool),
+    Read(PathBuf, Found),
     /// Its file changed. Only the path: nothing drains this while Home is not shown.
     Drawn(PathBuf),
+    /// Its big picture was tried.
+    Staged(PathBuf),
+}
+
+/// What the files say about a project.
+struct Found {
+    missing: Option<&'static str>,
+    image: Option<ColorImage>,
+    /// Whether to make a new picture.
+    make: bool,
+    stage: Option<SystemTime>,
+    unstaged: bool,
 }
 
 /// Changes to the folder, done one at a time in the order asked, so that a picture still being
@@ -44,6 +67,8 @@ enum Job {
     Draw(PathBuf, Box<Project>),
     /// Draw the project as it is on the disk.
     Make(PathBuf),
+    /// Take the studio pictures of the project on the disk, the big one in this size.
+    Stage(PathBuf, (usize, usize)),
     Remove(PathBuf),
     /// Delete every picture but these projects'.
     Keep(Vec<PathBuf>),
@@ -62,6 +87,10 @@ pub(super) struct Pictures {
     pub(super) waiting: usize,
     /// The pass Home last drew in: after a gap the files are looked at again.
     pass: u64,
+    /// The size to make big pictures in; none in a test that did not ask.
+    pub(super) stage_size: Option<(usize, usize)>,
+    /// A big picture is being made: one at a time, and none once Home is not shown.
+    pub(super) staging: bool,
     /// How many designs were drawn.
     pub(super) drawn: Arc<AtomicUsize>,
 }
@@ -70,7 +99,7 @@ impl Pictures {
     /// Pictures under the app data folder `data`; none are made or read without one.
     pub(super) fn new(data: Option<&Path>) -> Self {
         let (tx, rx) = channel();
-        Self { dir: data.map(|d| d.join("pictures")), worker: None, tx, rx, cards: HashMap::new(), asked: HashSet::new(), waiting: 0, pass: 0, drawn: Arc::default() }
+        Self { dir: data.map(|d| d.join("pictures")), worker: None, tx, rx, cards: HashMap::new(), asked: HashSet::new(), waiting: 0, pass: 0, stage_size: (!cfg!(test)).then_some(STAGE), staging: false, drawn: Arc::default() }
     }
 
     /// Draw the picture of the project at `path` in the background.
@@ -105,22 +134,34 @@ impl Pictures {
         let _ = worker.send(job);
     }
 
-    /// Each frame Home draws: take in what arrived and ask for the files of `paths`.
-    pub(super) fn frame(&mut self, ctx: &egui::Context, paths: &[PathBuf]) {
+    /// Where the pictures are kept.
+    pub(super) fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// Each frame Home draws: take in what arrived, ask for the files of `paths`, and have the
+    /// studio pictures made that are missing, those of `first` before the others.
+    pub(super) fn frame(&mut self, ctx: &egui::Context, paths: &[PathBuf], first: Option<&Path>) {
         let pass = ctx.cumulative_pass_nr();
         if pass > self.pass + 1 {
             self.asked.clear();
         }
         self.pass = pass;
         while let Ok(news) = self.rx.try_recv() {
-            self.waiting = self.waiting.saturating_sub(1);
-            let (path, missing, image, making) = match news {
-                News::Read(path, missing, image, make) => (path, missing, image, make),
+            let (path, Found { missing, image, make: making, stage, unstaged }) = match news {
+                News::Read(path, found) => (path, found),
                 News::Drawn(path) => {
+                    self.waiting = self.waiting.saturating_sub(1);
+                    self.asked.remove(&path);
+                    continue;
+                }
+                News::Staged(path) => {
+                    self.staging = false;
                     self.asked.remove(&path);
                     continue;
                 }
             };
+            self.waiting = self.waiting.saturating_sub(1);
             let cutout = image.as_ref().is_some_and(|i| i.pixels.first().is_some_and(|p| p.a() < 255));
             let options = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
             let texture = image.map(|i| ctx.load_texture("home-project", i, options));
@@ -128,7 +169,7 @@ impl Pictures {
                 self.waiting += 1;
                 self.send(Job::Make(path.clone()));
             }
-            self.cards.insert(path, Card { missing, texture, cutout, making });
+            self.cards.insert(path, Card { missing, texture, cutout, making, stage, unstaged });
         }
         let new: Vec<PathBuf> = paths.iter().filter(|p| !self.asked.contains(*p)).cloned().collect();
         if !new.is_empty() {
@@ -137,15 +178,26 @@ impl Pictures {
             let (dir, tx) = (self.dir.clone(), self.tx.clone());
             std::thread::spawn(move || {
                 for path in new {
-                    let image = dir.as_ref().and_then(|d| image::open(file(d, &path)).ok()).map(|i| color(&i.to_rgba8()));
-                    let missing = (!path.exists()).then(|| if path.parent().is_some_and(Path::is_dir) { "File not found" } else { NO_FOLDER });
-                    let make = missing.is_none() && dir.as_ref().is_some_and(|d| stale(&file(d, &path), &path));
-                    let _ = tx.send(News::Read(path, missing, image, make));
+                    let found = look(dir.as_deref(), &path);
+                    let _ = tx.send(News::Read(path, found));
                 }
             });
         }
+        if let Some(size) = self.stage_size
+            && !self.staging
+            && let Some(path) = first.into_iter().chain(paths.iter().map(PathBuf::as_path)).find(|p| self.card(p).is_some_and(|c| c.unstaged && c.cutout && !c.making && c.missing.is_none())).map(Path::to_path_buf)
+        {
+            self.staging = true;
+            if let Some(card) = self.cards.get_mut(&path) {
+                card.unstaged = false;
+            }
+            self.send(Job::Stage(path, size));
+        }
+        if self.staging {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         if self.waiting > 0 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -162,6 +214,32 @@ impl Pictures {
             rx.recv_timeout(std::time::Duration::from_secs(120)).expect("the picture worker");
         }
     }
+}
+
+/// What there is of the project at `path` on the disk, its pictures in `dir`.
+fn look(dir: Option<&Path>, path: &Path) -> Found {
+    let missing = (!path.exists()).then(|| if path.parent().is_some_and(Path::is_dir) { "File not found" } else { NO_FOLDER });
+    let image = dir.and_then(|d| image::open(file(d, path)).ok()).map(|i| color(&i.to_rgba8()));
+    let old = |at: PathBuf| missing.is_none() && stale(&at, path);
+    let big = dir.map(|d| stage_file(d, path));
+    Found {
+        make: dir.is_some_and(|d| old(file(d, path))),
+        stage: big.as_ref().filter(|at| tries(at) > GIVEN_UP).and_then(|at| at.metadata().ok()?.modified().ok()),
+        unstaged: big.is_some_and(old),
+        missing,
+        image,
+    }
+}
+
+/// Where the big picture of `path` is kept.
+pub(super) fn stage_file(dir: &Path, path: &Path) -> PathBuf {
+    file(dir, path).with_extension("jpg")
+}
+
+/// Where the tracks in the big picture of `path` are kept.
+pub(super) fn lit_file(dir: &Path, path: &Path) -> PathBuf {
+    let at = file(dir, path);
+    at.with_file_name(format!("{}-lit.png", at.file_stem().unwrap_or_default().to_string_lossy()))
 }
 
 /// Where the picture of `path` is kept: FNV-1a of the path, the same in every version.
@@ -213,16 +291,20 @@ fn note_try(at: &Path) -> std::io::Result<()> {
     f.set_modified(SystemTime::now())
 }
 
-/// Whether a file in the pictures folder is one [`file`] or [`save`] names.
-fn ours(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let hash = name.split('.').next().unwrap_or_default();
-    hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && (name.ends_with(".png") || name.ends_with(".part"))
+/// The hash a file in the pictures folder is named by, if it is one of ours.
+fn ours(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let (hash, end) = name.split_at_checked(16)?;
+    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
 }
 
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize) {
     for job in queue {
         match job {
+            // The project was only opened: its studio pictures are better.
+            Job::Draw(path, _) if tries(&stage_file(dir, &path)) > GIVEN_UP && !stale(&stage_file(dir, &path), &path) && !stale(&file(dir, &path), &path) => {
+                let _ = tx.send(News::Drawn(path));
+            }
             Job::Draw(path, project) => {
                 drawn.fetch_add(1, Ordering::SeqCst);
                 // A design the renderer cannot take gets the plain symbol.
@@ -246,13 +328,26 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
                 }
                 let _ = tx.send(News::Drawn(path));
             }
+            Job::Stage(path, size) => {
+                let to = stage_file(dir, &path);
+                if stale(&to, &path) && note_try(&to).is_ok() {
+                    let made = std::panic::catch_unwind(|| stage(dir, &path, size)).ok().flatten();
+                    if made.is_none() && tries(&to) < GIVEN_UP {
+                        let _ = std::fs::write(&to, [b'x'; GIVEN_UP]);
+                    }
+                    date(&to, &path);
+                }
+                let _ = tx.send(News::Staged(path));
+            }
             Job::Remove(path) => {
-                let _ = std::fs::remove_file(file(dir, &path));
+                for at in [file(dir, &path), stage_file(dir, &path), lit_file(dir, &path)] {
+                    let _ = std::fs::remove_file(at);
+                }
             }
             Job::Keep(kept) => {
                 let kept: Vec<PathBuf> = kept.iter().map(|p| file(dir, p)).collect();
                 for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                    if ours(&entry.path()) && !kept.contains(&entry.path()) {
+                    if ours(&entry.path()).is_some_and(|hash| !kept.contains(&dir.join(format!("{hash}.png")))) {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }
@@ -265,17 +360,56 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
     }
 }
 
+fn save(to: &Path, image: &RgbaImage) -> image::ImageResult<()> {
+    put(to, |f| image.write_with_encoder(image::codecs::png::PngEncoder::new(f)))
+}
+
 /// Written beside and renamed, so Home never reads half a picture.
-fn save(to: &Path, image: &RgbaImage) -> Result<(), String> {
+fn put(to: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> image::ImageResult<()>) -> image::ImageResult<()> {
     let part = to.with_extension(format!("{}.part", std::process::id()));
-    std::fs::create_dir_all(to.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-    image.save_with_format(&part, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, to).map_err(|e| e.to_string())
+    std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&part)?);
+    write(&mut f)?;
+    f.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+    Ok(std::fs::rename(&part, to)?)
+}
+
+/// Take the studio pictures of the board of the project at `path`, the big one last: it being there
+/// says the others are. On a few threads, so the rest of the computer stays quick.
+fn stage(dir: &Path, path: &Path, (width, height): (usize, usize)) -> Option<()> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|n| format!("home-picture {n}")).build().ok()?;
+    let (big, card) = pool.install(|| {
+        let project = coppercraft_model::file::open(path).ok()?;
+        let board = first_board(&project)?;
+        let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(&project));
+        if scene.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>() > TOO_MANY {
+            return None;
+        }
+        let big = studio::take(&scene, board, &Shot { width, height, rays: 8, ..Shot::STAGE })?;
+        Some((big, studio::take(&scene, board, &Shot::CARD)?))
+    })?;
+    let size = |p: &studio::Picture| Some((u32::try_from(p.width).ok()?, u32::try_from(p.height).ok()?));
+    let (w, h) = size(&big)?;
+    let mut lit = image::GrayImage::from_raw(w, h, big.tracks)?;
+    super::stage::note_chip(&mut lit, big.chip);
+    let rgb: Vec<u8> = big.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let rgb = image::RgbImage::from_raw(w, h, rgb)?;
+    let (w, h) = size(&card)?;
+    let card = RgbaImage::from_raw(w, h, card.rgba)?;
+    put(&lit_file(dir, path), |f| lit.write_with_encoder(image::codecs::png::PngEncoder::new(f))).ok()?;
+    save(&file(dir, path), &card).ok()?;
+    date(&file(dir, path), path);
+    put(&stage_file(dir, path), |f| rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 88))).ok()
+}
+
+fn first_board(project: &Project) -> Option<&coppercraft_model::pcb::Board> {
+    project.boards.iter().map(|b| &**b).find(|b| !b.outline.is_empty())
 }
 
 /// The first board with an outline in 3D, else the first sheet with anything on it.
 fn picture(project: &Project) -> Option<RgbaImage> {
-    if let Some(board) = project.boards.iter().find(|b| !b.outline.is_empty()) {
+    if let Some(board) = first_board(project) {
         let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(project));
         // Drawn twice as large and scaled down, which smooths the edges.
         let canvas = coppercraft_3d::cutout(&scene, "iso", WIDTH as usize * 2, HEIGHT as usize * 2).ok()?;

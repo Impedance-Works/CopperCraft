@@ -1,19 +1,24 @@
-//! The Home page: a document tab shown at start when no project was given. Somebody new gets the
-//! shelf (shelf.rs): the ways to begin and finished boards to open. Once there are projects it is
-//! the wall (wall.rs): a picture of each (pictures.rs), pinned ones first, with a search box.
-//! Both end in What's new (shell/whats_new.rs), Learn and the first shortcuts.
+//! The Home page: a document tab shown at start when no project was given. It opens with one large
+//! board and the ways to begin (hero.rs), after a short launch (launch.rs). Below come all projects
+//! with a picture of each (wall.rs, pictures.rs), or for somebody new more examples (shelf.rs), then
+//! What's new (shell/whats_new.rs), Learn and the first shortcuts.
 //! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line,
 //! and pinned.txt, one path per line). Dev runs (`COPPERCRAFT_SHOT`) start in the editor unless
 //! `COPPERCRAFT_HOME=1`. No automated run touches the person's own files: it has Recent only in
 //! the folder `COPPERCRAFT_HOME_DATA` names.
 
+mod film;
+mod hero;
+mod launch;
 mod pictures;
 mod shelf;
+mod stage;
+mod trace;
 mod wall;
 
 use super::prefs;
 use super::{Shell, new_project};
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, RichText, Pos2, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
 use egui::Role;
 use solidcraft_theme::Tokens;
 use std::collections::HashMap;
@@ -22,7 +27,7 @@ use std::path::{Path, PathBuf};
 const RECENT_MAX: usize = 10;
 pub(super) const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 
-/// The examples shown large: a list, so boards downloaded from their makers can join it (#854).
+/// The examples shown first: a list, so boards downloaded from their makers can join it (#854).
 const FEATURED: [usize; 3] = [3, 5, 4];
 
 /// The examples not in [`FEATURED`].
@@ -78,6 +83,7 @@ pub struct State {
     opened: HashMap<PathBuf, u64>,
     search: String,
     pictures: pictures::Pictures,
+    hero: hero::Hero,
     /// The pictures of the bundled examples.
     examples: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
@@ -110,7 +116,7 @@ impl State {
         }
         let used = !recent.is_empty() || has_settings(dir.as_deref());
         let pictures = pictures::Pictures::new(dir.as_deref());
-        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
+        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, hero: hero::Hero::new(), examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
         state.trim();
         state
     }
@@ -191,12 +197,12 @@ impl State {
         self.write();
     }
 
-    /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
     /// Pictures are still being read or made.
     pub(super) fn loading(&self) -> bool {
-        self.active && self.pictures.waiting > 0
+        self.active && (self.pictures.waiting > 0 || self.pictures.staging || self.hero.loading())
     }
 
+    /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
     fn forget_temporary(&mut self) {
         let gone = |p: &&PathBuf| self.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p) && !self.pinned.contains(p);
         for path in self.recent.iter().filter(gone).cloned().collect::<Vec<_>>() {
@@ -292,6 +298,8 @@ pub(super) enum Act {
     ImportKicad,
     Example(usize),
     Recent(PathBuf),
+    /// Open the project with this kind of document in front.
+    Doc(PathBuf, super::DocKind),
     Pin(PathBuf),
     Forget(PathBuf),
     ClearRecent,
@@ -352,6 +360,7 @@ impl Shell {
         self.home_keep(path);
         self.home.active = self.home.resuming;
         self.home.error = None;
+        self.home_wanted();
     }
 
     /// A project was saved or opened: list it and draw its picture.
@@ -394,6 +403,8 @@ impl Shell {
         let t = Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {
+            // The first window goes to the edge, so nothing fades there.
+            ui.spacing_mut().scroll.fade.strength = 0.0;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| act = self.home_body(ui));
         });
         match act {
@@ -413,6 +424,10 @@ impl Shell {
             Some(Act::Recent(path)) if self.home_open_now().as_ref() == Some(&path) => self.home.active = false,
             Some(Act::Recent(path)) => {
                 self.home_open_recent(path);
+                ctx.request_repaint();
+            }
+            Some(Act::Doc(path, kind)) => {
+                self.home_open_doc(path, kind);
                 ctx.request_repaint();
             }
             Some(Act::Pin(path)) => self.home.toggle_pin(&path),
@@ -453,7 +468,8 @@ impl Shell {
         if self.home.examples.is_empty() {
             self.home.examples = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e.name, e.picture)).collect();
         }
-        if self.home.recent.is_empty() { self.home_shelf(ui) } else { self.home_wall(ui) }
+        let act = self.home_hero(ui);
+        act.or(if self.home.recent.is_empty() { self.home_shelf(ui) } else { self.home_wall(ui) })
     }
 
     /// What's new, Learn and the shortcuts, one under another.
@@ -466,17 +482,6 @@ impl Shell {
         heading(ui, "Shortcuts");
         shortcuts(ui, false);
         act
-    }
-
-    /// Why the last open or example failed.
-    fn home_error(&self, ui: &mut Ui, margin: f32) {
-        if let Some(e) = &self.home.error {
-            ui.horizontal(|ui| {
-                ui.add_space(margin);
-                ui.label(RichText::new(e).color(Tokens::get().error));
-            });
-            ui.add_space(8.0);
-        }
     }
 }
 
@@ -548,12 +553,12 @@ fn named(resp: egui::Response, label: &str) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The frame of a card or button: copper under the pointer, the accent with the keyboard.
 /// The grey of a hovered card and of a picture's background, in either theme.
 fn shade(t: &Tokens) -> Color32 {
     t.file_surface.lerp_to_gamma(t.file_border, 0.5)
 }
 
+/// The frame of a card or button: copper under the pointer, the accent with the keyboard.
 fn frame(ui: &Ui, rect: Rect, resp: &egui::Response, rest: Color32) {
     let t = Tokens::get();
     let lit = resp.contains_pointer();
@@ -561,62 +566,19 @@ fn frame(ui: &Ui, rect: Rect, resp: &egui::Response, rest: Color32) {
     ui.painter().rect(rect, 8.0, fill, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
 }
 
-/// A way to begin: what Home calls it, its help, its glyph and what it does.
+/// A way to begin: what Home calls it, its help and what it does.
 struct Start {
     title: &'static str,
     about: &'static str,
-    glyph: &'static str,
     act: fn() -> Act,
 }
 
 const STARTS: [Start; 4] = [
-    Start { title: "New Project", about: "A folder with a schematic, a board and version control", glyph: "new", act: || Act::New },
-    Start { title: "Open Project", about: "A .ccprj project, a document or a command script", glyph: "open", act: || Act::Open },
-    Start { title: "Import Altium Project", about: "A .PrjPcb with its schematics and boards", glyph: "import", act: || Act::Import },
-    Start { title: "Import KiCad Project", about: "A .kicad_pro with its schematics and board", glyph: "import", act: || Act::ImportKicad },
+    Start { title: "New Project", about: "A folder with a schematic, a board and version control", act: || Act::New },
+    Start { title: "Open Project", about: "A .ccprj project, a document or a command script", act: || Act::Open },
+    Start { title: "Import Altium Project", about: "A .PrjPcb with its schematics and boards", act: || Act::Import },
+    Start { title: "Import KiCad Project", about: "A .kicad_pro with its schematics and board", act: || Act::ImportKicad },
 ];
-
-/// The fill of a way to begin, the first being the main one; gives its ink.
-fn start_colours(ui: &Ui, rect: Rect, resp: &egui::Response, main: bool) -> Color32 {
-    let t = Tokens::get();
-    if !main {
-        frame(ui, rect, resp, t.file_border);
-        return t.text;
-    }
-    let edge = if resp.has_focus() || resp.contains_pointer() { t.text } else { t.accent };
-    ui.painter().rect(rect, 8.0, t.accent, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
-    Color32::WHITE
-}
-
-/// A large card for a way to begin, with its help.
-fn start_tile(ui: &mut Ui, s: &Start, main: bool, size: Vec2) -> bool {
-    let t = Tokens::get();
-    let resp = button_area(ui, size, s.title);
-    let r = resp.rect;
-    let ink = start_colours(ui, r, &resp, main);
-    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(24.0)), s.glyph, ink);
-    let wide = r.width() - 66.0;
-    let about = wrapped(ui, s.about, 13.0, if main { ink } else { t.file_dim }, wide, 2);
-    let top = r.center().y - (20.0 + about.size().y) / 2.0;
-    line(ui, r.left() + 56.0, top + 9.0, s.title, FontId::proportional(16.0), ink, wide);
-    ui.painter().galley(pos2(r.left() + 56.0, top + 21.0), about, ink);
-    resp.on_hover_text(s.about).clicked()
-}
-
-fn start_width(ui: &Ui, s: &Start) -> f32 {
-    ui.fonts_mut(|f| f.layout_no_wrap(s.title.into(), FontId::proportional(14.5), Color32::WHITE).size().x) + 51.0
-}
-
-/// A way to begin as a button of the page header.
-fn start_button(ui: &mut Ui, s: &Start, main: bool) -> bool {
-    let size = vec2(start_width(ui, s), 36.0);
-    let resp = button_area(ui, size, s.title);
-    let r = resp.rect;
-    let ink = start_colours(ui, r, &resp, main);
-    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(18.0)), s.glyph, ink);
-    line(ui, r.left() + 38.0, r.center().y, s.title, FontId::proportional(14.5), ink, r.width() - 40.0);
-    resp.on_hover_text(s.about).clicked()
-}
 
 /// The Getting Started and Release Notes rows.
 fn learn(ui: &mut Ui) -> Option<Act> {
@@ -658,12 +620,11 @@ fn shortcuts(ui: &mut Ui, two: bool) {
     ui.label(RichText::new("Press the letters one after another, in the editor.").color(Tokens::get().file_dim));
 }
 
-/// A picture whole inside `rect`, standing on its bottom edge when `stand`.
-fn contain(ui: &Ui, texture: &TextureHandle, rect: Rect, stand: bool) {
+/// A picture whole inside `rect`.
+fn contain(ui: &Ui, texture: &TextureHandle, rect: Rect) {
     let size = texture.size_vec2();
     let size = size * (rect.width() / size.x).min(rect.height() / size.y);
-    let at = if stand { Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y), size) } else { Rect::from_center_size(rect.center(), size) };
-    egui::Image::new((texture.id(), size)).paint_at(ui, at);
+    egui::Image::new((texture.id(), size)).paint_at(ui, Rect::from_center_size(rect.center(), size));
 }
 
 /// Key caps for a chord, or a menu path, then what it does.
@@ -695,21 +656,6 @@ fn paint_glyph(p: &egui::Painter, r: Rect, glyph: &str, ink: Color32) {
     let s = Stroke::new(1.6, ink);
     let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
     match glyph {
-        "new" => {
-            p.rect_stroke(Rect::from_min_max(at(0.15, 0.05), at(0.75, 0.95)), 2.0, s, StrokeKind::Middle);
-            p.line_segment([at(0.75, 0.62), at(0.75, 0.98)], Stroke::new(2.0, COPPER));
-            p.line_segment([at(0.57, 0.80), at(0.93, 0.80)], Stroke::new(2.0, COPPER));
-        }
-        "open" => {
-            p.line(vec![at(0.05, 0.85), at(0.05, 0.15), at(0.35, 0.15), at(0.45, 0.28), at(0.85, 0.28), at(0.85, 0.42)], s);
-            p.line(vec![at(0.05, 0.85), at(0.22, 0.42), at(0.98, 0.42), at(0.80, 0.85), at(0.05, 0.85)], s);
-        }
-        "import" => {
-            p.rect_stroke(Rect::from_min_max(at(0.30, 0.05), at(0.95, 0.95)), 2.0, s, StrokeKind::Middle);
-            let s = Stroke::new(1.6, COPPER);
-            p.line_segment([at(0.02, 0.50), at(0.62, 0.50)], s);
-            p.line(vec![at(0.45, 0.33), at(0.62, 0.50), at(0.45, 0.67)], s);
-        }
         "find" => {
             p.circle_stroke(at(0.42, 0.42), r.width() * 0.30, s);
             p.line_segment([at(0.64, 0.64), at(0.92, 0.92)], s);
@@ -849,7 +795,7 @@ mod tests {
             assert!(images.contains(e.path), "{}: scripts/home_images.py does not draw {}", e.name, e.path);
             let pic = image::load_from_memory(e.picture).unwrap_or_else(|err| panic!("{}: bad picture: {err}", e.name));
             assert!(e.picture.len() < 150 * 1024, "{}: picture is {} KB, aim under 150", e.name, e.picture.len() / 1024);
-            assert_eq!(pic.width(), pic.height() * 2, "{}: pictures are 2:1", e.name);
+            assert_eq!((pic.width(), pic.height()), (600, 384), "{}: not made by scripts/home-images.sh", e.name);
             assert!(!e.about.is_empty() && !e.about.contains('\u{2014}'));
         }
     }
