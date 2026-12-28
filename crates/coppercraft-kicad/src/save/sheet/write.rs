@@ -291,7 +291,7 @@ impl<'a> Writer<'_, 'a> {
                 let paths: Vec<String> = self.s.paths(true, self.file).iter().map(|u| u.path.clone()).collect();
                 let pages = self.pages(&paths);
                 let log = &mut self.s.log;
-                self.add.push(symbol::new(s, &i.style, &relative(self.file, &file), id, self.s.name, &pages, pg, &mut |n| log.anonymous(n)));
+                self.add.push(symbol::new((s, &i.style), &relative(self.file, &file), id, self.s.name, &pages, pg, &mut |n| log.anonymous(n)));
             }
             Kind::Port(p) => {
                 let meets = self.meets(k, i);

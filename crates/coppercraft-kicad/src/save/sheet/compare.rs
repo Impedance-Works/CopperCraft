@@ -6,6 +6,7 @@ use crate::project::{Imported, VARIANT};
 use crate::save::compare::{Report, fields_within, other_params, within};
 use coppercraft_connect::{child_sheet, netlist};
 use coppercraft_model::contact::port_ends;
+use coppercraft_model::frame::item_name;
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, Pin, Shape, Sheet, SheetSymbol, Style, Symbol};
 use coppercraft_model::{Id, Project};
@@ -63,27 +64,20 @@ fn differences(a: &Item, b: &Item) -> Vec<String> {
         (a, b) => fields_within(&json!(a), &json!(b), &[], NEAR),
     };
     // An ellipse that is not filled is hollow, whatever its style says.
-    let look = |i: &Item| Style { hollow: i.style.hollow || matches!(&i.kind, Kind::Shape(Shape::Ellipse { filled: false, .. }) if i.style.fill.is_none()), ..i.style.clone() };
+    let look = |i: &Item| Style { hollow: i.style.hollow || matches!(&i.kind, Kind::Shape(Shape::Ellipse { filled: false, .. }) if i.style.fill.is_none()), ..i.style };
     out.extend(fields_within(&json!(look(a)), &json!(look(b)), &[], NEAR));
     out
 }
 
+/// What to call an item, with its place when it has no name.
 fn describe(i: &Item) -> String {
-    let at = |p: Point| format!("{} at {}, {} mm", i.kind.title().to_lowercase(), p.x as f64 / 1e6, p.y as f64 / 1e6);
-    match &i.kind {
-        Kind::Component(c) => c.designator.clone(),
-        Kind::NetLabel(l) => format!("net label {}", l.text),
-        Kind::PowerPort(p) => format!("power port {}", p.net),
-        Kind::Port(p) => format!("port {}", p.name),
-        Kind::SheetSymbol(s) => format!("sheet symbol {}", s.name),
-        Kind::Text(t) => format!("text {}", t.text),
-        Kind::TextFrame(t) => format!("text {}", t.text),
-        Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => at(points.first().copied().unwrap_or_default()),
-        Kind::BusEntry { a, .. } | Kind::CompileMask { a, .. } => at(*a),
-        Kind::Junction { at: p } | Kind::NoErc { at: p, .. } => at(*p),
-        Kind::ParameterSet(p) => at(p.at),
-        k => k.title().to_lowercase(),
-    }
+    let at = match &i.kind {
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => points.first().copied(),
+        Kind::BusEntry { a, .. } | Kind::CompileMask { a, .. } => Some(*a),
+        Kind::Junction { at } | Kind::NoErc { at, .. } => Some(*at),
+        _ => None,
+    };
+    item_name(i) + &at.map_or(String::new(), |p| format!(" at {}, {} mm", p.x as f64 / 1e6, p.y as f64 / 1e6))
 }
 
 /// The straight pieces of a wire or bus.

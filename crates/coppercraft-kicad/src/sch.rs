@@ -569,6 +569,16 @@ fn power_nodes(ctx: &mut Ctx, w: &Writing, seed: &str, p: &PowerPort, local: boo
     (out, sym)
 }
 
+/// The angle of a pin on this side, and how its name is set.
+pub(crate) fn pin_side(s: Side) -> (f64, &'static str) {
+    match s {
+        Side::Left => (180.0, "left"),
+        Side::Right => (0.0, "right"),
+        Side::Top => (90.0, "right"),
+        Side::Bottom => (270.0, "left"),
+    }
+}
+
 /// One sheet symbol. `pages` is the page it opens at each path of its own sheet.
 pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &str, ss: &SheetSymbol, pages: &[(&str, u32)]) -> Node {
     let (x, y) = pg.p(ss.at);
@@ -591,12 +601,7 @@ pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str
         .child(prop("Sheetfile", file, x, y + h + 0.7, false));
     for e in &ss.entries {
         let (ex, ey) = pg.p(entry_point(ss, e));
-        let (ang, just) = match e.side {
-            Side::Left => (180.0, "left"),
-            Side::Right => (0.0, "right"),
-            Side::Top => (90.0, "right"),
-            Side::Bottom => (270.0, "left"),
-        };
+        let (ang, just) = pin_side(e.side);
         n = n.child(
             node("pin")
                 .str(&crate::labels::escaped(&e.name))

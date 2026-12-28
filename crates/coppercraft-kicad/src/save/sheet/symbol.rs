@@ -3,22 +3,12 @@
 use super::nodes::{Page, colour, effects};
 use super::part::{field, value};
 use crate::labels::escaped;
-use crate::sch::io_shape;
+use crate::sch::{io_shape, pin_side as side};
 use crate::sexpr::{Edits, Node, Ref, node};
 use crate::util::mm;
 use coppercraft_model::contact::entry_point;
-use coppercraft_model::sch::{SheetEntry, SheetSymbol, Side, Style};
+use coppercraft_model::sch::{SheetEntry, SheetSymbol, Style};
 use crate::save::merge::{merge, place};
-
-/// The angle of a pin on this side, and how its name is set.
-fn side(s: Side) -> (f64, &'static str) {
-    match s {
-        Side::Left => (180.0, "left"),
-        Side::Right => (0.0, "right"),
-        Side::Top => (90.0, "right"),
-        Side::Bottom => (270.0, "left"),
-    }
-}
 
 fn look(e: &SheetEntry) -> Node {
     effects(e.font.size, &e.font.face, None, side(e.side).1)
@@ -28,11 +18,13 @@ fn pin(s: &SheetSymbol, e: &SheetEntry, pg: Page) -> Node {
     node("pin").str(&escaped(&e.name)).atom(io_shape(e.io)).child(pg.at(entry_point(s, e), side(e.side).0)).child(look(e))
 }
 
+type Same<'a> = &'a dyn Fn(&SheetEntry, &SheetEntry) -> bool;
+
 /// The entry of `was` that each one of `now` is.
 fn twins(was: &SheetSymbol, now: &SheetSymbol) -> Vec<Option<usize>> {
     let mut out = vec![None; now.entries.len()];
     let mut left: Vec<usize> = (0..was.entries.len()).collect();
-    let ways: [&dyn Fn(&SheetEntry, &SheetEntry) -> bool; 3] = [&|a, b| a == b, &|a, b| a.name == b.name, &|a, b| (a.side, a.offset) == (b.side, b.offset)];
+    let ways: [Same; 3] = [&|a, b| a == b, &|a, b| a.name == b.name, &|a, b| (a.side, a.offset) == (b.side, b.offset)];
     for same in ways {
         for (e, twin) in now.entries.iter().zip(&mut out).filter(|t| t.1.is_none()) {
             *twin = left.iter().position(|&k| same(&was.entries[k], e)).map(|at| left.remove(at));
@@ -88,12 +80,8 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, n: Ref<'a>, (was, a): (&SheetSymbol, &
             e.append(n, &node);
             continue;
         };
-        if old.name != new.name {
-            if let Some(w) = p.arg(0) { e.replace(w, &Node::Str(escaped(&new.name))) }
-        }
-        if old.io != new.io {
-            if let Some(w) = p.arg(1) { e.replace(w, &Node::Atom(io_shape(new.io).into())) }
-        }
+        if let Some(w) = p.arg(0).filter(|_| old.name != new.name) { e.replace(w, &Node::Str(escaped(&new.name))) }
+        if let Some(w) = p.arg(1).filter(|_| old.io != new.io) { e.replace(w, &Node::Atom(io_shape(new.io).into())) }
         let (x, y) = (entry_point(was, old), entry_point(now, new));
         if let Some(at) = p.find("at").filter(|_| x != y || old.side != new.side) {
             place(e, at, super::nanometres(pg.p(y)), side(new.side).0);
@@ -121,8 +109,8 @@ pub(super) fn pages<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, paths: &[(
     }
 }
 
-/// A sheet symbol KiCad does not have yet.
-pub(super) fn new(s: &SheetSymbol, look: &Style, file: &str, uuid: &str, project: &str, paths: &[(String, u32)], pg: Page, ids: &mut dyn FnMut(Node) -> Node) -> Node {
+/// A sheet symbol KiCad does not have yet. `paths` are its uses with their page numbers.
+pub(super) fn new((s, look): (&SheetSymbol, &Style), file: &str, uuid: &str, project: &str, paths: &[(String, u32)], pg: Page, ids: &mut dyn FnMut(Node) -> Node) -> Node {
     let bare = SheetSymbol { entries: vec![], ..s.clone() };
     let paths: Vec<(&str, u32)> = paths.iter().map(|(p, k)| (p.as_str(), *k)).collect();
     let n = crate::sch::sheet_symbol_node(project, &crate::sch::Page::of_height(pg.flip), uuid, &s.name, file, &bare, &paths);

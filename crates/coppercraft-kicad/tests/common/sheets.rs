@@ -112,7 +112,7 @@ pub fn edited(from: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Resu
 
 /// The first thing on the sheet that `is` one.
 #[track_caller]
-pub fn find<'a>(p: &'a mut Project, sheet: usize, is: impl Fn(&Kind) -> bool) -> &'a mut Item {
+pub fn find(p: &mut Project, sheet: usize, is: impl Fn(&Kind) -> bool) -> &mut Item {
     p.sheets[sheet].items.iter_mut().find(|i| is(&i.kind)).expect("no such thing")
 }
 
