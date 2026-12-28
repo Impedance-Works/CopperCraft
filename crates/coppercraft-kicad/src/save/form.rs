@@ -93,7 +93,7 @@ impl Names {
     }
 }
 
-/// A value of a rule. No value, no length and FALSE are one, and are not listed.
+/// A value of a rule. No value, no length and FALSE are one, and are not listed. What FALSE turns off is.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Held {
     Length(i64),
@@ -132,7 +132,7 @@ pub(super) fn values(r: &Rule) -> Values {
         let k = k.strip_prefix("%UTF8%").unwrap_or(&k);
         let v = r.get(k).unwrap_or("").trim();
         let usual = matches!((k, v), ("ENABLED", "TRUE") | ("NETSCOPE", "DifferentNets") | ("LAYERKIND", "SameLayer"));
-        if SKIP.contains(&k) || usual || v.is_empty() || v == "FALSE" && k != "ENABLED" {
+        if SKIP.contains(&k) || usual || v.is_empty() || v == "FALSE" && !matches!(k, "ENABLED" | "DRCCHECK") {
             continue;
         }
         let held = match parse_length(v).filter(|_| v.ends_with(|c: char| c.is_ascii_alphabetic())) {

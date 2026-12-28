@@ -29,6 +29,13 @@ pub(super) struct Custom {
     parts: Vec<Part>,
 }
 
+/// The kinds of rule that KiCad's settings and custom rules have.
+pub(super) const KINDS: [RuleKind; 15] = [
+    RuleKind::Clearance, RuleKind::Width, RuleKind::RoutingVias, RuleKind::DiffPairsRouting, RuleKind::HoleSize, RuleKind::MinimumAnnularRing, RuleKind::HoleToHoleClearance,
+    RuleKind::ComponentClearance, RuleKind::BoardOutlineClearance, RuleKind::SilkToSilkClearance, RuleKind::SilkToSolderMaskClearance, RuleKind::PolygonConnect,
+    RuleKind::SolderMaskExpansion, RuleKind::MinimumSolderMaskSliver, RuleKind::PasteMaskExpansion,
+];
+
 /// KiCad's name for what a kind of rule limits, and our keys of its least, preferred and largest value.
 pub(super) fn limits(kind: &RuleKind) -> Option<(&'static str, [&'static str; 3])> {
     Some(match kind {
@@ -214,6 +221,16 @@ impl Custom {
                 })
             }).collect()
         });
+    }
+
+    /// Puts another text in the place of a rule, when `kind` is all that it limits. Else it is as it was.
+    pub fn replace(&mut self, of: Of, kind: &RuleKind, text: &str) -> bool {
+        let Some(at) = self.at(of) else { return false };
+        let alone = Doc::parse_many(self.parts[at].text.clone()).is_ok_and(|d| only(&d).is_some_and(|r| limits(kind).is_some_and(|(what, _)| r.find_all("constraint").all(|c| c.word(0) == what))));
+        if alone {
+            self.parts[at].text = text.into();
+        }
+        alone
     }
 
     /// Gives a rule another name.

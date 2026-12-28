@@ -38,7 +38,7 @@ impl Writer for OnPart<'_> {
     fn nodes(&self, now: bool, it: &Item) -> Vec<Node> {
         let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
         let frame = Frame::placed(self.place.xf());
-        let (nodes, _) = footprint_items(&self.s.lm, &frame, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec());
+        let (nodes, _) = footprint_items(self.s.lm(now), &frame, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec());
         let nodes = self.s.ten(now, it, nodes);
         match &it.kind {
             Kind::Text(t) => nodes.into_iter().map(|n| faced(n, t)).collect(),
@@ -273,7 +273,7 @@ fn worded(attr: Node, words: &[(&str, bool)]) -> Node {
 /// A part that KiCad did not have.
 pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitted: bool, log: &mut Log) -> Node {
     let b = s.now;
-    let n = component_node(&s.lm, &Nets { board: b, names: &s.none }, c, "", "", path, "n", &|id, _, pad| b.stripped_layers(id, pad).to_vec(), &Written::default());
+    let n = component_node(s.lm(true), &Nets { board: b, names: &s.none }, c, "", "", path, "n", &|id, _, pad| b.stripped_layers(id, pad).to_vec(), &Written::default());
     let mut n = ten(n, s.names(true)).unwrap_or(node("footprint"));
     let known = ["Value", "Datasheet", "Description"];
     let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
@@ -302,7 +302,7 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
         let words = [&type_words(c.kind().unwrap_or_default())[..], &[("dnp", !fitted)]].concat();
         v.iter_mut().filter(|a| a.head() == Some("attr")).for_each(|a| *a = worded(a.clone(), &words));
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
-        let nodes = |i: &Item| footprint_items(&s.lm, &Frame::placed(c.placement.xf()), None, std::slice::from_ref(i), "n", &|_| vec![]).0.len();
+        let nodes = |i: &Item| footprint_items(s.lm(true), &Frame::placed(c.placement.xf()), None, std::slice::from_ref(i), "n", &|_| vec![]).0.len();
         log.within = Some(c.id);
         let mut ids = c.footprint.items.iter().flat_map(|i| std::iter::repeat_n(i, nodes(i)));
         for f in v.iter_mut() {
@@ -353,7 +353,7 @@ const SHAPE: [&str; 12] = ["size", "rect_delta", "roundrect_rratio", "chamfer_ra
 /// pad itself has the front's.
 fn layers_swapped<'a>(e: &mut Edits<'a>, s: &Sides, pad: Ref<'a>) {
     let Some(stack) = pad.find("padstack") else { return };
-    let copper: Vec<&str> = s.lm.copper.iter().map(|c| c.1.as_str()).collect();
+    let copper: Vec<&str> = s.lm(false).copper.iter().map(|c| c.1.as_str()).collect();
     for l in stack.find_all("layer") {
         let (Some(name), Some(i)) = (l.arg(0), copper.iter().position(|c| *c == l.word(0))) else { continue };
         if i > 0 && i + 1 < copper.len() {
@@ -451,7 +451,7 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
 
 /// Swap the layers named in `list` for those across the board.
 fn other_side<'a>(e: &mut Edits<'a>, s: &Sides, list: Ref<'a>) {
-    let copper: Vec<&str> = s.lm.copper.iter().map(|c| c.1.as_str()).collect();
+    let copper: Vec<&str> = s.lm(false).copper.iter().map(|c| c.1.as_str()).collect();
     for l in list.children().skip(1) {
         let Some(name) = l.text() else { continue };
         let new = match copper.iter().position(|c| *c == name) {

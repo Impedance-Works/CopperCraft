@@ -161,7 +161,7 @@ fn said_after(src: &str, edit: &dyn Fn(&mut Project), damage: Option<Hurt>) -> R
     let mut i = import_project(&from).unwrap();
     edit(&mut i.project);
     let hurt = damage.map(|f| -> Hurt { Box::new(move |t| { let new = f(t); assert!(new != t, "no damage done"); new }) });
-    DAMAGE.with(|d| *d.borrow_mut() = hurt);
+    DAMAGE.with(|d| *d.borrow_mut() = hurt.map(|h| ("kicad_pcb", h)));
     let r = save_into(&i.project, &from, &i.read, &dir.join("out"));
     DAMAGE.with(|d| *d.borrow_mut() = None);
     std::fs::remove_dir_all(dir).unwrap();

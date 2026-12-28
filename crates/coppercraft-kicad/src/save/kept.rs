@@ -3,8 +3,10 @@
 
 use super::compare::Report;
 use super::item::Log;
+use super::rules::Files;
 use crate::import::model_or_why;
 use crate::sexpr::{Doc, Node, Ref};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// What a pad or zone can say that the import does not read, so that an edit has to leave it.
@@ -169,4 +171,104 @@ pub(super) fn board(old: &str, new: &str, log: &Log, r: &mut Report) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Name what the save changed in the project's settings besides rules and net classes.
+pub(super) fn settings(old: &Files, new: &Files, r: &mut Report) -> Result<(), String> {
+    let (Some(a), Some(b)) = (&old.pro, &new.pro) else { return Ok(()) };
+    if a == b {
+        return Ok(());
+    }
+    let read = |t: &str| serde_json::from_str::<Value>(t).map_err(|e| format!("nothing was written: the changed settings could not be read again; please report this: {e}"));
+    let (mut a, mut b) = (read(a)?, read(b)?);
+    // What a net class says that is no rule here, by its name.
+    let classes = |v: &Value| -> BTreeMap<String, Value> {
+        v["net_settings"]["classes"].as_array().into_iter().flatten().filter_map(|c| {
+            let mut c = c.as_object()?.clone();
+            super::settings::CLASS_KEYS.iter().for_each(|k| drop(c.remove(*k)));
+            let name = c.remove("name")?;
+            Some((name.as_str()?.to_string(), Value::Object(c)))
+        }).collect()
+    };
+    let (x, y) = (classes(&a), classes(&b));
+    let mut lost: Vec<String> = x.iter().filter(|(k, v)| y.get(*k).is_some_and(|w| w != *v)).map(|(k, _)| format!("net class {k}")).collect();
+    for v in [&mut a, &mut b] {
+        if let Some(n) = v.get_mut("net_settings").and_then(Value::as_object_mut) {
+            ["classes", "netclass_patterns", "netclass_assignments"].iter().for_each(|k| drop(n.remove(*k)));
+        }
+        let design = &mut v["board"]["design_settings"];
+        for (list, keys) in super::settings::written() {
+            if let Some(n) = design.get_mut(list).and_then(Value::as_object_mut) {
+                keys.iter().for_each(|k| drop(n.remove(*k)));
+            }
+        }
+        // Lists that a rule was the first in are new.
+        bare(v);
+    }
+    differ("", &a, &b, &mut lost);
+    if !lost.is_empty() {
+        r.say("project settings", format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lost.join(", ")));
+    }
+    Ok(())
+}
+
+/// Takes out what is empty.
+fn bare(v: &mut Value) {
+    if let Value::Object(o) = v {
+        o.values_mut().for_each(bare);
+        o.retain(|_, v| !v.is_null() && v.as_object().is_none_or(|o| !o.is_empty()));
+    }
+}
+
+fn differ(at: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            for k in keys {
+                let at = if at.is_empty() { k.clone() } else { format!("{at}.{k}") };
+                differ(&at, x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), out);
+            }
+        }
+        _ if a != b => out.push(at.into()),
+        _ => {}
+    }
+}
+
+/// Name what the save changed in the custom rules that is no rule here: comments, and what of a rule is
+/// not read.
+pub(super) fn custom(old: &Files, new: &Files, r: &mut Report) -> Result<(), String> {
+    let (Some(a), Some(b)) = (&old.dru, &new.dru) else {
+        if old.dru.is_some() {
+            r.say("custom rules", "the file is lost: please report this");
+        }
+        return Ok(());
+    };
+    if a == b {
+        return Ok(());
+    }
+    let known: BTreeSet<&str> = super::custom::KINDS.iter().filter_map(|k| Some(super::custom::limits(k)?.0)).collect();
+    let said = |t: &str| -> Result<Vec<String>, String> {
+        let doc = Doc::parse_many(t)?;
+        let mut out: Vec<String> = doc.roots().filter(|l| l.head() != "rule").map(|l| l.raw().to_string()).collect();
+        for l in doc.roots().filter(|l| l.head() == "rule") {
+            out.extend(l.find_all("constraint").filter(|c| !known.contains(&*c.word(0))).map(|c| c.raw().to_string()));
+        }
+        out.extend(comments(t));
+        Ok(out)
+    };
+    let mut there = said(b)?;
+    let lost: Vec<String> = said(a)?.into_iter().filter(|x| there.iter().position(|y| y == x).map(|i| there.swap_remove(i)).is_none()).collect();
+    if !lost.is_empty() {
+        r.say("custom rules", format!("the save took this out, and you did not: {}: put it back in KiCad (Board Setup > Custom Rules), and please report this", lost.iter().take(5).cloned().collect::<Vec<_>>().join("; ")));
+    }
+    Ok(())
+}
+
+/// The comments of a custom rules file.
+fn comments(t: &str) -> Vec<String> {
+    t.lines().filter_map(|l| {
+        let mut quoted = false;
+        let at = l.char_indices().find(|(_, c)| { quoted ^= *c == '"'; *c == '#' && !quoted })?.0;
+        Some(l[at..].trim_end().to_string())
+    }).collect()
 }

@@ -212,9 +212,14 @@ pub(super) struct Report<'a> {
     pub out: Vec<Unwritten>,
     /// The objects whose net is another one in the file.
     pub nets: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
-impl Report<'_> {
+impl<'a> Report<'a> {
+    pub fn new(file: &'a str) -> Report<'a> {
+        Report { file, out: vec![], nets: vec![], warnings: vec![] }
+    }
+
     pub fn say(&mut self, object: impl Into<String>, what: impl Into<String>) {
         self.out.push(Unwritten { file: self.file.into(), object: object.into(), what: what.into() });
     }
@@ -508,7 +513,7 @@ fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Rep
 
 /// What a board has besides its objects.
 fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
-    const DONE: [&str; 11] = ["id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
+    const DONE: [&str; 16] = ["rules", "classes", "stack", "stackup", "fab", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
     let json = |b: &Board| {
         // The objects are compared already, and are the most of it.
         let bare = Board { items: vec![], components: vec![], ..b.clone() };

@@ -343,7 +343,7 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
     let mut out = vec![];
     for (k, s) in now.sheets.iter().enumerate() {
         let file = done.files[k].as_deref().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
-        let mut mine = Report { file: &file, out: vec![], nets: vec![] };
+        let mut mine = Report::new(&file);
         match twins[k] {
             Some(i) => {
                 let there = &again.project.sheets[i];
@@ -364,7 +364,7 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
     let mut told = HashSet::new();
     out.retain(|u| told.insert((u.file.clone(), u.object.clone(), u.what.clone())));
     let top = again.sheets.first().and_then(|s| s.path.file_name()).unwrap_or_default().to_string_lossy();
-    let mut whole = Report { file: &top, out: vec![], nets: vec![] };
+    let mut whole = Report::new(&top);
     variants(&was.project, now, &again.project, done, &mut whole);
     // With no edit there is nothing to work the nets out for.
     if !done.texts.is_empty() || !out.is_empty() || now.sheets.len() != was.project.sheets.len() {
