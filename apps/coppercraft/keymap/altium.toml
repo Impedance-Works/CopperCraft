@@ -639,6 +639,11 @@ command = "pcb.designators.tidy"
 context = "pcb"
 
 [[bind]]
+keys = "A,K"
+command = "pcb.silk.tidy"
+context = "pcb"
+
+[[bind]]
 keys = "+"
 command = "view.switch_layer.next_layer"
 context = "pcb"

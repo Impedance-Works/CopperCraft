@@ -675,7 +675,9 @@ fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
     let mut b = plain();
     let ids = [0.0, 6.0].map(|x| add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(x), 0), pt(mm(x + 4.0), mm(10.0))));
     let (before, s) = (b.clone(), Settings::default());
-    let stopped = watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s));
+    // On one thread, as two pours that begin together are both told as the first.
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let stopped = one.install(|| watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s)));
     assert!(matches!(stopped, Err(Error::Stopped)));
     assert!(b == before, "a stopped repour changed the board");
     let heard = Arc::new(Mutex::new(vec![]));

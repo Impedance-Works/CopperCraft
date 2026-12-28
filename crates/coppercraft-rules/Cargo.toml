@@ -12,6 +12,7 @@ serde.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 coppercraft-altium = { path = "../coppercraft-altium" }
+coppercraft-skips = { path = "../coppercraft-skips" }
 
 [lints]
 workspace = true

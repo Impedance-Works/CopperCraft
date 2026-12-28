@@ -6,8 +6,9 @@
 //! and a press or a key in one makes it active. A window has its own tabs, tool bar and side
 //! panels, while the main window keeps its docking layout.
 
+pub(super) use super::popout::bring_up;
 use super::{DocKey, DocKind, Fit, Shell, docking, popout, tiles, tools};
-use egui::{Context, Event, Id, LayerId, Rect, Sense, Ui, Vec2, ViewportCommand, ViewportId, vec2};
+use egui::{Context, Event, Id, LayerId, Rect, Sense, Ui, Vec2, ViewportId, vec2};
 
 /// How wide a document window's Projects and Properties panels are until dragged, and the least
 /// they can be made.
@@ -87,13 +88,6 @@ pub(super) fn size(ctx: &Context) -> Vec2 {
 /// The place of a window opened from a menu: over the main one, a little down and right.
 pub(super) fn beside(ctx: &Context) -> popout::Out {
     popout::Out::over(ctx, Rect::from_min_size(ctx.viewport_rect().min + vec2(60.0, 60.0), size(ctx)))
-}
-
-/// Put a window in front, from the dock or taskbar if need be.
-pub(super) fn bring_up(ctx: &Context, window: ViewportId) {
-    ctx.send_viewport_cmd_to(window, ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd_to(window, ViewportCommand::Focus);
-    ctx.request_repaint_of(window);
 }
 
 fn modal_up(ctx: &Context) -> bool {
@@ -621,6 +615,7 @@ impl Shell {
 mod tests {
     use super::popout::fake;
     use super::*;
+    use egui::ViewportCommand;
     use coppercraft_engine::{Sel, autosave};
     use coppercraft_model::geom::{Point, pt};
     use egui::{Key, Modifiers, Pos2, pos2};

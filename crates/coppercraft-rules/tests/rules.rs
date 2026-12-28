@@ -273,7 +273,7 @@ fn defaults_sanity() {
 fn corpus_rules6_round_trip() {
     let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
     if files.is_empty() {
-        eprintln!("corpus not available, skipping");
+        coppercraft_skips::skip("corpus_rules6_round_trip", "COPPERCRAFT_CORPUS");
         return;
     }
     let mut n = 0;

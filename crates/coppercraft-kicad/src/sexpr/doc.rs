@@ -311,11 +311,13 @@ pub fn nanometres(s: &str) -> Option<i64> {
 pub struct Edits<'a> {
     doc: &'a Doc,
     edits: Vec<(Range<usize>, String)>,
+    /// The line end the file uses.
+    newline: &'static str,
 }
 
 impl<'a> Edits<'a> {
     pub fn new(doc: &'a Doc) -> Edits<'a> {
-        Edits { doc, edits: vec![] }
+        Edits { doc, edits: vec![], newline: if doc.text.contains("\r\n") { "\r\n" } else { "\n" } }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -328,15 +330,10 @@ impl<'a> Edits<'a> {
         self.doc.text[line..at].bytes().take_while(|b| *b == b'\t').count()
     }
 
-    /// The line end the file uses.
-    fn newline(&self) -> &'static str {
-        if self.doc.text.contains("\r\n") { "\r\n" } else { "\n" }
-    }
-
     fn written(&self, new: &Node, depth: usize) -> String {
         let mut out = String::new();
         new.write(&mut out, depth);
-        if self.newline() == "\n" { out } else { out.replace('\n', "\r\n") }
+        if self.newline == "\n" { out } else { out.replace('\n', "\r\n") }
     }
 
     /// Put `new` in the place of `old`. The same text is no edit.
@@ -370,7 +367,7 @@ impl<'a> Edits<'a> {
         // A list that was on one line gets its closing bracket on a line of its own.
         if parent.lists().next().is_none() {
             let end = parent.range().end - 1;
-            let close = format!("{}{}", self.newline(), "\t".repeat(depth - 1));
+            let close = format!("{}{}", self.newline, "\t".repeat(depth - 1));
             if !self.edits.iter().any(|e| e.0 == (end..end) && e.1 == close) {
                 self.edits.push((end..end, close));
             }
@@ -378,7 +375,7 @@ impl<'a> Edits<'a> {
     }
 
     fn insert(&mut self, at: usize, depth: usize, new: &Node) {
-        let text = format!("{}{}{}", self.newline(), "\t".repeat(depth), self.written(new, depth));
+        let text = format!("{}{}{}", self.newline, "\t".repeat(depth), self.written(new, depth));
         self.edits.push((at..at, text));
     }
 

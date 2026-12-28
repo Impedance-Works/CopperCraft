@@ -33,7 +33,6 @@ fn x_of(s: &Session, designator: &str) -> i64 {
 /// binary (the app finds the one beside itself). None when git is not installed.
 fn led_repo(tag: &str) -> Option<(PathBuf, PathBuf, String, Session)> {
     if Command::new("git").arg("--version").output().is_err() {
-        eprintln!("git not installed; skipped");
         return None;
     }
     let dir = std::env::temp_dir().join(format!("coppercraft-cli-merge-{tag}-{}", std::process::id()));
@@ -101,7 +100,10 @@ fn netlist(s: &mut Session) -> Value {
 /// the file, so each side's new copper holds the same number for a different net.
 #[test]
 fn two_branches_each_adding_a_net_keep_their_copper_on_it() {
-    let Some((dir, file, base, mut s)) = led_repo("nets") else { return };
+    let Some((dir, file, base, mut s)) = led_repo("nets") else {
+        coppercraft_skips::skip("two_branches_each_adding_a_net_keep_their_copper_on_it", "git");
+        return;
+    };
     let schematic = netlist(&mut s);
     let mut want = copper(&s);
 
@@ -134,7 +136,10 @@ fn two_branches_each_adding_a_net_keep_their_copper_on_it() {
 /// adds copper on a later net. The new copper stays on the net it was drawn on.
 #[test]
 fn a_net_removed_on_one_branch_does_not_move_the_other_branchs_copper() {
-    let Some((dir, file, base, s)) = led_repo("net-removed") else { return };
+    let Some((dir, file, base, s)) = led_repo("net-removed") else {
+        coppercraft_skips::skip("a_net_removed_on_one_branch_does_not_move_the_other_branchs_copper", "git");
+        return;
+    };
     let nets: Vec<String> = s.project.boards[0].nets.iter().map(|n| n.name.clone()).collect();
     assert!(nets.len() >= 2, "{nets:?}");
     let (first, last) = (nets[0].clone(), nets[nets.len() - 1].clone());
@@ -181,7 +186,10 @@ fn net_names(netlist: &Value) -> BTreeSet<String> {
 #[test]
 fn two_branches_each_adding_a_sheet_keep_both() {
     for prefer in [None, Some("ours"), Some("theirs")] {
-        let Some((dir, file, base, _)) = led_repo(&format!("sheets-{}", prefer.unwrap_or("none"))) else { return };
+        let Some((dir, file, base, _)) = led_repo(&format!("sheets-{}", prefer.unwrap_or("none"))) else {
+            coppercraft_skips::skip("two_branches_each_adding_a_sheet_keep_both", "git");
+            return;
+        };
         checkout(&dir, &["-b", "a"]);
         let mut a = open(&file);
         add_sheet(&mut a, "Power", "R10");
@@ -217,7 +225,10 @@ fn two_branches_each_adding_a_sheet_keep_both() {
 #[test]
 fn two_branches_adding_a_sheet_of_the_same_name_are_told_to_rename_one() {
     for prefer in [None, Some("theirs")] {
-        let Some((dir, file, base, _)) = led_repo(&format!("same-sheet-{}", prefer.unwrap_or("none"))) else { return };
+        let Some((dir, file, base, _)) = led_repo(&format!("same-sheet-{}", prefer.unwrap_or("none"))) else {
+            coppercraft_skips::skip("two_branches_adding_a_sheet_of_the_same_name_are_told_to_rename_one", "git");
+            return;
+        };
         checkout(&dir, &["-b", "a"]);
         let mut a = open(&file);
         add_sheet(&mut a, "Power", "R10");
@@ -240,7 +251,10 @@ fn two_branches_adding_a_sheet_of_the_same_name_are_told_to_rename_one() {
 /// Issue 679.3: a through-hole part has one removed-pad line per pad, all under the part's id.
 #[test]
 fn removed_pad_shapes_of_both_branches_survive() {
-    let Some((dir, file, base, mut s)) = led_repo("stripped") else { return };
+    let Some((dir, file, base, mut s)) = led_repo("stripped") else {
+        coppercraft_skips::skip("removed_pad_shapes_of_both_branches_survive", "git");
+        return;
+    };
     s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
     s.run("vcs.commit", json!({"message": "Four layers"})).unwrap();
     let stripped = |s: &Session| -> BTreeSet<String> { s.project.boards[0].stripped.iter().map(|x| serde_json::to_string(x).unwrap()).collect() };
@@ -269,7 +283,10 @@ fn removed_pad_shapes_of_both_branches_survive() {
 
 #[test]
 fn neighbouring_components_merge_with_the_driver() {
-    let Some((dir, file, base, s)) = led_repo("neighbours") else { return };
+    let Some((dir, file, base, s)) = led_repo("neighbours") else {
+        coppercraft_skips::skip("neighbouring_components_merge_with_the_driver", "git");
+        return;
+    };
 
     // C1 and D1 are on neighbouring lines (the board takes parts in designator order).
     let pcb = std::fs::read_to_string(dir.join("LED Board.ccpcb")).unwrap();
@@ -314,7 +331,10 @@ fn neighbouring_components_merge_with_the_driver() {
 /// ids on both sides; each board part stays the one on its own sheet, and so do variant entries.
 #[test]
 fn a_part_added_on_a_new_sheet_of_each_branch_keeps_its_place_on_the_board() {
-    let Some((dir, file, base, mut s)) = led_repo("sheet-parts") else { return };
+    let Some((dir, file, base, mut s)) = led_repo("sheet-parts") else {
+        coppercraft_skips::skip("a_part_added_on_a_new_sheet_of_each_branch_keeps_its_place_on_the_board", "git");
+        return;
+    };
     s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
     s.run("vcs.commit", json!({"message": "Variant"})).unwrap();
     let side = |branch: &str, sheet: &str, part: &str| {
@@ -378,7 +398,10 @@ fn one_side_placed(tag: &str, (a, b): (&str, &str), a_placed: bool) -> Option<(P
 #[test]
 fn a_part_only_one_branch_placed_stays_linked_to_its_own_schematic_part() {
     for a_placed in [true, false] {
-        let Some((dir, mut s)) = one_side_placed(&format!("placed-{a_placed}"), ("R10", "R20"), a_placed) else { return };
+        let Some((dir, mut s)) = one_side_placed(&format!("placed-{a_placed}"), ("R10", "R20"), a_placed) else {
+            coppercraft_skips::skip("a_part_only_one_branch_placed_stays_linked_to_its_own_schematic_part", "git");
+            return;
+        };
         for (part, linked) in links(&s) {
             assert_eq!(part, linked, "a placed: {a_placed}");
         }
@@ -396,7 +419,10 @@ fn a_part_only_one_branch_placed_stays_linked_to_its_own_schematic_part() {
 #[test]
 fn a_placed_part_whose_designator_both_branches_used_is_linked_to_neither() {
     for a_placed in [true, false] {
-        let Some((dir, mut s)) = one_side_placed(&format!("same-name-{a_placed}"), ("R10", "R10"), a_placed) else { return };
+        let Some((dir, mut s)) = one_side_placed(&format!("same-name-{a_placed}"), ("R10", "R10"), a_placed) else {
+            coppercraft_skips::skip("a_placed_part_whose_designator_both_branches_used_is_linked_to_neither", "git");
+            return;
+        };
         assert_eq!(links(&s)["R10"], "", "a placed: {a_placed}");
         assert_eq!(links(&s)["R1"], "R1");
         let erc = s.run("sch.erc", json!({})).unwrap().to_string();
@@ -416,7 +442,10 @@ fn a_placed_part_whose_designator_both_branches_used_is_linked_to_neither() {
 #[test]
 fn two_branches_each_adding_a_3d_model_never_lose_or_swap_one() {
     for prefer in [None, Some("ours"), Some("theirs")] {
-        let Some((dir, file, base, _)) = led_repo(&format!("models-{}", prefer.unwrap_or("none"))) else { return };
+        let Some((dir, file, base, _)) = led_repo(&format!("models-{}", prefer.unwrap_or("none"))) else {
+            coppercraft_skips::skip("two_branches_each_adding_a_3d_model_never_lose_or_swap_one", "git");
+            return;
+        };
         for (branch, part, model) in [("a", "R1", "A.step"), ("b", "D1", "B.step")] {
             checkout(&dir, &["-B", branch, &base]);
             let mut s = open(&file);
@@ -460,7 +489,10 @@ fn two_branches_each_adding_a_3d_model_never_lose_or_swap_one() {
 #[test]
 fn a_library_part_added_on_each_branch_is_kept_whole() {
     for prefer in [None, Some("ours"), Some("theirs")] {
-        let Some((dir, file, base, _)) = led_repo(&format!("library-{}", prefer.unwrap_or("none"))) else { return };
+        let Some((dir, file, base, _)) = led_repo(&format!("library-{}", prefer.unwrap_or("none"))) else {
+            coppercraft_skips::skip("a_library_part_added_on_each_branch_is_kept_whole", "git");
+            return;
+        };
         for (branch, part, x) in [("a", "RES-0402", "7000mil"), ("b", "RES-0805", "8000mil")] {
             checkout(&dir, &["-B", branch, &base]);
             let mut s = open(&file);

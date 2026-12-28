@@ -42,11 +42,21 @@ fn nearest(ring: &[Point], hole: &[Point]) -> (i128, usize, usize) {
     best
 }
 
+/// Whether a ring runs counter-clockwise.
+fn left_round(ring: &[Point]) -> bool {
+    let next = ring.iter().cycle().skip(1);
+    ring.iter().zip(next).map(|(a, b)| a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128).sum::<i128>() > 0
+}
+
 /// One KiCad filled polygon from a fill piece: holes are joined to the outline by a zero-width
-/// slit (the form KiCad itself stores), through the nearest pair of vertices.
+/// slit (the form KiCad itself stores), through the nearest pair of vertices. A hole runs the
+/// other way round than the outline, or it would be filled in.
 pub fn bridged(poly: &Polygon) -> Vec<Point> {
     let mut ring: Vec<Run> = runs(&poly.outline).collect();
+    let outer = left_round(&poly.outline);
     for hole in poly.holes.iter().filter(|h| h.len() >= 3) {
+        let turned: Vec<Point>;
+        let hole = if left_round(hole) == outer { turned = hole.iter().rev().copied().collect(); &turned } else { hole };
         let here = around(hole);
         let Some(close) = ring.iter().min_by_key(|r| apart(&r.around, &here)) else { break };
         // The nearest pair is no further than this one. Of pairs as near, the first on the ring is used.
@@ -98,5 +108,15 @@ mod tests {
         assert_eq!(ring.len(), 203 + 300 * 10);
         assert_eq!(ring, plainly(&poly));
         assert!(bridged(&Polygon { outline: vec![], holes: vec![hole(0)] }).is_empty());
+    }
+
+    #[test]
+    fn a_hole_is_cut_out_whichever_way_it_runs() {
+        let square = |a: i64, b: i64| vec![pt(a, a), pt(b, a), pt(b, b), pt(a, b)];
+        let mut poly = Polygon { outline: square(0, 5000), holes: vec![square(1000, 2000)] };
+        for _ in 0..2 {
+            assert_eq!(Polygon::new(bridged(&poly)).area().abs(), 24e6);
+            poly.holes[0].reverse();
+        }
     }
 }
