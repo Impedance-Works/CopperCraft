@@ -263,21 +263,21 @@ pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
 /// rules among the names of an entangled one. A net KiCad has in pieces, or as one with another of
 /// ours, stays as it was.
 pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, written: &Netlist) {
-    let at: HashMap<&PinRef, &str> = written.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, n.name.as_str()))).collect();
+    // Parts not yet numbered share a designator, so one pin's name can be on several nets.
+    let mut at: HashMap<&PinRef, Vec<&str>> = HashMap::new();
+    written.nets.iter().for_each(|n| n.pins.iter().for_each(|p| at.entry(p).or_default().push(&n.name)));
     let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut theirs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for net in &nets.nets {
-        for name in net.pins.iter().filter_map(|p| at.get(p)) {
+        for name in net.pins.iter().filter_map(|p| at.get(p)).flatten() {
             found.entry(name).or_default().insert(&net.name);
+            theirs.entry(&net.name).or_default().insert(name);
         }
     }
-    let mut theirs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, ours) in &found {
-        if let (1, Some(net)) = (ours.len(), ours.first()) {
-            theirs.entry(net).or_default().push(name);
-        }
-    }
-    for (net, name) in theirs {
-        if let [name] = &name[..] {
+    for (net, all) in theirs {
+        if let (1, Some(name)) = (all.len(), all.first())
+            && found[name].len() == 1
+        {
             if *name == net { names.remove(net) } else { names.insert(net.into(), (*name).into()) };
         }
     }
@@ -442,4 +442,22 @@ pub fn place(sheet: &Sheet, entangled: &HashMap<String, bool>, plain: &HashSet<S
         }
     }
     places.written.into_iter().map(|(ii, (_, w))| (ii, w)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_net_keeps_its_name_where_kicad_has_it_under_two() {
+        let net = |name: &str, pins: &[&str]| coppercraft_connect::Net { name: name.into(), pins: pins.iter().map(|p| PinRef { designator: "IC?".into(), pin: (*p).into() }).collect() };
+        let list = |nets| Netlist { nets, ..Default::default() };
+        // Two unnumbered parts: pin 10 is on ground on one and unconnected on the other, and
+        // ground is one net with a supply in KiCad.
+        let ours = list(vec![net("GND", &["10", "11"]), net("VCC", &["1"])]);
+        let written = list(vec![net("GND2", &["10", "11", "1"]), net("unconnected-(IC?-Pad10)", &["10"])]);
+        let mut names = HashMap::new();
+        as_written(&mut names, &ours, &written);
+        assert!(names.is_empty(), "{names:?}");
+    }
 }
