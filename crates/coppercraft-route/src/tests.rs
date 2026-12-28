@@ -628,9 +628,8 @@ fn a_via_line_with_a_branch_at_its_middle_stays_put() {
 
 /// Six copper layers whose second, third and fifth are planes: as an import lists them, and as a
 /// board made here does, where a plane is a numbered copper layer of kind plane.
-fn planes(imported: bool) -> Board {
+pub(crate) fn planes(mut b: Board, imported: bool) -> Board {
     use pcb::{LayerStack, StackKind, StackLayer};
-    let mut b = board();
     let row = |i: u8| {
         let plane = [1, 2, 4].iter().position(|p| *p == i);
         let layer = if let (true, Some(k)) = (imported, plane) { Layer::Plane(k as u8) } else { Layer::Copper(i) };
@@ -645,7 +644,7 @@ fn planes(imported: bool) -> Board {
 #[test]
 fn a_route_never_goes_on_an_internal_plane() {
     for imported in [true, false] {
-        let b = planes(imported);
+        let b = planes(board(), imported);
         let mut r = route(&b, Mode::Walkaround);
         for (x, to) in [(8.0, 3), (12.0, 5), (16.0, 0)] {
             r.move_to(p(x, 10.0));

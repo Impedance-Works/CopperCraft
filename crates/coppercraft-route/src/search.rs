@@ -4,6 +4,7 @@
 use crate::Corner;
 use crate::index::{Field, Key};
 use coppercraft_geom::{Arc, Coord, Point, pt};
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -63,12 +64,14 @@ pub(crate) struct Found {
 pub(crate) struct Budget {
     pub rounds: usize,
     pub pops: usize,
+    /// Obstacles measured (and corners weighed), in all rounds together: what the time goes to.
+    pub work: usize,
 }
 
 /// For the head: enough to find a way around a crowded board.
-pub(crate) const HEAD: Budget = Budget { rounds: 40, pops: 60_000 };
+pub(crate) const HEAD: Budget = Budget { rounds: 40, pops: 60_000, work: usize::MAX };
 /// For a push: a push is local, so give up early.
-pub(crate) const PUSH: Budget = Budget { rounds: 6, pops: 4_000 };
+pub(crate) const PUSH: Budget = Budget { rounds: 6, pops: 4_000, work: usize::MAX };
 const MAX_NODES: usize = 3000;
 
 /// Walk from `s` to `e` around everything in the field.
@@ -80,14 +83,21 @@ pub(crate) fn walkaround(f: &Field, s: Point, e: Point, corner: Corner) -> Found
 /// A* queue entry: (estimate, cost so far, node, previous node, round).
 type Entry = (i64, i64, usize, usize, usize);
 pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, budget: Budget) -> Found {
+    walkaround_counted(f, s, e, corner, budget).0
+}
+
+/// [`walkaround_with`], and the work it took.
+fn walkaround_counted(f: &Field, s: Point, e: Point, corner: Corner, budget: Budget) -> (Found, usize) {
     if !f.hits(e, e).is_empty() {
         // The cursor is on an obstacle: go as far as we can towards it.
-        return stop(f, s, e, corner, false);
+        return (stop(f, s, e, corner, false), 1);
     }
     let mut nodes = vec![s, e];
     let mut have: HashSet<Key> = HashSet::new();
     let mut edges: HashMap<(usize, usize, usize), bool> = HashMap::new();
     let mut blockers: Vec<Key> = vec![];
+    let (looked, weighed) = (f.looked.get(), Cell::new(0));
+    let work = || f.looked.get() - looked + weighed.get() / 16;
     let mut best: (Vec<usize>, Vec<Vec<Point>>) = (vec![0], vec![]);
     for _ in 0..budget.rounds {
         let n = nodes.len();
@@ -99,6 +109,8 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
         closed[0] = true;
         let mut found: Vec<Key> = vec![];
         let push = |heap: &mut BinaryHeap<_>, u: usize, gu: i64, closed: &[bool]| {
+            weighed.set(weighed.get() + n);
+            f.ix.use_up(n / 16);
             for v in 1..n {
                 if closed[v] {
                     continue;
@@ -115,7 +127,7 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
         let mut closest = (cost(s, e, corner), 0usize);
         while let Some(Reverse((_, gv, v, u, var))) = heap.pop() {
             pops += 1;
-            if pops > budget.pops {
+            if pops > budget.pops || work() >= budget.work || f.ix.spent() {
                 break;
             }
             if closed[v] {
@@ -151,7 +163,7 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
         };
         if closed[1] {
             let (_, legs) = trace(1);
-            return Found { path: join(&legs, s), reached: true, blockers: vec![] };
+            return (Found { path: join(&legs, s), reached: true, blockers: vec![] }, work());
         }
         best = trace(closest.1);
         // Learn the obstacles that blocked us and try again with their corners.
@@ -162,13 +174,13 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
             }
             blockers.push(k);
             for &p in f.hull(k).iter() {
-                if nodes.len() < MAX_NODES && f.clear(p, p) {
+                if nodes.len() < MAX_NODES && !f.ix.spent() && f.clear(p, p) {
                     nodes.push(p);
                     grew = true;
                 }
             }
         }
-        if !grew {
+        if !grew || work() >= budget.work || f.ix.spent() {
             break;
         }
     }
@@ -178,7 +190,7 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
     let tail = stop(f, last, e, corner, false);
     path.extend(tail.path.into_iter().skip(1));
     blockers.extend(tail.blockers);
-    Found { path: dedup(path), reached: false, blockers }
+    (Found { path: dedup(path), reached: false, blockers }, work())
 }
 
 fn join(legs: &[Vec<Point>], s: Point) -> Vec<Point> {
@@ -224,8 +236,8 @@ pub(crate) fn stop(f: &Field, s: Point, e: Point, corner: Corner, flip: bool) ->
             out.push(b);
             continue;
         }
-        blockers = h;
-        if !f.hits(a, a).is_empty() {
+        if !f.clear_of(&h, a, a) {
+            blockers = h;
             break;
         }
         // Longest clear prefix along the segment, in whole steps so 45 degree lines stay exact.
@@ -242,10 +254,10 @@ pub(crate) fn stop(f: &Field, s: Point, e: Point, corner: Corner, flip: bool) ->
         let (mut lo, mut hi) = (0i64, n);
         while hi - lo > 1 {
             let m = (lo + hi) / 2;
-            if f.clear(a, at(m)) { lo = m } else { hi = m }
+            if f.clear_of(&h, a, at(m)) { lo = m } else { hi = m }
         }
         out.push(at(lo));
-        return Found { path: dedup(out), reached: false, blockers };
+        return Found { path: dedup(out), reached: false, blockers: h };
     }
     let reached = blockers.is_empty() && out.last() == Some(&e);
     Found { path: dedup(out), reached, blockers }
@@ -254,13 +266,18 @@ pub(crate) fn stop(f: &Field, s: Point, e: Point, corner: Corner, flip: bool) ->
 /// Walk around from `a` to `b` with as few corners as the obstacles allow; with `flip`, the
 /// other posture of a one-bend path (bend at the start instead of the end) when it is clear.
 pub(crate) fn walk(f: &Field, a: Point, b: Point, corner: Corner, flip: bool) -> Found {
+    walk_with(f, a, b, corner, flip, HEAD).0
+}
+
+/// [`walk`] within a budget, and the work it took.
+pub(crate) fn walk_with(f: &Field, a: Point, b: Point, corner: Corner, flip: bool, budget: Budget) -> (Found, usize) {
     let cs = corner_paths(a, b, corner);
     if flip && cs.len() == 2 && path_clear(f, &cs[1], &mut vec![]) {
-        return Found { path: dedup(cs[1].clone()), reached: true, blockers: vec![] };
+        return (Found { path: dedup(cs[1].clone()), reached: true, blockers: vec![] }, 1);
     }
-    let mut r = walkaround(f, a, b, corner);
+    let (mut r, used) = walkaround_counted(f, a, b, corner, budget);
     r.path = gloss(f, &r.path, corner);
-    r
+    (r, used)
 }
 
 /// The path with as few corners as the obstacles allow (ends kept).
@@ -274,7 +291,9 @@ pub(crate) fn gloss(f: &Field, p: &[Point], corner: Corner) -> Vec<Point> {
     while i + 1 < p.len() {
         let mut j = p.len() - 1;
         loop {
-            if j == i + 1 {
+            // Out of time, it stays as it is.
+            if j == i + 1 || f.ix.spent() {
+                j = i + 1;
                 out.push(p[j]);
                 break;
             }
@@ -299,8 +318,8 @@ pub(crate) enum Piece {
     Arc(Arc),
 }
 
-/// Round the corners of a path with arcs where they fit and stay clear.
-pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord) -> Vec<Piece> {
+/// Round the corners of a path with arcs where they fit, at `least` that radius, and stay clear.
+pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord, least: Coord) -> Vec<Piece> {
     let mut out = vec![];
     let mut from = p[0];
     // No arc fits a corner: keep it, or the track would cut across it unchecked.
@@ -337,7 +356,7 @@ pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord) -> Vec<Piece> {
         let arc = Arc { centre, radius: r.round() as Coord, start, sweep };
         let pts = arc.flatten(1000);
         let mut junk = vec![];
-        if r < 1000.0 || !path_clear(f, &pts, &mut junk) || !f.clear(from, t1) {
+        if r < least as f64 || !path_clear(f, &pts, &mut junk) || !f.clear(from, t1) {
             sharp(&mut out, &mut from, c);
             continue;
         }

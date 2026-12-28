@@ -55,6 +55,8 @@ pub enum Mode {
     Walkaround,
     /// Push other nets' tracks and vias aside; pads, footprint copper and the board edge stay put.
     Shove,
+    /// Hug around obstacles, and push them aside only where there is no way around.
+    HugPush,
 }
 
 /// How corners are drawn.
@@ -135,7 +137,7 @@ pub struct NewVia {
 }
 
 /// Existing copper the route pushed aside.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Moved {
     /// These tracks (one connected line, in order) become this path, with the same layer, width
@@ -592,10 +594,19 @@ impl InteractiveRoute {
     }
 
     fn plan(&self, p: Point) -> Head {
-        let corner = self.opts.corner;
         if self.opts.mode == Mode::Shove {
             return self.plan_shove(p);
         }
+        let around = self.plan_mode(p);
+        if self.opts.mode != Mode::HugPush || around.reached {
+            return around;
+        }
+        let pushed = self.plan_shove(p);
+        if pushed.reached || pushed.end.distance(p) < around.end.distance(p) { pushed } else { around }
+    }
+
+    fn plan_mode(&self, p: Point) -> Head {
+        let corner = self.opts.corner;
         let walls = self.walls_of(&self.moved);
         let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
@@ -615,7 +626,7 @@ impl InteractiveRoute {
     fn head_from(&self, f: &Field, found: search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
         let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
-            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4))
+            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()
         };

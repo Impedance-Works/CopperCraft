@@ -136,7 +136,7 @@ impl InteractiveRoute {
     }
 
     /// True when the line of item `it` (a track on our layer) crosses a head path.
-    fn crosses(&self, it: usize, path: &[Point]) -> bool {
+    pub(crate) fn crosses(&self, it: usize, path: &[Point]) -> bool {
         let pcb::Kind::Track { layer, .. } = self.board.items[it].kind else { return false };
         if self.ix.world.layer_pos(layer) != Some(self.layer) {
             return false;
@@ -205,12 +205,17 @@ impl InteractiveRoute {
         (items, pts)
     }
 
+    /// Whether an obstacle is a pad, a footprint's or a free one.
+    pub(crate) fn is_pad(&self, o: &crate::index::Ob) -> bool {
+        o.key.as_ref().is_some_and(crate::is_pad) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)))
+    }
+
     /// Whether a pad of `net`, a footprint's or a free one, is at `p` on layer `lp`.
     fn pad_at(&self, lp: usize, p: Point, net: Option<pcb::NetId>) -> bool {
         let probe = Shape::capsule(p, p, 0);
         self.ix.near(lp, Rect::new(p, p)).any(|i| {
             let o = &self.ix.obs[i];
-            let pad = matches!(o.key, Some(coppercraft_drc::ItemRef::Pad { .. })) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)));
+            let pad = self.is_pad(o);
             o.net == net && pad && distance(&probe, &o.shape).0 <= 0.0
         })
     }
@@ -399,7 +404,7 @@ impl InteractiveRoute {
     }
 }
 
-fn closest(p: Point, a: Point, b: Point) -> Point {
+pub(crate) fn closest(p: Point, a: Point, b: Point) -> Point {
     let d = b - a;
     let len2 = (d.x as f64).powi(2) + (d.y as f64).powi(2);
     if len2 == 0.0 {
