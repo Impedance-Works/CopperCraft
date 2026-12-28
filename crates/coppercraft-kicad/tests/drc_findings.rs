@@ -208,3 +208,20 @@ fn copper_drawn_onto_a_pad_is_part_of_that_pad() {
     let (text, _) = checked(&p, "padbridge");
     assert!(!text.contains("smd custom"), "{text}");
 }
+
+#[test]
+fn a_copper_shape_on_the_board_keeps_its_net() {
+    let netted = |it: pcb::Item| pcb::Item { net: Some(NetId(0)), ..it };
+    let square = square(pt(mm(10.0), mm(10.0)), 2.0);
+    let region = netted(item(2, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: square.to_vec(), holes: vec![] }, kind: RegionKind::Copper }));
+    let fill = netted(item(3, pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(mm(20.0), mm(10.0)), b: pt(mm(22.0), mm(12.0)), angle: 0.0 }));
+    let mark = item(4, pcb::Kind::Fill { layer: Layer::TopOverlay, a: pt(mm(30.0), mm(10.0)), b: pt(mm(32.0), mm(12.0)), angle: 0.0 });
+    let mut p = project(vec![], vec![region, fill, netted(mark)]);
+    p.boards[0].nets = vec![Net { name: "GND".into() }];
+    let (text, _) = checked(&p, "shapenet");
+    assert_eq!(text.matches("(net 1)").count(), 2, "{text}");
+    let dir = temp_dir("shapenet-back");
+    coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pcb")).unwrap();
+    assert_eq!(back.project.boards[0].items.iter().filter(|i| i.net.is_some()).count(), 2);
+}
