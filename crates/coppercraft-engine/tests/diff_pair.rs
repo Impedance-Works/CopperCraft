@@ -18,7 +18,7 @@ fn net(n: &str) -> NetId {
 }
 
 /// A part at `at` with SMD pads (name, local centre, net), each `size` mm.
-fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads: &[(&str, Point, &str)]) {
+pub(crate) fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads: &[(&str, Point, &str)]) {
     let cid = s.project.new_id();
     let items = pads
         .iter()

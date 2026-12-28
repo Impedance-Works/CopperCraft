@@ -381,6 +381,11 @@ A project imported by an older version keeps the pin's own name: import it again
    up to three corners before it, so that corner is missing from the result. Before the pair stays on the board it is checked there with all it pushed: a
    clearance, a short or an open end refuses it, names the objects and changes nothing. A pair whose sides are swapped at
    the far end changes sides at a pair of vias.
+   To have the pair find its own way over the whole board, with vias where it needs them, put `"auto"` before the pad or
+   part to finish on: `{"from": "J1", "to_points": ["auto", "U1"], "pair": "D"}`. Points, vias and settings before
+   `"auto"` steer the first part yourself. `found` lists the stops it took: to change the way, send them again as
+   `to_points` with `"partial": true` and one of them moved. When there is no way it is refused and says where it got
+   stuck; put a point or a via past that place, or allow smaller sizes there. Lengths are not matched by it: look at `mismatch`.
    To have the pair routed for you on one layer, `pcb.route.auto_route.pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
    short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
