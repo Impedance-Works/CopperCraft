@@ -390,7 +390,7 @@ impl InteractivePair {
     }
 
     /// Pushed aside, so no longer where the board has it.
-    fn gone(&self, o: &Ob) -> bool {
+    pub(crate) fn gone(&self, o: &Ob) -> bool {
         o.src.is_some_and(|s| self.st.moved.items.contains(&s))
     }
 

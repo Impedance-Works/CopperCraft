@@ -8,7 +8,7 @@ use super::{Len, P, board_mut, parse_len};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, pcb};
-use coppercraft_route::{Corner, InteractivePair, Mode, PairProposal, PairStart, SteerOptions};
+use coppercraft_route::{Corner, Hop, InteractivePair, Mode, PairProposal, PairStart, SteerOptions};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -62,6 +62,17 @@ pub fn pair_stop(r: &mut InteractivePair, stop: &str) -> std::result::Result<boo
     Ok(true)
 }
 
+fn via_stop(to: pcb::Layer) -> Option<Value> {
+    if let pcb::Layer::Copper(n) = to { Some(json!(format!("via:{n}"))) } else { None }
+}
+
+/// The stops that do what the pair did by itself.
+fn hop_stops(h: Hop) -> Vec<Value> {
+    let (Hop::To(at) | Hop::Change(at, _)) = h;
+    let via = if let Hop::Change(_, to) = h { via_stop(to) } else { None };
+    std::iter::once(json!([at.x, at.y])).chain(via).collect()
+}
+
 /// A pair steered by hand, with the stops that make `pcb.route.diff_pair` lay the same pair again.
 pub struct Steering {
     r: InteractivePair,
@@ -89,6 +100,13 @@ impl Steering {
         self.r.aim(at);
         self.r.fix()
     }
+    /// Go on to the pads at `at` without any more help, changing layer where the pair must. When
+    /// there is no way nothing is kept.
+    pub fn finish(&mut self, at: Point) -> std::result::Result<(), String> {
+        let hops = self.r.find_to(at)?;
+        self.stops.extend(hops.iter().flat_map(|h| hop_stops(*h)));
+        Ok(())
+    }
     /// Two vias where the head is, and on on `to`.
     pub fn change_layer(&mut self, to: pcb::Layer) -> std::result::Result<(), String> {
         let at = self.r.cursor();
@@ -97,9 +115,7 @@ impl Steering {
         }
         self.r.switch_to(to)?;
         self.stops.extend(at.map(|at| json!([at.x, at.y])));
-        if let pcb::Layer::Copper(n) = to {
-            self.stops.push(json!(format!("via:{n}")));
-        }
+        self.stops.extend(via_stop(to));
         Ok(())
     }
     /// Change a setting from here on (see [`pair_stop`]).

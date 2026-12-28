@@ -238,6 +238,13 @@ impl<'a> Field<'a> {
         self.ix.gap((self.number, self.info), k, self.walls)
     }
 
+    /// How far copper of this field has to stay from a board obstacle; None when it need not.
+    pub fn wants(&self, i: usize) -> Option<Coord> {
+        let o = &self.ix.obs[i];
+        let gap = self.see(o).then(|| self.gap(Key::Ob(i)))?;
+        (gap > 0 || !matches!(o.zone, Some(Keep::Line(_)))).then_some(gap)
+    }
+
     /// The distance below which a key is too close: an imported position is rounded, so copper drawn
     /// exactly at the rule may measure a hair short (DRC allows for that too). Not for the board edge.
     fn least(&self, k: Key) -> f64 {

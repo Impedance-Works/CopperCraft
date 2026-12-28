@@ -241,6 +241,10 @@ fn drive(b: &Board, j: &Job, way: &[Step], times: &mut Vec<f64>) -> Result<Route
             break;
         }
     }
+    if way.is_empty() {
+        r.finish(j.to[0].0)?;
+        say(format!("found {:?}", r.stops()));
+    }
     if !r.pair().finished() {
         let last = go(&mut r, j.to[0].0, times);
         r.click(j.to[0].0);

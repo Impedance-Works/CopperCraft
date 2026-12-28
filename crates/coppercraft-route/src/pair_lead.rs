@@ -11,7 +11,7 @@ use coppercraft_geom::{Coord, Point, pt};
 use coppercraft_model::pcb::NetId;
 
 /// The eight directions a track runs in.
-const COMPASS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+pub(crate) const COMPASS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 
 /// The copper of one layer as the two tracks of a pair see it.
 pub(crate) struct Lane<'a> {
