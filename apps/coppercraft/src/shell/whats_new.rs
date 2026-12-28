@@ -19,7 +19,7 @@ const ROUND: f32 = 8.0;
 macro_rules! pictures {
     ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../assets/whats-new/", $name, ".png")) as &[u8])),*] };
 }
-const PICTURES: [(&str, &[u8]); 12] = pictures!("kicad-open", "layer-stack", "routing-panel", "export-window", "rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
+const PICTURES: [(&str, &[u8]); 16] = pictures!("new-tool-bar", "home-page", "board-colors", "tool-panels", "kicad-open", "layer-stack", "routing-panel", "export-window", "rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
 
 #[derive(Default)]
 pub struct State {

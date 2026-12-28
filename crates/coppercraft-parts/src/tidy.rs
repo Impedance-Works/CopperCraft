@@ -24,7 +24,7 @@ pub fn finish_footprint(fp: &mut Footprint) {
     }
 }
 
-fn push_courtyard(fp: &mut Footprint, r: Rect) {
+pub(crate) fn push_courtyard(fp: &mut Footprint, r: Rect) {
     let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
     let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
     for (k, next) in (first..first + 4).enumerate() {
@@ -212,6 +212,10 @@ mod tests {
             let pads: Vec<&Pad> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
             let silk: Vec<(Point, Point, Coord)> = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width } = i.kind { Some((a, b, width)) } else { None }).collect();
             let marks: Vec<Vec<Point>> = fp.items.iter().filter_map(|i| if let pcb::Kind::Region { layer: Layer::TopOverlay, polygon, .. } = &i.kind { Some(polygon.outline.clone()) } else { None }).collect();
+            // A part with no pads has no pin 1 to mark; its filled silk areas are the artwork.
+            if pads.is_empty() {
+                continue;
+            }
             let wants = MARKED.iter().any(|m| fp.name.contains(m)) && pads.len() > 1;
             assert_eq!(marks.len(), usize::from(wants), "{} ({}) pin 1 marks", p.id, fp.name);
             // Outline lines are long, come in mirrored pairs, join other lines or carry on one (where

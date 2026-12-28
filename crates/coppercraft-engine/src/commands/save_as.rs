@@ -345,7 +345,10 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     }
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
+    let mut absent = s.sheets_not_opened();
     let (path, kept) = save_to(s, &a.path, lib.as_ref())?;
+    let still = coppercraft_model::file::sheets_not_opened(&s.project, &path);
+    absent.retain(|n| !still.contains(n));
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library was written under the new name, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
@@ -368,7 +371,9 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     s.load_project_parts();
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
-    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept).collect();
+    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept)
+        .chain(absent.iter().map(|n| format!("{n} was missing when the project was opened, so it is not in the project saved here, and Update PCB there takes its parts off the board. To bring it along, put its file back, open the old project and save it here again")))
+        .collect();
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);

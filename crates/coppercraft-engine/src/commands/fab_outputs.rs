@@ -275,7 +275,8 @@ mod tests {
         assert_eq!(pnp.len(), 1, "{pnp:?}");
         let text = std::fs::read_to_string(&pnp[0]).unwrap();
         for c in &s.project.boards[0].components {
-            assert!(text.contains(&c.designator), "{} missing from the pick and place", c.designator);
+            // The logo is printed, not placed.
+            assert_eq!(text.contains(&c.designator), c.designator != "LOGO1", "{} in the pick and place", c.designator);
         }
         assert!(s.run("export.pick_and_place", json!({"units": "inch"})).unwrap_err().to_string().contains("not mm or mil"));
         let net = files(&s.run("export.netlist", json!({})).unwrap());

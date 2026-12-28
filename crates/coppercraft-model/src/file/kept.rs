@@ -175,6 +175,15 @@ pub fn missing_documents(project: &Project, path: &Path) -> Vec<Entry> {
     super::read_previous(&header).order.into_iter().filter(|e| !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists())).filter(|e| project.left.path(&dir, e.id) == Some(e.rel.as_str())).collect()
 }
 
+/// The names of the sheets that the `.ccprj` at `path` lists and `project` does not hold because
+/// their files were not there: also those put back since, until the project is opened again.
+pub fn sheets_not_opened(project: &Project, path: &Path) -> Vec<String> {
+    let Ok(header) = locate(path) else { return vec![] };
+    let dir = dir_of(&header);
+    let absent = |e: &Entry| project.left.was_gone(e) || !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
+    listed_in(project, &header).kept.iter().filter(|e| e.sheet && absent(e)).map(|e| listed_name(&e.rel)).collect()
+}
+
 /// What a save of `project` to `path`, its own file, keeps of others' work.
 pub fn keeps(project: &Project, path: &Path) -> Keeps {
     let Ok(header) = locate(path) else { return Keeps::default() };

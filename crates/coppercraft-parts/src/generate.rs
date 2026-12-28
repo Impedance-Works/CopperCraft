@@ -570,6 +570,7 @@ pub fn all() -> Vec<Part> {
     v.push(usb_c_16p());
     v.push(crate::multi::dual_opamp());
     v.extend(crate::devices::all());
+    v.extend(crate::marks::all());
     v
 }
 

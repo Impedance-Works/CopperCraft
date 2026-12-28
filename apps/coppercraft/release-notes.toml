@@ -12,6 +12,138 @@
 # A release without pictures is one plain page, which never opens by itself: leave `headline` out.
 
 [[release]]
+version = "0.2.3"
+date = "2026-12-28"
+title = "A new look, and faster on big boards"
+
+[[release.item]]
+title = "New tool bar and icons"
+topic = "The app"
+headline = "A new look"
+picture = "new-tool-bar"
+picture_text = "A board with the new tool bar above it, the Projects panel on the left and Properties on the right"
+about = "The tool bar over the drawing and the icons are new, and every control is now copper orange."
+
+[[release.item]]
+title = "A new Home page"
+topic = "The app"
+headline = "Your projects at a glance"
+picture = "home-page"
+picture_text = "The Home page with a pinned project, recent projects with pictures of their boards, and buttons to start or import one"
+about = "Home shows your recent projects with pictures. Pin the ones you want to keep at the top, search them, open the examples, or start and import a project."
+
+[[release.item]]
+title = "Four board color sets"
+topic = "Board and fabrication"
+headline = "Pick your board colors"
+picture = "board-colors"
+picture_text = "The same part of a board in the Classic, Copper and Teal, Mint and Plum, and Daylight colors"
+about = "Draw boards in Classic, Copper and Teal, Mint and Plum, or Daylight. Choose one in Layers and Display, or in Preferences under Layer Colors."
+
+[[release.item]]
+title = "New tool panels"
+topic = "The app"
+headline = "Tidier tool panels"
+picture = "tool-panels"
+picture_text = "The Properties panel for placing a via, a text string and a polygon pour"
+about = "Properties has a new layout while you place, draw, route and tune, and for what you select."
+
+[[release.item]]
+title = "Messages beside Properties"
+topic = "The app"
+about = "Messages is now a tab beside Components and Properties."
+
+[[release.item]]
+title = "Layer stack in the Projects panel"
+topic = "Board and fabrication"
+about = "Each board has a Layer Stack row under it. Click it to open the Layer Stack Manager."
+
+[[release.item]]
+title = "Export windows for fab files"
+topic = "Board and fabrication"
+about = "Drill files, pick and place, netlist, IPC-2581 and STEP now open an export window that lists the files before it writes them."
+
+[[release.item]]
+title = "Open a project by dropping it"
+topic = "The app"
+about = "Drop a project file, a document or a project folder on the window to open it."
+
+[[release.item]]
+title = "Designed in CopperCraft mark"
+topic = "Parts"
+about = "The starter library has a silkscreen logo in three sizes. Search for CopperCraft in the Components panel."
+
+[[release.item]]
+title = "Drag a port to change its width"
+topic = "Schematic"
+about = "Drag either end of a port to make it wider or narrower."
+
+[[release.item]]
+title = "The 3D view turns all the way"
+topic = "Board and fabrication"
+about = "Shift and right-drag now turns past the top and round to the bottom. Arrows mark the origin, and View > Fit brings the board back."
+
+[[release.item]]
+title = "Menus have plainer names"
+topic = "The app"
+about = "Output jobs are now Export Sets, change orders are Review Changes, Glossing is Smooth Tracks, Storage Manager is History, Manufacturer Part Search is Find Parts, View Configuration is Layers and Display, Smart PDF is Schematic PDF and the Active Bar is the Tool Bar."
+
+[[release.item]]
+title = "Silkscreen layers"
+topic = "Board and fabrication"
+about = "Top Overlay and Bottom Overlay are now shown as Top Silkscreen and Bottom Silkscreen. Files and scripts that use the old names still work."
+
+[[release.item]]
+title = "Commands refuse unknown options"
+topic = "The app"
+about = "In scripts, the command line and AI agents, a command now says so when it is given an option it does not use."
+
+[[release.item]]
+title = "Safer saving"
+topic = "The app"
+about = "Autosave writes in the background, so the window does not wait for it. Recovery opens the project again and names any files saved since. A project with a missing sheet or board still opens and keeps it listed."
+
+[[release.item]]
+title = "Safer exports"
+topic = "Board and fabrication"
+about = "If an export fails part way, the old files are put back. Old Gerber and drill files that are no longer written move to the Trash."
+
+[[release.item]]
+title = "KiCad import finds more"
+topic = "Boards you have or import"
+about = "3D models kept beside the project are read, and KiCad's own are used for missing copies. Title block text sits where KiCad draws it."
+
+[[release.item]]
+title = "Pour order from Altium"
+topic = "Boards you have or import"
+about = "A pour that lies mostly inside a larger one fills first, as in Altium."
+
+[[release.item]]
+title = "Keep-Out drawings"
+topic = "Board and fabrication"
+about = "The router and stitching vias keep clear of tracks, arcs, fills and regions on the Keep-Out layer, and the rule check finds copper there."
+
+[[release.item]]
+title = "Big panels stay open"
+topic = "Board and fabrication"
+about = "A large board placed many times in a panel is drawn in less detail instead of closing the app."
+
+[[release.item]]
+title = "Faster zoom and 3D"
+topic = "While you design"
+about = "Zooming stays quick with dashed lines on screen. The 3D view of a large board is built in under a second on four cores, down from 3 to 21 seconds."
+
+[[release.item]]
+title = "Faster rule and design checks"
+topic = "While you design"
+about = "On large boards the design rule check is 3 to 17 times faster. The design check is about four times faster with many differential pairs."
+
+[[release.item]]
+title = "Faster repour and Altium export"
+topic = "Board and fabrication"
+about = "Repour All takes about a second on large boards, down from four. Writing new Altium files of a large board takes about a third less time."
+
+[[release]]
 version = "0.2.2"
 date = "2026-12-28"
 title = "KiCad projects and better panels"

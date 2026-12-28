@@ -168,9 +168,14 @@ thread_local!(static TEST_PREFS: std::cell::RefCell<Option<Prefs>> = const { std
 
 /// Put the theme's colours on the app. The theme shades every other row of a table in the colour of
 /// a button, which hides the buttons and unticked boxes on those rows, so rows get a lighter shade.
+/// It leaves links in egui's blue, so they get the accent's link colour.
 pub fn apply_theme(ctx: &egui::Context) {
     solidcraft_theme::apply(ctx);
-    ctx.all_styles_mut(|s| s.visuals.faint_bg_color = s.visuals.panel_fill.lerp_to_gamma(s.visuals.faint_bg_color, 0.4));
+    let link = solidcraft_theme::Tokens::get().selected_ink;
+    ctx.all_styles_mut(|s| {
+        s.visuals.faint_bg_color = s.visuals.panel_fill.lerp_to_gamma(s.visuals.faint_bg_color, 0.4);
+        s.visuals.hyperlink_color = link;
+    });
 }
 
 /// The preferences in use (loaded from app data on first use).
@@ -1105,6 +1110,7 @@ mod tests {
             let v = ctx.global_style().visuals.clone();
             let row = v.faint_bg_color;
             assert!(row != v.widgets.inactive.bg_fill && row != v.widgets.inactive.weak_bg_fill && row != v.panel_fill, "dark {dark}: {row:?}");
+            assert_eq!(v.hyperlink_color, accent::tokens(dark).selected_ink, "dark {dark}");
         }
     }
 

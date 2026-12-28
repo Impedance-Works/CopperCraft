@@ -838,7 +838,7 @@ mod tests {
         let text = std::fs::read_to_string(pnp).unwrap();
         // A part row starts with its copy's designator (`R1_3`, quoted or not), whatever the columns.
         let row = |l: &str| l.trim_start_matches('"').split(['"', ',']).next().is_some_and(|d| d.rsplit_once('_').is_some_and(|(a, k)| !a.is_empty() && k.parse::<u32>().is_ok()));
-        assert_eq!(text.lines().filter(|l| row(l)).count(), 6 * n, "{text}");
+        assert_eq!(text.lines().filter(|l| row(l)).count(), 6 * (n - 1), "all but the logo: {text}");
         assert!(text.contains("_6"));
         let drc = t.run("pcb.drc", json!({"board": pi})).unwrap();
         assert!(drc["count"].is_u64());
@@ -1235,7 +1235,8 @@ mod tests {
     #[test]
     fn reports_on_a_panel_list_every_copy() {
         let (mut s, pi, _) = six("panel-reports");
-        let n = s.project.boards[0].components.len();
+        // The logo is printed: neither bought nor placed.
+        let n = s.project.boards[0].components.len() - 1;
         let r = s.run("reports.pick_place", json!({"board": pi})).unwrap();
         assert_eq!(r["rows"].as_array().unwrap().len(), 6 * n, "{r}");
         let quantity = |s: &mut Session, b: usize| -> u64 {

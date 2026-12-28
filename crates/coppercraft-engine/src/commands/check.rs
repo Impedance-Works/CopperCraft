@@ -573,6 +573,8 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     // Panel copies (`R1_3`) answer to the schematic part they came from.
     let sch_name = |d: &str| -> String { if panel.is_null() { d.to_string() } else { coppercraft_model::panel::base_designator(d).unwrap_or(d).to_string() } };
     let mut checks = vec![];
+    let absent = s.sheets_not_opened();
+    checks.push(check("sheets_opened", true, absent.iter().map(|n| json!(format!("{n} was missing when the project was opened, so its parts and connections are not in this check"))).collect(), super::eco::PUT_BACK));
     checks.push(check("outline", true, if b.outline.is_empty() { vec![json!("the board has no outline")] } else { vec![] }, "pcb.outline.rect or pcb.outline.polygon"));
     // Advice: there may be no way past it but a new import, which loses the edits made here.
     checks.push(check("import_age", false, coppercraft_gerber::import_warnings(b).into_iter().map(Value::from).collect(), "import the Altium project again (project.import_altium) and use the new project, making again any changes made here since: checks and fab files of this one can be wrong"));
@@ -669,8 +671,10 @@ pub(super) fn design_check(s: &Session, board: usize, variant: Option<&str>, lim
     // Board against schematic: every part present, every pad on the schematic's net, and the
     // value, order fields and DNP the outputs take from the board not left over from before an edit.
     let found = board_match::compare(s, p, b, &parts, &sch_name);
-    checks.push(check("board_matches_schematic", true, found.wrong, "pcb.update_from_schematic {}"));
-    checks.push(check("net_names", false, found.names, "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names"));
+    let whole = absent.is_empty();
+    let update = if whole { "pcb.update_from_schematic {}" } else { super::eco::PUT_BACK };
+    checks.push(check("board_matches_schematic", true, found.wrong, update));
+    checks.push(check("net_names", false, found.names, if !whole { update } else { "Design > Update PCB (pcb.update_from_schematic {}) gives the board's nets the schematic's names" }));
     checks.push(check("parts_on_board", true, off_board(b).into_iter().map(|d| json!(format!("{d} has pads outside the board outline"))).collect(), "pcb.component.place each listed part inside the outline"));
     checks.push(check("courtyards_on_board", false, overhang.iter().map(|x| json!(x.message)).collect(), "move each listed part onto the board (pcb.component.place), or grow the outline; a connector meant to overhang the edge can stay"));
     checks.push(check("copper_on_no_net", false, no_net.iter().map(|x| json!({"message": x.message, "at": x.at, "items": x.items})).collect(), "pcb.set_net to put each listed piece on its net, or edit.delete it; copper drawn for looks can stay"));

@@ -77,6 +77,8 @@ struct Named {
     /// The rest of what pcb.drc says of a violation, so that one can be passed back as it came.
     #[serde(default, rename = "at")]
     _at: Option<IgnoredAny>,
+    #[serde(default, rename = "area")]
+    _area: Option<IgnoredAny>,
     #[serde(default, rename = "objects")]
     _objects: Option<IgnoredAny>,
     #[serde(default, rename = "severity")]
