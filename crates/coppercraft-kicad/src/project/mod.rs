@@ -23,6 +23,7 @@ mod symbol;
 mod table;
 pub(crate) mod text;
 mod text_box;
+mod tuning;
 mod unused;
 mod variables;
 mod zone;
