@@ -298,6 +298,19 @@ fn ours(path: &Path) -> Option<&str> {
     (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
 }
 
+/// Make the picture `to` of the project at `path`, unless a save has since Home looked. A design
+/// that cannot be drawn is not tried again until it changes.
+fn attempt(to: &Path, path: &Path, make: impl FnOnce() -> Option<()>) {
+    if !stale(to, path) || note_try(to).is_err() {
+        return;
+    }
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).ok().flatten();
+    if made.is_none() && tries(to) < GIVEN_UP {
+        let _ = std::fs::write(to, [b'x'; GIVEN_UP]);
+    }
+    date(to, path);
+}
+
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize) {
     for job in queue {
         match job {
@@ -317,26 +330,14 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
             }
             Job::Make(path) => {
                 let to = file(dir, &path);
-                // A save may have drawn it since Home looked.
-                if stale(&to, &path) && note_try(&to).is_ok() {
+                attempt(&to, &path, || {
                     drawn.fetch_add(1, Ordering::SeqCst);
-                    let image = std::panic::catch_unwind(|| picture(&coppercraft_model::file::open(&path).ok()?)).ok().flatten();
-                    if image.is_none_or(|i| save(&to, &i).is_err()) && tries(&to) < GIVEN_UP {
-                        let _ = std::fs::write(&to, [b'x'; GIVEN_UP]);
-                    }
-                    date(&to, &path);
-                }
+                    save(&to, &picture(&coppercraft_model::file::open(&path).ok()?)?).ok()
+                });
                 let _ = tx.send(News::Drawn(path));
             }
             Job::Stage(path, size) => {
-                let to = stage_file(dir, &path);
-                if stale(&to, &path) && note_try(&to).is_ok() {
-                    let made = std::panic::catch_unwind(|| stage(dir, &path, size)).ok().flatten();
-                    if made.is_none() && tries(&to) < GIVEN_UP {
-                        let _ = std::fs::write(&to, [b'x'; GIVEN_UP]);
-                    }
-                    date(&to, &path);
-                }
+                attempt(&stage_file(dir, &path), &path, || stage(dir, &path, size));
                 let _ = tx.send(News::Staged(path));
             }
             Job::Remove(path) => {
