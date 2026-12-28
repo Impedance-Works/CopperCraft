@@ -1,0 +1,111 @@
+//! How much one move, click or layer change of a steered pair may look at.
+
+use super::*;
+use crate::live_pair::Goal;
+use crate::pair_steer::{CLICK, MOVE, PRESS};
+use crate::pair_tests::{add, board, p, steer, track};
+use coppercraft_model::pcb::Kind;
+
+/// A dense field of pads and tracks the pair has to find its way through.
+fn thicket() -> Board {
+    let mut b = board();
+    for (i, j) in (0..46).flat_map(|i| (0..30).map(move |j| (i, j))) {
+        let at = p(6.0 + f64::from(i) * 0.6, 1.0 + f64::from(j) * 0.6);
+        track(&mut b, 2 + (i + j) as u32 % 2, at, at + p(0.0, if (i * 7 + j * 3) % 5 == 0 { 0.6 } else { 0.1 }));
+    }
+    b
+}
+
+/// In every mode no move looks at more than so many obstacles, so none holds the pointer.
+#[test]
+fn the_work_of_one_move_is_limited() {
+    let b = thicket();
+    let most = 4 * MOVE;
+    for mode in [Mode::Walkaround, Mode::HugPush, Mode::Shove] {
+        let mut r = steer(&b, SteerOptions { mode, ..Default::default() });
+        for k in 0..60 {
+            let before = r.r.ix.used.get();
+            r.move_to(p(5.0 + f64::from(k) * 0.55, 10.0 + f64::from(k % 7)));
+            let used = r.r.ix.used.get() - before;
+            assert!(used <= most, "{mode:?} move {k}: {used}, the limit is {most}");
+            if k % 10 == 9 {
+                r.fix();
+            }
+        }
+    }
+}
+
+/// Not even after a long run along a crowded channel, to a place it cannot get to.
+#[test]
+fn a_long_run_does_not_make_the_next_move_slow() {
+    let mut b = board();
+    for (x, y) in (0..320).flat_map(|x| [7.6, 7.8, 8.0, 12.0, 12.2, 12.4].map(|y| (4.0 + f64::from(x) * 0.1, y))) {
+        track(&mut b, 2, p(x, y), p(x + 0.1, y));
+    }
+    let mut r = steer(&b, SteerOptions::default());
+    (0..12).for_each(|k| assert!(r.move_to(p(5.0 + f64::from(k) * 2.0, 9.6 + f64::from(k % 2) * 0.8)).reached && r.fix()));
+    let used = [(1.0, 5.5), (1.0, 8.0), (1.0, 14.5), (10.0, 4.0), (40.0, 4.0), (40.0, 16.5)].map(|(x, y)| {
+        let before = r.r.ix.used.get();
+        r.move_to(p(x, y));
+        r.r.ix.used.get() - before
+    });
+    assert!(used.iter().all(|&n| n <= 4 * MOVE), "{used:?}");
+}
+
+/// Nor does a layer change try way after way for seconds: there is one limit for all of them.
+#[test]
+fn the_work_of_one_layer_change_is_limited() {
+    // The pads fenced in on their layer, with room for vias all along the outside.
+    let mut b = thicket();
+    for (from, to) in [((1.0, 8.7), (5.5, 8.7)), ((5.5, 8.7), (5.5, 11.3)), ((5.5, 11.3), (1.0, 11.3)), ((1.0, 11.3), (1.0, 8.7))] {
+        let at = |k: i32| p(from.0 + (to.0 - from.0) * f64::from(k) / 40.0, from.1 + (to.1 - from.1) * f64::from(k) / 40.0);
+        (0..40).for_each(|k| track(&mut b, 2, at(k), at(k + 1)));
+    }
+    // And none inside.
+    for k in 0..11 {
+        let y = 8.7 + f64::from(k) * 0.25;
+        add(&mut b, 2, Kind::Track { layer: Layer::Copper(1), a: p(1.0, y), b: p(5.5, y), width: mm(0.2) });
+    }
+    let most = PRESS + PRESS / 4;
+    let mut over = vec![];
+    for mode in [Mode::Walkaround, Mode::HugPush, Mode::Shove] {
+        for k in 0..5 {
+            let mut r = steer(&b, SteerOptions { mode, ..Default::default() });
+            r.move_to(p(3.0 + f64::from(k) * 0.3, 12.5));
+            let before = r.r.ix.used.get();
+            let out = r.switch_to(Layer::Copper(1)).map(|v| v.map(|v| v.at));
+            let used = r.r.ix.used.get() - before;
+            if used > most {
+                over.push(format!("{mode:?} {k}: {used} {out:?}"));
+            }
+        }
+    }
+    assert!(over.is_empty(), "the limit is {most}, {} over it: {over:#?}", over.len());
+}
+
+/// A move only looks so far; the click there looks further, so a way that is just longer to find
+/// is not a dead end.
+#[test]
+fn a_click_looks_further_than_a_move() {
+    // One wall of many short tracks, open at the top.
+    let mut b = board();
+    for k in 0..30 {
+        let at = p(9.0, 0.5 + f64::from(k) * 0.5);
+        track(&mut b, 2, at, at + p(0.0, 0.5));
+    }
+    let (mut found, mut lost) = (0, vec![]);
+    for k in 0..60 {
+        let to = p(8.0 + f64::from(k % 12) * 2.0, 6.0 + f64::from(k / 12) * 2.0);
+        let mut r = steer(&b, SteerOptions::default());
+        let near = r.move_to(to).reached;
+        if near || !r.plan(Goal::At(to), CLICK).reached {
+            continue;
+        }
+        r.fix();
+        found += 1;
+        if r.anchor() != to {
+            lost.push(format!("{to:?}: {:?}", r.anchor()));
+        }
+    }
+    assert!(lost.is_empty() && found > 0, "{} of {found}: {lost:#?}", lost.len());
+}

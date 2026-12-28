@@ -11,7 +11,14 @@
 mod holes;
 mod index;
 mod join;
+mod live_pair;
 mod pair;
+mod pair_ends;
+mod pair_lead;
+mod pair_path;
+mod pair_shape;
+mod pair_steer;
+mod pair_vias;
 mod pairck;
 mod push;
 mod room;
@@ -21,9 +28,18 @@ mod stitch;
 mod tune;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod pair_grid_tests;
+#[cfg(test)]
+mod pair_tests;
+#[cfg(test)]
+mod pair_via_tests;
+#[cfg(test)]
+mod pair_work_tests;
 
 pub use coppercraft_drc::ItemRef;
 pub use join::{Tie, Ties, join_duplicates};
+pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
 pub use pairck::pair_geometry;
 pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
