@@ -502,3 +502,20 @@ fn a_fill_joins_a_pad_that_lists_no_zone_layers() {
     assert_eq!([off(5, 1), off(10, 1), off(15, 1), off(25, 1)], [false, true, false, true]);
     assert!(off(5, 2), "no fill on the other layer");
 }
+
+/// KiCad puts such a text in the outline's Gerber without cutting along it.
+#[test]
+fn a_text_on_edge_cuts_is_a_mark_in_the_profile() {
+    let text = "(gr_text \"ROUTE OUT\" (at 5 5) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-8000-000000000021\") (effects (font (size 1 1) (thickness 0.15))))";
+    let r = one(text);
+    let b = &r.project.boards[0];
+    assert_eq!(b.outline.len(), 4);
+    let layers: Vec<Layer> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.layer) } else { None }).collect();
+    assert_eq!(layers, [Layer::OUTLINE_MARKS]);
+    let d = dir();
+    let files = crate::write_project(&r.project, &d, "out").unwrap();
+    let written = std::fs::read_to_string(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&d).ok();
+    let at = written.find("\"ROUTE OUT\"").unwrap();
+    assert!(written[at..].split("(uuid").next().unwrap().contains("(layer \"Edge.Cuts\")"), "{written}");
+}
