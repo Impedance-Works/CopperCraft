@@ -86,6 +86,12 @@ impl Ui {
     fn gap(&self, name: &str) -> i64 {
         self.rule(name).unwrap().length("GAP").unwrap().0
     }
+
+    fn open_rule(&mut self, rule: Rule) {
+        self.shell.rules_ed.draft.push(rule);
+        let i = self.shell.rules_ed.draft.len() - 1;
+        self.shell.rules_ed.select(Sel::Rule(i));
+    }
 }
 
 /// The window is 1180 wide in the middle of 1600, and its tree is 330 of that.
@@ -294,6 +300,71 @@ fn values_read_as_they_do_in_the_tree() {
     assert_eq!(of("ShortCircuit", true), "Not allowed");
     assert_eq!(of("UnRoutedNet", true), "On");
     assert_eq!(of("PolygonConnect", true), "Relief");
+}
+
+#[test]
+fn a_connect_rule_with_values_apart_shows_a_heading_for_each() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+    rule.set("CONNECTSTYLE", "Relief");
+    for (p, style) in [("THPAD.", "Relief"), ("SMDPAD.", "Direct"), ("VIA.", "NoConnect")] {
+        rule.set(&format!("{p}CONNECTSTYLE"), style);
+    }
+    ui.open_rule(rule);
+    for heading in ["Through-Hole Pads", "SMD Pads", "Vias"] {
+        assert!(ui.shows(heading), "{heading}");
+    }
+}
+
+#[test]
+fn changing_a_via_width_leaves_the_common_and_other_widths() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+    for (key, v) in [
+        ("CONNECTSTYLE", "Relief"),
+        ("RELIEFCONDUCTORWIDTH", "4mil"),
+        ("THPAD.RELIEFCONDUCTORWIDTH", "8mil"),
+        ("SMDPAD.RELIEFCONDUCTORWIDTH", "12mil"),
+        ("VIA.RELIEFCONDUCTORWIDTH", "16mil"),
+    ] {
+        rule.set(key, v);
+    }
+    ui.open_rule(rule);
+    let value = ui.at("0.406", PANE);
+    ui.retype(value, "24mil");
+    let rule = ui.draft("Apart");
+    assert_eq!(rule.length("VIA.RELIEFCONDUCTORWIDTH").map(|l| l.0), Some(609_600));
+    assert_eq!(rule.get("RELIEFCONDUCTORWIDTH"), Some("4mil"));
+    assert_eq!(rule.get("THPAD.RELIEFCONDUCTORWIDTH"), Some("8mil"));
+    assert_eq!(rule.get("SMDPAD.RELIEFCONDUCTORWIDTH"), Some("12mil"));
+}
+
+#[test]
+fn a_connect_rule_without_values_apart_has_no_heading_and_sets_the_common_key() {
+    let mut ui = Ui::new();
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Plain", 1);
+    rule.set("CONNECTSTYLE", "Relief");
+    rule.set("RELIEFCONDUCTORWIDTH", "20mil");
+    ui.open_rule(rule);
+    for heading in ["Through-Hole Pads", "SMD Pads", "Pads", "Vias"] {
+        assert!(!ui.shows(heading), "{heading}");
+    }
+    let value = ui.at("0.508", PANE);
+    ui.retype(value, "28mil");
+    assert_eq!(ui.draft("Plain").length("RELIEFCONDUCTORWIDTH").map(|l| l.0), Some(711_200));
+}
+
+#[test]
+fn a_connect_rule_with_styles_apart_says_mixed_when_they_differ() {
+    let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
+    for (p, style) in [("THPAD.", "Relief"), ("SMDPAD.", "Direct"), ("VIA.", "NoConnect")] {
+        rule.set(&format!("{p}CONNECTSTYLE"), style);
+    }
+    assert_eq!(kinds::summary(&rule, true), "Mixed");
+    for p in ["THPAD.", "SMDPAD.", "VIA."] {
+        rule.set(&format!("{p}CONNECTSTYLE"), "Direct");
+    }
+    assert_eq!(kinds::summary(&rule, true), "Direct");
 }
 
 #[test]
