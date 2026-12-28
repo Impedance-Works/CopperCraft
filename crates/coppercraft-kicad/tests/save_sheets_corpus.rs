@@ -67,12 +67,17 @@ fn the_corpus_takes_edits_of_its_sheets() {
     let Some(cli) = kicad_cli().filter(|_| !all.is_empty()) else {
         return eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
     };
-    let (mut run, mut skipped, mut sheets, mut failed) = (0, 0, 0, vec![]);
+    let (mut run, mut skipped, mut unread, mut sheets, mut failed) = (0, 0, 0, 0, vec![]);
     for (n, pro) in all.iter().enumerate() {
         let dir = temp_dir("save-corpus");
         let here = upgraded(&cli, pro, &dir.join("old"));
-        let Ok(got) = import_project(&here) else {
+        if !here.with_extension("kicad_sch").exists() {
             skipped += 1;
+            continue;
+        }
+        let Ok(got) = import_project(&here) else {
+            unread += 1;
+            failed.push(format!("{n}: not imported"));
             continue;
         };
         run += 1;
@@ -90,11 +95,12 @@ fn the_corpus_takes_edits_of_its_sheets() {
                 let of = |pro: &std::path::Path, p: &Project| {
                     let (pins, names) = apart(&kicad_nets(&cli, &pro.with_extension("kicad_sch"), &dir.join("out.net")), &our_nets(p));
                     // KiCad names a net of parts with no number (`D?`) by its own ids.
-                    (pins.len(), names.iter().filter(|n| !n.contains('?')).count())
+                    [BTreeSet::from_iter(pins), names.into_iter().filter(|n| !n.contains('?')).collect()]
                 };
                 let (before, after) = (of(&here, &got.project), of(&new, &now));
-                if after.0 > before.0 || after.1 > before.1 {
-                    failed.push(format!("{n}: {before:?} nets differed before and {after:?} after"));
+                let more = [0, 1].map(|k| after[k].difference(&before[k]).count());
+                if more != [0, 0] {
+                    failed.push(format!("{n}: {} nets with other pins and {} with other names that were the same before", more[0], more[1]));
                 }
             }
         }
@@ -102,6 +108,6 @@ fn the_corpus_takes_edits_of_its_sheets() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
-    println!("{run} projects run, {sheets} sheets edited, {skipped} skipped as not read, {} failures", failed.len());
+    println!("{run} projects run, {sheets} sheets edited, {skipped} skipped as they have no sheets, {unread} not imported, {} failures", failed.len());
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
