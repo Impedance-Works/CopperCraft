@@ -12,6 +12,7 @@ mod item;
 mod json;
 mod kept;
 mod merge;
+mod own;
 mod part;
 mod rules;
 mod settings;
@@ -139,7 +140,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         let named = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (pro, dru) = (named(&pro), named(&dru));
         let mut mine = Report::new(&pro);
-        rules::compare(b, c, &set.renamed, &mut mine);
+        rules::compare(a, b, c, &set.renamed, &mut mine);
         kept::settings(&set.old, &set.new, &mut mine)?;
         let mut custom = Report::new(&dru);
         kept::custom(&set.old, &set.new, a, &set.renamed, &mut custom)?;

@@ -6,6 +6,7 @@ use super::compare::Report;
 use super::custom::{Custom, Of, written};
 use super::form::{Entry, Names, align, dead, distance, entries, kinds, of, unlike};
 use super::json::Json;
+use super::own::is_own;
 use crate::layers::LayerMap;
 use crate::project::rules::{Ground, said};
 use coppercraft_model::pcb::{Board, NetClass, RuleKind};
@@ -53,8 +54,13 @@ fn copper(b: &Board) -> Vec<(String, String)> {
 }
 
 fn of_board(b: &Board, renamed: &[(String, String)]) -> (Names, Vec<Entry>) {
+    but_own(b, renamed, &[])
+}
+
+/// The rules of `b`, but for those made of what the pads of `on` say.
+fn but_own(b: &Board, renamed: &[(String, String)], on: &[&Board]) -> (Names, Vec<Entry>) {
     let names = Names { copper: copper(b), renamed: renamed.to_vec() };
-    let all = entries(b.rules.iter(), &names);
+    let all = entries(b.rules.iter().filter(|r| !is_own(r, on)), &names);
     (names, all)
 }
 
@@ -210,8 +216,8 @@ impl Plan<'_> {
 }
 
 /// Name every rule and net class of `now` that the files, which were read `again`, do not say.
-pub(super) fn compare(now: &Board, again: &Board, renamed: &[(String, String)], r: &mut Report) {
-    let ((names, here), (_, file)) = (of_board(now, renamed), of_board(again, &[]));
+pub(super) fn compare(was: &Board, now: &Board, again: &Board, renamed: &[(String, String)], r: &mut Report) {
+    let ((names, here), (_, file)) = (but_own(now, renamed, &[was, now]), but_own(again, &[], &[again]));
     for (old, new) in renamed.iter().filter(|(old, _)| now.rules.iter().any(|r| format!("{} {}", r.scope1(), r.scope2()).to_lowercase().contains(&format!("'{}'", old.to_lowercase())))) {
         r.warnings.push(format!("the net class {old} is now {new}: in the KiCad files its rules go with it, but here they still name {old}, so change their scopes here too"));
     }

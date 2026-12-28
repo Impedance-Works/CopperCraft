@@ -229,6 +229,8 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
     for (what, change) in CHANGES.iter().filter(|c| c.0.contains(only)) {
         let mut p = was.project.clone();
         change(&mut p);
+        // As the program does after an edit.
+        p.boards[0].follow_components(&was.project.boards[0]);
         t.saves += 1;
         let (s, dir) = match save(&p, &from, &was.read) {
             Ok(r) => r,

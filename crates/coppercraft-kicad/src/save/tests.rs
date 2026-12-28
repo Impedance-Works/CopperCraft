@@ -214,11 +214,18 @@ fn every_piece_of_a_new_thing_is_looked_at() {
         (d.line_width, d.offset) = (123_000, 3_000_000);
         Kind::Dimension(d)
     };
+    // Its text is at -0.016 degrees here and at 359.984 in the file.
+    let sloped = || {
+        let mut d = Dimension::new(DimKind::Aligned, Layer::TopOverlay, vec![pt(20_001_100, 3_496_400), pt(7_000_000, 3_500_000)]);
+        (d.line_width, d.offset, d.precision) = (123_000, -1_153_769, 4);
+        Kind::Dimension(d)
+    };
+    let dot = || Kind::Arc { layer: Layer::Copper(1), arc: Arc { centre: pt(26_000_000, 3_000_000), radius: 0, start: 0.0, sweep: 360.0 }, width: 123_000 };
     let track = || Kind::Track { layer: Layer::MultiLayer, a: pt(2_000_000, 1_000_000), b: pt(8_000_000, 1_000_000), width: 123_000 };
     let circle = || Kind::Arc { layer: Layer::Copper(1), arc: Arc { centre: pt(26_000_000, 3_000_000), radius: 1_000_000, start: 0.0, sweep: 360.0 }, width: 123_000 };
     // Four copper layers, for a thing on every layer to be more than two.
     let src = small::board().replacen("\t\t(2 \"B.Cu\" signal)\n", "\t\t(4 \"In1.Cu\" signal)\n\t\t(6 \"In2.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n", 1);
-    let things: [(&str, &dyn Fn() -> Kind, usize); 3] = [("dimension", &dimension, 3), ("track on every layer", &track, 4), ("circle", &circle, 2)];
+    let things: [(&str, &dyn Fn() -> Kind, usize); 5] = [("dimension", &dimension, 3), ("sloped dimension", &sloped, 3), ("dot", &dot, 2), ("track on every layer", &track, 4), ("circle", &circle, 2)];
     for (name, kind, least) in things {
         let edit = |p: &mut Project| {
             let id = p.new_id();
@@ -324,4 +331,43 @@ fn damage_to_the_rules_and_the_stack_is_named() {
         }
     }
     assert!(missed.is_empty(), "not seen, or named with no damage: {missed:?}");
+}
+
+/// What pads say for themselves is a class and a rule here, with a new name and number at each read.
+#[test]
+fn what_pads_say_stays_theirs() {
+    // R1 and R2 each have a gap and a way of joining, and R1's come first.
+    let says = |n: u32, gap: &'static str, way: u32| move |t: &str| {
+        let r = node(t, n);
+        let at = r.start + t[r].find("(uuid").unwrap();
+        format!("{}(clearance {gap})\n\t\t(zone_connect {way})\n\t\t{}", &t[..at], &t[at..])
+    };
+    let src = says(R2, "0.3", 2)(&says(R1, "0.4", 0)(&small::board()));
+    let named = |s: Vec<String>| s.into_iter().filter(|s| s.starts_with("board ")).collect::<Vec<_>>();
+    let after = |edit: &dyn Fn(&mut Project)| named(said_after(&src, &|p| {
+        let before = p.boards[0].clone();
+        assert_eq!((before.components.len(), before.pad_classes.len()), (2, 4));
+        edit(p);
+        p.boards[0].follow_components(&before);
+    }, None).unwrap());
+    let none: Vec<String> = vec![];
+    assert_eq!(after(&|_| {}), none);
+    assert_eq!(after(&|p| drop(p.boards[0].components.remove(0))), none);
+    assert_eq!(after(&|p| drop(p.boards[0].components.remove(1))), none);
+    assert_eq!(after(&|p| p.boards[0].components.iter_mut().for_each(|c| c.designator += "9")), none);
+    // A change to them is told of, with a part gone too.
+    let change = "the change is not written to the KiCad files: make it in KiCad too";
+    let classes = vec![format!("board pad classes: {change}")];
+    assert_eq!(after(&|p| drop(p.boards[0].pad_classes[0].pads.remove(0))), classes);
+    assert_eq!(after(&|p| { p.boards[0].components.remove(1); p.boards[0].pad_classes[0].pads.remove(0); }), classes);
+    assert_eq!(after(&|p| { let mut new = p.boards[0].pad_classes[0].clone(); new.name = "Mine".into(); p.boards[0].pad_classes.push(new) }), classes);
+    let rules = vec![format!("board rules: {change}")];
+    assert_eq!(after(&|p| { let r = p.boards[0].rules.iter_mut().find(|r| r.name().starts_with("PadClearance")).unwrap(); r.set("GAP", "1mm") }), rules);
+    // The others are looked at one by one.
+    assert_eq!(after(&|p| { p.boards[0].components.remove(0); p.boards[0].rules.pop(); }), none);
+    // And so is damage to what a pad says that nobody edited.
+    for (a, b) in [("(clearance 0.3)", "(clearance 0.35)"), ("(zone_connect 0)", "(zone_connect 1)")] {
+        let s = said_after(&src, &|_| {}, Some(all(a, b))).map(named);
+        assert!(s.as_ref().is_err() || s.as_ref().is_ok_and(|s| s.iter().any(|s| s.starts_with("board pad classes: it was not changed"))), "{b}: {s:?}");
+    }
 }
