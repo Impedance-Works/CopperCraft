@@ -61,10 +61,10 @@ fn checked(p: &Project, tag: &str) -> (String, Vec<String>) {
     }
     let found = cli.map(|cli| {
         let report = dir.join("drc.json");
-        let o = run(&cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+        let o = run(&cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
         let json = std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{}", out_text(&o)));
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-        ["violations", "unconnected_items"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
+        ["violations", "unconnected_items", "schematic_parity"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
     });
     std::fs::remove_dir_all(&dir).ok();
     (text, found.unwrap_or_default())
@@ -241,4 +241,18 @@ fn a_net_without_a_label_has_kicads_name_on_the_board() {
     p.sheets = vec![Sheet { name: "demo".into(), items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into()];
     let (text, _) = checked(&p, "autonets");
     assert!(text.contains("Net-(R1-Pad2)") && !text.contains("NETR1_2"), "{text}");
+}
+
+/// KiCad's design check compares a footprint's fields with its symbol's.
+#[test]
+fn a_footprint_has_the_fields_of_its_symbol() {
+    let mut symbol = resistor("R1", "1k", pt(mm(20.0), mm(20.0)), "uid-R1");
+    symbol.params.push(coppercraft_model::Param { name: "Datasheet".into(), value: "r.pdf".into() });
+    let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0)))])], vec![]);
+    p.sheets = vec![Sheet { name: "demo".into(), items: vec![sch_item(10, symbol).into()], ..Default::default() }.into()];
+    let (text, found) = checked(&p, "symbolfields");
+    for field in ["(property \"Tolerance\" \"1%\"", "(property \"Datasheet\" \"r.pdf\"", "(property \"Description\" \"Resistor\""] {
+        assert_eq!(text.matches(field).count(), 1, "{field} in {text}");
+    }
+    assert!(!found.iter().any(|t| t == "footprint_symbol_field_mismatch"), "{found:?}");
 }

@@ -168,6 +168,8 @@ struct Sheets<'a> {
     /// Where each part is in the hierarchy, by its unique id and by its designator.
     paths: HashMap<String, String>,
     refs: HashMap<String, String>,
+    /// The fields of the symbol at each path.
+    fields: HashMap<String, Vec<(String, String)>>,
     /// KiCad's name for each net it calls something else.
     names: HashMap<String, String>,
 }
@@ -183,6 +185,7 @@ impl<'a> Sheets<'a> {
         let mut pwr = 0u32;
         let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
         let mut files: Vec<(String, String)> = vec![];
+        let mut fields = HashMap::new();
         let mut ctx = sch::Ctx {
             project,
             name,
@@ -195,6 +198,7 @@ impl<'a> Sheets<'a> {
             pwr_count: &mut pwr,
             paths: &mut paths,
             refs: &mut refs,
+            fields: &mut fields,
             entangled: &entangled,
             plain: &plain,
         };
@@ -208,7 +212,7 @@ impl<'a> Sheets<'a> {
             labels::as_written(&mut names, &nets, &written);
         }
         respelled(&mut names, project, &nets);
-        Sheets { plan, files, symlib, paths, refs, names }
+        Sheets { plan, files, symlib, paths, refs, fields, names }
     }
 }
 
@@ -264,7 +268,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
+    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -289,7 +293,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(&c.footprint, &|p| pcb::no_pad(b, &rings[bi], c.id, p.at, Some(&p.name)))).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, models: &models, rings: &rings[bi] };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn, &kicad_names).to_text())?;
         files.boards.push(p);

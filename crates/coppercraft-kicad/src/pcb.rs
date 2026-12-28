@@ -679,6 +679,8 @@ pub struct FpNames<'a> {
     /// The same by designator: a part of a repeated sheet is R1.2 on the board and in its sheet's
     /// second instance.
     pub refs: &'a HashMap<String, String>,
+    /// The fields of the symbol at each path.
+    pub fields: &'a HashMap<String, Vec<(String, String)>>,
     pub models: &'a Written,
     pub rings: &'a Rings,
 }
@@ -728,7 +730,13 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
-        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), &removed, fpn.models));
+        let seed = format!("pcb/{bi}/c/{ci}");
+        let mut footprint = component_node(&lm, &nets, c, &name, fpn.nick, path, &seed, &removed, fpn.models);
+        if let Some(symbol) = path.and_then(|p| fpn.fields.get(p)) {
+            let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
+            crate::fields::on_footprint(&mut footprint, symbol, |i, name, value| field(name, value, fab, true, &format!("{seed}/field/{i}"), c.placement.mirror));
+        }
+        n = n.child(footprint);
     }
     n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
     for (k, cut) in b.cutouts.iter().enumerate() {

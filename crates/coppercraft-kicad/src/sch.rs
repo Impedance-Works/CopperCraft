@@ -357,6 +357,8 @@ pub struct Ctx<'a> {
     pub paths: &'a mut HashMap<String, String>,
     /// The same by designator, for a board part whose unique id is no schematic part's.
     pub refs: &'a mut HashMap<String, String>,
+    /// The fields of each symbol, by its instance's path, which the board's footprint has too.
+    pub fields: &'a mut HashMap<String, Vec<(String, String)>>,
     /// Net names whose labels all stay global ([`labels::entangled`]).
     pub entangled: &'a HashMap<String, bool>,
     /// Names whose labels are all plain ([`labels::plain_names`]).
@@ -523,7 +525,11 @@ fn part_node(ctx: &mut Ctx, w: &Writing, id: Id, c: &Component, room: &LabelRoom
         LeftOff::All => Fit::NotFitted,
         _ => Fit::Fitted,
     };
-    component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit)
+    let (n, sym) = component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit);
+    for (path, _) in refs.iter().filter(|_| named.is_some()) {
+        ctx.fields.entry(format!("{path}/{}", uuid(&seed))).or_insert_with(|| crate::fields::of_symbol(&n));
+    }
+    (n, sym)
 }
 
 /// Where a power port's net name goes: past its symbol, which is smaller than ours, on the side ours
