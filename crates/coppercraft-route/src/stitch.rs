@@ -4,7 +4,7 @@
 //! are repoured around the new copper afterwards).
 
 use coppercraft_drc::Info;
-use coppercraft_drc::world::{Shape, World, distance};
+use coppercraft_drc::world::{Keep, Shape, World, distance};
 use coppercraft_geom::{Coord, Point, Polygon, Rect, convex_hull, distance_to_segment, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, Layer, NetId, PadShape};
@@ -210,7 +210,15 @@ impl Fit {
             if !k.layers.iter().any(|l| layers.contains(l)) {
                 continue;
             }
-            let need = if k.cutout { self.w.edge_clearance(info) as f64 } else { 0.0 };
+            let need = match k.keep {
+                Keep::Out => 0.0,
+                Keep::Cutout => self.w.edge_clearance(info) as f64,
+                // One on this net, or with no gap to it, lets it in.
+                Keep::Line(i) => match self.w.clearance(info, &self.w.infos[i]) {
+                    gap if gap <= 0 || net.is_some() && k.net == net => continue,
+                    gap => gap as f64 - 1.0,
+                },
+            };
             if k.shape.bbox.inflate(need as Coord + 1).intersects(&shape.bbox) && distance(shape, &k.shape).0 <= need {
                 return false;
             }

@@ -5,7 +5,7 @@ mod draw;
 mod drag;
 
 use super::{DocKind, Shell};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Placement, Point, pt};
 use coppercraft_model::{pcb, sch};

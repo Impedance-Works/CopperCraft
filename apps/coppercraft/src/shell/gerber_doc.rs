@@ -3,15 +3,11 @@
 //! draws the files themselves (read back by `coppercraft_gerber::read`, not the board they came from), with
 //! a switch for each layer and a top and a bottom view. Nothing here changes the design.
 
-use super::{DocKind, Shell, panels::PART_DOC};
+use super::{DocKind, Page, Shell};
 use coppercraft_gerber::read::{self, Kind, Layer};
 use coppercraft_render::gerber::{self as gr, Px};
 use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
-
-/// Gerber preview tabs use indices from here up: above the part editor's, below the Output Job's.
-pub(super) const GERBER_DOC: usize = PART_DOC + PART_DOC / 4;
-const _: () = assert!(GERBER_DOC > PART_DOC && GERBER_DOC + 1_000_000 < super::outjob_doc::OUTJOB_DOC);
 
 /// The picture last drawn: the view it was drawn for and the area of the files it covers.
 struct Shot {
@@ -44,13 +40,13 @@ pub(super) fn is_fab(path: &Path) -> bool {
 pub(super) const EXTENSIONS: [&str; 13] = ["zip", "gbr", "drl", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp", "gko", "gm1"];
 
 impl State {
-    pub(super) fn gv_path(&self, index: usize) -> Option<PathBuf> {
-        self.open.get(index.checked_sub(GERBER_DOC)?).map(|p| p.path.clone())
+    pub(super) fn gv_path(&self, page: Page) -> Option<PathBuf> {
+        self.open.get(page.gerber()?).map(|p| p.path.clone())
     }
 
     /// The tabs of the open previews.
-    pub(super) fn docs(&self) -> Vec<(String, DocKind, usize)> {
-        self.open.iter().enumerate().map(|(i, p)| (format!("{} (Gerber)", p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), DocKind::Pcb, GERBER_DOC + i)).collect()
+    pub(super) fn docs(&self) -> Vec<(String, DocKind, Page)> {
+        self.open.iter().enumerate().map(|(i, p)| (format!("{} (Gerber)", p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), DocKind::Pcb, Page::Gerber(i))).collect()
     }
 }
 
@@ -72,7 +68,7 @@ impl Shell {
         self.gv.open.push(Preview { path, layers, shown, bottom: false, shot: None });
         let i = self.gv.open.len() - 1;
         self.rebuild_docs();
-        if let Some(d) = self.docs.iter().position(|d| d.index == GERBER_DOC + i) {
+        if let Some(d) = self.docs.iter().position(|d| d.page == Page::Gerber(i)) {
             self.active = d;
             self.home.active = false;
             self.tool = super::tools::Tool::Select;
@@ -81,12 +77,12 @@ impl Shell {
 
     /// Whether the tab at `i` is a Gerber preview.
     pub(super) fn gv_is(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| d.index >= GERBER_DOC && d.index - GERBER_DOC < self.gv.open.len())
+        self.docs.get(i).is_some_and(|d| d.page.gerber().is_some_and(|k| k < self.gv.open.len()))
     }
 
     /// Close the preview tab at `i`.
     pub(super) fn gv_close(&mut self, i: usize) {
-        if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(GERBER_DOC)) {
+        if let Some(k) = self.docs.get(i).and_then(|d| d.page.gerber()) {
             if k < self.gv.open.len() {
                 self.gv.open.remove(k);
             }
@@ -99,7 +95,7 @@ impl Shell {
         if !self.gv_is(self.active) {
             return false;
         }
-        let k = self.docs[self.active].index - GERBER_DOC;
+        let Some(k) = self.docs.get(self.active).and_then(|d| d.page.gerber()) else { return false };
         let full = ui.available_rect_before_wrap();
         // The layer list sits at the left of the area no panel covers, and Fit fills what is left of
         // it; before the panels are first laid out, wait a frame to fit.

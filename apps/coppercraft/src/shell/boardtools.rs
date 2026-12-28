@@ -6,7 +6,7 @@ use super::Shell;
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, Tool, len, xy};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
 use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Coord, Point};
@@ -146,13 +146,18 @@ impl Shell {
         }
     }
 
+    /// The colour `c` of a mark that is drawn on boards and sheets alike, for the one in front.
+    pub(super) fn canvas_ink(&self, c: Color32) -> Color32 {
+        if self.board_index().is_some() { on_board(c) } else { c }
+    }
+
     pub(super) fn copper_count(&self) -> usize {
         self.board_index().and_then(|b| self.session.project.boards.get(b)).map_or(2, |b| b.stack.copper_count().max(2))
     }
 
     /// The preview of a board tool at the snapped cursor. False when the tool is not one of these.
     pub(super) fn board_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
-        let c = xf.p(at);
+        let (c, shape) = (xf.p(at), on_board(SHAPE));
         let cross = |col: Color32| {
             p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, col));
             p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, col));
@@ -160,20 +165,20 @@ impl Shell {
         match &self.tool {
             Tool::Shape { points, rect: true } => {
                 if let Some(&a) = points.first() {
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, shape), egui::StrokeKind::Middle);
                     let size = |v: Coord| super::panels::len_text(v.abs(), self.units_mm);
-                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{} x {}", size(at.x - a.x), size(at.y - a.y)), FontId::proportional(12.0), SHAPE);
+                    p.text(c + egui::vec2(10.0, 10.0), Align2::LEFT_TOP, format!("{} x {}", size(at.x - a.x), size(at.y - a.y)), FontId::proportional(12.0), shape);
                 }
-                cross(SHAPE);
+                cross(shape);
             }
             Tool::Arrange { corner } => {
                 if let Some(a) = *corner {
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, SHAPE), egui::StrokeKind::Middle);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), c), 0.0, Stroke::new(1.5, shape), egui::StrokeKind::Middle);
                 }
-                cross(SHAPE);
+                cross(shape);
             }
             Tool::Shape { points, .. } | Tool::Pour { points } => {
-                let col = if matches!(self.tool, Tool::Pour { .. }) { self.layers[self.active_layer].color } else { SHAPE };
+                let col = if matches!(self.tool, Tool::Pour { .. }) { self.layers[self.active_layer].color } else { shape };
                 let mut pts: Vec<egui::Pos2> = points.iter().map(|q| xf.p(*q)).collect();
                 pts.push(c);
                 p.add(Shape::line(pts.clone(), Stroke::new(1.5, col)));
@@ -181,20 +186,20 @@ impl Shell {
                     p.extend(Shape::dashed_line(&[c, pts[0]], Stroke::new(1.0, col), 6.0, 4.0));
                 }
                 if let Some(first) = points.first().filter(|f| **f == at && points.len() >= 3) {
-                    p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, Color32::WHITE));
+                    p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, on_board(Color32::WHITE)));
                 }
                 cross(col);
             }
             Tool::Text => {
                 let h = xf.len(len(&self.opts.text_height).unwrap_or(1_000_000)).max(6.0);
                 p.text(c, Align2::LEFT_BOTTOM, &self.opts.text, FontId::proportional(h), self.layers[self.active_layer].color);
-                cross(Color32::WHITE);
+                cross(on_board(Color32::WHITE));
             }
             Tool::Hole => {
                 let d = len(&self.opts.hole).unwrap_or(3_200_000);
-                p.circle_filled(c, xf.len(d / 2).max(2.0), Color32::from_gray(0x40));
-                p.circle_stroke(c, xf.len(d / 2).max(2.0), Stroke::new(1.0, Color32::from_gray(0xC0)));
-                cross(Color32::WHITE);
+                p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().hole());
+                p.circle_stroke(c, xf.len(d / 2).max(2.0), Stroke::new(1.0, view::palette().metal()));
+                cross(on_board(Color32::WHITE));
             }
             _ => return false,
         }

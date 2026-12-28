@@ -311,7 +311,7 @@ impl Shell {
 
     /// Draw the lines something lined up with, and the size of equal gaps.
     pub(super) fn draw_lines_up(&self, p: &egui::Painter, xf: &view::Xf, guides: &[Guide]) {
-        let (line, text) = if self.kind() == DocKind::Pcb { (Color32::from_rgb(0xFF, 0x4F, 0xD8), Color32::from_rgb(0xFF, 0x8F, 0xE6)) } else { (Color32::from_rgb(0xD4, 0x24, 0x9F), Color32::from_rgb(0xB0, 0x15, 0x7F)) };
+        let (line, text) = if self.kind() == DocKind::Pcb { (view::on_board(Color32::from_rgb(0xFF, 0x4F, 0xD8)), view::on_board(Color32::from_rgb(0xFF, 0x8F, 0xE6))) } else { (Color32::from_rgb(0xD4, 0x24, 0x9F), Color32::from_rgb(0xB0, 0x15, 0x7F)) };
         let pen = Stroke::new(1.2, line);
         for g in guides {
             let (mut a, mut b) = (xf.p(g.a), xf.p(g.b));

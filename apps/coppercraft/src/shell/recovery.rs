@@ -799,16 +799,16 @@ mod tests {
     }
 
     /// The document in front, when it has a tab and Home is not over it.
-    fn in_front(s: &Shell) -> Option<(super::super::DocKind, usize)> {
+    fn in_front(s: &Shell) -> Option<(super::super::DocKind, super::super::Page)> {
         let doc = s.docs.get(s.active).filter(|_| !s.home.active && !s.pn_none_open())?;
-        Some((doc.kind, doc.index))
+        Some((doc.kind, doc.page))
     }
 
     /// #1286: a saved project opens with its tabs closed, and behind Home at start. Recover shows
     /// it; Discard leaves that as it is.
     #[test]
     fn recovering_a_saved_project_shows_it() {
-        use super::super::DocKind;
+        use super::super::{DocKind, Page};
         for (resuming, button) in [(false, "Recover"), (true, "Recover"), (true, "Discard")] {
             let ctx = super::super::popout::fake::context();
             let mut s = Shell::new(&ctx, None);
@@ -826,7 +826,7 @@ mod tests {
             answer(&ctx, &mut s, button);
             let recovered = button == "Recover";
             assert_eq!(s.session.project.sheets[0].items.len(), usize::from(recovered));
-            assert_eq!(in_front(&s), recovered.then_some((DocKind::Schematic, 0)), "{button}, at start: {resuming}");
+            assert_eq!(in_front(&s), recovered.then_some((DocKind::Schematic, Page::Design(0))), "{button}, at start: {resuming}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -834,7 +834,7 @@ mod tests {
     /// #1286: the same for a project that was never saved, and for a part open without a project.
     #[test]
     fn recovering_what_was_never_saved_shows_it() {
-        use super::super::{DocKind, panels::PART_DOC};
+        use super::super::{DocKind, Page};
         for part in [false, true] {
             let ctx = super::super::popout::fake::context();
             let mut s = Shell::new(&ctx, None);
@@ -851,8 +851,8 @@ mod tests {
             s.home_show();
             s.offer_recovery(None);
             answer(&ctx, &mut s, "Recover");
-            let (kind, index) = in_front(&s).unwrap_or_else(|| panic!("nothing in front, a part: {part}"));
-            assert!(if part { index >= PART_DOC } else { (kind, index) == (DocKind::Pcb, 0) }, "{part}: {index}");
+            let (kind, page) = in_front(&s).unwrap_or_else(|| panic!("nothing in front, a part: {part}"));
+            assert!(if part { matches!(page, Page::Part(_)) } else { (kind, page) == (DocKind::Pcb, Page::Design(0)) }, "{part}: {page:?}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

@@ -325,6 +325,76 @@ fn keepouts_are_obstacles() {
     assert_clean(&b);
 }
 
+/// Everything drawn on the KeepOut layer keeps tracks as far off as the rule check asks.
+#[test]
+fn shapes_on_the_keepout_layer_are_obstacles() {
+    let layer = Layer::KeepOut;
+    let region = |kind| Kind::Region { layer, polygon: coppercraft_geom::Polygon::new(square(p(15.0, 10.0), 1.5)), kind };
+    let arc = coppercraft_geom::Arc { centre: p(15.0, 10.0), radius: mm(1.0), start: 0.0, sweep: 360.0 };
+    use coppercraft_model::pcb::RegionKind;
+    let shapes = [Kind::Track { layer, a: p(15.0, 8.0), b: p(15.0, 12.0), width: mm(0.1) }, Kind::Arc { layer, arc, width: mm(0.1) }, Kind::Fill { layer, a: p(14.0, 9.0), b: p(16.0, 11.0), angle: 0.0 }, region(RegionKind::Copper), region(RegionKind::Cutout)];
+    for kind in shapes {
+        let mut b = board();
+        let id = Id(next_id(&b));
+        b.items.push(Item { id, origin: None, net: None, kind }.into());
+        let what = b.items.last().unwrap().kind.clone();
+        let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
+        assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{what:?}: {prop:?}");
+        for mode in [Mode::Walkaround, Mode::Shove] {
+            let mut r = route(&b, mode);
+            assert!(r.move_to(p(25.0, 10.0)).reached, "{what:?}");
+            let (b, c) = commit(&b, r);
+            assert!(c.tracks.len() >= 3, "{what:?}");
+            assert_clean(&b);
+        }
+        // What the rule check lets in may go straight through: the shape's own net, a rule with no
+        // gap to it, and, for now, any track when it is for some kinds of object only.
+        let straight = |b: &Board| {
+            let mut r = route(b, Mode::Walkaround);
+            r.move_to(p(25.0, 10.0)).reached && commit(b, r).1.tracks.len() == 1
+        };
+        let mut own = b.clone();
+        own.items.last_mut().unwrap().net = Some(NetId(0));
+        assert!(straight(&own), "{what:?}");
+        let mut other = b.clone();
+        let mut rule = coppercraft_model::rules::Rule::new(coppercraft_model::rules::RuleKind::Clearance, "Over keepouts", 0);
+        rule.set_scope1("IsKeepOut");
+        rule.set("GAP", "0mm");
+        other.rules.push(rule);
+        assert!(straight(&other), "{what:?}");
+        b.keepout_kinds = vec![coppercraft_model::pcb::KeepOutKinds { id, kinds: vec![coppercraft_model::pcb::KeptOut::Via] }];
+        assert!(straight(&b), "{what:?}");
+    }
+}
+
+#[test]
+fn stitching_vias_keep_off_lines_on_the_keepout_layer() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let area = coppercraft_geom::Polygon::new(square(p(15.0, 10.0), 4.0));
+    let pour = |layer| Kind::Pour(coppercraft_model::pcb::Pour { name: "B".into(), layer, outline: area.outline.clone(), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![area.clone()].into(), poured: 0 });
+    for (i, l) in [Layer::Copper(0), Layer::Copper(1)].into_iter().enumerate() {
+        b.items.push(Item { id: Id(id.0 + i as u64), origin: None, net: Some(NetId(1)), kind: pour(l) }.into());
+    }
+    let vias = |b: &Board| crate::stitch::stitch(b, NetId(1), mm(1.0), ViaSpec { diameter: mm(0.6), hole: mm(0.3) }, None, None).unwrap();
+    let on_line = |v: &[Point]| v.iter().filter(|q| (q.x - mm(15.0)).abs() < mm(0.3)).count();
+    assert!(on_line(&vias(&b)) > 0);
+    b.items.push(Item { id: Id(id.0 + 9), origin: None, net: None, kind: Kind::Track { layer: Layer::KeepOut, a: p(15.0, 5.0), b: p(15.0, 15.0), width: mm(0.1) } }.into());
+    let v = vias(&b);
+    assert!(on_line(&v) == 0 && !v.is_empty(), "{v:?}");
+}
+
+/// A keepout on a layer the stack does not have is on no layer, for the rule check and the pours too.
+#[test]
+fn a_keepout_on_a_missing_layer_blocks_nothing() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let polygon = coppercraft_geom::Polygon::new(square(p(15.0, 10.0), 1.5));
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(9), polygon, kind: coppercraft_model::pcb::RegionKind::KeepOut } }.into());
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), Some(Layer::Copper(1)), Options { mode: Mode::Stop, ..Default::default() }).expect("start");
+    assert!(r.move_to(p(25.0, 10.0)).blocked.is_empty());
+}
+
 #[test]
 fn board_cutouts_are_obstacles() {
     let mut b = board();

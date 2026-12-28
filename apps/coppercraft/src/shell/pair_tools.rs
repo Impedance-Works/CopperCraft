@@ -140,21 +140,21 @@ impl Shell {
     /// Preview: a line from the start pad to the cursor.
     pub(super) fn pair_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::DiffPair { from } = &self.tool else { return false };
-        let c = xf.p(at);
+        let (c, ink) = (xf.p(at), view::on_board(PAIR));
         let hint = if let Some((_, pair, start)) = from {
-            p.extend(Shape::dashed_line(&[xf.p(*start), c], Stroke::new(1.5, PAIR), 6.0, 4.0));
+            p.extend(Shape::dashed_line(&[xf.p(*start), c], Stroke::new(1.5, ink), 6.0, 4.0));
             format!("Click a pad of {pair} on the destination component")
         } else {
             "Click a pad of the differential pair to start".into()
         };
-        let galley = p.layout_no_wrap(hint, egui::FontId::proportional(11.0), PAIR);
+        let galley = p.layout_no_wrap(hint, egui::FontId::proportional(11.0), ink);
         let size = galley.size();
         let clip = p.clip_rect();
         let x = if c.x + 12.0 + size.x <= clip.right() { c.x + 12.0 } else { c.x - 12.0 - size.x };
         let y = if c.y - 10.0 - size.y >= clip.top() { c.y - 10.0 - size.y } else { c.y + 10.0 };
-        p.galley(egui::pos2(x.max(clip.left()), y), galley, PAIR);
-        p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, PAIR));
-        p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, PAIR));
+        p.galley(egui::pos2(x.max(clip.left()), y), galley, ink);
+        p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, ink));
+        p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], Stroke::new(1.0, ink));
         true
     }
 

@@ -3,7 +3,7 @@
 //! its schematic. File > New > Schematic and PCB add a document to the open project.
 //! Dev: `COPPERCRAFT_NEW_PROJECT=1` opens the dialog at start, for screenshots.
 
-use super::{DocKind, Shell};
+use super::{DocKind, Page, Shell};
 use coppercraft_engine::Session;
 use egui::RichText;
 use serde_json::{Value, json};
@@ -169,7 +169,7 @@ impl Shell {
             DocKind::Pcb => self.engine("pcb.board.add", json!({"name": name})).and_then(|v| v["board"].as_u64()),
         };
         if let Some(i) = made
-            && let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.index == i as usize)
+            && let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i as usize))
         {
             self.active = at;
             self.home.active = false;
@@ -304,7 +304,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{*, super::panels::PART_DOC};
+    use super::*;
 
     #[test]
     fn creates_both_starts_on_disk() {
@@ -347,11 +347,11 @@ mod tests {
         for e in &crate::shell::home::EXAMPLES {
             let mut shell = Shell::new(&ctx, None);
             shell.np_use(session_from(&script(e.source)).unwrap(), String::new());
-            assert!(shell.docs.iter().all(|d| d.index < PART_DOC), "{}: a library tab is open", e.name);
+            assert!(shell.docs.iter().all(|d| matches!(d.page, Page::Design(_))), "{}: a library tab is open", e.name);
             assert!(!shell.docs[shell.active].name.is_empty(), "{}: nothing is shown", e.name);
             if let Some(id) = shell.session.editing.first().map(|p| p.id.clone()) {
                 shell.pe_open(json!({"part": id}));
-                assert!(shell.docs[shell.active].index >= PART_DOC, "{}: {id} does not open", e.name);
+                assert!(matches!(shell.docs[shell.active].page, Page::Part(_)), "{}: {id} does not open", e.name);
             }
         }
     }

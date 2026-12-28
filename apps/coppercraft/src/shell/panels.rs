@@ -30,7 +30,7 @@ pub(super) use schprops::{fields as sch_fields, justify_pick, waived};
 pub(in crate::shell) mod stack;
 pub(in crate::shell) mod stack_draw;
 mod partedit;
-pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
+pub(super) use partedit::{PeTool, footprint_source};
 mod project;
 mod project_find;
 mod project_libs;

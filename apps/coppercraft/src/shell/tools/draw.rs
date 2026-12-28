@@ -35,7 +35,7 @@ impl Shell {
     /// click, or else what a click at `hover` would take.
     fn hot_pick(&self, hover: Option<Point>, tol: Coord, colour: Color32) -> Option<(Sel, Stroke)> {
         if let Some(row) = self.pick_list_row() {
-            return Some((row, Stroke::new(2.0, Color32::WHITE)));
+            return Some((row, Stroke::new(2.0, on_board(Color32::WHITE))));
         }
         let (all, next) = self.next_picks(hover?, tol);
         all.get(next).map(|s| (*s, Stroke::new(1.0, colour.gamma_multiply(0.5))))
@@ -100,7 +100,7 @@ impl Shell {
             }
         }
         if let Some(index) = board {
-            let stroke = Stroke::new(1.5, view::SELECTED);
+            let stroke = Stroke::new(1.5, view::palette().selected());
             let grips = self.poly_shown();
             view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips), stroke, 40);
             view::board_selected(p, xf, index, project, &self.cross.whole, stroke, 15);
@@ -157,7 +157,7 @@ impl Shell {
             Tool::Lasso { .. } => self.lasso_draw(p, xf, at),
             Tool::Pick { corner, .. } => {
                 if let Some(a) = *corner {
-                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), xf.p(at)), 0.0, Stroke::new(1.0, super::super::selmore::LINE), egui::StrokeKind::Middle);
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(a), xf.p(at)), 0.0, Stroke::new(1.0, self.canvas_ink(super::super::selmore::LINE)), egui::StrokeKind::Middle);
                 }
             }
             Tool::Tune(_) => {
@@ -168,7 +168,7 @@ impl Shell {
             }
             Tool::Route { .. } => {
                 self.live_draw(p, xf);
-                cross(Color32::WHITE);
+                cross(on_board(Color32::WHITE));
             }
             Tool::PlacePart { part: id, rotation } => {
                 match self.session.library.get(id) {
@@ -183,7 +183,7 @@ impl Shell {
                     }
                     None => {}
                 }
-                cross(if self.board_index().is_some() { Color32::WHITE } else { navy });
+                cross(if self.board_index().is_some() { on_board(Color32::WHITE) } else { navy });
             }
             Tool::Power { net, style } => {
                 let style = power_style(net, *style);
@@ -214,8 +214,8 @@ impl Shell {
             Tool::Via => {
                 let d = len(&self.opts.via_diameter).unwrap_or(600_000);
                 let h = len(&self.opts.via_hole).unwrap_or(300_000);
-                p.circle_filled(c, xf.len(d / 2).max(2.0), Color32::from_gray(0xC0));
-                p.circle_filled(c, xf.len(h / 2).max(1.0), Color32::from_gray(0x40));
+                p.circle_filled(c, xf.len(d / 2).max(2.0), view::palette().metal());
+                p.circle_filled(c, xf.len(h / 2).max(1.0), view::palette().hole());
             }
         }
     }

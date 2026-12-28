@@ -341,7 +341,7 @@ impl Shell {
         };
         // A drag just ended the command.
         let Some(pick) = pick else { return true };
-        let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+        let ink = self.canvas_ink(Color32::from_rgb(0xFF, 0xE0, 0x40));
         if let (Some(a), Some(b)) = (first, raw) {
             let (lo, hi) = match pick {
                 Pick::AroundPoint => {

@@ -497,7 +497,7 @@ fn a_dimmed_layer_does_not_brighten_where_its_copper_overlaps() {
         _ => None,
     }).collect();
     let want = rgb(0x0000FF).gamma_multiply(0.4);
-    let grey = (0.6 * f32::from(DIM_GROUND)).round() as u8;
+    let grey = (0.6 * f32::from(palette().dim_ground(false).r())).round() as u8;
     assert_eq!(copper, [Color32::from_rgb(grey, grey, want.b() + grey); 4]);
     assert!(shapes.iter().any(|s| matches!(s, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == want.a()))));
 }

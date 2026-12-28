@@ -440,7 +440,7 @@ impl Shell {
                 continue;
             }
             let Some(doc) = self.doc_at(&key).map(|i| &self.docs[i]) else { continue };
-            let title = format!("{}{}", doc.name, if self.document_changed(doc.kind, doc.index) { " *" } else { "" });
+            let title = format!("{}{}", doc.name, if self.document_changed(doc.kind, doc.page) { " *" } else { "" });
             let closed = popout::window(ctx, id(win), &title, out, false, |ui| self.doc_window(ui, win, blocked));
             if closed || self.windows.closing.contains(&win) {
                 self.window_close(ctx, win);
@@ -1047,7 +1047,7 @@ mod tests {
         rig.main(vec![]);
         rig.main(vec![]);
         assert!(rig.own.is_empty() && !rig.shell.quitting());
-        assert!(rig.shell.session.dirty && rig.shell.document_changed(DocKind::Pcb, 0));
+        assert!(rig.shell.session.dirty && rig.shell.document_changed(DocKind::Pcb, crate::shell::Page::Design(0)));
         assert_eq!(rig.board_part("R1").unwrap().1, pt(12_000_000, 9_000_000));
         assert!(rig.shell.docs.iter().any(|d| d.kind == DocKind::Pcb), "still open, as a tab");
     }

@@ -1,6 +1,7 @@
 //! Drawing the model: schematic sheets and boards, with egui's painter. Colours follow the
 //! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
 
+mod palette;
 mod par;
 mod pick;
 mod thumb;
@@ -11,6 +12,7 @@ mod layers;
 mod board_draw;
 mod find;
 
+pub use palette::{ColorSet, on_board, palette};
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, tailed_box, text_mark};
@@ -20,7 +22,7 @@ use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape
 pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, port, power_port, sheet_cached};
 pub(crate) use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
-pub use layers::{board_layers, board_side, default_layer_color, layer_color, layer_name, placed_kind, seen_kind};
+pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind, seen_kind};
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
 use board_draw::{bounds, drill, owners, prim, primitives};
 pub use board_draw::{board, board_cached};
@@ -255,7 +257,7 @@ fn glow_text(p: &egui::Painter, xf: &Xf, of: impl FnOnce() -> coppercraft_model:
 
 /// A grip on a selected item `id`, at `at`: point `index` of an item with point grips (a wire,
 /// bus, signal harness, line, polyline, polygon, bezier or blanket), or edge or corner `index`
-/// (in [`Handle::ALL`]) of a box such as a sheet symbol.
+/// (in [`Handle::ALL`]) of a box such as a sheet symbol, or end `index` of a port.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -297,12 +299,19 @@ pub fn grip_frame(kind: &sch::Kind) -> Option<Rect> {
     }
 }
 
-/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, and
-/// on the corners and edges of a box, but not on top of an entry.
+/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, two
+/// at the ends of a port, and on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
-        if let Some(points) = vertex_points(&i.kind) {
+        if let sch::Kind::Port(p) = &i.kind {
+            let handles = if p.vertical { [Handle::Bottom, Handle::Top] } else { [Handle::Left, Handle::Right] };
+            for (handle, at) in handles.into_iter().zip(coppercraft_connect::port_ends(p)) {
+                if let Some(index) = Handle::ALL.iter().position(|(h, _)| *h == handle) {
+                    out.push(Grip { id: i.id.0, index, at });
+                }
+            }
+        } else if let Some(points) = vertex_points(&i.kind) {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
         } else if let Some(r) = grip_frame(&i.kind) {
             let on = commands::edge_points(&i.kind);
@@ -553,13 +562,13 @@ impl LayerLook {
         Self { layer, color, visible, dim: 1.0 }
     }
 
-    /// `color` as strong as `dim`: see-through, and opaque as it would look over the grey `ground`. Tracks,
+    /// `color` as strong as `dim`: see-through, and opaque as it would look over `ground`. Tracks,
     /// pads and text take the second, so where two of them overlap (every corner of a track) the layer
     /// stays one even colour. A pour is one shape, so it can stay see-through and show the layers under it.
-    fn dimmed(color: Color32, dim: f32, ground: u8) -> (Color32, Color32) {
+    fn dimmed(color: Color32, dim: f32, ground: Color32) -> (Color32, Color32) {
         let c = color.gamma_multiply(dim);
-        let rest = f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0;
-        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| v.saturating_add(rest.round() as u8));
+        let rest = |ground: u8| (f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0).round() as u8;
+        let [r, g, b] = [(c.r(), ground.r()), (c.g(), ground.g()), (c.b(), ground.b())].map(|(v, g)| v.saturating_add(rest(g)));
         (c, Color32::from_rgba_premultiplied(r, g, b, color.a()))
     }
 }
@@ -939,10 +948,6 @@ pub struct Lit<'a> {
     pub rest: f32,
 }
 
-/// The grey a dimmed layer fades into: about what the pours of the other layers add up to, so dimmed
-/// tracks read as faded and not as dark holes in them.
-const DIM_GROUND: u8 = 0x48;
-
 /// How bright the rest is while it is only dimmed.
 pub const DIMMED: f32 = 0.22;
 
@@ -986,13 +991,14 @@ struct Sink {
     /// The fills since the last shape.
     mesh: egui::Mesh,
     clip: egui::Rect,
+    metal: Color32,
+    /// How strongly a pour covers what is under it ([`Palette::pour`]).
+    pour: Option<f32>,
 }
 
 
-/// The colour of what is selected.
 /// What the active variant changes.
 pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
-pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
 
 /// A pin's number beside its line from `a` (body end) to `b`, as a sheet and the symbol editor show it.
 pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point, font: &sch::Font) {

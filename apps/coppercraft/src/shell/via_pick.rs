@@ -105,7 +105,7 @@ impl Shell {
         let (Some(v), Some((rows, sel))) = (self.align.via.as_ref(), self.via_pick_rows()) else { return };
         let c = xf.p(v.at);
         let d = super::tools::len(&self.opts.via_diameter).unwrap_or(600_000);
-        p.circle_stroke(c, xf.len(d / 2).max(3.0), egui::Stroke::new(1.5, Color32::WHITE));
+        p.circle_stroke(c, xf.len(d / 2).max(3.0), egui::Stroke::new(1.5, crate::view::on_board(Color32::WHITE)));
         let mut chosen = None;
         list_popup(ctx, "via_pick", c, 140.0, |ui| {
             ui.weak("Choose the via's net");

@@ -182,7 +182,7 @@ impl Shell {
         }
         if let Some(q) = raw {
             let c = xf.p(q);
-            let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+            let ink = self.canvas_ink(Color32::from_rgb(0xFF, 0xE0, 0x40));
             paint_icon(p, egui::Rect::from_min_size(c + vec2(4.0, -22.0), vec2(18.0, 18.0)), ink);
             let label = with(|s| s.hover.as_ref().map_or("No net".to_string(), |h| h.1.clone()));
             let font = egui::FontId::proportional(12.0);

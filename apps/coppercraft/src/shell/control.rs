@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(shell.docs.len(), documents, "the same project keeps its tabs");
         run(&mut shell, "project.new", &json!({"name": "Other"})).unwrap();
         run(&mut shell, "project.open", &json!({"path": file, "discard_unsaved": true})).unwrap();
-        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.index)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, 0)]);
+        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.page)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, super::super::Page::Design(0))]);
         assert!(!shell.pn_none_open());
         let _ = std::fs::remove_dir_all(dir);
     }

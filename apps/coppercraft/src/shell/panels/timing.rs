@@ -2,7 +2,7 @@
 //! `cargo test -p coppercraft long_list_frame_times -- --ignored --nocapture`. With
 //! COPPERCRAFT_CORPUS set it also times the Altium projects there; it prints counts and times only.
 
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Page, Shell};
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, pcb};
 use egui::{Rect, pos2, vec2};
@@ -79,7 +79,7 @@ fn report(shell: &mut Shell, what: &str) {
     let print = |name: &str, (mid, high): (f64, f64)| println!("  {name}: {mid:.2} ms, p95 {high:.2} ms");
     show(shell, DocKind::Pcb);
     let at = shell.active;
-    shell.docs[at].index = bi;
+    shell.docs[at].page = Page::Design(bi);
     print("Navigator, board", time(shell, |s, ui| s.pn_navigator(ui)));
     print("PCB", time(shell, |s, ui| s.pn_pcb(ui)));
     print("PCB List", time(shell, |s, ui| s.pn_pcb_list(ui)));
@@ -87,7 +87,7 @@ fn report(shell: &mut Shell, what: &str) {
     if on_sheet > 0 {
         show(shell, DocKind::Schematic);
         let at = shell.active;
-        shell.docs[at].index = si;
+        shell.docs[at].page = Page::Design(si);
         print("Navigator, sheet", time(shell, |s, ui| s.pn_navigator(ui)));
         print("SCH List", time(shell, |s, ui| s.pn_sch_list(ui)));
         print("SCH Filter", time(shell, |s, ui| s.pn_sch_filter(ui)));

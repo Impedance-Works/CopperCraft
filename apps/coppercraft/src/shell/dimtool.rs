@@ -263,7 +263,7 @@ impl Shell {
 
     pub(super) fn dim_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::Dimension { points } = &self.tool else { return false };
-        let col = Color32::from_rgb(0xE0, 0x60, 0xE0);
+        let col = view::on_board(Color32::from_rgb(0xE0, 0x60, 0xE0));
         let st = Stroke::new(1.2, col);
         let font = egui::FontId::proportional(12.0);
         let dist = |a: Point, b: Point| ((b - a).x as f64).hypot((b - a).y as f64);

@@ -2,6 +2,7 @@
 //! with DRC exactly (the interactive router).
 
 use super::*;
+use crate::keepout::{Kept, keeps_out, net_of};
 pub use crate::drills::Drill;
 pub use crate::SLACK;
 pub use crate::geom::{Geo as Shape, distance, distance_within};
@@ -37,7 +38,7 @@ pub struct World {
     pub rules: Vec<Rule>,
     /// Board outline and cutouts as segments.
     pub edges: Vec<(Point, Point)>,
-    /// Keepout regions and board cutout regions: no copper inside.
+    /// Keepouts and board cutout regions: no copper inside.
     pub keepouts: Vec<KeepOut>,
     /// What the rules' per-layer values call each of `layers`.
     rule_layers: Vec<Option<String>>,
@@ -64,36 +65,49 @@ pub struct KeepOut {
     pub layers: Vec<usize>,
     pub shape: Shape,
     pub key: ItemRef,
-    /// A board cutout region: keep the board edge clearance from it, not just out of it.
-    pub cutout: bool,
+    /// The net of a line, whose own copper it lets in; none for a region.
+    pub net: Option<NetId>,
+    pub keep: Keep,
 }
 
-fn keepouts(board: &Board, layers: &[Layer]) -> Vec<KeepOut> {
-    let n = layers.len();
+/// How far copper keeps from a [`KeepOut`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// Just out of it: a keepout region.
+    Out,
+    /// The board edge clearance: a board cutout region.
+    Cutout,
+    /// The Clearance rule's gap, and none lets copper cross it: anything else on the KeepOut layer.
+    /// The index is into [`World::infos`].
+    Line(usize),
+}
+
+/// The keepouts and board cutouts of `cx`'s board. What the Clearance rules see of a line is added to
+/// `cx.infos`. A line for some kinds of object only is left out: nothing here knows of kinds.
+fn keepouts(cx: &mut Ctx) -> Vec<KeepOut> {
+    let board = cx.board;
+    let all: Vec<usize> = (0..cx.copper.count()).collect();
     let mut out = vec![];
     let mut add = |item: &Item, comp: Option<&Component>| {
-        let pcb::Kind::Region { layer, polygon, kind } = &item.kind else { return };
-        let cutout = match kind {
-            RegionKind::KeepOut => false,
-            RegionKind::BoardCutout => true,
-            _ => return,
-        };
-        let flip = comp.is_some_and(|c| c.bottom());
-        let on: Vec<usize> = match layer {
-            _ if cutout => (0..n).collect(),
-            Layer::KeepOut | Layer::MultiLayer => (0..n).collect(),
-            Layer::Copper(i) => {
-                let i = (*i as usize).min(n.saturating_sub(1));
-                vec![if flip { n - 1 - i } else { i }]
+        let place = comp.map_or(Place::FREE, Place::of);
+        let key = || comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
+        let (layers, ring, keep) = match keeps_out(item, place, &cx.copper) {
+            Some((on, Kept::Area(ring))) => (on, ring, Keep::Out),
+            Some((_, Kept::Line(_))) if board.keepout_kinds.iter().any(|k| k.id == item.id) => return,
+            Some((on, Kept::Line(geos))) => {
+                cx.infos.push(cx.info(item, comp));
+                let keep = Keep::Line(cx.infos.len() - 1);
+                out.extend(geos.into_iter().map(|shape| KeepOut { layers: on.clone(), shape, key: key(), net: net_of(item), keep }));
+                return;
             }
-            l => layers.iter().position(|x| x == l).into_iter().collect(),
+            None => {
+                let pcb::Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &item.kind else { return };
+                (all.clone(), polygon.outline.iter().map(|p| place.p(*p)).collect(), Keep::Cutout)
+            }
         };
-        if on.is_empty() || polygon.outline.len() < 3 {
-            return;
+        if !layers.is_empty() && ring.len() >= 3 {
+            out.push(KeepOut { layers, shape: Shape::polygon(vec![ring]), key: key(), net: None, keep });
         }
-        let ring: Vec<Point> = polygon.outline.iter().map(|p| comp.map_or(*p, |c| c.placement.apply(*p))).collect();
-        let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-        out.push(KeepOut { layers: on, shape: Shape::polygon(vec![ring]), key, cutout });
     };
     for item in &board.items {
         add(item, None);
@@ -113,10 +127,10 @@ fn of(o: &Copper, ids: &HashSet<Id>) -> bool {
 
 impl World {
     pub fn new(board: &Board) -> World {
-        let cx = Ctx::flatten(board, &[]);
+        let mut cx = Ctx::flatten(board, &[]);
+        let keepouts = keepouts(&mut cx);
         let holes = cx.drills();
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
-        let keepouts = keepouts(board, &cx.copper.0);
         World { objs, holes, infos: cx.infos, unplated: cx.unplated, edges: crate::material::Material::of(board).edges(), keepouts, ..World::rules_only(board) }
     }
 
@@ -297,5 +311,28 @@ mod tests {
             }
         }
         assert_eq!(track_width_range(&b, Some(NetId(0)), w.layers[0]), (Some(500_000), Some(2_000_000)));
+    }
+
+    /// The layers the router keeps off must be the ones the rule check does.
+    #[test]
+    fn keepouts_are_on_the_layers_the_board_has() {
+        let mut b = Board::default();
+        let row = |layer| pcb::StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { pcb::StackKind::Plane } else { pcb::StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        b.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(1)].map(row).into();
+        assert_eq!(shapes::Copper::of(&b).0.len(), 4);
+        let square = coppercraft_geom::Polygon::new(vec![Point { x: 0, y: 0 }, Point { x: 1_000_000, y: 0 }, Point { x: 1_000_000, y: 1_000_000 }]);
+        let on = |b: &Board| World::new(b).keepouts.into_iter().map(|k| k.layers).collect::<Vec<_>>();
+        for (layer, top, bottom) in [(Layer::Copper(0), vec![vec![0]], vec![vec![3]]), (Layer::Plane(0), vec![vec![1]], vec![vec![2]]), (Layer::Copper(9), vec![], vec![]), (Layer::KeepOut, vec![vec![0, 1, 2, 3]], vec![vec![0, 1, 2, 3]])] {
+            let zone = Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Region { layer, polygon: square.clone(), kind: RegionKind::KeepOut } };
+            let mut free = b.clone();
+            free.items.push(zone.clone().into());
+            assert_eq!(on(&free), top, "{layer:?}");
+            for (mirror, want) in [(false, &top), (true, &bottom)] {
+                let mut b = b.clone();
+                let footprint = pcb::Footprint { name: "X".into(), description: String::new(), items: vec![zone.clone()], bodies: vec![] };
+                b.components.push(Component { part: Default::default(), id: Id(0), origin: None, designator: "J1".into(), placement: coppercraft_model::geom::BoardPlacement { at: Point { x: 0, y: 0 }, rotation: 0.0, mirror }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+                assert_eq!(on(&b), *want, "{layer:?} mirror {mirror}");
+            }
+        }
     }
 }

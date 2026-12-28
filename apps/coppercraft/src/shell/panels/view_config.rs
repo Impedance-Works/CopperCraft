@@ -10,7 +10,7 @@ use crate::shell::panel_parts::{CONTROL, empty, field, fold, section};
 use crate::shell::panel_rows::{NOTE, ROW, TEXT, line_text};
 use crate::shell::prop_rows::{dropdown_in, segmented_in, toggle_in};
 use crate::shell::soon::field_row;
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Shell, prefs};
 use crate::view;
 use coppercraft_model::pcb;
 use egui::{Align, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -190,8 +190,8 @@ impl Shell {
     /// On a schematic: show or hide what is on the sheet.
     fn vc_sheet(&mut self, ui: &mut Ui) {
         section(ui, "View Options", None, None);
-        if let Some(grid) = toggle_in(ui, ROW, "Visible Grid", "The sheet's grid", crate::shell::prefs::sheet_grid_visible())
-            && let Err(e) = crate::shell::prefs::set_sheet_grid_visible(grid)
+        if let Some(grid) = toggle_in(ui, ROW, "Visible Grid", "The sheet's grid", prefs::sheet_grid_visible())
+            && let Err(e) = prefs::set_sheet_grid_visible(grid)
         {
             self.messages.push(e);
         }
@@ -211,6 +211,13 @@ impl Shell {
     }
 
     fn vc_layers(&mut self, ui: &mut Ui) {
+        let sets = view::ColorSet::ALL;
+        let now = sets.iter().position(|s| *s == prefs::board_colors());
+        if let Some(i) = field(ui, "Board Colors", "The colors boards are drawn in, on this computer only", |ui, width| choice(ui, width, now, &sets.map(view::ColorSet::title)))
+            && let Err(e) = prefs::set_board_colors(sets[i])
+        {
+            self.messages.push(e);
+        }
         let current = (0..LAYER_SETS.len()).find(|&i| self.layers.iter().all(|l| l.visible == in_set(i, l.id)));
         if let Some(i) = field(ui, "Layer Sets", "Show the layers of one kind", |ui, width| choice(ui, width, current, &LAYER_SETS)) {
             self.layers.iter_mut().for_each(|l| l.visible = in_set(i, l.id));
@@ -269,6 +276,15 @@ impl Shell {
             });
             if turn {
                 rows.iter().for_each(|&i| self.layers[i].visible = !all_on);
+            }
+        }
+        // A colour picked here is kept, in the colour set in use.
+        for l in &self.layers {
+            if l.color != view::layer_color(l.id, copper)
+                && let Err(e) = prefs::set_layer_color(l.id, copper, l.color)
+            {
+                self.messages.push(e);
+                break;
             }
         }
         if let Some(i) = make_current {

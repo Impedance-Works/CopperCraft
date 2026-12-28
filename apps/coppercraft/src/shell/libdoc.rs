@@ -10,7 +10,7 @@
 
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::footprint_tools::save::Then;
-use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
+use super::{DocKind, Fit, Shell, prop_rows as rows, tools::Tool};
 use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{RichText, Ui, vec2};
@@ -79,7 +79,7 @@ impl Shell {
     pub(super) fn lib_show(&mut self, id: &str, kind: DocKind) {
         self.rebuild_docs();
         let Some(i) = self.session.editing.iter().position(|p| p.id.eq_ignore_ascii_case(id)) else { return };
-        let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind) else { return };
+        let Some(d) = self.docs.iter().position(|d| d.page.part() == Some(i) && d.kind == kind) else { return };
         if self.notice.starts_with(EDIT_FOOTPRINT) {
             self.notice.clear();
         }
@@ -755,7 +755,7 @@ mod tests {
         assert!(s.messages.last().unwrap().contains("every part"), "{:?}", s.messages.last());
         assert_eq!(widths(&s), old, "nothing changes before Update");
         // Tools > Update From PCB Libraries before that says why nothing changed, on a row of its own.
-        let id = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index < PART_DOC).expect("the board");
+        let id = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.page.design().is_some()).expect("the board");
         let part_tab = std::mem::replace(&mut s.active, id);
         s.dispatch("pcb.tools.update_from_pcb_libraries");
         assert!(["R1, R2 still use", "RES-0603-EDIT"].iter().all(|w| s.messages.last().unwrap().contains(w)), "{:?}", s.messages.last());

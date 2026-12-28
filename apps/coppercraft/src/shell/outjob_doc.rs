@@ -10,7 +10,7 @@
 
 use super::dialog::{Part, Popup, Size, button, keep_focus, main_button};
 use super::recovery::Confirm;
-use super::{DocKind, Shell, icons, jobs::Job, panels::PART_DOC};
+use super::{DocKind, Page, Shell, icons, jobs::Job};
 use coppercraft_outjob::{Container, Kind, OutJob, Output};
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
@@ -26,11 +26,6 @@ pub(super) use paint::{mark, primary, reveal, warn_icon};
 use settings::*;
 use words::*;
 pub(super) use words::category;
-
-/// Output Job tabs use indices from here up (above the part editor's), so nothing that reads
-/// sheets or boards mistakes one for a document of the project.
-pub(super) const OUTJOB_DOC: usize = PART_DOC + PART_DOC / 2;
-const _: () = assert!(OUTJOB_DOC > PART_DOC);
 
 /// The Confirm command that saves the project before adding an output job; `confirm_window` handles it.
 pub(super) const SAVE_FIRST: &str = "outjob.save_first";
@@ -169,15 +164,15 @@ impl State {
         (self.ready, self.checking, self.layers) = (None, None, None);
     }
 
-    pub(super) fn oj_path(&self, index: usize) -> Option<PathBuf> {
-        self.open.get(index.checked_sub(OUTJOB_DOC)?).cloned()
+    pub(super) fn oj_path(&self, page: Page) -> Option<PathBuf> {
+        self.open.get(page.output_job()?).cloned()
     }
 
     /// The document tabs of the open Output Jobs in the project in `dir`; tabs of files that are gone
     /// or belong to another project close.
-    pub(super) fn docs(&mut self, dir: Option<&Path>) -> Vec<(String, DocKind, usize)> {
+    pub(super) fn docs(&mut self, dir: Option<&Path>) -> Vec<(String, DocKind, Page)> {
         self.open.retain(|p| p.is_file() && p.parent() == dir);
-        self.open.iter().enumerate().map(|(i, p)| (stem(p), DocKind::Schematic, OUTJOB_DOC + i)).collect()
+        self.open.iter().enumerate().map(|(i, p)| (stem(p), DocKind::Schematic, Page::OutputJob(i))).collect()
     }
 }
 
@@ -192,7 +187,7 @@ impl Shell {
             }
         };
         self.rebuild_docs();
-        if let Some(d) = self.docs.iter().position(|d| d.index == OUTJOB_DOC + i) {
+        if let Some(d) = self.docs.iter().position(|d| d.page == Page::OutputJob(i)) {
             self.active = d;
             self.home.active = false;
             self.tool = super::tools::Tool::Select;
@@ -370,18 +365,18 @@ impl Shell {
 
     /// The Output Job file of the active tab, if it is one.
     fn oj_active(&self) -> Option<PathBuf> {
-        let d = self.docs.get(self.active).filter(|d| d.index >= OUTJOB_DOC)?;
-        self.oj.open.get(d.index - OUTJOB_DOC).cloned()
+        let d = self.docs.get(self.active)?;
+        self.oj.oj_path(d.page)
     }
 
     /// Whether the tab at `i` is an Output Job.
     pub(super) fn oj_is(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| d.index >= OUTJOB_DOC)
+        self.docs.get(i).is_some_and(|d| d.page.output_job().is_some())
     }
 
     /// Close the Output Job tab at `i`; the file stays in the project.
     pub(super) fn oj_close(&mut self, i: usize) {
-        if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(OUTJOB_DOC)) {
+        if let Some(k) = self.docs.get(i).and_then(|d| d.page.output_job()) {
             if k < self.oj.open.len() {
                 self.oj.open.remove(k);
             }
@@ -445,7 +440,7 @@ impl Shell {
 
     /// Show the document of `kind` and `index` (a board or a sheet).
     fn oj_show_doc(&mut self, kind: DocKind, index: usize) {
-        if let Some(d) = self.docs.iter().position(|d| d.kind == kind && d.index == index) {
+        if let Some(d) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(index)) {
             self.active = d;
             self.home.active = false;
         }
@@ -483,7 +478,6 @@ impl Shell {
         r
     }
 
-
     /// Edit > Undo and Redo with an Output Job tab active: its own file's last change.
     pub(super) fn oj_undo(&mut self, redo: bool) {
         if let Some(path) = self.oj_active() {
@@ -520,8 +514,8 @@ mod tests {
         let names: Vec<String> = files.iter().map(|p| stem(p)).collect();
         assert_eq!(names, ["A", "B"]);
         let mut st = State { open: vec![files[1].clone(), PathBuf::from("/elsewhere/C.ccoutjob")], ..State::default() };
-        let tabs: Vec<(String, usize)> = st.docs(Some(&dir)).into_iter().map(|(n, _, i)| (n, i)).collect();
-        assert_eq!(tabs, [("B".to_string(), OUTJOB_DOC)]);
+        let tabs: Vec<(String, Page)> = st.docs(Some(&dir)).into_iter().map(|(n, _, page)| (n, page)).collect();
+        assert_eq!(tabs, [("B".to_string(), Page::OutputJob(0))]);
         std::fs::remove_file(&files[1]).unwrap();
         assert!(st.docs(Some(&dir)).is_empty());
         std::fs::remove_dir_all(&dir).ok();
@@ -628,7 +622,7 @@ mod tests {
             assert_eq!(s.asking(), Some("Save the Project First?"), "{command}");
             assert!(s.oj.pending.is_some(), "{command}");
             assert!(!s.job_running() && s.session.path.is_none(), "{command}");
-            assert!(s.docs.iter().all(|d| d.index < OUTJOB_DOC), "{command}");
+            assert!(s.docs.iter().all(|d| d.page.output_job().is_none()), "{command}");
         }
     }
 
@@ -680,6 +674,6 @@ mod tests {
         assert_eq!(s.asking(), None);
         assert!(s.oj.pending.is_none());
         assert!(s.session.path.is_none());
-        assert!(s.docs.iter().all(|d| d.index < OUTJOB_DOC));
+        assert!(s.docs.iter().all(|d| d.page.output_job().is_none()));
     }
 }

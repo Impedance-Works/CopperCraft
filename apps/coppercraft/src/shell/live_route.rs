@@ -4,7 +4,7 @@
 
 use super::Shell;
 use super::tools::{Tool, len};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{copper, pcb};
 use coppercraft_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
@@ -423,12 +423,14 @@ impl Shell {
             let pts: Vec<egui::Pos2> = a.arc.flatten(5_000).into_iter().map(|q| xf.p(q)).collect();
             p.add(egui::Shape::line(pts, Stroke::new(xf.len(a.width).max(1.5), view::layer_color(a.layer, n).gamma_multiply(0.85))));
         }
+        let palette = view::palette();
+        let (metal, hole) = (palette.or_classic(palette.metal(), Color32::from_gray(190)), palette.or_classic(palette.hole(), Color32::from_gray(40)));
         for v in &l.prop.vias {
-            p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2).max(3.0), Color32::from_gray(190));
-            p.circle_filled(xf.p(v.at), xf.len(v.hole / 2).max(1.5), Color32::from_gray(40));
+            p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2).max(3.0), metal);
+            p.circle_filled(xf.p(v.at), xf.len(v.hole / 2).max(1.5), hole);
         }
         // Pushed copper: its new place, outlined.
-        let pushed = Color32::from_rgb(0xFF, 0xFF, 0xFF).gamma_multiply(0.6);
+        let pushed = on_board(Color32::WHITE).gamma_multiply(0.6);
         for m in &l.prop.moved {
             match m {
                 Moved::Line { path, width, .. } => {
@@ -442,10 +444,10 @@ impl Shell {
             }
         }
         // The posture beside the head, as Altium's heads-up display shows it.
-        p.text(xf.p(l.prop.end) + egui::vec2(14.0, -14.0), egui::Align2::LEFT_BOTTOM, self.route_posture(), egui::FontId::proportional(11.0), Color32::from_gray(220));
+        p.text(xf.p(l.prop.end) + egui::vec2(14.0, -14.0), egui::Align2::LEFT_BOTTOM, self.route_posture(), egui::FontId::proportional(11.0), on_board(Color32::from_gray(220)));
         if !l.prop.reached {
             let c = xf.p(l.prop.end);
-            let red = Stroke::new(2.0, Color32::from_rgb(0xFF, 0x40, 0x40));
+            let red = Stroke::new(2.0, on_board(Color32::from_rgb(0xFF, 0x40, 0x40)));
             p.line_segment([c + egui::vec2(-6.0, -6.0), c + egui::vec2(6.0, 6.0)], red);
             p.line_segment([c + egui::vec2(-6.0, 6.0), c + egui::vec2(6.0, -6.0)], red);
         }

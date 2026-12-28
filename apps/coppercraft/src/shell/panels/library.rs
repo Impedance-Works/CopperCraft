@@ -89,7 +89,7 @@ pub(in crate::shell) fn symbol_preview(ui: &mut Ui, symbol: &sch::Symbol, size: 
 pub(in crate::shell) fn footprint_preview(ui: &mut Ui, fp: &pcb::Footprint, size: egui::Vec2) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 4.0, Color32::from_rgb(0x10, 0x14, 0x1c));
+    p.rect_filled(rect, 4.0, view::palette().picture_ground(Color32::from_rgb(0x10, 0x14, 0x1c)));
     view::footprint_ghost(&p, &fit(rect, footprint_extent(fp)), fp, &Placement::default(), "");
     r
 }

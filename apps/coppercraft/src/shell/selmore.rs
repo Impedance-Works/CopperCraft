@@ -130,7 +130,7 @@ impl Shell {
     /// The lasso drawn so far, closed back to its start through the cursor.
     pub(super) fn lasso_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) {
         let Tool::Lasso { points } = &self.tool else { return };
-        let st = Stroke::new(1.0, LINE);
+        let st = Stroke::new(1.0, self.canvas_ink(LINE));
         let mut ring: Vec<egui::Pos2> = points.iter().map(|q| xf.p(*q)).collect();
         ring.push(xf.p(at));
         for w in ring.windows(2) {

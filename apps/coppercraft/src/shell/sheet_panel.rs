@@ -488,8 +488,8 @@ mod tests {
         assert!(s.is_plain());
         shell.engine("sch.sheet.set", json!({"sheet": index, "margin": "10mm"}));
         assert!(!Sheet::of(&shell.session.project, index, false).unwrap().is_plain());
-        let key = shell.doc_key(crate::shell::DocKind::Schematic, index).unwrap();
-        shell.docs = vec![super::super::Doc::new(key, "Power".into(), crate::shell::DocKind::Schematic, index)];
+        let key = shell.doc_key(crate::shell::DocKind::Schematic, crate::shell::Page::Design(index)).unwrap();
+        shell.docs = vec![super::super::Doc::new(key, "Power".into(), crate::shell::DocKind::Schematic, crate::shell::Page::Design(index))];
         shell.active = 0;
         for width in [180.0, 280.0, 360.0] {
             let text = drawn(&mut shell, width);

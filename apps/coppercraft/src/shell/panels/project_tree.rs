@@ -2,14 +2,13 @@
 //! of its source documents, libraries, variants and outputs, with narrow check and git marks at
 //! the right edge. Altium's right-click menus are on every row that has one.
 
-use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
 use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, line_text, tool};
 use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
-use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
+use crate::shell::{DocKind, Page, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
 use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
@@ -170,7 +169,7 @@ impl Shell {
         }
         let (names, order, jobs) = (self.pn_names(), self.pt_sheets(), &key.4);
         let p = &self.session.project;
-        let changed = |kind, i| self.document_changed(kind, i);
+        let changed = |kind, i| self.document_changed(kind, Page::Design(i));
         let docs = (0..p.sheets.len()).filter(|&i| changed(DocKind::Schematic, i)).count() + (0..p.boards.len()).filter(|&i| changed(DocKind::Pcb, i)).count();
         let unsaved = docs + libs.iter().filter(|l| l.dirty()).count();
         // A change to neither, such as a variant, is in the project file itself.
@@ -254,7 +253,7 @@ impl Shell {
             Do::Rename(DocKind::Schematic, i, name) => drop(self.engine("sch.sheet.set", json!({"sheet": i, "name": name}))),
             Do::Rename(DocKind::Pcb, i, name) => drop(self.engine("pcb.board.set", json!({"board": i, "name": name}))),
             Do::Close(kind, i) => {
-                if let Some(tab) = self.docs.iter().position(|d| d.kind == kind && d.index == i) {
+                if let Some(tab) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i)) {
                     self.dt_request_single_close(tab);
                 }
                 if self.pn_none_open() {
@@ -429,7 +428,7 @@ impl List<'_> {
                 return rename_row(ui, n.depth, &self.name(kind, i), self.renaming, self.todo);
             }
             open = self.shell.pn_doc_id(kind, i).is_some_and(|id| !self.shell.pn.closed.contains(&id));
-            selected = open && self.front().is_some_and(|d| d.kind == kind && d.index == i);
+            selected = open && self.front().is_some_and(|d| d.kind == kind && d.page == Page::Design(i));
         }
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
@@ -552,7 +551,7 @@ impl List<'_> {
 
     /// Whether the part or footprint `id` is in the front tab.
     fn in_front(&self, id: &str) -> bool {
-        self.front().and_then(|d| d.index.checked_sub(PART_DOC)).and_then(|i| self.shell.session.editing.get(i)).is_some_and(|p| p.id.eq_ignore_ascii_case(id))
+        self.front().and_then(|d| d.page.part()).and_then(|i| self.shell.session.editing.get(i)).is_some_and(|p| p.id.eq_ignore_ascii_case(id))
     }
 
     fn ask(&mut self, what: Option<LibDo>) {

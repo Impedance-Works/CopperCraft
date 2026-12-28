@@ -374,7 +374,7 @@ fn a_layer_stack_asks_for_its_board_unless_that_stays_open() {
     close_stack(&mut rig);
     assert!(!rig.asks(), "the board's own tab still shows the change");
     let board = rig.doc("Board");
-    let id = rig.s.pn_doc_id(DocKind::Pcb, rig.s.docs[board].index).unwrap();
+    let id = rig.s.pn_doc_id(DocKind::Pcb, rig.s.docs[board].page.design().unwrap()).unwrap();
     rig.s.pn.closed.insert(id);
     rig.s.rebuild_docs();
     close_stack(&mut rig);
@@ -425,7 +425,7 @@ fn an_output_job_closes_with_no_question() {
     // The jobs that are open are one list for the whole program, which other tests clear.
     let key = DocKey::OutputJob(rig.dir.join("Fab.ccoutjob"));
     let tab = &mut rig.s.docs[1];
-    (tab.key, tab.kind, tab.index) = (key.clone(), DocKind::Schematic, super::super::outjob_doc::OUTJOB_DOC);
+    (tab.key, tab.kind, tab.page) = (key.clone(), DocKind::Schematic, super::super::Page::OutputJob(0));
     assert!(!rig.s.dt_need_save(std::slice::from_ref(&key)) && rig.s.session.dirty);
     let top = rig.key_of("Top");
     rig.s.dt_close_docs(vec![top, key]);

@@ -1,7 +1,7 @@
 //! The obstacles of a board in an R-tree per copper layer, and a `Field`: the obstacles as one
 //! track (a width, a net, a rule identity) sees them, with exact DRC distances and octagon hulls.
 
-use coppercraft_drc::world::{Shape, World, distance};
+use coppercraft_drc::world::{Keep, Shape, World, distance};
 use coppercraft_drc::{Info, ItemRef};
 use coppercraft_geom::{Coord, Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb::{self, Board, NetId};
@@ -32,8 +32,8 @@ pub(crate) struct Ob {
     /// Board item index of a free item.
     pub src: Option<usize>,
     pub movable: Option<Mov>,
-    /// A keepout (gap 0) or a board cutout region (edge gap), when `info` is None.
-    pub zone: Option<bool>,
+    /// Set for a keepout or a board cutout region, whose `info` is None.
+    pub zone: Option<Keep>,
 }
 
 /// Copper our own router adds or moves, which other tracks must keep clear of.
@@ -83,7 +83,7 @@ impl Index {
         }
         for k in &world.keepouts {
             for &l in &k.layers {
-                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: None, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.cutout) });
+                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: k.net, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.keep) });
             }
         }
         let n = world.layers.len();
@@ -129,6 +129,10 @@ impl<'a> Field<'a> {
     }
 
     fn see(&self, o: &Ob) -> bool {
+        // A line on the KeepOut layer lets its own net in.
+        if matches!(o.zone, Some(Keep::Line(_))) && o.net.is_some() && o.net == self.net {
+            return false;
+        }
         // Same-net copper is ours to touch (net-less copper too when we have no net), the edge never is.
         if o.info.is_some() && o.net == self.net {
             return self.own.is_some_and(|f| f(o));
@@ -140,7 +144,8 @@ impl<'a> Field<'a> {
     pub fn gap(&self, k: Key) -> Coord {
         let ck = match k {
             Key::Ob(i) => match (self.ix.obs[i].info, self.ix.obs[i].zone) {
-                (None, Some(false)) => (2, None),
+                (None, Some(Keep::Out)) => (2, None),
+                (None, Some(Keep::Line(info))) => (0, Some(info)),
                 (info, _) => (0, info),
             },
             Key::Wall(i) => (1, Some(i)),
@@ -197,7 +202,10 @@ impl<'a> Field<'a> {
                 continue;
             }
             let k = Key::Ob(i);
-            if distance(&cap, &o.shape).0 < self.gap(k) as f64 && f(k) {
+            let gap = self.gap(k);
+            // A rule with no gap to a line on the KeepOut layer lets copper cross it.
+            let open = gap <= 0 && matches!(o.zone, Some(Keep::Line(_)));
+            if !open && distance(&cap, &o.shape).0 < gap as f64 && f(k) {
                 return;
             }
         }

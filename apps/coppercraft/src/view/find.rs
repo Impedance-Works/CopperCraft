@@ -111,6 +111,8 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
     let items: std::collections::HashMap<u64, &pcb::Item> = b.items.iter().filter(|i| ids.contains(&i.id.0)).map(|i| (i.id.0, &**i)).collect();
     let parts: std::collections::HashMap<u64, &pcb::Component> = b.components.iter().filter(|c| ids.contains(&c.id.0)).map(|c| (c.id.0, &**c)).collect();
     let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
+    let fill = palette().selected_fill(fill);
+    let line = Stroke::new(palette().outline(line.width), line.color);
     for sel in sels {
         let (rings, bounds) = match *sel {
             Sel::Board { id, .. } => match (parts.get(&id), items.get(&id)) {
@@ -135,7 +137,7 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
 }
 
 /// One selected object: along its `rings`, else round its box.
-fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: u8) {
+fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: Color32) {
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
@@ -146,7 +148,7 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
             });
             let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
             if !(left && right) {
-                p.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, fill), Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
             }
             p.add(closed_line(pts, line));
         }

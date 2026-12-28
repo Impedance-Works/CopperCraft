@@ -3,17 +3,13 @@
 //! violations. Click a violation to go to it on the board with its objects selected. It is drawn
 //! here from the same rows the HTML report (`pcb.drc.report`) is written from.
 
-use super::{DocKind, Shell, panels::PART_DOC};
+use super::{DocKind, Page, Shell};
 use coppercraft_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows, totals};
 use coppercraft_engine::Sel;
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
-
-/// Report tabs use indices from here up: above the part editor's, below the Gerber preview's.
-pub(super) const DRC_DOC: usize = PART_DOC + PART_DOC / 8;
-const _: () = assert!(DRC_DOC > PART_DOC && DRC_DOC + 1_000_000 < super::gerber_doc::GERBER_DOC);
 
 /// The green of a check that passed.
 pub(super) const PASS: Color32 = Color32::from_rgb(0x2E, 0x9E, 0x4F);
@@ -92,10 +88,10 @@ fn selection(s: &Shell, report: &Report, row: &Row) -> Vec<Sel> {
 
 impl Shell {
     /// The tabs of the open reports.
-    pub(super) fn dr_docs(&self) -> impl Iterator<Item = (String, DocKind, usize)> + '_ {
+    pub(super) fn dr_docs(&self) -> impl Iterator<Item = (String, DocKind, Page)> + '_ {
         self.check_reports.iter().enumerate().map(|(i, r)| {
             let kind = if r.erc { "ERC" } else { "DRC" };
-            (format!("{kind} Report ({})", r.board_name), DocKind::Pcb, DRC_DOC + i)
+            (format!("{kind} Report ({})", r.board_name), DocKind::Pcb, Page::Report(i))
         })
     }
 
@@ -157,7 +153,7 @@ impl Shell {
 
     fn dr_show(&mut self, i: usize) {
         self.rebuild_docs();
-        if let Some(d) = self.docs.iter().position(|d| d.index == DRC_DOC + i) {
+        if let Some(d) = self.docs.iter().position(|d| d.page == Page::Report(i)) {
             self.active = d;
             self.home.active = false;
             self.tool = super::tools::Tool::Select;
@@ -186,12 +182,12 @@ impl Shell {
 
     /// Whether the tab at `i` is a report.
     pub(super) fn dr_is(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| d.index >= DRC_DOC && d.index - DRC_DOC < self.check_reports.len())
+        self.docs.get(i).is_some_and(|d| d.page.report().is_some_and(|k| k < self.check_reports.len()))
     }
 
     /// Close the report tab at `i`.
     pub(super) fn dr_close(&mut self, i: usize) {
-        if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(DRC_DOC)).filter(|&k| k < self.check_reports.len()) {
+        if let Some(k) = self.docs.get(i).and_then(|d| d.page.report()).filter(|&k| k < self.check_reports.len()) {
             self.check_reports.remove(k);
             self.rebuild_docs();
         }
@@ -225,7 +221,7 @@ impl Shell {
         if !self.dr_is(self.active) {
             return false;
         }
-        let Some(report) = self.check_reports.get(self.docs[self.active].index - DRC_DOC).cloned() else { return false };
+        let Some(report) = self.docs.get(self.active).and_then(|d| d.page.report()).and_then(|k| self.check_reports.get(k)).cloned() else { return false };
         let t = solidcraft_theme::Tokens::get();
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, t.file_background);
@@ -320,7 +316,7 @@ mod tests {
         let n = want["count"].as_u64().unwrap() as usize;
         assert!(n > 0, "the fixture must have violations: {want}");
         s.dispatch("pcb.drc.run");
-        let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).expect("a report tab opened");
+        let tab = s.docs.iter().position(|d| d.page.report().is_some_and(|k| k < 10)).expect("a report tab opened");
         assert_eq!(s.active, tab, "the report is the active document");
         assert!(s.dr_is(tab) && s.docs[tab].name.starts_with("DRC Report"));
         let r = s.check_reports[0].clone();
@@ -329,7 +325,7 @@ mod tests {
         assert!(r.evaluated.len() >= 3, "the report lists every rule checked, clean ones too: {:?}", r.evaluated);
         // Running it again refreshes the one tab.
         s.dispatch("pcb.drc.run");
-        assert_eq!(s.docs.iter().filter(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).count(), 1);
+        assert_eq!(s.docs.iter().filter(|d| d.page.report().is_some_and(|k| k < 10)).count(), 1);
         // Tools > Reset Error Markers clears the marks on the board; the report stays.
         assert!(s.drc.is_some(), "the run marked the board");
         s.dispatch("pcb.tools.reset_error_markers");
@@ -340,7 +336,7 @@ mod tests {
         assert!(s.docs[s.active].board().is_some() && !s.dr_is(s.active), "back on the board");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
         // Closing the tab releases the report.
-        let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).unwrap();
+        let tab = s.docs.iter().position(|d| d.page.report().is_some_and(|k| k < 10)).unwrap();
         s.active = tab;
         s.dt_command("window.close_document");
         assert!(s.check_reports.is_empty());
@@ -382,7 +378,7 @@ mod tests {
         let words = want["violations"].as_array().unwrap().iter().flat_map(|v| v["objects"].as_array().unwrap().iter().filter_map(|o| o.as_str())).collect::<Vec<_>>().join(" ");
         assert!(!words.contains("item "), "objects are named, not numbered: {words}");
         s.dispatch("sch.tools.erc");
-        let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).expect("a report tab opened");
+        let tab = s.docs.iter().position(|d| d.page.report().is_some_and(|k| k < 10)).expect("a report tab opened");
         assert_eq!(s.active, tab);
         assert!(s.docs[tab].name.starts_with("ERC Report"));
         let r = s.check_reports[0].clone();

@@ -196,12 +196,58 @@ enum DocKey {
     OutputJob(std::path::PathBuf),
 }
 
+/// What a document tab shows, with its place in the list it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Page {
+    /// A sheet or board of the project, by `Doc::kind`.
+    Design(usize),
+    /// An open library part, in `Session::editing`: its symbol or footprint, by `Doc::kind`.
+    Part(usize),
+    Bom,
+    Stack(usize),
+    Report(usize),
+    Gerber(usize),
+    OutputJob(usize),
+}
+
+impl Page {
+    /// The sheet or board index, when this is a project document.
+    pub fn design(self) -> Option<usize> {
+        if let Page::Design(i) = self { Some(i) } else { None }
+    }
+
+    /// The part's place in `Session::editing`, when this is a library part.
+    pub fn part(self) -> Option<usize> {
+        if let Page::Part(i) = self { Some(i) } else { None }
+    }
+
+    /// The Layer Stack Manager's place in the open stacks.
+    pub fn stack(self) -> Option<usize> {
+        if let Page::Stack(i) = self { Some(i) } else { None }
+    }
+
+    /// The check report's place in the open reports.
+    pub fn report(self) -> Option<usize> {
+        if let Page::Report(i) = self { Some(i) } else { None }
+    }
+
+    /// The Gerber preview's place in the open previews.
+    pub fn gerber(self) -> Option<usize> {
+        if let Page::Gerber(i) = self { Some(i) } else { None }
+    }
+
+    /// The Output Job's place in the open jobs.
+    pub fn output_job(self) -> Option<usize> {
+        if let Page::OutputJob(i) = self { Some(i) } else { None }
+    }
+}
+
 pub struct Doc {
     key: DocKey,
     pub name: String,
     pub kind: DocKind,
-    /// The sheet or board index in the project.
-    pub index: usize,
+    /// The page this tab shows.
+    pub page: Page,
     /// Screen pixels per mil.
     zoom: f32,
     /// Fit the document to the canvas on the next frame.
@@ -213,19 +259,19 @@ pub struct Doc {
 }
 
 impl Doc {
-    fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
+    fn new(key: DocKey, name: String, kind: DocKind, page: Page) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
-        Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
+        Self { key, name, kind, page, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
     }
 
     /// The project sheet this tab shows; None for a board, a part, a report or any other page.
     pub fn sheet(&self) -> Option<usize> {
-        (self.kind == DocKind::Schematic && self.index < panels::PART_DOC).then_some(self.index)
+        if self.kind == DocKind::Schematic { self.page.design() } else { None }
     }
 
     /// The project board this tab shows; None for a sheet, a part, a report or any other page.
     pub fn board(&self) -> Option<usize> {
-        (self.kind == DocKind::Pcb && self.index < panels::PART_DOC).then_some(self.index)
+        if self.kind == DocKind::Pcb { self.page.design() } else { None }
     }
 
     /// Centre on `r` with some of what is round it.
@@ -313,6 +359,17 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     if new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color))) {
         *active = new.iter().position(|l| Some(l.id) == current).unwrap_or(0);
         *layers = new;
+    }
+}
+
+/// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
+fn recolor_layers(ctx: &egui::Context, layers: &mut [Layer], copper: usize) {
+    for l in layers {
+        let color = view::layer_color(l.id, copper);
+        if l.color != color {
+            l.color = color;
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -693,7 +750,7 @@ impl Shell {
         }
         let board = self.board_index().or_else(|| {
             let doc = self.docs.get(self.active)?;
-            self.dr_is(self.active).then(|| self.check_reports.get(doc.index.checked_sub(drc_doc::DRC_DOC)?).map(|r| r.board)).flatten()
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
         }).unwrap_or(0);
         match command {
             // An Output Job tab undoes its own file's changes, not the design's.

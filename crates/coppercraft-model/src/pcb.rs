@@ -1141,7 +1141,8 @@ pub struct Stripped {
 }
 
 /// A keepout (`id`) that keeps out only `kinds` of object, as Altium's Keepout Restrictions say. DRC
-/// goes by it; pours and the router take every keepout as one for everything.
+/// goes by it. Pours take every keepout as one for everything, and so does the router, but for a line on
+/// the KeepOut layer: it does not see one for some kinds only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeepOutKinds {
     pub id: Id,

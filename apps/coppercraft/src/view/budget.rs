@@ -196,7 +196,7 @@ impl Coarse {
     /// [`board_draw::prim`], coarse.
     pub(super) fn prim(self, p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
         let faded = c.gamma_multiply(fade);
-        let metal = rgb(0xC0C0C0).gamma_multiply(fade);
+        let metal = p.metal.gamma_multiply(fade);
         let line = |p: &mut Sink, a: Point, b: Point, width: Coord| {
             let (a, b) = (xf.p(a), xf.p(b));
             let half = xf.len(width).max(1.0) / 2.0;
@@ -226,13 +226,13 @@ impl Coarse {
             }
             pcb::Kind::Fill { a, b, angle, .. } => ring(p, &shape::fill_ring(*a, *b, *angle), faded),
             pcb::Kind::Pour(pour) if self.outlines => {
-                let [r, g, b, _] = faded.gamma_multiply(0.75).to_array();
-                ring(p, &pour.outline, Color32::from_rgba_premultiplied(r, g, b, faded.a()));
+                let fill = p.pour_fill(faded);
+                ring(p, &pour.outline, fill);
             }
             pcb::Kind::Region { polygon, kind, .. } if self.outlines && coppercraft_render::is_copper_region(*kind) => ring(p, &polygon.outline, faded),
             pcb::Kind::Pour(pour) => {
-                let [r, g, b, _] = faded.gamma_multiply(0.75).to_array();
-                p.mesh(xf, Color32::from_rgba_premultiplied(r, g, b, faded.a()), tess, || Tess::polygons(&pour.fill));
+                let fill = p.pour_fill(faded);
+                p.mesh(xf, fill, tess, || Tess::polygons(&pour.fill));
             }
             _ => board_draw::prim(p, xf, k, tess, c, fade),
         }

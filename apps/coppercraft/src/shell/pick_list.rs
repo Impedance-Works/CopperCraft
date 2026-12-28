@@ -358,7 +358,7 @@ fn draw_row(ui: &egui::Ui, r: Rect, row: &Row, i: usize, l: &PickList) {
         p.rect_stroke(r.shrink(1.0), 6.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
     }
     let picture = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - view::THUMB.y / 2.0), view::THUMB);
-    p.rect_filled(picture, 4.0, view::rgb(0x14161B));
+    p.rect_filled(picture, 4.0, view::palette().picture_ground(view::rgb(0x14161B)));
     let clip = p.with_clip_rect(picture.intersect(p.clip_rect()));
     clip.extend(row.picture.iter().cloned().map(|mut s| {
         s.translate(picture.min.to_vec2());

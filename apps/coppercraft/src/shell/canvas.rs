@@ -134,6 +134,7 @@ impl Shell {
                         if ready == Some(true) {
                             let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
                             sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                            recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
                             self.layer_views.open(&mut self.layers, left, board);
                         }
                         let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
@@ -205,13 +206,14 @@ pub(super) fn sheet_ground(p: &egui::Painter, rect: Rect, doc: &Doc, project: &c
     }
 }
 
-/// Under a board's drawing: black, with the Grid Manager's fine and coarse lines (board_props).
+/// Under a board's drawing: the workspace, with the Grid Manager's fine and coarse lines (board_props).
 pub(super) fn board_ground(p: &egui::Painter, rect: Rect, doc: &Doc) {
-    p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
+    let colors = view::palette();
+    p.rect_filled(rect, 0.0, colors.workspace());
     let (fine, coarse) = board_props::visible();
-    for (step, grey) in [(fine, 0x26), (coarse, 0x32)] {
+    for (step, color) in [fine, coarse].into_iter().zip(colors.grid()) {
         if let Some(step) = step {
-            grid(p, rect, doc, step, Color32::from_gray(grey));
+            grid(p, rect, doc, step, color);
         }
     }
 }

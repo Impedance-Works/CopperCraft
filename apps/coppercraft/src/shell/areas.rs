@@ -6,7 +6,7 @@ use super::Shell;
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, Tool, len, xy};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_model::geom::Point;
 use coppercraft_model::pcb;
 use egui::{Color32, Shape, Stroke};
@@ -267,9 +267,9 @@ impl Shell {
         let c = xf.p(at);
         let keep = matches!(kind, Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack);
         let col = match kind {
-            _ if keep => Color32::from_rgb(0xFF, 0x40, 0xC0),
-            Area::BoardCutout => Color32::from_rgb(0xFF, 0xD0, 0x40),
-            Area::PourCutout => Color32::from_gray(0xE0),
+            _ if keep => on_board(Color32::from_rgb(0xFF, 0x40, 0xC0)),
+            Area::BoardCutout => on_board(Color32::from_rgb(0xFF, 0xD0, 0x40)),
+            Area::PourCutout => on_board(Color32::from_gray(0xE0)),
             _ => self.layers.get(self.active_layer).map_or(Color32::WHITE, |l| l.color),
         };
         let st = Stroke::new(1.5, col);
@@ -297,7 +297,7 @@ impl Shell {
                 p.add(Shape::line(pts, st));
             }
             if let Some(first) = points.first().filter(|f| **f == at && points.len() >= 3 && !kind.open()) {
-                p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, Color32::WHITE));
+                p.circle_stroke(xf.p(*first), 7.0, Stroke::new(1.5, on_board(Color32::WHITE)));
             }
         }
         p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], Stroke::new(1.0, col));

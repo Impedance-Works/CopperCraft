@@ -14,7 +14,7 @@ use coppercraft_model::{Project, pcb};
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2};
 
 use super::jobs::{Job, Update};
-use super::{Doc, DocKind, Shell, panels::PART_DOC};
+use super::{Doc, DocKind, Page, Shell};
 use coppercraft_engine::Sel;
 
 mod gpu;
@@ -230,10 +230,11 @@ impl Shell {
     }
 
     fn v3_view_of(&self, doc: usize) -> Option<View> {
-        let index = self.docs.get(doc).filter(|d| d.kind == DocKind::Pcb)?.index;
-        match index.checked_sub(PART_DOC) {
-            None => Some(View::Board(index)),
-            Some(i) => self.session.editing.get(i).map(|p| View::Footprint(p.id.clone())),
+        let page = self.docs.get(doc).filter(|d| d.kind == DocKind::Pcb)?.page;
+        match page {
+            Page::Design(i) => Some(View::Board(i)),
+            Page::Part(i) => self.session.editing.get(i).map(|p| View::Footprint(p.id.clone())),
+            Page::Bom | Page::Stack(_) | Page::Report(_) | Page::Gerber(_) | Page::OutputJob(_) => None,
         }
     }
 
@@ -271,7 +272,7 @@ impl Shell {
         let s = st();
         let v = s.on.get(&self.v3_view()?)?;
         let old = &self.docs[self.active];
-        let mut doc = Doc::new(old.key.clone(), String::new(), old.kind, old.index);
+        let mut doc = Doc::new(old.key.clone(), String::new(), old.kind, old.page);
         v.canvas?.hand_back(v.cam.as_ref()?, v.scene()?, &mut doc);
         Some((doc.centre, doc.zoom))
     }

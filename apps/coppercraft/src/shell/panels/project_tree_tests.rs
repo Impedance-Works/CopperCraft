@@ -377,7 +377,7 @@ fn libraries_open_to_their_parts_and_new_parts_are_not_saved() {
     assert!(part.dirty && part.symbol_only);
     assert!(Rc::ptr_eq(&libs, &s.pn_libs()), "listed once per change");
     s.pt_do(Do::Lib(LibDo::Open("MY-PART".into(), DocKind::Pcb)));
-    assert!(s.docs.get(s.active).is_some_and(|d| d.kind == DocKind::Pcb && d.index >= PART_DOC));
+    assert!(s.docs.get(s.active).is_some_and(|d| d.kind == DocKind::Pcb && d.page.part().is_some()));
 }
 
 #[test]

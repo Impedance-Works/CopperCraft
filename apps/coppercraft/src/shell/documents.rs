@@ -178,9 +178,9 @@ impl Shell {
 
     /// One document tab per sheet and per board.
     pub(super) fn rebuild_docs(&mut self) {
-        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().filter_map(|(name, kind, i)| {
-            let key = self.doc_key(kind, i)?;
-            Some(Doc::new(key, name, kind, i))
+        let mut docs: Vec<Doc> = self.pn_open_docs().into_iter().filter_map(|(name, kind, page)| {
+            let key = self.doc_key(kind, page)?;
+            Some(Doc::new(key, name, kind, page))
         }).collect();
         let previous = |doc: &Doc| self.docs.iter().position(|old| old.key == doc.key);
         docs.sort_by_key(|doc| previous(doc).unwrap_or(usize::MAX));

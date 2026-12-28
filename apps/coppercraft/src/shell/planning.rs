@@ -86,7 +86,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, s: &State, bi: usize, b: &p
     let selected = s.on.get(&bi).copied().flatten();
     let regions = planning::regions(b);
     if regions.is_empty() {
-        p.text(xf.screen, Align2::CENTER_CENTER, "No board shape: Board Shape > Redefine Board Shape draws one", FontId::proportional(14.0), Color32::from_gray(0xB0));
+        p.text(xf.screen, Align2::CENTER_CENTER, "No board shape: Board Shape > Redefine Board Shape draws one", FontId::proportional(14.0), view::on_board(Color32::from_gray(0xB0)));
         return;
     }
     let lit = selected.and_then(|q| planning::region_at(&regions, q));
@@ -103,7 +103,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, s: &State, bi: usize, b: &p
             }
         }).collect();
         if ring.len() >= 3 {
-            view::fill_ring(p, xf, &ring, Color32::from_gray(0x1C));
+            view::fill_ring(p, xf, &ring, view::palette().workspace());
             ring_line(p, xf, &ring, Stroke::new(1.5, EDGE));
         }
     }

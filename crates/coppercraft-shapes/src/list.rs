@@ -17,6 +17,22 @@ pub enum Role {
     KeepOut,
 }
 
+impl Role {
+    /// The layer of a line, an area or a pour and what it is there; none for a board cutout and for
+    /// all else. Whatever is drawn on the KeepOut layer is a keep-out.
+    pub fn drawn(kind: &Kind) -> Option<(Layer, Role)> {
+        let (layer, role) = match kind {
+            Kind::Region { kind: RegionKind::BoardCutout, .. } => return None,
+            Kind::Region { layer, kind: RegionKind::Cutout, .. } => (*layer, Role::Cutout),
+            Kind::Region { layer, kind: RegionKind::KeepOut, .. } => (*layer, Role::KeepOut),
+            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => (*layer, Role::Copper),
+            Kind::Pour(p) => (p.layer, Role::Copper),
+            _ => return None,
+        };
+        Some((layer, if layer == Layer::KeepOut { Role::KeepOut } else { role }))
+    }
+}
+
 /// What a piece covers, on the board.
 pub enum Cover<'a> {
     Shape(Shape),
@@ -101,34 +117,27 @@ impl<W: Fn(usize) -> bool, F: FnMut(Piece)> List<'_, W, F> {
     }
 
     fn object(&mut self, kind: &Kind, of: &Owner) {
-        match kind {
-            Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => {
-                let role = match kind {
-                    Kind::Region { kind: RegionKind::BoardCutout, .. } => return,
-                    // The KeepOut layer keeps pours off every copper layer.
-                    _ if *layer == Layer::KeepOut => Role::KeepOut,
-                    Kind::Region { kind: RegionKind::Cutout, .. } => Role::Cutout,
-                    Kind::Region { kind: RegionKind::KeepOut, .. } => Role::KeepOut,
-                    _ => Role::Copper,
-                };
-                let on = self.drawn_on(*layer, of.place);
-                if !on.is_empty() && let Some((_, shape)) = Shape::of(kind, of.place) {
-                    (self.out)(of.piece(&on, role, Cover::Shape(shape)));
-                }
+        if let Some((layer, role)) = Role::drawn(kind) {
+            let on = self.drawn_on(layer, of.place);
+            if on.is_empty() {
+                return;
             }
+            if let Kind::Pour(p) = kind {
+                for g in p.fill.iter() {
+                    (self.out)(Piece { net: p.net.or(of.net), ..of.piece(&on, role, Cover::Shape(Shape::Area(of.place.polygon(g)))) });
+                }
+            } else if let Some((_, shape)) = Shape::of(kind, of.place) {
+                (self.out)(of.piece(&on, role, Cover::Shape(shape)));
+            }
+            return;
+        }
+        match kind {
             Kind::Via(v) => self.via(v, of),
             Kind::Pad(p) => self.pad(p, of),
             Kind::Text(t) if t.layer.is_copper() => {
                 let on = self.on(t.layer, of.place);
                 if !on.is_empty() {
                     (self.out)(of.piece(&on, Role::Copper, Cover::Text(of.place.words(t), of.place)));
-                }
-            }
-            Kind::Pour(p) => {
-                let on = self.drawn_on(p.layer, of.place);
-                let role = if p.layer == Layer::KeepOut { Role::KeepOut } else { Role::Copper };
-                for g in p.fill.iter().filter(|_| !on.is_empty()) {
-                    (self.out)(Piece { net: p.net.or(of.net), ..of.piece(&on, role, Cover::Shape(Shape::Area(of.place.polygon(g)))) });
                 }
             }
             // The lines, arcs and text a copper dimension plots.

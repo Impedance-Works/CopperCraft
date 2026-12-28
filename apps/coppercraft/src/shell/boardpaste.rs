@@ -268,7 +268,7 @@ impl Shell {
 
     /// The reference cross, or the array's copies following the cursor.
     pub(super) fn bpaste_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
-        let navy = Color32::from_rgb(120, 170, 255);
+        let navy = view::on_board(Color32::from_rgb(120, 170, 255));
         let mark = |q: Point, r: f32| {
             let c = xf.p(q);
             p.line_segment([c - egui::vec2(r, 0.0), c + egui::vec2(r, 0.0)], Stroke::new(1.5, navy));

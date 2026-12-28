@@ -3,7 +3,8 @@
 //! (`sch.wire.vertex`), landing on a hot spot of something else or the grid when it is a wire,
 //! bus or harness, else on the grid. A drag on a segment of the one selected wire moves that
 //! segment square to itself, its neighbours stretching to follow. A sheet symbol, harness
-//! connector or drawn box has a grip on each corner and edge, which resizes it (`sch.resize`).
+//! connector or drawn box has a grip on each corner and edge, which resizes it (`sch.resize`);
+//! a port has one at each end.
 
 use super::{Shell, prefs, view, viewcmds};
 use coppercraft_engine::Sel;
@@ -207,6 +208,38 @@ mod tests {
         assert_eq!(s.session.selection, [Sel::Sheet { sheet, id }]);
         s.session.undo();
         assert_eq!(state(&s), before, "one undo puts it back");
+    }
+
+    #[test]
+    fn a_selected_port_has_a_grip_at_each_end_and_a_sheet_symbol_eight() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
+        let sheet = s.sheet_index().unwrap();
+        let symbol = s.session.run("sch.place.sheet_symbol", json!({"sheet": sheet, "name": "Power", "file": "Power.SchDoc", "at": [50 * G, 0], "size": [20 * G, 10 * G]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(view::sheet_grips(&s.session.project.sheets[sheet], &[symbol]).len(), 8, "a sheet symbol keeps its eight grips");
+        let mut ports = vec![];
+        for vertical in [false, true] {
+            let at = if vertical { pt(0, 20 * G) } else { Point::ZERO };
+            let id = s.session.run("sch.place.port", json!({"sheet": sheet, "at": [at.x, at.y], "name": "SIG", "width": 8 * G, "vertical": vertical})).unwrap()["id"].as_u64().unwrap();
+            let far = at + if vertical { pt(0, 8 * G) } else { pt(8 * G, 0) };
+            let grips = view::sheet_grips(&s.session.project.sheets[sheet], &[id]);
+            assert_eq!(grips.len(), 2, "a port has two grips");
+            assert!(grips.iter().all(|g| g.at == at || g.at == far), "the grips sit at its ends: {grips:?}");
+            assert!(grips.iter().any(|g| g.at == at) && grips.iter().any(|g| g.at == far));
+            ports.push(id);
+        }
+        let id = ports[0];
+        s.session.selection = vec![Sel::Sheet { sheet, id }];
+        let before = s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone();
+        s.drag_begin(pt(8 * G, 0), G / 4);
+        let to = pt(12 * G + 254_000, 3 * G - 254_000);
+        s.drag_preview(to);
+        s.drag_end(to);
+        let sch::Kind::Port(p) = s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone() else { panic!("not a port") };
+        assert_eq!((p.at, p.width), (Point::ZERO, 12 * G));
+        assert_eq!(s.session.selection, [Sel::Sheet { sheet, id }]);
+        s.session.undo();
+        assert_eq!(s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind, before, "one undo puts it back");
     }
 
     #[test]

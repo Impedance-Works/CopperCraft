@@ -3,7 +3,7 @@
 use super::turn_symbols::{area, four_sides, kind, mil, MIL, nets, place, sel, session, sides, symbol, the_symbol, wired};
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{Point, Rect, pt};
-use coppercraft_model::sch::{Image, Kind, Shape, Side};
+use coppercraft_model::sch::{Image, Kind, Port, Shape, Side};
 use serde_json::{Value, json};
 
 fn resize(s: &mut Session, id: u64, handle: &str, by: Point) -> Result<Value, String> {
@@ -12,6 +12,11 @@ fn resize(s: &mut Session, id: u64, handle: &str, by: Point) -> Result<Value, St
 
 fn points(s: &Session, id: u64) -> Vec<(Point, String)> {
     coppercraft_engine::commands::edge_points(&kind(s, id)).into_iter().map(|(p, _, n)| (p, n.to_string())).collect()
+}
+
+fn the_port(s: &Session, id: u64) -> Port {
+    let Kind::Port(p) = kind(s, id) else { panic!("not a port") };
+    p
 }
 
 #[test]
@@ -177,5 +182,124 @@ fn a_dragged_sheet_symbol_or_connector_keeps_its_wires() {
                 assert_eq!(nets(&s), before, "{} {dx} {dy}", kind(&s, id).title());
             }
         }
+    }
+}
+
+#[test]
+fn a_horizontal_ports_ends_move_without_moving_the_other_end() {
+    let mut s = session();
+    let id = place(&mut s, "sch.place.port", json!({"at": mil(1000, 1000), "name": "SIG", "width": "400mil"}));
+    let was = the_port(&s, id);
+    let step = mil(100, 0).x;
+    let far = was.at + pt(was.width, 0);
+    for (handle, dx) in [("right", step), ("right", -step), ("left", -step), ("left", step)] {
+        resize(&mut s, id, handle, pt(dx, 0)).unwrap();
+        let now = the_port(&s, id);
+        let now_far = now.at + pt(now.width, 0);
+        if handle == "right" {
+            assert_eq!(now.at, was.at, "the left end stays");
+            assert_eq!(now_far, far + pt(dx, 0), "the right end goes");
+        } else {
+            assert_eq!(now_far, far, "the right end stays");
+            assert_eq!(now.at, was.at + pt(dx, 0), "the left end goes");
+        }
+        assert_eq!(now.width, was.width + if handle == "right" { dx } else { -dx }, "{handle} {dx}");
+        assert_eq!(now.vertical, was.vertical);
+        s.undo();
+        assert_eq!(the_port(&s, id), was);
+    }
+}
+
+#[test]
+fn a_vertical_ports_ends_move_without_moving_the_other_end() {
+    let mut s = session();
+    let id = place(&mut s, "sch.place.port", json!({"at": mil(1000, 1000), "name": "SIG", "width": "400mil", "vertical": true}));
+    let was = the_port(&s, id);
+    let step = mil(100, 0).x;
+    let far = was.at + pt(0, was.width);
+    for (handle, dy) in [("top", step), ("top", -step), ("bottom", -step), ("bottom", step)] {
+        resize(&mut s, id, handle, pt(0, dy)).unwrap();
+        let now = the_port(&s, id);
+        let now_far = now.at + pt(0, now.width);
+        if handle == "top" {
+            assert_eq!(now.at, was.at, "the bottom end stays");
+            assert_eq!(now_far, far + pt(0, dy), "the top end goes");
+        } else {
+            assert_eq!(now_far, far, "the top end stays");
+            assert_eq!(now.at, was.at + pt(0, dy), "the bottom end goes");
+        }
+        assert_eq!(now.width, was.width + if handle == "top" { dy } else { -dy }, "{handle} {dy}");
+        assert!(now.vertical);
+        s.undo();
+        assert_eq!(the_port(&s, id), was);
+    }
+}
+
+#[test]
+fn a_port_refuses_handles_that_are_not_at_its_ends() {
+    for (vertical, wrong) in [(false, ["top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]), (true, ["left", "right", "top_left", "top_right", "bottom_left", "bottom_right"])] {
+        let mut s = session();
+        let id = place(&mut s, "sch.place.port", json!({"at": mil(1000, 1000), "name": "SIG", "width": "400mil", "vertical": vertical}));
+        let before = kind(&s, id);
+        let ends = if vertical { ["bottom", "top"] } else { ["left", "right"] };
+        for handle in wrong {
+            let e = resize(&mut s, id, handle, mil(100, 100)).unwrap_err();
+            assert!(e.contains(ends[0]) && e.contains(ends[1]), "{handle}: {e}");
+            assert_eq!(kind(&s, id), before, "{handle} changes nothing");
+        }
+        let size = if vertical { [mil(100, 0).x, mil(500, 0).x] } else { [mil(500, 0).x, mil(100, 0).x] };
+        let e = s.run("sch.resize", json!({"sheet": 0, "id": id, "handle": wrong[0], "size": size})).unwrap_err().to_string();
+        assert!(e.contains(ends[0]) && e.contains(ends[1]), "{e}");
+        assert_eq!(kind(&s, id), before);
+    }
+}
+
+#[test]
+fn a_port_stops_at_its_least_width() {
+    let least = mil(10, 0).x;
+    for (vertical, handle, by) in [(false, "right", pt(-mil(1000, 0).x, 0)), (false, "left", pt(mil(1000, 0).x, 0)), (true, "top", pt(0, -mil(1000, 0).x)), (true, "bottom", pt(0, mil(1000, 0).x))] {
+        let mut s = session();
+        let id = place(&mut s, "sch.place.port", json!({"at": mil(1000, 1000), "name": "SIG", "width": "400mil", "vertical": vertical}));
+        let was = the_port(&s, id);
+        let far = was.at + if vertical { pt(0, was.width) } else { pt(was.width, 0) };
+        let r = resize(&mut s, id, handle, by).unwrap();
+        assert_eq!(r["stopped_at"], json!("its least size"), "{handle}");
+        let now = the_port(&s, id);
+        assert_eq!(now.width, least, "{handle}");
+        let now_far = now.at + if vertical { pt(0, now.width) } else { pt(now.width, 0) };
+        if matches!(handle, "right" | "top") {
+            assert_eq!(now.at, was.at, "{handle}");
+        } else {
+            assert_eq!(now_far, far, "{handle}");
+        }
+        s.undo();
+        let before = kind(&s, id);
+        let size = if vertical { ["100mil", "0mil"] } else { ["0mil", "100mil"] };
+        let e = s.run("sch.resize", json!({"sheet": 0, "id": id, "handle": handle, "size": size})).unwrap_err().to_string();
+        assert!(e.contains("more than zero"), "{e}");
+        assert_eq!(kind(&s, id), before);
+    }
+}
+
+#[test]
+fn wires_on_a_moved_port_end_follow_and_keep_their_nets() {
+    for (handle, dx) in [("right", 200), ("left", -200)] {
+        let (mut s, ids) = wired();
+        let id = ids.into_iter().find(|&id| matches!(kind(&s, id), Kind::Port(_))).unwrap();
+        let p = the_port(&s, id);
+        let moving = if handle == "right" { p.at + pt(p.width, 0) } else { p.at };
+        let before = nets(&s);
+        let wire = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
+            Kind::Wire { points, .. } if points.first() == Some(&moving) || points.last() == Some(&moving) => Some(i.id.0),
+            _ => None,
+        }).unwrap_or_else(|| panic!("no wire ends on {moving:?}"));
+        let by = mil(dx, 0);
+        resize(&mut s, id, handle, by).unwrap();
+        let now = the_port(&s, id);
+        let new_end = if handle == "right" { now.at + pt(now.width, 0) } else { now.at };
+        assert_eq!(new_end, moving + by, "{handle}");
+        let Kind::Wire { points, .. } = kind(&s, wire) else { panic!("not a wire") };
+        assert!(points.first() == Some(&new_end) || points.last() == Some(&new_end), "{handle}: the wire ends on the moved end");
+        assert_eq!(nets(&s), before, "{handle}: the net keeps its pins");
     }
 }

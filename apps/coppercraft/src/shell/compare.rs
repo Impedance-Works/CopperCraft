@@ -260,6 +260,7 @@ impl Shell {
             DocKind::Pcb => doc.board().and_then(|i| now.boards.get(i)).map(|b| b.id.0),
         };
         let Some(doc_id) = doc_id else { return };
+        let ink = |c| if on == "board" { view::on_board(c) } else { c };
         let here = || c.changes.iter().filter(|x| x.on == on && x.doc.is_some_and(|d| d.0 == doc_id));
         // Removed objects: ghosts from the old revision.
         let gone: Vec<u64> = here().filter(|x| x.change == ChangeKind::Removed).filter_map(|x| x.id.map(|i| i.0)).collect();
@@ -271,16 +272,16 @@ impl Shell {
             match x.change {
                 ChangeKind::Removed => {
                     if let Some(r) = object_box(&c.from, on, doc_id, id) {
-                        dashed_box(p, &xf, r, REMOVED);
+                        dashed_box(p, &xf, r, ink(REMOVED));
                     }
                 }
                 k => {
                     let new = object_box(now, on, doc_id, id);
                     if let Some(r) = new {
-                        tint_box(p, &xf, r, color(k));
+                        tint_box(p, &xf, r, ink(color(k)));
                     }
                     if k == ChangeKind::Changed && let Some(old) = object_box(&c.from, on, doc_id, id).filter(|o| Some(*o) != new) {
-                        dashed_box(p, &xf, old, CHANGED);
+                        dashed_box(p, &xf, old, ink(CHANGED));
                     }
                 }
             }

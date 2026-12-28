@@ -10,7 +10,7 @@ use super::prop_rows as rows;
 use super::tool_rows;
 use super::Shell;
 use super::tools::{Click, Tool, len};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::{pcb, sch};
@@ -475,12 +475,12 @@ impl Shell {
                 let s = len(&self.be.pad_size).unwrap_or(1_600_000);
                 let r = xf.len(s / 2).max(2.0);
                 if self.be.pad_shape == "round" {
-                    p.circle_filled(c, r, Color32::from_rgb(0xC0, 0xA0, 0x40));
+                    p.circle_filled(c, r, on_board(Color32::from_rgb(0xC0, 0xA0, 0x40)));
                 } else {
-                    p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(2.0 * r, 2.0 * r)), 0.0, Color32::from_rgb(0xC0, 0xA0, 0x40));
+                    p.rect_filled(egui::Rect::from_center_size(c, egui::vec2(2.0 * r, 2.0 * r)), 0.0, on_board(Color32::from_rgb(0xC0, 0xA0, 0x40)));
                 }
                 if let Some(h) = len(&self.be.pad_hole).filter(|h| *h > 0) {
-                    p.circle_filled(c, xf.len(h / 2).max(1.0), Color32::from_gray(0x30));
+                    p.circle_filled(c, xf.len(h / 2).max(1.0), view::palette().or_classic(view::palette().hole(), Color32::from_gray(0x30)));
                 }
             }
             Edit::Arc { centre, start } => {
@@ -529,8 +529,8 @@ impl Shell {
                 }
             }
             Edit::Origin => {
-                cross(ORIGIN);
-                p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
+                cross(on_board(ORIGIN));
+                p.circle_stroke(c, 7.0, Stroke::new(1.5, on_board(ORIGIN)));
             }
             Edit::Shape { held: Some((i, split)) } => {
                 if let Some(b) = self.be_board() {
@@ -543,11 +543,11 @@ impl Shell {
                         },
                         _ => (at, at),
                     };
-                    p.add(egui::Shape::line(vec![xf.p(before), c, xf.p(after)], Stroke::new(1.5, HANDLE)));
+                    p.add(egui::Shape::line(vec![xf.p(before), c, xf.p(after)], Stroke::new(1.5, on_board(HANDLE))));
                 }
-                cross(HANDLE);
+                cross(on_board(HANDLE));
             }
-            _ => cross(Color32::WHITE),
+            _ => cross(on_board(Color32::WHITE)),
         }
     }
 
@@ -566,18 +566,18 @@ impl Shell {
         let Some(b) = self.be_board() else { return };
         if let Some(o) = b.options.as_ref().filter(|o| o.origin != Point::default() && !o.hidden && super::viewcmds::ORIGIN_MARKER.load(std::sync::atomic::Ordering::Relaxed)) {
             let c = xf.p(o.origin);
-            p.circle_stroke(c, 7.0, Stroke::new(1.5, ORIGIN));
-            p.line_segment([c - egui::vec2(11.0, 0.0), c + egui::vec2(11.0, 0.0)], Stroke::new(1.5, ORIGIN));
-            p.line_segment([c - egui::vec2(0.0, 11.0), c + egui::vec2(0.0, 11.0)], Stroke::new(1.5, ORIGIN));
+            p.circle_stroke(c, 7.0, Stroke::new(1.5, on_board(ORIGIN)));
+            p.line_segment([c - egui::vec2(11.0, 0.0), c + egui::vec2(11.0, 0.0)], Stroke::new(1.5, on_board(ORIGIN)));
+            p.line_segment([c - egui::vec2(0.0, 11.0), c + egui::vec2(0.0, 11.0)], Stroke::new(1.5, on_board(ORIGIN)));
         }
         if let Tool::Edit(Edit::Shape { held }) = &self.tool {
             for (i, e) in b.outline.iter().enumerate() {
                 if let pcb::Edge::Line { a, b: q } = e {
                     let lit = held.is_some_and(|h| h.0 == i && !h.1);
                     let r = egui::Rect::from_center_size(xf.p(*a), egui::vec2(9.0, 9.0));
-                    p.rect_filled(r, 0.0, if lit { Color32::WHITE } else { HANDLE });
+                    p.rect_filled(r, 0.0, if lit { Color32::WHITE } else { on_board(HANDLE) });
                     p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Outside);
-                    p.circle_filled(xf.p(pt((a.x + q.x) / 2, (a.y + q.y) / 2)), 4.0, HANDLE.gamma_multiply(0.6));
+                    p.circle_filled(xf.p(pt((a.x + q.x) / 2, (a.y + q.y) / 2)), 4.0, on_board(HANDLE).gamma_multiply(0.6));
                 }
             }
         }

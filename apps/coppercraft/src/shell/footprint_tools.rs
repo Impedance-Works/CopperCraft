@@ -324,7 +324,7 @@ mod tests {
     }
 
     fn tabs(s: &Shell) -> Vec<&str> {
-        s.docs.iter().filter(|d| d.index >= super::super::panels::PART_DOC).map(|d| d.name.as_str()).collect()
+        s.docs.iter().filter(|d| d.page.part().is_some()).map(|d| d.name.as_str()).collect()
     }
 
     #[test]

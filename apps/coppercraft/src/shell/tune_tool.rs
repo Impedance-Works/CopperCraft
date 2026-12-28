@@ -12,7 +12,7 @@ use super::Shell;
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, Tool, len};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Board, NetId};
 use egui::{Align2, Color32, FontId, Stroke, vec2};
@@ -329,21 +329,21 @@ impl Shell {
     pub(super) fn tune_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::Tune(t) = &self.tool else { return false };
         let c = xf.p(at);
-        p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, Color32::WHITE));
-        p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, Color32::WHITE));
+        p.line_segment([c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(1.0, on_board(Color32::WHITE)));
+        p.line_segment([c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)], Stroke::new(1.0, on_board(Color32::WHITE)));
         let Some(board) = self.board_index() else { return true };
         let Some(b) = self.session.project.boards.get(board) else { return true };
         let Some(s) = &t.start else {
             if let Some((_, a, e, w, _)) = track_at(b, at, (6.0 / xf.zoom * view::NM_PER_MIL) as Coord, &|l| self.can_pick(l)) {
-                p.line_segment([xf.p(a), xf.p(e)], Stroke::new(xf.len(w).max(2.0), Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 90)));
+                p.line_segment([xf.p(a), xf.p(e)], Stroke::new(xf.len(w).max(2.0), on_board(Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 90))));
             }
             return true;
         };
         let Some(v) = self.tune_preview(t, at) else { return true };
         for path in v.paths.iter().filter(|x| x.len() > 1) {
-            p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), MEANDER)));
+            p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), on_board(MEANDER))));
         }
-        p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, MEANDER));
+        p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, on_board(MEANDER)));
         let diff = v.after - s.target;
         let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
         let col = if ok { OK } else { SHORT };
@@ -360,7 +360,7 @@ impl Shell {
         p.rect_stroke(rect, 3.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
         p.galley(at_px + vec2(5.0, 3.0), galley, col);
         if let Some(e) = &v.error {
-            p.text(rect.left_bottom() + vec2(0.0, 4.0), Align2::LEFT_TOP, e, FontId::proportional(11.0), SHORT);
+            p.text(rect.left_bottom() + vec2(0.0, 4.0), Align2::LEFT_TOP, e, FontId::proportional(11.0), on_board(SHORT));
         }
         true
     }

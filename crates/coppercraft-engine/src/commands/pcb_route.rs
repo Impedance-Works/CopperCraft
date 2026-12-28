@@ -53,19 +53,20 @@ fn layer_name(b: &pcb::Board, l: pcb::Layer) -> String {
 
 /// What a blocker is, in words: "R3.1", "track 42 (GND)".
 pub(super) fn name_of(b: &pcb::Board, r: &ItemRef) -> String {
+    let keepout = |k: &pcb::Kind| matches!(coppercraft_shapes::Role::drawn(k), Some((_, coppercraft_shapes::Role::KeepOut)));
     match r {
         ItemRef::Pad { designator, pad } => format!("{designator}.{pad}"),
         ItemRef::Part { designator, id } => {
-            let keepout = b.components.iter().filter(|c| &c.designator == designator).flat_map(|c| &c.footprint.items).any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Region { kind: pcb::RegionKind::KeepOut, .. }));
+            let keepout = b.components.iter().filter(|c| &c.designator == designator).flat_map(|c| &c.footprint.items).any(|i| i.id == *id && keepout(&i.kind));
             format!("{designator}'s {}", if keepout { "keepout" } else { "copper" })
         }
         ItemRef::Item(id) => match b.items.iter().find(|i| i.id == *id) {
             Some(i) => {
                 let kind = match &i.kind {
+                    k if keepout(k) => "keepout",
                     pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } => "track",
                     pcb::Kind::Via(_) => "via",
                     pcb::Kind::Pad(_) => "pad",
-                    pcb::Kind::Region { kind: pcb::RegionKind::KeepOut, .. } => "keepout",
                     pcb::Kind::Region { kind: pcb::RegionKind::BoardCutout, .. } => "board cutout",
                     _ => "copper",
                 };
