@@ -118,10 +118,10 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
         let mut units: Vec<&sch::Component> = s.project.sch_components().map(|(_, k)| k).filter(|k| k.lib_ref == c.lib_ref && k.designator == c.designator).collect();
         units.sort_by_key(|k| k.part);
         let symbols: Vec<sch::Symbol> = units.iter().map(|k| k.symbol.clone()).collect();
-        let part = match s.library.get(&c.lib_ref) {
+        let part = match s.library.get(&c.lib_ref).map(|p| s.for_own_library(p.clone())) {
             // A known part stays as it is when the sheet draws it the same way; if the sheet's symbol differs it is a new, unchecked drawing.
-            Some(p) if p.unit(c.part.max(1)) == c.symbol => p.clone(),
-            Some(p) => coppercraft_parts::Part { symbol: symbols[0].clone(), units: if symbols.len() > 1 { symbols.clone() } else { vec![] }, verified: None, checked_against: String::new(), source: format!("made from the sheet symbol of {}", c.designator), ..p.clone() },
+            Some(p) if p.unit(c.part.max(1)) == c.symbol => p,
+            Some(p) => coppercraft_parts::Part { symbol: symbols[0].clone(), units: if symbols.len() > 1 { symbols.clone() } else { vec![] }, verified: None, checked_against: String::new(), source: format!("made from the sheet symbol of {}", c.designator), ..p },
             None => {
                 let names = coppercraft_connect::channels::names(&s.project, &c.designator);
                 let fp = s.project.boards.iter().flat_map(|b| &b.components).find(|k| names.contains(&k.designator)).map(|k| k.footprint.clone()).unwrap_or_default();
@@ -145,12 +145,12 @@ cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library"
         let Some(path) = s.project_lib_path() else {
             return Err(Error::Refused("save the project first (project.save), so the library has a place to live".into()));
         };
-        let parts = sheet_parts(s);
+        let mut parts = sheet_parts(s);
         if parts.is_empty() {
             return Err(Error::Refused("no parts on the sheets yet: place some with sch.place.part".into()));
         }
         let ids: Vec<String> = parts.iter().map(|p| p.id.clone()).collect();
-        coppercraft_parts::cclib::merge_into(&path, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+        super::carry::merge(s, &path, &mut parts)?;
         for p in parts { s.add_project_part(p) }
         Ok(json!({"path": path, "added": ids}))
     });

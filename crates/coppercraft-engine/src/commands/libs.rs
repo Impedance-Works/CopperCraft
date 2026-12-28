@@ -407,17 +407,18 @@ cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Take a library (git or a l
             None => pin_of(s, &a.name)?,
         };
         // The parts of it the design uses move into the project's own library first.
-        let used: Vec<coppercraft_parts::Part> = s.pinned.iter().filter(|(id, (lib, _))| *lib == pin.name && s.uses_part(id)).filter_map(|(id, _)| s.library.get(id).cloned()).collect();
+        let mut used: Vec<coppercraft_parts::Part> = s.pinned.iter().filter(|(id, (lib, _))| *lib == pin.name && s.uses_part(id)).filter_map(|(id, _)| s.library.get(id).cloned()).map(|p| s.for_own_library(p)).collect();
         if let Some(own) = s.project_lib_path().filter(|_| !used.is_empty()) {
             // Never over a part the file already has under that id.
             let have = if own.is_file() { coppercraft_parts::cclib::load(&own).map_err(|e| refuse(format!("cannot read {}: {e}", own.display())))? } else { vec![] };
-            let new: Vec<_> = used.iter().filter(|p| !have.iter().any(|h| h.id.eq_ignore_ascii_case(&p.id))).cloned().collect();
-            coppercraft_parts::cclib::merge_into(&own, new).map_err(|e| refuse(format!("cannot keep the parts in use in {}: {e}", own.display())))?;
+            let mut new: Vec<_> = used.iter().filter(|p| !have.iter().any(|h| h.id.eq_ignore_ascii_case(&p.id))).cloned().collect();
+            super::carry::merge(s, &own, &mut new).map_err(|e| refuse(format!("cannot keep the parts in use in {}: {e}", own.display())))?;
+            super::carry::Carry::new(s, &own).take(used.iter_mut().flat_map(coppercraft_parts::Part::models_mut), false);
         }
         // And the footprints chosen from it that no part names.
-        let chosen: Vec<_> = s.footprints.iter().filter(|f| f.library == pin.name && s.uses_part(&f.part.id)).map(|f| f.part.footprint.clone()).collect();
+        let chosen: Vec<_> = s.footprints.iter().filter(|f| f.library == pin.name && s.uses_part(&f.part.id)).map(|f| s.for_own_library(f.part.clone()).footprint).collect();
         if let Some(own) = s.project_lib_path().filter(|_| !chosen.is_empty()) {
-            super::footprint::add_to(&own, chosen)?;
+            super::footprint::add_to(s, &own, chosen)?;
         }
         s.project.libraries.retain(|l| l.name != pin.name);
         s.load_project_parts();

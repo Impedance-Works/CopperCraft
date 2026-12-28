@@ -134,6 +134,8 @@ impl Sel {
 }
 
 mod discard;
+mod moved_models;
+pub use moved_models::MovedModels;
 mod options;
 pub use options::{Unknown, refuse_unknown, unknown};
 pub use discard::{DISCARD, DiscardPlan};
@@ -195,6 +197,8 @@ pub struct Session {
     /// The .cclib file each part opened by path came from (part.save writes it back there). Never
     /// the project's own library, which changes with Save As: see `record_part_file`.
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
+    /// What the libraries written since a save began did to the paths of its models, for [`Session::take_save`].
+    pub moved_models: Vec<MovedModels>,
     /// The footprints of the loaded library files that no part names (`footprint.*` commands).
     pub footprints: Vec<Alone>,
     /// What each open footprint (`footprint.open`) was when it was opened or last saved, by its
@@ -283,7 +287,7 @@ pub fn library_cache() -> std::path::PathBuf {
 /// The project's own library as a save writes it.
 pub struct ProjectLib {
     pub path: std::path::PathBuf,
-    pub text: String,
+    pub contents: coppercraft_parts::cclib::Contents,
     /// The ids of the parts in it that are the design's.
     mine: Vec<String>,
 }
@@ -293,7 +297,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -450,7 +454,7 @@ impl Session {
             vec![]
         };
         let held_footprints: Vec<Alone> = if self.path.is_none() {
-            self.footprints.iter().filter(|f| self.uses_part(&f.part.id)).map(|f| Alone { library: "Project".into(), file: None, part: f.part.clone() }).collect()
+            self.footprints.iter().filter(|f| self.uses_part(&f.part.id)).map(|f| Alone { library: "Project".into(), file: None, part: self.for_own_library(f.part.clone()) }).collect()
         } else {
             vec![]
         };
@@ -534,7 +538,7 @@ impl Session {
                 }
             }
         }
-        let mut parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
+        let mut parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).map(|p| self.for_own_library(p)).collect();
         if parts.is_empty() {
             return Ok(None);
         }
@@ -545,19 +549,26 @@ impl Session {
             vec![]
         };
         let builtin = coppercraft_parts::starter();
+        let own = self.own_dir();
         for o in old {
+            let mut whole = o.clone();
+            if let Some(dir) = path.parent().filter(|d| !self.is_own_dir(d)) {
+                coppercraft_parts::whole_paths(dir, whole.models_mut());
+            }
             // A part of an added library wins over the project's copy, which only records it.
             let pinned = self.pinned.contains_key(&o.id);
             let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
             match parts.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
                 // The file's copy of a built-in was changed after it was read (a pull, or an
                 // older part.save) while the session holds the untouched built-in: the file's stays.
-                Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = o,
-                Some(p) if *p == o || seen || pinned => {}
+                Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = whole,
+                // The library's models are away: the record, which has them, stays.
+                Some(p) if pinned && moved_models::alike_but_models(p, &whole) && moved_models::lacks_model(own.as_deref(), p) => *p = whole,
+                Some(p) if *p == o || seen || pinned || moved_models::alike(own.as_deref(), p, &whole) => {}
                 Some(p) => return Err(Error::Refused(format!("nothing was saved: {} already has a part `{}` that differs from the design's `{}`, and saving would replace it. Save the project under another name (project.save_as), or move that file elsewhere, then save again", path.display(), o.id, p.id))),
                 // Had from this file and gone since: deleted.
-                None if seen || pinned && self.library.get(&o.id) == Some(&o) => {}
-                None => parts.push(o),
+                None if seen || pinned && self.library.get(&o.id).is_some_and(|p| *p == o || moved_models::alike(own.as_deref(), &self.for_own_library(p.clone()), &whole)) => {}
+                None => parts.push(whole),
             }
         }
         Ok(Some((parts, mine)))
@@ -575,13 +586,16 @@ impl Session {
     pub fn project_lib_from(&self, path: &std::path::Path, from: &std::path::Path, more: Vec<coppercraft_model::pcb::Footprint>) -> Result<Option<ProjectLib>> {
         let known = |name: &str, parts: &[coppercraft_parts::Part], alone: &[coppercraft_model::pcb::Footprint]| parts.iter().map(|p| &p.footprint).chain(alone).any(|f| f.name.eq_ignore_ascii_case(name));
         let listed = self.project_lib_parts(from)?;
-        let on_file = match coppercraft_parts::cclib::read(from) {
+        let mut on_file = match coppercraft_parts::cclib::read(from) {
             Ok(c) => c,
             // Never written over: with parts to save, this was refused above.
             Err(_) if from.exists() && more.is_empty() => return Ok(None),
             Err(e) if from.exists() => return Err(Error::Refused(format!("nothing was saved: cannot read {}: {e}, so the project's footprints have no place there. Mend the file or move it elsewhere, then save again", from.display()))),
             Err(_) => Default::default(),
         };
+        if let Some(dir) = from.parent().filter(|d| !self.is_own_dir(d)) {
+            coppercraft_parts::whole_paths(dir, on_file.models_mut());
+        }
         let found = on_file.footprints.len();
         let mut footprints = on_file.footprints;
         // A footprint chosen on a sheet, that no part names, goes along as the parts used do.
@@ -595,7 +609,7 @@ impl Session {
             None if footprints.len() > found => (on_file.parts, vec![]),
             None => return Ok(None),
         };
-        Ok(Some(ProjectLib { path: path.to_path_buf(), text: coppercraft_parts::cclib::text_with(&parts, &footprints), mine }))
+        Ok(Some(ProjectLib { path: path.to_path_buf(), contents: coppercraft_parts::cclib::Contents { parts, footprints }, mine }))
     }
 
     /// `lib` has been written.
@@ -808,6 +822,7 @@ impl Session {
         self.project.next_id = self.project.next_id.max(self.ids_saved);
         (self.path, self.on_disk, self.document_baseline, self.document_baseline_unreadable, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.document_baseline_unreadable, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
+        saved.moved_models.into_iter().for_each(|m| self.follow_models(m));
         self.load_project_parts();
         self.move_history();
         self.dirty = true;

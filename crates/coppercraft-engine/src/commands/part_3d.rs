@@ -5,12 +5,14 @@
 //! the library in git and a part opens anywhere the library does. Update PCB embeds the STEP
 //! file into the board project, so a board does not need the library folder to show it in 3D.
 
+use super::carry::{Carry, stock};
 use super::part::{edit, fp_layer, open_part, summary};
 use super::{Len, P};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Point, Rect, mm, pt};
 use coppercraft_model::{Model, Param, Project, pcb};
-use coppercraft_parts::Part;
+use coppercraft_engine_core::footprints::same_file;
+use coppercraft_parts::{Part, whole_paths};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -167,13 +169,12 @@ cmd!(PART_BODY_REMOVE, "part.body.remove", "Remove 3D Body", "Remove a 3D body o
         Ok(out)
     });
 
-/// The folder a part's models are in: beside the listed library file it comes from, or, once it is
-/// the project's own or open with changes, beside the file `part.save` writes.
-pub(super) fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
-    let changed = s.editing.iter().any(|p| p.id == id && s.library.get(id) != Some(p));
-    let listed = s.pinned.get(id).filter(|_| !changed && !s.part_files.contains_key(id) && !s.project_parts.iter().any(|p| p == id));
-    let file = listed.map(|(_, f)| f.clone()).or_else(|| super::part_fp::save_path(s, id))?;
-    file.parent().map(Path::to_path_buf)
+/// The folder a part's models are in: beside the library file it comes from, or, for the one open
+/// in the editor, beside the file `part.save` writes.
+pub(super) fn library_dir(s: &Session, part: &Part) -> Option<PathBuf> {
+    let listed = s.library.get(&part.id).is_some_and(|p| p == part || !s.part_files.contains_key(&part.id)) || s.footprints.iter().any(|f| f.part == *part);
+    if listed && !s.editing.contains(part) { return s.listed_dir(part) }
+    super::part_fp::save_path(s, &part.id)?.parent().map(Path::to_path_buf)
 }
 
 /// Where a part's model file is: `${VAR}` paths expand, relative ones sit beside the library.
@@ -183,15 +184,16 @@ fn resolve(dir: Option<&Path>, model: &str) -> Option<PathBuf> {
     file.map(coppercraft_models::step_file)
 }
 
-/// Make `part`'s model paths whole, for use away from its library.
-pub(super) fn whole_model_paths(s: &Session, part: &mut Part) {
-    let Some(dir) = library_dir(s, &part.id) else { return };
-    for m in part.models_mut().filter(|m| !m.starts_with("${") && Path::new(m.as_str()).is_relative()) {
-        *m = dir.join(&*m).to_string_lossy().into_owned();
-    }
+/// Make `part`'s model paths whole, for use away from its library. In the library `into` it names
+/// the models that one has as it does.
+pub(super) fn whole_model_paths(s: &Session, part: &mut Part, into: Option<PathBuf>) {
+    let Some(dir) = library_dir(s, part) else { return };
+    if into.as_deref().and_then(Path::parent).is_some_and(|to| same_file(to, &dir)) { return }
+    whole_paths(&dir, part.models_mut());
+    if let Some(file) = into { Carry::new(s, &file).take(part.models_mut(), false) }
 }
 
-fn check_step(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn check_step(path: &Path) -> Result<Vec<u8>> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext != "step" && ext != "stp" {
         return Err(Error::Refused(format!("{} is not a STEP file (.step or .stp); export the model from your CAD tool as STEP AP214 or AP203", path.display())));
@@ -203,7 +205,7 @@ fn check_step(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`, `scale`) once the part has a body (part.body.add). A part can have more models: give the `body` (numbered from 1, see part.body.set) that places each further one, and an empty `path` with a `body` takes it off again. The part turns Unverified.", edits: true, effect: Files,
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. With `copy` false a model inside the library's or the project's folder stays a link, and one outside is copied there at the next save. A `${VAR}` path (a KiCad model folder) is kept as given, and a file of KiCad's own model folder is named by such a path, never copied. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`, `scale`) once the part has a body (part.body.add). A part can have more models: give the `body` (numbered from 1, see part.body.set) that places each further one, and an empty `path` with a `body` takes it off again. The part turns Unverified.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -240,7 +242,9 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
         let bytes = check_step(&file)?;
         let mut stored = path.to_string();
         if !path.starts_with("${") {
-            if let Some(dir) = dir.as_deref() {
+            if let Some(name) = stock(&file) {
+                stored = name;
+            } else if let Some(dir) = dir.as_deref() {
                 let inside = file.canonicalize().ok().zip(dir.canonicalize().ok()).and_then(|(f, d)| f.strip_prefix(d).ok().map(Path::to_path_buf));
                 match inside {
                     Some(rel) => stored = rel.to_string_lossy().replace('\\', "/"),
@@ -275,7 +279,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
 /// project and linked from the bodies that place them (one is added around the pads when there is
 /// none). Returns a warning when a model cannot be read; with none the board shows a generated body.
 pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Option<String>) {
-    let dir = library_dir(s, &part.id);
+    let dir = library_dir(s, part);
     embed_model(&mut s.project, dir.as_deref(), part)
 }
 
@@ -285,7 +289,7 @@ pub fn preview_footprint(s: &Session, part: &Part) -> (pcb::Footprint, Project) 
     let used = |id| part.footprint.bodies.iter().any(|b| b.model == Some(id));
     let models = s.project.models.iter().filter(|m| used(m.id)).cloned().collect::<Vec<_>>();
     let mut scratch = Project { models: models.into(), next_id: s.project.next_id, ..Default::default() };
-    let (fp, _) = embed_model(&mut scratch, library_dir(s, &part.id).as_deref(), part);
+    let (fp, _) = embed_model(&mut scratch, library_dir(s, part).as_deref(), part);
     (fp, scratch)
 }
 
@@ -369,7 +373,7 @@ pub type Models = std::collections::BTreeMap<(String, String), (String, Vec<u8>)
 pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (Models, Vec<String>) {
     let (mut out, mut warnings) = (Models::new(), vec![]);
     for p in parts.iter().filter(|p| !p.symbol_only()) {
-        let dir = library.and_then(Path::parent).map(Path::to_path_buf).or_else(|| library_dir(s, &p.id));
+        let dir = library.and_then(Path::parent).map(Path::to_path_buf).or_else(|| library_dir(s, p));
         for model in p.models() {
             let key = (p.footprint.name.clone(), model.to_string());
             if out.contains_key(&key) {

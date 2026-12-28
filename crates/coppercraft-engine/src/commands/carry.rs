@@ -1,0 +1,192 @@
+//! Writing a library with the 3D models its parts name: one from outside its folder and the
+//! project's is copied into `models/` beside it, so no path in the file is a full one. What
+//! cannot be read or copied keeps its path.
+
+use crate::{Error, Result, Session};
+use coppercraft_engine_core::{MovedModels, footprints::same_file};
+use coppercraft_parts::cclib::{self, Contents};
+use coppercraft_parts::{Part, is_beside};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+/// The variables that name KiCad's own model folder, the newest first.
+const STOCK: [&str; 6] = ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"];
+
+/// The models brought along by a library about to be written. The copies are taken away again
+/// unless it is kept.
+pub(super) struct Carry {
+    file: PathBuf,
+    to: PathBuf,
+    /// The folder relative paths are from.
+    from: Option<PathBuf>,
+    /// Files in here are linked, not copied.
+    root: PathBuf,
+    paths: BTreeMap<String, Option<String>>,
+    /// Files and folders made, in that order.
+    made: Vec<PathBuf>,
+}
+
+impl Carry {
+    /// For the library `file`, whose relative paths are from its own folder.
+    pub fn new(s: &Session, file: &Path) -> Carry {
+        let to = folder(file);
+        let project = s.own_dir().filter(|p| inside(&to, p).is_some());
+        let mut carry = Carry::from_to(Some(to), file);
+        if let Some(project) = project { carry.root = project }
+        carry
+    }
+
+    /// For a library that was in the folder `from` and is written to `file`.
+    pub fn from_to(from: Option<PathBuf>, file: &Path) -> Carry {
+        let to = folder(file);
+        Carry { file: file.into(), root: to.clone(), to, from, paths: BTreeMap::new(), made: vec![] }
+    }
+
+    fn moving(&self) -> bool {
+        self.from.as_ref().is_some_and(|f| !same_file(f, &self.to))
+    }
+
+    /// Name `models` as the library is to. Without `copy` only those that need no copying.
+    pub fn take<'a>(&mut self, models: impl IntoIterator<Item = &'a mut String>, copy: bool) {
+        for m in models {
+            let now = self.paths.get(m).cloned().unwrap_or_else(|| {
+                let now = self.place(m, copy);
+                if copy || now.is_some() { self.paths.insert(m.clone(), now.clone()); }
+                now
+            });
+            if let Some(now) = now { *m = now }
+        }
+    }
+
+    /// The path for `model` in the library, when that is another one.
+    fn place(&mut self, model: &str, copy: bool) -> Option<String> {
+        let beside = is_beside(model);
+        if model.starts_with("${") || beside && !self.moving() { return None }
+        let whole = if beside { self.from.as_ref()?.join(model) } else { PathBuf::from(model) };
+        let file = coppercraft_models::step_file(whole.clone());
+        if let Some(name) = stock(&file) { return Some(name) }
+        if let Some(rel) = inside(&file, &self.root) {
+            let up = inside(&self.to, &self.root).map_or(0, |d| Path::new(&d).components().count());
+            return Some(inside(&file, &self.to).unwrap_or_else(|| "../".repeat(up) + &rel));
+        }
+        let within = beside && Path::new(model).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        let bytes = if within { std::fs::read(&file).ok() } else { super::part_3d::check_step(&file).ok() };
+        let same = within.then(|| Path::new(model).with_file_name(file.file_name().unwrap_or_default()).to_string_lossy().replace('\\', "/"));
+        let put = bytes.and_then(|b| self.put(same, &file, &b, copy));
+        // From another folder `../x` would be another file.
+        put.or_else(|| (beside && !within).then(|| whole.to_string_lossy().into_owned())).filter(|now| now != model)
+    }
+
+    /// The name in the library's folder of a file that holds `bytes`: `same` if that is free, else one in `models/`.
+    fn put(&mut self, same: Option<String>, file: &Path, bytes: &[u8], copy: bool) -> Option<String> {
+        let mut stem = file.file_stem()?.to_string_lossy().into_owned();
+        // Saving a project clears away models named by their hash that no board has.
+        if stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit()) { stem.truncate(12) }
+        let ext = file.extension()?.to_string_lossy();
+        let names = (1..).map(|n| if n == 1 { format!("models/{stem}.{ext}") } else { format!("models/{stem}-{n}.{ext}") });
+        for name in same.into_iter().chain(names) {
+            let dest = self.to.join(&name);
+            if std::fs::read(&dest).is_ok_and(|b| b == bytes) { return Some(name) }
+            if dest.symlink_metadata().is_ok() { continue }
+            return (copy && self.copy(&dest, bytes).is_ok()).then_some(name);
+        }
+        None
+    }
+
+    fn copy(&mut self, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let dir = folder(dest);
+        let new: Vec<PathBuf> = dir.ancestors().take_while(|d| !d.as_os_str().is_empty() && !d.exists()).map(Path::to_path_buf).collect();
+        self.made.extend(new.into_iter().rev());
+        std::fs::create_dir_all(&dir)?;
+        let mut out = std::fs::File::create_new(dest)?;
+        self.made.push(dest.into());
+        std::io::Write::write_all(&mut out, bytes).inspect_err(|_| {
+            self.made.pop();
+            let _ = std::fs::remove_file(dest);
+        })
+    }
+
+    /// The library is written: its models stay.
+    pub fn keep(mut self) -> MovedModels {
+        let from = self.from.take().filter(|f| !same_file(f, &self.to));
+        let paths = std::mem::take(&mut self.paths).into_iter().filter_map(|(was, now)| Some((was, now?))).collect();
+        let made = std::mem::take(&mut self.made).into_iter().filter(|f| f.is_file()).collect();
+        MovedModels { file: std::mem::take(&mut self.file), from, paths, made }
+    }
+
+    /// Write the library. [`Session::follow_models`] comes once the session holds what was written.
+    pub fn write(mut self, c: &mut Contents) -> Result<MovedModels> {
+        self.take(c.models_mut(), true);
+        cclib::write(&self.file, &c.parts, &c.footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", self.file.display())))?;
+        Ok(self.keep())
+    }
+}
+
+impl Drop for Carry {
+    fn drop(&mut self) {
+        for made in self.made.iter().rev() {
+            let _ = if made.is_dir() { std::fs::remove_dir(made) } else { std::fs::remove_file(made) };
+        }
+    }
+}
+
+/// Add `parts` to the library `file`, replacing those with their ids; they and the session then name the models as it does.
+pub(super) fn merge(s: &mut Session, file: &Path, parts: &mut [Part]) -> Result<()> {
+    let mut carry = Carry::new(s, file);
+    let mut c = super::footprint::read(file)?;
+    carry.take(parts.iter_mut().flat_map(Part::models_mut), true);
+    for p in parts {
+        c.parts.retain(|q| q.id != p.id);
+        c.parts.push(p.clone());
+    }
+    let moved = carry.write(&mut c)?;
+    s.follow_models(moved);
+    Ok(())
+}
+
+fn folder(file: &Path) -> PathBuf {
+    file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).into()
+}
+
+/// The path of `file` from `dir`, when it is in there.
+fn inside(file: &Path, dir: &Path) -> Option<String> {
+    let rel = file.canonicalize().ok()?.strip_prefix(dir.canonicalize().ok()?).ok()?.to_string_lossy().replace('\\', "/");
+    Some(rel)
+}
+
+/// `file` by the variable for KiCad's own model folder, when it is one of those: every KiCad has them.
+pub(super) fn stock(file: &Path) -> Option<String> {
+    stock_in(file, STOCK.iter().filter_map(|v| Some((*v, coppercraft_models::expand(&format!("${{{v}}}"))?))))
+}
+
+fn stock_in<'a>(file: &Path, mut folders: impl Iterator<Item = (&'a str, PathBuf)>) -> Option<String> {
+    folders.find_map(|(v, dir)| Some(format!("${{{v}}}/{}", inside(file, &dir)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_not_written_leaves_no_copies_and_kicads_own_models_are_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |f: &str| dir.path().join(f);
+        for d in ["far", "lib"] { std::fs::create_dir(at(d)).unwrap() }
+        std::fs::write(at("far/a.step"), "ISO-10303-21;").unwrap();
+        let whole = at("far/a.step").to_string_lossy().into_owned();
+        let mut carry = Carry::from_to(None, &at("lib/x.cclib"));
+        let mut m = whole.clone();
+        carry.take([&mut m], true);
+        assert_eq!(m, "models/a.step");
+        assert!(at("lib/models/a.step").is_file());
+        drop(carry);
+        assert!(!at("lib/models").exists());
+        // The library cannot be written: its place is a folder.
+        std::fs::create_dir(at("lib/x.cclib")).unwrap();
+        let part = Part { model3d: whole, ..Default::default() };
+        assert!(Carry::from_to(None, &at("lib/x.cclib")).write(&mut Contents { parts: vec![part], ..Default::default() }).is_err());
+        assert!(!at("lib/models").exists());
+        assert_eq!(stock_in(&at("far/a.step"), [("NONE", at("none")), ("KISYS3DMOD", dir.path().into())].into_iter()).as_deref(), Some("${KISYS3DMOD}/far/a.step"));
+        assert_eq!(stock_in(&at("far/a.step"), [("KISYS3DMOD", at("lib"))].into_iter()), None);
+    }
+}

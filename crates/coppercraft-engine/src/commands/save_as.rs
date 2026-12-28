@@ -3,6 +3,7 @@
 
 use super::vcs;
 use crate::{Command, Error, params};
+use coppercraft_engine_core::{MovedModels, ProjectLib};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -123,12 +124,25 @@ fn in_own_folder(s: &crate::Session, dest: &Path) -> bool {
 /// Save the project to `path`, over another project's file when that is what it is. Returns the
 /// file written, and a line for each thing done here that the user would not expect: a file that
 /// should have gone to the Trash and is still there, a document that made way for somebody else's.
-/// `lib` is written with it: all of the files are, or none, and then the design is as it was.
-pub(super) fn save_to(s: &mut crate::Session, path: &Path, lib: Option<&coppercraft_engine_core::ProjectLib>) -> crate::Result<(PathBuf, Vec<String>)> {
+/// `lib` is written with it: all of the files are, or none, and then the design is as it was. Last
+/// comes what [`crate::Session::follow_models`] is to be told once the project is at its new place.
+pub(super) fn save_to(s: &mut crate::Session, path: &Path, mut lib: Option<&mut ProjectLib>) -> crate::Result<(PathBuf, Vec<String>, Option<MovedModels>)> {
+    s.moved_models.clear();
+    let carry = lib.as_mut().map(|l| {
+        let mut carry = super::carry::Carry::from_to(s.own_dir(), &l.path);
+        carry.take(l.contents.models_mut(), true);
+        carry
+    });
+    let (file, said) = write_to(s, path, lib.as_deref())?;
+    Ok((file, said, carry.map(|c| c.keep())))
+}
+
+fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> crate::Result<(PathBuf, Vec<String>)> {
     use coppercraft_model::file;
     let refuse = |e: file::Error| Error::Refused(e.to_string());
     let dest = file::destination(&s.project, path).map_err(refuse)?;
-    let library = lib.map(|l| (l.path.as_path(), l.text.as_str()));
+    let text = lib.map(|l| coppercraft_parts::cclib::text_with(&l.contents.parts, &l.contents.footprints)).unwrap_or_default();
+    let library = lib.map(|l| (l.path.as_path(), text.as_str()));
     s.keep_ids();
     let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
     if let Some(lib) = lib {
@@ -282,7 +296,7 @@ pub(super) fn check_folder(s: &crate::Session, dest: &Path, overwrite: bool) -> 
 /// there (or one copied there from the old folder) must take the design's parts, and the old
 /// project's own library must be readable, or its parts would be left behind. Returns the project's
 /// own library for the new place.
-fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool, copy: bool) -> crate::Result<Option<coppercraft_engine_core::ProjectLib>> {
+fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool, copy: bool) -> crate::Result<Option<ProjectLib>> {
     let name = s.project.name.clone();
     super::name_from_path(s, to);
     let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
@@ -336,7 +350,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
     let old = s.path.clone();
     let old_lib = s.project_lib_path();
-    let lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite, copy)?;
+    let mut lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite, copy)?;
     s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
     if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
         std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
@@ -345,7 +359,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     }
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
-    let (path, kept) = save_to(s, &a.path, lib.as_ref())?;
+    let (path, kept, models) = save_to(s, &a.path, lib.as_mut())?;
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library was written under the new name, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
@@ -360,13 +374,19 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
         let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
+    let repo = vcs::ensure_repo(&path)?;
     s.path = Some(path.clone());
+    if let Some(models) = models {
+        copied.extend(models.made.iter().cloned());
+        copied.sort();
+        // The open project goes on where it was after a copy.
+        if !copy { s.follow_models(models) }
+    }
     if let Some(lib) = lib {
         s.wrote_project_lib(lib);
     }
     s.see_disk();
     s.load_project_parts();
-    let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
     let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept).collect();
     left.truncate(LEFT_LISTED);
@@ -386,6 +406,10 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
             if let Some((_, new)) = moved.iter().find(|(old, _)| real(old) == real(&file)) {
                 s.record_part_file(&id, new);
             }
+        }
+        for (old, file) in moved {
+            if !s.part_files.values().any(|f| *f == file) { continue }
+            s.follow_models(MovedModels { from: old.parent().map(Path::to_path_buf), file, paths: Default::default(), made: vec![] });
         }
         s.dirty = false;
         if let Some(waiting) = crate::autosave::saved(s, old.as_deref()) {

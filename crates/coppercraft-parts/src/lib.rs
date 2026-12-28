@@ -98,6 +98,18 @@ pub struct Verification {
     pub notes: String,
 }
 
+/// Whether a model's path is from its library's folder: not `${VAR}/...`, nor a full one of any system.
+pub fn is_beside(model: &str) -> bool {
+    !model.starts_with(['/', '\\']) && !model.starts_with("${") && model.as_bytes().get(1) != Some(&b':')
+}
+
+/// Make the `models` whose paths are from `dir` full ones, for use elsewhere.
+pub fn whole_paths<'a>(dir: &std::path::Path, models: impl IntoIterator<Item = &'a mut String>) {
+    for m in models.into_iter().filter(|m| !m.is_empty() && is_beside(m)) {
+        *m = dir.join(&*m).to_string_lossy().into_owned();
+    }
+}
+
 /// How far a part can be trusted (AGENTS.md rule 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {

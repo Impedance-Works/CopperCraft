@@ -135,7 +135,7 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         "footprint": {"generator": "soic", "pins": 8}}),
     run: |s, v| {
         let replace = v.get("replace").and_then(Value::as_bool).unwrap_or(false);
-        let (part, guessed) = build_part(s, &v)?;
+        let (mut part, guessed) = build_part(s, &v)?;
         // Into a pinned library's checkout (shared with library.commit), or the project's own library.
         let pinned = match v.get("library").and_then(Value::as_str).filter(|l| !l.is_empty()) {
             Some(name) => Some(super::libs::target_file(s, name, v.get("file").and_then(Value::as_str))?),
@@ -161,7 +161,7 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
-        coppercraft_parts::cclib::merge_into(&lib, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+        super::carry::merge(s, &lib, std::slice::from_mut(&mut part))?;
         let result = json!({"id": part.id, "path": lib, "pins": part.symbol.pins.len(), "footprint": part.footprint.name,
             "pads": part.footprint.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).count(), "guessed_types": guessed,
             "next": format!("sch.place.part {{\"sheet\": 0, \"part\": \"{}\", \"at\": [...]}}", part.id)});
@@ -183,10 +183,10 @@ fn project_lib(s: &Session) -> Result<std::path::PathBuf> {
 
 /// Where an import goes: `out` (a .cclib) or the project's own library. Merges `parts` in and, for the
 /// project's library, makes them searchable now. Returns the file written.
-pub(super) fn store_import(s: &mut Session, out: Option<&str>, parts: Vec<coppercraft_parts::Part>) -> Result<std::path::PathBuf> {
+pub(super) fn store_import(s: &mut Session, out: Option<&str>, mut parts: Vec<coppercraft_parts::Part>) -> Result<std::path::PathBuf> {
     let (file, into_project) = import_file(s, out)?;
     if !parts.is_empty() {
-        coppercraft_parts::cclib::merge_into(&file, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+        super::carry::merge(s, &file, &mut parts)?;
     }
     if into_project {
         for p in parts {
@@ -432,7 +432,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                     }
                     None => {
                         let mut other = from(&a.footprint, "footprint")?;
-                        super::part_3d::whole_model_paths(s, &mut other);
+                        super::part_3d::whole_model_paths(s, &mut other, None);
                         (part.footprint, part.model3d) = (other.footprint, other.model3d);
                     }
                 }
@@ -479,8 +479,8 @@ fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {
 }
 
 /// Save a changed project part and refresh the `Verified` parameter of every placed instance of it.
-fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> {
-    coppercraft_parts::cclib::merge_into(&project_lib(s)?, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+fn store_trust(s: &mut Session, mut part: coppercraft_parts::Part) -> Result<Value> {
+    super::carry::merge(s, &project_lib(s)?, std::slice::from_mut(&mut part))?;
     super::choosefp::trust_open(s, &part);
     let label = part.trust().label();
     let set = |ps: &mut Vec<Param>| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Verified")) {
@@ -584,17 +584,23 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         if files.is_empty() {
             return Err(Error::Refused(format!("no library file at {} (give the path of a .cclib, or the name of a library listed in the project; library.update fetches a git library that has no checkout)", file.display())));
         }
+        let own = project_lib(s)?;
+        let mut look = super::carry::Carry::new(s, &own);
         let mut other = vec![];
         for f in &files {
-            other.extend(coppercraft_parts::cclib::load(f).map_err(|e| Error::Refused(format!("cannot read {}: {e}", f.display())))?);
+            for raw in coppercraft_parts::cclib::load(f).map_err(|e| Error::Refused(format!("cannot read {}: {e}", f.display())))? {
+                let mut part = raw.clone();
+                coppercraft_parts::whole_paths(f.parent().unwrap_or(std::path::Path::new("")), part.models_mut());
+                look.take(part.models_mut(), false);
+                other.push((raw, part));
+            }
         }
-        let own = project_lib(s)?;
         let mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
         let (mut changed, mut new, mut same) = (vec![], vec![], vec![]);
         let mut copy = vec![];
-        for o in other.into_iter().filter(|o| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
+        for (raw, o) in other.into_iter().filter(|(_, o)| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
             match mine.iter().find(|m| m.id == o.id) {
-                Some(m) if *m == o => same.push(o.id.clone()),
+                Some(m) if *m == o || *m == raw && o.models().any(|f| std::path::Path::new(f).is_absolute() && !std::path::Path::new(f).is_file()) => same.push(o.id.clone()),
                 Some(m) => {
                     changed.push(json!({"id": o.id, "differs": part_diff(m, &o)}));
                     copy.push(o);
@@ -609,7 +615,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         }
         let copied: Vec<String> = copy.iter().map(|p| p.id.clone()).collect();
         if a.apply && !copy.is_empty() {
-            coppercraft_parts::cclib::merge_into(&own, copy.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+            super::carry::merge(s, &own, &mut copy)?;
             for p in copy {
                 s.add_project_part(p);
             }

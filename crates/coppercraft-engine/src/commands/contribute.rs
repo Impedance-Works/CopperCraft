@@ -261,7 +261,7 @@ fn chosen(s: &Session, id: &str) -> Result<(Part, Option<String>)> {
 }
 
 fn clean_mine(s: &Session, p: &Part, pool: &mut Pool) -> Clean {
-    let dir = super::part_3d::library_dir(s, &p.id);
+    let dir = super::part_3d::library_dir(s, p);
     clean(p, pool, &|from| match from {
         Source::File(path) => super::part_3d::read_model(dir.as_deref(), path).map(|(b, _)| b).map_err(|e| e.to_string()),
         Source::Embedded(id) => s.project.models.iter().find(|m| m.id == id).map(|m| m.step.to_vec()).ok_or_else(|| "the model is not in this project".into()),

@@ -21,6 +21,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 pub use coppercraft_engine_core::footprints::{Alone, bare, id_of, is_footprint};
+use coppercraft_engine_core::MovedModels;
 use coppercraft_engine_core::footprints::{same_file, stand_in};
 
 /// Refuse a command about pins, symbols or part fields on a footprint open on its own.
@@ -214,8 +215,8 @@ pub(super) fn read(path: &Path) -> Result<cclib::Contents> {
     cclib::read(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))
 }
 
-pub(super) fn write(path: &Path, c: &cclib::Contents) -> Result<()> {
-    cclib::write(path, &c.parts, &c.footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))
+pub(super) fn write(s: &Session, path: &Path, c: &mut cclib::Contents) -> Result<MovedModels> {
+    super::carry::Carry::new(s, path).write(c)
 }
 
 /// A project library's record of a built-in part it uses: a built-in never changes.
@@ -229,8 +230,8 @@ pub(super) fn linked<'a>(parts: &'a [Part], id: &str, name: &str) -> Option<&'a 
 }
 
 /// Write `part`, and the parts that `shared` its footprint, into the library at `path`. The
-/// footprint it had there stays, though no part names it any more; that name is returned.
-pub(super) fn write_part(path: &Path, part: &Part, shared: &[Part]) -> Result<Option<String>> {
+/// footprint it had there stays, though no part names it any more; that name is returned too.
+pub(super) fn write_part(s: &Session, path: &Path, part: &Part, shared: &[Part]) -> Result<(MovedModels, Option<String>)> {
     let mut c = read(path)?;
     let name = &part.footprint.name;
     let had = linked(&c.parts, &part.id, name).cloned();
@@ -243,12 +244,11 @@ pub(super) fn write_part(path: &Path, part: &Part, shared: &[Part]) -> Result<Op
     let left = old.filter(|f| !f.name.is_empty() && !f.name.eq_ignore_ascii_case(name) && !c.all_footprints().any(|g| g.name.eq_ignore_ascii_case(&f.name))
         && !coppercraft_parts::starter().iter().any(|p| p.footprint == *f));
     c.footprints.extend(left.clone());
-    write(path, &c)?;
-    Ok(left.map(|f| f.name))
+    Ok((write(s, path, &mut c)?, left.map(|f| f.name)))
 }
 
 /// Add footprints to the library at `path` (made if missing), but none whose name it has.
-pub(super) fn add_to(path: &Path, footprints: Vec<pcb::Footprint>) -> Result<()> {
+pub(super) fn add_to(s: &mut Session, path: &Path, footprints: Vec<pcb::Footprint>) -> Result<()> {
     let mut c = read(path)?;
     let had = c.footprints.len();
     for f in footprints {
@@ -256,7 +256,11 @@ pub(super) fn add_to(path: &Path, footprints: Vec<pcb::Footprint>) -> Result<()>
             c.footprints.push(f);
         }
     }
-    if c.footprints.len() > had { write(path, &c) } else { Ok(()) }
+    if c.footprints.len() > had {
+        let moved = write(s, path, &mut c)?;
+        s.follow_models(moved);
+    }
+    Ok(())
 }
 
 /// Refuse to link open part `id` to `footprint` when the library it saves to has another one of
@@ -478,7 +482,7 @@ pub(super) fn save(s: &mut Session, id: &str, replace: bool) -> Result<Value> {
     if links == 0 {
         c.footprints.push(new.clone());
     }
-    write(&path, &c)?;
+    let moved = write(s, &path, &mut c)?;
     reload(s, &path, &changed);
     // Open parts that link to it follow, unless their own copy has edits.
     let mut kept = vec![];
@@ -501,6 +505,7 @@ pub(super) fn save(s: &mut Session, id: &str, replace: bool) -> Result<Value> {
     }
     s.footprint_base.insert(part.id.clone(), Some(new.clone()));
     s.record_saved_part(&part);
+    s.follow_models(moved);
     crate::autosave::parts_changed(s);
     let placed: Vec<Value> = super::part_fp::placed(s, &new.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
     let mut out = summary(&part);
@@ -577,7 +582,7 @@ cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library
         if !found {
             return Err(Error::Refused(format!("{old} is not in {} any more, or changed there; save the project or reopen it, then try again", path.display())));
         }
-        write(&path, &c)?;
+        let moved = write(s, &path, &mut c)?;
         // What is open follows, with any edits it has.
         for i in open_from(s, &path) {
             let p = &mut s.editing[i];
@@ -588,6 +593,7 @@ cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library
             if linked { s.update_saved_part(&id, |q| q.footprint.name = to.clone()) } else { rename_open(s, i, &to) }
         }
         reload(s, &path, &changed);
+        s.follow_models(moved);
         // And what was placed from it.
         let links = |id: &str| id.eq_ignore_ascii_case(&id_of(&old)) || changed.iter().any(|p| p.id.eq_ignore_ascii_case(id));
         let mut placed: Vec<String> = vec![];
@@ -646,8 +652,9 @@ cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footpri
         if c.footprints.len() == had {
             return Err(Error::Refused(format!("{name} is not in {} any more, or changed there; save the project or reopen it, then try again", path.display())));
         }
-        write(&path, &c)?;
+        let moved = write(s, &path, &mut c)?;
         reload(s, &path, &[]);
+        s.follow_models(moved);
         Ok(json!({"deleted": name, "library": e.library, "path": path}))
     });
 
