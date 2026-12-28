@@ -3,10 +3,10 @@
 use crate::project::VARIANT;
 use crate::sexpr::Doc;
 use coppercraft_connect::channels::expand;
-use coppercraft_connect::variants::view;
+use coppercraft_connect::variants::{resolve, view};
 use coppercraft_model::sch::{Item, Kind};
-use coppercraft_model::{Id, Project};
-use std::collections::{HashMap, HashSet};
+use coppercraft_model::{Id, Project, Variant};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) use super::part::Named;
 
@@ -43,9 +43,17 @@ pub(super) fn uses(p: &Project, id: &dyn Fn(&Item) -> Option<String>, root: &dyn
     out
 }
 
+/// The variant `name` of `p` by designator.
+pub(super) fn variant(p: &Project, name: &str) -> Option<Variant> {
+    // Just imported, it has names for parts.
+    let mut known = Project { variants: p.variants.clone(), sheets: p.sheets.clone(), boards: p.boards.clone(), ..Project::default() };
+    resolve(&mut known, &BTreeMap::new());
+    view(&known, Some(name), None)
+}
+
 /// The designators that KiCad is told not to fit.
 pub(super) fn off(p: &Project) -> HashSet<String> {
-    view(p, Some(VARIANT), None).map(|v| v.not_fitted.into_iter().collect()).unwrap_or_default()
+    variant(p, VARIANT).map(|v| v.not_fitted.into_iter().collect()).unwrap_or_default()
 }
 
 /// The highest number that follows `lead` in the texts.

@@ -1,14 +1,13 @@
 //! The check of the sheets after a save: they are read again, and what they do not say is named.
 
-use super::names::{Named, Use, off, root_id, uses};
+use super::names::{Use, off, root_id, uses, variant};
 use super::{Done, same_look, stream};
 use crate::project::{Imported, VARIANT};
 use crate::save::compare::{Report, fields_within, other_params, within};
-use coppercraft_connect::netlist;
-use coppercraft_connect::variants::view;
+use coppercraft_connect::{child_sheet, netlist};
 use coppercraft_model::contact::port_ends;
 use coppercraft_model::geom::Point;
-use coppercraft_model::sch::{Component, Item, Kind, Pin, Shape, Sheet, Style, Symbol};
+use coppercraft_model::sch::{Component, Item, Kind, Pin, Shape, Sheet, SheetSymbol, Style, Symbol};
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -54,9 +53,13 @@ fn differences(a: &Item, b: &Item) -> Vec<String> {
         (Kind::Port(p), Kind::Port(q)) => {
             // KiCad has no size for one, and connects it at one end.
             let mut out = fields_within(&json!(p), &json!(q), &["at", "width", "height"], NEAR);
+            // Its points follow from its type there.
+            if p.style.is_auto() { out.retain(|n| n != "style") }
             if !port_ends(p).iter().any(|a| port_ends(q).iter().any(|b| near(*a, *b))) { out.push("place".into()) }
             out
         }
+        // What it opens is compared by the caller: here the file has a name of our own.
+        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => fields_within(&json!(a), &json!(b), &["file"], NEAR),
         (a, b) => fields_within(&json!(a), &json!(b), &[], NEAR),
     };
     // An ellipse that is not filled is hollow, whatever its style says.
@@ -110,8 +113,9 @@ fn twins(again: &Imported, done: &Done) -> Vec<Option<usize>> {
     }).collect()
 }
 
-/// Compare one sheet with what its file says. `was` has the things as they were read, by id.
-fn sheet(s: &Sheet, file: &Sheet, was: &HashMap<Id, &Item>, done: &Done, r: &mut Report) {
+/// Compare one sheet with what its file says. `was` has the things as they were read, by id, and `opens`
+/// says whether two sheet symbols open the same.
+fn sheet(s: &Sheet, file: &Sheet, was: &HashMap<Id, &Item>, opens: &dyn Fn(&SheetSymbol, &SheetSymbol) -> bool, done: &Done, r: &mut Report) {
     let mut there: HashMap<&str, Vec<&Item>> = HashMap::new();
     file.items.iter().filter_map(|i| Some((stream(i)?, &**i))).for_each(|(id, i)| there.entry(id).or_default().push(i));
     let lines: Vec<(&Item, [Point; 2])> = file.items.iter().flat_map(|i| segments(i).unwrap_or_default().into_iter().map(move |s| (&**i, s))).collect();
@@ -138,7 +142,8 @@ fn sheet(s: &Sheet, file: &Sheet, was: &HashMap<Id, &Item>, done: &Done, r: &mut
         };
         // What KiCad had another way before is no change that was made here.
         let mine = old.map(|w| differences(w, i));
-        let names: Vec<String> = differences(i, twin).into_iter().filter(|n| mine.as_ref().is_none_or(|m| m.contains(n))).collect();
+        let mut names: Vec<String> = differences(i, twin).into_iter().filter(|n| mine.as_ref().is_none_or(|m| m.contains(n))).collect();
+        if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (&i.kind, &twin.kind) && !opens(a, b) { names.push("sheet file".into()) }
         if !names.is_empty() { r.say(describe(i), format!("the KiCad file has another {}", names.join(", "))) }
     }
     let kept = |id: &str| known.contains(id) || done.helpers.contains(id) || done.log.uuids.contains(id) && !was.values().any(|w| stream(w) == Some(id));
@@ -179,13 +184,10 @@ fn groups(p: &Project) -> BTreeMap<BTreeSet<(String, String)>, String> {
 }
 
 /// The nets have to be the same: another one would be another circuit.
-fn nets(now: &Project, again: &Project, done: &Done, r: &mut Report) {
+fn nets(now: &Project, again: &Project, twins: &[Option<usize>], r: &mut Report) {
     let mut held = now.clone();
-    let mut k = 0;
-    held.sheets.retain(|_| {
-        k += 1;
-        done.files[k - 1].is_some()
-    });
+    let mut there = twins.iter();
+    held.sheets.retain(|_| there.next().is_some_and(Option::is_some));
     let (ours, file) = (groups(&held), groups(again));
     for (pins, name) in &ours {
         match file.get(pins) {
@@ -212,7 +214,7 @@ fn variants(was: &Project, now: &Project, again: &Project, r: &mut Report) {
             r.say(n.clone(), if a.contains(n) { "it is not fitted here, and fitted in the KiCad file: KiCad has one setting for all uses of a sheet" } else { "it is fitted here, and not in the KiCad file: KiCad has one setting for all uses of a sheet" });
         }
     }
-    let of = |p: &Project, name: &str| view(p, Some(name), None).map(|v| json!(&v));
+    let of = |p: &Project, name: &str| variant(p, name).map(|v| json!(&v));
     let names: BTreeSet<&str> = was.variants.iter().chain(&now.variants).map(|v| v.name.as_str()).filter(|n| *n != VARIANT).collect();
     for n in names {
         if of(was, n) != of(now, n) && of(now, n) != of(again, n) {
@@ -223,9 +225,9 @@ fn variants(was: &Project, now: &Project, again: &Project, r: &mut Report) {
 
 /// Everything of the sheets that is not in the files, which were read again as `again`.
 pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, done: &Done, r: &mut Report) {
-    let board = r.file;
     let items: HashMap<Id, &Item> = was.project.sheets.iter().flat_map(|s| s.items.iter()).map(|i| (i.id, &**i)).collect();
     let twins = twins(again, done);
+    let opens = |a: &SheetSymbol, b: &SheetSymbol| child_sheet(now, a).and_then(|k| twins[k]) == child_sheet(&again.project, b);
     let mut out = vec![];
     for (k, s) in now.sheets.iter().enumerate() {
         let file = done.files[k].as_deref().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
@@ -233,7 +235,7 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
         match twins[k] {
             Some(i) => {
                 let there = &again.project.sheets[i];
-                sheet(s, there, &items, done, &mut mine);
+                sheet(s, there, &items, &opens, done, &mut mine);
                 settings(done.twins[k].map(|i| &*was.project.sheets[i]), s, there, &mut mine);
             }
             None => mine.say(format!("sheet {}", s.name), "no sheet symbol opens it, so KiCad does not have it: place a sheet symbol for it"),
@@ -248,17 +250,20 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
     // Two sheets of one file say one thing twice.
     let mut told = HashSet::new();
     out.retain(|u| told.insert((u.file.clone(), u.object.clone(), u.what.clone())));
+    let top = again.sheets.first().and_then(|s| s.path.file_name()).unwrap_or_default().to_string_lossy();
+    let mut whole = Report { file: &top, out: vec![], nets: vec![] };
+    variants(&was.project, now, &again.project, &mut whole);
+    // With no edit there is nothing to work the nets out for.
+    if !done.texts.is_empty() || !out.is_empty() || now.sheets.len() != was.project.sheets.len() {
+        let roots: Vec<String> = again.sheets.iter().map(|s| root_id(&s.text)).collect();
+        let all = uses(&again.project, &|i| stream(i).map(String::from), &|k| roots.get(k).cloned());
+        let there = called(&all);
+        for (_, v) in called(&done.uses).into_iter().filter(|(k, v)| there.get(k) != Some(v)) {
+            whole.say(v.0, "it has another designator or unit in the KiCad file");
+        }
+        nets(now, &again.project, &twins, &mut whole);
+    }
     r.out.append(&mut out);
-    if done.texts.is_empty() && now.sheets.len() == was.project.sheets.len() && r.out.iter().all(|u| u.file == board) {
-        return variants(&was.project, now, &again.project, r);
-    }
-    let roots: Vec<String> = again.sheets.iter().map(|s| root_id(&s.text)).collect();
-    let all = uses(&again.project, &|i| stream(i).map(String::from), &|k| roots.get(k).cloned());
-    let (a, b) = (called(&done.uses), called(&all));
-    let other: Vec<Named> = a.iter().filter(|(k, v)| b.get(*k).is_some_and(|w| w != *v)).map(|((p, _), (d, u))| (p.to_string(), d.to_string(), *u)).collect();
-    for (_, name, _) in other {
-        r.say(name, "it has another designator or unit in the KiCad file");
-    }
-    nets(now, &again.project, done, r);
-    variants(&was.project, now, &again.project, r);
+    r.out.append(&mut whole.out);
+    r.nets.append(&mut whole.nets);
 }
