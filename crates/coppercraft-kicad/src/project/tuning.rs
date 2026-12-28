@@ -20,6 +20,17 @@ const HIGHER: f64 = 10_000.0;
 /// The length KiCad writes for a target that is not set.
 const UNSET: Coord = 1_000_000 * 1_000_000;
 
+/// A track or arc with its ends.
+struct Piece {
+    id: Id,
+    a: Point,
+    b: Point,
+    track: bool,
+}
+
+/// A piece by its place in a list, with the end it is entered and left by.
+type Step = (usize, Point, Point);
+
 /// The copper of one net of a pattern, end to end.
 struct Chain {
     net: NetId,
@@ -52,7 +63,7 @@ fn beside(line: &[Point], p: Point) -> (f64, f64) {
 /// gap or differ in width.
 fn chain(items: &[&Item]) -> Option<Chain> {
     let net = items.first()?.net?;
-    let mut pieces: Vec<(Id, Point, Point, bool)> = vec![];
+    let mut pieces = vec![];
     let (mut points, mut widths) = (vec![], BTreeSet::new());
     for i in items {
         let (a, b) = ends(&i.kind)?;
@@ -62,27 +73,26 @@ fn chain(items: &[&Item]) -> Option<Chain> {
         if let Kind::Arc { arc, .. } = &i.kind {
             points.push(arc.mid_point());
         }
-        pieces.push((i.id, a, b, matches!(i.kind, Kind::Track { .. })));
+        pieces.push(Piece { id: i.id, a, b, track: matches!(i.kind, Kind::Track { .. }) });
     }
     if widths.len() != 1 {
         return None;
     }
     // From the free end that leaves the smallest gaps: a piece may be shorter than what is near.
-    let walks = pieces.iter().flat_map(|p| [p.1, p.2]).filter_map(|start| walk(&pieces, start));
+    let walks = pieces.iter().flat_map(|p| [p.a, p.b]).filter_map(|start| walk(&pieces, start));
     let (_, way) = walks.min_by(|a, b| a.0.total_cmp(&b.0))?;
-    let tip = |k: usize, free: Point, other: Point| [free, if pieces[k].3 { other } else { free }];
+    let tip = |k: usize, free: Point, other: Point| [free, if pieces[k].track { other } else { free }];
     let (first, last) = (way.first()?, way.last()?);
     let tips = [tip(first.0, first.1, first.2), tip(last.0, last.2, last.1)];
-    Some(Chain { net, width: *widths.first()?, ids: way.iter().map(|w| pieces[w.0].0).collect(), tips, points })
+    Some(Chain { net, width: *widths.first()?, ids: way.iter().map(|w| pieces[w.0].id).collect(), tips, points })
 }
 
-/// All `pieces` one after another from `start`: the sum of the gaps, and each piece's place in the
-/// list with the end it is entered and left by.
-fn walk(pieces: &[(Id, Point, Point, bool)], start: Point) -> Option<(f64, Vec<(usize, Point, Point)>)> {
+/// All `pieces` one after another from `start`: the sum of the gaps, and the way.
+fn walk(pieces: &[Piece], start: Point) -> Option<(f64, Vec<Step>)> {
     let (mut at, mut gaps, mut way) = (start, 0.0, vec![]);
     let mut open: Vec<usize> = (0..pieces.len()).collect();
     while !open.is_empty() {
-        let next = open.iter().enumerate().flat_map(|(n, k)| [(n, pieces[*k].1, pieces[*k].2), (n, pieces[*k].2, pieces[*k].1)]);
+        let next = open.iter().enumerate().flat_map(|(n, k)| [(n, pieces[*k].a, pieces[*k].b), (n, pieces[*k].b, pieces[*k].a)]);
         let (n, a, b) = next.min_by(|x, y| x.1.distance(at).total_cmp(&y.1.distance(at)))?;
         if a.distance(at) > NEAR {
             return None;
