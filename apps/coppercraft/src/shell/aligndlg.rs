@@ -75,7 +75,7 @@ impl Shell {
             }
             "pcb.designators.tidy" | "pcb.silk.tidy" => {
                 let Some(b) = board else { return false };
-                self.engine_start(command, json!({"board": b}));
+                self.tidy_texts(command, b);
             }
             "edit.align.align" | "pcb.tools.component_placement.align_components" => self.align.win = Some(Win::Align),
             "edit.align.position_component_text" => {

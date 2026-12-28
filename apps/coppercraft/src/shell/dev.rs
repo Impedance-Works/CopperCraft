@@ -23,6 +23,7 @@
 //! the Projects panel does. A project or board that opens in the
 //! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice
 //! instead, and `=task` waits for that but pictures the progress of the last step's command.
+//! `COPPERCRAFT_GLIDE=0.4` pictures the texts Tidy Silkscreen moves that many seconds on their way.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
 //! A `COPPERCRAFT_FPS` run plays the keys and steps first and does not time them, so they set up

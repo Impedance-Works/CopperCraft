@@ -50,6 +50,13 @@ pub(in super::super) fn lines(c: &Component) -> impl Iterator<Item = &Item> {
     c.footprint.items.iter().filter(move |i| ids.contains(&i.id))
 }
 
+/// Take a part's callouts off it, as from a copy, whose text stands beside other parts.
+pub(in super::super) fn strip(c: &mut Component) {
+    let ids: Vec<Id> = lines(c).map(|i| i.id).collect();
+    c.footprint.items.retain(|i| !ids.contains(&i.id));
+    set(c, &[]);
+}
+
 /// A part's lines of a callout on the board, or none when some are gone.
 pub(super) fn drawn(c: &Component, k: &Callout) -> Option<Vec<(Point, Point, Coord)>> {
     let pl = c.placement.xf();
@@ -143,16 +150,19 @@ impl Found {
 /// Add the nearest parts of `pool` to a group until it has `most`, none further off than the
 /// parts of a box may be. They leave the pool.
 pub(super) fn grow(space: &Space, group: &mut Vec<usize>, pool: &mut Vec<usize>, most: usize) {
+    let apart = |p: usize, q: usize| space.bodies[p].zip(space.bodies[q]).map_or(f64::INFINITY, |(p, q)| p.distance(&q));
+    let mut far: Vec<f64> = pool.iter().map(|&p| group.iter().map(|&q| apart(p, q)).fold(f64::INFINITY, f64::min)).collect();
     while group.len() < most {
-        let apart = |p: usize| group.iter().filter_map(|&q| Some(space.bodies[p]?.distance(&space.bodies[q]?))).fold(f64::INFINITY, f64::min);
-        let next = pool.iter().enumerate().map(|(i, &p)| (i, apart(p))).filter(|(_, d)| *d <= NEAR as f64).min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((i, _)) = next else { break };
-        group.push(pool.remove(i));
+        let Some((i, _)) = far.iter().enumerate().filter(|(_, d)| **d <= NEAR as f64).min_by(|a, b| a.1.total_cmp(b.1)) else { break };
+        far.remove(i);
+        let next = pool.remove(i);
+        far.iter_mut().zip(pool.iter()).for_each(|(d, &p)| *d = d.min(apart(p, next)));
+        group.push(next);
     }
 }
 
 /// Which row (or column) each value is in, when values closer than `within` share one.
-fn bands(values: &[Coord], within: Coord) -> Vec<usize> {
+pub(super) fn bands(values: &[Coord], within: Coord) -> Vec<usize> {
     let mut order: Vec<usize> = (0..values.len()).collect();
     order.sort_by_key(|&i| values[i]);
     let (mut out, mut band, mut start) = (vec![0; values.len()], 0, None);
@@ -242,14 +252,18 @@ fn spots(about: Rect, size: Point, out: Coord) -> impl Iterator<Item = Rect> {
     }).flatten().map(move |p| Rect { min: p, max: p + size })
 }
 
-/// Find a place for the texts in `mine` of `parts` and a line to one of them.
-pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Label], comp: impl Fn(usize) -> Component, floor: Coord, half: Coord) -> Option<Found> {
+/// The searches that found nothing: where their lines could end, and for how many texts.
+pub(super) type Failed = Vec<(HashSet<Point>, usize)>;
+
+/// Find a place for the texts in `mine` of `parts` and a line to one of them. No use looking where
+/// one for no more texts, with every end this one has, was in `failed`.
+pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Label], comp: impl Fn(usize) -> Component, floor: Coord, half: Coord, failed: &mut Failed) -> Option<Found> {
     let side = labels.iter().find(|l| l.part == parts[0])?.side;
     let bodies: Vec<(usize, Rect)> = parts.iter().filter_map(|&p| space.bodies[p].map(|h| (p, h.bbox))).collect();
     let about = bodies.iter().fold(Rect::EMPTY, |r, b| r.union(b.1));
     let boxed = parts.len() > 1;
     let ends: Vec<(usize, Point)> = bodies.iter().flat_map(|&(p, b)| ends(b).map(|e| (p, e))).filter(|(p, e)| space.clear_line(side, &Hull::of(&[*e]), half, *p)).collect();
-    if ends.is_empty() {
+    if ends.is_empty() || failed.iter().any(|(e, n)| *n <= mine.len() && ends.iter().all(|x| e.contains(&x.1))) {
         return None;
     }
     let sizes = [None, Some(floor)].map(|f| layout(space, parts, mine, labels, &comp, f, half));
@@ -282,5 +296,6 @@ pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Lab
             }
         }
     }
+    failed.push((ends.into_iter().map(|e| e.1).collect(), mine.len()));
     None
 }

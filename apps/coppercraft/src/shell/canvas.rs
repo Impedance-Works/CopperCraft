@@ -67,6 +67,7 @@ impl Shell {
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
+        self.glide_keep(ui.ctx(), self.board_index());
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);
         // Net colours need the netlist (kept until the next edit). The boxes on unconnected net labels
@@ -125,8 +126,13 @@ impl Shell {
                     } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, bi) {
                         // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
                         let board = &*board;
-                        let shown = self.pn.board_view(board);
-                        let key = board_key(self.flats.mark(self.session.edits), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
+                        let time = ui.input(|i| i.time);
+                        let (shown, moving) = match self.glide.as_mut().map(|g| g.frame(board, time, &self.pn)) {
+                            Some((still, moving)) => (std::borrow::Cow::Borrowed(still), Some(moving)),
+                            None => (self.pn.board_view(board), None),
+                        };
+                        let mark = self.flats.mark(self.session.edits);
+                        let key = board_key(if moving.is_some() { !mark } else { mark }, bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                         let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
                         if ready.is_none() {
                             return board_open::notice(ui, rect, &board.name);
@@ -144,6 +150,9 @@ impl Shell {
                             None => self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)),
                         };
                         view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
+                        if let Some(moving) = &moving {
+                            view::board(&p, &xf, moving, &looks, self.layers[self.active_layer].id, None);
+                        }
                         let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(bi)).map(|b| &**b);
                         if let Some(real) = self.session.project.boards.get(bi) {
                             blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);

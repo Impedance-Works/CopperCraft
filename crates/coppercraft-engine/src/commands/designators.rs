@@ -22,7 +22,7 @@ pub(super) fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<S
     (moved, done.no_room.iter().map(|(part, _)| name(*part)).collect())
 }
 
-cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the nearest clear spot beside it (above, right, below, left, then the corners and along each side, up to 3 mm out), reading left to right, or reading upwards where only that fits; off other parts, pads, holes, other silkscreen and the board edge, and off courtyards and routing where there is room. `pcb.silk.tidy` also moves comments, and finds room elsewhere for text that has none here. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are; so are those placed by hand (`by_hand`), unless `designators` names them.", edits: true,
+cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the best clear spot beside it, up to 3 mm out, reading along the part: level beside a wide one, upwards beside a tall one, and the other way where only that fits. Matching parts in a row or column have theirs on the same side. Designators keep off other parts, pads, holes, other silkscreen and the board edge, and off courtyards and routing where there is room. A designator in a callout box that still works stays there. `pcb.silk.tidy` also moves comments, and finds room elsewhere for text that has none here. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are; so are those placed by hand (`by_hand`), unless `designators` names them.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

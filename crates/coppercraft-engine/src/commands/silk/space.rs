@@ -87,10 +87,6 @@ pub(super) enum What {
     /// Copper under solder mask: silk prints on it, less sharply.
     Route,
     Edge,
-    /// The text of this number, where it was before it found a place.
-    Waiting(usize),
-    /// A text since taken up again.
-    Lifted,
 }
 
 struct Thing {
@@ -114,15 +110,25 @@ struct Side {
 pub(super) struct Space {
     sides: [Side; 2],
     outline: Vec<Point>,
+    /// The holes cut in the board, each with its box.
+    holes: Vec<(Rect, Vec<Point>)>,
     /// Each part's body and courtyard; none for a part that has nothing to stand on the board, or
     /// one that stands round others, as a shield frame does.
     pub(super) bodies: Vec<Option<Hull>>,
     pub(super) courtyards: Vec<Hull>,
     pub(super) silk_gap: Coord,
-    /// The texts that found a place, so no longer stand where they waited.
-    pub(super) gone: HashSet<usize>,
-    /// Where each text put down is among its side's things.
-    down: HashMap<usize, (usize, usize)>,
+    /// The texts put down, by number: side, box and part.
+    down: HashMap<usize, (usize, Hull, usize)>,
+    /// The same by the squares of the board they are near.
+    near: HashMap<(usize, Coord, Coord), Vec<usize>>,
+}
+
+/// The size of those squares.
+const SQUARE: Coord = 2_000_000;
+
+fn squares(side: usize, r: Rect) -> impl Iterator<Item = (usize, Coord, Coord)> {
+    let of = |v: Coord| v.div_euclid(SQUARE);
+    (of(r.min.x)..=of(r.max.x)).flat_map(move |x| (of(r.min.y)..=of(r.max.y)).map(move |y| (side, x, y)))
 }
 
 pub(super) fn overlay(l: Layer) -> bool {
@@ -185,7 +191,7 @@ impl Space {
         let widest = |kind: RuleKind, key: &str, usual: Coord| of_kind(&b.rules, &kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(usual);
         let silk_gap = widest(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 254_000) + 6_000;
         let mask_gap = widest(RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", 150_000);
-        let mut s = Space { sides: [side(), side()], outline: outline_ring(b), bodies: vec![], courtyards: vec![], silk_gap, gone: HashSet::new(), down: HashMap::new() };
+        let mut s = Space { sides: [side(), side()], outline: outline_ring(b), holes: vec![], bodies: vec![], courtyards: vec![], silk_gap, down: HashMap::new(), near: HashMap::new() };
         let (layers, expansions) = (copper::layers(b), Expansions::of(b));
         for i in &b.items {
             s.item(i, None, FREE, &layers, &expansions, mask_gap);
@@ -197,7 +203,9 @@ impl Space {
         }
         s.frames(b);
         let cuts = b.cutouts.iter().map(|c| edge_ring(c)).chain(coppercraft_shapes::cutouts(b));
-        for e in cuts.chain([s.outline.clone()]).flat_map(|r| edges(&r)) {
+        s.holes = cuts.map(|r| (r.iter().copied().collect(), r)).collect();
+        let cut: Vec<Hull> = s.holes.iter().map(|h| &h.1).chain([&s.outline]).flat_map(|r| edges(r)).collect();
+        for e in cut {
             for side in 0..2 {
                 s.put(side, Thing { hull: e, ring: None, half: 0, gap: EDGE_GAP, part: FREE, what: What::Edge });
             }
@@ -219,23 +227,43 @@ impl Space {
 
     /// Text `n` is here now.
     pub(super) fn set_down(&mut self, side: usize, hull: Hull, part: usize, n: usize) {
-        self.gone.insert(n);
         self.lift(n);
-        self.down.insert(n, (side, self.sides[side].things.len()));
-        self.ink(side, hull, 0, part);
+        for q in squares(side, hull.bbox.inflate(self.silk_gap)) {
+            self.near.entry(q).or_default().push(n);
+        }
+        self.down.insert(n, (side, hull, part));
     }
 
-    /// Take text `n` up. Returns where it was.
-    pub(super) fn lift(&mut self, n: usize) -> Option<Hull> {
-        let (side, i) = self.down.remove(&n)?;
-        let t = &mut self.sides[side].things[i];
-        t.what = What::Lifted;
-        Some(t.hull)
+    /// Take text `n` up.
+    pub(super) fn lift(&mut self, n: usize) {
+        let Some((side, hull, _)) = self.down.remove(&n) else { return };
+        for q in squares(side, hull.bbox.inflate(self.silk_gap)) {
+            if let Some(texts) = self.near.get_mut(&q) {
+                texts.retain(|&m| m != n);
+            }
+        }
     }
 
-    /// Text `n` stands here until it finds a place.
-    pub(super) fn waiting(&mut self, side: usize, hull: Hull, part: usize, n: usize) {
-        self.put(side, Thing { hull, ring: None, half: 0, gap: self.silk_gap, part, what: What::Waiting(n) });
+    /// The texts too close to `h`, a text of part `me` or a line to it `2 * half` wide.
+    fn close<'a>(&'a self, side: usize, h: &'a Hull, half: Coord, me: usize) -> impl Iterator<Item = usize> + 'a {
+        squares(side, h.bbox.inflate(half)).filter_map(|q| self.near.get(&q)).flatten().copied().filter(move |n| {
+            let (_, hull, part) = &self.down[n];
+            let gap = if *part == me && me != FREE { BODY_GAP } else { self.silk_gap };
+            hull.distance(h) < (half + gap) as f64
+        })
+    }
+
+    /// The other texts too close to a text of part `me` at `h`, each once.
+    pub(super) fn touching(&self, side: usize, h: &Hull, me: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = self.close(side, h, 0, me).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Whether other texts leave room for one of part `me`, or a line to it.
+    pub(super) fn apart(&self, side: usize, h: &Hull, half: Coord, me: usize) -> bool {
+        self.close(side, h, half, me).next().is_none()
     }
 
     fn item(&mut self, i: &Item, c: Option<&Component>, part: usize, layers: &[Layer], expansions: &Expansions, mask_gap: Coord) {
@@ -245,10 +273,12 @@ impl Space {
             Kind::Pad(p) => {
                 let e = expansions.of_item(i, c);
                 let grown = e.mask.unwrap_or(MASK_GROWTH).max(0);
-                let hull = Hull::of(&corners(Rect::new(pt(-p.size.x / 2, -p.size.y / 2), pt(p.size.x / 2, p.size.y / 2))).map(|q| place.p(q.rotated(p.angle) + p.at)));
+                let hull = |size: Point| Hull::of(&corners(Rect::new(pt(-size.x / 2, -size.y / 2), pt(size.x / 2, size.y / 2))).map(|q| place.p(q.rotated(p.angle) + p.at)));
                 let sides = if p.layer == Layer::MultiLayer { vec![0, 1] } else { outside(p.layer, layers).map(on).into_iter().collect() };
                 for s in sides {
                     let tented = e.tented.on(s, place.mirror());
+                    // A pad through the board can be another size on the footprint's bottom side.
+                    let hull = hull(p.bottom.filter(|_| on(s) == 1).map_or(p.size, |b| b.1));
                     self.put(s, Thing { hull, ring: None, half: if tented { 0 } else { grown }, gap: mask_gap, part, what: What::Opening });
                 }
             }
@@ -325,29 +355,34 @@ impl Space {
     }
 
     fn inside(&self, h: &Hull) -> bool {
-        self.outline.len() < 3 || h.p[..h.n].iter().all(|p| ring_contains(&self.outline, *p))
+        (self.outline.len() < 3 || h.p[..h.n].iter().all(|p| ring_contains(&self.outline, *p)))
+            && !self.holes.iter().any(|(r, hole)| r.contains(h.p[0]) && ring_contains(hole, h.p[0]))
     }
 
-    /// Whether text of part `me` can be read at `h`. With `roomy` it also keeps out of other
-    /// parts' courtyards, off routing, and off text that has still to be placed.
-    pub(super) fn clear(&self, side: usize, h: &Hull, me: usize, roomy: bool) -> bool {
+    /// Whether text of part `me` can be read at `h`, whatever texts are there now. With `roomy` it
+    /// also keeps out of other parts' courtyards and off routing.
+    pub(super) fn open(&self, side: usize, h: &Hull, me: usize, roomy: bool) -> bool {
         self.free(side, h, 0, |t| match t.what {
-            What::Lifted => None,
             What::Courtyard => (roomy && t.part != me).then_some(t.gap),
             What::Route => roomy.then_some(t.gap),
-            What::Waiting(n) => (roomy && !self.gone.contains(&n)).then_some(t.gap),
             What::Ink if t.part == me && me != FREE => Some(BODY_GAP),
             _ => Some(t.gap),
         })
     }
 
+    /// The same, and off other texts.
+    pub(super) fn clear(&self, side: usize, h: &Hull, me: usize, roomy: bool) -> bool {
+        self.apart(side, h, 0, me) && self.open(side, h, me, roomy)
+    }
+
     /// Whether a line of half width `half` can be drawn there, to one of `mine`.
     pub(super) fn clear_line(&self, side: usize, h: &Hull, half: Coord, mine: usize) -> bool {
-        self.free(side, h, half, |t| match t.what {
-            What::Courtyard | What::Route | What::Waiting(_) | What::Lifted => None,
-            What::Ink if t.part == mine => Some(BODY_GAP),
-            _ => Some(t.gap),
-        })
+        self.apart(side, h, half, mine)
+            && self.free(side, h, half, |t| match t.what {
+                What::Courtyard | What::Route => None,
+                What::Ink if t.part == mine => Some(BODY_GAP),
+                _ => Some(t.gap),
+            })
     }
 
     /// The parts a text of part `me` lies on, and whether on their pads (its own count for those).

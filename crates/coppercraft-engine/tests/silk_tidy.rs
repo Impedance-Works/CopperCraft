@@ -1,6 +1,8 @@
 //! Tidy Silkscreen: each text ends up where it can be read, and stays there.
 
 use coppercraft_engine::{Session, session};
+use coppercraft_model::geom::{Rect, mm};
+use coppercraft_model::part_text::silk_text;
 use coppercraft_model::pcb::{Component, Kind, Layer};
 use serde_json::{Value, json};
 
@@ -196,4 +198,127 @@ fn a_line_to_one_text_is_known_without_its_note() {
     let r = run(&mut s, "pcb.silk.tidy", json!({}));
     assert_eq!((&r["moved"], silk_lines(&s)), (&json!([]), lines), "{r}");
     assert!(part(&s, "R1").params.contains(&had[0]));
+}
+
+/// A designator as it stands on the board, and whether it reads upwards.
+fn designator(s: &Session, d: &str) -> (Rect, bool) {
+    let c = part(s, d);
+    let text = c.footprint.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { silk_text(c, t).filter(|comment| !comment).map(|_| t) } else { None }).unwrap();
+    let box_ = coppercraft_drc::text_box(text, coppercraft_shapes::Place::of(c)).unwrap().into_iter().collect::<Rect>();
+    (box_, box_.height() > box_.width())
+}
+
+fn place(s: &mut Session, d: &str, x: f64, y: f64) {
+    run(s, "pcb.component.place", json!({"board": 0, "designator": d, "at": [format!("{x}mm"), format!("{y}mm")]}));
+}
+
+#[test]
+fn text_reads_along_its_part_and_matching_parts_have_theirs_alike() {
+    for (angle, upright) in [(0, false), (90, true), (180, false), (270, true)] {
+        let at: Vec<_> = (0..5).map(|n| (6.0 + 5.0 * f64::from(n), 20.0)).collect();
+        let mut s = board(&at, angle, false);
+        let r = run(&mut s, "pcb.silk.tidy", json!({"designators": ["R1", "R2", "R3", "R4", "R5"]}));
+        assert_eq!(r["callouts"], json!([]), "{r}");
+        let first = designator(&s, "R1");
+        for (n, (x, _)) in at.iter().enumerate() {
+            let (r, up) = designator(&s, &format!("R{}", n + 1));
+            assert_eq!(up, upright, "{angle}: R{}", n + 1);
+            assert!((r.centre().x - mm(x - at[0].0) - first.0.centre().x).abs() < 150_000 && (r.centre().y - first.0.centre().y).abs() < 150_000, "{angle}: R{} {r:?} {first:?}", n + 1);
+        }
+    }
+}
+
+#[test]
+fn a_packed_block_is_all_in_its_box() {
+    let mut s = board(&block(5, 5), 0, false);
+    let r = run(&mut s, "pcb.silk.tidy", json!({}));
+    assert_eq!((r["callouts"].as_array().unwrap().len(), r["callouts"][0]["texts"].as_array().map(Vec::len)), (1, Some(25)), "{r}");
+    // Laid out as the parts are.
+    let at = |d: &str| designator(&s, d).0.centre();
+    assert!(at("R1").x < at("R2").x && (at("R1").y - at("R2").y).abs() < 1000 && at("R1").y > at("R6").y);
+}
+
+#[test]
+fn no_text_goes_in_a_cutout() {
+    let mut s = board(&block(3, 3), 0, false);
+    run(&mut s, "pcb.place.region", json!({"points": [["2mm", "21mm"], ["38mm", "21mm"], ["38mm", "38mm"], ["2mm", "38mm"]], "kind": "board_cutout"}));
+    let r = run(&mut s, "pcb.silk.tidy", json!({}));
+    assert_eq!(r["no_room"], json!([]), "{r}");
+    for n in 1..=9 {
+        assert!(designator(&s, &format!("R{n}")).0.max.y < mm(21.0), "R{n} {r}");
+    }
+}
+
+#[test]
+fn locked_parts_keep_their_text_when_others_leave_their_box() {
+    for locked in [["R7", "R8", "R9"].as_slice(), &["R4", "R6"]] {
+        let mut s = board(&block(3, 3), 0, false);
+        run(&mut s, "pcb.silk.tidy", json!({}));
+        run(&mut s, "pcb.component.set", json!({"board": 0, "designators": locked, "locked": true}));
+        let was: Vec<Rect> = locked.iter().map(|d| designator(&s, d).0).collect();
+        for (n, d) in ["R1", "R2", "R3"].iter().enumerate() {
+            place(&mut s, d, 6.0 + 12.0 * n as f64, 5.0);
+        }
+        let r = run(&mut s, "pcb.silk.tidy", json!({}));
+        assert_eq!(locked.iter().map(|d| designator(&s, d).0).collect::<Vec<_>>(), was, "{locked:?} {r}");
+        assert_eq!(silk_findings(&mut s), Vec::<String>::new(), "{locked:?} {r}");
+        let r = run(&mut s, "pcb.silk.tidy", json!({}));
+        assert_eq!(r["moved"], json!([]), "{locked:?} {r}");
+    }
+}
+
+#[test]
+fn tidying_one_designator_leaves_the_box_it_is_in() {
+    let mut s = board(&block(3, 3), 0, false);
+    run(&mut s, "pcb.silk.tidy", json!({}));
+    let was = s.project.boards[0].clone();
+    run(&mut s, "pcb.designators.tidy", json!({"designators": ["R5"]}));
+    assert!(s.project.boards[0] == was);
+}
+
+#[test]
+fn a_pasted_part_comes_without_the_box() {
+    let mut s = board(&block(3, 3), 0, false);
+    let own = silk_lines(&s) / 9;
+    run(&mut s, "pcb.silk.tidy", json!({}));
+    let owner = s.project.boards[0].components.iter().find(|c| c.params.iter().any(|p| p.name == "_SilkCallouts")).unwrap().id;
+    let lines = silk_lines(&s);
+    let clip = run(&mut s, "edit.copy", json!({"items": [{"in": "board", "board": 0, "id": owner.0}]}))["clipboard"].clone();
+    run(&mut s, "edit.paste", json!({"clipboard": clip, "board": 0, "at": ["8mm", "6mm"]}));
+    assert_eq!((s.project.boards[0].components.len(), silk_lines(&s)), (10, lines + own));
+}
+
+#[test]
+fn comments_stay_when_told_to() {
+    let mut s = board(&[(10.0, 10.0), (10.0, 11.2), (10.0, 12.4)], 0, false);
+    let comments = |s: &Session| -> Vec<_> { s.project.boards[0].components.iter().flat_map(|c| c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Text(t) if silk_text(c, t) == Some(true))).cloned()).collect() };
+    let was = comments(&s);
+    run(&mut s, "pcb.silk.tidy", json!({"comments": false}));
+    assert!(comments(&s) == was);
+}
+
+/// Parts at random, many of them on top of each other: whatever the first run did, the next has nothing to do.
+#[test]
+fn a_second_run_changes_nothing_on_a_mess() {
+    let mut seed = 7u64;
+    let mut random = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let rounds: Vec<Vec<_>> = (0..6).map(|_| (0..30).map(|_| (5.0 + random(1200) as f64 / 100.0, 5.0 + random(1200) as f64 / 100.0)).collect()).collect();
+    let check = |round: usize, at: &[(f64, f64)]| {
+        let mut s = board(at, 90 * (round as i64 % 2), round > 3);
+        let first = run(&mut s, "pcb.silk.tidy", json!({}));
+        let names = |v: &Value| -> Vec<String> { v.as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect() };
+        let boxed: Vec<String> = first["callouts"].as_array().unwrap().iter().flat_map(|c| names(&c["texts"])).collect();
+        assert!(names(&first["no_room"]).iter().all(|n| !boxed.contains(n)), "{round} {first}");
+        let was = s.project.boards[0].clone();
+        let r = run(&mut s, "pcb.silk.tidy", json!({}));
+        assert!(s.project.boards[0] == was, "{round} {r}");
+    };
+    std::thread::scope(|scope| {
+        for (round, at) in rounds.iter().enumerate() {
+            scope.spawn(move || check(round, at));
+        }
+    });
 }

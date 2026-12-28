@@ -292,11 +292,12 @@ A project imported by an older version keeps the pin's own name: import it again
    "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}` changes many of them, and free strings, in one step
    (also `x`, `y`, `font`, `bold`, `italic`).
    After placing and routing, `pcb.silk.tidy {"board": 0}` puts every designator and comment where it can be read: off parts, pads, holes,
-   other silkscreen and the edge, and nearer its own part than any other. What is clear stays. The rest goes beside its part, then a little
-   smaller (never under the fab's smallest), then to free space with a line to its part; parts packed close together share one box laid out
-   as they are (`callouts` in the result). `"designators": ["R1"]` limits it, `"callouts": false` only moves text, `"comments": false`
-   leaves comments; `no_room` lists what fits nowhere. Run it again after moving parts: callouts that no longer fit are made afresh
-   (Edit > Align > Tidy Silkscreen in the app). `pcb.designators.tidy` only moves designators, each to the first clear spot beside its part.
+   other silkscreen, cutouts and the edge, and nearer its own part than any other. Text reads along its part (upwards beside a tall one), and
+   matching parts in a row or column get theirs on the same side. Where there is no room it is turned, then made a little smaller (never under
+   the fab's smallest), then goes to free space with a line to its part; parts packed close together share one box laid out as they are
+   (`callouts` in the result). `"designators": ["R1"]` limits it, `"callouts": false` only moves text, `"comments": false` leaves comments;
+   `no_room` lists what fits nowhere. Run it again after moving parts: callouts that no longer fit are made afresh, and the rest stays
+   (Edit > Align > Tidy Silkscreen in the app). `pcb.designators.tidy` only moves designators, each to the best clear spot beside its part.
    design.check warns (`designators`) when one lies on another part or on pads.
    Move or turn one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"], "rotation": 90}` (`"which": "comment"` for its value).
    A place or angle set by hand stays: both leave it (listed in `by_hand`) unless `designators` names the part. `"reset": true`

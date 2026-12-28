@@ -49,6 +49,7 @@ mod export_run;
 mod export_window;
 mod file_menu;
 mod control;
+mod glide;
 mod guide;
 mod storage;
 mod jump;
@@ -443,6 +444,8 @@ pub struct Shell {
     check_reports: Vec<drc_doc::Report>,
     /// The popup of a check that found nothing.
     clean: Option<clean_check::Clean>,
+    /// Texts on their way to where Tidy Silkscreen put them.
+    glide: Option<glide::Glide>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
@@ -592,6 +595,7 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             clean: None,
+            glide: None,
             pn: Default::default(),
             bom: Default::default(),
             oj: Default::default(),
