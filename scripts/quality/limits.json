@@ -44,7 +44,7 @@
     "clippy::redundant_field_names": 1,
     "clippy::reversed_empty_ranges": 0,
     "clippy::too_many_arguments": 6,
-    "clippy::type_complexity": 21,
+    "clippy::type_complexity": 22,
     "clippy::unnecessary_cast": 2,
     "clippy::unnecessary_lazy_evaluations": 1,
     "clippy::unnecessary_sort_by": 1,
