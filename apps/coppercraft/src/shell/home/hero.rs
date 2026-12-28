@@ -104,7 +104,7 @@ impl Hero {
 
     /// The next picture of the light, if there is one: it starts again while somebody is there.
     fn pulse(&mut self, ctx: &egui::Context, now: f64) -> Option<f32> {
-        if !self.moves() {
+        if !self.moves() || matches!(self.launch, Launch::Wanted) {
             return None;
         }
         let there = ctx.input(|i| i.focused) && now - self.touched < IDLE;
@@ -186,7 +186,8 @@ impl Shell {
         below(ui, area, words, risen(age, 0.5));
         let brand = self.home.hero.brand.get_or_insert_with(|| Brand::load(&ctx));
         brand.paint(ui.painter(), area, area.min + vec2(page.margin, if page.margin < 50.0 { 20.0 } else { 54.0 * page.scale.min(1.0) }), age);
-        if age < 3.2 {
+        // Behind a window it waits, and has nothing to draw.
+        if age < 3.2 && !matches!(self.home.hero.launch, Launch::Wanted) {
             ctx.request_repaint();
         }
         act
@@ -203,15 +204,21 @@ impl Shell {
         (projects, at)
     }
 
-    /// Start the launch once nothing is over Home, and end it at a click or key.
+    /// Start the launch once Set Up is closed, and end it at a click or key. Behind What's New there
+    /// is none: Home would be empty for as long as somebody reads.
     fn home_clock(&mut self, ctx: &egui::Context, now: f64) {
-        let covered = self.set_up.open.is_some() || self.whats_new.open.is_some();
+        let (covered, reading) = (self.set_up.open.is_some(), self.whats_new.open.is_some());
         let hero = &mut self.home.hero;
         if ctx.input(|i| !i.events.is_empty()) {
             hero.touched = now;
         }
         match hero.launch {
-            Launch::Wanted if !covered => (hero.launch, hero.touched) = (Launch::Since(now), now),
+            Launch::Wanted if reading => hero.launch = Launch::Over,
+            Launch::Wanted if !covered => {
+                (hero.launch, hero.touched) = (Launch::Since(now), now);
+                // The splash or Set Up was over what was drawn before: the film is still to come.
+                hero.scenes.clear();
+            }
             Launch::Since(_) if hero.stopped.is_none() && ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))) => {
                 (hero.launch, hero.film) = (Launch::Over, None);
                 hero.pulse = hero.pulse.min(now + 0.3);
@@ -249,7 +256,8 @@ impl Shell {
             back = back.translate(vec2(follow("home-x", at.x * -14.0), follow("home-y", at.y * -10.0)));
         }
         p.rect_filled(area, 0.0, DARK);
-        let light = self.home.hero.pulse(ctx, now);
+        // Scrolled away, it does not keep the page drawing.
+        let light = if ui.clip_rect().is_positive() { self.home.hero.pulse(ctx, now) } else { None };
         let ages: Vec<f32> = self.home.hero.scenes.iter().map(|(_, since)| self.home.hero.age(now, *since)).collect();
         let last = ages.len().saturating_sub(1);
         if ages.last().is_some_and(|age| *age < 1.2) {
@@ -460,7 +468,14 @@ impl Shell {
         ui.painter().rect(rect, 9.0, GLASS, Stroke::new(1.0, if focused { ACCENT } else { Color32::from_white_alpha(51) }), StrokeKind::Inside);
         let field = egui::TextEdit::singleline(&mut self.home.search).id(id).text_color(TEXT).font(FontId::proportional(15.0)).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER);
         let inner = Rect::from_min_max(rect.min + vec2(40.0, 0.0), rect.max - vec2(if focused { 12.0 } else { 38.0 }, 0.0));
-        let resp = ui.put(inner, field);
+        // The field is dark in the light theme too.
+        let resp = ui
+            .scope(|ui| {
+                ui.visuals_mut().text_cursor.stroke.color = TEXT;
+                ui.visuals_mut().selection.bg_fill = ACCENT.gamma_multiply(0.45);
+                ui.put(inner, field)
+            })
+            .inner;
         paint_glyph(ui.painter(), Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(17.0)), "find", DIM);
         if self.home.search.is_empty() {
             line(ui, inner.left(), inner.center().y, if rect.width() < 240.0 { "Search" } else { "Search name or folder" }, FontId::proportional(15.0), DIM, inner.width());

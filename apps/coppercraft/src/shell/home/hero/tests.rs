@@ -144,6 +144,30 @@ fn the_launch_waits_and_can_be_skipped() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The splash and Set Up are over a Home that is already drawn: the film still comes after them, and
+/// Home does not draw itself again behind Set Up. Behind What's New it is all there.
+#[test]
+fn somebody_new_sees_the_film_after_the_splash() {
+    MOVES.set(true);
+    let (dir, ctx, mut shell, _) = home("film", &[]);
+    settle(&ctx, &mut shell, 1.0);
+    assert!(matches!(shell.home.hero.scenes.last(), Some((Scene::Big(Of::New), _))) && shell.home.hero.film.is_none());
+    shell.home_launch();
+    shell.set_up.open = Some(Default::default());
+    let wait = (0..4).map(|i| frame(&ctx, &mut shell, 4.0 + f64::from(i), vec![]).1).last().unwrap();
+    assert!(wait > Duration::from_secs(5), "draws again after {wait:?}");
+    shell.set_up.open = None;
+    frame(&ctx, &mut shell, 9.0, vec![]);
+    assert!(matches!(shell.home.hero.launch, Launch::Since(9.0)) && shell.home.hero.film.is_some(), "no film");
+
+    shell.home_launch();
+    shell.whats_new.open = crate::shell::release_notes::all().first().map(|r| (r, 0));
+    frame(&ctx, &mut shell, 30.0, vec![]);
+    assert!(matches!(shell.home.hero.launch, Launch::Over));
+    MOVES.set(false);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// With less motion there is no launch and no light, and an idle Home does not draw at all.
 #[test]
 fn less_motion_is_still() {

@@ -61,7 +61,10 @@ impl Stages {
                 self.kept.remove(0);
             }
         }
-        if self.reading.is_none() && !self.kept.iter().any(|(o, _)| o == of) {
+        // The one shown last goes last, so what a new picture fades over is still there.
+        if let Some(at) = self.kept.iter().position(|(o, _)| o == of) {
+            self.kept[at..].rotate_left(1);
+        } else if self.reading.is_none() {
             let (tx, rx) = channel();
             let (wanted, dir, ctx) = (of.clone(), dir.map(Path::to_path_buf), ctx.clone());
             let most = ctx.input(|i| i.max_texture_side);

@@ -224,7 +224,7 @@ fn look(dir: Option<&Path>, path: &Path) -> Found {
     let big = dir.map(|d| stage_file(d, path));
     Found {
         make: dir.is_some_and(|d| old(file(d, path))),
-        stage: big.as_ref().filter(|at| tries(at) > GIVEN_UP).and_then(|at| at.metadata().ok()?.modified().ok()),
+        stage: big.as_ref().and_then(|at| at.metadata().ok()?.modified().ok()),
         unstaged: big.is_some_and(old),
         missing,
         image,
@@ -252,14 +252,16 @@ fn color(image: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw())
 }
 
-/// Kept in place of a picture that is not there yet: a byte for each try, as one can be cut short by
-/// closing the app. This many mean there is none to make: a project that stops the app is not tried
+/// This many tries mean there is no picture to make: a project that stops the app is not tried
 /// forever.
 const GIVEN_UP: usize = 4;
 
-/// How many tries are noted at `at`; a picture is far longer than [`GIVEN_UP`].
-fn tries(at: &Path) -> usize {
-    std::fs::metadata(at).map_or(0, |m| m.len() as usize)
+/// Beside the picture `at` while it is being made: a byte for each try, as one can be cut short by
+/// closing the app.
+fn tries_file(at: &Path) -> PathBuf {
+    let mut name = at.as_os_str().to_owned();
+    name.push(".tries");
+    name.into()
 }
 
 /// When the files of the project at `path` last changed.
@@ -268,54 +270,58 @@ fn changed(path: &Path) -> Option<SystemTime> {
     std::iter::once(path.to_path_buf()).chain(coppercraft_model::file::own_files(path)).filter_map(at).max()
 }
 
-/// Whether the picture `at` is missing or older than the files of the project at `path`.
+/// Whether to make the picture `at`: it is missing or older than the files of the project at
+/// `path`, and was not given up since they changed.
 fn stale(at: &Path, path: &Path) -> bool {
-    let Ok(kept) = std::fs::metadata(at) else { return true };
-    tries(at) < GIVEN_UP || kept.modified().is_ok_and(|drawn| changed(path).is_some_and(|c| c > drawn))
+    let changed = changed(path);
+    let current = |m: &std::fs::Metadata| m.modified().is_ok_and(|made| changed.is_none_or(|c| c <= made));
+    !at.metadata().is_ok_and(|m| current(&m)) && !tries_file(at).metadata().is_ok_and(|m| m.len() >= GIVEN_UP as u64 && current(&m))
 }
 
-/// Date the picture `at` no older than its project, whose files a wrong clock may have dated in the
-/// future: it would be made again and again.
-fn date(at: &Path, path: &Path) {
-    let now = SystemTime::now();
-    let _ = std::fs::File::options().append(true).open(at).and_then(|f| f.set_modified(changed(path).map_or(now, |c| c.max(now))));
+/// Date `at` as the project it was made from: a save while it was being made leaves it stale, and
+/// a wrong clock does not have it made again and again.
+fn date(at: &Path, of: Option<SystemTime>) -> std::io::Result<()> {
+    std::fs::File::options().append(true).open(at)?.set_modified(of.unwrap_or_else(SystemTime::now))
 }
 
-/// Before the picture `at` is made: note the try, and leave a picture that is there as it is.
-fn note_try(at: &Path) -> std::io::Result<()> {
+/// Before the picture `at` is made: note the try. The picture that is there stays as it is.
+fn note_try(at: &Path, of: Option<SystemTime>) -> std::io::Result<()> {
     std::fs::create_dir_all(at.parent().unwrap_or(Path::new(".")))?;
-    let mut f = std::fs::File::options().create(true).append(true).open(at)?;
-    if tries(at) < GIVEN_UP {
-        std::io::Write::write_all(&mut f, b"x")?;
-    }
-    f.set_modified(SystemTime::now())
+    let tries = tries_file(at);
+    std::io::Write::write_all(&mut std::fs::File::options().create(true).append(true).open(&tries)?, b"x")?;
+    date(&tries, of)
 }
 
 /// The hash a file in the pictures folder is named by, if it is one of ours.
 fn ours(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
     let (hash, end) = name.split_at_checked(16)?;
-    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
+    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png", ".png.tries", ".jpg.tries"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
 }
 
 /// Make the picture `to` of the project at `path`, unless a save has since Home looked. A design
-/// that cannot be drawn is not tried again until it changes.
-fn attempt(to: &Path, path: &Path, make: impl FnOnce() -> Option<()>) {
-    if !stale(to, path) || note_try(to).is_err() {
+/// that cannot be drawn is not tried again until it changes. `make` gets the date to give what it
+/// makes.
+fn attempt(to: &Path, path: &Path, make: impl FnOnce(Option<SystemTime>) -> Option<()>) {
+    // From before the project is read, so that a later save is newer.
+    let of = changed(path);
+    if !stale(to, path) || note_try(to, of).is_err() {
         return;
     }
-    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).ok().flatten();
-    if made.is_none() && tries(to) < GIVEN_UP {
-        let _ = std::fs::write(to, [b'x'; GIVEN_UP]);
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(of))).ok().flatten();
+    if made.is_some() && date(to, of).is_ok() {
+        let _ = std::fs::remove_file(tries_file(to));
+    } else {
+        let _ = std::fs::write(tries_file(to), [b'x'; GIVEN_UP]);
+        let _ = date(&tries_file(to), of);
     }
-    date(to, path);
 }
 
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize) {
     for job in queue {
         match job {
             // The project was only opened: its studio pictures are better.
-            Job::Draw(path, _) if tries(&stage_file(dir, &path)) > GIVEN_UP && !stale(&stage_file(dir, &path), &path) && !stale(&file(dir, &path), &path) => {
+            Job::Draw(path, _) if stage_file(dir, &path).exists() && !stale(&stage_file(dir, &path), &path) && !stale(&file(dir, &path), &path) => {
                 let _ = tx.send(News::Drawn(path));
             }
             Job::Draw(path, project) => {
@@ -330,18 +336,19 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
             }
             Job::Make(path) => {
                 let to = file(dir, &path);
-                attempt(&to, &path, || {
+                attempt(&to, &path, |_| {
                     drawn.fetch_add(1, Ordering::SeqCst);
                     save(&to, &picture(&coppercraft_model::file::open(&path).ok()?)?).ok()
                 });
                 let _ = tx.send(News::Drawn(path));
             }
             Job::Stage(path, size) => {
-                attempt(&stage_file(dir, &path), &path, || stage(dir, &path, size));
+                attempt(&stage_file(dir, &path), &path, |of| stage(dir, &path, size, of));
                 let _ = tx.send(News::Staged(path));
             }
             Job::Remove(path) => {
                 for at in [file(dir, &path), stage_file(dir, &path), lit_file(dir, &path)] {
+                    let _ = std::fs::remove_file(tries_file(&at));
                     let _ = std::fs::remove_file(at);
                 }
             }
@@ -377,7 +384,7 @@ fn put(to: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> 
 
 /// Take the studio pictures of the board of the project at `path`, the big one last: it being there
 /// says the others are. On a few threads, so the rest of the computer stays quick.
-fn stage(dir: &Path, path: &Path, (width, height): (usize, usize)) -> Option<()> {
+fn stage(dir: &Path, path: &Path, (width, height): (usize, usize), of: Option<SystemTime>) -> Option<()> {
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|n| format!("home-picture {n}")).build().ok()?;
     let (big, card) = pool.install(|| {
@@ -400,7 +407,7 @@ fn stage(dir: &Path, path: &Path, (width, height): (usize, usize)) -> Option<()>
     let card = RgbaImage::from_raw(w, h, card.rgba)?;
     put(&lit_file(dir, path), |f| lit.write_with_encoder(image::codecs::png::PngEncoder::new(f))).ok()?;
     save(&file(dir, path), &card).ok()?;
-    date(&file(dir, path), path);
+    date(&file(dir, path), of).ok()?;
     put(&stage_file(dir, path), |f| rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 88))).ok()
 }
 
@@ -439,4 +446,47 @@ fn trimmed(image: &RgbaImage) -> Option<RgbaImage> {
     let mut out = RgbaImage::new(small.width() + 2, small.height() + 2);
     image::imageops::replace(&mut out, &small, 1, 1);
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A save while a picture is being made, and an app closed in the middle of it, both leave it to
+    /// be made again. One that stops the app every time is given up, until the project changes.
+    #[test]
+    fn a_picture_is_as_old_as_the_project_it_was_made_from() {
+        let dir = std::env::temp_dir().join(format!("cc-dates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, to) = (dir.join("One.ccprj"), dir.join("pictures/one.png"));
+        std::fs::write(&path, "").unwrap();
+        let start = changed(&path).unwrap();
+        let save = |seconds| date(&path, Some(start + Duration::from_secs(seconds))).unwrap();
+        let make = || std::fs::write(&to, "a picture").ok();
+
+        attempt(&to, &path, |_| make());
+        assert!(!stale(&to, &path) && !tries_file(&to).exists());
+        save(10);
+        attempt(&to, &path, |_| {
+            save(20);
+            make()
+        });
+        assert!(stale(&to, &path), "the save is not on Home");
+        attempt(&to, &path, |_| make());
+        assert!(!stale(&to, &path));
+
+        save(30);
+        for _ in 0..GIVEN_UP {
+            assert!(stale(&to, &path), "the old picture stays");
+            note_try(&to, changed(&path)).unwrap();
+        }
+        assert!(!stale(&to, &path) && to.exists(), "tried forever");
+        save(40);
+        attempt(&to, &path, |_| None);
+        assert!(!stale(&to, &path), "one that cannot be drawn is tried again");
+        save(50);
+        assert!(stale(&to, &path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
