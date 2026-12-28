@@ -1,19 +1,24 @@
-//! The Home page: a document tab shown at start when no project was given. Somebody new gets the
-//! shelf (shelf.rs): the ways to begin and finished boards to open. Once there are projects it is
-//! the wall (wall.rs): a picture of each (pictures.rs), pinned ones first, with a search box.
-//! Both end in What's new (shell/whats_new.rs), Learn and the first shortcuts.
+//! The Home page: a document tab shown at start when no project was given. It opens with one large
+//! board and the ways to begin (hero.rs), after a short launch (launch.rs). Below come all projects
+//! with a picture of each (wall.rs, pictures.rs), or for somebody new more examples (shelf.rs), then
+//! What's new (shell/whats_new.rs), Learn and the first shortcuts.
 //! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line,
 //! and pinned.txt, one path per line). Dev runs (`COPPERCRAFT_SHOT`) start in the editor unless
 //! `COPPERCRAFT_HOME=1`. No automated run touches the person's own files: it has Recent only in
 //! the folder `COPPERCRAFT_HOME_DATA` names.
 
+mod film;
+mod hero;
+mod launch;
 mod pictures;
 mod shelf;
+mod stage;
+mod trace;
 mod wall;
 
-use super::eco::view::bold_font;
+use super::prefs;
 use super::{Shell, new_project};
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, RichText, Pos2, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
 use egui::Role;
 use solidcraft_theme::Tokens;
 use std::collections::HashMap;
@@ -22,7 +27,7 @@ use std::path::{Path, PathBuf};
 const RECENT_MAX: usize = 10;
 pub(super) const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 
-/// The examples shown large: a list, so boards downloaded from their makers can join it (#854).
+/// The examples shown first: a list, so boards downloaded from their makers can join it (#854).
 const FEATURED: [usize; 3] = [3, 5, 4];
 
 /// The examples not in [`FEATURED`].
@@ -78,6 +83,7 @@ pub struct State {
     opened: HashMap<PathBuf, u64>,
     search: String,
     pictures: pictures::Pictures,
+    hero: hero::Hero,
     /// The pictures of the bundled examples.
     examples: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
@@ -110,7 +116,7 @@ impl State {
         }
         let used = !recent.is_empty() || has_settings(dir.as_deref());
         let pictures = pictures::Pictures::new(dir.as_deref());
-        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
+        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, hero: hero::Hero::new(), examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
         state.trim();
         state
     }
@@ -191,6 +197,19 @@ impl State {
         self.write();
     }
 
+    /// Pictures are still being read or made.
+    pub(super) fn loading(&self) -> bool {
+        self.active && (self.pictures.waiting > 0 || self.pictures.staging || self.hero.loading())
+    }
+
+    /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
+    fn forget_temporary(&mut self) {
+        let gone = |p: &&PathBuf| self.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p) && !self.pinned.contains(p);
+        for path in self.recent.iter().filter(gone).cloned().collect::<Vec<_>>() {
+            self.forget(&path);
+        }
+    }
+
     fn write(&self) {
         let Some(dir) = &self.dir else { return };
         let recent: String = self.recent.iter().map(|p| format!("{}\t{}\n", self.opened.get(p).copied().unwrap_or(0), p.display())).collect();
@@ -205,6 +224,11 @@ impl State {
             }
         }
     }
+}
+
+/// Whether `path` was in a folder for temporary files, where what is gone does not come back.
+fn temporary(path: &Path) -> bool {
+    path.starts_with(std::env::temp_dir()) || ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].iter().any(|d| path.starts_with(d))
 }
 
 /// The app data folder. A test has none, and an automated run only the one it was given.
@@ -274,6 +298,8 @@ pub(super) enum Act {
     ImportKicad,
     Example(usize),
     Recent(PathBuf),
+    /// Open the project with this kind of document in front.
+    Doc(PathBuf, super::DocKind),
     Pin(PathBuf),
     Forget(PathBuf),
     ClearRecent,
@@ -334,6 +360,7 @@ impl Shell {
         self.home_keep(path);
         self.home.active = self.home.resuming;
         self.home.error = None;
+        self.home_wanted();
     }
 
     /// A project was saved or opened: list it and draw its picture.
@@ -376,6 +403,8 @@ impl Shell {
         let t = Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {
+            // The first window goes to the edge, so nothing fades there.
+            ui.spacing_mut().scroll.fade.strength = 0.0;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| act = self.home_body(ui));
         });
         match act {
@@ -395,6 +424,10 @@ impl Shell {
             Some(Act::Recent(path)) if self.home_open_now().as_ref() == Some(&path) => self.home.active = false,
             Some(Act::Recent(path)) => {
                 self.home_open_recent(path);
+                ctx.request_repaint();
+            }
+            Some(Act::Doc(path, kind)) => {
+                self.home_open_doc(path, kind);
                 ctx.request_repaint();
             }
             Some(Act::Pin(path)) => self.home.toggle_pin(&path),
@@ -435,7 +468,8 @@ impl Shell {
         if self.home.examples.is_empty() {
             self.home.examples = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e.name, e.picture)).collect();
         }
-        if self.home.recent.is_empty() { self.home_shelf(ui) } else { self.home_wall(ui) }
+        let act = self.home_hero(ui);
+        act.or(if self.home.recent.is_empty() { self.home_shelf(ui) } else { self.home_wall(ui) })
     }
 
     /// What's new, Learn and the shortcuts, one under another.
@@ -447,19 +481,7 @@ impl Shell {
         ui.add_space(16.0);
         heading(ui, "Shortcuts");
         shortcuts(ui, false);
-        version_line(ui);
         act
-    }
-
-    /// Why the last open or example failed.
-    fn home_error(&self, ui: &mut Ui, margin: f32) {
-        if let Some(e) = &self.home.error {
-            ui.horizontal(|ui| {
-                ui.add_space(margin);
-                ui.label(RichText::new(e).color(Tokens::get().error));
-            });
-            ui.add_space(8.0);
-        }
     }
 }
 
@@ -474,7 +496,7 @@ fn side_width(width: f32) -> Option<f32> {
 }
 
 pub(super) fn load_picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
-    let img = image::load_from_memory(png).ok()?.to_rgba8();
+    let img = pictures::cropped(&image::load_from_memory(png).ok()?.to_rgba8())?;
     let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
     Some(ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts))
 }
@@ -488,7 +510,7 @@ fn column(ui: &mut Ui, w: f32, body: impl FnOnce(&mut Ui)) {
 }
 
 fn title_font(ui: &Ui, size: f32) -> FontId {
-    bold_font(ui.ctx(), size)
+    prefs::title_font(ui.ctx(), size)
 }
 
 pub(super) fn heading(ui: &mut Ui, text: &str) {
@@ -531,12 +553,12 @@ fn named(resp: egui::Response, label: &str) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The frame of a card or button: copper under the pointer, the accent with the keyboard.
 /// The grey of a hovered card and of a picture's background, in either theme.
 fn shade(t: &Tokens) -> Color32 {
     t.file_surface.lerp_to_gamma(t.file_border, 0.5)
 }
 
+/// The frame of a card or button: copper under the pointer, the accent with the keyboard.
 fn frame(ui: &Ui, rect: Rect, resp: &egui::Response, rest: Color32) {
     let t = Tokens::get();
     let lit = resp.contains_pointer();
@@ -544,62 +566,19 @@ fn frame(ui: &Ui, rect: Rect, resp: &egui::Response, rest: Color32) {
     ui.painter().rect(rect, 8.0, fill, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
 }
 
-/// A way to begin: what Home calls it, its help, its glyph and what it does.
+/// A way to begin: what Home calls it, its help and what it does.
 struct Start {
     title: &'static str,
     about: &'static str,
-    glyph: &'static str,
     act: fn() -> Act,
 }
 
 const STARTS: [Start; 4] = [
-    Start { title: "New Project", about: "A folder with a schematic, a board and version control", glyph: "new", act: || Act::New },
-    Start { title: "Open Project", about: "A .ccprj project, a document or a command script", glyph: "open", act: || Act::Open },
-    Start { title: "Import Altium Project", about: "A .PrjPcb with its schematics and boards", glyph: "import", act: || Act::Import },
-    Start { title: "Import KiCad Project", about: "A .kicad_pro with its schematics and board", glyph: "import", act: || Act::ImportKicad },
+    Start { title: "New Project", about: "A folder with a schematic, a board and version control", act: || Act::New },
+    Start { title: "Open Project", about: "A .ccprj project, a document or a command script", act: || Act::Open },
+    Start { title: "Import Altium Project", about: "A .PrjPcb with its schematics and boards", act: || Act::Import },
+    Start { title: "Import KiCad Project", about: "A .kicad_pro with its schematics and board", act: || Act::ImportKicad },
 ];
-
-/// The fill of a way to begin, the first being the main one; gives its ink.
-fn start_colours(ui: &Ui, rect: Rect, resp: &egui::Response, main: bool) -> Color32 {
-    let t = Tokens::get();
-    if !main {
-        frame(ui, rect, resp, t.file_border);
-        return t.text;
-    }
-    let edge = if resp.has_focus() || resp.contains_pointer() { t.text } else { t.file_primary_border };
-    ui.painter().rect(rect, 8.0, t.file_primary, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
-    t.file_primary_ink
-}
-
-/// A large card for a way to begin, with its help.
-fn start_tile(ui: &mut Ui, s: &Start, main: bool, size: Vec2) -> bool {
-    let t = Tokens::get();
-    let resp = button_area(ui, size, s.title);
-    let r = resp.rect;
-    let ink = start_colours(ui, r, &resp, main);
-    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(24.0)), s.glyph, ink);
-    let wide = r.width() - 66.0;
-    let about = wrapped(ui, s.about, 13.0, if main { ink } else { t.file_dim }, wide, 2);
-    let top = r.center().y - (20.0 + about.size().y) / 2.0;
-    line(ui, r.left() + 56.0, top + 9.0, s.title, FontId::proportional(16.0), ink, wide);
-    ui.painter().galley(pos2(r.left() + 56.0, top + 21.0), about, ink);
-    resp.on_hover_text(s.about).clicked()
-}
-
-fn start_width(ui: &Ui, s: &Start) -> f32 {
-    ui.fonts_mut(|f| f.layout_no_wrap(s.title.into(), FontId::proportional(14.5), Color32::WHITE).size().x) + 51.0
-}
-
-/// A way to begin as a button of the page header.
-fn start_button(ui: &mut Ui, s: &Start, main: bool) -> bool {
-    let size = vec2(start_width(ui, s), 36.0);
-    let resp = button_area(ui, size, s.title);
-    let r = resp.rect;
-    let ink = start_colours(ui, r, &resp, main);
-    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(18.0)), s.glyph, ink);
-    line(ui, r.left() + 38.0, r.center().y, s.title, FontId::proportional(14.5), ink, r.width() - 40.0);
-    resp.on_hover_text(s.about).clicked()
-}
 
 /// The Getting Started and Release Notes rows.
 fn learn(ui: &mut Ui) -> Option<Act> {
@@ -615,7 +594,7 @@ fn learn(ui: &mut Ui) -> Option<Act> {
         paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), Vec2::splat(20.0)), glyph, t.icon);
         line(ui, r.left() + 36.0, r.top() + 12.0, title, FontId::proportional(14.5), t.text, r.width() - 62.0);
         line(ui, r.left() + 36.0, r.top() + 29.0, about, FontId::proportional(12.5), t.file_dim, r.width() - 62.0);
-        ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::CENTER_CENTER, ">", FontId::proportional(14.0), t.file_dim);
+        paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.right() - 10.0, r.center().y), Vec2::splat(12.0)), "more", t.file_dim);
         if resp.on_hover_text(about).clicked() {
             act = Some(if glyph == "guide" { Act::Guide } else { Act::Notes });
         }
@@ -625,11 +604,12 @@ fn learn(ui: &mut Ui) -> Option<Act> {
 
 /// The first shortcuts, in one column or two.
 fn shortcuts(ui: &mut Ui, two: bool) {
-    let menu: (&[&str], &str) = (&["File", "Fabrication Outputs"], "Gerber and drill files");
+    let menu: (&[&str], &str) = (&["File", "Fabrication Outputs"], "Make fab files");
     let rows: Vec<_> = SHORTCUTS.into_iter().chain([menu]).collect();
     if two {
         let half = (ui.available_width() - 18.0) / 2.0;
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
             for part in rows.chunks(rows.len().div_ceil(2)) {
                 column(ui, half, |ui| part.iter().for_each(|(keys, what)| shortcut_row(ui, keys, what)));
             }
@@ -640,17 +620,11 @@ fn shortcuts(ui: &mut Ui, two: bool) {
     ui.label(RichText::new("Press the letters one after another, in the editor.").color(Tokens::get().file_dim));
 }
 
-fn version_line(ui: &mut Ui) {
-    ui.add_space(12.0);
-    ui.label(RichText::new(super::home_version_line()).size(12.0).color(Tokens::get().file_dim));
-}
-
-/// A picture whole inside `rect`, standing on its bottom edge when `stand`.
-fn contain(ui: &Ui, texture: &TextureHandle, rect: Rect, stand: bool) {
+/// A picture whole inside `rect`.
+fn contain(ui: &Ui, texture: &TextureHandle, rect: Rect) {
     let size = texture.size_vec2();
     let size = size * (rect.width() / size.x).min(rect.height() / size.y);
-    let at = if stand { Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y), size) } else { Rect::from_center_size(rect.center(), size) };
-    egui::Image::new((texture.id(), size)).paint_at(ui, at);
+    egui::Image::new((texture.id(), size)).paint_at(ui, Rect::from_center_size(rect.center(), size));
 }
 
 /// Key caps for a chord, or a menu path, then what it does.
@@ -659,6 +633,7 @@ pub(super) fn shortcut_row(ui: &mut egui::Ui, keys: &[&str], what: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let menu = keys.iter().any(|k| k.len() > 1);
+        let left = ui.cursor().left();
         for (i, k) in keys.iter().enumerate() {
             if menu && i > 0 {
                 ui.label(RichText::new(">").color(t.file_dim));
@@ -671,7 +646,7 @@ pub(super) fn shortcut_row(ui: &mut egui::Ui, keys: &[&str], what: &str) {
             ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *k, font, t.text);
         }
         // Where there is no room the words are cut, not wrapped.
-        ui.add_space(8.0);
+        ui.add_space((92.0 - (ui.cursor().left() - left)).max(8.0));
         ui.add(egui::Label::new(what).truncate());
     });
 }
@@ -681,19 +656,12 @@ fn paint_glyph(p: &egui::Painter, r: Rect, glyph: &str, ink: Color32) {
     let s = Stroke::new(1.6, ink);
     let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
     match glyph {
-        "new" => {
-            p.rect_stroke(Rect::from_min_max(at(0.15, 0.05), at(0.75, 0.95)), 2.0, s, StrokeKind::Middle);
-            p.line_segment([at(0.75, 0.62), at(0.75, 0.98)], Stroke::new(2.0, COPPER));
-            p.line_segment([at(0.57, 0.80), at(0.93, 0.80)], Stroke::new(2.0, COPPER));
+        "find" => {
+            p.circle_stroke(at(0.42, 0.42), r.width() * 0.30, s);
+            p.line_segment([at(0.64, 0.64), at(0.92, 0.92)], s);
         }
-        "open" => {
-            p.line(vec![at(0.05, 0.85), at(0.05, 0.15), at(0.35, 0.15), at(0.45, 0.28), at(0.85, 0.28), at(0.85, 0.42)], s);
-            p.line(vec![at(0.05, 0.85), at(0.22, 0.42), at(0.98, 0.42), at(0.80, 0.85), at(0.05, 0.85)], s);
-        }
-        "import" => {
-            p.rect_stroke(Rect::from_min_max(at(0.30, 0.05), at(0.95, 0.95)), 2.0, s, StrokeKind::Middle);
-            p.line_segment([at(0.02, 0.50), at(0.62, 0.50)], s);
-            p.line(vec![at(0.45, 0.33), at(0.62, 0.50), at(0.45, 0.67)], s);
+        "more" => {
+            p.line(vec![at(0.35, 0.10), at(0.75, 0.50), at(0.35, 0.90)], s);
         }
         "guide" => {
             // An open book.
@@ -827,7 +795,7 @@ mod tests {
             assert!(images.contains(e.path), "{}: scripts/home_images.py does not draw {}", e.name, e.path);
             let pic = image::load_from_memory(e.picture).unwrap_or_else(|err| panic!("{}: bad picture: {err}", e.name));
             assert!(e.picture.len() < 150 * 1024, "{}: picture is {} KB, aim under 150", e.name, e.picture.len() / 1024);
-            assert_eq!(pic.width(), pic.height() * 2, "{}: pictures are 2:1", e.name);
+            assert_eq!((pic.width(), pic.height()), (600, 384), "{}: not made by scripts/home-images.sh", e.name);
             assert!(!e.about.is_empty() && !e.about.contains('\u{2014}'));
         }
     }
@@ -963,6 +931,67 @@ mod tests {
         assert_eq!(shell.home.pictures.card(&paths[5]).unwrap().missing, Some("File not found"));
         show(&ctx, &mut shell, &paths[6]);
         assert_eq!(shell.home.pictures.card(&paths[6]).unwrap().missing, None);
+        shell.home.pictures.settle();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A project listed without a picture gets one from its files, one that changed since gets a
+    /// new one, and one that cannot be read is tried once.
+    #[test]
+    fn home_makes_the_pictures_that_are_missing() {
+        let dir = scratch("make");
+        let (data, good, bad) = (dir.join("data"), dir.join("good/Good.ccprj"), dir.join("bad/Bad.ccprj"));
+        let ctx = egui::Context::default();
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        let mut session = coppercraft_engine::session();
+        for c in &script {
+            session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        std::fs::create_dir_all(good.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+        coppercraft_model::file::save(&session.project, &good).unwrap();
+        std::fs::write(&bad, "not a project").unwrap();
+        // Starts Home, waits until nothing is left to make, and gives how many designs were read.
+        let made = || {
+            let mut shell = Shell::new(&ctx, None);
+            shell.home = State::at(Some(data.clone()), true);
+            shell.home.recent = vec![good.clone(), bad.clone()];
+            let start = std::time::Instant::now();
+            while [&good, &bad].iter().any(|p| shell.home.pictures.card(p).is_none_or(|c| c.making)) {
+                assert!(start.elapsed().as_secs() < 60);
+                ctx.run_ui(egui::RawInput::default(), |ui| drop(shell.home_body(ui))).textures_delta.clear();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(shell.home.pictures.card(&good).unwrap().texture.is_some());
+            assert!(shell.home.pictures.card(&bad).unwrap().texture.is_none());
+            shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!(made(), 2);
+        assert_eq!(made(), 0, "a picture was made twice");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().append(true).open(&good).unwrap().set_modified(later).unwrap();
+        assert_eq!(made(), 1, "a changed project keeps its old picture");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A project whose temporary folder is gone leaves the list; a pinned one, one whose folder is
+    /// still there and one somewhere else stay.
+    #[test]
+    fn projects_in_cleaned_temporary_folders_leave_the_list() {
+        let dir = scratch("cleaned");
+        let gone = dir.join("gone/Gone.ccprj");
+        let stay = [dir.join("pinned/Pinned.ccprj"), dir.join("Deleted.ccprj"), PathBuf::from("/nowhere/Stick.ccprj")];
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(dir.join("data")), true);
+        shell.home.recent = std::iter::once(&gone).chain(&stay).cloned().collect();
+        shell.home.pinned = vec![stay[0].clone()];
+        for p in &stay {
+            show(&ctx, &mut shell, p);
+        }
+        ctx.run_ui(egui::RawInput::default(), |ui| drop(shell.home_body(ui))).textures_delta.clear();
+        assert_eq!(shell.home.recent, stay);
+        shell.home.pictures.settle();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

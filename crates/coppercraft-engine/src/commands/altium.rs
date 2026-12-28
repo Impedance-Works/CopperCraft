@@ -78,6 +78,10 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         }
         .map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
         let mut r = r;
+        if let Some(m) = super::eco::missing_sheets(s) {
+            r.warnings.retain(|w| !(w.contains("no longer on any sheet") && w.contains("Update PCB")));
+            r.warnings.insert(0, m);
+        }
         r.warnings.extend(r.planes.iter().flat_map(super::altium_planes::cut_off));
         r.warnings.extend(coppercraft_connect::netlist(&s.project).altium_differs);
         r.warnings.extend(remember_export(s, &dir, &r.files));

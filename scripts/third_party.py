@@ -17,7 +17,7 @@ TEXT = {"", ".txt", ".md", ".mit", ".apache", ".apache2"}
 # For the few crates that ship no licence file: the standard text, from a crate that does.
 STANDARD = {"Apache-2.0": "TERMS AND CONDITIONS FOR USE, REPRODUCTION", "BSL-1.0": "Boost Software License - Version 1.0"}
 FONT = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
-STYLE = re.compile(r"-(Regular|Light|Bold|Italic|BoldItalic)$")
+STYLE = re.compile(r"-(Regular|Light|SemiBold|Bold|Italic|BoldItalic)$")
 # A font's licence has its name, as in Hack-Regular.txt, except these.
 FONT_LICENCE = {"NotoEmoji-Regular.ttf": "OFL.txt", "Ubuntu-Light.ttf": "UFL.txt"}
 # What the Windows installer has from Ubuntu's packages: the C runtime in the program, and the installer itself.

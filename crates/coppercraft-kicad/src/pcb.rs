@@ -431,7 +431,14 @@ pub(crate) fn component_node(
     if let Some(p) = path {
         n = n.child(node("path").str(p));
     }
-    n.child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
+    let mut attr = node("attr").atom(if has_hole { "through_hole" } else { "smd" });
+    if !c.in_pick_and_place() {
+        attr = attr.atom("exclude_from_pos_files");
+    }
+    if c.kind().is_some_and(|k| !k.in_bom()) {
+        attr = attr.atom("exclude_from_bom");
+    }
+    n.child(attr)
         .children(items)
         .children(models.nodes(&c.footprint))
         .child(node("embedded_fonts").atom("no"))

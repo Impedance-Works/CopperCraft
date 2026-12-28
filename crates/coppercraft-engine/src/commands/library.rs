@@ -1,6 +1,8 @@
 //! Making parts that are not in the library yet.
 
+use super::carry::Named;
 use crate::{no_params, refuse_unknown, Command, Error, Result, Session, params};
+use coppercraft_engine_core::footprints::same_file;
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
@@ -135,7 +137,7 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         "footprint": {"generator": "soic", "pins": 8}}),
     run: |s, v| {
         let replace = v.get("replace").and_then(Value::as_bool).unwrap_or(false);
-        let (part, guessed) = build_part(s, &v)?;
+        let (mut part, guessed) = build_part(s, &v)?;
         // Into a pinned library's checkout (shared with library.commit), or the project's own library.
         let pinned = match v.get("library").and_then(Value::as_str).filter(|l| !l.is_empty()) {
             Some(name) => Some(super::libs::target_file(s, name, v.get("file").and_then(Value::as_str))?),
@@ -161,7 +163,7 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
-        coppercraft_parts::cclib::merge_into(&lib, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+        super::carry::merge(s, &lib, std::slice::from_mut(&mut part))?;
         let result = json!({"id": part.id, "path": lib, "pins": part.symbol.pins.len(), "footprint": part.footprint.name,
             "pads": part.footprint.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).count(), "guessed_types": guessed,
             "next": format!("sch.place.part {{\"sheet\": 0, \"part\": \"{}\", \"at\": [...]}}", part.id)});
@@ -183,10 +185,10 @@ fn project_lib(s: &Session) -> Result<std::path::PathBuf> {
 
 /// Where an import goes: `out` (a .cclib) or the project's own library. Merges `parts` in and, for the
 /// project's library, makes them searchable now. Returns the file written.
-pub(super) fn store_import(s: &mut Session, out: Option<&str>, parts: Vec<coppercraft_parts::Part>) -> Result<std::path::PathBuf> {
+pub(super) fn store_import(s: &mut Session, out: Option<&str>, mut parts: Vec<coppercraft_parts::Part>) -> Result<std::path::PathBuf> {
     let (file, into_project) = import_file(s, out)?;
     if !parts.is_empty() {
-        coppercraft_parts::cclib::merge_into(&file, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+        super::carry::merge(s, &file, &mut parts)?;
     }
     if into_project {
         for p in parts {
@@ -215,22 +217,22 @@ fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf
 
 /// Name a STEP file in `dir` for each model of the parts (a body's `file` is its index in
 /// `models`), and link it. A name that holds different bytes, on disk or for another model of this
-/// import, is left alone and the next of `name-2.step`, `name-3.step`... is used. Returns the files
+/// import, or that the libraries there have (`named`), is left alone and the next of `name-2.step`, `name-3.step`... is used. Returns the files
 /// to write and what was renamed.
-fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &[(String, Vec<u8>)]) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &[(String, Vec<u8>)], named: &Named) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let (mut write, mut renamed): (Vec<(String, Vec<u8>)>, Vec<String>) = (vec![], vec![]);
     let mut chosen: Vec<(String, &[u8])> = vec![];
     for p in parts {
         let stem: String = p.footprint.name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.+".contains(c) { c } else { '_' }).collect();
         for body in p.footprint.bodies.iter_mut().filter(|b| !b.file.is_empty()) {
             let Some((_, step)) = std::mem::take(&mut body.file).parse().ok().and_then(|i: usize| models.get(i)) else { continue };
-            let file = model_file(dir, &stem, step, &mut chosen, &mut write);
+            let file = model_file(dir, &stem, step, named, &mut chosen, &mut write);
             if !p.model3d.is_empty() {
                 body.file = format!("models/{file}");
                 continue;
             }
             if file != format!("{stem}.step") {
-                let why = format!("the model of footprint {} is models/{file}: models/{stem}.step holds a different one", p.footprint.name);
+                let why = format!("the model of footprint {} is models/{file}: models/{stem}.step {}", p.footprint.name, if named.has(&format!("models/{stem}.step")) && !dir.join(format!("{stem}.step")).exists() { "is the missing model of another part" } else { "holds a different one" });
                 if !renamed.contains(&why) {
                     renamed.push(why);
                 }
@@ -242,8 +244,11 @@ fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], mod
 }
 
 /// The file `step` goes in: `<stem>.step`, or the next number when that holds a different model.
-fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], chosen: &mut Vec<(String, &'a [u8])>, write: &mut Vec<(String, Vec<u8>)>) -> String {
+fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], named: &Named, chosen: &mut Vec<(String, &'a [u8])>, write: &mut Vec<(String, Vec<u8>)>) -> String {
     let mut k = 1;
+    // One that is there needs no new name.
+    let there = std::fs::read(dir.join(format!("{stem}.step"))).is_ok_and(|b| b == step);
+    let stem = if there { stem.into() } else { named.stem(stem, step) };
     loop {
         let file = if k == 1 { format!("{stem}.step") } else { format!("{stem}-{k}.step") };
         k += 1;
@@ -259,6 +264,8 @@ fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], chosen: &mu
             if std::fs::read(&dest).ok().as_deref() != Some(step) {
                 continue;
             }
+        } else if named.has(&format!("models/{file}")) {
+            continue;
         } else {
             write.push((file.clone(), step.to_vec()));
         }
@@ -368,7 +375,9 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
         // Each part whose footprint had an embedded STEP model links it as models/<footprint>.step beside the library.
         let file = import_file(s, a.out.as_deref())?.0;
         let dir = file.parent().unwrap_or(std::path::Path::new(".")).join("models");
-        let (models, renamed) = model_files(&dir, &mut h.parts, &h.models);
+        // The parts that come in again take their names with them.
+        let named = Named::in_folder(dir.parent().unwrap_or(&dir), |f, c| if same_file(f, &file) { c.parts.retain(|p| !h.parts.iter().any(|q| q.id == p.id)) });
+        let (models, renamed) = model_files(&dir, &mut h.parts, &h.models, &named);
         h.warnings.extend(renamed);
         let ids: Vec<String> = h.parts.iter().map(|p| p.id.clone()).collect();
         let skipped: Vec<_> = h.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
@@ -432,7 +441,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                     }
                     None => {
                         let mut other = from(&a.footprint, "footprint")?;
-                        super::part_3d::whole_model_paths(s, &mut other);
+                        super::part_3d::whole_model_paths(s, &mut other, None);
                         (part.footprint, part.model3d) = (other.footprint, other.model3d);
                     }
                 }
@@ -479,8 +488,8 @@ fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {
 }
 
 /// Save a changed project part and refresh the `Verified` parameter of every placed instance of it.
-fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> {
-    coppercraft_parts::cclib::merge_into(&project_lib(s)?, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+fn store_trust(s: &mut Session, mut part: coppercraft_parts::Part) -> Result<Value> {
+    super::carry::merge(s, &project_lib(s)?, std::slice::from_mut(&mut part))?;
     super::choosefp::trust_open(s, &part);
     let label = part.trust().label();
     let set = |ps: &mut Vec<Param>| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Verified")) {
@@ -584,17 +593,23 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         if files.is_empty() {
             return Err(Error::Refused(format!("no library file at {} (give the path of a .cclib, or the name of a library listed in the project; library.update fetches a git library that has no checkout)", file.display())));
         }
+        let own = project_lib(s)?;
+        let mut look = super::carry::Carry::new(s, &own);
         let mut other = vec![];
         for f in &files {
-            other.extend(coppercraft_parts::cclib::load(f).map_err(|e| Error::Refused(format!("cannot read {}: {e}", f.display())))?);
+            for raw in coppercraft_parts::cclib::load(f).map_err(|e| Error::Refused(format!("cannot read {}: {e}", f.display())))? {
+                let mut part = raw.clone();
+                coppercraft_parts::whole_paths(f.parent().unwrap_or(std::path::Path::new("")), part.models_mut());
+                look.take(part.models_mut(), false);
+                other.push((raw, part));
+            }
         }
-        let own = project_lib(s)?;
         let mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
         let (mut changed, mut new, mut same) = (vec![], vec![], vec![]);
         let mut copy = vec![];
-        for o in other.into_iter().filter(|o| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
+        for (raw, o) in other.into_iter().filter(|(_, o)| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
             match mine.iter().find(|m| m.id == o.id) {
-                Some(m) if *m == o => same.push(o.id.clone()),
+                Some(m) if *m == o || *m == raw && o.models().any(|f| std::path::Path::new(f).is_absolute() && !std::path::Path::new(f).is_file()) => same.push(o.id.clone()),
                 Some(m) => {
                     changed.push(json!({"id": o.id, "differs": part_diff(m, &o)}));
                     copy.push(o);
@@ -609,7 +624,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         }
         let copied: Vec<String> = copy.iter().map(|p| p.id.clone()).collect();
         if a.apply && !copy.is_empty() {
-            coppercraft_parts::cclib::merge_into(&own, copy.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
+            super::carry::merge(s, &own, &mut copy)?;
             for p in copy {
                 s.add_project_part(p);
             }
@@ -632,10 +647,18 @@ mod tests {
         }).collect();
         let models = ["one", "two"].map(|b| (b.to_string(), b.as_bytes().to_vec()));
         let dir = std::env::temp_dir().join(format!("coppercraft-no-models-{}", std::process::id()));
-        let (write, renamed) = super::model_files(&dir, &mut parts, &models);
+        let (write, renamed) = super::model_files(&dir, &mut parts, &models, &Default::default());
         assert_eq!(write, [("A_B.step".to_string(), b"one".to_vec()), ("A_B-2.step".to_string(), b"two".to_vec())]);
         assert_eq!(parts.iter().map(|p| p.model3d.as_str()).collect::<Vec<_>>(), ["models/A_B.step", "models/A_B-2.step", "models/A_B.step"]);
         assert_eq!(renamed.len(), 1, "{renamed:?}");
+        // The name of a model that a library there misses.
+        let gap = coppercraft_parts::cclib::Contents { parts: vec![coppercraft_parts::Part { model3d: "models/a_b.step".into(), ..base }], ..Default::default() };
+        parts.truncate(1);
+        parts[0].model3d.clear();
+        parts[0].footprint.bodies[0].file = "0".into();
+        let (write, renamed) = super::model_files(&dir, &mut parts, &models, &super::Named::of([Some(gap)]));
+        assert_eq!((write[0].0.as_str(), parts[0].model3d.as_str()), ("A_B-2.step", "models/A_B-2.step"));
+        assert!(renamed[0].contains("the missing model of another part"), "{renamed:?}");
     }
 
     use crate::Session;

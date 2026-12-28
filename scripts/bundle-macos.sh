@@ -7,6 +7,7 @@
 #   UNIVERSAL=1 scripts/bundle-macos.sh    build for Apple Silicon and Intel
 #   ONLY_OTHER=<file> scripts/bundle-macos.sh  compile for the other processor into <file>, no bundle
 #   UNIVERSAL=1 OTHER_BINARY=<file> scripts/bundle-macos.sh  use that instead of compiling both
+#   UNIVERSAL=1 OWN_BINARY=<file> OTHER_BINARY=<file> scripts/bundle-macos.sh  compile nothing
 #   ARM_BINARY=<file> scripts/bundle-macos.sh  package that program, for Apple Silicon only; compile nothing
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #   BETA_DATE=2026.12.21 scripts/bundle-macos.sh   dated beta bundle and icon
@@ -90,7 +91,7 @@ if [ "${UNIVERSAL:-0}" = 1 ] || [ -n "${ONLY_OTHER:-}" ]; then
     exit 0
   fi
 fi
-[ -n "${ARM_BINARY:-}" ] || "${build[@]}"
+[ -n "${ARM_BINARY:-}${OWN_BINARY:-}" ] || "${build[@]}"
 app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
 brand="$root/apps/coppercraft/assets/brand"
 
@@ -98,7 +99,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 executable="$app/Contents/MacOS/coppercraft"
 if [ "${UNIVERSAL:-0}" = 1 ]; then
-  lipo -create "$target/release/coppercraft" "$other_binary" -output "$executable"
+  lipo -create "${OWN_BINARY:-$target/release/coppercraft}" "$other_binary" -output "$executable"
   chmod 755 "$executable"
   archs=" $(lipo -archs "$executable") "
   if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
