@@ -175,6 +175,23 @@ fn a_redraw_that_cannot_fit_is_refused_and_changes_nothing() {
     assert!(e.contains("pcb.tuning.delete"), "{e}");
 }
 
+/// Altium gives its patterns a tolerance of 500 mil. That does not make a new target one of ours
+/// can miss by millimetres; a tolerance given here does.
+#[test]
+fn an_imported_pattern_must_reach_a_new_target() {
+    let (mut s, _, id) = tuned();
+    let t = s.project.boards[0].tunings.first_mut().unwrap();
+    t.origin = Some(coppercraft_model::Origin { file: "B.PcbDoc".into(), stream: "SmartUnions".into(), index: 0 });
+    t.settings.tolerance = 12_700_000;
+    let ask = json!({"id": id, "target": "40mm", "amplitude": "0.5mm"});
+    let e = s.run("pcb.tuning.set", ask.clone()).unwrap_err().to_string();
+    assert!(e.contains("short of the 40.000mm target"), "{e}");
+    let mut near = ask;
+    near["tolerance"] = json!("15mm");
+    let r = s.run("pcb.tuning.set", near).unwrap();
+    assert!(r["short"].as_i64().unwrap() > MM, "{r}");
+}
+
 #[test]
 fn deleting_a_pattern_brings_the_track_back() {
     let (mut s, track, id) = tuned();
