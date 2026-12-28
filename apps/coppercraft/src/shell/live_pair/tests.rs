@@ -1,0 +1,345 @@
+//! The pair tool from the first click to the undo step, on a small board with a 90 ohm profile.
+
+use super::super::{DocKind, panels::len_number, tools::Click};
+use super::*;
+use serde_json::Value;
+use coppercraft_model::geom::{BoardPlacement, pt};
+use coppercraft_model::pcb::{Component, Footprint, Item, Kind, Net, NetId, Pad, PadShape};
+
+fn p(x: f64, y: f64) -> Point {
+    pt((x * 1e6) as i64, (y * 1e6) as i64)
+}
+
+/// The new project's board with a pair D from J1 (left) to U1 (right), four copper layers of which
+/// the second is a plane, and widths from a 90 ohm profile.
+fn shell() -> Shell {
+    let mut s = Shell::new(&egui::Context::default(), None);
+    s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+    let r = |s: &mut Shell, id: &str, v: Value| s.session.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    r(&mut s, "pcb.outline.polygon", json!({"board": 0, "points": [[0, 0], ["50mm", 0], ["50mm", "40mm"], [0, "40mm"]]}));
+    r(&mut s, "pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, "Inner", "Bottom Layer"]}));
+    s.session.project.boards[0].nets = ["D+", "D-", "GND"].iter().map(|n| Net { name: (*n).into() }).collect();
+    for (des, at) in [("J1", p(5.0, 20.0)), ("U1", p(40.0, 20.0))] {
+        let id = s.session.project.new_id();
+        let items = [("1", -0.25, 0), ("2", 0.25, 1)].into_iter().map(|(name, y, net)| {
+            let net = Some(NetId(net));
+            let pad = Pad { name: name.into(), at: p(0.0, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 0.3), bottom: None, mid: None, expansion: Default::default(), hole: None, net };
+            Item { id: s.session.project.new_id(), origin: None, net, kind: Kind::Pad(pad) }
+        });
+        let footprint = Footprint { name: des.into(), description: String::new(), items: items.collect(), bodies: vec![] };
+        s.session.project.boards[0].components.push(Component { part: Default::default(), id, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+    }
+    r(&mut s, "rules.set", json!({"name": "Clearance", "values": {"GAP": "0.12mm", "GENERICCLEARANCE": "0.12mm"}}));
+    r(&mut s, "pcb.impedance.profile", json!({"board": 0, "name": "90R", "target": 90, "differential": true}));
+    r(&mut s, "rules.set", json!({"name": "DiffPairsRouting", "values": {"IMPEDANCEPROFILE": "90R"}}));
+    let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+    super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+    s.pair_tool("pcb.route.diff_pair");
+    assert!(s.tool == Tool::Pair);
+    s
+}
+
+fn click(s: &mut Shell, x: f64, y: f64) {
+    s.pair_move(p(x, y));
+    assert!(s.pair_click(p(x, y), p(x, y), Click::Left, 100_000));
+}
+
+/// Started on J1's upper pad.
+fn started() -> Shell {
+    let mut s = shell();
+    click(&mut s, 5.0, 20.25);
+    assert!(s.live_pair.is_some(), "{:?}", said(&s));
+    s
+}
+
+/// The last message.
+fn said(s: &Shell) -> String {
+    s.messages.items.last().map(|m| m.text.clone()).unwrap_or_default()
+}
+
+fn live(s: &Shell) -> &LivePair {
+    s.live_pair.as_ref().expect("a pair under way")
+}
+
+/// The board's tracks and vias, sorted, as text.
+fn copper(s: &Shell) -> Vec<String> {
+    let mut v: Vec<String> = s.session.project.boards[0].items.iter().filter_map(|i| match &i.kind {
+        Kind::Track { layer, a, b, width } => Some(line(*layer, *a, *b, *width)),
+        Kind::Via(v) => Some(format!("via {:?}", v.at)),
+        _ => None,
+    }).collect();
+    v.sort();
+    v
+}
+
+fn line(layer: Layer, a: Point, b: Point, width: Coord) -> String {
+    let (a, b) = if (a.x, a.y) < (b.x, b.y) { (a, b) } else { (b, a) };
+    format!("{layer:?} {a:?} {b:?} {width}")
+}
+
+fn shown(p: &PairProposal) -> Vec<String> {
+    let sides = [&p.pos, &p.neg];
+    let mut v: Vec<String> = sides.iter().flat_map(|s| s.tracks.iter().map(|t| line(t.layer, t.a, t.b, t.width)).chain(s.vias.iter().map(|v| format!("via {:?}", v.at)))).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_pair_is_steered_to_the_pads_and_lands_as_one_undo_step() {
+    let mut s = started();
+    click(&mut s, 15.0, 26.0);
+    click(&mut s, 28.0, 26.0);
+    assert!(live(&s).prop.reached);
+    s.pair_move(p(40.0, 20.0));
+    assert!(live(&s).pair().landing(), "the head joins the pads under the cursor");
+    let want = shown(&live(&s).prop);
+    click(&mut s, 40.0, 20.0);
+    assert!(s.live_pair.is_none() && s.tool == Tool::Pair, "it waits for the next pair: {:?}", said(&s));
+    assert_eq!(copper(&s), want, "the board gets the copper that was shown");
+    assert!(coppercraft_drc::check(&s.session.project.boards[0]).iter().all(|v| matches!(v.kind, coppercraft_drc::Kind::Unrouted)), "{:?}", coppercraft_drc::check(&s.session.project.boards[0]));
+    s.dispatch("edit.undo");
+    assert!(copper(&s).is_empty(), "one undo takes the whole pair back");
+}
+
+#[test]
+fn backspace_and_undo_take_back_one_corner_at_a_time() {
+    let mut s = started();
+    for (x, y) in [(12.0, 24.0), (20.0, 24.0), (28.0, 18.0)] {
+        click(&mut s, x, y);
+    }
+    let three = shown(&live(&s).placed);
+    assert!(s.pair_key("place.backspace"));
+    let two = shown(&live(&s).placed);
+    assert_ne!(two, three);
+    click(&mut s, 28.0, 18.0);
+    assert_eq!(shown(&live(&s).placed), three, "clicked again it is the same");
+    s.dispatch("edit.undo");
+    assert_eq!(shown(&live(&s).placed), two, "Undo while routing is one corner too");
+    for _ in 0..2 {
+        s.pair_key("place.backspace");
+    }
+    assert!(live(&s).placed.is_empty());
+    s.pair_key("place.backspace");
+    assert!(s.live_pair.is_none() && s.tool == Tool::Pair, "then the start itself");
+}
+
+#[test]
+fn a_layer_change_drops_two_vias_and_takes_the_new_layers_sizes() {
+    let mut s = started();
+    let top = live(&s).pair().size();
+    click(&mut s, 14.0, 24.0);
+    s.pair_move(p(20.0, 24.0));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "the plane is passed over: {:?}", said(&s));
+    assert_eq!(s.layers[s.active_layer].id, Layer::Copper(2), "and the layer tab follows");
+    let inner = live(&s).pair().size();
+    assert_ne!(top, inner, "the stack solves another width there");
+    s.pair_move(p(30.0, 16.0));
+    let n = &live(&s).prop.numbers;
+    assert!((n.impedance.unwrap() - 90.0).abs() < 1.8 && n.target == Some(90.0), "{n:?}");
+    let lines = s.pair_lines();
+    assert_eq!(lines[0].0, "Impedance");
+    assert!(lines[0].1.ends_with("of 90 ohm"), "{lines:?}");
+    click(&mut s, 30.0, 16.0);
+    let want = shown(&live(&s).placed);
+    assert_eq!(want.iter().filter(|l| l.starts_with("via")).count(), 2);
+    s.pair_finish();
+    assert_eq!(copper(&s), want);
+}
+
+#[test]
+fn a_typed_width_shows_what_impedance_it_gives_and_the_rule_comes_back() {
+    let mut s = started();
+    click(&mut s, 14.0, 24.0);
+    let ok = s.pair_lines()[0].2;
+    let rule = live(&s).pair().size();
+    assert!(s.pair_set("width:0.4mm"));
+    s.pair_move(p(20.0, 24.0));
+    let lines = s.pair_lines();
+    assert_ne!(lines[0].2, ok, "off target is amber: {lines:?}");
+    assert!(lines[1].1.starts_with(&len_number(400_000, s.units_mm)), "{lines:?}");
+    assert!(!s.pair_set("width:wide"), "a wrong size is refused");
+    assert!(said(&s).contains("wide"), "{:?}", said(&s));
+    s.pair_size(Size::Pair(rule.0, rule.1));
+    assert_eq!(live(&s).pair().size(), rule);
+    assert!(live(&s).pair().options().width.is_none(), "and it follows the layers again");
+}
+
+#[test]
+fn another_tool_keeps_the_copper_and_the_pair_carries_on_from_its_end() {
+    // Starting the pair tool again keeps it too.
+    for next in ["pcb.route.interactive", "pcb.route.diff_pair"] {
+        let mut s = started();
+        click(&mut s, 15.0, 25.0);
+        let end = live(&s).pair().anchor();
+        let want = shown(&live(&s).placed);
+        s.dispatch(next);
+        s.pair_sync();
+        assert!(s.live_pair.is_none());
+        assert_eq!(copper(&s), want);
+        s.dispatch("pcb.route.diff_pair");
+        let (x, y) = (end.x as f64 / 1e6, end.y as f64 / 1e6);
+        click(&mut s, x, y);
+        assert!(s.live_pair.is_some(), "{:?}", said(&s));
+        click(&mut s, 40.0, 20.0);
+        assert!(s.live_pair.is_none(), "it finished on U1: {:?}", said(&s));
+        let left = coppercraft_drc::check(&s.session.project.boards[0]);
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+#[test]
+fn space_and_the_conflict_mode_change_the_pair_under_way() {
+    let mut s = started();
+    s.pair_move(p(20.0, 28.0));
+    let before = shown(&live(&s).prop);
+    s.pair_flip();
+    assert_ne!(shown(&live(&s).prop), before, "Space moves the bend to the other end");
+    s.pair_flip();
+    assert_eq!(shown(&live(&s).prop), before);
+    for want in [1, 2, 3, 4, 0] {
+        s.dispatch("pcb.route.cycle_conflict_mode");
+        assert_eq!(s.opts.route_mode, want);
+        assert_eq!(live(&s).pair().options().mode, MODES[want as usize].0);
+    }
+    let keys: Vec<String> = s.pair_keys().into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["Click", "Space", "Shift+R", "+ -", "Shift+W", "Backspace", "Esc"]);
+}
+
+#[test]
+fn a_click_on_nothing_says_where_to_start() {
+    let mut s = shell();
+    click(&mut s, 25.0, 5.0);
+    assert!(s.live_pair.is_none() && s.tool == Tool::Pair);
+    assert!(said(&s).contains("pad"), "{:?}", said(&s));
+}
+
+/// A row of ground vias right of J1 with room between them for one track, not for the pair.
+fn fenced() -> Shell {
+    let mut s = shell();
+    for i in -12..=12 {
+        s.session.run("pcb.place.via", json!({"board": 0, "at": ["6.2mm", format!("{}mm", 20.0 + 0.9 * f64::from(i))], "diameter": "0.3mm", "hole": "0.15mm", "net": "GND"})).unwrap();
+    }
+    click(&mut s, 5.0, 20.25);
+    assert!(s.live_pair.is_some(), "{:?}", said(&s));
+    s
+}
+
+/// What the board has besides the fence.
+fn laid(s: &Shell) -> Vec<String> {
+    let fence = |l: &String| l.starts_with("via") && l.contains("x: 6200000");
+    copper(s).into_iter().filter(|l| !fence(l)).collect()
+}
+
+#[test]
+fn a_layer_change_the_pair_could_not_reach_side_by_side_is_kept_as_it_was_shown() {
+    let mut s = fenced();
+    s.pair_move(p(7.5, 20.0));
+    assert!(!live(&s).prop.reached, "the pair does not fit through the fence");
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "each track goes through on its own: {:?}", said(&s));
+    click(&mut s, 20.0, 24.0);
+    let want = shown(&live(&s).placed);
+    s.pair_finish();
+    assert_eq!(laid(&s), want, "the board gets the copper that was shown: {:?}", said(&s));
+}
+
+#[test]
+fn a_click_that_keeps_nothing_says_so() {
+    let mut s = fenced();
+    // Up to the fence, then on into it.
+    for _ in 0..3 {
+        click(&mut s, 7.5, 20.0);
+    }
+    assert!(!live(&s).prop.reached, "the pair does not fit through the fence");
+    assert!(s.opts.pair.refused.as_deref().is_some_and(|w| w.starts_with("no way on from here: ")), "{:?}", s.opts.pair.refused);
+}
+
+#[test]
+fn a_pair_the_board_does_not_take_stays_on_screen_with_the_reason() {
+    let mut s = started();
+    click(&mut s, 20.0, 24.0);
+    let shown = live(&s).pair().placed();
+    // The board changed under it: the pads it started on are off their nets.
+    for i in &mut s.session.project.boards[0].components[0].footprint.items {
+        i.net = None;
+        if let Kind::Pad(p) = &mut i.kind {
+            p.net = None;
+        }
+    }
+    s.pair_finish();
+    assert!(s.live_pair.is_some(), "a refused pair is not thrown away");
+    assert!(s.opts.pair.refused.as_deref().is_some_and(|w| w.starts_with("not kept: ")), "{:?}", s.opts.pair.refused);
+    assert!(copper(&s).is_empty(), "and nothing of it is on the board");
+    // It can be routed on.
+    s.tool = Tool::Select;
+    s.pair_sync();
+    assert!(s.tool == Tool::Pair && live(&s).pair().placed() == shown);
+}
+
+/// The tabs, the view panel and the number keys only make a layer the current one.
+#[test]
+fn a_layer_tab_takes_the_pair_along_and_says_why_when_it_cannot() {
+    let mut s = started();
+    s.pair_move(p(20.0, 20.0));
+    let tab = |s: &mut Shell, l: Layer| {
+        s.active_layer = s.layers.iter().position(|x| x.id == l).unwrap();
+        s.pair_sync();
+        s.layers[s.active_layer].id
+    };
+    assert_eq!(tab(&mut s, Layer::Copper(2)), Layer::Copper(2));
+    assert_eq!((live(&s).pair().layer(), live(&s).placed.pos.vias.len()), (Layer::Copper(2), 1), "{:?}", said(&s));
+    let plane = s.layers.iter().map(|l| l.id).find(|l| !matches!(l, Layer::Copper(_))).unwrap();
+    assert_eq!(tab(&mut s, plane), Layer::Copper(2), "back to the layer the pair is on");
+    assert!(s.opts.pair.refused.as_deref().is_some_and(|w| w.starts_with("no layer change: ")), "{:?}", s.opts.pair.refused);
+    // The reason goes with the next thing that works.
+    click(&mut s, 25.0, 20.0);
+    assert_eq!(s.opts.pair.refused, None);
+}
+
+/// With a plane as the current layer a pair starts on the nearest signal layer, and the plane's tab
+/// or a choice of it changes nothing and says why, for both ways a stack lists its planes.
+#[test]
+fn a_pair_keeps_off_internal_planes() {
+    for imported in [false, true] {
+        let mut s = shell();
+        let b = &mut s.session.project.boards[0];
+        if imported {
+            b.stack.layers.iter_mut().filter(|l| l.layer == Some(Layer::Copper(1))).for_each(|l| l.layer = Some(Layer::Plane(0)));
+        }
+        // The pads at J1 go right through the board.
+        let drill = coppercraft_model::pcb::Hole { diameter: 100_000, slot: None, plated: true };
+        for i in &mut b.components[0].footprint.items {
+            if let Kind::Pad(p) = &mut i.kind {
+                (p.layer, p.hole) = (Layer::MultiLayer, Some(drill.clone()));
+            }
+        }
+        let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+        super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+        let plane = if imported { Layer::Plane(0) } else { Layer::Copper(1) };
+        let tab = |s: &Shell| s.layers.iter().position(|l| l.id == plane).unwrap();
+        s.active_layer = tab(&s);
+        click(&mut s, 5.0, 20.25);
+        assert_eq!(live(&s).pair().layer(), Layer::Copper(0), "imported {imported}: {:?}", said(&s));
+        assert!(said(&s).contains("is an internal plane, which cannot be routed on: routing on Top Layer"), "imported {imported}: {:?}", said(&s));
+        s.pair_move(p(20.0, 24.0));
+        s.active_layer = tab(&s);
+        s.pair_sync();
+        assert_eq!((live(&s).pair().layer(), s.layers[s.active_layer].id), (Layer::Copper(0), Layer::Copper(0)), "imported {imported}");
+        let why = s.opts.pair.refused.clone().unwrap_or_default();
+        assert!(why.starts_with("no layer change: GND is an internal plane, which cannot be routed on: pick a signal layer"), "imported {imported}: {why}");
+    }
+}
+
+/// Another net's track laid where the pair was steered: finishing never puts the pair on it.
+#[test]
+fn a_track_laid_under_the_pair_is_not_shorted_when_it_is_finished() {
+    let mut s = started();
+    click(&mut s, 25.0, 20.0);
+    s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["15mm", "15mm"], ["15mm", "25mm"]], "width": "0.2mm", "net": "GND"})).unwrap();
+    s.pair_finish();
+    // The pair and the track are both left open at an end; nothing else may be wrong.
+    let mut left = coppercraft_drc::check(&s.session.project.boards[0]);
+    left.retain(|v| !matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna));
+    assert!(left.is_empty(), "{left:?}");
+}

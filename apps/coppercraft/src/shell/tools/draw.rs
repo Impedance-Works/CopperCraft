@@ -137,6 +137,7 @@ impl Shell {
             Tool::DiffPair { .. } => {
                 self.pair_tool_draw(p, xf, at);
             }
+            Tool::Pair => self.pair_draw(p, xf, at),
             Tool::Area { .. } => {
                 self.area_tool_draw(p, xf, at);
             }
@@ -225,7 +226,7 @@ impl Shell {
         if self.edit_tool_props(ui) {
             return;
         }
-        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+        if self.board_tool_props(ui) || self.pair_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
             return;
         }
         if self.tool == Tool::Select {

@@ -202,7 +202,7 @@ impl Shell {
             None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y, "inline": true})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y, "inline": true})),
             // Push Obstacles (Shift+R) also pushes other nets' copper aside while dragging.
-            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::super::live_route::MODES[self.opts.route_mode as usize % 4].1})),
+            None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::super::live_route::MODES[self.opts.route_mode as usize].1})),
         }
     }
 

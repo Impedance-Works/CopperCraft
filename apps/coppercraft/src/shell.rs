@@ -86,6 +86,9 @@ mod pause;
 mod plane_note;
 mod boardtools;
 mod pair_tools;
+mod live_pair;
+mod route_draw;
+mod pair_hud;
 mod tiles;
 mod layer_tabs;
 mod flat;
@@ -498,6 +501,8 @@ pub struct Shell {
     panel_dlg: panelize::PanelDlg,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
+    /// The differential pair in progress.
+    live_pair: Option<live_pair::LivePair>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
@@ -628,6 +633,7 @@ impl Shell {
             align: Default::default(),
             panel_dlg: Default::default(),
             live: None,
+            live_pair: None,
             rec: Default::default(),
             cmp: Default::default(),
             store: Default::default(),

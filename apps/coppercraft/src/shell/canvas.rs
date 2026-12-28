@@ -100,7 +100,7 @@ impl Shell {
         }
         doc.drawn = Some((rect, free.unwrap_or(rect)));
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
-        let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
+        let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. } | tools::Tool::Pair)
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         doc.navigate(&resp, !over_panel && !layer_wheel);
         self.cursor_mils = resp.hover_pos().map(|hover| doc.to_world(rect, hover));

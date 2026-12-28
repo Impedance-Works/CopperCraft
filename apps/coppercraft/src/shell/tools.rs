@@ -98,6 +98,8 @@ pub enum Tool {
     Dimension { points: Vec<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
     Edit(super::board_edit::Edit),
+    /// Interactive differential pair routing (shell/live_pair.rs).
+    Pair,
     /// Break Track, Drag Track End, Slice Tracks and Move Component: the first pick (shell/trackedit.rs).
     Track { op: super::trackedit::Op, from: Option<(Point, u64)> },
     /// Lasso Select: the corners clicked so far (shell/selmore.rs).
@@ -160,6 +162,8 @@ pub struct Opts {
     pub paused_layer: Option<u8>,
     /// Routing conflict mode, an index into live_route::MODES.
     pub route_mode: u8,
+    /// Sizes and choices for the next differential pairs.
+    pub pair: super::live_pair::Kept,
     /// Move Selection (M,S) is armed: the next drag moves objects without dragging their wires along.
     pub plain_move: bool,
     /// Move or Move Selection (M,M and M,S): 1 waits for the click that picks what to move, 2 carries it until the next click.
@@ -180,7 +184,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false, pick_list: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false, pick_list: None }
     }
 }
 
@@ -258,7 +262,8 @@ impl Tool {
             Tool::Pour { .. } => "Polygon Pour",
             Tool::Text => "String",
             Tool::Hole => "Hole",
-            Tool::DiffPair { .. } => "Interactive Differential Pair Routing",
+            Tool::DiffPair { .. } => "Auto Route Pair",
+            Tool::Pair => "Interactive Differential Pair Routing",
             Tool::Arrange { .. } => "Arrange Within Rectangle",
             Tool::Area { kind, .. } => kind.name(),
             Tool::Edit(e) => e.name(),
@@ -375,6 +380,7 @@ impl Shell {
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
+            Tool::Pair if self.live_pair.is_some() => self.pair_finish(),
             Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
             Tool::Tune(t) if t.start.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
             Tool::Plan(super::planning::PlanTool::Split { a: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Split { a: None }),
@@ -459,6 +465,7 @@ impl Shell {
         if self.edit_tool_click(raw, at, click, tol)
             || self.plan_click(raw, at, click)
             || self.board_tool_click(at, click)
+            || self.pair_click(raw, at, click, tol)
             || self.pair_tool_click(at, click, tol)
             || self.tune_click(at, click, tol)
             || self.area_tool_click(at, click)
@@ -493,7 +500,7 @@ impl Shell {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Pair | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
                     if self.toggle_part_text(raw, tol) {
@@ -655,8 +662,11 @@ impl Shell {
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);
-        if let (Some(raw), Tool::Route { .. }, false) = (raw, &self.tool, self.opts.paused) {
-            self.live_move(self.tool_point(raw, tol));
+        self.pair_sync();
+        if let (Some(raw), Tool::Route { .. } | Tool::Pair, false) = (raw, &self.tool, self.opts.paused) {
+            let at = self.tool_point(raw, tol);
+            self.live_move(at);
+            self.pair_move(at);
         }
         self.paste_ghost_sync();
         self.board_ghost_sync();
