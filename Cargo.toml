@@ -65,6 +65,10 @@ debug = false
 [profile.dev.package.solidcraft-viewport]
 opt-level = 3
 
+# The Home page's studio pictures are ray traced.
+[profile.dev.package.coppercraft-3d]
+opt-level = 3
+
 # Pours, and every other outline sum, run through these: unoptimised, a big board takes minutes.
 [profile.dev.package.coppercraft-pour]
 opt-level = 3
