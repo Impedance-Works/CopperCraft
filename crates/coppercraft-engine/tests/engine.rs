@@ -89,6 +89,7 @@ mod save_as;
 mod select;
 mod sharing;
 mod sheet_sync;
+mod silk_tidy;
 mod silkscreen_name;
 mod stale_export;
 mod stale_fills;
