@@ -13,16 +13,18 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// Place the designators of the parts in `only` afresh (else of every part whose designator was not
-/// placed by hand). Returns what moved and what found no spot.
-pub(super) fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
+/// placed by hand). Returns what moved, what found no spot, and warnings of text that lost its box.
+pub(super) fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>, Vec<String>) {
     let ids: Option<Vec<Id>> = only.map(|o| b.components.iter().filter(|c| o.iter().any(|x| x.eq_ignore_ascii_case(&c.designator))).map(|c| c.id).collect());
     let done = silk::tidy(b, silk::Ways { only: ids.as_deref(), comments: false, again: true, callouts: false }, || Id(0));
     let name = |part: usize| b.components[part].designator.clone();
     let moved = done.moved.iter().map(|(part, _, r)| json!({"designator": name(*part), "at": [to_mm(r.min.x), to_mm(r.min.y)]})).collect();
-    (moved, done.no_room.iter().map(|(part, _)| name(*part)).collect())
+    // Comments are never moved here, but `pcb.silk.tidy` can.
+    let lost = |t: &(usize, bool)| if t.1 { format!("{} has lost its callout: pcb.silk.tidy finds it a new place", silk::name(b, t)) } else { silk::adrift(&silk::name(b, t)) };
+    (moved, done.no_room.iter().map(|(part, _)| name(*part)).collect(), done.adrift.iter().map(lost).collect())
 }
 
-cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the best clear spot beside it, up to 3 mm out, reading along the part: level beside a wide one, upwards beside a tall one, and the other way where only that fits. Matching parts in a row or column have theirs on the same side. Designators keep off other parts, pads, holes, other silkscreen and the board edge, and off courtyards and routing where there is room. A designator in a callout box that still works stays there. `pcb.silk.tidy` also moves comments, and finds room elsewhere for text that has none here. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are; so are those placed by hand (`by_hand`), unless `designators` names them.", edits: true,
+cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the best clear spot beside it, up to 3 mm out, reading along the part: level beside a wide one, upwards beside a tall one, and the other way where only that fits. Matching parts in a row or column have theirs on the same side. Designators keep off other parts, pads, holes, other silkscreen and the board edge, and off courtyards and routing where there is room. A designator in a callout box that still works stays there. `pcb.silk.tidy` also moves comments, and finds room elsewhere for text that has none here. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are; so are those placed by hand (`by_hand`), unless `designators` names them. `warnings` lists text that lost its callout box and had to stay.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -35,9 +37,9 @@ cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move eac
             return Err(Error::Refused(format!("no component {x} on the board (update the PCB first)")));
         }
         let by_hand: Vec<String> = b.components.iter().filter(|c| a.designators.is_none() && part_text::by_hand(c, false)).map(|c| c.designator.clone()).collect();
-        let (moved, stuck) = tidy(b, a.designators.as_deref());
+        let (moved, stuck, warnings) = tidy(b, a.designators.as_deref());
         let crowded = silk::crowded(b);
-        Ok(json!({"moved": moved, "no_room": stuck, "by_hand": by_hand, "still_crowded": crowded}))
+        Ok(json!({"moved": moved, "no_room": stuck, "by_hand": by_hand, "still_crowded": crowded, "warnings": warnings}))
     });
 
 #[cfg(test)]

@@ -172,9 +172,11 @@ impl Shell {
         });
     }
 
-    /// Forget the texts on the move once they are there, or when the design changed under them.
-    pub(super) fn glide_keep(&mut self, ctx: &egui::Context, board: Option<usize>) {
+    /// Forget the texts on the move once they are there, or when the design changed under them or
+    /// their board is not drawn.
+    pub(super) fn glide_keep(&mut self, ctx: &egui::Context) {
         let Some(g) = &self.glide else { return };
+        let board = self.board_index().filter(|b| !self.plan.is_on(*b));
         let now = ctx.input(|i| i.time);
         if self.drag_view.is_some() || g.edits != self.session.edits || Some(g.board) != board || g.since.is_some_and(|s| now - s >= ALL) {
             self.glide = None;
@@ -228,14 +230,24 @@ mod tests {
         let ctx = egui::Context::default();
         let mut s = shell();
         s.tidy_texts("pcb.silk.tidy", 0);
-        s.glide_keep(&ctx, Some(0));
+        s.glide_keep(&ctx);
         assert!(s.glide.is_some());
         s.session.run("edit.undo", json!({})).unwrap();
-        s.glide_keep(&ctx, Some(0));
+        s.glide_keep(&ctx);
         assert!(s.glide.is_none());
         s.tidy_texts("pcb.silk.tidy", 0);
         s.tidy_texts("pcb.silk.tidy", 0);
         assert!(s.glide.is_none(), "a second run has nothing to show");
         assert_eq!(between(pt(0, 0), pt(mm(1.0), 0), 0.5), pt(mm(0.5), 0));
+    }
+
+    #[test]
+    fn planning_mode_which_does_not_draw_the_texts_ends_it() {
+        let mut s = shell();
+        s.tidy_texts("pcb.silk.tidy", 0);
+        assert!(s.glide.is_some());
+        s.dispatch("view.board_planning_mode");
+        s.glide_keep(&egui::Context::default());
+        assert!(s.glide.is_none());
     }
 }

@@ -322,3 +322,44 @@ fn a_second_run_changes_nothing_on_a_mess() {
         }
     });
 }
+
+/// Pads of `d` moved apart, so that it spans `span` across.
+fn widen(s: &mut Session, d: &str, span: f64) {
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == d).unwrap();
+    for i in &mut c.footprint.items {
+        if let Kind::Pad(p) = &mut i.kind {
+            p.at.x = p.at.x.signum() * (mm(span) - p.size.x) / 2;
+        }
+    }
+}
+
+/// A part with another inside it, as a shield has, is still in the way of all text but theirs.
+#[test]
+fn text_on_a_part_with_another_inside_it_is_found_and_moved() {
+    for inside in [false, true] {
+        let mut s = board(&[(20.0, 20.0), (if inside { 20.0 } else { 34.0 }, 20.0), (20.0, 30.0)], 0, false);
+        widen(&mut s, "R1", 10.0);
+        run(&mut s, "pcb.text.move", json!({"designator": "R3", "at": ["22mm", "19.6mm"]}));
+        let on = |s: &mut Session| {
+            let r = run(s, "design.check", json!({}));
+            r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "designators").unwrap().to_string().contains("R3 designator overlaps R1")
+        };
+        assert!(on(&mut s), "{inside}");
+        let r = run(&mut s, "pcb.silk.tidy", json!({"designators": ["R1", "R2", "R3"]}));
+        assert_eq!((&r["no_room"], on(&mut s)), (&json!([]), false), "{inside} {r}");
+    }
+}
+
+#[test]
+fn tidying_designators_says_which_text_lost_its_box() {
+    let mut s = board(&block(3, 3), 0, false);
+    run(&mut s, "pcb.silk.tidy", json!({}));
+    for n in 0..9 {
+        place(&mut s, &format!("R{}", n + 1), 6.0 + 12.0 * f64::from(n % 3), 6.0 + 12.0 * f64::from(n / 3));
+    }
+    run(&mut s, "pcb.component.set", json!({"board": 0, "designator": "R5", "locked": true}));
+    let was = designator(&s, "R5").0;
+    let r = run(&mut s, "pcb.designators.tidy", json!({"designators": ["R1"]}));
+    assert_eq!((designator(&s, "R5").0, r["warnings"].as_array().unwrap().len()), (was, 1), "{r}");
+    assert!(r["warnings"][0].as_str().unwrap().starts_with("R5 has lost its callout"), "{r}");
+}

@@ -115,6 +115,8 @@ pub(super) struct Space {
     /// Each part's body and courtyard; none for a part that has nothing to stand on the board, or
     /// one that stands round others, as a shield frame does.
     pub(super) bodies: Vec<Option<Hull>>,
+    /// The parts that stand round others, and those inside each. Only text of these may be in there.
+    frames: HashMap<usize, HashSet<usize>>,
     pub(super) courtyards: Vec<Hull>,
     pub(super) silk_gap: Coord,
     /// The texts put down, by number: side, box and part.
@@ -199,7 +201,7 @@ impl Space {
         let widest = |kind: RuleKind, key: &str, usual: Coord| of_kind(&b.rules, &kind).iter().filter_map(|r| r.length(key)).map(|l| l.0).max().unwrap_or(usual);
         let silk_gap = widest(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", 254_000) + 6_000;
         let mask_gap = widest(RuleKind::SilkToSolderMaskClearance, "MINSILKSCREENTOMASKGAP", 150_000);
-        let mut s = Space { sides: [side(), side()], outline: outline_ring(b), holes: vec![], bodies: vec![], courtyards: vec![], silk_gap, down: HashMap::new(), near: HashMap::new() };
+        let mut s = Space { sides: [side(), side()], outline: outline_ring(b), holes: vec![], bodies: vec![], frames: HashMap::new(), courtyards: vec![], silk_gap, down: HashMap::new(), near: HashMap::new() };
         let (layers, expansions) = (copper::layers(b), Expansions::of(b));
         for i in &b.items {
             s.item(i, None, FREE, &layers, &expansions, mask_gap);
@@ -340,26 +342,38 @@ impl Space {
         self.sides[side].bodies.insert(n, hull.bbox);
     }
 
-    /// Settle which parts are in the way: one with other parts inside it is a frame, not a body.
+    /// Put down the bodies. One with parts less than half its size inside it is a frame, which is in
+    /// the way of all but itself and the parts in it.
     fn frames(&mut self, b: &Board) {
         let area = |h: &Hull| h.bbox.width() as f64 * h.bbox.height() as f64;
-        let framed: Vec<bool> = (0..self.bodies.len())
-            .map(|n| {
-                let Some(h) = self.bodies[n] else { return false };
-                let side = usize::from(b.components[n].placement.mirror);
-                self.sides[side].bodies.any_candidate(h.bbox, |m, _| m != n && self.bodies[m].is_some_and(|o| area(&o) * 2.0 < area(&h) && h.holds(o.bbox.centre())))
-            })
-            .collect();
-        for (n, framed) in framed.into_iter().enumerate() {
-            let Some(body) = self.bodies[n] else { continue };
-            if framed {
-                self.bodies[n] = None;
-                continue;
+        for (n, h) in self.bodies.iter().enumerate().filter_map(|(n, h)| Some((n, (*h)?))) {
+            let side = usize::from(b.components[n].placement.mirror);
+            let (mut inside, mut frame) = (HashSet::from([n]), false);
+            self.sides[side].bodies.any_candidate(h.bbox, |m, _| {
+                if let Some(o) = self.bodies[m].filter(|o| m != n && area(o) < area(&h) && h.holds(o.bbox.centre())) {
+                    inside.insert(m);
+                    frame |= area(&o) * 2.0 < area(&h);
+                }
+                false
+            });
+            if frame {
+                self.frames.insert(n, inside);
             }
+        }
+        for n in 0..self.bodies.len() {
+            let Some(body) = self.bodies[n] else { continue };
             let side = usize::from(b.components[n].placement.mirror);
             self.put(side, Thing { hull: body, ring: None, half: 0, gap: BODY_GAP, part: n, what: What::Body });
             self.put(side, Thing { hull: self.courtyards[n], ring: None, half: 0, gap: 0, part: n, what: What::Courtyard });
+            if self.frames.contains_key(&n) {
+                self.bodies[n] = None;
+            }
         }
+    }
+
+    /// Whether `t` is a frame that all of `parts` are inside, so it is not in their way.
+    fn round(&self, t: &Thing, parts: &[usize]) -> bool {
+        matches!(t.what, What::Body | What::Courtyard) && self.frames.get(&t.part).is_some_and(|inside| parts.iter().all(|p| inside.contains(p)))
     }
 
     fn inside(&self, h: &Hull) -> bool {
@@ -370,7 +384,13 @@ impl Space {
     /// Whether text of part `me` can be read at `h`, whatever texts are there now. With `roomy` it
     /// also keeps out of other parts' courtyards and off routing.
     pub(super) fn open(&self, side: usize, h: &Hull, me: usize, roomy: bool) -> bool {
+        self.open_for(side, h, me, &[me], roomy)
+    }
+
+    /// The same for what belongs to all of `parts`.
+    fn open_for(&self, side: usize, h: &Hull, me: usize, parts: &[usize], roomy: bool) -> bool {
         self.free(side, h, 0, |t| match t.what {
+            _ if self.round(t, parts) => None,
             What::Courtyard => (roomy && t.part != me).then_some(t.gap),
             What::Route => roomy.then_some(t.gap),
             What::Ink if t.part == me && me != FREE => Some(BODY_GAP),
@@ -383,11 +403,17 @@ impl Space {
         self.apart(side, h, 0, me) && self.open(side, h, me, roomy)
     }
 
+    /// Whether a box for the texts of `parts` has room there.
+    pub(super) fn clear_box(&self, side: usize, h: &Hull, parts: &[usize], roomy: bool) -> bool {
+        self.apart(side, h, 0, FREE) && self.open_for(side, h, FREE, parts, roomy)
+    }
+
     /// Whether a line of half width `half` can be drawn there, to one of `mine`.
     pub(super) fn clear_line(&self, side: usize, h: &Hull, half: Coord, mine: usize) -> bool {
         self.apart(side, h, half, mine)
             && self.free(side, h, half, |t| match t.what {
                 What::Courtyard | What::Route => None,
+                _ if self.round(t, &[mine]) => None,
                 What::Ink if t.part == mine => Some(BODY_GAP),
                 _ => Some(t.gap),
             })
@@ -399,7 +425,7 @@ impl Space {
         let mut on = BTreeMap::new();
         s.grid.any_candidate(h.bbox, |i, _| {
             let t = &s.things[i];
-            let hides = t.what == What::Opening || t.what == What::Body && t.part != me;
+            let hides = t.what == What::Opening || t.what == What::Body && t.part != me && !self.round(t, &[me]);
             if hides && t.hull.distance(h) <= t.half as f64 {
                 *on.entry(t.part).or_insert(true) &= t.what == What::Opening;
             }

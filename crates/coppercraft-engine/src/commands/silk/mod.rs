@@ -59,7 +59,7 @@ pub(super) struct Done {
     callouts: Vec<(Vec<(usize, bool)>, Rect)>,
     pub(super) no_room: Vec<(usize, bool)>,
     /// Texts that may not be moved, and whose box is gone.
-    adrift: Vec<(usize, bool)>,
+    pub(super) adrift: Vec<(usize, bool)>,
     /// Texts that were fine where they are.
     clear: Vec<(usize, bool)>,
 }
@@ -160,6 +160,17 @@ fn groups(b: &Board, placer: &Placer, movable: &BTreeMap<usize, Vec<usize>>, stu
         tries.push(vec![first]);
     }
     tries
+}
+
+/// What a text is called in results.
+pub(super) fn name(b: &Board, &(part, comment): &(usize, bool)) -> String {
+    let d = &b.components[part].designator;
+    if comment { format!("{d} comment") } else { d.clone() }
+}
+
+/// What to say of a text by its name, when its box went away and it had to stay.
+pub(super) fn adrift(text: &str) -> String {
+    format!("{text} has lost its callout and may not be moved: unlock it, or name it in `designators`")
 }
 
 /// Passes over a board at most, for text that found no room in the one before.
@@ -346,7 +357,7 @@ cmd!(PCB_SILK_TIDY, "pcb.silk.tidy", "Tidy Silkscreen", "Move the designators an
         let done = tidy(&mut b, Ways { only: (!every).then_some(&only), comments: a.comments, again: false, callouts: a.callouts }, || s.project.new_id());
         *board_mut(s, a.board)? = b;
         let b = &s.project.boards[a.board];
-        let named = |&(part, comment): &(usize, bool)| { let d = &b.components[part].designator; if comment { format!("{d} comment") } else { d.clone() } };
+        let named = |t: &(usize, bool)| name(b, t);
         let at = |r: &Rect| json!([to_mm(r.min.x), to_mm(r.min.y)]);
         let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
         let summary = [
@@ -357,7 +368,7 @@ cmd!(PCB_SILK_TIDY, "pcb.silk.tidy", "Tidy Silkscreen", "Move the designators an
             count(locked.len(), "locked part left", "locked parts left"),
             count(done.no_room.len(), "text has no room", "texts have no room"),
         ];
-        let stays = done.adrift.iter().map(|t| format!("{} has lost its callout and may not be moved: unlock it, or name it in `designators`", named(t)));
+        let stays = done.adrift.iter().map(|t| adrift(&named(t)));
         let warnings: Vec<String> = done.no_room.iter().map(|t| format!("no clear spot for {}: move the parts apart, or place it by hand", named(t))).chain(stays).collect();
         Ok(json!({
             "summary": summary.into_iter().flatten().collect::<Vec<_>>().join(", "),

@@ -276,7 +276,7 @@ pub(super) fn find(space: &Space, parts: &[usize], mine: &[usize], labels: &[Lab
             let outer = if boxed { edge.inflate(half) } else { *all };
             for step in 1..=reach / mm(0.5) {
                 for spot in spots(about, pt(outer.width(), outer.height()), step * mm(0.5)) {
-                    if !space.clear(side, &Hull::rect(spot), super::space::FREE, roomy) {
+                    if !space.clear_box(side, &Hull::rect(spot), parts, roomy) {
                         continue;
                     }
                     let d = spot.min - outer.min;
