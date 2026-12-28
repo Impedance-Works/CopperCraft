@@ -381,7 +381,12 @@ pub(super) fn same_edge(a: &Edge, b: &Edge) -> bool {
         (Edge::Line { a, b }, Edge::Line { a: c, b: d }) => near(*a, *c) && near(*b, *d) || near(*a, *d) && near(*b, *c),
         (Edge::Arc { arc: a }, Edge::Arc { arc: b }) => {
             let ends = near(a.start_point(), b.start_point()) && near(a.end_point(), b.end_point()) || near(a.start_point(), b.end_point()) && near(a.end_point(), b.start_point());
-            near(a.centre, b.centre) && (a.radius - b.radius).abs() <= 10 && (a.is_circle() && b.is_circle() || ends && near(a.mid_point(), b.mid_point()))
+            // Three points are an arc. The centre worked out from them is far off for a shallow one.
+            match (a.is_circle(), b.is_circle()) {
+                (true, true) => near(a.centre, b.centre) && (a.radius - b.radius).abs() <= 10,
+                (false, false) => ends && near(a.mid_point(), b.mid_point()),
+                _ => false,
+            }
         }
         _ => false,
     }
@@ -469,4 +474,28 @@ fn rectangle(edges: &[Edge]) -> Option<[Point; 2]> {
 pub(super) fn footprint_name(root: Ref, name: &str) -> String {
     let last = |n: &str| n.rsplit_once(':').map_or(n, |(_, n)| n).to_string();
     root.find_all("footprint").map(|f| f.word(0).into_owned()).find(|n| last(n) == name).unwrap_or_else(|| sanitize(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An arc is the same one when it is read again from the three points it was written with.
+    #[test]
+    fn a_shallow_arc_is_known_again() {
+        let mut far = 0;
+        for i in 0..200 {
+            let k = f64::from(i);
+            let point = |name: &str, x: f64, y: f64| node(name).num((x * 1e6).round() / 1e6).num((y * 1e6).round() / 1e6);
+            let n = node("gr_arc").child(point("start", 100.0, 50.0 + k * 0.0137)).child(point("mid", 101.0 + k * 0.0011, 50.05 + k * 0.0073)).child(point("end", 102.0 + k * 0.0023, 50.0));
+            let [Edge::Arc { arc }] = crate::project::graphic::board_edges(&n)[..] else { panic!("one arc") };
+            let moved = Edge::Arc { arc: coppercraft_model::geom::Arc { centre: Point { x: arc.centre.x + 500_000, y: arc.centre.y + 250_000 }, ..arc } };
+            let again = crate::project::graphic::board_edges(&crate::pcb::edge_node(&moved, 50_000, "n"));
+            assert!(same_edge(&moved, &again[0]), "{moved:?} {again:?}");
+            if let (Edge::Arc { arc: a }, Edge::Arc { arc: b }) = (&moved, &again[0]) {
+                far += usize::from(!near(a.centre, b.centre));
+            }
+        }
+        assert!(far > 0, "no centre moved, so this shows nothing");
+    }
 }

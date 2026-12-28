@@ -221,7 +221,8 @@ fn texts_of_turned_parts_that_are_not_centred() {
                 let font = "(thickness 0.15)\n\t\t\t\t)\n";
                 let text = small::board().replace("\n\t\t\t\t(justify mirror)", "\n\t\t\t\t(justify XX mirror)");
                 let text = text.replace(&format!("\t{font}\t\t\t)"), &format!("\t{font}\t\t\t\t(justify {just})\n\t\t\t)")).replace("XX", just);
-                let text = text.replace("(layer \"F.SilkS\")\n\t\t\t(uuid", &format!("(layer \"F.SilkS\"){lock}\n\t\t\t(uuid"));
+                // Of the texts only: KiCad opens no file with a line that is unlocked.
+                let text: String = text.split_inclusive("\n\t\t)").map(|n| if n.contains("(effects") { n.replace("(layer \"F.SilkS\")", &format!("(layer \"F.SilkS\"){lock}")) } else { n.into() }).collect();
                 assert_eq!(text.matches(&format!("(justify {just}")).count(), 8 + usize::from(just.starts_with("left")));
                 std::fs::write(&board, text).unwrap();
                 c.p = import_project(&c.from).unwrap().project;
@@ -494,6 +495,19 @@ fn the_outline() {
     let ring = [pt(104, -112), pt(106, -112), pt(106, -114)].map(|p| pt(p.x * 1_000_000, p.y * 1_000_000));
     c.board().cutouts.push((0..3).map(|i| Edge::Line { a: ring[i], b: ring[(i + 1) % 3] }).collect());
     c.check(&[], 3, &[]);
+
+    // An opening with a side that is all but straight: its centre is far away, and not the same to
+    // the nanometre when it is worked out again.
+    let on = |kind: &str, mid: &str, n: u32| format!("({kind} (start 104 112) {mid} (end 106.000001 112.000002) (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\") (uuid \"{}\"))\n\t", uid(n));
+    let mut c = Case::with("(gr_line", &format!("{}{}(gr_line", on("gr_arc", "(mid 105.000003 111.990001)", 191), on("gr_line", "", 192)));
+    for e in c.board().cutouts.iter_mut().flatten() {
+        match e {
+            Edge::Line { a, b } => [a, b].into_iter().for_each(|p| *p = *p + pt(500_000, 250_000)),
+            Edge::Arc { arc } => arc.centre = arc.centre + pt(500_000, 250_000),
+        }
+    }
+    let (_, text) = c.saved();
+    assert!(text.contains("(start 104.5 111.75)") && !text.contains("(start 104 112)"), "{text}");
 }
 
 /// What the KiCad file cannot hold is told of, and never dropped without a word.

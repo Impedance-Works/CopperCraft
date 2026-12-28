@@ -198,7 +198,8 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
         if *what == "nothing" {
             assert!(s.changed.is_empty() && s.unwritten.is_empty(), "{name}: {:?} {:?}", s.changed, s.unwritten);
         }
-        if WRITTEN.contains(what) && !s.unwritten.is_empty() {
+        // A zone we read as lines is drawn anew when they change, and then leaves its KiCad group.
+        if WRITTEN.contains(what) && s.unwritten.iter().any(|u| u.object != "unions") {
             t.broken.push(format!("{name}: {what}"));
         }
         t.unwritten += s.unwritten.len();
