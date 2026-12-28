@@ -21,24 +21,7 @@ const DOC_PNGS: [(&str, &[u8]); 9] = [
     ("import", include_bytes!("../../assets/doctypes/png/import.png")),
 ];
 
-/// The document icon for a file name or bare extension: `USB.ccpcb` or `ccpcb` gives "pcb".
-/// A board that is a panel (it has embedded board arrays) should use "panel" instead.
-pub fn doc_type(file: &str) -> &'static str {
-    let ext = file.rsplit('.').next().unwrap_or(file).to_ascii_lowercase();
-    match ext.as_str() {
-        "ccprj" => "project",
-        "ccsch" => "schematic",
-        "ccpcb" => "pcb",
-        "ccpanel" => "panel",
-        "ccoutjob" | "outjob" => "outjob",
-        "ccrules" => "rules",
-        "ccsheet" => "sheet",
-        "cclib" => "library",
-        _ => "import",
-    }
-}
-
-/// Paints document icon `name` (see [`doc_type`]) filling `r`; 16 x 16 points is the usual size.
+/// Paints document icon `name` (a name in `DOC_PNGS`) filling `r`; 16 x 16 points is the usual size.
 pub fn doc(p: &Painter, r: Rect, name: &str) {
     use std::cell::RefCell;
     thread_local!(static TEX: RefCell<HashMap<&'static str, egui::TextureHandle>> = RefCell::new(HashMap::new()));

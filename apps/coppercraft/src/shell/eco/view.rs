@@ -6,7 +6,7 @@ use super::{Act, Eco, Fix};
 use crate::shell::dialog::{Mark, Part, Popup, Size, button, chip, filter_field, main_button, mark};
 use egui::{Align, Align2, Color32, FontId, Label, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use solidcraft_theme::Tokens;
-pub(in crate::shell) use crate::shell::fonts::{bold, bold_font};
+pub(in crate::shell) use crate::shell::fonts::{bold, bold_font, bound};
 
 const TEXT: f32 = 13.0;
 const ROW: f32 = 28.0;

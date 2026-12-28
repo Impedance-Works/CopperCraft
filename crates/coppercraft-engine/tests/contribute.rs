@@ -346,6 +346,19 @@ fn a_part_or_footprint_of_someone_else_is_never_replaced() {
 }
 
 #[test]
+fn a_model_that_the_library_misses_is_not_filled_by_another_part() {
+    let mut w = World::new("gap");
+    w.s.add_project_part(private_part(&w.root));
+    // In a file of its own in that folder; the pin is on parts.cclib.
+    let gap = Part { model3d: "models/zz-2.step".into(), ..builtin("TEAM-GAP") };
+    cclib::save(&w.work.join("gap.cclib"), &[gap]).unwrap();
+    w.others(&["gap.cclib"]);
+    w.send(&["ZZ-SENSOR"]).unwrap();
+    assert_eq!(sh(&w.bare, &["ls-tree", "-r", "--name-only", "main"]), "gap.cclib\nmodels/ZZ-2-2.step\nparts.cclib");
+    assert!(sh(&w.bare, &["cat-file", "blob", "main:parts.cclib"]).contains("\"models/ZZ-2-2.step\""));
+}
+
+#[test]
 fn others_may_have_added_parts_since_the_last_fetch() {
     let mut w = World::new("moved");
     let p = private_part(&w.root);
