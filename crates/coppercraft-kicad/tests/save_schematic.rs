@@ -13,7 +13,7 @@ use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::save_into;
 use coppercraft_model::Project;
 use coppercraft_model::geom::{Point, mm, pt};
-use coppercraft_model::sch::{Kind, Shape};
+use coppercraft_model::sch::{Kind, PortIo, Shape};
 use nets::{apart, kicad_nets, our_nets};
 use sheets::{Edited, edited, find, part, project, put, take};
 
@@ -215,5 +215,42 @@ fn kicad_finds_the_nets_that_are_here() {
     assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
     let ours = our_nets(&e.now);
     assert_eq!(apart(&kicad_nets(&cli, &dir.join("new/p.kicad_sch"), &dir.join("out.net")), &ours), (vec![], vec![]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_thing_that_looks_another_way_changes_alone() {
+    let dir = temp_dir("sch-look");
+    let from = project(&dir.join("old"));
+    let label = |k: &Kind| matches!(k, Kind::NetLabel(l) if l.text == "ALONE");
+    let edits: [(&str, fn(&mut Kind) -> bool); 11] = [
+        ("label renamed", |k| if let Kind::NetLabel(l) = k { l.text == "ALONE" && { l.text = "OTHER".into(); true } } else { false }),
+        ("label larger", |k| if let Kind::NetLabel(l) = k { l.text == "ALONE" && { l.size = mm(2.54); true } } else { false }),
+        ("label turned", |k| if let Kind::NetLabel(l) = k { l.text == "ALONE" && { l.angle = 90.0; true } } else { false }),
+        ("port renamed", |k| if let Kind::Port(p) = k { p.name == "EVERY" && { p.name = "ALL".into(); true } } else { false }),
+        ("port an output", |k| if let Kind::Port(p) = k { p.name == "EVERY" && { p.io = PortIo::Output; true } } else { false }),
+        ("text", |k| if let Kind::Text(t) = k { t.text = "two \"lines\"\nof it".into(); true } else { false }),
+        ("text larger and turned", |k| if let Kind::Text(t) = k { (t.size, t.angle) = (mm(3.0), 90.0); true } else { false }),
+        ("text box", |k| if let Kind::TextFrame(t) = k { (t.text, t.b.x) = ("more".into(), t.b.x + mm(5.0)); true } else { false }),
+        ("line width", |k| if let Kind::Shape(Shape::Polyline { width, .. }) = k { *width = mm(0.5); true } else { false }),
+        ("rectangle size", |k| if let Kind::Shape(Shape::Rect { b, .. }) = k { b.x += mm(2.0); true } else { false }),
+        ("circle size", |k| if let Kind::Shape(Shape::Ellipse { radius, .. }) = k { *radius = pt(mm(4.0), mm(4.0)); true } else { false }),
+    ];
+    for (sheet, file) in FILES.into_iter().enumerate() {
+        for (what, change) in edits {
+            let e = edited(&from, &dir.join("new"), |p| assert!(p.sheets[sheet].items.iter_mut().any(|i| change(&mut i.kind)), "{what}")).unwrap_or_else(|e| panic!("{what}: {e}"));
+            check(&format!("{what} on {file}"), &e, file, 1, 1);
+        }
+        // KiCad has a line for each piece of a wire.
+        let e = edited(&from, &dir.join("new"), |p| {
+            let at = find(p, sheet, label);
+            let Kind::NetLabel(l) = &at.kind else { unreachable!() };
+            let at = l.at;
+            let Kind::Wire { points, .. } = &mut find(p, sheet, |k| matches!(k, Kind::Wire { points, .. } if points.contains(&at))).kind else { unreachable!() };
+            let end = *points.last().unwrap();
+            points.push(end + pt(0, mm(5.08)));
+        }).unwrap();
+        check(&format!("wire with a corner on {file}"), &e, file, 0, 1);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
