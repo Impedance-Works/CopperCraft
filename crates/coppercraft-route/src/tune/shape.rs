@@ -169,11 +169,25 @@ impl Stroke {
 
 /// `k` bumps of height `h` over a length of `run`, drawn one way.
 #[derive(Clone, Copy)]
-pub(super) struct Bumps {
+pub(super) struct Bumps<'a> {
     pub bend: Bend,
     pub k: usize,
     pub h: f64,
     pub run: f64,
+    /// The most each bump can stand out where there is not room for all of them alike; one of 0
+    /// is left out.
+    pub caps: &'a [f64],
+}
+
+impl Bumps<'_> {
+    /// Bumps of one height.
+    pub fn even(bend: Bend, k: usize, h: f64, run: f64) -> Bumps<'static> {
+        Bumps { bend, k, h, run, caps: &[] }
+    }
+
+    fn height(&self, i: usize) -> f64 {
+        self.caps.get(i).map_or(self.h, |c| c.min(self.h))
+    }
 }
 
 /// Where a path of bumps goes: on the lane `off` to the left of the pattern's middle, which is
@@ -201,17 +215,19 @@ pub(super) struct Pattern {
     pub d: f64,
     /// Accordion bumps go to both sides in turn.
     pub both: bool,
+    /// The smallest radius an arc may have on the inner track.
+    pub least: f64,
 }
 
 impl Pattern {
     pub fn new(opts: &TuneOptions, w: f64, d: f64) -> Pattern {
         let u = (opts.spacing.map_or(3.0 * w, |g| g as f64) + w + d).round();
-        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d, both: false }
+        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d, both: false, least: 0.75 * w }
     }
 
     /// The corner radius for a bump `h` high, or how far 45 degrees cuts back each side. An
-    /// arc is never under three quarters of a track width, on the inner track of a pair either:
-    /// tighter than that, 45 degrees is as smooth.
+    /// arc is never under three quarters of a track width, on the inner track of a pair either
+    /// (tighter than that, 45 degrees is as smooth), but where old copper had tighter ones.
     fn size(&self, bend: Bend, h: f64) -> f64 {
         let saw = self.style == Style::Sawtooth;
         let half = if saw { f64::MAX } else { h / 2.0 };
@@ -219,7 +235,7 @@ impl Pattern {
             Corners::Square => 0.0,
             Corners::Rounded => {
                 let most = self.u / if saw { 4.0 } else { 2.0 };
-                (most.min(half) * bend.fit).max(0.75 * self.w + self.d / 2.0).min(self.u / 2.0).round()
+                (most.min(half) * bend.fit).max(self.least + self.d / 2.0).min(self.u / 2.0).round()
             }
             // At its largest the top of a bump is half of a regular octagon.
             Corners::Lines => (0.293 * self.u * bend.fit).max(self.w / 2.0 + 0.3 * self.d).min(0.293 * self.u).min(half),
@@ -229,7 +245,7 @@ impl Pattern {
     /// The middle of the bumps with sharp corners, from (0, 0) to (run, 0). A bump too low for
     /// two quarter arcs of radius `r` in each leg gets sloping legs instead.
     fn outline(&self, b: Bumps, r: f64) -> Vec<P> {
-        let (h, u) = (b.h, self.u);
+        let u = self.u;
         // A leg at `x` from one height to the other.
         let leg = |x: f64, from: f64, to: f64| {
             let h = (to - from).abs();
@@ -241,22 +257,24 @@ impl Pattern {
             };
             [(x - lean, from), (x + lean, to)]
         };
-        let bump = |x: f64, y: f64| [leg(x, 0.0, h), leg(y, h, 0.0)].concat();
+        let bump = |x: f64, y: f64, h: f64| if h > 0.0 { [leg(x, 0.0, h), leg(y, h, 0.0)].concat() } else { vec![] };
         match self.style {
             Style::Accordion if self.both => {
-                let height = |i: usize| if i == 0 || i > b.k { 0.0 } else if i % 2 == 1 { h } else { -h };
-                (0..=b.k).flat_map(|i| leg(i as f64 * u, height(i), height(i + 1))).collect()
+                let height = |i: usize| if i == 0 || i > b.k { 0.0 } else if i % 2 == 1 { b.height(i - 1) } else { -b.height(i - 1) };
+                (0..=b.k).filter(|&i| height(i) != height(i + 1)).flat_map(|i| leg(i as f64 * u, height(i), height(i + 1))).collect()
             }
-            Style::Accordion => (0..b.k).flat_map(|i| bump(2.0 * i as f64 * u, (2 * i + 1) as f64 * u)).collect(),
-            Style::Trombone => bump(0.0, b.run),
-            Style::Sawtooth => std::iter::once((0.0, 0.0)).chain((0..b.k).flat_map(|i| [((2 * i + 1) as f64 * u, h), ((2 * i + 2) as f64 * u, 0.0)])).collect(),
+            Style::Accordion => (0..b.k).flat_map(|i| bump(2.0 * i as f64 * u, (2 * i + 1) as f64 * u, b.height(i))).collect(),
+            Style::Trombone => bump(0.0, b.run, b.height(0)),
+            Style::Sawtooth => std::iter::once((0.0, 0.0)).chain((0..b.k).filter(|&i| b.height(i) > 0.0).flat_map(|i| [(2.0 * i as f64 * u, 0.0), ((2 * i + 1) as f64 * u, b.height(i)), ((2 * i + 2) as f64 * u, 0.0)])).collect(),
         }
     }
 
     /// The bumps with their corners cut, `off` to the left of their middle, with a pitch of
     /// straight track before and after. `None` where the inner track of a pair has no room.
     fn draw(&self, b: Bumps, side: f64, off: f64) -> Option<Vec<Stroke>> {
-        let size = self.size(b.bend, b.h);
+        // Straight cuts take no more than half of the lowest leg.
+        let low = if b.bend.corners == Corners::Lines { (0..b.k).map(|i| b.height(i)).filter(|h| *h > 0.0).fold(b.h, f64::min) } else { b.h };
+        let size = self.size(b.bend, low);
         let mut c = vec![(-self.u, 0.0)];
         c.extend(self.outline(b, size).into_iter().map(|(x, y)| (x, side * y)));
         c.push((b.run + self.u, 0.0));
@@ -288,7 +306,7 @@ impl Pattern {
 
     /// How many bumps of full height add `need`, up to `most`.
     pub fn count(&self, bend: Bend, need: f64, run: f64, most: usize) -> Option<usize> {
-        (1..=most).find(|&k| self.gain(Bumps { bend, k, h: self.amp, run: self.style.run(k, self.u, run) }) >= need)
+        (1..=most).find(|&k| self.gain(Bumps::even(bend, k, self.amp, self.style.run(k, self.u, run))) >= need)
     }
 
     /// Whether two bumps `b` look better than one twice as high: they still turn a full quarter.

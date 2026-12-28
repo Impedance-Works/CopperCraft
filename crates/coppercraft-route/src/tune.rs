@@ -1,20 +1,23 @@
 //! Length tuning: lengthen a net with meanders (bumps to one side) in its free straight tracks,
 //! keeping the clearance rules, until it reaches a target length.
 
+mod clear;
 mod fit;
+mod old;
 pub mod pattern;
+mod redraw;
 mod shape;
 
 pub use fit::tune_fitted;
 pub use shape::{Corners, Path, Piece};
 
-use crate::index::{Field, Index, Ob};
+use crate::index::{Index, Ob};
+use clear::{Planned, apart, bumps_of, clear};
 use coppercraft_drc::net_length;
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, NetId};
-use coppercraft_model::rules::ObjectKind;
 use serde::Serialize;
 use shape::{Bend, Bumps, CHORD, Frame, Pattern, Place, length, solve};
 
@@ -243,47 +246,6 @@ fn straight(s: &Seg, p: &Piece) -> bool {
     matches!(p, Piece::Line(a, b) if !off_line(s, *a) && !off_line(s, *b))
 }
 
-/// How much nearer to other copper whole nanometres may bring a piece than the track it replaces
-/// was. With [`CHORD`] that is a tenth of what the rule check lets pass.
-const ROUNDING: Coord = 10;
-
-/// The bumps of `path` as lines with their width, arcs as chords.
-fn bumps_of<'a>(s: &'a Seg, path: &'a [Piece]) -> impl Iterator<Item = Planned> + 'a {
-    path.iter().filter(move |p| !straight(s, p)).flat_map(move |p| {
-        p.chords(CHORD).windows(2).map(|w| (s.layer, w[0], w[1], s.width)).collect::<Vec<_>>()
-    })
-}
-
-/// A bump already chosen for another stretch: its layer, ends and width.
-type Planned = (usize, Point, Point, Coord);
-
-/// The bumps of `path` keep the clearance from those already planned (which the index, made from
-/// the board as it was, does not have; on one net the DRC would say nothing if they touched).
-fn apart(board: &Board, ix: &Index, s: &Seg, net: NetId, path: &[Piece], planned: &[Planned]) -> bool {
-    let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
-    let gap = ix.world.clearance(&info, &info).max(1) as f64;
-    bumps_of(s, path).all(|(_, a, b, width)| {
-        let new = Shape::capsule(a, b, width);
-        planned.iter().filter(|q| q.0 == s.layer).all(|&(_, c, d, w)| distance(&new, &Shape::capsule(c, d, w)).0 >= gap)
-    })
-}
-
-/// The path keeps clear of everything but its own net (and the track `skip`, which moves too).
-/// Its bumps (the parts off the track's line) keep clear of the net's own copper too, and whatever
-/// touched the track still touches what is left of the straight line.
-fn clear(board: &Board, ix: &Index, s: &Seg, net: NetId, skip: Option<usize>, path: &[Piece]) -> bool {
-    let info = ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None);
-    let moving = |o: &Ob| skip.is_some() && o.src == skip;
-    let field = || Field::new(ix, s.layer, s.width - 2 * ROUNDING, &info, Some(net), &moving, &[]);
-    let f = field();
-    let mine = own(s, net);
-    let mut bumps = field();
-    bumps.own = Some(&mine);
-    path.iter().all(|p| if let Piece::Line(a, b) = p && straight(s, p) { f.clear(*a, *b) } else { true })
-        && bumps_of(s, path).all(|(_, a, b, _)| bumps.clear(a, b))
-        && touching(ix, s, net).all(|o| path.iter().any(|p| matches!(p, Piece::Line(a, b) if straight(s, p) && distance(&Shape::capsule(*a, *b, s.width), &o.shape).0 < 0.5)))
-}
-
 /// The part of `lo..hi` along track `s` that bumps started at `start` can have, as they stay
 /// between the joints of it and of its `partner`; and those joints.
 fn stretch(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, NetId)>, (lo, hi): (f64, f64), start: f64) -> ((f64, f64), Vec<Joint>) {
@@ -363,8 +325,8 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
         // Bumps that reach the target land on it, all of them a little lower.
         let bumps = |k: usize| {
             let run = style.run(k, u, span);
-            let h = if want.is_some_and(|n| k >= n) { solve(need, amp, |h| pattern.gain(Bumps { bend, k, h, run })) } else { amp };
-            Bumps { bend, k, h, run }
+            let h = if want.is_some_and(|n| k >= n) { solve(need, amp, |h| pattern.gain(Bumps::even(bend, k, h, run))) } else { amp };
+            Bumps::even(bend, k, h, run)
         };
         let most = match want {
             Some(1) if fit > 1 && pattern.pairs_up(bumps(2)) => 2,
@@ -516,8 +478,8 @@ struct Slot<'a> {
 }
 
 impl Slot<'_> {
-    fn bumps(&self, bend: Bend, k: usize, h: f64) -> Bumps {
-        Bumps { bend, k, h, run: self.pattern.style.run(k, self.pattern.u, self.usable) }
+    fn bumps(&self, bend: Bend, k: usize, h: f64) -> Bumps<'static> {
+        Bumps::even(bend, k, h, self.pattern.style.run(k, self.pattern.u, self.usable))
     }
 
     /// The bumps from `x0` along the stretch, in its middle when none.

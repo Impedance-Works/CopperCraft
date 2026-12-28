@@ -424,8 +424,9 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.tuning.match_target {"id": 40}` fits it again. A change with no room is refused and changes nothing. `pcb.tuning.delete {"id": 40}` puts the straight track
    back; `pcb.tuning.convert {"id": 40}` leaves plain tracks. Do not move, cut, delete or reroute one of its tracks on its
    own: the copper stays as you left it, but the pattern becomes plain tracks (`tuning_patterns` in that result says so).
-   Patterns of an Altium or KiCad board come in with it (`manual`) and work the same, but those that go round a bend cannot
-   be drawn again yet, and one that no longer fits its copper is plain tracks (`warnings` of the import says so). Once
+   Patterns of an Altium or KiCad board come in with it (`manual`) and work the same: round a bend, each straight
+   part gets bumps, but `from`/`to` cannot move those. One that came in short of its target keeps its length until you change its `target`,
+   `amplitude` or `space` (`short` says what is missing). One that no longer fits its copper is plain tracks (`warnings` of the import says so). Once
    changed here, a pattern goes back into the Altium file as plain tracks with the same copper; `export.kicad` always writes plain tracks.
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
