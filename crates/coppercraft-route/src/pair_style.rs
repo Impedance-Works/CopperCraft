@@ -37,13 +37,19 @@ impl InteractivePair {
     }
     /// The width and gap from here on; None takes the rules' on each layer.
     pub fn set_size(&mut self, width: Option<Coord>, gap: Option<Coord>) -> Result<(), String> {
-        let least = self.min_gap(self.st.run.layer);
-        if let Some(g) = gap.filter(|g| *g < least) {
-            return Err(format!("a gap of {}mm is below the {}mm clearance between the two nets of {} (use a wider gap, or change the clearance rule)", g as f64 / 1e6, least as f64 / 1e6, self.pair.name));
-        }
+        self.allows(gap)?;
         (self.opts.width, self.opts.gap) = (width, gap);
         self.restyle();
         Ok(())
+    }
+
+    /// Refuse a gap the rules do not let the two tracks have here.
+    pub(crate) fn allows(&self, gap: Option<Coord>) -> Result<(), String> {
+        let least = self.min_gap(self.st.run.layer);
+        match gap.filter(|g| *g < least) {
+            Some(g) => Err(format!("a gap of {}mm is below the {}mm clearance between the two nets of {} (use a wider gap, or change the clearance rule)", g as f64 / 1e6, least as f64 / 1e6, self.pair.name)),
+            None => Ok(()),
+        }
     }
 
     /// The width, gap and arc radius a run on `layer` starts with now.

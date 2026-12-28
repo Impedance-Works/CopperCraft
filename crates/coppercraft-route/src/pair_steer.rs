@@ -4,7 +4,7 @@
 use crate::index::{Field, Key, Ob, Wall};
 use crate::live_pair::{Goal, Head, InteractivePair, LeadKey, Run};
 use crate::pair_lead::{Lane, Lead, leads};
-use crate::pair_ends::{ends_at, mid};
+use crate::pair_ends::mid;
 use crate::pair_path::joined;
 use crate::pair_shape::{along, flat, half_pitch, turns, unit};
 use crate::search::{self, Piece};
@@ -47,9 +47,8 @@ struct Way<'a> {
 
 impl InteractivePair {
     pub(crate) fn goal(&self, p: Point) -> Goal {
-        let layer = self.st.run.layer;
-        match ends_at(&self.own, p, Some(layer), false) {
-            Some((ends, _)) if ends != self.st.run.ends && !self.started_on(ends) => Goal::Ends(ends),
+        match self.lands_at(p) {
+            Some(ends) if ends != self.st.run.ends && !self.started_on(ends) => Goal::Ends(ends),
             _ => Goal::At(p),
         }
     }

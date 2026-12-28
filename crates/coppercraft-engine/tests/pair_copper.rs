@@ -136,3 +136,23 @@ fn copper_is_refused_with_real_stops() {
     let e = steer(&mut session(), json!({"copper": {"pos": {"tracks": []}}}), json!(["U1"])).unwrap_err();
     assert!(e.contains("copper"), "{e}");
 }
+
+/// A size the rules do not allow is laid as asked, and the result names the rule.
+#[test]
+fn a_size_off_the_rules_is_named() {
+    let mut s = session();
+    let r = steer(&mut s, json!({"via_size": "0.5mm/0.3mm"}), json!([["12mm", "10mm"], "via:bottom", ["16mm", "10mm"]])).unwrap();
+    assert!(wrong(&s).contains_key("AnnularRing"));
+    let warnings = r["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("MinimumAnnularRing")), "{warnings:?}");
+    let r = steer(&mut session(), json!({}), json!([["12mm", "10mm"]])).unwrap();
+    assert_eq!(r["warnings"], json!([]));
+}
+
+/// A start gap below the clearance is refused as the same stop is, not made wider without a word.
+#[test]
+fn a_gap_below_the_clearance_is_refused_at_the_start_too() {
+    let stop = steer(&mut session(), json!({}), json!(["gap:0.01mm", ["12mm", "10mm"]])).unwrap_err();
+    let start = steer(&mut session(), json!({"gap": "0.01mm"}), json!([["12mm", "10mm"]])).unwrap_err();
+    assert!(start.contains("0.01mm") && start == stop, "{start}\n{stop}");
+}

@@ -373,12 +373,13 @@ A project imported by an older version keeps the pin's own name: import it again
    the other end and `"back"` takes the last corner or layer change back. The vias go where the pair is on its way to
    the point before them. Settings hold from the stop they stand at: `"width:0.2mm"`, `"gap:0.15mm"` (`"width:rule"`
    goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
-   `"mode:hug_push"` (also walkaround, shove, stop, ignore), `"ground_vias:on"`. Check `impedance` against `target`,
+   `"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`), `"ground_vias:on"`. `warnings` names the sizes you asked for that a rule does not allow. Check `impedance` against `target`,
    `mismatch` against `tolerance` and `apart` against `apart_limit` in the result. To stop half way, end on a point: the
    result's `ends` say where the two tracks are, and `"from": [x, y]` at one of them carries on later, also after
    saving. A stop that cannot be reached is refused with what is in the way (`"partial": true` keeps what fits): put a
    point before it, add a via, or use another mode. When a corner turns out to be a dead end the pair goes on from
-   up to three corners before it, so that corner is missing from the result. A pair whose sides are swapped at
+   up to three corners before it, so that corner is missing from the result. Before the pair stays on the board it is checked there with all it pushed: a
+   clearance, a short or an open end refuses it, names the objects and changes nothing. A pair whose sides are swapped at
    the far end changes sides at a pair of vias.
    To have the pair routed for you on one layer, `pcb.route.auto_route.pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with

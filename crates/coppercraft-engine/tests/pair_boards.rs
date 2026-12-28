@@ -376,7 +376,9 @@ fn chosen(mut all: Vec<Job>, count: usize) -> Vec<Job> {
 
 #[test]
 fn real_boards_route_their_pairs_again() {
-    let Some(list) = setting("BOARDS") else { return };
+    let Some(list) = setting("BOARDS") else {
+        return coppercraft_skips::skip("real_boards_route_their_pairs_again", "a list of boards in pair_boards.txt");
+    };
     let threads = setting("THREADS").and_then(|n| n.parse().ok()).unwrap_or(4);
     for part in list.split(':') {
         let (path, count) = part.rsplit_once('=').map_or((part, usize::MAX), |(p, n)| (p, n.parse().unwrap()));

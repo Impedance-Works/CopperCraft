@@ -78,6 +78,9 @@ pub struct PairProposal {
     pub reached: bool,
     /// Where the centreline ends.
     pub end: Point,
+    /// Where the two tracks start, positive first.
+    pub starts: [Point; 2],
+    pub start_layer: Layer,
     /// Where the two tracks end, positive first, without the head.
     pub ends: [Point; 2],
     /// It ends on copper of the pair: there is nothing more to route.
@@ -274,7 +277,9 @@ impl InteractivePair {
         }
         let layer = on.or(want).unwrap_or(0);
         crate::signal(board, r.ix.world.layers[layer])?;
-        Ok(InteractivePair::on(board, r, pair, ends, layer, opts))
+        let p = InteractivePair::on(board, r, pair, ends, layer, opts);
+        p.allows(p.opts.gap)?;
+        Ok(p)
     }
 
     fn on(board: &Board, mut r: InteractiveRoute, pair: Pair, ends: [Point; 2], layer: usize, opts: SteerOptions) -> InteractivePair {
@@ -371,6 +376,10 @@ impl InteractivePair {
     /// The pair ends on copper of its own: there is nothing more to route.
     pub fn finished(&self) -> bool {
         self.st.done
+    }
+    /// Where the two tracks finish, positive first, when the pair is taken to its pad, via or open end at `p`.
+    pub fn lands_at(&self, p: Point) -> Option<[Point; 2]> {
+        ends_at(&self.own, p, Some(self.st.run.layer), false).map(|(ends, _)| ends)
     }
     /// The centreline's clicked end, where the head starts.
     pub fn anchor(&self) -> Point {
@@ -536,7 +545,8 @@ impl InteractivePair {
         pos.moved = moved.list.into_iter().map(|(_, m)| m).collect();
         let ground = (!self.st.ground.is_empty()).then(|| Proposal { net: self.ground_net(), vias: self.st.ground.clone(), ..blank(self.pair.pos) });
         let numbers = self.numbers([&pos, &neg]);
-        PairProposal { pos, neg, ground, blocked: head.blocked.clone(), reached: head.reached, end: head.end, ends: self.ends(), finished: self.st.done, layer: self.layer(), apart, numbers }
+        let first = self.st.runs.first().unwrap_or(&head.run);
+        PairProposal { starts: first.ends, start_layer: self.r.ix.world.layers[first.layer], pos, neg, ground, blocked: head.blocked.clone(), reached: head.reached, end: head.end, ends: self.ends(), finished: self.st.done, layer: self.layer(), apart, numbers }
     }
 
     /// Finish with what was clicked, without the head.

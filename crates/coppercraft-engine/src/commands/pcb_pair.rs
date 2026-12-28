@@ -174,6 +174,22 @@ fn end_pad(b: &pcb::Board, r: &InteractivePair, name: &str) -> Result<Point> {
     Ok(at)
 }
 
+/// The two pads at the end of the way: one for each track, and next to each other.
+fn end_pads(b: &pcb::Board, r: &InteractivePair, pads: &[String; 2]) -> Result<Point> {
+    let [p, q] = pads;
+    let (at, other) = (end_pad(b, r, p)?, end_pad(b, r, q)?);
+    let name = |net: pcb::NetId| b.net_name(net).unwrap_or("?").to_string();
+    let (net, second) = (board_pad(b, p)?.2, board_pad(b, q)?.2);
+    if net == second {
+        return Err(Error::Refused(format!("{p} and {q} are both on {}: give one pad on {} and one on {}", net.map(name).unwrap_or_default(), name(r.pair().pos), name(r.pair().neg))));
+    }
+    let want = if net == Some(r.pair().pos) { [at, other] } else { [other, at] };
+    if r.lands_at(at) != Some(want) {
+        return Err(Error::Refused(format!("pair {} cannot finish on {p} and {q} together: another pad of the pair is nearer to {p}. Name {p} alone to finish on it and that one", r.pair().name)));
+    }
+    Ok(at)
+}
+
 /// Take the pair through the stops. With `partial` a stop it cannot reach is left where it got to
 /// and the next one tried from there; what was in the way of the first such stop is returned.
 fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Option<Vec<String>>> {
@@ -181,7 +197,7 @@ fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Option<
     for (i, t) in a.to_points.iter().enumerate() {
         let (what, at) = match t {
             Stop::At(p) => (mm(p.pt()), p.pt()),
-            Stop::Pads([p, _]) => (p.clone(), end_pad(b, r, p)?),
+            Stop::Pads(pads) => (pads.join(" and "), end_pads(b, r, pads)?),
             Stop::Name(n) if n == "flip" => {
                 r.flip_corner();
                 continue;
@@ -243,18 +259,41 @@ fn steer(s: &mut Session, a: Steer) -> Result<Value> {
     let mut r = InteractivePair::start(b, &start_of(b, &a)?, l, opts).map_err(Error::Refused)?;
     let stuck = through(b, &mut r, &a)?;
     let pair = r.pair().clone();
-    lay(s, a.board, &pair, &r.commit(), stuck)
+    let ignores = a.mode == Some(Mode::Ignore) || a.to_points.iter().any(|t| matches!(t, Stop::Name(n) if n == "mode:ignore"));
+    lay(s, a.board, &pair, &r.commit(), stuck, ignores)
 }
 
-/// Put the steered pair on the board. `stuck`: what was in the way of the first stop it could not
-/// reach.
-fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &PairProposal, stuck: Option<Vec<String>>) -> Result<Value> {
+/// What the pair, on `b` now, crosses or is too near to, which only `ignores` lets it be.
+fn gate(b: &pcb::Board, pair: &coppercraft_route::Pair, seen: &coppercraft_route::Checked, new: &[Id], ignores: bool) -> Result<Vec<String>> {
+    let refuse = |what: &str| Err(Error::Refused(format!("pair {} was not laid, and nothing has changed: {what}. Put a point before that place to go another way, or move what is in the way", pair.name)));
+    if let Some(open) = &seen.open {
+        return refuse(open);
+    }
+    match seen.faults.as_slice() {
+        [] => Ok(vec![]),
+        faults if ignores => {
+            let other = |v: &coppercraft_drc::Violation| {
+                let by: Vec<_> = v.items.iter().filter(|i| !matches!(i, coppercraft_drc::ItemRef::Item(id) if new.contains(id))).cloned().collect();
+                if by.is_empty() { vec![v.message.clone()] } else { blocked(b, &by) }
+            };
+            let mut seen = std::collections::HashSet::new();
+            Ok(faults.iter().flat_map(other).filter(|n| seen.insert(n.clone())).collect())
+        }
+        faults => refuse(&faults.iter().take(3).map(|v| v.message.as_str()).collect::<Vec<_>>().join("; ")),
+    }
+}
+
+/// Put the steered pair on the board, unless what it would be there is wrong. `stuck`: what was in
+/// the way of the first stop it could not reach. `ignores`: it may cross other copper.
+fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &PairProposal, stuck: Option<Vec<String>>, ignores: bool) -> Result<Value> {
     let parts = || [Some(&out.pos), Some(&out.neg), out.ground.as_ref()].into_iter().flatten();
     let ids: Vec<Id> = (0..out.ids_needed()).map(|_| s.project.new_id()).collect();
     let refill = s.refill_pours;
     let b = board_mut(s, board)?;
     let was = b.clone();
     let new = out.apply(b, &mut ids.into_iter());
+    let seen = coppercraft_route::check_pair(&was, b, pair, out, &new);
+    let crossed = gate(b, pair, &seen, &new, ignores)?;
     let pours = repour_crossed(b, &was, refill)?;
     let nets = [pair.pos, pair.neg].map(|n| b.net_name(n).unwrap_or("?").to_string());
     let n = out.numbers;
@@ -265,7 +304,8 @@ fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &Pair
         "nets": nets,
         "reached": stuck.is_none(),
         "finished": out.finished,
-        "blocked": stuck.unwrap_or_default(),
+        "blocked": stuck.unwrap_or_default().into_iter().chain(crossed).collect::<Vec<_>>(),
+        "warnings": seen.sizes,
         "ends": out.ends.map(|p| [p.x, p.y]),
         "layer": layer_name(b, out.layer),
         "width": n.width,
@@ -285,7 +325,7 @@ fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &Pair
     }))
 }
 
-cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) the way a person steers it with the mouse: both tracks go together from `from` to each of `to_points` in turn, at the width and gap the pair's rule or impedance profile gives on each layer. `from` is a pad (\"J1.2\"), both pads, a part (\"J1\"), or a point [x, y] on a pad, a via or the end of an unfinished pair, so a pair stopped half way can be carried on. A stop is a point (a corner), a pad or part to finish on, \"via\" to drop two vias together and carry on one layer down (\"via:bottom\" names the layer), \"flip\" to put the bend at the other end, or \"back\" to take the last corner or layer change back. The vias go where the pair is on its way to the point before them. A setting may also be a stop and holds from there on: \"width:0.2mm\", \"gap:0.15mm\", \"via_size:0.45mm/0.2mm\", \"via_spacing:0.6mm\", \"gather:1mm\" (how far from the pads the two tracks come together), \"mode:shove\", \"corner:arc45\", \"ground_vias:on\"; the same names set them from the start. `mode` is walkaround, shove, hug_push (around things, pushing only where there is no way around), stop or ignore. With `partial` a stop that cannot be reached is taken as far as it goes, and the next tried from there, instead of refused. The result has both lengths, the mismatch, the impedance against its target, how far the two run apart at pads and vias, and `ends`, where to carry on from. Without `to_points`, but with `to`, it routes from part to part by itself, as pcb.route.auto_route.pair does.", edits: true,
+cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) the way a person steers it with the mouse: both tracks go together from `from` to each of `to_points` in turn, at the width and gap the pair's rule or impedance profile gives on each layer. `from` is a pad (\"J1.2\"), both pads, a part (\"J1\"), or a point [x, y] on a pad, a via or the end of an unfinished pair, so a pair stopped half way can be carried on. A stop is a point (a corner), a pad or part to finish on, \"via\" to drop two vias together and carry on one layer down (\"via:bottom\" names the layer), \"flip\" to put the bend at the other end, or \"back\" to take the last corner or layer change back. The vias go where the pair is on its way to the point before them. A setting may also be a stop and holds from there on: \"width:0.2mm\", \"gap:0.15mm\", \"via_size:0.45mm/0.2mm\", \"via_spacing:0.6mm\", \"gather:1mm\" (how far from the pads the two tracks come together), \"mode:shove\", \"corner:arc45\", \"ground_vias:on\"; the same names set them from the start. `mode` is walkaround, shove, hug_push (around things, pushing only where there is no way around), stop or ignore (straight over other copper, which `blocked` then names). With `partial` a stop that cannot be reached is taken as far as it goes, and the next tried from there, instead of refused. The result has both lengths, the mismatch, the impedance against its target, how far the two run apart at pads and vias, `ends`, where to carry on from, and in `warnings` the sizes asked for that a rule does not allow. Before it stays, the whole pair and all it pushed are checked against the board: a clearance, a short or an open end refuses it and changes nothing. Without `to_points`, but with `to`, it routes from part to part by itself, as pcb.route.auto_route.pair does.", edits: true,
     example: json!({"board": 0, "from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"], "pair": "D", "mode": "walkaround"}),
     run: |s, v| {
         if v.get("to_points").is_none() && v.get("to").is_some() {
@@ -461,3 +501,34 @@ cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential P
             }
         }
     });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer, Net, NetId, Pad, PadShape};
+
+    /// Whatever the router took for free, the last check sees the board as it is.
+    #[test]
+    fn a_pair_that_crosses_something_is_not_laid() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+        let b = &mut s.project.boards[0];
+        b.nets = ["D+", "D-", "GND"].map(|n| Net { name: n.into() }).into();
+        let p = |x: f64, y: f64| pt(mm(x), mm(y));
+        let mut add = |id: u64, net: u32, kind: Kind| b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(NetId(net)), kind }.into());
+        for (id, net, x, y) in [(901, 0, 3.0, 10.4), (902, 1, 3.0, 9.6), (903, 0, 27.0, 10.4), (904, 1, 27.0, 9.6)] {
+            add(id, net, Kind::Pad(Pad { name: "1".into(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.6), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) }));
+        }
+        let mut r = InteractivePair::start(&s.project.boards[0], &PairStart::At(p(3.0, 10.4)), None, SteerOptions::default()).unwrap();
+        r.aim(p(27.0, 10.4));
+        assert!(r.fix() && r.finished());
+        let (pair, out) = (r.pair().clone(), r.commit());
+        assert!(lay(&mut s.clone(), 0, &pair, &out, None, false).is_ok());
+        s.project.boards[0].items.push(pcb::Item { id: Id(905), origin: None, net: Some(NetId(2)), kind: Kind::Track { layer: Layer::Copper(0), a: p(15.0, 5.0), b: p(15.0, 15.0), width: mm(0.2) } }.into());
+        let e = lay(&mut s.clone(), 0, &pair, &out, None, false).unwrap_err().to_string();
+        assert!(e.contains("was not laid") && e.contains("net GND") && e.contains("net D"), "{e}");
+        let r = lay(&mut s, 0, &pair, &out, None, true).unwrap();
+        assert_eq!(r["blocked"], json!(["track 905 (GND)"]));
+    }
+}

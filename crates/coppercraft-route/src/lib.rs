@@ -8,6 +8,7 @@
 //! [`InteractiveRoute::commit`] glosses the result and returns the [`Changes`] to apply.
 //! Units are integer nanometres, Y up.
 
+mod gate;
 mod holes;
 mod index;
 mod join;
@@ -30,6 +31,8 @@ mod tune;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
 mod pair_grid_tests;
 #[cfg(test)]
 mod pair_tests;
@@ -39,6 +42,7 @@ mod pair_via_tests;
 mod pair_work_tests;
 
 pub use coppercraft_drc::ItemRef;
+pub use gate::{Checked, check_pair};
 pub use join::{Tie, Ties, join_duplicates};
 pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
 pub use pairck::pair_geometry;
