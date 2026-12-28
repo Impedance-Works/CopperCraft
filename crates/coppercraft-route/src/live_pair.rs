@@ -6,7 +6,7 @@
 
 use crate::pair::{coupled_gap, limits, max_uncoupled, profile_of, rules_with};
 use crate::pair_lead::Lead;
-use crate::pair_ends::{OwnEnd, ends_at, mid, net_at, own_ends, pad_net};
+use crate::pair_ends::{Miss, OwnEnd, ends_at, layer_title, mid, net_at, own_ends, pad_net};
 use crate::pair_steer::{CLICK, MOVE};
 use crate::search::Piece;
 use crate::{ArcSeg, Corner, InteractiveRoute, ItemRef, Mode, NewVia, Options, Pair, PairEnd, PairRules, Proposal, Pushed, Seg, Start, pairs};
@@ -172,11 +172,6 @@ pub(crate) enum Goal {
     Ends([Point; 2]),
 }
 
-/// The name of the pad at an end.
-fn pair_pad(o: &OwnEnd) -> &str {
-    o.part.as_deref().unwrap_or("a pad")
-}
-
 /// What [`coppercraft_drc::net_length`] reads of `net`: its copper, its pads and the stack.
 fn only_net(board: &Board, net: NetId) -> Board {
     let on_it = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net)) || i.net == Some(net);
@@ -256,8 +251,7 @@ impl InteractivePair {
                 if let (Some(x), Some(y)) = (a.layer, b.layer)
                     && x != y
                 {
-                    let on = |l: usize| r.ix.world.layers[l].word();
-                    return Err(format!("{} is on {} and {} on {}, and a pair starts on one layer: bring one of them to the other's layer with a track and a via (pcb.route.interactive), then start the pair at that via", pair_pad(&a), on(x), pair_pad(&b), on(y)));
+                    return Err(Miss::Split(a, b).say(&r, &pair));
                 }
                 (pair, [a.at, b.at], a.layer.or(b.layer))
             }
@@ -266,14 +260,14 @@ impl InteractivePair {
                 let name = board.net_name(net).unwrap_or("?");
                 let pair = all.into_iter().find(|x| x.pos == net || x.neg == net).ok_or_else(|| format!("net {name} is not part of a differential pair (name the two nets like USB_P and USB_N, or make the pair in the Differential Pairs Editor)"))?;
                 let own = own_ends(board, &r, &pair);
-                let (ends, on) = ends_at(&own, *p, want, true).ok_or_else(|| format!("no pad, via or open track end of both nets of pair {} here", pair.name))?;
+                let (ends, on) = ends_at(&own, *p, want, true).map_err(|m| m.say(&r, &pair))?;
                 (pair, ends, on)
             }
         };
         if let (Some(w), Some(o)) = (want, on)
             && w != o
         {
-            return Err(format!("the start is on {}, not {} (start on that layer, and change layer with a pair of vias)", r.ix.world.layers[o].word(), r.ix.world.layers[w].word()));
+            return Err(format!("the start is on {}, not {} (start on that layer, and change layer with a pair of vias)", layer_title(&r, o), layer_title(&r, w)));
         }
         let layer = on.or(want).unwrap_or(0);
         crate::signal(board, r.ix.world.layers[layer])?;
@@ -381,7 +375,7 @@ impl InteractivePair {
     }
     /// Where the two tracks finish, positive first, when the pair is taken to its pad, via or open end at `p`.
     pub fn lands_at(&self, p: Point) -> Option<[Point; 2]> {
-        ends_at(&self.own, p, Some(self.st.run.layer), false).map(|(ends, _)| ends)
+        ends_at(&self.own, p, Some(self.st.run.layer), false).ok().map(|(ends, _)| ends)
     }
     /// The centreline's clicked end, where the head starts.
     pub fn anchor(&self) -> Point {

@@ -4,12 +4,13 @@
 //! and the search runs again. So a wrong plan costs time, never a wrong track.
 
 use crate::live_pair::{InteractivePair, State};
-use crate::pair_ends::{ends_at, mid};
+use crate::pair_ends::{ends_at, layer_title, mid};
 use crate::pair_lead::COMPASS;
 use crate::pair_map::{FREE, FULL, Map, TIGHT};
 use crate::pair_steer::NEAR;
 use crate::search::corner_paths;
 use crate::Corner;
+use coppercraft_drc::names;
 use coppercraft_geom::{Coord, Point};
 use coppercraft_model::pcb::Layer;
 use std::cmp::Reverse;
@@ -250,8 +251,7 @@ impl InteractivePair {
         if self.st.done {
             return Err("the pair is finished: start again to route more".into());
         }
-        let nothing = || format!("no pads, vias or open ends of both nets of pair {} there", self.pair.name);
-        let (ends, last) = ends_at(&self.own, to, None, false).ok_or_else(nothing)?;
+        let (ends, last) = ends_at(&self.own, to, None, false).map_err(|m| m.say(&self.r, &self.pair))?;
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
         let from = if self.st.run.centre.is_empty() { mid(now) } else { self.st.end };
         let spread = |e: [Point; 2]| e[0].distance(e[1]) / 2.0 + 200_000.0;
@@ -267,7 +267,7 @@ impl InteractivePair {
             let way = match s.way() {
                 Ok(way) => way,
                 Err((at, l)) => {
-                    let on = self.r.ix.world.layers[l].word();
+                    let on = layer_title(&self.r, l);
                     why.get_or_insert_with(|| format!("there is no room for it beyond ({:.2}, {:.2}) mm on {on}", at.x as f64 / 1e6, at.y as f64 / 1e6));
                     break;
                 }
@@ -293,7 +293,7 @@ impl InteractivePair {
                 return Ok(done.into_iter().map(|d| d.0).collect());
             };
             if at.distance(mid(ends)) < nearest {
-                (nearest, why) = (at.distance(mid(ends)), Some(format!("it got to {:.1} mm from them on {}: {e}", at.distance(mid(ends)) / 1e6, self.layer().word())));
+                (nearest, why) = (at.distance(mid(ends)), Some(format!("it got to {:.1} mm from them on {}: {e}", at.distance(mid(ends)) / 1e6, layer_title(&self.r, self.st.run.layer))));
             }
             s.learn(&way, k.checked_sub(1).map_or(0, |k| hops[k].1), hops[k], at);
             if self.r.ix.used.get() - work > WORK {
@@ -318,8 +318,8 @@ impl InteractivePair {
             return self.switch_to(to).map(|_| ()).map_err(|e| (at, e));
         }
         if last && !head.finished && !self.head.lands || !last && !head.reached && head.end.distance(at) > THERE {
-            let by: Vec<String> = head.blocked.iter().take(3).map(|k| format!("{k:?}")).collect();
-            return Err((head.end, by.join(", ")));
+            let by: Vec<String> = head.blocked.iter().take(3).map(|k| names::describe(&self.r.board, k)).collect();
+            return Err((head.end, if by.is_empty() { "the two tracks do not fit there".into() } else { format!("blocked by {}", by.join("; ")) }));
         }
         self.fix();
         Ok(())

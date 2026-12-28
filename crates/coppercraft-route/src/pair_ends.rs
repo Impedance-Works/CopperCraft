@@ -2,6 +2,7 @@
 //! See [`crate::live_pair`].
 
 use crate::index::Ob;
+use crate::pair_steer::NEAR;
 use crate::{InteractiveRoute, ItemRef, Pair};
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect, pt};
@@ -10,6 +11,8 @@ use std::collections::HashSet;
 
 /// A click this near the pair's copper counts as on it.
 const BESIDE: Coord = 300_000;
+/// Two ends further apart than this, not on one part, are not the ends of one pair.
+const FAR: f64 = 10_000_000.0;
 
 /// A place on the pair's own copper where it can start or finish.
 #[derive(Debug, Clone)]
@@ -105,18 +108,61 @@ pub(crate) fn own_ends(board: &Board, r: &InteractiveRoute, pair: &Pair) -> Vec<
     out
 }
 
+/// Why a place is no start or finish for both tracks.
+#[derive(Debug)]
+pub(crate) enum Miss {
+    /// Nothing of the pair is there, or nothing of its other net anywhere.
+    Nothing,
+    /// The other net's end is beside it, but on another layer.
+    Split(OwnEnd, OwnEnd),
+    /// The nearest end of the other net is somewhere else on the board.
+    Far(OwnEnd, OwnEnd),
+}
+
+impl Miss {
+    /// In words, with what to do.
+    pub fn say(&self, r: &InteractiveRoute, pair: &Pair) -> String {
+        let name = |o: &OwnEnd| o.part.clone().unwrap_or_else(|| {
+            let net = r.board.net_name(if o.side == 0 { pair.pos } else { pair.neg }).unwrap_or("?");
+            format!("the {} of {net} at ({:.2}, {:.2}) mm", ["pad", "via", "track end"][usize::from(o.kind.min(2))], o.at.x as f64 / 1e6, o.at.y as f64 / 1e6)
+        });
+        let on = |o: &OwnEnd| o.layer.map_or_else(|| "every layer".into(), |l| layer_title(r, l));
+        match self {
+            Miss::Nothing => format!("no pad, via or open track end of both nets of pair {} here", pair.name),
+            Miss::Split(a, b) => format!("{} is on {} and {} on {}, and a pair starts and ends on one layer: bring one of them to the other's layer with a track and a via (pcb.route.interactive), then use that via", name(a), on(a), name(b), on(b)),
+            Miss::Far(a, b) => format!("{} has no end of the pair's other net beside it: the nearest is {}, {:.1} mm away. Bring that net there with a track of its own first (pcb.route.interactive), or use a place where both nets are", name(a), name(b), a.at.distance(b.at) / 1e6),
+        }
+    }
+}
+
+/// A layer as a person knows it.
+pub(crate) fn layer_title(r: &InteractiveRoute, l: usize) -> String {
+    r.ix.world.layers[l].title(r.board.stack.copper_count().max(2))
+}
+
 /// The two ends of the pair at `p`: what is there, and the nearest of the other net, the same kind
 /// first. A click `loose`ly on an unfinished track counts as its end.
-pub(crate) fn ends_at(own: &[OwnEnd], p: Point, layer: Option<usize>, loose: bool) -> Option<([Point; 2], Option<usize>)> {
+pub(crate) fn ends_at(own: &[OwnEnd], p: Point, layer: Option<usize>, loose: bool) -> Result<([Point; 2], Option<usize>), Miss> {
     let shares = |a: Option<usize>, b: Option<usize>| a.is_none() || b.is_none() || a == b;
     let here = own.iter().filter(|o| shares(o.layer, layer));
     let at = |o: &&OwnEnd| o.at.distance(p);
     let hit = here.clone().filter(|o| at(o) <= o.reach.max(100_000.0)).min_by(|a, b| a.kind.min(1).cmp(&b.kind.min(1)).then(at(a).total_cmp(&at(b))));
-    let hit = hit.or_else(|| here.filter(|o| loose && o.kind == 2).min_by(|a, b| at(a).total_cmp(&at(b))))?;
+    let hit = hit.or_else(|| here.filter(|o| loose && o.kind == 2).min_by(|a, b| at(a).total_cmp(&at(b)))).ok_or(Miss::Nothing)?;
     let on = hit.layer.or(layer);
     let part = |o: &OwnEnd| o.part.as_deref().and_then(|r| r.rsplit_once('.')).map(|r| r.0.to_string());
-    let far = |o: &&OwnEnd| o.at.distance(hit.at) + if o.kind == hit.kind { 0.0 } else { 1e6 } + if part(o) == part(hit) { 0.0 } else { 1e6 };
-    let other = own.iter().filter(|o| o.side != hit.side && shares(o.layer, on)).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+    let away = |o: &OwnEnd| o.at.distance(hit.at);
+    let far = |o: &&OwnEnd| away(o) + if o.kind == hit.kind { 0.0 } else { 1e6 } + if part(o) == part(hit) { 0.0 } else { 1e6 };
+    let others = || own.iter().filter(|o| o.side != hit.side);
+    let nearest = others().min_by(|a, b| far(a).total_cmp(&far(b))).ok_or(Miss::Nothing)?;
+    let split = || Miss::Split(hit.clone(), nearest.clone());
+    let other = others().filter(|o| shares(o.layer, on)).min_by(|a, b| far(a).total_cmp(&far(b))).ok_or_else(split)?;
+    // Never half a pair across the board to where the other half is.
+    if !shares(nearest.layer, on) && away(other) > 2.0 * away(nearest) + NEAR as f64 {
+        return Err(split());
+    }
+    if away(other) > FAR && (part(hit).is_none() || part(other) != part(hit)) {
+        return Err(Miss::Far(hit.clone(), other.clone()));
+    }
     let ends = if hit.side == 0 { [hit.at, other.at] } else { [other.at, hit.at] };
-    Some((ends, hit.layer.or(other.layer)))
+    Ok((ends, hit.layer.or(other.layer)))
 }

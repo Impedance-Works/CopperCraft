@@ -1,7 +1,7 @@
 //! Ways a steered pair (pcb.route.diff_pair) could leave wrong copper behind, each of them once
 //! found on a board: DRC has to find nothing after them, or the command has to refuse.
 
-use super::diff_pair::{corner_session, routed, session};
+use super::diff_pair::{corner_session, session};
 use coppercraft_engine::Session;
 use coppercraft_model::geom::mm;
 use coppercraft_model::pcb::{Kind, Layer};
@@ -95,19 +95,31 @@ fn a_leg_straight_on_is_checked_against_the_pairs_own_tracks() {
     none(vec![clean("own", s, json!({"mode": "hug_push", "corner": "arc90", "partial": true}), json!([[mm(27.28), mm(1.1)], "via", [mm(11.89), mm(12.1)], "via", [mm(23.65), mm(16.58)], [mm(21.8), mm(16.01)]]))]);
 }
 
-/// D- starts on the other layer: it stays open, and the result says finished.
+/// D- starts on the other layer: refused with the reason, whatever names the start, and never D+
+/// alone across the board to where D- is on its layer.
 #[test]
-fn a_start_on_two_layers_is_not_called_finished() {
+fn a_start_on_two_layers_is_refused() {
+    for from in [json!("J1"), json!("J1.2"), json!([mm(4.0), mm(9.75)]), json!(["J1.2", "J1.3"])] {
+        let mut s = session();
+        let j1 = s.project.boards[0].components.iter_mut().find(|c| c.designator == "J1").unwrap();
+        for i in &mut j1.footprint.items {
+            if let Kind::Pad(q) = &mut i.kind && q.name == "3" {
+                q.layer = Layer::Copper(1);
+            }
+        }
+        let e = steer(&mut s, json!({"from": from, "partial": true}), json!([["15mm", "10mm"], "U1"])).unwrap_err();
+        assert!(e.contains("J1.2 is on Top Layer and J1.3 on Bottom Layer"), "{from}: {e}");
+    }
+}
+
+/// D- has no pad at J1 at all: the pair does not start as D+ alone.
+#[test]
+fn a_start_with_one_net_only_is_refused() {
     let mut s = session();
     let j1 = s.project.boards[0].components.iter_mut().find(|c| c.designator == "J1").unwrap();
-    for i in &mut j1.footprint.items {
-        if let Kind::Pad(q) = &mut i.kind && q.name == "3" {
-            q.layer = Layer::Copper(1);
-        }
-    }
-    if let Ok(r) = steer(&mut s, json!({}), json!(["U1"])) {
-        assert!(r["finished"] != json!(true) || routed(&s, "D+") && routed(&s, "D-"), "finished {} with D- open", r["finished"]);
-    }
+    j1.footprint.items.retain(|i| !matches!(&i.kind, Kind::Pad(q) if q.name == "3"));
+    let e = steer(&mut s, json!({"from": "J1.2", "partial": true}), json!([["15mm", "10mm"]])).unwrap_err();
+    assert!(e.contains("J1.2") && e.contains("the nearest is U1.3"), "{e}");
 }
 
 /// the second pad of a stop is not looked at.
