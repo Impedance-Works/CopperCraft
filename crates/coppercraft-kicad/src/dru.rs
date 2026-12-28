@@ -61,7 +61,7 @@ fn len(r: &Rule, key: &str) -> Option<f64> {
 }
 
 /// The `(constraint ...)` clauses a rule maps to, or None when its kind has no equivalent.
-fn constraints(r: &Rule) -> Option<Vec<String>> {
+fn constraints(r: &Rule, b: &Board) -> Option<Vec<String>> {
     let c = |name: &str, parts: &[(&str, Option<f64>)]| {
         let inner: Vec<String> = parts.iter().filter_map(|(k, v)| v.map(|v| format!("({k} {v}mm)"))).collect();
         (!inner.is_empty()).then(|| format!("(constraint {name} {})", inner.join(" ")))
@@ -74,7 +74,7 @@ fn constraints(r: &Rule) -> Option<Vec<String>> {
             c("hole_size", &[("min", len(r, "MINHOLEWIDTH")), ("max", len(r, "MAXHOLEWIDTH"))]),
         ],
         RuleKind::HoleSize => vec![c("hole_size", &[("min", len(r, "MINLIMIT")), ("max", len(r, "MAXLIMIT"))])],
-        RuleKind::MinimumAnnularRing => vec![c("annular_width", &[("min", len(r, "MINIMUMRING"))])],
+        RuleKind::MinimumAnnularRing => vec![c("annular_width", &[("min", r.length("MINIMUMRING").map(|l| mm(crate::pro::ring_limit(b, l.0))))])],
         RuleKind::HoleToHoleClearance => vec![c("hole_to_hole", &[("min", len(r, "GAP"))])],
         RuleKind::SilkToSilkClearance => vec![c("silk_clearance", &[("min", len(r, "SILKTOSILKCLEARANCE"))])],
         RuleKind::BoardOutlineClearance => vec![c("edge_clearance", &[("min", len(r, "GAP"))])],
@@ -102,7 +102,7 @@ pub fn build(b: &Board, names: &HashMap<String, String>) -> Dru {
             continue;
         }
         let name = if r.name().is_empty() { kind.name().to_string() } else { r.name().to_string() };
-        let Some(cs) = constraints(r) else {
+        let Some(cs) = constraints(r, b) else {
             unmapped.push(format!("{name} ({}): no KiCad rule of this kind", kind.name()));
             continue;
         };
