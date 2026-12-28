@@ -32,6 +32,7 @@ pub(crate) fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
         b.arrays.iter_mut().for_each(|a| f(&mut a.id));
         b.tables.iter_mut().for_each(|t| f(&mut t.id));
         b.unions.iter_mut().for_each(|u| f(&mut u.id));
+        b.tunings.iter_mut().for_each(|t| f(&mut t.id));
     }
     p.models.iter_mut().for_each(|m| f(&mut m.id));
 }
@@ -58,6 +59,7 @@ pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id
         b.keepout_kinds.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.own_settings.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
+        b.tunings.iter_mut().flat_map(|t| &mut t.lanes).flat_map(|l| &mut l.members).for_each(|m| *m = follow(m.0));
     }
 }
 

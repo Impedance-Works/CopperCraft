@@ -33,6 +33,7 @@ pub mod sch;
 pub mod sch_look;
 pub mod shared;
 pub mod stroke_font;
+pub mod tuning;
 pub mod variant;
 
 pub use altium_link::AltiumLink;

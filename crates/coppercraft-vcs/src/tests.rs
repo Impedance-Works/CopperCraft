@@ -659,6 +659,21 @@ mod merging {
         assert_eq!(m.stripped, [off(10, None, 1), off(12, None, 2)]);
     }
 
+    #[test]
+    fn a_tuning_pattern_follows_its_tracks_to_their_new_ids() {
+        use coppercraft_model::tuning::{Lane, Tuning, TuningSettings};
+        let base = board(&["GND"], &[(2, "GND")]);
+        let (mut ours, mut theirs) = (base.clone(), base.clone());
+        track(&mut ours, (10, "GND"));
+        theirs.nets.push(Net { name: "VCC".into() });
+        track(&mut theirs, (10, "VCC"));
+        let settings = TuningSettings { amplitude: 1, space: 2, ..Default::default() };
+        theirs.tunings = vec![Tuning { id: Id(11), origin: None, settings, lanes: vec![Lane { base: vec![], members: vec![Id(2), Id(10)] }] }];
+        let m = clean(&base, &ours, &theirs);
+        assert_eq!((m.tunings[0].id, &m.tunings[0].lanes[0].members), (Id(11), &vec![Id(2), Id(12)]));
+        assert_eq!(m.tunings[0].settings, theirs.tunings[0].settings);
+    }
+
     /// One id for two kinds of object is a clash too: a union names either by id alone.
     #[test]
     fn objects_of_two_kinds_do_not_share_an_id() {

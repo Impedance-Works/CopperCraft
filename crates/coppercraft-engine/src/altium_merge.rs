@@ -185,13 +185,14 @@ fn sheet_obj(i: &sch::Item, origins: bool) -> Obj {
     Obj { id: i.id, key, same: hash(&sch::Item { id: Id(0), origin: None, ..i.clone() }), kind: coppercraft_vcs::sch_object(&i.kind) }
 }
 
-/// The embedded boards, tables and unions of a board; the members of a union go by `to`.
+/// The embedded boards, tables, unions and tuning patterns of a board; members go by `to`.
 fn others(b: &Board, to: impl Fn(Id) -> Id) -> Vec<Obj> {
     let obj = |id, same, kind| Obj { id, key: None, same, kind };
     let arrays = b.arrays.iter().map(|x| obj(x.id, hash(&pcb::EmbeddedBoard { id: Id(0), ..x.clone() }), "array"));
     let tables = b.tables.iter().map(|x| obj(x.id, hash(&pcb::FabTable { id: Id(0), ..x.clone() }), "table"));
     let unions = b.unions.iter().map(|x| obj(x.id, hash(&x.members.iter().map(|m| to(*m)).collect::<BTreeSet<_>>()), "union"));
-    arrays.chain(tables).chain(unions).collect()
+    let tunings = b.tunings.iter().map(|x| obj(x.id, hash(&x.members().map(&to).collect::<BTreeSet<_>>()), "tuning"));
+    arrays.chain(tables).chain(unions).chain(tunings).collect()
 }
 
 /// Pairs of documents, given as file and name: those with one file, else one name. Two files of one
