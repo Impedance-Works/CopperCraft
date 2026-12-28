@@ -505,6 +505,8 @@ A project imported by an older version keeps the pin's own name: import it again
     a pair are judged by the Width rule: `pcb.diff_pair.set {"auto": true}` adds them), `matched_length` (a net shorter than the longest under its MatchedLengths rule by
     more than the tolerance, measured as `net_length` is; for a rule with DELAYTOLERANCE, a net whose signal arrives too long before the slowest one's,
     over the same copper without the vias' height. A stack without a Dk gives an `unchecked_scope` warning instead),
+    `missing_layer` (tracks, polygons, regions, text or one-sided pads on a copper layer the stack does not have, one for each layer
+    and kind of object: no fab file has them; the message says how to give the board that layer again),
     `import_loss` (pads or vias of the Altium file that CopperCraft cannot hold, such as a square hole or a size for each
     layer: the import's own words, kept with the board until it is imported again, also when those pads are gone. Make its fab files in
     Altium, or tell the user and waive it with `pcb.drc.waive` once those pads are known to be right), and
@@ -581,6 +583,8 @@ A project imported by an older version keeps the pin's own name: import it again
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
     (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between (0.2 mm prepreg, Dk 4.4, outside the cores, Dk 4.6),
     keeping the finished thickness; tracks and vias on the old bottom move to the new bottom layer (number 3 on 4 layers).
+    Copper goes with its layer: an inner layer of the same name keeps what is on it wherever you list it, planes of an Altium
+    import too, and a new name renames the layer in that place. An inner layer you leave out must be empty, or the change is refused.
     For a real stackup, pick a published one. `pcb.stackup.presets {}` lists portable ones that several fabs come close to
     ("Everyday 4-layer", "4-layer for USB and Ethernet"...); `{"fab": "JLCPCB", "layers": 4}` lists a fab's own, its default
     first (also `thickness`, `outer_copper`, `search`, `limit`). Each has its plies, 50 ohm width, source page and the day it

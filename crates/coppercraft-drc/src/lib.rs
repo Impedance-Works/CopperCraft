@@ -16,6 +16,7 @@ mod keepout;
 mod length;
 mod material;
 mod mfg;
+mod missing_layer;
 mod no_net;
 pub mod names;
 mod cut_off;
@@ -249,6 +250,9 @@ pub enum Kind {
     ViaSize,
     EdgeClearance,
     Unrouted,
+    /// Copper on a layer the board's stack does not have: no fab file has it. One for each layer and
+    /// kind of object.
+    MissingLayer,
     /// Copper drawn on the board that is on no net. A warning, one for each connected piece.
     NoNet,
     /// Copper inside a keepout region.
@@ -430,6 +434,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
     cx.unknown_layers();
+    cx.missing_layers(board);
     step(1, "Checking clearances");
     cx.pairs(board);
     step(2, "Checking the board edge");
