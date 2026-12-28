@@ -42,6 +42,9 @@ coppercraft-altium = { path = "../coppercraft-altium" }
 coppercraft-render = { path = "../coppercraft-render" }
 zip.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.30", default-features = false, features = ["time"] }
+
 [[test]]
 name = "engine"
 path = "tests/engine.rs"
