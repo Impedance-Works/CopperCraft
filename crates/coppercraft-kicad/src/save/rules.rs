@@ -218,12 +218,17 @@ pub(super) fn compare(now: &Board, again: &Board, renamed: &[(String, String)], 
         for (i, e) in a.iter().enumerate().filter(|(i, e)| !pairs[*i].is_some_and(|j| e.same(&b[j]))) {
             let what = match pairs[i].map(|j| &b[j]) {
                 Some(f) => {
-                    let values = unlike(&e.values, &f.values);
+                    let mut values = unlike(&e.values, &f.values);
+                    let check = values.iter().position(|v| *v == "DRCCHECK").map(|i| values.remove(i)).map(|_| {
+                        let there = if f.values.contains_key("DRCCHECK") { "off" } else { "on" };
+                        format!("KiCad turns a check on or off for all rules of a kind only, so it is still {there} for this one there")
+                    });
                     let mut all = vec![];
                     if !e.same_scopes(f) { all.push("another scope".to_string()) }
                     if !e.name.eq_ignore_ascii_case(&f.name) { all.push(format!("the name {}", f.name)) }
                     if !values.is_empty() { all.push(format!("another {}", values.join(", "))) }
-                    format!("the KiCad files have it with {}", all.join(" and "))
+                    let other = (!all.is_empty()).then(|| format!("the KiCad files have it with {}", all.join(" and ")));
+                    other.into_iter().chain(check).collect::<Vec<_>>().join("; ")
                 }
                 None if !e.on() => "it is off here, and is not in the KiCad files".into(),
                 None if dead(a, i) => "it is not in the KiCad files; a rule above it always decides, so it is never used".into(),

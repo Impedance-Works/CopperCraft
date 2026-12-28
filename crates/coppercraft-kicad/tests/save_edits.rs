@@ -13,7 +13,7 @@ use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::{Saved, save_into};
 use coppercraft_kicad::sexpr::{Doc, Ref};
 use coppercraft_model::geom::{Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, NetId, Pad, PadShape, RegionKind, TextFont};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, NetId, Pad, PadShape, RegionKind, RuleKind, TextFont};
 use coppercraft_model::{Param, Project};
 use small::uid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -484,7 +484,8 @@ fn what_is_not_written_is_told() {
     assert!(told(&|p| drop(p.sheets.pop())).contains("sheet"));
     assert!(told(&|p| p.boards.clear()).contains("board"));
     assert!(told(&|p| { let b = p.boards[0].clone(); p.boards.push(b) }).contains("board"));
-    assert!(told(&|p| drop(p.boards[0].rules.pop())).contains("board rules"));
+    // The rules that KiCad always has.
+    assert!(told(&|p| p.boards[0].rules.retain(|r| r.kind() != RuleKind::ShortCircuit)).contains("rule ShortCircuit"));
     // Copper with a hole in it, which is drawn as one ring, is all there.
     let hole = |p: &mut Project| {
         let ring = |a: i64, b: i64| vec![pt(a, a), pt(b, a), pt(b, b), pt(a, b)];
@@ -496,6 +497,29 @@ fn what_is_not_written_is_told() {
     // A zone that joins a part of its net now, which it did not: nobody changed its settings.
     let over = |p: &mut Project| p.boards[0].components.iter_mut().find(|c| c.designator == "R2").unwrap().placement.at = pt(104_000_000, -104_000_000);
     assert_eq!(told(&over), "");
+}
+
+/// A polygon with no settings of its own has those of the rules in KiCad's file.
+#[test]
+fn a_polygon_that_follows_the_rules() {
+    let told = |edit: &dyn Fn(&mut coppercraft_model::pcb::Pour)| {
+        let mut c = Case::new();
+        let (id, mut new) = (c.p.new_id(), c.item(ZONE).clone());
+        (new.id, new.origin) = (id, None);
+        let Kind::Pour(p) = &mut new.kind else { panic!() };
+        (p.settings, p.name) = (Default::default(), "ours".into());
+        p.outline.iter_mut().for_each(|q| *q = *q + pt(0, -40_000_000));
+        (p.fill, p.poured) = (vec![].into(), 0);
+        edit(p);
+        c.board().items.push(new.into());
+        let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
+        std::fs::remove_dir_all(&c.dir).unwrap();
+        s.unwritten.into_iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>().join("; ")
+    };
+    assert_eq!(told(&|_| {}), "");
+    assert_eq!(told(&|p| p.settings.clearance = Some(700_000)), "");
+    // KiCad has the gap to the edge for the whole board only.
+    assert!(told(&|p| p.settings.edge_clearance = Some(700_000)).contains("another settings"));
 }
 
 /// A net of ours that KiCad has not, and one that only the name has changed of.

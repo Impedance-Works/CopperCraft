@@ -247,13 +247,19 @@ pub(super) fn custom(old: &Files, new: &Files, r: &mut Report) -> Result<(), Str
         return Ok(());
     }
     let known: BTreeSet<&str> = super::custom::KINDS.iter().filter_map(|k| Some(super::custom::limits(k)?.0)).collect();
+    let left: BTreeSet<String> = Doc::parse_many(b)?.roots().filter(|l| l.head() == "rule").map(|l| l.word(0).into_owned()).collect();
     let said = |t: &str| -> Result<Vec<String>, String> {
         let doc = Doc::parse_many(t)?;
         let mut out: Vec<String> = doc.roots().filter(|l| l.head() != "rule").map(|l| l.raw().to_string()).collect();
-        for l in doc.roots().filter(|l| l.head() == "rule") {
-            out.extend(l.find_all("constraint").filter(|c| !known.contains(&*c.word(0))).map(|c| c.raw().to_string()));
+        // What is in a rule goes with it when it is deleted.
+        let mut between = t.to_string();
+        for l in doc.roots().filter(|l| l.head() == "rule").collect::<Vec<_>>().into_iter().rev() {
+            if left.contains(&*l.word(0)) {
+                out.extend(l.find_all("constraint").filter(|c| !known.contains(&*c.word(0))).map(|c| c.raw().to_string()).chain(comments(l.raw())));
+            }
+            between.replace_range(l.range(), "");
         }
-        out.extend(comments(t));
+        out.extend(comments(&between));
         Ok(out)
     };
     let mut there = said(b)?;

@@ -131,7 +131,7 @@ pub(super) fn values(r: &Rule) -> Values {
         let k = k.to_ascii_uppercase();
         let k = k.strip_prefix("%UTF8%").unwrap_or(&k);
         let v = r.get(k).unwrap_or("").trim();
-        let usual = matches!((k, v), ("ENABLED", "TRUE") | ("NETSCOPE", "DifferentNets") | ("LAYERKIND", "SameLayer"));
+        let usual = matches!((k, v), ("ENABLED" | "DRCCHECK", "TRUE") | ("NETSCOPE", "DifferentNets") | ("LAYERKIND", "SameLayer"));
         if SKIP.contains(&k) || usual || v.is_empty() || v == "FALSE" && !matches!(k, "ENABLED" | "DRCCHECK") {
             continue;
         }
