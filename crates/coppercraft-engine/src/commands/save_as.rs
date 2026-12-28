@@ -65,7 +65,7 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
             MovedModels { from: old.parent().map(Path::to_path_buf), file, paths: Default::default(), made: vec![] }
         } else {
             copied.push(file.clone());
-            super::carry::bring(&old, &file)?
+            super::carry::bring(&old, &file, &from.join("models"))?
         };
         copied.extend(models.made.iter().cloned());
         moved.push((old, models));

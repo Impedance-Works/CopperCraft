@@ -173,18 +173,21 @@ fn folder(file: &Path) -> PathBuf {
 pub(super) fn spelled(dir: &Path, name: &str) -> Vec<String> {
     name.split('/').filter(|part| !matches!(*part, "" | ".")).fold(vec![String::new()], |found, part| {
         let part = part.to_lowercase();
-        let names = |at: &String| std::fs::read_dir(dir.join(at)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let names = |at: &String| if part == ".." { vec![part.clone()] } else { std::fs::read_dir(dir.join(at)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>() };
         found.iter().flat_map(|at| names(at).into_iter().filter(|n| n.to_lowercase() == part).map(move |n| if at.is_empty() { n } else { format!("{at}/{n}") })).collect()
     })
 }
 
 /// Write the library `from`, with the models beside it, as `to`, where there is none yet. A model whose
-/// name another file has there gets a name of its own, and the library follows.
-pub(super) fn bring(from: &Path, to: &Path) -> std::io::Result<MovedModels> {
+/// name another file has there gets a name of its own, and the library follows. Of the files above its
+/// folder only those in `models`, the project's, come along, and one that another file there would pass for.
+pub(super) fn bring(from: &Path, to: &Path, models: &Path) -> std::io::Result<MovedModels> {
     std::fs::create_dir_all(folder(to))?;
     let mut carry = Carry::from_to(Some(folder(from)), to);
     if let Ok(mut c) = cclib::read(from) {
-        carry.take(c.models_mut().filter(|m| is_beside(m)), true);
+        let ours = |m: &str| Path::new(m).components().all(|c| c != Component::ParentDir) || inside(&folder(from).join(m), models).is_some() || !spelled(&carry.to, m).is_empty();
+        let mine: Vec<&mut String> = c.models_mut().filter(|m| is_beside(m) && ours(m)).collect();
+        carry.take(mine, true);
         if carry.paths.values().any(Option::is_some) {
             cclib::write(to, &c.parts, &c.footprints).map_err(std::io::Error::other)?;
             return Ok(carry.keep());

@@ -320,16 +320,17 @@ fn save_as_keeps_the_models_of_every_library_apart() {
     let mut c = cclib::read(&at.at("proj/t.cclib")).unwrap();
     c.parts.retain(|p| p.id == "BOX-1");
     let part = &mut c.parts[0];
-    part.footprint.name = "FP-X".into();
-    for (file, id, dir) in [("extra", "EXTRA-1", "models"), ("sub/deep", "DEEP-1", "../models")] {
+    for (file, id, dir) in [("extra", "EXTRA-1", "models"), ("sub/deep", "DEEP-1", "../models"), ("sub/up", "UP-1", "../up")] {
         part.id = id.into();
         for (m, name) in part.models_mut().zip(["box", "lid"]) { *m = format!("{dir}/{name}.step") }
         std::fs::create_dir_all(at.at("proj/sub")).unwrap();
+        part.footprint.name = format!("FP-{id}");
         cclib::write(&at.at(&format!("proj/{file}.cclib")), std::slice::from_ref(part), &[]).unwrap();
     }
-    for file in ["box", "lid"] { at.step(&format!("proj/models/{file}.step"), &format!("extra {file}")) }
+    for (file, dir) in [("box", "models"), ("lid", "models"), ("box", "up"), ("lid", "up")] { at.step(&format!("proj/{dir}/{file}.step"), &format!("extra {file}")) }
+    for file in ["box", "lid"] { at.step(&format!("two/up/{file}.step"), "other") }
     let mut s = at.open("proj/t.ccprj");
-    for file in ["extra", "sub/deep"] { run(&mut s, "library.add", json!({"path": at.at(&format!("proj/{file}.cclib"))})); }
+    for file in ["extra", "sub/deep", "sub/up"] { run(&mut s, "library.add", json!({"path": at.at(&format!("proj/{file}.cclib"))})); }
     run(&mut s, "part.open", json!({"part": "EXTRA-1"}));
     at.step("two/models/BOX.step", "other");
     run(&mut s, "project.save_copy", json!({"path": at.at("two/n.ccprj")}));
@@ -345,6 +346,7 @@ fn save_as_keeps_the_models_of_every_library_apart() {
         assert_eq!(on_file(&at.at(dir).join("extra.cclib"), "EXTRA-1"), some(["extra box", "extra lid"]), "{dir}");
         assert_eq!(on_file(&at.at(dir).join("sub/deep.cclib"), "DEEP-1"), some(["extra box", "extra lid"]), "{dir}");
     }
+    assert_eq!(on_file(&at.at("two/sub/up.cclib"), "UP-1"), some(["extra box", "extra lid"]));
     assert_eq!(models(&s, "EXTRA-1"), ["extra box", "extra lid"]);
     assert_eq!(models(&s, "BOX-1"), BOTH);
     assert!(s.unsaved_parts().is_empty());
