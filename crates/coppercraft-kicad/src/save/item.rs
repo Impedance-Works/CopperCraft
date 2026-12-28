@@ -6,7 +6,7 @@ use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::{pts, uuid};
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
-use coppercraft_model::pcb::{Item, Kind};
+use coppercraft_model::pcb::{Item, Kind, Text, TextFont};
 use std::collections::{HashMap, HashSet};
 
 /// A piece of a KiCad object as it was read, and as it is now.
@@ -66,6 +66,14 @@ impl Log {
         let new = self.new_uuid(id, k);
         super::merge::identified(n, &new)
     }
+}
+
+/// The text `n` in the outline font of `t`, where it has one.
+pub(super) fn faced(n: Node, t: &Text) -> Node {
+    let TextFont::TrueType { family, bold, italic } = &t.font else { return n };
+    let Some((effects, font)) = n.find("effects").and_then(|e| Some((e.clone(), e.find("font")?.clone()))) else { return n };
+    let words = [("bold", *bold), ("italic", *italic)].into_iter().filter(|w| w.1).map(|w| node(w.0).atom("yes"));
+    with(n, with(effects, font.child(node("face").str(family)).children(words)))
 }
 
 /// Write what was done to `pieces` into `old`, the object they are of.
@@ -159,7 +167,13 @@ fn one<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, was: &Item, now: &It
         return apart(e, w, old, &[(was, Some(now))], log);
     }
     match head(&a).as_str() {
-        "text" => text(e, old, &a, &b),
+        "text" => {
+            // KiCad makes the shapes of its letters again.
+            if let Some(letters) = old.find("render_cache").filter(|_| a != b) {
+                e.remove(letters);
+            }
+            text(e, old, &a, &b);
+        }
         "pad" => pad(e, old, &a, &b),
         "zone" => merge(e, old, &without(a, &["priority"]), &without(b, &["priority"])),
         "via" => merge(e, old, &a, &b),

@@ -1,8 +1,8 @@
 //! Edits of a part on the board, written into its KiCad footprint.
 
 use super::board::{Grouped, Sides, grouped, net_of};
-use super::item::{Log, Writer, object};
-use super::merge::{identified, place as place_at, points, ten, without};
+use super::item::{Log, Writer, faced, object};
+use super::merge::{identified, place as place_at, points, points_but, ten, without};
 use crate::models::Written;
 use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
@@ -25,7 +25,8 @@ impl Writer for OnPart<'_> {
         let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
         let frame = Frame::placed(self.place.xf());
         let (nodes, _) = footprint_items(&self.s.lm, &frame, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec());
-        self.s.ten(now, it, nodes)
+        let nodes = self.s.ten(now, it, nodes);
+        if let Kind::Text(t) = &it.kind { nodes.into_iter().map(|n| faced(n, t)).collect() } else { nodes }
     }
 
     fn links(&self, now: bool, it: &Item) -> (String, Vec<Layer>) {
@@ -234,13 +235,17 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
         let words = [&type_words(c.kind().unwrap_or_default())[..], &[("dnp", !fitted)]].concat();
         v.iter_mut().filter(|a| a.head() == Some("attr")).for_each(|a| *a = worded(a.clone(), &words));
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
-        let items = c.footprint.items.iter().filter(|i| !matches!(i.kind, Kind::Via(_) | Kind::Pour(_)));
-        let mut ids = items.flat_map(|i| match &i.kind { Kind::Dimension(d) => vec![i.id; d.shapes().len()], _ => vec![i.id] });
+        let nodes = |i: &Item| footprint_items(&s.lm, &Frame::placed(c.placement.xf()), None, std::slice::from_ref(i), "n", &|_| vec![]).0.len();
+        let mut ids = c.footprint.items.iter().flat_map(|i| std::iter::repeat_n(i, nodes(i)));
         for f in v.iter_mut() {
             let ours = f.head() == Some("property");
             if f.find("uuid").is_some() {
-                let id = if ours { c.id } else { ids.next().unwrap_or(c.id) };
-                *f = if ours { log.anonymous(f.clone()) } else { log.named(f.clone(), id) };
+                let it = if ours { None } else { ids.next() };
+                let n = match it.map(|i| &i.kind) {
+                    Some(Kind::Text(t)) => faced(f.clone(), t),
+                    _ => f.clone(),
+                };
+                *f = if ours { log.anonymous(n) } else { log.named(n, it.map_or(c.id, |i| i.id)) };
             }
         }
     }
@@ -272,15 +277,14 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
         place_at(e, at, (now.at.x, -now.at.y), norm_angle(now.rotation));
     }
     let across = |(x, y): (i64, i64)| (x, if flip { -y } else { y });
+    let (a, b) = (was.xf(), now.xf());
+    let on_board = |(x, y): (i64, i64)| {
+        let p = b.apply(a.unapply(Point { x, y: -y }));
+        (p.x, -p.y)
+    };
     for c in n.lists() {
         match c.head() {
-            "zone" => {
-                let (a, b) = (was.xf(), now.xf());
-                points(e, c, &|(x, y)| {
-                    let p = b.apply(a.unapply(Point { x, y: -y }));
-                    (p.x, -p.y)
-                });
-            }
+            "zone" => points(e, c, &on_board),
             "pad" | "property" | "fp_text" => {
                 let mut across_the_point = false;
                 if let Some(at) = c.find("at") {
@@ -300,8 +304,12 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
                     mirrored(e, c);
                 }
             }
-            h if flip && h.starts_with("fp_") => points(e, c, &across),
+            h if flip && h.starts_with("fp_") => points_but(e, c, "render_cache", &across),
             _ => {}
+        }
+        if let Some(letters) = c.find("render_cache") {
+            // The shapes of the letters, which are where they are on the board.
+            points(e, letters, &on_board);
         }
         if flip {
             c.find("layer").into_iter().chain(c.find("layers")).chain(c.find_all("filled_polygon").filter_map(|f| f.find("layer"))).for_each(|l| other_side(e, s, l));

@@ -1,6 +1,6 @@
 //! Edits of a board, written into its KiCad file.
 
-use super::item::{Log, Piece, Writer, object};
+use super::item::{Log, Piece, Writer, faced, object};
 use super::merge::{ten, with, without};
 use super::part;
 use crate::layers::{FIXED_LAYERS, LayerMap};
@@ -83,6 +83,7 @@ impl Writer for OnBoard<'_> {
                 with(n, node("tenting").child(side("front", v.mask.open.top)).child(side("back", v.mask.open.bottom)))
             }
             Kind::Pour(p) => exact(n, p),
+            Kind::Text(t) => faced(n, t),
             _ => n,
         }).collect();
         let nodes = self.s.ten(now, it, nodes);
@@ -260,13 +261,13 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
 
 /// Take out the teardrops that `gone` were, which are found by the corners of their copper.
 fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item]) {
-    let mut at: HashMap<(String, Point), Ref<'a>> = HashMap::new();
+    let mut at: HashMap<(String, Point), Vec<Ref<'a>>> = HashMap::new();
     for z in root.find_all("zone").filter(|z| !gone.is_empty() && z.value("uuid").is_none() && z.find("attr").is_some_and(|a| a.find("teardrop").is_some())) {
         for f in z.find_all("filled_polygon") {
             let layer = f.value("layer").unwrap_or_default();
             let points = f.find("pts").into_iter().flat_map(|p| p.find_all("xy")).filter_map(|p| Some(Point { x: p.nm(0)?, y: -p.nm(1)? }));
             for p in points {
-                at.insert((layer.to_string(), p), z);
+                at.entry((layer.to_string(), p)).or_default().push(z);
             }
         }
     }
@@ -274,10 +275,13 @@ fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item
     for it in gone {
         let Kind::Region { layer, polygon, kind: RegionKind::Teardrop } = &it.kind else { continue };
         let name = s.lm.name(*layer, false);
-        let mut on = polygon.outline.iter().map(|p| at.get(&(name.clone(), *p)));
-        let first = on.next().flatten().copied();
-        if let Some(z) = first.filter(|z| on.all(|o| o.is_some_and(|o| o.range() == z.range())) && done.insert(z.range())) {
-            e.remove(z);
+        // Teardrops that meet share corners: it is the one that has them all.
+        let on: Vec<&[Ref]> = polygon.outline.iter().map(|p| at.get(&(name.clone(), *p)).map_or(&[][..], |v| v)).collect();
+        let all = |z: &Ref| on.iter().all(|o| o.iter().any(|o| o.range() == z.range()));
+        let first = on.first().and_then(|f| f.iter().find(|z| !done.contains(&z.range()) && all(z)));
+        if let Some(z) = first {
+            done.insert(z.range());
+            e.remove(*z);
         }
     }
 }

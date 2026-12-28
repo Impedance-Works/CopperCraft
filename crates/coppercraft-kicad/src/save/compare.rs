@@ -65,6 +65,10 @@ fn same_area(a: &[Polygon], b: &[Polygon]) -> bool {
 fn pads(p: &Pad, q: &Pad) -> Vec<String> {
     let (mut p, mut q) = (p.clone(), q.clone());
     for p in [&mut p, &mut q] {
+        // A bare hole has no copper for its shape to be of.
+        if let Some(h) = p.hole.as_ref().filter(|h| !h.plated) && p.size.x.max(p.size.y) <= h.slot.unwrap_or(h.diameter) {
+            p.shape = PadShape::Round;
+        }
         // A pad is the same turned half round, and a round one however it is turned.
         let round = p.shape == PadShape::Round && p.size.x == p.size.y && p.bottom.is_none() && p.mid.is_none() && p.hole.as_ref().is_none_or(|h| h.slot.is_none());
         p.angle = if round { 0.0 } else { p.angle.rem_euclid(180.0) };
@@ -75,10 +79,6 @@ fn pads(p: &Pad, q: &Pad) -> Vec<String> {
         let half = p.size.x.min(p.size.y) / 2;
         for e in [&mut p.expansion.mask, &mut p.expansion.paste] {
             *e = e.map(|e| e.max(-half - 1));
-        }
-        // A bare hole has no copper for its shape to be of.
-        if let Some(h) = p.hole.as_ref().filter(|h| !h.plated) && p.size.x.max(p.size.y) <= h.slot.unwrap_or(h.diameter) {
-            p.shape = PadShape::Round;
         }
         p.net = None;
     }
@@ -135,7 +135,7 @@ pub(super) fn differences(a: &Kind, b: &Kind) -> Vec<String> {
                     t.at + Point { x: if t.mirror { -w } else { w } / 2, y: t.height / 2 }.rotated(t.angle)
                 };
                 let (p, q) = (middle(t), middle(u));
-                if p.distance(q) > 0.1e6 {
+                if p.distance(q) > slack(t) {
                     out.push("place".into());
                 }
             }
@@ -143,6 +143,12 @@ pub(super) fn differences(a: &Kind, b: &Kind) -> Vec<String> {
         }
         _ => fields(&inner(a), &inner(b), &["net", "type"]),
     }
+}
+
+/// How far a text that KiCad turned can be from ours: its letters are not as far from a point above
+/// them as from one below.
+fn slack(t: &Text) -> f64 {
+    (t.height as f64 * 0.2).max(0.1e6)
 }
 
 /// Whether a field's text is in another place. `says` is what it said when it was read, and what
@@ -159,9 +165,7 @@ fn strayed(a: &Kind, b: &Kind, says: [&str; 2]) -> bool {
     if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
         q.reverse();
     }
-    // KiCad's letters are not as far from a point above them as from one below.
-    let slack = (t.height as f64 * 0.2).max(0.1e6);
-    !p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
+    !p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack(t))
 }
 
 /// What the field text `it` of a part says.
@@ -229,6 +233,8 @@ struct Items<'a> {
     now: &'a Board,
     again: &'a Board,
     placed: &'a HashMap<Id, Vec<String>>,
+    /// Whether islands went from each pour as it was read.
+    islands: HashMap<Id, bool>,
 }
 
 impl Items<'_> {
@@ -236,6 +242,11 @@ impl Items<'_> {
     fn compare<'b>(&self, ours: impl Iterator<Item = &'b Item>, file: impl Iterator<Item = &'b Item>, who: &str, parts: Option<[&Component; 2]>, r: &mut Report) -> HashMap<Id, Id> {
         let other = |a: &Item, b: &Item| {
             let mut out = differences(&a.kind, &b.kind);
+            // Islands stay in a zone that joins nothing on its net, which hangs on what is around it:
+            // nobody changed that setting.
+            if let Kind::Pour(p) = &a.kind && self.islands.get(&a.id) == Some(&p.remove_islands) {
+                out.retain(|d| d != "remove islands");
+            }
             if let Some([was, file]) = parts && let (Some(x), Some(y)) = (said(was, a), said(file, b)) && strayed(&a.kind, &b.kind, [x, y]) {
                 out.push("place".into());
             }
@@ -341,7 +352,8 @@ fn part(a: &Component, b: &Component) -> Vec<String> {
 
 /// Everything of a board that is not in the file, which was read again as `again`.
 pub(super) fn board(was: &Board, now: &Board, again: &Board, placed: &HashMap<Id, Vec<String>>, r: &mut Report) {
-    let items = Items { now, again, placed };
+    let islands = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((i.id, p.remove_islands)) } else { None }).collect();
+    let items = Items { now, again, placed, islands };
     let mut ids = items.compare(now.items.iter().map(|i| &**i), again.items.iter().map(|i| &**i), "", None, r);
     let (mut n, mut m) = (Count::default(), Count::default());
     let mut there: HashMap<Nth, &Component> = again.components.iter().filter_map(|c| Some((n.next(&c.origin)?, &**c))).collect();
