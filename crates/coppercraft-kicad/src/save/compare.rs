@@ -2,6 +2,7 @@
 
 use super::Unwritten;
 use super::board::{Key, key, net_of, same_edge};
+use super::item::Own;
 use coppercraft_model::geom::{Arc, Point, Polygon};
 use coppercraft_model::pcb::{Board, COMPONENT_KIND, Component, Edge, Item, Kind, Pad, PadShape, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
@@ -232,22 +233,24 @@ impl Count {
 struct Items<'a> {
     now: &'a Board,
     again: &'a Board,
-    placed: &'a HashMap<Id, Vec<String>>,
+    placed: &'a HashMap<Own, Vec<String>>,
     /// Whether islands went from each pour as it was read.
-    islands: HashMap<Id, bool>,
+    islands: HashMap<Key, bool>,
 }
 
 impl Items<'_> {
-    /// Compare items; `who` says what they are in.
-    fn compare<'b>(&self, ours: impl Iterator<Item = &'b Item>, file: impl Iterator<Item = &'b Item>, who: &str, parts: Option<[&Component; 2]>, r: &mut Report) -> HashMap<Id, Id> {
+    /// Compare items; `who` says what they are in, and `parts` is that part as it was read, as it
+    /// is, and in the file.
+    fn compare<'b>(&self, ours: impl Iterator<Item = &'b Item>, file: impl Iterator<Item = &'b Item>, who: &str, parts: Option<[&Component; 3]>, r: &mut Report) -> HashMap<Id, Id> {
+        let within = parts.map(|p| p[1].id);
         let other = |a: &Item, b: &Item| {
             let mut out = differences(&a.kind, &b.kind);
             // Islands stay in a zone that joins nothing on its net, which hangs on what is around it:
             // nobody changed that setting.
-            if let Kind::Pour(p) = &a.kind && self.islands.get(&a.id) == Some(&p.remove_islands) {
+            if let Kind::Pour(p) = &a.kind && key(&a.origin).and_then(|k| self.islands.get(&k)) == Some(&p.remove_islands) {
                 out.retain(|d| d != "remove islands");
             }
-            if let Some([was, file]) = parts && let (Some(x), Some(y)) = (said(was, a), said(file, b)) && strayed(&a.kind, &b.kind, [x, y]) {
+            if let Some([was, _, file]) = parts && let (Some(x), Some(y)) = (said(was, a), said(file, b)) && strayed(&a.kind, &b.kind, [x, y]) {
                 out.push("place".into());
             }
             out
@@ -264,16 +267,16 @@ impl Items<'_> {
         let name = |i: &Item| if who.is_empty() { describe(i) } else { format!("{who}: {}", describe(i)) };
         let (mut ids, mut n) = (HashMap::new(), Count::default());
         for i in ours {
-            if let Some(uuids) = self.placed.get(&i.id) {
+            if let Some(uuids) = self.placed.get(&(within, i.id)) {
                 let made: Vec<&Item> = uuids.iter().filter_map(|u| there.remove(&(u.clone(), 0, 0))).collect();
                 match &made[..] {
                     [] => r.say(name(i), "is not in the KiCad file"),
                     [one] => {
                         ids.insert(i.id, one.id);
                         r.differs(name(i), &other(i, one));
-                        self.net(i, one, (name(i), !who.is_empty()), r);
+                        self.net(i, one, (name(i), within), r);
                     }
-                    many => many.iter().for_each(|m| self.net(i, m, (name(i), !who.is_empty()), r)),
+                    many => many.iter().for_each(|m| self.net(i, m, (name(i), within), r)),
                 }
                 continue;
             }
@@ -283,7 +286,7 @@ impl Items<'_> {
                     Some(at) => {
                         let twin = loose.remove(at);
                         ids.insert(i.id, twin.id);
-                        self.net(i, twin, (name(i), !who.is_empty()), r);
+                        self.net(i, twin, (name(i), within), r);
                     }
                     None => r.say(name(i), "is not in the KiCad file"),
                 }
@@ -299,7 +302,7 @@ impl Items<'_> {
                     if !super::shift::alike(&i.kind, &twin.kind) {
                         r.differs(name(i), &other(i, twin));
                     }
-                    self.net(i, twin, (name(i), !who.is_empty()), r);
+                    self.net(i, twin, (name(i), within), r);
                 }
                 None => r.say(name(i), "is not in the KiCad file"),
             }
@@ -310,9 +313,9 @@ impl Items<'_> {
         ids
     }
 
-    fn net(&self, ours: &Item, file: &Item, (name, in_part): (String, bool), r: &mut Report) {
+    fn net(&self, ours: &Item, file: &Item, (name, within): (String, Option<Id>), r: &mut Report) {
         let (a, b) = (net_of(self.now, ours), net_of(self.again, file));
-        if !a.is_empty() && b.is_empty() && !matches!(ours.kind, Kind::Pad(_) | Kind::Pour(_)) && in_part && self.placed.contains_key(&ours.id) {
+        if !a.is_empty() && b.is_empty() && !matches!(ours.kind, Kind::Pad(_) | Kind::Pour(_)) && within.is_some() && self.placed.contains_key(&(within, ours.id)) {
             r.say(name, format!("it is on {a} here, and KiCad gives copper that is drawn in a part no net: it joins the pad it touches"));
         } else if a != b {
             let of = |n: &str| if n.is_empty() { "no net".to_string() } else { n.to_string() };
@@ -351,24 +354,29 @@ fn part(a: &Component, b: &Component) -> Vec<String> {
 }
 
 /// Everything of a board that is not in the file, which was read again as `again`.
-pub(super) fn board(was: &Board, now: &Board, again: &Board, placed: &HashMap<Id, Vec<String>>, r: &mut Report) {
-    let islands = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((i.id, p.remove_islands)) } else { None }).collect();
+pub(super) fn board(was: &Board, now: &Board, again: &Board, placed: &HashMap<Own, Vec<String>>, r: &mut Report) {
+    let islands = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((key(&i.origin)?, p.remove_islands)) } else { None }).collect();
     let items = Items { now, again, placed, islands };
     let mut ids = items.compare(now.items.iter().map(|i| &**i), again.items.iter().map(|i| &**i), "", None, r);
     let (mut n, mut m) = (Count::default(), Count::default());
     let mut there: HashMap<Nth, &Component> = again.components.iter().filter_map(|c| Some((n.next(&c.origin)?, &**c))).collect();
-    let before: HashMap<Id, &Component> = was.components.iter().map(|c| (c.id, &**c)).collect();
+    // By their KiCad ids: ours are others when the file was changed since it was imported.
+    let before: HashMap<Key, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?, &**c))).collect();
+    let mut inner = vec![];
     for c in &now.components {
         let who = if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() };
-        let k = placed.get(&c.id).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
+        let k = placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
         let Some(twin) = k.and_then(|k| there.remove(&k)) else {
             r.say(who, "is not in the KiCad file");
             continue;
         };
         ids.insert(c.id, twin.id);
         r.differs(who.clone(), &part(c, twin));
-        ids.extend(items.compare(c.footprint.items.iter(), twin.footprint.items.iter(), &who, Some([before.get(&c.id).unwrap_or(&&**c), twin]), r));
+        let was = key(&c.origin).and_then(|k| before.get(&k).copied()).unwrap_or(c);
+        inner.extend(items.compare(c.footprint.items.iter(), twin.footprint.items.iter(), &who, Some([was, c, twin]), r));
     }
+    // An item of a part can have the id of something on the board, which is the one that is meant.
+    inner.into_iter().for_each(|(ours, file)| { ids.entry(ours).or_insert(file); });
     let mut left: Vec<&Component> = there.into_values().collect();
     left.sort_by_key(|c| c.id);
     left.into_iter().for_each(|c| r.say(c.designator.clone(), "was taken out here and is still in the KiCad file"));

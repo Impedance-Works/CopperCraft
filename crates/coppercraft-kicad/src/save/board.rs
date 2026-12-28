@@ -253,9 +253,9 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
     }
     outline(&mut e, root, &s, log);
     let text = e.apply()?;
-    let text = priorities(&text, &s, log)?;
+    let text = priorities(&text, &s, &twice, log)?;
     let text = part::place(&text, &s, &moved)?;
-    let text = groups_kept(&text, &log.gone)?;
+    let text = groups_kept(&text, log)?;
     if text == doc.text() { Ok(text) } else { layers_listed(&text) }
 }
 
@@ -286,17 +286,24 @@ fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item
     }
 }
 
-/// Take what is gone out of KiCad's groups.
-fn groups_kept(text: &str, gone: &HashSet<String>) -> Result<String, String> {
+/// Take what is gone out of KiCad's groups and tuning patterns, and those that are left with nothing.
+fn groups_kept(text: &str, log: &mut Log) -> Result<String, String> {
     let doc = Doc::parse(text)?;
     let mut e = Edits::new(&doc);
-    for g in doc.root().find_all("group") {
-        let Some(members) = g.find("members") else { continue };
-        let (out, stay): (Vec<Ref>, Vec<Ref>) = members.children().skip(1).partition(|m| m.text().is_some_and(|t| gone.contains(&*t)));
-        if stay.is_empty() && !out.is_empty() {
-            e.remove(g);
-        } else {
-            out.into_iter().for_each(|m| e.remove(m));
+    let lists: Vec<(Ref, Vec<Ref>)> = doc.root().lists().filter(|g| matches!(g.head(), "group" | "generated")).filter_map(|g| Some((g, g.find("members")?.children().skip(1).collect()))).collect();
+    let has = |m: &Ref, ids: &HashSet<String>| m.text().is_some_and(|t| ids.contains(&*t));
+    // A group can be in another one.
+    let mut empty: HashSet<usize> = HashSet::new();
+    while let Some(i) = (0..lists.len()).find(|i| !empty.contains(i) && !lists[*i].1.is_empty() && lists[*i].1.iter().all(|m| has(m, &log.gone))) {
+        empty.insert(i);
+        log.gone.extend(lists[i].0.value("uuid").map(|u| u.into_owned()));
+        e.remove(lists[i].0);
+    }
+    for (_, (g, members)) in lists.iter().enumerate().filter(|(i, _)| !empty.contains(i)) {
+        members.iter().filter(|m| has(m, &log.gone)).for_each(|m| e.remove(*m));
+        if g.head() == "generated" && members.iter().any(|m| has(m, &log.gone) || has(m, &log.changed)) {
+            let name = g.value("name").unwrap_or_default();
+            log.warnings.push(format!("tracks of the tuning pattern \"{name}\" were changed here, and the pattern itself was not: KiCad draws them again its own way when the pattern is edited there; ungroup it in KiCad to keep them as they are"));
         }
     }
     e.apply()
@@ -334,14 +341,14 @@ fn layers_listed(text: &str) -> Result<String, String> {
 }
 
 /// Give the zones KiCad priorities that pour them in our order, changing those that do not.
-fn priorities(text: &str, s: &Sides, log: &Log) -> Result<String, String> {
+fn priorities(text: &str, s: &Sides, twice: &HashSet<String>, log: &Log) -> Result<String, String> {
     let ranks = |b: &'_ Board| b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((i.id, i.origin.clone(), p.order)) } else { None }).collect::<Vec<_>>();
     let (was, now) = (ranks(s.was), ranks(s.now));
     if was.len() == now.len() && was.iter().zip(&now).all(|(a, b)| a.1 == b.1 && a.2 == b.2) {
         return Ok(text.into());
     }
     let doc = Doc::parse(text)?;
-    let zones: HashMap<String, Ref> = doc.root().find_all("zone").filter_map(|z| Some((z.value("uuid")?.into_owned(), z))).collect();
+    let zones: HashMap<String, Ref> = doc.root().find_all("zone").filter_map(|z| Some((z.value("uuid").filter(|u| !twice.contains(&**u))?.into_owned(), z))).collect();
     // From the last one poured, KiCad's lowest priority, to the first.
     let mut all = now;
     all.sort_by_key(|p| std::cmp::Reverse(p.2));
@@ -350,7 +357,7 @@ fn priorities(text: &str, s: &Sides, log: &Log) -> Result<String, String> {
     let mut done: HashSet<String> = HashSet::new();
     let (mut last, mut order, mut level) = (-1i64, None, 0i64);
     for (id, origin, rank) in all {
-        let uuids = log.placed.get(&id).cloned().or_else(|| key(&origin).map(|k| vec![k.0])).unwrap_or_default();
+        let uuids = log.placed.get(&(None, id)).cloned().or_else(|| key(&origin).map(|k| vec![k.0])).unwrap_or_default();
         for u in uuids {
             let Some(z) = zones.get(&u).filter(|_| done.insert(u.clone())) else { continue };
             // Pours of one rank here had one priority there.
@@ -358,7 +365,7 @@ fn priorities(text: &str, s: &Sides, log: &Log) -> Result<String, String> {
                 (order, level) = (Some(rank), last + 1);
             }
             let has = old(z);
-            let need = if has >= level && !log.placed.contains_key(&id) { has } else { level };
+            let need = if has >= level && !log.placed.contains_key(&(None, id)) { has } else { level };
             last = last.max(need);
             if need != has {
                 match z.find("priority") {

@@ -5,6 +5,7 @@
 mod board;
 mod compare;
 mod files;
+mod gone;
 mod item;
 mod merge;
 mod part;
@@ -38,6 +39,9 @@ pub struct Saved {
     pub warnings: Vec<String>,
     /// What of the design the files do not say.
     pub unwritten: Vec<Unwritten>,
+    /// What the original files have and the new ones have not, as the design has not got it. It was
+    /// deleted here, or KiCad added it after the import: show this before the originals are replaced.
+    pub taken_out: Vec<String>,
 }
 
 /// Save `project` into a copy of the KiCad project `source`, which it was imported from, in the new
@@ -70,6 +74,7 @@ pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, 
     let mut r = Report { file: &file, out: vec![], nets: vec![] };
     if let (Some(a), Some(b), Some(c)) = (boards.0, boards.1, again.project.boards.first()) {
         compare::board(a, b, c, &log.placed, &mut r);
+        out.taken_out = gone::from_board(a, b, c);
     }
     compare::project(&was.project, project, &again.project, &mut r);
     if !r.nets.is_empty() {

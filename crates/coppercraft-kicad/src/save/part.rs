@@ -155,6 +155,7 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
     }
     attrs(e, old, &words);
     let w = OnPart { s, parts: [was, now], place: was.placement };
+    log.within = Some(now.id);
     let Grouped { of: mut groups, new, .. } = grouped(&w, was.footprint.items.iter(), now.footprint.items.iter());
     for n in old.lists() {
         if let Some(p) = n.value("uuid").filter(|u| !twice.contains(&**u)).and_then(|u| groups.remove(&*u)) {
@@ -165,7 +166,7 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
         let nodes = w.nodes(true, it);
         if let ([n], Some(p)) = (&nodes[..], shown_field(old, it)) {
             show(e, p, n);
-            log.placed.insert(it.id, vec![p.value("uuid").unwrap_or_default().into_owned()]);
+            log.place(it.id, p.value("uuid").unwrap_or_default().into_owned());
             continue;
         }
         for n in nodes {
@@ -173,6 +174,7 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
             e.append(old, &n);
         }
     }
+    log.within = None;
 }
 
 /// The hidden field that a new text of a part shows.
@@ -253,6 +255,7 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
         v.iter_mut().filter(|a| a.head() == Some("attr")).for_each(|a| *a = worded(a.clone(), &words));
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
         let nodes = |i: &Item| footprint_items(&s.lm, &Frame::placed(c.placement.xf()), None, std::slice::from_ref(i), "n", &|_| vec![]).0.len();
+        log.within = Some(c.id);
         let mut ids = c.footprint.items.iter().flat_map(|i| std::iter::repeat_n(i, nodes(i)));
         for f in v.iter_mut() {
             let ours = f.head() == Some("property");
@@ -262,9 +265,13 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
                     Some(Kind::Text(t)) => faced(f.clone(), t),
                     _ => f.clone(),
                 };
-                *f = if ours { log.anonymous(n) } else { log.named(n, it.map_or(c.id, |i| i.id)) };
+                *f = match it {
+                    Some(i) => log.named(n, i.id),
+                    None => log.anonymous(n),
+                };
             }
         }
+        log.within = None;
     }
     log.named(n, c.id)
 }

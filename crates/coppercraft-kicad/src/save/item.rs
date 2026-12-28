@@ -32,15 +32,23 @@ pub(super) trait Writer {
     }
 }
 
+/// A thing of ours: the part it is in, where it is in one, and its id. The items of a part from a
+/// library keep the ids they have there, which other things on the board can have too.
+pub(super) type Own = (Option<Id>, Id);
+
 /// What a save did to a file, for the check that follows it.
 #[derive(Default)]
 pub(super) struct Log {
+    /// The part whose items are being written.
+    pub within: Option<Id>,
     /// The KiCad ids in the file.
     pub uuids: HashSet<String>,
     /// The KiCad ids that things of ours were given, where they are not those they came with.
-    pub placed: HashMap<Id, Vec<String>>,
+    pub placed: HashMap<Own, Vec<String>>,
     /// The KiCad ids that were taken out.
     pub gone: HashSet<String>,
+    /// The KiCad ids of the objects that were changed.
+    pub changed: HashSet<String>,
     pub warnings: Vec<String>,
 }
 
@@ -49,8 +57,13 @@ impl Log {
     pub fn new_uuid(&mut self, id: Id, n: usize) -> String {
         let new = (0..).map(|k| uuid(&format!("coppercraft/{}/{n}/{k}", id.0))).find(|u| !self.uuids.contains(u)).unwrap_or_default();
         self.uuids.insert(new.clone());
-        self.placed.entry(id).or_default().push(new.clone());
+        self.place(id, new.clone());
         new
+    }
+
+    /// The thing `id` is the KiCad object `uuid`.
+    pub fn place(&mut self, id: Id, uuid: String) {
+        self.placed.entry((self.within, id)).or_default().push(uuid);
     }
 
     /// `n` with a KiCad id of its own that nothing here has to know.
@@ -62,7 +75,7 @@ impl Log {
 
     /// `n` with a KiCad id of its own, as the node of the new thing `id`.
     pub fn named(&mut self, n: Node, id: Id) -> Node {
-        let k = self.placed.get(&id).map_or(0, Vec::len);
+        let k = self.placed.get(&(self.within, id)).map_or(0, Vec::len);
         let new = self.new_uuid(id, k);
         super::merge::identified(n, &new)
     }
@@ -82,6 +95,7 @@ pub(super) fn object<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces
     if pieces.iter().all(same) {
         return;
     }
+    log.changed.extend(old.value("uuid").map(|u| u.into_owned()));
     if pieces.iter().all(|(_, now)| now.is_none()) {
         return remove(e, old, log);
     }
@@ -347,7 +361,7 @@ fn apart<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Piece], 
     for now in pieces.iter().filter_map(|(_, now)| *now) {
         for n in w.nodes(true, now) {
             if std::mem::take(&mut first) {
-                log.placed.entry(now.id).or_default().push(old.value("uuid").unwrap_or_default().into_owned());
+                log.place(now.id, old.value("uuid").unwrap_or_default().into_owned());
                 e.replace(old, &instead(n, old));
             } else {
                 let n = log.named(instead(n, old), now.id);
