@@ -215,6 +215,8 @@ struct Spot {
     /// The first surface met, and whether another or a bend came after it.
     first: (Option<u32>, V),
     edge: bool,
+    /// Bare metal, which shows nothing but its reflections.
+    metal: bool,
 }
 
 impl Spot {
@@ -223,6 +225,7 @@ impl Spot {
             self.first = (m.piece, m.normal);
         }
         self.edge |= self.first.0 != m.piece || self.first.1.dot(m.normal) < 0.95;
+        self.metal |= m.surface.mirror.light() > 0.3;
         self.rays += 1;
     }
 }
@@ -622,11 +625,12 @@ pub fn take(b: &Board3d, board: &pcb::Board, shot: &Shot) -> Option<Picture> {
     let mut spots: Vec<Spot> = (0..width * height).into_par_iter().with_min_len(256).map(|i| {
         let mut spot = Spot::default();
         let pixel = i as u32 + 1;
-        // Where surfaces meet nothing evens out the grain, so those pixels get more rays.
+        // Where surfaces meet nothing evens out the grain, and on metal it is worst, so those
+        // pixels get more rays.
         let most = rays * 4;
         let mut dice = Dice { state: pixel.wrapping_mul(0x85EB_CA6B), ray: 0, rays: most };
         let mut taken = 0;
-        while taken < if spot.edge { most } else { rays } {
+        while taken < if spot.edge || spot.metal { most } else { rays } {
             dice.ray = taken;
             let (dx, dy) = dice.two(0, pixel);
             let dir = eye.towards(((i % width) as f32 + dx) / width as f32, ((i / width) as f32 + dy) / width as f32);
