@@ -77,10 +77,10 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
     let mut named = std::collections::BTreeMap::new();
     for rel in rest {
         let dst = to.join(rel);
-        // Nor may one pass for a model that a library there misses: the project's own library brings what it needs.
+        // Nor may one pass for a model that a library there misses, or may miss if it cannot be read: the project's own library brings what it needs.
         if is_model(rel) && rel.ancestors().skip(1).any(|dir| {
             let named = named.entry(dir).or_insert_with(|| Named::in_folder(&to.join(dir), |_, _| ()));
-            rel.strip_prefix(dir).is_ok_and(|name| named.has(&name.to_string_lossy()))
+            rel.strip_prefix(dir).is_ok_and(|name| named.may_have(&name.to_string_lossy()))
         }) && !dst.exists() { continue }
         // A model brought with its library may have another name now.
         if dst.exists() || is_model(rel) && !super::carry::spelled(to, &rel.to_string_lossy().replace('\\', "/")).is_empty() {

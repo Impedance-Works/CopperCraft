@@ -494,14 +494,86 @@ fn beside_a_library_that_cannot_be_read_a_new_model_has_a_hash_in_its_name() {
 }
 
 #[test]
+fn a_library_given_by_a_bare_file_name_keeps_its_gaps() {
+    // The second half runs as a process of its own, in the folder of the library.
+    let half = "COPPERCRAFT_TEST_BARE_NAME";
+    if std::env::var_os(half).is_some() {
+        let mut s = coppercraft_engine::session();
+        let r = run(&mut s, "library.import.altium", json!({"files": ["alt/U.SchLib", "alt/U.PcbLib"], "out": "L.cclib"}));
+        assert_eq!(r["models"], 2, "{r}");
+        run(&mut s, "part.open", json!({"part": "RES-0603", "as": "V"}));
+        run(&mut s, "part.save", json!({"part": "V", "path": "L.cclib"}));
+        run(&mut s, "part.model.set", json!({"part": "V", "path": "../steps/FP-U.step"}));
+        run(&mut s, "part.save", json!({"part": "V"}));
+        return;
+    }
+    let at = Place::new("bare");
+    let mut s = at.session();
+    at.part(&mut s, "U", "steps");
+    run(&mut s, "part.save", json!({"part": "U", "path": at.at("proj/u.cclib")}));
+    run(&mut s, "library.export.altium", json!({"library": at.at("proj/u.cclib"), "dir": at.at("team/alt"), "name": "U"}));
+    at.step("steps/FP-U.step", "V's");
+    let gap = coppercraft_parts::Part { id: "T".into(), model3d: "models/FP-U.step".into(), ..s.library.get("RES-0603").unwrap().clone() };
+    cclib::save(&at.at("team/L.cclib"), &[gap]).unwrap();
+    let test = "a_library_given_by_a_bare_file_name_keeps_its_gaps";
+    let name = std::thread::current().name().unwrap_or(test).to_string();
+    let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(half, "1").current_dir(at.at("team")).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(on_file(&at.at("team/L.cclib"), "T"), [None]);
+    assert_eq!(on_file(&at.at("team/L.cclib"), "V"), [Some("V's".to_string())]);
+    assert!(!at.at("team/models/FP-U.step").exists());
+}
+
+#[test]
 fn save_as_fills_no_gap_in_a_library_that_is_there() {
     let at = Place::new("gap");
     let mut s = at.saved();
     std::fs::create_dir_all(at.at("new")).unwrap();
     std::fs::copy(at.at("proj/t.cclib"), at.at("new/kept.cclib")).unwrap();
-    run(&mut s, "project.save", json!({"path": at.at("new/n.ccprj")}));
+    run(&mut s, "project.save_as", json!({"path": at.at("new/n.ccprj")}));
     assert_eq!(on_file(&at.at("new/kept.cclib"), "BOX-1"), [None, None]);
     assert_eq!(on_file(&at.at("new/n.cclib"), "BOX-1"), some(BOTH));
+}
+
+#[test]
+fn save_as_beside_a_library_that_cannot_be_read_leaves_the_plain_names_free() {
+    let at = Place::new("gap-unread");
+    let mut s = at.saved();
+    std::fs::create_dir_all(at.at("new")).unwrap();
+    std::fs::write(at.at("new/broken.cclib"), "<<<<<<< not a library").unwrap();
+    run(&mut s, "project.save_as", json!({"path": at.at("new/n.ccprj")}));
+    assert_eq!(on_file(&at.at("new/n.cclib"), "BOX-1"), some(BOTH));
+    let mut there: Vec<String> = std::fs::read_dir(at.at("new/models")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    there.sort();
+    assert!(there.len() == 2 && there[0].starts_with("box-") && there[1].starts_with("lid-"), "{there:?}");
+}
+
+#[test]
+fn an_update_takes_a_model_renamed_only_in_case() {
+    let at = Place::new("recase");
+    drop(at.with_team());
+    let (bare, work) = (at.at("team.git"), at.at("team"));
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    git(&work, &["init", "-q", "-b", "main"]);
+    let push = |what: &str| {
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", what]);
+        git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    };
+    push("first");
+    let mut s = at.open("proj/t.ccprj");
+    s.cache = at.at("cache");
+    run(&mut s, "library.add", json!({"name": "shared", "url": bare, "path": "team.cclib", "use_library": true}));
+    git(&work, &["mv", "models/box.step", "models/Box.step"]);
+    at.step("team/models/Box.step", "new box");
+    let lib = at.at("team/team.cclib");
+    std::fs::write(&lib, std::fs::read_to_string(&lib).unwrap().replace("models/box.step", "models/Box.step")).unwrap();
+    push("second");
+    run(&mut s, "library.update", json!({"name": "shared", "apply": true, "use_library": true}));
+    assert_eq!(on_file(&at.at("cache/shared/team.cclib"), "TEAM-1"), some(["new box", "lid"]));
+    assert_eq!(git(&at.at("cache/shared"), &["status", "--porcelain"]), "");
 }
 
 #[test]

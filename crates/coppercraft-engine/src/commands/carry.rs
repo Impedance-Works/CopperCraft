@@ -36,7 +36,7 @@ impl Named {
 
     /// Of every library in the folder `dir`, each as `edit` leaves it.
     pub fn in_folder(dir: &Path, edit: impl Fn(&Path, &mut Contents)) -> Named {
-        let files = match std::fs::read_dir(dir) {
+        let files = match std::fs::read_dir(here(dir)) {
             Ok(files) => files,
             Err(e) => return Named { unknown: e.kind() != std::io::ErrorKind::NotFound, ..Default::default() },
         };
@@ -59,6 +59,11 @@ impl Named {
 
     pub fn has(&self, name: &str) -> bool {
         self.names.contains(&plain(name))
+    }
+
+    /// As [`Named::has`], and yes when not all names are known.
+    pub fn may_have(&self, name: &str) -> bool {
+        self.unknown || self.has(name)
     }
 
     /// What to call a new model `stem` that holds `bytes`: with a short hash when not all names are known.
@@ -260,14 +265,19 @@ pub(super) fn attach(s: &Session, lib: &Path, id: &str, file: &Path, bytes: &[u8
 }
 
 fn folder(file: &Path) -> PathBuf {
-    file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).into()
+    here(file.parent().unwrap_or(Path::new(""))).into()
+}
+
+/// `dir`, or `.` for the empty one that a bare file name has as its parent: that one cannot be read.
+pub(super) fn here(dir: &Path) -> &Path {
+    if dir.as_os_str().is_empty() { Path::new(".") } else { dir }
 }
 
 /// What `dir` has as `name` when upper and lower case are one, as they are on some systems, each spelled as it is there.
 pub(super) fn spelled(dir: &Path, name: &str) -> Vec<String> {
     name.split('/').filter(|part| !matches!(*part, "" | ".")).fold(vec![String::new()], |found, part| {
         let part = part.to_lowercase();
-        let names = |at: &String| if part == ".." { vec![part.clone()] } else { std::fs::read_dir(dir.join(at)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>() };
+        let names = |at: &String| if part == ".." { vec![part.clone()] } else { std::fs::read_dir(here(&dir.join(at))).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>() };
         found.iter().flat_map(|at| names(at).into_iter().filter(|n| n.to_lowercase() == part).map(move |n| if at.is_empty() { n } else { format!("{at}/{n}") })).collect()
     })
 }
@@ -293,7 +303,7 @@ pub(super) fn bring(from: &Path, to: &Path, models: &Path) -> std::io::Result<Mo
 
 /// The path of `file` from `dir`, when it is in there.
 fn inside(file: &Path, dir: &Path) -> Option<String> {
-    let rel = file.canonicalize().ok()?.strip_prefix(dir.canonicalize().ok()?).ok()?.to_string_lossy().replace('\\', "/");
+    let rel = file.canonicalize().ok()?.strip_prefix(here(dir).canonicalize().ok()?).ok()?.to_string_lossy().replace('\\', "/");
     Some(rel)
 }
 
@@ -320,6 +330,14 @@ mod tests {
         assert!(!named.has("models/a.step"));
         assert_eq!(named.stem("box", b"x"), "box");
         assert_eq!(Named::of([None]).stem("box", b"x").len(), "box-12345678".len());
+    }
+
+    #[test]
+    fn the_folder_of_a_bare_file_name_is_read() {
+        // Tests run in the folder of the crate.
+        assert_eq!(spelled(Path::new(""), "cargo.toml"), ["Cargo.toml"]);
+        assert_eq!(inside(Path::new("Cargo.toml"), Path::new("")).as_deref(), Some("Cargo.toml"));
+        assert_eq!(folder(Path::new("L.cclib")), Path::new("."));
     }
 
     #[test]

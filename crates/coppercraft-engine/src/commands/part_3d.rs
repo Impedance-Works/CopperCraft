@@ -236,7 +236,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
             return Ok(out);
         }
         let lib = super::part_fp::save_path(s, &a.part);
-        let dir = lib.as_ref().and_then(|f| f.parent().map(Path::to_path_buf));
+        let dir = lib.as_ref().and_then(|f| f.parent().map(|d| super::carry::here(d).to_path_buf()));
         let Some(file) = resolve(dir.as_deref(), path) else {
             return Err(Error::Refused(if path.starts_with("${") { format!("{path} names a folder variable that is not set; set it, or give a path to the file") } else { "save the project first (project.save), so the library folder is known, or give an absolute `path`".into() }));
         };

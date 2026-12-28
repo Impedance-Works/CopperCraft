@@ -2,6 +2,7 @@
 
 use super::{check_local_file, git_output, refuse};
 use crate::Result;
+use coppercraft_engine_core::footprints::same_file;
 use coppercraft_parts::{cclib::Contents, is_beside};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -70,7 +71,12 @@ pub(super) fn for_paths(dir: &Path, args: &[&str], paths: &BTreeSet<String>, ind
 pub(super) fn make_way(dir: &Path, rev: &str) -> Result<BTreeSet<String>> {
     // What git cannot tell here, the checkout itself refuses.
     let coming = git_output(Some(dir), &["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", rev], None).unwrap_or_default();
-    let there: BTreeSet<String> = coming.split_terminator('\0').filter(|f| dir.join(f).symlink_metadata().is_ok()).map(String::from).collect();
+    let mut there: BTreeSet<String> = coming.split_terminator('\0').filter(|f| dir.join(f).symlink_metadata().is_ok()).map(String::from).collect();
+    if !there.is_empty() {
+        // Where case does not count, it can be the file that git has by the name in other letters.
+        let tracked = git_output(Some(dir), &["ls-files", "-z"], None).map_err(refuse)?;
+        there.retain(|f| !tracked.split_terminator('\0').any(|t| t != f && t.to_lowercase() == f.to_lowercase() && same_file(&dir.join(t), &dir.join(f))));
+    }
     let (mut same, mut other) = (BTreeSet::new(), vec![]);
     for f in there {
         let is = |args: &[&str]| git_output(Some(dir), args, None).ok();
