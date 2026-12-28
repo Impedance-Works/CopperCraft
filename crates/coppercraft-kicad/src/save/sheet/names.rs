@@ -9,14 +9,15 @@ use coppercraft_model::{Id, Project, Variant};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) use super::part::Named;
+use crate::save::board::Key;
 
 /// One use of a sheet.
 pub(super) struct Use {
     pub sheet: usize,
     /// The ids of the root sheet and the sheet symbols down to here: `/ROOT/SHEET`.
     pub path: String,
-    /// The designator and unit of each part, by its KiCad id.
-    pub parts: HashMap<String, (String, u32)>,
+    /// The designator and unit of each part, by its KiCad object.
+    pub parts: HashMap<Key, (String, u32)>,
 }
 
 /// The id of a sheet file.
@@ -24,9 +25,9 @@ pub(super) fn root_id(text: &str) -> String {
     Doc::parse(text).ok().and_then(|d| d.root().value("uuid").map(|v| v.into_owned())).unwrap_or_default()
 }
 
-/// Every use of the sheets of `p` that KiCad can have. `id` is the KiCad id of a thing, and `root`
+/// Every use of the sheets of `p` that KiCad can have. `id` is the KiCad object of a thing, and `root` the id
 /// that of a top sheet.
-pub(super) fn uses(p: &Project, id: &dyn Fn(&Item) -> Option<String>, root: &dyn Fn(usize) -> Option<String>) -> Vec<Use> {
+pub(super) fn uses(p: &Project, id: &dyn Fn(&Item) -> Option<Key>, root: &dyn Fn(usize) -> Option<String>) -> Vec<Use> {
     let design = expand(p);
     let symbols: HashMap<Id, (usize, &Item)> = p.sheets.iter().enumerate().flat_map(|(k, s)| s.items.iter().filter(|i| matches!(i.kind, Kind::SheetSymbol(_))).map(move |i| (i.id, (k, &**i)))).collect();
     let mut out = vec![];
@@ -35,7 +36,7 @@ pub(super) fn uses(p: &Project, id: &dyn Fn(&Item) -> Option<String>, root: &dyn
         let steps: Option<Vec<(usize, &Item)>> = i.path.split('/').filter(|s| !s.is_empty()).map(|s| symbols.get(&Id(s.parse().ok()?)).copied()).collect();
         let Some(steps) = steps else { continue };
         let Some(top) = root(steps.first().map_or(i.sheet, |s| s.0)) else { continue };
-        let Some(ids) = steps.iter().map(|s| id(s.1)).collect::<Option<Vec<_>>>() else { continue };
+        let Some(ids) = steps.iter().map(|s| Some(id(s.1)?.0)).collect::<Option<Vec<_>>>() else { continue };
         let path = std::iter::once(top).chain(ids).fold(String::new(), |p, id| format!("{p}/{id}"));
         let parts = sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some((id(i)?, (c.designator.clone(), c.part.max(1)))) } else { None }).collect();
         out.push(Use { sheet: i.sheet, path, parts });

@@ -11,6 +11,7 @@ mod part;
 mod symbol;
 mod write;
 
+use super::board::{Key, key};
 use super::item::Log;
 use crate::project::Imported;
 use crate::sexpr::node;
@@ -108,8 +109,8 @@ struct Sheets<'a> {
     twins: Vec<Option<usize>>,
     files: Vec<Option<PathBuf>>,
     pairs: HashMap<Id, &'a Item>,
-    /// The KiCad id of each thing of the design that has one.
-    uuids: HashMap<Id, String>,
+    /// The KiCad object of each thing of the design that has one.
+    keys: HashMap<Id, Key>,
     uses: [Vec<Use>; 2],
     /// The designators that are not fitted, then and now.
     off: [HashSet<String>; 2],
@@ -131,7 +132,7 @@ impl<'a> Sheets<'a> {
         }
         let mut log = Log::default();
         was.sheets.iter().for_each(|s| log.uuids.extend(ids_in(&s.text)));
-        let mut uuids: HashMap<Id, String> = pairs.iter().filter_map(|(id, w)| Some((*id, stream(w)?.to_string()))).collect();
+        let mut keys: HashMap<Id, Key> = pairs.iter().filter_map(|(id, w)| Some((*id, key(&w.origin)?))).collect();
         // What is new on two sheets of one file is one thing there.
         let mut made: HashMap<(&PathBuf, String), Id> = HashMap::new();
         for (s, file) in now.sheets.iter().zip(&files) {
@@ -139,20 +140,20 @@ impl<'a> Sheets<'a> {
                 let Some(file) = file else { continue };
                 let twin = made.entry((file, serde_json::to_string(&(&i.kind, &i.style)).unwrap_or_default())).or_insert(i.id);
                 // On one sheet they are two.
-                let known = uuids.get(twin).filter(|_| *twin != i.id && !s.items.iter().any(|x| x.id == *twin)).cloned();
-                let id = known.unwrap_or_else(|| log.new_uuid(i.id, 0));
-                log.placed.insert(i.id, vec![id.clone()]);
-                uuids.insert(i.id, id);
+                let known = keys.get(twin).filter(|_| *twin != i.id && !s.items.iter().any(|x| x.id == *twin)).cloned();
+                let id = known.unwrap_or_else(|| (log.new_uuid(i.id, 0), 0));
+                log.placed.insert(i.id, vec![id.0.clone()]);
+                keys.insert(i.id, id);
             }
         }
         let roots: Vec<String> = was.sheets.iter().map(|s| names::root_id(&s.text)).collect();
-        let old = names::uses(&was.project, &|i| stream(i).map(String::from), &|k| roots.get(k).cloned());
+        let old = names::uses(&was.project, &|i| key(&i.origin), &|k| roots.get(k).cloned());
         let tops: HashSet<usize> = old.iter().filter(|u| u.path.matches('/').count() == 1).map(|u| u.sheet).collect();
-        let new = names::uses(now, &|i| uuids.get(&i.id).cloned(), &|k| twins[k].filter(|i| tops.contains(i)).map(|i| roots[i].clone()));
+        let new = names::uses(now, &|i| keys.get(&i.id).cloned(), &|k| twins[k].filter(|i| tops.contains(i)).map(|i| roots[i].clone()));
         let off = [names::off(&was.project), names::off(now)];
         let library = Library::new(was, now, root, name, board);
         let texts = || was.sheets.iter().map(|s| &*s.text);
-        Sheets { was, now, name, twins, files, pairs, uuids, uses: [old, new], off, library, power: names::highest(texts(), "\"#PWR"), page: names::highest(texts(), "(page \""), helpers: HashSet::new(), log }
+        Sheets { was, now, name, twins, files, pairs, keys, uses: [old, new], off, library, power: names::highest(texts(), "\"#PWR"), page: names::highest(texts(), "(page \""), helpers: HashSet::new(), log }
     }
 
     /// The sheets of the design that are in `file`.
@@ -165,8 +166,8 @@ impl<'a> Sheets<'a> {
         self.uses[usize::from(now)].iter().filter(|u| if now { self.files[u.sheet].as_deref() == Some(file) } else { self.was.sheets[u.sheet].path == file }).collect()
     }
 
-    /// What each use of `file` calls the part with this KiCad id.
-    fn named(&self, now: bool, file: &Path, id: &str) -> Vec<Named> {
+    /// What each use of `file` calls the part that is this KiCad object.
+    fn named(&self, now: bool, file: &Path, id: &Key) -> Vec<Named> {
         self.paths(now, file).into_iter().filter_map(|u| u.parts.get(id).map(|(d, unit)| (u.path.clone(), d.clone(), *unit))).collect()
     }
 
@@ -200,7 +201,7 @@ pub(super) fn save(was: &Imported, now: &Project, name: &str, root: &Path, board
     }
     let paths = s.uses[1].iter().flat_map(|u| {
         let below = u.path[1..].find('/').map_or("", |i| &u.path[1 + i..]).to_string();
-        u.parts.iter().map(move |(id, (d, _))| (d.clone(), format!("{below}/{id}")))
+        u.parts.iter().map(move |((id, _), (d, _))| (d.clone(), format!("{below}/{id}")))
     });
     let paths = paths.collect::<std::collections::BTreeSet<_>>().into_iter().rev().collect();
     let pairs = s.pairs.iter().map(|(id, w)| (*id, w.id)).collect();

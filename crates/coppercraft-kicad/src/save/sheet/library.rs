@@ -51,12 +51,19 @@ impl<'a> Library<'a> {
         for (sheet, file) in was.project.sheets.iter().zip(&was.sheets) {
             let Ok(doc) = Doc::parse(&*file.text) else { continue };
             let root = doc.root();
-            let parts: HashMap<&str, &Component> = sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some((stream(i)?, c)) } else { None }).collect();
+            let mut parts: HashMap<&str, Vec<&Component>> = HashMap::new();
+            sheet.items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { Some((stream(i)?, c)) } else { None }).for_each(|(id, c)| parts.entry(id).or_default().push(c));
+            let (_, held) = super::write::named_nodes(root);
             let drawings: HashMap<String, Node> = root.find("lib_symbols").into_iter().flat_map(|l| l.find_all("symbol")).map(|s| (s.word(0).into_owned(), s.to_node())).collect();
             drawings.keys().for_each(|n| out.symbols.reserve(last(n)));
             for n in root.find_all("symbol") {
                 heads.extend(super::part::field(n, "Footprint").map(|p| p.word(1).into_owned()));
-                let Some(part) = n.value("uuid").and_then(|id| parts.get(&*id).copied()) else { continue };
+                let part = |id: &str| {
+                    let (parts, nodes) = (parts.get(id)?, held.get(id)?);
+                    // Two symbols can have one id: then the first of them is the first part.
+                    parts.get(nodes.iter().position(|x| x.range() == n.range())?).filter(|_| parts.len() == nodes.len()).copied()
+                };
+                let Some(part) = n.value("uuid").and_then(|id| part(&id)) else { continue };
                 let (id, name) = (n.value("lib_id").unwrap_or_default().into_owned(), n.value("lib_name").map(|v| v.into_owned()));
                 if out.known.iter().any(|k| k.id == id && k.name == name && one_symbol(k.part, part)) {
                     continue;

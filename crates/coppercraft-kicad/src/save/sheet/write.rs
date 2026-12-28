@@ -6,6 +6,7 @@ use super::part::{self, Around, Named};
 use super::{Sheets, blank, relative, same_look, stream, symbol};
 use crate::project::schematic::page;
 use crate::sch::{junctions_needed, touches};
+use crate::save::board::{Key, key};
 use crate::save::merge::identified;
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use coppercraft_model::contact::port_ends;
@@ -47,6 +48,36 @@ fn pieces<'a>(s: &Sheets<'a>, on: &[usize]) -> HashMap<String, (Vec<Piece<'a>>, 
     out
 }
 
+/// The objects of a sheet file and the cells of its tables, with their ids, and all that have each id.
+pub(super) fn named_nodes(root: Ref<'_>) -> (Vec<(Ref<'_>, String)>, HashMap<String, Vec<Ref<'_>>>) {
+    let id = |n: Ref<'_>| n.value("uuid").or_else(|| n.find("polyline").filter(|_| n.head() == "rule_area")?.value("uuid")).map(|id| id.into_owned());
+    let mut nodes = vec![];
+    for n in root.lists() {
+        if n.head() == "table" { nodes.extend(n.find("cells").into_iter().flat_map(|c| c.find_all("table_cell"))) } else { nodes.push(n) }
+    }
+    let nodes: Vec<(Ref, String)> = nodes.into_iter().filter_map(|n| Some((n, id(n)?))).collect();
+    let mut held: HashMap<String, Vec<Ref>> = HashMap::new();
+    nodes.iter().for_each(|(n, id)| held.entry(id.clone()).or_default().push(*n));
+    (nodes, held)
+}
+
+/// Whether an object with this head can be read as a thing of this kind.
+fn fits(head: &str, k: &Kind) -> bool {
+    match k {
+        Kind::Component(_) | Kind::PowerPort(_) => head == "symbol",
+        Kind::NetLabel(_) => matches!(head, "symbol" | "label"),
+        Kind::SheetSymbol(_) => head == "sheet",
+        Kind::Port(_) => matches!(head, "global_label" | "hierarchical_label"),
+        Kind::ParameterSet(_) => matches!(head, "directive_label" | "netclass_flag"),
+        Kind::Wire { .. } => head == "wire",
+        Kind::Bus { .. } => head == "bus",
+        Kind::Junction { .. } => head == "junction",
+        Kind::NoErc { .. } => head == "no_connect",
+        Kind::Text(_) => head == "text",
+        _ => !matches!(head, "symbol" | "label" | "sheet" | "global_label" | "hierarchical_label" | "wire" | "bus" | "junction" | "no_connect"),
+    }
+}
+
 /// The text of `file`, which has the sheets `on`, as it is now. `old` is what is in it.
 pub(super) fn file(s: &mut Sheets, file: &Path, on: &[usize], old: Option<&str>) -> Result<String, String> {
     let base;
@@ -66,20 +97,23 @@ pub(super) fn file(s: &mut Sheets, file: &Path, on: &[usize], old: Option<&str>)
     let mut e = Edits::new(&doc);
     let all = pieces(s, on);
     let mut w = Writer { s, file, pg, there, symbols: vec![], add: vec![], fresh };
-    let mut done = HashSet::new();
-    let cells = |n: Ref<'_>| n.head() == "table";
-    for n in root.lists() {
-        if cells(n) {
-            for c in n.find("cells").into_iter().flat_map(|c| c.find_all("table_cell")) {
-                if let Some((p, _)) = c.value("uuid").and_then(|id| all.get(&*id)).filter(|p| !object::untouched(&p.0)) {
-                    object::cell(&mut e, c, p[0].1);
-                }
+    let (nodes, held) = named_nodes(root);
+    for (n, id) in &nodes {
+        let Some((p, k)) = all.get(id) else { continue };
+        // Two objects can have one id: then the first of them is the first piece.
+        let p = match &held[id][..] {
+            [_] => &p[..],
+            same if same.len() == p.len() && same.iter().zip(p).all(|(n, p)| fits(n.head(), &p.0.kind)) => {
+                let at = same.iter().position(|x| x.range() == n.range()).unwrap_or(0);
+                &p[at..=at]
             }
-            continue;
+            _ => continue,
+        };
+        if n.head() == "table_cell" {
+            if !object::untouched(p) { object::cell(&mut e, *n, p[0].1) }
+        } else {
+            w.object(&mut e, *n, p, *k);
         }
-        let id = n.value("uuid").or_else(|| n.find("polyline").filter(|_| n.head() == "rule_area")?.value("uuid"));
-        let Some((p, k)) = id.as_ref().filter(|id| done.insert(id.to_string())).and_then(|id| all.get(&**id)) else { continue };
-        w.object(&mut e, n, p, *k);
     }
     w.fields(&mut e, root, on);
     w.new_items(on);
@@ -178,7 +212,8 @@ impl<'a> Writer<'_, 'a> {
         let id = n.value("uuid").unwrap_or_default().into_owned();
         match (&was.kind, &now.kind) {
             (Kind::Component(a), Kind::Component(b)) => {
-                let named = [false, true].map(|now| self.s.named(now, self.file, &id));
+                let key = key(&was.origin).unwrap_or_default();
+                let named = [false, true].map(|now| self.s.named(now, self.file, &key));
                 let off = [self.s.left_out(false, &named[0]), self.s.left_out(true, &named[1])];
                 // KiCad has one setting for all the uses of a sheet.
                 let off = match off { [a, Some(b)] => [a.unwrap_or(!b), b], [_, None] => [false; 2] };
@@ -203,7 +238,7 @@ impl<'a> Writer<'_, 'a> {
             }
             _ => {
                 e.remove(n);
-                self.new_item(k, now, &id);
+                self.new_item(k, now, &(id, 0));
             }
         }
     }
@@ -258,18 +293,18 @@ impl<'a> Writer<'_, 'a> {
         let mut done = HashSet::new();
         for &k in on {
             for i in self.sheet(k).items.iter().filter(|i| !self.s.pairs.contains_key(&i.id)).collect::<Vec<_>>() {
-                let Some(id) = self.s.uuids.get(&i.id).cloned().filter(|id| done.insert(id.clone())) else { continue };
+                let Some(id) = self.s.keys.get(&i.id).cloned().filter(|id| done.insert(id.clone())) else { continue };
                 self.new_item(k, i, &id);
             }
         }
     }
 
-    /// Put the thing `i` of the sheet `k` in the file, with the id `id`.
-    fn new_item(&mut self, k: usize, i: &Item, id: &str) {
-        let pg = self.pg;
+    /// Put the thing `i` of the sheet `k` in the file as the object `key`.
+    fn new_item(&mut self, k: usize, i: &Item, key: &Key) {
+        let (pg, id) = (self.pg, &key.0);
         match &i.kind {
             Kind::Component(c) => {
-                let named = self.s.named(true, self.file, id);
+                let named = self.s.named(true, self.file, key);
                 let off = self.s.left_out(true, &named).unwrap_or(false);
                 let library = Some(self.s.library.symbol(c, &mut self.there, &mut self.symbols));
                 let x = Around { page: pg, footprint: self.s.library.footprint(c), off: [false, off], library, project: self.s.name };

@@ -3,6 +3,7 @@
 use super::names::{Use, off, root_id, uses, variant};
 use super::{Done, same_look, stream};
 use crate::project::{Imported, VARIANT};
+use crate::save::board::{Key, key};
 use crate::save::compare::{Report, fields_within, other_params, within};
 use coppercraft_connect::{child_sheet, netlist};
 use coppercraft_model::contact::port_ends;
@@ -101,8 +102,20 @@ fn one_line(a: &Item, b: &Item) -> bool {
     }
 }
 
-fn index(i: &Item) -> u32 {
-    i.origin.as_ref().map_or(0, |o| o.index)
+/// Which of the things on the sheet with its KiCad id each one is, where there is more than one.
+fn ranks(s: &Sheet, was: &HashMap<Id, &Item>, done: &Done) -> HashMap<Id, usize> {
+    let mut by: BTreeMap<Key, Id> = BTreeMap::new();
+    by.extend(s.items.iter().filter_map(|i| Some((key(&was.get(done.pairs.get(&i.id)?)?.origin)?, i.id))));
+    ranked(by.into_iter()).map(|((_, rank), id)| (id, rank)).collect()
+}
+
+/// These with their place among those of the same KiCad id. They are in order.
+fn ranked<T>(all: impl Iterator<Item = (Key, T)>) -> impl Iterator<Item = ((String, usize), T)> {
+    let mut last = (String::new(), 0);
+    all.map(move |((id, _), v)| {
+        last = if last.0 == id { (id, last.1 + 1) } else { (id, 0) };
+        (last.clone(), v)
+    })
 }
 
 /// The sheet of `again` that each sheet of the design is.
@@ -123,14 +136,15 @@ fn sheet(s: &Sheet, (file, shared): (&Sheet, bool), was: &HashMap<Id, &Item>, op
     let mut there: HashMap<&str, Vec<&Item>> = HashMap::new();
     file.items.iter().filter_map(|i| Some((stream(i)?, &**i))).for_each(|(id, i)| there.entry(id).or_default().push(i));
     let lines: Vec<(&Item, [Point; 2])> = file.items.iter().flat_map(|i| segments(i).unwrap_or_default().into_iter().map(move |s| (&**i, s))).collect();
-    let mut known: HashSet<&str> = HashSet::new();
+    let ranks = ranks(s, was, done);
+    let mut known: HashMap<&str, usize> = HashMap::new();
     for i in &s.items {
         let old = done.pairs.get(&i.id).and_then(|id| was.get(id)).copied();
         let made = done.log.placed.get(&i.id).and_then(|u| u.first()).map(String::as_str);
         let id = old.and_then(stream).or(made);
-        known.extend(id);
+        if let Some(id) = id { *known.entry(id).or_default() += 1 }
         let same = old.is_some_and(|w| same_look(w, i));
-        let twin = id.and_then(|id| there.get(id)).and_then(|t| t.iter().find(|t| index(t) == old.map_or(0, index)).or(t.first())).copied();
+        let twin = id.and_then(|id| there.get(id)).and_then(|t| t.get(ranks.get(&i.id).copied().unwrap_or(0))).copied();
         if same && (twin.is_some() || id.is_none()) {
             if shared && twin.is_some_and(|t| !differences(i, t).is_empty()) { r.say(describe(i), format!("it was changed on another sheet, and {ONE_FILE}")) }
             continue;
@@ -156,9 +170,10 @@ fn sheet(s: &Sheet, (file, shared): (&Sheet, bool), was: &HashMap<Id, &Item>, op
     for i in file.items.iter().filter(|i| stream(i).is_some_and(|id| elsewhere.contains(&id.to_string()))) {
         r.say(describe(i), format!("it is new on another sheet, and {ONE_FILE}"));
     }
-    let kept = |id: &str| known.contains(id) || done.helpers.contains(id) || done.log.uuids.contains(id) && !was.values().any(|w| stream(w) == Some(id));
-    let mut told = HashSet::new();
-    for i in file.items.iter().filter(|i| stream(i).is_some_and(|id| !kept(id) && told.insert(id))) {
+    let kept = |id: &str, rank: usize| known.get(id).is_some_and(|n| rank < *n) || done.helpers.contains(id) || done.log.uuids.contains(id) && !was.values().any(|w| stream(w) == Some(id));
+    let more = |(id, all): (&&str, &Vec<&Item>)| all.iter().enumerate().find(|(rank, _)| !kept(id, *rank)).map(|(_, i)| i.id);
+    let more: HashSet<Id> = there.iter().filter_map(more).collect();
+    for i in file.items.iter().filter(|i| more.contains(&i.id)) {
         r.say(describe(i), "was taken out here and is still in the KiCad file");
     }
 }
@@ -184,8 +199,11 @@ fn settings(was: Option<&Sheet>, now: &Sheet, file: &Sheet, r: &mut Report) {
 }
 
 /// What the parts are called in each use of the sheets.
-fn called(all: &[Use]) -> BTreeMap<(&str, &str), (&str, u32)> {
-    all.iter().flat_map(|u| u.parts.iter().map(|(id, (d, unit))| ((u.path.as_str(), id.as_str()), (d.as_str(), *unit)))).collect()
+fn called(all: &[Use]) -> BTreeMap<(&str, (String, usize)), &(String, u32)> {
+    all.iter().flat_map(|u| {
+        let parts: BTreeMap<Key, _> = u.parts.iter().map(|(k, v)| (k.clone(), v)).collect();
+        ranked(parts.into_iter()).map(|(k, v)| ((u.path.as_str(), k), v))
+    }).collect()
 }
 
 /// The groups of pins that are joined, with the names of their nets.
@@ -267,10 +285,10 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
     // With no edit there is nothing to work the nets out for.
     if !done.texts.is_empty() || !out.is_empty() || now.sheets.len() != was.project.sheets.len() {
         let roots: Vec<String> = again.sheets.iter().map(|s| root_id(&s.text)).collect();
-        let all = uses(&again.project, &|i| stream(i).map(String::from), &|k| roots.get(k).cloned());
+        let all = uses(&again.project, &|i| key(&i.origin), &|k| roots.get(k).cloned());
         let there = called(&all);
         for (_, v) in called(&done.uses).into_iter().filter(|(k, v)| there.get(k) != Some(v)) {
-            whole.say(v.0, "it has another designator or unit in the KiCad file");
+            whole.say(&v.0, "it has another designator or unit in the KiCad file");
         }
         nets(now, &again.project, &twins, &mut whole);
     }
