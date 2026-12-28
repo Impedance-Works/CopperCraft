@@ -26,11 +26,11 @@ impl InteractivePair {
         let mut out = [vec![], vec![]];
         if run.centre.len() >= 2 {
             let s = half_pitch(run.width, run.gap);
-            let round = self.opts.corner.arcs().then(|| {
+            let round = run.round.map(|radius| {
                 let all = |_: &Ob| true;
                 let f = Field::new(&self.r.ix, run.layer, 1, &self.r.infos[run.layer], self.r.net, &all, &[]);
                 let least = s as Coord + run.width;
-                search::fillet(&f, &run.centre, self.opts.arc_radius.unwrap_or(4 * run.width).max(least), least)
+                search::fillet(&f, &run.centre, radius.max(least), least)
             });
             for (i, list) in out.iter_mut().enumerate() {
                 let side = if (i == 0) == run.left { s } else { -s };

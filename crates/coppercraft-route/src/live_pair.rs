@@ -112,6 +112,8 @@ pub(crate) struct Run {
     pub layer: usize,
     pub width: Coord,
     pub gap: Coord,
+    /// The radius of its corners when they are arcs. What was laid keeps its own.
+    pub round: Option<Coord>,
     /// Where the two tracks start, positive first.
     pub ends: [Point; 2],
     pub lead: Option<Lead>,
@@ -122,6 +124,13 @@ pub(crate) struct Run {
     pub tail: Option<Lead>,
     /// Instead of a pair: each track on its own, between ends too near for the two to come together.
     pub alone: Option<[Vec<Point>; 2]>,
+}
+
+impl Run {
+    /// On the same layer, with the same sizes and corners.
+    pub fn alike(&self, o: &Run) -> bool {
+        (self.layer, self.width, self.gap, self.round) == (o.layer, o.width, o.gap, o.round)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -158,6 +167,11 @@ pub(crate) struct State {
 pub(crate) enum Goal {
     At(Point),
     Ends([Point; 2]),
+}
+
+/// The name of the pad at an end.
+fn pair_pad(o: &OwnEnd) -> &str {
+    o.part.as_deref().unwrap_or("a pad")
 }
 
 /// What [`coppercraft_drc::net_length`] reads of `net`: its copper, its pads and the stack.
@@ -236,6 +250,12 @@ impl InteractivePair {
                 let own = own_ends(board, &r, &pair);
                 let find = |r: &str| own.iter().find(|o| o.kind == 0 && o.part.as_deref() == Some(r)).cloned().ok_or_else(|| format!("{r} has no copper"));
                 let (a, b) = if pair.pos == p { (find(&e.pos)?, find(&e.neg)?) } else { (find(&e.neg)?, find(&e.pos)?) };
+                if let (Some(x), Some(y)) = (a.layer, b.layer)
+                    && x != y
+                {
+                    let on = |l: usize| r.ix.world.layers[l].word();
+                    return Err(format!("{} is on {} and {} on {}, and a pair starts on one layer: bring one of them to the other's layer with a track and a via (pcb.route.interactive), then start the pair at that via", pair_pad(&a), on(x), pair_pad(&b), on(y)));
+                }
                 (pair, [a.at, b.at], a.layer.or(b.layer))
             }
             PairStart::At(p) => {
@@ -276,9 +296,15 @@ impl InteractivePair {
 
     /// A new run from `ends` on `layer`, at the sizes asked for or the rules' there.
     pub(crate) fn open(&mut self, layer: usize, ends: [Point; 2]) {
-        let (width, gap) = self.sizes(layer);
-        self.st.run = Run { layer, width, gap, ends, ..Default::default() };
+        let (width, gap, round) = self.wanted(layer);
+        self.st.run = Run { layer, width, gap, round, ends, ..Default::default() };
         self.settle();
+    }
+
+    /// Go to another state, with what it had pushed.
+    pub(crate) fn stand(&mut self, st: State) {
+        self.r.moved = st.moved.clone();
+        self.st = st;
     }
 
     /// Bring the engine underneath in line with the state, and forget the head.
@@ -294,7 +320,7 @@ impl InteractivePair {
         self.head = self.rest();
     }
 
-    fn sizes(&self, layer: usize) -> (Coord, Coord) {
+    pub(crate) fn sizes(&self, layer: usize) -> (Coord, Coord) {
         let rules = self.asks(layer).rules;
         (self.opts.width.unwrap_or(rules.width).max(1), self.opts.gap.unwrap_or(rules.gap).max(self.min_gap(layer)))
     }
@@ -307,7 +333,7 @@ impl InteractivePair {
     }
 
     /// The clearance the rules ask between the two tracks.
-    fn min_gap(&self, layer: usize) -> Coord {
+    pub(crate) fn min_gap(&self, layer: usize) -> Coord {
         self.r.ix.world.clearance(&self.r.infos[layer], &self.neg_infos[layer])
     }
 
@@ -359,53 +385,6 @@ impl InteractivePair {
         self.st.runs.iter().flat_map(middle).chain(middle(&self.head.run)).collect()
     }
 
-    pub fn set_mode(&mut self, m: Mode) {
-        self.opts.mode = m;
-    }
-    pub fn set_corner(&mut self, c: Corner) {
-        self.opts.corner = c;
-        self.r.opts.corner = c;
-    }
-    pub fn set_via(&mut self, via: (Coord, Coord)) {
-        self.opts.via = Some(via);
-        self.via = via;
-        let (r, pair) = (&self.r, &self.pair);
-        self.via_infos = [pair.pos, pair.neg].map(|net| r.ix.world.info(&r.board, ObjectKind::Via, Some(net), None, Some(via.1)));
-    }
-    pub fn set_via_spacing(&mut self, d: Option<Coord>) {
-        self.opts.via_spacing = d;
-    }
-    pub fn set_ground_vias(&mut self, on: bool) {
-        self.opts.ground_vias = on;
-    }
-    pub fn set_gather(&mut self, d: Option<Coord>) {
-        self.opts.gather = d;
-    }
-    pub fn set_arc_radius(&mut self, r: Option<Coord>) {
-        self.opts.arc_radius = r;
-    }
-    /// The width and gap from here on; None takes the rules' on each layer.
-    pub fn set_size(&mut self, width: Option<Coord>, gap: Option<Coord>) -> Result<(), String> {
-        let layer = self.st.run.layer;
-        let least = self.min_gap(layer);
-        if let Some(g) = gap.filter(|g| *g < least) {
-            return Err(format!("a gap of {}mm is below the {}mm clearance between the two nets of {} (use a wider gap, or change the clearance rule)", g as f64 / 1e6, least as f64 / 1e6, self.pair.name));
-        }
-        (self.opts.width, self.opts.gap) = (width, gap);
-        let (w, g) = self.sizes(layer);
-        if (w, g) == (self.st.run.width, self.st.run.gap) || self.st.done {
-            return Ok(());
-        }
-        if self.st.run.centre.is_empty() {
-            let ends = self.st.run.ends;
-            self.open(layer, ends);
-        } else if let Some(ends) = self.run_ends(&self.st.run) {
-            let run = self.st.run.clone();
-            self.st.runs.push(run);
-            self.open(layer, ends);
-        }
-        Ok(())
-    }
     /// Swap which end of a one-bend head gets the bend.
     pub fn flip_corner(&mut self) {
         self.r.flip = !self.r.flip;
@@ -459,7 +438,8 @@ impl InteractivePair {
     /// Go back to the click the head starts at.
     pub(crate) fn take_back(&mut self) {
         for _ in 0..std::mem::take(&mut self.head.back) {
-            self.st = self.undo.pop().unwrap_or_default();
+            let st = self.undo.pop().unwrap_or_default();
+            self.stand(st);
         }
     }
 
@@ -476,15 +456,13 @@ impl InteractivePair {
         self.settle();
     }
 
-    /// Take the last click (or layer change) back. False when there is none. A width or gap chosen
-    /// since stays.
+    /// Take the last click (or layer change) back. False when there is none. A width, gap or corner
+    /// style chosen since stays.
     pub fn back(&mut self) -> bool {
         let Some(st) = self.undo.pop() else { return false };
         self.st = st;
         self.settle();
-        let (w, g) = (self.opts.width, self.opts.gap);
-        // Refused only for a gap that was refused when it was chosen.
-        let _ = self.set_size(w, g);
+        self.restyle();
         true
     }
     /// How many clicks and layer changes [`InteractivePair::back`] can take back.

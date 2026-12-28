@@ -18,6 +18,7 @@ mod pair_lead;
 mod pair_path;
 mod pair_shape;
 mod pair_steer;
+mod pair_style;
 mod pair_vias;
 mod pairck;
 mod push;

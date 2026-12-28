@@ -25,6 +25,9 @@ const FINE: i64 = 20_000;
 const LEAVE: i64 = 1_500_000;
 const AWAY: f64 = 500_000.0;
 
+/// The two vias of a layer change, positive first, and their ground vias.
+type Place = ([Point; 2], Vec<Point>);
+
 impl InteractivePair {
     /// Centre to centre distance of the two vias of a layer change.
     pub fn via_spacing(&self) -> Coord {
@@ -70,6 +73,7 @@ impl InteractivePair {
             }
             self.st = self.undo.pop().unwrap_or_default();
             self.settle();
+            self.restyle();
             self.move_to(at);
             out = self.switch_near(next).or(out);
         }
@@ -109,16 +113,17 @@ impl InteractivePair {
 
     fn switch_at(&mut self, at: Point, next: usize) -> Result<[NewVia; 2], String> {
         // A click right where the vias go is not a corner: the tracks spread to them before it.
-        let clicked = at == self.st.end && !self.st.run.centre.is_empty();
+        let clicked = at == self.st.end && !self.st.run.centre.is_empty() && self.undo.last().is_some_and(|u| u.run.alike(&self.st.run));
         let saved = (self.st.clone(), self.head.clone());
         let before = if clicked { self.undo.pop() } else { None };
         if let Some(st) = &before {
-            self.st = st.clone();
+            self.stand(st.clone());
         }
         let out = self.vias_at(at, next, &saved.1);
         if out.is_err() {
             self.undo.extend(before);
-            (self.st, self.head) = saved;
+            self.stand(saved.0);
+            self.head = saved.1;
         }
         out
     }
@@ -147,8 +152,8 @@ impl InteractivePair {
             let (sin, cos) = (turn + 90.0).to_radians().sin_cos();
             let axis = (dir.0 * cos - dir.1 * sin, dir.0 * sin + dir.1 * cos);
             let spots = [along(at, axis, half), along(at, axis, -half)];
-            let ground = match self.room(spots, axis) {
-                Ok(g) => g,
+            let ways = match self.orders(spots, now) {
+                Ok(w) => w,
                 Err(e) => {
                     why.get_or_insert(e);
                     continue;
@@ -158,7 +163,7 @@ impl InteractivePair {
                 break;
             }
             plans += 1;
-            if self.land(spots, &ground, now, next) && self.good(&mut spare) {
+            if self.land(ways, next) && self.good(&mut spare) {
                 return Ok(self.last_vias());
             }
             why.get_or_insert_with(|| "no room to bring both tracks to a pair of vias here".into());
@@ -173,8 +178,7 @@ impl InteractivePair {
                     continue;
                 }
                 tries += 1;
-                let ground = self.room(spots, unit(spots[1], spots[0]));
-                if ground.is_ok_and(|g| self.land(spots, &g, now, next)) {
+                if self.orders(spots, now).is_ok_and(|ways| self.land(ways, next)) {
                     if self.good(&mut spare) {
                         return Ok(self.last_vias());
                     }
@@ -221,12 +225,29 @@ impl InteractivePair {
         })
     }
 
-    /// Bring both tracks to vias at `spots` and drop them there. False when they do not get there.
-    fn land(&mut self, spots: [Point; 2], ground: &[Point], now: [Point; 2], next: usize) -> bool {
+    /// Which via at which of the `spots`, with the places of their ground vias: only where each has
+    /// room as the net it is on. What is in the way when there is no such order.
+    fn orders(&self, spots: [Point; 2], now: [Point; 2]) -> Result<Vec<Place>, String> {
         // Each track to the via on its side first: the other way they have to cross.
-        let far = |e: [Point; 2]| now[0].distance(e[0]) + now[1].distance(e[1]);
-        let swapped = [spots[1], spots[0]];
-        for ends in if far(swapped) < far(spots) { [swapped, spots] } else { [spots, swapped] } {
+        let far = |e: &[Point; 2]| now[0].distance(e[0]) + now[1].distance(e[1]);
+        let mut both = [spots, [spots[1], spots[0]]];
+        both.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        let (mut ways, mut why) = (vec![], None);
+        for ends in both {
+            match self.room(ends, unit(ends[1], ends[0])) {
+                Ok(ground) => ways.push((ends, ground)),
+                Err(e) => {
+                    why.get_or_insert(e);
+                }
+            }
+        }
+        why.filter(|_| ways.is_empty()).map_or(Ok(ways), Err)
+    }
+
+    /// Bring both tracks to vias at one of the places `ways` and drop them there. False when they do
+    /// not get there.
+    fn land(&mut self, ways: Vec<Place>, next: usize) -> bool {
+        for (ends, ground) in ways {
             // The tracks to the vias keep clear of the ground vias as well.
             let kept = self.st.ground.len();
             let beside: Vec<_> = ground.iter().map(|&at| self.through(at)).collect();
@@ -239,7 +260,7 @@ impl InteractivePair {
             if head.reached {
                 self.undo.push(self.st.clone());
                 self.keep(head);
-                self.drop(ends, ground, next);
+                self.drop(ends, &ground, next);
                 return true;
             }
         }
@@ -315,7 +336,7 @@ impl InteractivePair {
         out
     }
 
-    fn through(&self, at: Point) -> NewVia {
+    pub(crate) fn through(&self, at: Point) -> NewVia {
         let w = &self.r.ix.world.layers;
         NewVia { at, diameter: self.via.0, hole: self.via.1, from: w[0], to: w[w.len() - 1] }
     }
@@ -350,10 +371,10 @@ impl InteractivePair {
             return Ok(vec![]);
         }
         let net = self.ground_net().ok_or("there is no net named GND for the ground vias (turn them off, or name the ground net GND)")?;
-        let info = self.ground_info();
+        let info = self.via_info(Some(net), self.via.1);
         let step = self.least_spacing() as f64;
         let beside = [along(spots[0], axis, step), along(spots[1], axis, -step)];
-        walls.extend([self.via_wall(0, spots[0]), self.via_wall(1, spots[1])]);
+        walls.extend([0, 1].map(|i| self.via_wall(i, &self.through(spots[i]))));
         let fields = self.fields(net, &info, &gone, &walls);
         for at in beside {
             self.fits(at, &fields).map_err(|e| format!("ground via: {e}"))?;
@@ -390,10 +411,9 @@ impl InteractivePair {
     /// The holes of the vias dropped so far, ground vias as well.
     fn own_holes(&self) -> Vec<Drill> {
         let w = &self.r.ix.world;
-        let nets = [self.pair.pos, self.pair.neg];
-        let pair = (0..2).flat_map(|i| self.st.vias[i].iter().map(move |v| w.via_hole(v.at, v.hole, &self.via_infos[i], Some(nets[i]))));
-        let ground = self.st.ground.iter().map(|v| w.via_hole(v.at, v.hole, &self.ground_info(), self.ground_net()));
-        pair.chain(ground).collect()
+        let [pos, neg] = &self.st.vias;
+        let lists = [(pos, Some(self.pair.pos)), (neg, Some(self.pair.neg)), (&self.st.ground, self.ground_net())];
+        lists.into_iter().flat_map(|(list, net)| list.iter().map(move |v| w.via_hole(v.at, v.hole, &self.via_info(net, v.hole), net))).collect()
     }
 
     /// The net's own SMD pad on layer `l` that a via at `at` may not lie under.
@@ -406,10 +426,6 @@ impl InteractivePair {
             let rule = pad.and_then(|p| applicable(&ix.world.rules, &RuleKind::ViasUnderSmd, info, Some(p)));
             rule.is_some_and(|r| !r.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true"))) && distance(&via, &o.shape).0 <= 0.0
         })
-    }
-
-    pub(crate) fn ground_info(&self) -> coppercraft_drc::Info {
-        self.r.ix.world.info(&self.r.board, coppercraft_model::rules::ObjectKind::Via, self.ground_net(), None, Some(self.via.1))
     }
 
     pub(crate) fn ground_net(&self) -> Option<NetId> {

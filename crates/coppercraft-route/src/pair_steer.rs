@@ -9,7 +9,7 @@ use crate::pair_path::joined;
 use crate::pair_shape::{along, flat, half_pitch, turns, unit};
 use crate::search::{self, Piece};
 use crate::shove::DEPTH;
-use crate::{Corner, ItemRef, Mode, Pushed};
+use crate::{Corner, ItemRef, Mode, NewVia, Pushed};
 use coppercraft_drc::world::Shape;
 use coppercraft_geom::{Coord, Point};
 use coppercraft_model::pcb;
@@ -80,17 +80,17 @@ impl InteractivePair {
         let last = self.st.clone();
         for back in 1..=BACK.min(self.undo.len()) {
             let st = &self.undo[self.undo.len() - back];
-            if best.reached || last.run.centre.is_empty() || st.runs.len() != last.runs.len() || st.run.layer != last.run.layer {
+            if best.reached || last.run.centre.is_empty() || st.runs.len() != last.runs.len() || !st.run.alike(&last.run) {
                 break;
             }
-            self.st = st.clone();
+            self.stand(st.clone());
             let head = self.plan(goal, most / BACK);
             cut |= head.cut;
             if head.reached || left(&head) + (NEAR as f64) < left(&best) {
                 best = Head { back, ..head };
             }
         }
-        self.st = last;
+        self.stand(last);
         // Not there and no nearer either, as right beside the vias: it stays where it is.
         if !best.reached && best.back == 0 && matches!(goal, Goal::At(p) if p.distance(best.end) >= p.distance(self.st.end)) {
             best = Head { blocked: best.blocked, reached: false, ..self.rest() };
@@ -130,15 +130,18 @@ impl InteractivePair {
             }
         }
         for (i, list) in self.st.vias.iter().enumerate() {
-            out.extend(list.iter().map(|v| self.via_wall(i, v.at)));
+            out.extend(list.iter().map(|v| self.via_wall(i, v)));
         }
-        let ground = (!self.st.ground.is_empty()).then(|| self.ground_info());
-        out.extend(self.st.ground.iter().zip(ground.iter().cycle()).map(|(v, info)| Wall { layer: None, shape: Shape::capsule(v.at, v.at, v.diameter), info: info.clone(), net: self.ground_net() }));
+        let net = self.ground_net();
+        out.extend(self.st.ground.iter().map(|v| Wall { layer: None, shape: Shape::capsule(v.at, v.at, v.diameter), info: self.via_info(net, v.hole), net }));
         out
     }
 
-    pub(crate) fn via_wall(&self, side: usize, at: Point) -> Wall {
-        Wall { layer: None, shape: Shape::capsule(at, at, self.via.0), info: self.via_infos[side].clone(), net: Some([self.pair.pos, self.pair.neg][side]) }
+    /// One of the pair's vias, of the size it was dropped with.
+    pub(crate) fn via_wall(&self, side: usize, v: &NewVia) -> Wall {
+        let net = Some([self.pair.pos, self.pair.neg][side]);
+        let info = if v.hole == self.via.1 { self.via_infos[side].clone() } else { self.via_info(net, v.hole) };
+        Wall { layer: None, shape: Shape::capsule(v.at, v.at, v.diameter), info, net }
     }
 
     fn lane<'a>(&'a self, run: &Run, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Lane<'a> {
@@ -169,7 +172,7 @@ impl InteractivePair {
     /// The vias a layer change is about to drop, which are not in the state yet.
     fn goal_vias(&self, goal: Goal) -> Vec<Wall> {
         match goal {
-            Goal::Ends(e) if !self.own.iter().any(|o| o.at == e[0]) => vec![self.via_wall(0, e[0]), self.via_wall(1, e[1])],
+            Goal::Ends(e) if !self.own.iter().any(|o| o.at == e[0]) => vec![self.via_wall(0, &self.through(e[0])), self.via_wall(1, &self.through(e[1]))],
             _ => vec![],
         }
     }
@@ -381,7 +384,7 @@ impl InteractivePair {
                     return Head { run, blocked: self.r.keys(&found.blockers), reached: found.reached, lands: into.is_some(), end: into.map_or(end, |_| target), ..Default::default() };
                 }
                 if into.is_none() {
-                    let head = self.shorten(run.clone(), base.len(), (&lane, &placed), &found);
+                    let head = self.shorten(run.clone(), &base, (&lane, &placed), &found);
                     if head.end.distance(target) < last.end.distance(target) {
                         last = head;
                     } else if last.blocked.is_empty() {
@@ -480,18 +483,23 @@ impl InteractivePair {
     }
 
     /// The longest start of the head that is clear, when all of it is not.
-    fn shorten(&self, run: Run, base: usize, (lane, placed): (&Lane, &[Vec<Point>; 2]), found: &search::Found) -> Head {
-        let full = run.centre.clone();
+    /// At the least it is `base`, where the head sets off.
+    fn shorten(&self, run: Run, base: &[Point], (lane, placed): (&Lane, &[Vec<Point>; 2]), found: &search::Found) -> Head {
+        let (mut full, set_off) = (run.centre.clone(), base.len() - 1);
+        // Straight on, the point it sets off from is no corner; the head may still end there.
+        if full.get(set_off) != base.last() {
+            full.insert(set_off, base[set_off]);
+        }
         let upto = |k: usize, t: f64| {
             let mut c = full[..=k].to_vec();
             if let Some(&next) = full.get(k + 1).filter(|_| t > 0.0) {
                 c.push(along(full[k], unit(full[k], next), full[k].distance(next) * t));
             }
-            Run { centre: c, tail: None, ..run.clone() }
+            Run { centre: search::dedup(c), tail: None, ..run.clone() }
         };
         let fits = |r: &Run| turns(&r.centre) && self.check(r, lane, placed);
         let head = |r: Run| Head { end: *r.centre.last().unwrap_or(&self.st.end), run: r, blocked: self.r.keys(&found.blockers), ..Default::default() };
-        for k in (base.saturating_sub(1).max(1)..full.len()).rev() {
+        for k in (set_off..full.len()).rev() {
             let whole = upto(k, 0.0);
             if !fits(&whole) {
                 continue;
@@ -509,7 +517,7 @@ impl InteractivePair {
             }
             return head(best);
         }
-        head(upto(base.saturating_sub(1).max(1).min(full.len() - 1), 0.0))
+        head(upto(set_off, 0.0))
     }
 
     /// Both tracks of a run keep clear of everything and of each other. `placed` is a start of them

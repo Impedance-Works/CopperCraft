@@ -1,0 +1,79 @@
+//! The settings of a steered pair, each of which holds from where it is changed: what was laid
+//! before keeps its width, gap, corners and vias. See [`crate::live_pair`].
+
+use crate::live_pair::InteractivePair;
+use crate::{Corner, Mode};
+use coppercraft_drc::Info;
+use coppercraft_geom::Coord;
+use coppercraft_model::pcb::NetId;
+use coppercraft_model::rules::ObjectKind;
+
+impl InteractivePair {
+    pub fn set_mode(&mut self, m: Mode) {
+        self.opts.mode = m;
+    }
+    pub fn set_corner(&mut self, c: Corner) {
+        self.opts.corner = c;
+        self.r.opts.corner = c;
+        self.restyle();
+    }
+    pub fn set_via(&mut self, via: (Coord, Coord)) {
+        self.opts.via = Some(via);
+        self.via = via;
+        self.via_infos = [self.pair.pos, self.pair.neg].map(|net| self.via_info(Some(net), via.1));
+    }
+    pub fn set_via_spacing(&mut self, d: Option<Coord>) {
+        self.opts.via_spacing = d;
+    }
+    pub fn set_ground_vias(&mut self, on: bool) {
+        self.opts.ground_vias = on;
+    }
+    pub fn set_gather(&mut self, d: Option<Coord>) {
+        self.opts.gather = d;
+    }
+    pub fn set_arc_radius(&mut self, r: Option<Coord>) {
+        self.opts.arc_radius = r;
+        self.restyle();
+    }
+    /// The width and gap from here on; None takes the rules' on each layer.
+    pub fn set_size(&mut self, width: Option<Coord>, gap: Option<Coord>) -> Result<(), String> {
+        let least = self.min_gap(self.st.run.layer);
+        if let Some(g) = gap.filter(|g| *g < least) {
+            return Err(format!("a gap of {}mm is below the {}mm clearance between the two nets of {} (use a wider gap, or change the clearance rule)", g as f64 / 1e6, least as f64 / 1e6, self.pair.name));
+        }
+        (self.opts.width, self.opts.gap) = (width, gap);
+        self.restyle();
+        Ok(())
+    }
+
+    /// The width, gap and arc radius a run on `layer` starts with now.
+    pub(crate) fn wanted(&self, layer: usize) -> (Coord, Coord, Option<Coord>) {
+        let (width, gap) = self.sizes(layer);
+        (width, gap, self.opts.corner.arcs().then(|| self.opts.arc_radius.unwrap_or(4 * width)))
+    }
+
+    /// Carry on with the sizes and corners asked for now, in a new run when this one has others.
+    pub(crate) fn restyle(&mut self) {
+        let run = &self.st.run;
+        let (width, gap, round) = self.wanted(run.layer);
+        if self.st.done || (width, gap, round) == (run.width, run.gap, run.round) {
+            return;
+        }
+        let layer = run.layer;
+        if run.centre.is_empty() {
+            self.open(layer, run.ends);
+        } else if (width, gap) == (run.width, run.gap) && run.centre.len() <= 2 {
+            // No corner yet that it could change.
+            self.st.run.round = round;
+            self.settle();
+        } else if let Some(ends) = self.run_ends(run) {
+            self.st.runs.push(self.st.run.clone());
+            self.open(layer, ends);
+        }
+    }
+
+    /// What the rules see of a via of `net` with a hole of this size.
+    pub(crate) fn via_info(&self, net: Option<NetId>, hole: Coord) -> Info {
+        self.r.ix.world.info(&self.r.board, ObjectKind::Via, net, None, Some(hole))
+    }
+}
