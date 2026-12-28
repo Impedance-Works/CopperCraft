@@ -3,14 +3,14 @@
 //! cannot be read or copied keeps its path.
 
 use crate::{Error, Result, Session};
-use coppercraft_engine_core::{MovedModels, footprints::same_file};
+use coppercraft_engine_core::{MovedModels, SameFiles, footprints::same_file};
 use coppercraft_parts::cclib::{self, Contents};
 use coppercraft_parts::{Part, is_beside};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-/// The variables that name KiCad's own model folder, the newest first.
-const STOCK: [&str; 6] = ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR", "KISYS3DMOD"];
+/// The variables that name KiCad's own model folder also where they are not set, the newest first.
+const STOCK: [&str; 5] = ["KICAD10_3DMODEL_DIR", "KICAD9_3DMODEL_DIR", "KICAD8_3DMODEL_DIR", "KICAD7_3DMODEL_DIR", "KICAD6_3DMODEL_DIR"];
 
 /// The models brought along by a library about to be written. The copies are taken away again
 /// unless it is kept.
@@ -22,6 +22,10 @@ pub(super) struct Carry {
     /// Files in here are linked, not copied.
     root: PathBuf,
     paths: BTreeMap<String, Option<String>>,
+    /// The names, in lower case, of models that are away: another file there would pass for them.
+    away: BTreeSet<String>,
+    /// The copies known from an earlier save.
+    pub same: SameFiles,
     /// Files and folders made, in that order.
     made: Vec<PathBuf>,
 }
@@ -33,21 +37,31 @@ impl Carry {
         let project = s.own_dir().filter(|p| inside(&to, p).is_some());
         let mut carry = Carry::from_to(Some(to), file);
         if let Some(project) = project { carry.root = project }
+        carry.same = s.same_files.clone();
         carry
     }
 
     /// For a library that was in the folder `from` and is written to `file`.
     pub fn from_to(from: Option<PathBuf>, file: &Path) -> Carry {
         let to = folder(file);
-        Carry { file: file.into(), root: to.clone(), to, from, paths: BTreeMap::new(), made: vec![] }
+        Carry { file: file.into(), root: to.clone(), to, from, paths: BTreeMap::new(), away: BTreeSet::new(), same: SameFiles::default(), made: vec![] }
     }
 
     fn moving(&self) -> bool {
         self.from.as_ref().is_some_and(|f| !same_file(f, &self.to))
     }
 
+    /// Give no other file the name of one of `models` that is away.
+    pub fn reserve<'a>(&mut self, models: impl IntoIterator<Item = &'a str>) {
+        let Some(from) = &self.from else { return };
+        let away = models.into_iter().filter(|m| is_beside(m) && !coppercraft_models::step_file(from.join(m)).is_file());
+        self.away.extend(away.map(|m| m.trim_start_matches("./").to_lowercase()));
+    }
+
     /// Name `models` as the library is to. Without `copy` only those that need no copying.
     pub fn take<'a>(&mut self, models: impl IntoIterator<Item = &'a mut String>, copy: bool) {
+        let models: Vec<&mut String> = models.into_iter().collect();
+        self.reserve(models.iter().map(|m| m.as_str()));
         for m in models {
             let now = self.paths.get(m).cloned().unwrap_or_else(|| {
                 let now = self.place(m, copy);
@@ -69,12 +83,15 @@ impl Carry {
             let up = inside(&self.to, &self.root).map_or(0, |d| Path::new(&d).components().count());
             return Some(inside(&file, &self.to).unwrap_or_else(|| "../".repeat(up) + &rel));
         }
+        if let Some(copy) = self.same.copy_in(&self.to, &file).filter(|_| !beside) { return Some(copy) }
         let within = beside && Path::new(model).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
         let bytes = if within { std::fs::read(&file).ok() } else { super::part_3d::check_step(&file).ok() };
         let same = within.then(|| Path::new(model).with_file_name(file.file_name().unwrap_or_default()).to_string_lossy().replace('\\', "/"));
+        let read = bytes.is_some();
         let put = bytes.and_then(|b| self.put(same, &file, &b, copy));
-        // From another folder `../x` would be another file.
-        put.or_else(|| (beside && !within).then(|| whole.to_string_lossy().into_owned())).filter(|now| now != model)
+        // The same words from the new folder would be no file, or another one.
+        let lost = || beside && (read || !within || !spelled(&self.to, model).is_empty());
+        put.or_else(|| lost().then(|| whole.to_string_lossy().into_owned())).filter(|now| now != model)
     }
 
     /// The name in the library's folder of a file that holds `bytes`: `same` if that is free, else one in `models/`.
@@ -86,8 +103,11 @@ impl Carry {
         let names = (1..).map(|n| if n == 1 { format!("models/{stem}.{ext}") } else { format!("models/{stem}-{n}.{ext}") });
         for name in same.into_iter().chain(names) {
             let dest = self.to.join(&name);
-            if std::fs::read(&dest).is_ok_and(|b| b == bytes) { return Some(name) }
-            if dest.symlink_metadata().is_ok() { continue }
+            let mut there = spelled(&self.to, &name);
+            there.sort_by_key(|n| *n != name);
+            let taken = !there.is_empty() || dest.symlink_metadata().is_ok();
+            if let Some(it) = there.into_iter().find(|n| self.same.same(file, &self.to.join(n))) { return Some(it) }
+            if taken || self.away.contains(&name.to_lowercase()) { continue }
             return (copy && self.copy(&dest, bytes).is_ok()).then_some(name);
         }
         None
@@ -134,6 +154,7 @@ impl Drop for Carry {
 pub(super) fn merge(s: &mut Session, file: &Path, parts: &mut [Part]) -> Result<()> {
     let mut carry = Carry::new(s, file);
     let mut c = super::footprint::read(file)?;
+    carry.reserve(c.models_mut().map(|m| m.as_str()));
     carry.take(parts.iter_mut().flat_map(Part::models_mut), true);
     for p in parts {
         c.parts.retain(|q| q.id != p.id);
@@ -148,19 +169,46 @@ fn folder(file: &Path) -> PathBuf {
     file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).into()
 }
 
+/// What `dir` has as `name` when upper and lower case are one, as they are on some systems, each spelled as it is there.
+pub(super) fn spelled(dir: &Path, name: &str) -> Vec<String> {
+    name.split('/').filter(|part| !matches!(*part, "" | ".")).fold(vec![String::new()], |found, part| {
+        let part = part.to_lowercase();
+        let names = |at: &String| std::fs::read_dir(dir.join(at)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        found.iter().flat_map(|at| names(at).into_iter().filter(|n| n.to_lowercase() == part).map(move |n| if at.is_empty() { n } else { format!("{at}/{n}") })).collect()
+    })
+}
+
+/// Write the library `from`, with the models beside it, as `to`, where there is none yet. A model whose
+/// name another file has there gets a name of its own, and the library follows.
+pub(super) fn bring(from: &Path, to: &Path) -> std::io::Result<MovedModels> {
+    std::fs::create_dir_all(folder(to))?;
+    let mut carry = Carry::from_to(Some(folder(from)), to);
+    if let Ok(mut c) = cclib::read(from) {
+        carry.take(c.models_mut().filter(|m| is_beside(m)), true);
+        if carry.paths.values().any(Option::is_some) {
+            cclib::write(to, &c.parts, &c.footprints).map_err(std::io::Error::other)?;
+            return Ok(carry.keep());
+        }
+    }
+    std::fs::copy(from, to)?;
+    Ok(carry.keep())
+}
+
 /// The path of `file` from `dir`, when it is in there.
 fn inside(file: &Path, dir: &Path) -> Option<String> {
     let rel = file.canonicalize().ok()?.strip_prefix(dir.canonicalize().ok()?).ok()?.to_string_lossy().replace('\\', "/");
     Some(rel)
 }
 
-/// `file` by the variable for KiCad's own model folder, when it is one of those: every KiCad has them.
+/// `file` by the variable for KiCad's own model folder, when it is one of those an installed KiCad
+/// brought: every KiCad has them. A variable may be set to a folder of the user's own instead.
 pub(super) fn stock(file: &Path) -> Option<String> {
-    stock_in(file, STOCK.iter().filter_map(|v| Some((*v, coppercraft_models::expand(&format!("${{{v}}}"))?))))
+    stock_in(file, &coppercraft_models::kicad_folders(), coppercraft_models::expand)
 }
 
-fn stock_in<'a>(file: &Path, mut folders: impl Iterator<Item = (&'a str, PathBuf)>) -> Option<String> {
-    folders.find_map(|(v, dir)| Some(format!("${{{v}}}/{}", inside(file, &dir)?)))
+fn stock_in(file: &Path, installed: &[PathBuf], expand: impl Fn(&str) -> Option<PathBuf>) -> Option<String> {
+    let rest = installed.iter().find_map(|dir| inside(file, dir))?;
+    STOCK.iter().map(|v| format!("${{{v}}}/{rest}")).find(|name| expand(name).is_some_and(|f| same_file(&f, file)))
 }
 
 #[cfg(test)]
@@ -186,7 +234,10 @@ mod tests {
         let part = Part { model3d: whole, ..Default::default() };
         assert!(Carry::from_to(None, &at("lib/x.cclib")).write(&mut Contents { parts: vec![part], ..Default::default() }).is_err());
         assert!(!at("lib/models").exists());
-        assert_eq!(stock_in(&at("far/a.step"), [("NONE", at("none")), ("KISYS3DMOD", dir.path().into())].into_iter()).as_deref(), Some("${KISYS3DMOD}/far/a.step"));
-        assert_eq!(stock_in(&at("far/a.step"), [("KISYS3DMOD", at("lib"))].into_iter()), None);
+        // KiCad 10's variable is on a folder of the user's own, and the others are where KiCad is.
+        let expand = |name: &str| Some(at(&name.replace("${KICAD10_3DMODEL_DIR}", "lib").replace("${KICAD9_3DMODEL_DIR}", "far")));
+        assert_eq!(stock_in(&at("far/a.step"), &[at("none"), at("far")], expand).as_deref(), Some("${KICAD9_3DMODEL_DIR}/a.step"));
+        assert_eq!(stock_in(&at("far/a.step"), &[at("lib")], expand), None);
+        assert_eq!(stock_in(&at("far/a.step"), &[at("far")], |_| Some(at("lib/a.step"))), None);
     }
 }

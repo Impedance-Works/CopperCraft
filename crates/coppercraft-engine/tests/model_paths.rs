@@ -4,7 +4,7 @@
 use coppercraft_engine::{Session, autosave, commands::part_3d::models_by_footprint};
 use coppercraft_parts::cclib;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A folder with the STEP files a part links to in `steps`, outside every project.
 struct Place(PathBuf);
@@ -298,4 +298,172 @@ fn an_autosave_copies_no_models_and_recovery_finds_them() {
     run(&mut s, "part.save", json!({"part": "BOX-1"}));
     at.named("proj/t.cclib", &["models/box-2.step", "models/lid.step"]);
     assert_eq!(models(&s, "BOX-1"), ["far", "lid"]);
+}
+
+/// What each model of part `id` in library `file` holds after the STEP header, by its path; none for one that is away.
+fn on_file(file: &Path, id: &str) -> Vec<Option<String>> {
+    let c = cclib::read(file).unwrap();
+    let part = c.parts.iter().find(|p| p.id == id).unwrap();
+    part.models().map(|m| std::fs::read_to_string(file.with_file_name(m)).ok().map(|t| t[14..].to_string())).collect()
+}
+
+fn some(held: [&str; 2]) -> Vec<Option<String>> {
+    held.map(|h| Some(h.to_string())).to_vec()
+}
+
+#[test]
+fn save_as_keeps_the_models_of_every_library_apart() {
+    let at = Place::new("apart");
+    drop(at.saved());
+    at.as_022("proj");
+    // A library beside the project's own, with other models under the same names, and one in a folder that has them above it.
+    let mut c = cclib::read(&at.at("proj/t.cclib")).unwrap();
+    c.parts.retain(|p| p.id == "BOX-1");
+    let part = &mut c.parts[0];
+    part.footprint.name = "FP-X".into();
+    for (file, id, dir) in [("extra", "EXTRA-1", "models"), ("sub/deep", "DEEP-1", "../models")] {
+        part.id = id.into();
+        for (m, name) in part.models_mut().zip(["box", "lid"]) { *m = format!("{dir}/{name}.step") }
+        std::fs::create_dir_all(at.at("proj/sub")).unwrap();
+        cclib::write(&at.at(&format!("proj/{file}.cclib")), std::slice::from_ref(part), &[]).unwrap();
+    }
+    for file in ["box", "lid"] { at.step(&format!("proj/models/{file}.step"), &format!("extra {file}")) }
+    let mut s = at.open("proj/t.ccprj");
+    for file in ["extra", "sub/deep"] { run(&mut s, "library.add", json!({"path": at.at(&format!("proj/{file}.cclib"))})); }
+    run(&mut s, "part.open", json!({"part": "EXTRA-1"}));
+    at.step("two/models/BOX.step", "other");
+    run(&mut s, "project.save_copy", json!({"path": at.at("two/n.ccprj")}));
+    // One of its models is away, and the project's own has that name at the new place.
+    let r = run(&mut s, "project.save_as", json!({"path": at.at("one/n.ccprj")}));
+    assert!(r["copied"].to_string().contains("extra.cclib"), "{r}");
+    std::fs::remove_file(at.at("proj/models/lid.step")).unwrap();
+    let mut old = at.open("proj/t.ccprj");
+    run(&mut old, "project.save_copy", json!({"path": at.at("three/n.ccprj")}));
+    std::fs::remove_dir_all(at.at("proj")).unwrap();
+    for dir in ["one", "two"] {
+        assert_eq!(on_file(&at.at(dir).join("n.cclib"), "BOX-1"), some(BOTH), "{dir}");
+        assert_eq!(on_file(&at.at(dir).join("extra.cclib"), "EXTRA-1"), some(["extra box", "extra lid"]), "{dir}");
+        assert_eq!(on_file(&at.at(dir).join("sub/deep.cclib"), "DEEP-1"), some(["extra box", "extra lid"]), "{dir}");
+    }
+    assert_eq!(models(&s, "EXTRA-1"), ["extra box", "extra lid"]);
+    assert_eq!(models(&s, "BOX-1"), BOTH);
+    assert!(s.unsaved_parts().is_empty());
+    assert_eq!(on_file(&at.at("three/extra.cclib"), "EXTRA-1"), [Some("extra box".to_string()), None]);
+}
+
+#[test]
+fn a_model_that_is_away_never_becomes_another_file() {
+    let at = Place::new("hijack");
+    let mut s = at.saved();
+    std::fs::remove_file(at.at("proj/models/box.step")).unwrap();
+    at.step("far/box.step", "far box");
+    at.step("far/lid.step", "lid");
+    at.part(&mut s, "BOX-2", "far");
+    run(&mut s, "part.save", json!({"part": "BOX-2"}));
+    assert_eq!(on_file(&at.at("proj/t.cclib"), "BOX-1"), [None, Some("lid".to_string())]);
+    assert_eq!(on_file(&at.at("proj/t.cclib"), "BOX-2"), some(["far box", "lid"]));
+}
+
+#[test]
+fn names_that_differ_only_in_case_are_kept_apart() {
+    let at = Place::new("case");
+    let mut s = at.saved();
+    for (file, what) in [("Box", "far box"), ("LID", "lid")] { at.step(&format!("far/{file}.step"), what) }
+    run(&mut s, "part.model.set", json!({"part": "BOX-1", "path": at.at("far/Box.step"), "copy": false}));
+    run(&mut s, "part.model.set", json!({"part": "BOX-1", "path": at.at("far/LID.step"), "copy": false, "body": 2}));
+    let e = s.run("part.model.set", json!({"part": "BOX-1", "path": at.at("far/Box.step")})).unwrap_err().to_string();
+    assert!(e.contains("different model"), "{e}");
+    run(&mut s, "part.save", json!({"part": "BOX-1"}));
+    at.named("proj/t.cclib", &["models/Box-2.step", "models/lid.step"]);
+    assert_eq!(models(&s, "BOX-1"), ["far box", "lid"]);
+}
+
+/// Runs itself again with KiCad's variables on a folder of the user's own, as a test cannot set them here.
+#[test]
+fn models_in_a_personal_folder_that_a_kicad_variable_names_are_copied() {
+    let steps = std::env::var_os("KISYS3DMOD").filter(|_| std::env::var_os("MODEL_PATHS_CHILD").is_some());
+    let Some(steps) = steps else {
+        let at = Place::new("personal");
+        let test = "model_paths::models_in_a_personal_folder_that_a_kicad_variable_names_are_copied";
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([test, "--exact"]).env("MODEL_PATHS_CHILD", "1");
+        for v in ["KISYS3DMOD", "KICAD10_3DMODEL_DIR", "KICAD6_3DMODEL_DIR"] { c.env(v, at.at("steps")); }
+        let out = c.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    };
+    let at = Place::new("personal-child");
+    let mut s = at.saved();
+    at.part(&mut s, "BOX-2", steps.to_str().unwrap());
+    run(&mut s, "part.save", json!({"part": "BOX-2"}));
+    at.named("proj/t.cclib", &CARRIED);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn a_committed_library_has_the_models_it_names() {
+    let at = Place::new("commit");
+    drop(at.with_team());
+    let (bare, work) = (at.at("team.git"), at.at("team"));
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    // An older version pushed the library without them, and the repository ignores them.
+    std::fs::write(work.join(".gitignore"), "*.step\n").unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "first"]);
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    let mut s = at.open("proj/t.ccprj");
+    s.cache = at.at("cache");
+    let there = || git(&bare, &["ls-tree", "-r", "--name-only", "main"]);
+    run(&mut s, "library.add", json!({"name": "shared", "url": bare, "path": "team.cclib", "use_library": true}));
+    run(&mut s, "part.open", json!({"part": "TEAM-1"}));
+    run(&mut s, "part.model.set", json!({"part": "TEAM-1", "path": at.at("steps/box.step")}));
+    at.step("cache/shared/models/notes.step", "not named");
+    let r = run(&mut s, "library.commit", json!({"name": "shared"}));
+    assert_eq!((&r["models"], &r["models_missing"]), (&json!(["models/box.step"]), &json!(["models/lid.step"])), "{r}");
+    assert_eq!(there(), ".gitignore\nmodels/box.step\nteam.cclib");
+    // Only a model changed.
+    at.step("cache/shared/models/lid.step", "lid");
+    let r = run(&mut s, "library.commit", json!({"name": "shared"}));
+    assert_eq!((&r["models"], &r["models_missing"]), (&json!(["models/lid.step"]), &json!([])), "{r}");
+    assert_eq!(there(), ".gitignore\nmodels/box.step\nmodels/lid.step\nteam.cclib");
+    assert_eq!(git(&at.at("cache/shared"), &["status", "--porcelain", "--untracked-files=all"]), "");
+    let e = s.run("library.commit", json!({"name": "shared"})).unwrap_err().to_string();
+    assert!(e.contains("no changes to commit"), "{e}");
+}
+
+#[test]
+fn a_save_reads_only_the_models_that_changed() {
+    let at = Place::new("reads");
+    let mut s = at.with_team();
+    run(&mut s, "project.save", json!({}));
+    let record = std::fs::read(at.at("proj/t.cclib")).unwrap();
+    // Change a file and give it this time, `ago` seconds back.
+    let start = std::time::SystemTime::now();
+    let set = |file: &str, what: &str, ago: u64| {
+        at.step(file, what);
+        std::fs::File::options().write(true).open(at.at(file)).unwrap().set_modified(start - std::time::Duration::from_secs(ago)).unwrap();
+    };
+    let c = cclib::read(&at.at("proj/t.cclib")).unwrap();
+    let copy = c.parts.iter().find(|p| p.id == "TEAM-1").unwrap().model3d.clone();
+    for file in ["team/models/box.step".to_string(), format!("proj/{copy}")] { set(&file, "box", 60) }
+    run(&mut s, "project.save", json!({}));
+    // The same size and time: not read again, which this can only show by a change that nobody sees.
+    set("team/models/box.step", "BOX", 60);
+    run(&mut s, "project.save", json!({}));
+    assert_eq!(std::fs::read(at.at("proj/t.cclib")).unwrap(), record);
+    // Another time, or another size: read.
+    set("team/models/box.step", "BOX", 50);
+    run(&mut s, "project.save", json!({}));
+    assert_eq!(on_file(&at.at("proj/t.cclib"), "TEAM-1"), some(["BOX", "lid"]));
+    set("team/models/box.step", "bigger", 50);
+    run(&mut s, "project.save", json!({}));
+    assert_eq!(on_file(&at.at("proj/t.cclib"), "TEAM-1"), some(["bigger", "lid"]));
 }

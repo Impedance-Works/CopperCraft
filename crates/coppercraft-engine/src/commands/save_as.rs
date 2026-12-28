@@ -54,12 +54,26 @@ fn carried(s: &crate::Session, old_dir: &Path, own_lib: Option<&Path>) -> Vec<Pa
     all
 }
 
-/// Copy the `carried` files into `to` without overwriting anything there; returns the files copied.
-fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
-    let mut copied = vec![];
-    for rel in carried {
+/// Copy the `carried` files into `to` without overwriting anything there; returns the files copied,
+/// and the libraries that came along with what each now calls its models.
+fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<(Vec<PathBuf>, Moved)> {
+    let (mut copied, mut moved) = (vec![], vec![]);
+    let (libs, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = carried.iter().partition(|f| ext_is(f, &[coppercraft_parts::cclib::EXT]));
+    for rel in libs {
+        let (old, file) = (from.join(rel), to.join(rel));
+        let models = if file.exists() {
+            MovedModels { from: old.parent().map(Path::to_path_buf), file, paths: Default::default(), made: vec![] }
+        } else {
+            copied.push(file.clone());
+            super::carry::bring(&old, &file)?
+        };
+        copied.extend(models.made.iter().cloned());
+        moved.push((old, models));
+    }
+    for rel in rest {
         let dst = to.join(rel);
-        if dst.exists() {
+        // A model brought with its library may have another name now.
+        if dst.exists() || ext_is(rel, &["step", "stp", "wrl"]) && !super::carry::spelled(to, &rel.to_string_lossy().replace('\\', "/")).is_empty() {
             continue;
         }
         if let Some(dir) = dst.parent() {
@@ -68,7 +82,7 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
         std::fs::copy(from.join(rel), &dst)?;
         copied.push(dst);
     }
-    Ok(copied)
+    Ok((copied, moved))
 }
 
 /// What stays in the old folder: everything in it, and in the folders files were carried from,
@@ -130,6 +144,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path, mut lib: Option<&mut 
     s.moved_models.clear();
     let carry = lib.as_mut().map(|l| {
         let mut carry = super::carry::Carry::from_to(s.own_dir(), &l.path);
+        carry.same = s.same_files.clone();
         carry.take(l.contents.models_mut(), true);
         carry
     });
@@ -318,8 +333,8 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     s.project_lib_from(&new_lib, copied.as_deref().unwrap_or(&new_lib), alone)
 }
 
-/// The library files a save to a new place brought along: where each was, and where it is now.
-type Moved = Vec<(PathBuf, PathBuf)>;
+/// The library files a save to a new place brought along: where each was, and the one there now.
+type Moved = Vec<(PathBuf, MovedModels)>;
 
 /// Save the project to the new place in `v` and move the session there; the result, where the
 /// session was before, and the libraries that moved with it. The autosaves are left to the caller. When it fails the session stays
@@ -366,9 +381,8 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     let (mut copied, mut left, mut moved) = (vec![], vec![], vec![]);
     if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
         let carried = carried(s, &old_dir, own_lib.as_deref());
-        copied = copy_carried(&old_dir, &new_dir, &carried)
+        (copied, moved) = copy_carried(&old_dir, &new_dir, &carried)
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
-        moved.extend(carried.iter().filter(|f| ext_is(f, &[coppercraft_parts::cclib::EXT])).map(|f| (old_dir.join(f), new_dir.join(f))));
         let old_file = current(s);
         let orders = old_file.as_deref().map(coppercraft_model::change_order::path_of);
         let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
@@ -378,10 +392,10 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     s.path = Some(path.clone());
     if let Some(models) = models {
         copied.extend(models.made.iter().cloned());
-        copied.sort();
         // The open project goes on where it was after a copy.
         if !copy { s.follow_models(models) }
     }
+    copied.sort();
     if let Some(lib) = lib {
         s.wrote_project_lib(lib);
     }
@@ -404,12 +418,11 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         for (id, file) in s.part_files.clone() {
             if let Some((_, new)) = moved.iter().find(|(old, _)| real(old) == real(&file)) {
-                s.record_part_file(&id, new);
+                s.record_part_file(&id, &new.file);
             }
         }
-        for (old, file) in moved {
-            if !s.part_files.values().any(|f| *f == file) { continue }
-            s.follow_models(MovedModels { from: old.parent().map(Path::to_path_buf), file, paths: Default::default(), made: vec![] });
+        for (_, models) in moved {
+            if s.part_files.values().any(|f| *f == models.file) { s.follow_models(models) }
         }
         s.dirty = false;
         if let Some(waiting) = crate::autosave::saved(s, old.as_deref()) {

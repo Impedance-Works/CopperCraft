@@ -4,6 +4,7 @@
 //! already holds every part the design uses.
 
 mod git;
+mod models;
 
 use super::library::part_diff;
 use crate::{Command, Error, Result, Session, params};
@@ -242,12 +243,12 @@ pub(crate) fn target_file(s: &Session, name: &str, file: Option<&str>) -> Result
     Ok((pin.name, path))
 }
 
-/// Parts of a pinned library as they are on disk in its checkout.
-fn files_now(dir: &Path, path: &str) -> Vec<coppercraft_parts::Part> {
+/// The files of a pinned library as they are on disk in its checkout, each with what it holds.
+fn files_now(dir: &Path, path: &str) -> Vec<(PathBuf, coppercraft_parts::cclib::Contents)> {
     let at = dir.join(path);
     let files = if is_folder(path) { git(Some(dir), &["ls-files", "--others", "--cached", "--exclude-standard", "--", path]).unwrap_or_default().lines().filter(|l| l.ends_with(".cclib")).map(|l| dir.join(l)).collect() } else { vec![at] };
-    files.iter().filter(|f| check_local_file(dir, f).is_ok())
-        .filter_map(|f| coppercraft_parts::cclib::load(f).ok()).flatten().collect()
+    files.into_iter().filter(|f| check_local_file(dir, f).is_ok())
+        .filter_map(|f| coppercraft_parts::cclib::read(&f).ok().map(|c| (f, c))).collect()
 }
 
 cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project, so its parts show in the Projects and Components panels and stay after save and reopen. A library file on this computer needs only `path` (a .cclib file; `name` is optional, taken from the file name): its parts are read where the file is, and `part.save` of one of them writes back into it. For a library shared in git give `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused when a part has the id of a different part already in the project; `use_library: true` adds it anyway, and the project's own copy of that id is then replaced on the next save if a placed part uses it. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true, effect: Files,
@@ -438,21 +439,25 @@ fn changed_library_paths(dir: &Path, pin: &LibraryPin) -> Result<BTreeSet<String
     Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !is_folder(path)).map(str::to_string).collect())
 }
 
-cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
+cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made or edited in a pinned library (library.create_part with `library`, or part.save of one of its parts): commits its .cclib files and the 3D models they name in the checkout with `message` (default lists the parts), pushes the commit to the repository's branch (`branch`, default its default branch) and moves the project's pin to it, so every project that updates the library gets the parts. `models` lists the model files in the commit; `models_missing` those that are not there, are no STEP file or lie outside the checkout, so others will not have them. Refused, changing nothing, when there is nothing to commit, when the repository has newer commits than the pin (library.update with apply first; your edits stay), or when git cannot push. An address that was not added or agreed to on this computer is refused before anything is contacted, as in library.update: when the user says yes to it, give exactly that address as `approve_address`.", edits: true, effect: Files,
     example: json!({"name": "team-parts", "message": "Add USB2514B-I/M2"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String, #[serde(default)] message: Option<String>, #[serde(default)] branch: Option<String>, #[serde(default)] approve_address: String }
         let a: A = params("library.commit", v)?;
         let (pin, dir) = fetched(s, &a.name, &a.approve_address)?;
-        let files = changed_library_paths(&dir, &pin)?;
+        let mut now = files_now(&dir, &pin.path);
+        let models = models::Named::of(&dir, &mut now);
+        let changed_models = models.changed(&dir)?;
+        let mut files = changed_library_paths(&dir, &pin)?;
+        files.extend(changed_models.iter().cloned());
         if files.is_empty() {
             return Err(refuse(format!("library {} has no changes to commit; make a part into it or edit and save one first", pin.name)));
         }
         for file in &files {
             check_local_file(&dir, &dir.join(file))?;
         }
-        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), files_now(&dir, &pin.path));
+        let (old, new) = (file_at(&dir, &pin.rev, &pin.path).unwrap_or_default(), now.into_iter().flat_map(|(_, c)| c.parts).collect::<Vec<_>>());
         let mut changed: Vec<String> = new.iter().filter(|n| old.iter().find(|o| o.id == n.id).is_none_or(|o| o != *n)).map(|n| n.id.clone()).collect();
         let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let branch = match a.branch.filter(|b| !b.is_empty()) {
@@ -468,9 +473,8 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         let temp = tempfile::tempdir().map_err(|e| refuse(format!("cannot create a temporary Git index: {e}")))?;
         let index = temp.path().join("index");
         git_output(Some(&dir), &["read-tree", &head], Some(&index)).map_err(refuse)?;
-        let mut stage = vec!["--literal-pathspecs", "add", "-A", "--"];
-        stage.extend(files.iter().map(String::as_str));
-        git_output(Some(&dir), &stage, Some(&index)).map_err(|e| refuse(format!("cannot stage library files: {e}")))?;
+        // A model goes along also where the repository ignores such files.
+        models::for_paths(&dir, &["add", "-A", "-f"], &files, Some(&index)).map_err(|e| refuse(format!("cannot stage library files: {e}")))?;
         let staged = git_output(Some(&dir), &["diff", "--cached", "--name-only", "--no-renames", "-z", &head], Some(&index)).map_err(refuse)?;
         let staged: BTreeSet<_> = staged.split_terminator('\0').collect();
         if staged.is_empty() || staged.iter().any(|path| !files.contains(*path)) {
@@ -497,16 +501,14 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         }
         // Match the real index to the new commit for these files only. The push is already
         // complete, so a local index error is reported without withholding the new project pin.
-        let mut reset = vec!["--literal-pathspecs", "reset", "-q", &rev, "--"];
-        reset.extend(files.iter().map(String::as_str));
-        let index_warning = git(Some(&dir), &reset).err().map(|error| format!("the library is published, but Git could not refresh its local index: {error}"));
+        let index_warning = models::for_paths(&dir, &["reset", "-q", &rev], &files, None).err().map(|error| format!("the library is published, but Git could not refresh its local index: {error}"));
         let _ = git_within(Some(&dir), &["fetch", "-q", "origin"], &[&pin.url], TRANSFER);
         if let Some(l) = s.project.libraries.iter_mut().find(|l| l.name == pin.name) {
             l.rev = rev.clone();
         }
         s.load_project_parts();
-        Ok(json!({"name": pin.name, "from": pin.rev, "rev": rev, "branch": branch, "message": message, "changed": changed, "removed": removed, "index_warning": index_warning,
-            "next": "save the project to keep the new pin; other projects get the parts with library.update"}))
+        Ok(json!({"name": pin.name, "from": pin.rev, "rev": rev, "branch": branch, "message": message, "changed": changed, "removed": removed, "models": changed_models, "models_missing": models.missing, "index_warning": index_warning,
+            "next": models.next()}))
     });
 
 #[cfg(test)]

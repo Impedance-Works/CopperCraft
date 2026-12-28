@@ -250,13 +250,18 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
                     Some(rel) => stored = rel.to_string_lossy().replace('\\', "/"),
                     None if a.copy => {
                         let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        let dest = dir.join("models").join(&name);
-                        if dest.exists() && std::fs::read(&dest).ok().as_deref() != Some(bytes.as_slice()) {
+                        stored = format!("models/{name}");
+                        let there = super::carry::spelled(dir, &stored);
+                        let dest = dir.join(&stored);
+                        if there.iter().map(|n| dir.join(n)).chain([dest.clone()]).any(|f| f.exists() && std::fs::read(f).ok().as_deref() != Some(bytes.as_slice())) {
                             return Err(Error::Refused(format!("{} already holds a different model named {name}; rename the file you are attaching, or attach the one there (`path`: \"models/{name}\")", dir.join("models").display())));
                         }
-                        std::fs::create_dir_all(dest.parent().unwrap_or(dir)).map_err(|e| Error::Refused(format!("cannot create {}: {e}", dest.display())))?;
-                        std::fs::write(&dest, &bytes).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dest.display())))?;
-                        stored = format!("models/{name}");
+                        if let Some(same) = there.into_iter().next() {
+                            stored = same;
+                        } else {
+                            std::fs::create_dir_all(dest.parent().unwrap_or(dir)).map_err(|e| Error::Refused(format!("cannot create {}: {e}", dest.display())))?;
+                            std::fs::write(&dest, &bytes).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dest.display())))?;
+                        }
                     }
                     None => stored = file.to_string_lossy().to_string(),
                 }
