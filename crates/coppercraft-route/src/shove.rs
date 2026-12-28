@@ -310,12 +310,12 @@ impl InteractiveRoute {
     }
 
     /// True when copper of its net that is not one of `lines` touches the via `it`: a pad,
-    /// another via, an arc or a track. Moving it would leave those behind.
+    /// another via, an arc, a track, a fill or a region. Moving it would leave those behind.
     fn holds_more(&self, it: usize, v: &pcb::Via, span: &std::ops::RangeInclusive<usize>, lines: &HashSet<usize>) -> bool {
         let (net, copper) = (self.board.items[it].net, Shape::capsule(v.at, v.at, v.diameter));
         let near = span.clone().flat_map(|l| self.ix.near(l, copper.bbox)).map(|i| &self.ix.obs[i]);
         near.filter(|o| o.net == net && o.src.is_none_or(|s| s != it && !lines.contains(&s))).any(|o| {
-            let joins = o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_)));
+            let joins = o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Fill { .. } | pcb::Kind::Region { .. }));
             (joins || self.is_pad(o)) && distance(&copper, &o.shape).0 <= 0.0
         })
     }
