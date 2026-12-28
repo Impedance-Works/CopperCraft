@@ -32,6 +32,8 @@ pub fn lib_table(kind: &str, nick: &str, uri: &str, existing: Option<&str>) -> (
 struct Defaults {
     clearance: f64,
     track: f64,
+    pair_width: f64,
+    pair_gap: f64,
     via: f64,
     drill: f64,
     min_clearance: f64,
@@ -41,7 +43,7 @@ struct Defaults {
 }
 
 fn defaults(b: Option<&Board>) -> Defaults {
-    let mut d = Defaults { clearance: 0.2, track: 0.25, via: 0.8, drill: 0.4, min_clearance: 0.0, min_track: 0.0, min_via: 0.0, min_drill: 0.0 };
+    let mut d = Defaults { clearance: 0.2, track: 0.25, pair_width: 0.2, pair_gap: 0.25, via: 0.8, drill: 0.4, min_clearance: 0.0, min_track: 0.0, min_via: 0.0, min_drill: 0.0 };
     let Some(b) = b else { return d };
     use coppercraft_model::rules::board_wide;
     let mm_of = |r: Option<&coppercraft_model::pcb::Rule>, key: &str| r.and_then(|r| r.length(key)).map(|l| mm(l.0));
@@ -55,6 +57,13 @@ fn defaults(b: Option<&Board>) -> Defaults {
         d.track = pref;
         d.min_track = min;
     }
+    let p = board_wide(&b.rules, &RuleKind::DiffPairsRouting);
+    if let Some(v) = mm_of(p, "TOPLAYER_PREFWIDTH") {
+        d.pair_width = v;
+    }
+    if let Some(v) = mm_of(p, "MOSTFREQGAP") {
+        d.pair_gap = v;
+    }
     let v = board_wide(&b.rules, &RuleKind::RoutingVias);
     if let (Some(dia), Some(hole)) = (mm_of(v, "WIDTH"), mm_of(v, "HOLEWIDTH")) {
         d.via = dia;
@@ -65,14 +74,14 @@ fn defaults(b: Option<&Board>) -> Defaults {
     d
 }
 
-fn class(name: &str, d: &Defaults, clearance: f64, track: f64) -> Value {
+fn class(name: &str, d: &Defaults, clearance: f64, track: f64, pair_width: f64, pair_gap: f64) -> Value {
     json!({
         "name": name,
         "bus_width": 12,
         "clearance": clearance,
-        "diff_pair_gap": 0.25,
+        "diff_pair_gap": pair_gap,
         "diff_pair_via_gap": 0.25,
-        "diff_pair_width": 0.2,
+        "diff_pair_width": pair_width,
         "line_style": 0,
         "microvia_diameter": 0.3,
         "microvia_drill": 0.1,
@@ -87,8 +96,13 @@ fn class(name: &str, d: &Defaults, clearance: f64, track: f64) -> Value {
 
 /// A scoped rule's value for a net class, when its scope names the class.
 fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> {
-    let needle = format!("InNetClass('{class}')").to_lowercase().replace(' ', "");
-    let names = |s: &str| s.to_lowercase().replace(' ', "").contains(&needle);
+    let clean = |s: &str| s.to_lowercase().replace(' ', "");
+    let name = format!("('{}')", clean(class));
+    let funcs: &[&str] = if kind == RuleKind::DiffPairsRouting { &["innetclass", "indifferentialpairclass"] } else { &["innetclass"] };
+    let names = |s: &str| {
+        let s = clean(s);
+        funcs.iter().any(|f| s.contains(&format!("{f}{name}")))
+    };
     coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter().filter(|r| names(r.scope1()) || names(r.scope2())).find_map(|r| r.length(key)).map(|l| mm(l.0))
 }
 
@@ -96,13 +110,15 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
 pub fn project_json(project: &Project, bi: usize, filename: &str, names: &HashMap<String, String>) -> Value {
     let b = project.boards.get(bi).map(|b| &**b);
     let d = defaults(b);
-    let mut classes = vec![class("Default", &d, d.clearance, d.track)];
+    let mut classes = vec![class("Default", &d, d.clearance, d.track, d.pair_width, d.pair_gap)];
     let mut patterns = vec![];
     if let Some(b) = b {
         for c in b.classes.iter().filter(|c| !matches!(c.name.as_str(), "Default" | "All Nets")) {
             let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP").unwrap_or(d.clearance);
             let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH").unwrap_or(d.track);
-            classes.push(class(&c.name, &d, cl, tw));
+            let pw = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "TOPLAYER_PREFWIDTH").unwrap_or(d.pair_width);
+            let pg = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "MOSTFREQGAP").unwrap_or(d.pair_gap);
+            classes.push(class(&c.name, &d, cl, tw, pw, pg));
             for n in &c.nets {
                 let pattern = names.get(n).cloned().unwrap_or_else(|| n.clone());
                 patterns.push(json!({"netclass": c.name, "pattern": pattern}));
