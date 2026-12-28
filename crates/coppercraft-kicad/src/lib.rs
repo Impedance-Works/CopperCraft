@@ -31,7 +31,7 @@ pub mod wks;
 
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Footprint, Kind, Layer, Pad};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
 
@@ -145,6 +145,20 @@ pub fn kicad_net_names(project: &Project) -> HashMap<String, String> {
     Sheets::draw(project, "project", "project", &HashMap::new(), &HashMap::new()).names
 }
 
+/// `names` also under the boards' spelling of a net, where only its capitals differ from the
+/// schematic's.
+fn respelled(names: &mut HashMap<String, String>, project: &Project, nets: &coppercraft_connect::Netlist) {
+    let ours: HashSet<&str> = nets.nets.iter().map(|n| n.name.as_str()).collect();
+    let mut folded: HashMap<String, Vec<&str>> = HashMap::new();
+    ours.iter().for_each(|n| folded.entry(n.to_lowercase()).or_default().push(n));
+    for net in project.boards.iter().flat_map(|b| &b.nets).filter(|n| !ours.contains(n.name.as_str())) {
+        if let Some([theirs]) = folded.get(&net.name.to_lowercase()).map(Vec::as_slice) {
+            let name = names.get(*theirs).cloned().unwrap_or_else(|| theirs.to_string());
+            names.insert(net.name.clone(), name);
+        }
+    }
+}
+
 /// The sheets of a project as they are written.
 struct Sheets<'a> {
     plan: sch::Plan<'a>,
@@ -190,9 +204,10 @@ impl<'a> Sheets<'a> {
         for si in 0..project.sheets.len() {
             files.push((plan.sheets[si].file.clone(), sch::render_sheet(&mut ctx, si).text));
         }
-        if nets.nets.iter().any(|n| entangled.contains_key(&n.name)) && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
-            labels::as_written(&mut names, &nets, &entangled, &written);
+        if !nets.nets.is_empty() && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
+            labels::as_written(&mut names, &nets, &written);
         }
+        respelled(&mut names, project, &nets);
         Sheets { plan, files, symlib, paths, refs, names }
     }
 }

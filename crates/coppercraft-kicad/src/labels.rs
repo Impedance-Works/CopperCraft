@@ -258,10 +258,11 @@ pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
     out
 }
 
-/// `names` with KiCad's name for each entangled net, which it picks by its own rules, as `written`,
-/// the netlist of the sheets we wrote, has it at the net's pins. A net KiCad has in pieces, or as one
-/// with another of ours, stays as it was.
-pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, entangled: &HashMap<String, bool>, written: &Netlist) {
+/// `names` with KiCad's name for each net, as `written`, the netlist of the sheets we wrote, has it
+/// at the net's pins: it names a net without a label after one of its pins, and picks by its own
+/// rules among the names of an entangled one. A net KiCad has in pieces, or as one with another of
+/// ours, stays as it was.
+pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, written: &Netlist) {
     let at: HashMap<&PinRef, &str> = written.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, n.name.as_str()))).collect();
     let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for net in &nets.nets {
@@ -276,7 +277,7 @@ pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, entangled
         }
     }
     for (net, name) in theirs {
-        if let ([name], true) = (&name[..], entangled.contains_key(net)) {
+        if let [name] = &name[..] {
             if *name == net { names.remove(net) } else { names.insert(net.into(), (*name).into()) };
         }
     }
