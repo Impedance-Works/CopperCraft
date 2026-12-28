@@ -40,7 +40,7 @@ fn copper_in_the_way_is_named() {
     assert!(messages(&c).contains("net X"), "{}", messages(&c));
     // Near the board edge, and over a keepout.
     let mut b = board();
-    b.cutouts.push(vec![p(19.0, 9.0), p(21.0, 9.0), p(21.0, 11.0), p(19.0, 11.0)].windows(2).map(|w| coppercraft_model::pcb::Edge::Line { a: w[0], b: w[1] }).collect());
+    b.cutouts.push([p(19.0, 9.0), p(21.0, 9.0), p(21.0, 11.0), p(19.0, 11.0)].windows(2).map(|w| coppercraft_model::pcb::Edge::Line { a: w[0], b: w[1] }).collect());
     assert!(!check(&b, &pair, &out).faults.is_empty());
     let mut b = board();
     add(&mut b, 0, Kind::Track { layer: Layer::KeepOut, a: p(20.0, 5.0), b: p(20.0, 15.0), width: mm(0.2) });
