@@ -324,7 +324,7 @@ pub fn footprint_items(
                 // The footprint's own rule areas, which move with it. KiCad keeps their corners in
                 // board coordinates, unlike the footprint's graphics and pads.
                 RegionKind::Cutout | RegionKind::KeepOut => {
-                    let o: Vec<Point> = polygon.outline.iter().map(|&p| frame.place.apply(p)).collect();
+                    let o: Vec<Point> = bridged(polygon).iter().map(|&p| frame.place.apply(p)).collect();
                     out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), &s));
                 }
                 RegionKind::Copper | RegionKind::Teardrop => {

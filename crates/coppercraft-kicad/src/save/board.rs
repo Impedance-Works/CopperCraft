@@ -228,6 +228,7 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
                     let fitted = ((extra.fitted)(false, c), (extra.fitted)(true, now));
                     part::edit(&mut e, &s, n, c, now, (fitted, &twice), log);
                     if now.placement != c.placement {
+                        log.moved.insert(uuid.to_string());
                         moved.insert(uuid.to_string(), (c, now));
                     }
                 }
@@ -240,7 +241,7 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
             object(&mut e, &w, n, &p, log);
         }
     }
-    teardrops_gone(&mut e, root, &s, &gone);
+    teardrops_gone(&mut e, root, &s, &gone, log);
     for it in new {
         for n in w.nodes(true, it) {
             let n = log.named(without(n, &["priority"]), it.id);
@@ -260,7 +261,7 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
 }
 
 /// Take out the teardrops that `gone` were, which are found by the corners of their copper.
-fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item]) {
+fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item], log: &mut Log) {
     let mut at: HashMap<(String, Point), Vec<Ref<'a>>> = HashMap::new();
     for z in root.find_all("zone").filter(|z| !gone.is_empty() && z.value("uuid").is_none() && z.find("attr").is_some_and(|a| a.find("teardrop").is_some())) {
         for f in z.find_all("filled_polygon") {
@@ -281,6 +282,7 @@ fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item
         let first = on.first().and_then(|f| f.iter().find(|z| !done.contains(&z.range()) && all(z)));
         if let Some(z) = first {
             done.insert(z.range());
+            log.loose.insert(z.raw().into());
             e.remove(*z);
         }
     }
@@ -431,6 +433,7 @@ fn outline<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, log: &mut Log) {
         && let Some([a, b]) = rectangle(&now)
     {
         let (n, _) = lost.swap_remove(i);
+        log.changed.extend(n.value("uuid").map(|u| u.into_owned()));
         for (name, p) in [("start", a), ("end", b)] {
             if let Some(o) = n.find(name) {
                 super::merge::set_point(e, o, &node(name).num(mm(p.x)).num(-mm(p.y)));
@@ -452,6 +455,7 @@ fn outline<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, log: &mut Log) {
             continue;
         };
         let (old, _) = lost.swap_remove(i);
+        log.changed.extend(old.value("uuid").map(|u| u.into_owned()));
         for p in ["start", "mid", "end", "center"] {
             if let (Some(o), Some(v)) = (old.find(p), n.find(p)) {
                 super::merge::set_point(e, o, v);

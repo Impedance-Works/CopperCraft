@@ -7,7 +7,7 @@ mod plot;
 mod raster;
 
 use common::*;
-use coppercraft_kicad::project::import_project;
+use coppercraft_kicad::project::{Fingerprints, import_project};
 use coppercraft_kicad::save::{Saved, Unwritten, save_into};
 use coppercraft_kicad::sexpr::Doc;
 use coppercraft_model::geom::{Point, pt};
@@ -144,9 +144,9 @@ const PLOTTED: [&str; 8] = ["nothing", "parts moved", "parts to the other side",
 /// The edits that are written in full on every board.
 const WRITTEN: [&str; 9] = ["nothing", "parts moved", "widths", "vias", "one end", "the outline moved", "part fields", "every other part deleted", "pours"];
 
-fn save(p: &Project, from: &Path) -> Result<(Saved, PathBuf), String> {
+fn save(p: &Project, from: &Path, read: &Fingerprints) -> Result<(Saved, PathBuf), String> {
     let dir = temp_dir("saved");
-    save_into(p, from, &dir).map(|s| (s, dir))
+    save_into(p, from, read, &dir).map(|s| (s, dir))
 }
 
 /// What came of the edits of a board.
@@ -181,13 +181,13 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
     let name = b.file_stem().unwrap().to_string_lossy().into_owned();
     let was = match import_project(&from) {
         Err(e) if e.contains("has no copper layers") => return None,
-        r => r.unwrap().project,
+        r => r.unwrap(),
     };
     for (what, change) in CHANGES.iter().filter(|c| c.0.contains(only)) {
-        let mut p = was.clone();
+        let mut p = was.project.clone();
         change(&mut p);
         t.saves += 1;
-        let (s, dir) = match save(&p, &from) {
+        let (s, dir) = match save(&p, &from, &was.read) {
             Ok(r) => r,
             Err(e) => {
                 t.refused += 1;

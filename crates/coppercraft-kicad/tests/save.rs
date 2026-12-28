@@ -25,8 +25,8 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// Open the project and save it as it is.
 fn unedited(from: &Path, to: &Path) -> Result<Saved, String> {
-    let p = import_project(from)?.project;
-    save_into(&p, from, to)
+    let i = import_project(from)?;
+    save_into(&i.project, from, &i.read, to)
 }
 
 /// The project `from` saved as it is has nothing but its own bytes.
@@ -63,11 +63,12 @@ fn windows_line_ends_stay() {
     }
     same(&from, &dir.join("out"));
     // And in a file that is changed, also in what is new.
-    let mut p = import_project(&from).unwrap().project;
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
     let mut new = (*p.boards[0].items[0]).clone();
     (new.id, new.origin) = (p.new_id(), None);
     p.boards[0].items.push(new.into());
-    save_into(&p, &from, &dir.join("edited")).unwrap();
+    save_into(&p, &from, &i.read, &dir.join("edited")).unwrap();
     let text = std::fs::read_to_string(dir.join("edited/small.kicad_pcb")).unwrap();
     assert!(text.len() > small::board().len() && text.matches('\n').count() == text.matches("\r\n").count());
     std::fs::remove_dir_all(dir).unwrap();
@@ -118,9 +119,10 @@ fn older_files_are_copied_but_not_changed() {
             edit(&from.with_file_name(s), |t| t.replace("20260306", sheet));
         }
         same(&from, &dir.join("out"));
-        let mut p = import_project(&from).unwrap().project;
+        let i = import_project(&from).unwrap();
+        let mut p = i.project;
         p.boards[0].components[0].placement.at = pt(0, 0);
-        let e = save_into(&p, &from, &dir.join("edited")).unwrap_err();
+        let e = save_into(&p, &from, &i.read, &dir.join("edited")).unwrap_err();
         assert!(e.contains(&format!("KiCad {v} file")) && e.contains("open the project in KiCad 10"), "{e}");
         assert!(!dir.join("edited").exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -196,7 +198,7 @@ fn the_corpus_keeps_its_bytes() {
     let (mut run, mut old, mut empty, mut bad, mut copied) = (0, 0, 0, vec![], 0);
     for b in &boards {
         let p = match import_project(b) {
-            Ok(i) => i.project,
+            Ok(i) => i,
             Err(e) if e.contains("KiCad 7 or older") => { old += 1; continue }
             // A file of a few bytes for a board that is not drawn yet.
             Err(e) if e.contains("has no copper layers") => { empty += 1; continue }
@@ -205,7 +207,7 @@ fn the_corpus_keeps_its_bytes() {
         run += 1;
         let dir = temp_dir("corpus");
         let home = b.parent().unwrap();
-        match save_into(&p, b, &dir) {
+        match save_into(&p.project, b, &p.read, &dir) {
             Ok(s) => {
                 let now = files(&dir);
                 copied += now.len();

@@ -15,18 +15,18 @@ use coppercraft_model::pcb::{Item, Kind};
 use small::uid;
 use std::path::Path;
 
-/// Import the small board as `read`, edit it, and save it into the file as it is `then`.
-fn save(read: &str, then: &str, edit: &dyn Fn(&mut Project)) -> (Saved, String) {
+/// Import the small board as `read`, edit it, and save it.
+fn save(read: &str, edit: &dyn Fn(&mut Project)) -> (Saved, String) {
     let dir = temp_dir("ids");
     let from = small::project(&dir);
     let pcb = from.with_extension("kicad_pcb");
     std::fs::write(&pcb, read).unwrap();
-    let mut p = import_project(&from).unwrap().project;
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
     edit(&mut p);
-    std::fs::write(&pcb, then).unwrap();
     let to = dir.join("out");
-    let s = save_into(&p, &from, &to).unwrap();
-    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), then, "the source was written");
+    let s = save_into(&p, &from, &i.read, &to).unwrap();
+    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), read, "the source was written");
     let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
     opens(&dir, &to.join("small.kicad_pcb"));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -67,7 +67,7 @@ fn shift(i: &mut Item) {
 #[test]
 fn new_parts_with_the_ids_of_others() {
     let read = small::board();
-    let (s, text) = save(&read, &read, &|p| {
+    let (s, text) = save(&read, &|p| {
         let b = &p.boards[0];
         let taken: Vec<_> = b.components.iter().map(|c| c.id).chain(b.items.iter().rev().map(|i| i.id)).collect();
         for (k, name) in (1..).zip(["R3", "R4"]) {
@@ -103,7 +103,7 @@ fn objects_that_share_an_id() {
             },
         ];
         for edit in edits {
-            let (s, text) = save(&two, &two, edit);
+            let (s, text) = save(&two, edit);
             assert!(told(&s).contains("track"), "{k}: {}", told(&s));
             assert_eq!(text, two);
         }
@@ -124,14 +124,14 @@ fn objects_that_share_an_id() {
             },
         ];
         for edit in edits {
-            let (s, text) = save(&two, &two, edit);
+            let (s, text) = save(&two, edit);
             assert!(told(&s).contains("R2"), "{k}: {}", told(&s));
             assert_eq!(text, two);
         }
     }
     // Two lines of one part.
     let two = read.replacen(&uid(106), &uid(105), 1);
-    let (s, text) = save(&two, &two, &|p| {
+    let (s, text) = save(&two, &|p| {
         let c = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap();
         let at = c.footprint.items.iter().rposition(|i| is(i, 105)).unwrap();
         c.footprint.items.remove(at);
@@ -151,54 +151,67 @@ fn tuning_patterns() {
     let read = format!("{}{around}", &read[..end]);
     let warned = |s: &Saved| s.warnings.iter().filter(|w| w.contains("tuning pattern")).count();
 
-    let (s, text) = save(&read, &read, &|p| shift(p.boards[0].items.iter_mut().find(|i| is(i, 7)).unwrap()));
+    let (s, text) = save(&read, &|p| shift(p.boards[0].items.iter_mut().find(|i| is(i, 7)).unwrap()));
     assert_eq!((told(&s), warned(&s)), (String::new(), 1));
     assert_eq!(object(&text, 10), object(&read, 10));
 
-    let (s, text) = save(&read, &read, &|p| p.boards[0].items.retain(|i| !is(i, 7)));
+    let (s, text) = save(&read, &|p| p.boards[0].items.retain(|i| !is(i, 7)));
     assert_eq!((told(&s), warned(&s)), (String::new(), 1));
     assert!(object(&text, 10).contains(&uid(6)) && !text.contains(&uid(7)));
 
-    let (s, text) = save(&read, &read, &|p| p.boards[0].items.retain(|i| !is(i, 6) && !is(i, 7)));
+    let (s, text) = save(&read, &|p| p.boards[0].items.retain(|i| !is(i, 6) && !is(i, 7)));
     assert_eq!(told(&s), "");
     assert_eq!((object(&text, 10), object(&text, 12)), (String::new(), String::new()));
 
-    let (s, _) = save(&read, &read, &|p| shift(p.boards[0].items.iter_mut().find(|i| is(i, 8)).unwrap()));
+    let (s, _) = save(&read, &|p| shift(p.boards[0].items.iter_mut().find(|i| is(i, 8)).unwrap()));
     assert_eq!(warned(&s), 0);
 }
 
-/// What KiCad added since the import is not here, as if it was deleted here: that is told, and
-/// everything else is still known by its id.
+/// What was deleted here is listed, by its name.
 #[test]
-fn a_file_that_gained_objects() {
+fn what_is_taken_out_is_listed() {
     let read = small::board();
-    let track = object(&read, 6);
-    let part = object(&read, 100);
-    let edit = |p: &mut Project| {
-        shift(p.boards[0].items.iter_mut().find(|i| is(i, 7)).unwrap());
-        p.boards[0].components.iter_mut().find(|c| c.designator == "R2").unwrap().placement.at.y += 1_000_000;
+    let (s, _) = save(&read, &|p| p.boards[0].components.retain(|c| c.designator != "R2"));
+    assert_eq!(told(&s), "");
+    assert!(s.taken_out.len() == 1 && s.taken_out[0].contains("R2"), "{:?}", s.taken_out);
+}
+
+/// A project that is not as it was read is refused, with the names of the files.
+#[test]
+fn files_that_are_not_as_they_were() {
+    let is_refused = |what: &str, change: &dyn Fn(&Path), said: &[&str]| {
+        let dir = temp_dir("since");
+        let from = small::project(&dir);
+        let i = import_project(&from).unwrap();
+        change(from.parent().unwrap());
+        let e = save_into(&i.project, &from, &i.read, &dir.join("out")).map(|s| s.changed).unwrap_err();
+        assert!(e.starts_with("nothing was written: ") && said.iter().all(|s| e.contains(s)), "{what}: {e}");
+        assert!(!dir.join("out").exists(), "{what}");
+        std::fs::remove_dir_all(&dir).unwrap();
     };
-    let (none, want) = save(&read, &read, &edit);
-    assert!(none.taken_out.is_empty(), "{:?}", none.taken_out);
-    let line = object(&read, 100).split("\t\t(fp_line").nth(1).map(|l| format!("\t\t(fp_line{l}")).unwrap();
-    let field = format!("\t\t(property \"Maker\" \"any\"\n\t\t\t(at 0 0 0)\n\t\t\t(layer \"F.Fab\")\n\t\t\t(hide yes)\n\t\t\t(uuid \"{}\")\n\t\t)\n", uid(503));
-    let gains = [
-        // In front, so that all that follows is counted on from another number.
-        (&track, format!("{}\n\t{track}", track.replace(&uid(6), &uid(500)).replace("105)", "103)")), "track"),
-        (&part, format!("{}\n\t{part}", part.replace("-8000-0000000001", "-8000-0000000007").replace("R1", "R9").replace("(at 110 105)", "(at 110 115)")), "R9"),
-        (&line, format!("{}{line}", line.replace(&uid(105), &uid(501)).replace("-0.735", "-0.5")), "R1"),
-        (&line, format!("{field}{line}"), "Maker"),
-    ];
-    for (what, with, name) in gains {
-        let then = read.replacen(&**what, &with, 1);
-        assert_ne!(then, read);
-        let (s, text) = save(&read, &then, &edit);
-        // The sheets have other numbers of ours then, and are told as other sheets.
-        assert!(s.unwritten.iter().all(|u| u.object.starts_with("sheet ")), "{name}: {}", told(&s));
-        assert!(s.taken_out.iter().any(|t| t.contains(name)), "{name}: {:?}", s.taken_out);
-        assert_eq!(s.taken_out.len(), 1, "{:?}", s.taken_out);
-        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 100, 200] {
-            assert_eq!(object(&text, n), object(&want, n), "{name}: {n}");
-        }
+    let edit = |f: &'static str, a: &'static str, b: &'static str| move |d: &Path| {
+        let old = std::fs::read_to_string(d.join(f)).unwrap();
+        assert!(old.contains(a), "{a}");
+        std::fs::write(d.join(f), old.replacen(a, b, 1)).unwrap();
+    };
+    for (a, b) in [("(width 0.25)", "(width 0.5)"), ("(at 110 105)", "(at 111 106)"), ("\"10k\"", "\"22k\"")] {
+        is_refused(a, &edit("small.kicad_pcb", a, b), &["small.kicad_pcb was changed", "import the project again"]);
     }
+    is_refused("sheet", &edit("sub/below.kicad_sch", "note", "word"), &["sub/below.kicad_sch was changed"]);
+    is_refused("project", &edit("small.kicad_pro", "2.50", "2.51"), &["small.kicad_pro was changed"]);
+    is_refused("rules", &edit("small.kicad_dru", "a note", "a rule"), &["small.kicad_dru was changed"]);
+    is_refused("rules gone", &|d| std::fs::remove_file(d.join("small.kicad_dru")).unwrap(), &["small.kicad_dru is not used or not there any more"]);
+    is_refused("board gone", &|d| std::fs::remove_file(d.join("small.kicad_pcb")).unwrap(), &["small.kicad_pcb is not used or not there any more"]);
+    is_refused("a sheet more", &|d| {
+        std::fs::write(d.join("small.kicad_sch"), small::sheet(1000, &["sub/below.kicad_sch", "more.kicad_sch"])).unwrap();
+        std::fs::write(d.join("more.kicad_sch"), small::sheet(3000, &[])).unwrap();
+    }, &["small.kicad_sch was changed", "more.kicad_sch is new"]);
+    // Other line ends, as git makes them, are no change.
+    let dir = temp_dir("since");
+    let from = small::project(&dir);
+    let i = import_project(&from).unwrap();
+    let pcb = from.with_extension("kicad_pcb");
+    std::fs::write(&pcb, small::board().replace('\n', "\r\n")).unwrap();
+    save_into(&i.project, &from, &i.read, &dir.join("out")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

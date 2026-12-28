@@ -1,0 +1,187 @@
+//! The check after a save finds what the writer did to things that nobody edited.
+
+#[path = "../../tests/common/small.rs"]
+mod small;
+
+use super::{DAMAGE, save_into};
+use crate::project::import_project;
+use crate::sexpr::{Doc, Ref};
+use coppercraft_model::geom::pt;
+use coppercraft_model::pcb::Kind;
+use small::uid;
+use std::ops::Range;
+
+type Hurt = Box<dyn Fn(&str) -> String>;
+
+const TEXT: u32 = 5;
+const TRACK: u32 = 6;
+const VIA: u32 = 8;
+const ZONE: u32 = 9;
+const GROUP: u32 = 10;
+const R1: u32 = 100;
+const R2: u32 = 200;
+const PAD: u32 = 107;
+const OTHER_PAD: u32 = 108;
+const BOX: u32 = 150;
+
+/// The small board, with a zone that has a side to it, and R1 with a chamfered pad, a text box and a 3D model.
+fn rich() -> String {
+    let text_box = format!("\t\t(fp_text_box \"box\"\n\t\t\t(start -2 2)\n\t\t\t(end 2 4)\n\t\t\t(margins 0.1 0.1 0.1 0.1)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(uuid \"{}\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 0.6 0.6)\n\t\t\t\t\t(thickness 0.1)\n\t\t\t\t)\n\t\t\t\t(justify left top)\n\t\t\t)\n\t\t\t(border yes)\n\t\t\t(stroke\n\t\t\t\t(width 0.1)\n\t\t\t\t(type solid)\n\t\t\t)\n\t\t)\n", uid(BOX));
+    let model = "\t\t(model \"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step\"\n\t\t\t(offset (xyz 0 0 0))\n\t\t\t(scale (xyz 1 1 1))\n\t\t\t(rotate (xyz 0 0 0))\n\t\t)\n";
+    small::board()
+        .replacen("(roundrect_rratio 0.25)", "(roundrect_rratio 0)\n\t\t\t(chamfer_ratio 0.3)\n\t\t\t(chamfer top_left)", 1)
+        .replacen("\t\t(embedded_fonts no)\n\t)\n", &format!("{text_box}\t\t(embedded_fonts no)\n{model}\t)\n"), 1)
+        .replace("(xy 101 101) (xy 108 101) (xy 108 108) (xy 101 108)", ELL)
+}
+
+const ELL: &str = "(xy 101 101) (xy 108 101) (xy 108 104) (xy 104 104) (xy 104 108) (xy 101 108)";
+/// The same area in the same box.
+const OTHER_ELL: &str = "(xy 101 101) (xy 108 101) (xy 108 108) (xy 105 108) (xy 105 104) (xy 101 104)";
+
+/// Where the object `n` is in the text, of the board or of a part.
+fn node(text: &str, n: u32) -> Range<usize> {
+    let doc = Doc::parse(text).unwrap();
+    let is = |l: &Ref| l.value("uuid").is_some_and(|u| *u == *uid(n));
+    let inner = || doc.root().lists().filter(|l| l.head() == "footprint").find_map(|f| f.lists().find(is));
+    doc.root().lists().find(is).or_else(inner).unwrap().range()
+}
+
+fn within(at: impl Fn(&str) -> Range<usize> + 'static, a: &'static str, b: &'static str) -> Hurt {
+    Box::new(move |t| {
+        let r = at(t);
+        assert!(t[r.clone()].contains(a), "{a}: {}", &t[r]);
+        format!("{}{}{}", &t[..r.start], t[r.clone()].replace(a, b), &t[r.end..])
+    })
+}
+
+/// In object `n`, `b` for `a`.
+fn swap(n: u32, a: &'static str, b: &'static str) -> Hurt {
+    within(move |t| node(t, n), a, b)
+}
+
+fn all(a: &'static str, b: &'static str) -> Hurt {
+    Box::new(move |t| { assert!(t.contains(a), "{a}"); t.replacen(a, b, 1) })
+}
+
+fn cut(at: impl Fn(&str) -> Range<usize> + 'static) -> Hurt {
+    Box::new(move |t| { let r = at(t); format!("{}{}", &t[..r.start], &t[r.end..]) })
+}
+
+fn gone(n: u32) -> Hurt {
+    cut(move |t| node(t, n))
+}
+
+/// From `a` to the end of `b` after it.
+fn span(a: &'static str, b: &'static str) -> impl Fn(&str) -> Range<usize> {
+    move |t| { let x = t.find(a).unwrap(); x..x + t[x..].find(b).unwrap() + b.len() }
+}
+
+/// The drawn copper of the zone.
+fn fill(t: &str) -> Range<usize> {
+    let r = node(t, ZONE);
+    r.start + t[r.clone()].find("(filled_polygon").unwrap()..r.end - 1
+}
+
+fn board_damage() -> Vec<(&'static str, Hurt)> {
+    vec![
+        ("track gone", gone(TRACK)),
+        ("track twice", Box::new(|t| { let r = node(t, TRACK); format!("{}{}{}", &t[..r.end], t[r.clone()].replace(&uid(TRACK), &uid(900)), &t[r.end..]) })),
+        ("track width", swap(TRACK, "(width 0.25)", "(width 0.2)")),
+        ("track layer", swap(TRACK, "F.Cu", "B.Cu")),
+        ("track net", swap(TRACK, "\"/A\"", "\"GND\"")),
+        ("track without a net", swap(TRACK, "(net \"/A\")", "")),
+        ("via moved", swap(VIA, "(at 116 107)", "(at 116 107.1)")),
+        ("via drill", swap(VIA, "(drill 0.3)", "(drill 0.2)")),
+        ("via tenting", swap(VIA, "(size 0.6)", "(size 0.6) (tenting (front no) (back no))")),
+        ("zone gone", gone(ZONE)),
+        ("zone net", swap(ZONE, "GND", "/A")),
+        ("zone clearance", swap(ZONE, "(clearance 0.2)", "(clearance 0.1)")),
+        ("zone layer", swap(ZONE, "B.Cu", "F.Cu")),
+        ("zone fill gone", cut(fill)),
+        ("zone mirrored in its box", swap(ZONE, ELL, OTHER_ELL)),
+        ("zone fill mirrored in its box", within(fill, ELL, OTHER_ELL)),
+        ("zone thermal gap", swap(ZONE, "(thermal_gap 0.5)", "(thermal_gap 0.2)")),
+        ("zone solid on pads", swap(ZONE, "(connect_pads", "(connect_pads yes")),
+        ("zone name", swap(ZONE, "\"ground\"", "\"x\"")),
+        ("teardrop gone", cut(span("\t(zone\n\t\t(net \"/A\")", "\n\t)\n"))),
+        ("text on another layer", swap(TEXT, "F.SilkS", "F.Fab")),
+        ("board edge moved", swap(2, "(end 130 120)", "(end 130 121)")),
+        ("board edge gone", gone(2)),
+        ("board thickness", all("(thickness 1.6)", "(thickness 0.8)")),
+        ("mask expansion", all("(pad_to_mask_clearance 0)", "(pad_to_mask_clearance 0.2)")),
+        ("layer type", all("(0 \"F.Cu\" signal)", "(0 \"F.Cu\" power)")),
+        ("group member gone", Box::new(|t| t.replace(&format!("(members \"{}\" ", uid(TRACK)), "(members "))),
+        ("group gone", gone(GROUP)),
+        ("circle filled", all("(fill no)", "(fill yes)")),
+    ]
+}
+
+fn part_damage() -> Vec<(&'static str, Hurt)> {
+    vec![
+        ("pad on the other side", swap(OTHER_PAD, "\"F.Cu\"", "\"B.Cu\"")),
+        ("pad net", swap(PAD, "GND", "/A")),
+        ("pad without a net", swap(PAD, "(net \"GND\")", "")),
+        ("pad size", swap(OTHER_PAD, "(size 1 1.45)", "(size 1 1.4)")),
+        ("pad gone", gone(PAD)),
+        ("pad mask gone", swap(PAD, " \"F.Mask\"", "")),
+        ("pad paste gone", swap(PAD, " \"F.Paste\"", "")),
+        ("chamfered pad half a turn on", swap(PAD, "(at -0.9125 0 0)", "(at -0.9125 0 180)")),
+        ("chamfer at another corner", swap(PAD, "(chamfer top_left)", "(chamfer bottom_right)")),
+        ("pad thermal gap", swap(PAD, "(pintype", "(thermal_gap 0.1) (pintype")),
+        ("pad joined to no zone", swap(PAD, "(pintype", "(zone_connect 0) (pintype")),
+        ("pad clearance", swap(PAD, "(pintype", "(clearance 0.9) (pintype")),
+        ("part moved", swap(R2, "(at 120 110 90)", "(at 120 110.1 90)")),
+        ("part turned", swap(R2, "(at 120 110 90)", "(at 120 110 270)")),
+        ("part gone", gone(R2)),
+        ("part value", swap(R1, "10k", "11k")),
+        ("part not to fit", swap(R1, "(attr smd)", "(attr smd dnp)")),
+        ("part not in positions", swap(R1, "(attr smd)", "(attr smd exclude_from_pos_files)")),
+        ("part not in BOM", swap(R1, "(attr smd)", "(attr smd exclude_from_bom)")),
+        ("part through hole", swap(R1, "(attr smd)", "(attr through_hole)")),
+        ("3D model gone", cut(span("\t\t(model \"", "\n\t\t)\n"))),
+        ("3D model turned", swap(R1, "(rotate (xyz 0 0 0))", "(rotate (xyz 90 0 0))")),
+        ("text of a part", swap(BOX, "\"box\"", "\"bix\"")),
+        ("line of a part gone", gone(105)),
+    ]
+}
+
+/// What the save says, when a text is moved in `src` and the writer also does `damage`.
+fn said(src: &str, damage: Option<Hurt>) -> Result<Vec<String>, String> {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-damage-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let from = small::project(&dir);
+    std::fs::write(from.with_extension("kicad_pcb"), src).unwrap();
+    let mut i = import_project(&from).unwrap();
+    for item in &mut i.project.boards[0].items {
+        if let Kind::Text(t) = &mut item.kind { t.at = t.at + pt(1_000_000, 0) }
+    }
+    let hurt = damage.map(|f| -> Hurt { Box::new(move |t| { let new = f(t); assert!(new != t, "no damage done"); new }) });
+    DAMAGE.with(|d| *d.borrow_mut() = hurt);
+    let r = save_into(&i.project, &from, &i.read, &dir.join("out"));
+    DAMAGE.with(|d| *d.borrow_mut() = None);
+    std::fs::remove_dir_all(dir).unwrap();
+    r.map(|s| s.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect())
+}
+
+#[test]
+fn damage_is_named_or_refused() {
+    assert_eq!(said(&rich(), None), Ok(vec![]));
+    let mut missed = vec![];
+    for (name, f) in board_damage().into_iter().chain(part_damage()) {
+        let r = said(&rich(), Some(f));
+        println!("{name}: {r:?}");
+        if r.is_ok_and(|s| s.is_empty()) { missed.push(name) }
+    }
+    assert!(missed.is_empty(), "not seen: {missed:?}");
+}
+
+/// The rank of the only zone says nothing, so another number is no damage.
+#[test]
+fn the_priority_of_the_only_zone() {
+    assert_eq!(said(&rich(), Some(swap(ZONE, "(hatch edge 0.5)", "(hatch edge 0.5) (priority 7)"))), Ok(vec![]));
+}
+
+#[test]
+fn a_part_that_is_fitted_only_here() {
+    let s = said(&rich(), Some(swap(R1, "(attr smd)", "(attr smd dnp)"))).unwrap();
+    assert!(s.contains(&"R1: it is fitted here, and not in the KiCad file: clear Do not populate on its symbol in KiCad too".to_string()), "{s:?}");
+}

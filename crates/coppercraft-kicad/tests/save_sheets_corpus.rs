@@ -85,7 +85,7 @@ fn the_corpus_takes_edits_of_its_sheets() {
         (0..now.sheets.len()).for_each(|k| edit(&mut now, k));
         sheets += now.sheets.len();
         let new = dir.join("new").join(here.file_name().unwrap());
-        match save_into(&now, &here, new.parent().unwrap()) {
+        match save_into(&now, &here, &got.read, new.parent().unwrap()) {
             Err(e) => failed.push(format!("{n}: refused: {}", if e.contains("the nets in the KiCad files") { "nets" } else { "other" })),
             Ok(s) => {
                 if !s.unwritten.is_empty() {

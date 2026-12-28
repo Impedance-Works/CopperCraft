@@ -2,9 +2,12 @@
 //! file says what the design does.
 
 mod common;
+#[path = "common/case.rs"]
+mod case;
 #[path = "common/small.rs"]
 mod small;
 
+use case::Case;
 use common::*;
 use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::{Saved, save_into};
@@ -14,7 +17,6 @@ use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, NetId, P
 use coppercraft_model::{Param, Project};
 use small::uid;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 /// The ids of the small board's objects.
 const TEXT: u32 = 5;
@@ -26,50 +28,11 @@ const GROUP: u32 = 10;
 const TOP: u32 = 100;
 const BOTTOM: u32 = 200;
 
-struct Case {
-    dir: PathBuf,
-    from: PathBuf,
-    p: Project,
-}
-
 impl Case {
-    fn new() -> Case {
-        let dir = temp_dir("edit");
-        let from = small::project(&dir);
-        let p = import_project(&from).unwrap().project;
-        Case { dir, from, p }
-    }
-
-    fn board(&mut self) -> &mut Board {
-        &mut self.p.boards[0]
-    }
-
-    fn item(&mut self, n: u32) -> &mut Item {
-        self.board().items.iter_mut().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == uid(n))).unwrap()
-    }
-
-    fn part(&mut self, n: u32) -> &mut Component {
-        self.board().components.iter_mut().find(|c| c.origin.as_ref().is_some_and(|o| o.stream == uid(n))).unwrap()
-    }
-
-    /// The case with `with` in its board in the place of `what`.
-    fn with(what: &str, with: &str) -> Case {
-        let mut c = Case::new();
-        assert!(small::board().contains(what), "{what}");
-        std::fs::write(c.from.with_extension("kicad_pcb"), small::board().replacen(what, with, 1)).unwrap();
-        c.p = import_project(&c.from).unwrap().project;
-        c
-    }
-
-    /// The item `n` of a part.
-    fn inner(&mut self, n: u32) -> &mut Item {
-        self.board().components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()).find(|i| i.origin.as_ref().is_some_and(|o| o.stream == uid(n))).unwrap()
-    }
-
     /// Save, check the file against the design, and return its text.
     fn saved(&self) -> (Saved, String) {
         let to = self.dir.join("out");
-        let s = save_into(&self.p, &self.from, &to).unwrap();
+        let s = save_into(&self.p, &self.from, &self.read, &to).unwrap();
         assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
         assert_eq!(s.changed, ["small.kicad_pcb"]);
         let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
@@ -216,16 +179,13 @@ fn texts_of_turned_parts_that_are_not_centred() {
     for (just, lock) in ["left", "right", "left bottom", "right top"].into_iter().flat_map(|j| [(j, ""), (j, "(unlocked yes)")]) {
         for n in [TOP, BOTTOM] {
             for (angle, flip) in [0.0, 90.0, 180.0, 270.0].into_iter().flat_map(|a| [(a, false), (a, true)]) {
-                let mut c = Case::new();
-                let board = c.from.with_extension("kicad_pcb");
                 let font = "(thickness 0.15)\n\t\t\t\t)\n";
                 let text = small::board().replace("\n\t\t\t\t(justify mirror)", "\n\t\t\t\t(justify XX mirror)");
                 let text = text.replace(&format!("\t{font}\t\t\t)"), &format!("\t{font}\t\t\t\t(justify {just})\n\t\t\t)")).replace("XX", just);
                 // Of the texts only: KiCad opens no file with a line that is unlocked.
                 let text: String = text.split_inclusive("\n\t\t)").map(|n| if n.contains("(effects") { n.replace("(layer \"F.SilkS\")\n\t\t\t(uuid", &format!("(layer \"F.SilkS\"){lock}\n\t\t\t(uuid")) } else { n.into() }).collect();
                 assert_eq!(text.matches(&format!("(justify {just}")).count(), 8 + usize::from(just.starts_with("left")));
-                std::fs::write(&board, text).unwrap();
-                c.p = import_project(&c.from).unwrap().project;
+                let mut c = Case::of(&text);
                 let p = c.part(n);
                 p.placement.rotation = angle;
                 p.placement.mirror ^= flip;
@@ -457,7 +417,7 @@ fn a_copied_part_with_copper_on_every_layer() {
     new.placement.at.y -= 10_000_000;
     new.footprint.items.iter_mut().for_each(|i| (i.id, i.origin) = (c.p.new_id(), None));
     c.board().components.push(new.into());
-    let s = save_into(&c.p, &c.from, &c.dir.join("out")).unwrap();
+    let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
     std::fs::remove_dir_all(&c.dir).unwrap();
     // Its drawn copper has no net in KiCad, and that is all.
     assert!(s.unwritten.iter().all(|u| u.what.contains("no net")), "{:?}", s.unwritten);
@@ -516,7 +476,7 @@ fn what_is_not_written_is_told() {
     let told = |edit: &dyn Fn(&mut Project)| {
         let mut c = Case::new();
         edit(&mut c.p);
-        let s = save_into(&c.p, &c.from, &c.dir.join("out")).unwrap();
+        let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
         std::fs::remove_dir_all(&c.dir).unwrap();
         s.unwritten.into_iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>().join("; ")
     };

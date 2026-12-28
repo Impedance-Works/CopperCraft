@@ -54,10 +54,10 @@ fn sheet_text(e: &Edited) -> String {
     std::fs::read_to_string(e.pro.with_extension("kicad_sch")).unwrap()
 }
 
-/// The save is refused, because the file is not the one that was imported.
+/// The save is refused, because the design is not of the file, also where the caller says that it is.
 #[track_caller]
 fn refused(now: &Project, from: &Path, to: &Path) {
-    let e = save_into(now, from, to).map(|s| s.unwritten).unwrap_err();
+    let e = save_into(now, from, &import_project(from).unwrap().read, to).map(|s| s.unwritten).unwrap_err();
     assert!(e.contains("p.kicad_sch") && e.contains("changed since it was imported"), "{e}");
     assert!(!to.exists());
 }

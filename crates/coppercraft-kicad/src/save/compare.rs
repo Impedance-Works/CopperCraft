@@ -2,11 +2,11 @@
 
 use super::Unwritten;
 use super::board::{Key, key, net_of, same_edge};
-use super::item::Own;
+use super::item::Log;
 use coppercraft_model::geom::{Arc, Point, Polygon};
-use coppercraft_model::pcb::{Board, COMPONENT_KIND, Component, Edge, Item, Kind, Pad, PadShape, Text};
+use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
 /// Lengths this near are one: KiCad keeps six decimals of a millimetre, and an arc by three points.
@@ -16,17 +16,35 @@ fn near(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= NEAR && (a.y - b.y).abs() <= NEAR
 }
 
-/// Whether two values are the same but for `off` nanometres, as writing them in millimetres rounds.
+/// The fields that hold lengths. Any other whole number is a count, a choice, a layer or an id, and
+/// has to be just the same.
+const LENGTHS: [&str; 46] = [
+    "air_gap", "arrow_len", "at", "clearance", "copper", "diameter", "dz", "edge_clearance", "exit", "expansion", "gap", "grid", "h", "h_bottom", "h_top", "height", "hole",
+    "length", "line_width", "margin", "mask", "min_r", "min_width", "name_size", "number_size", "offset", "paste", "r", "rad", "radius", "silk_min_text_height", "silk_min_width",
+    "size", "slot", "standoff", "step", "stroke", "text_height", "thickness", "tol", "w", "width", "x", "y", "ring", "circle",
+];
+
+/// Whether two values are the same but for `off` nanometres in a length, as writing them in
+/// millimetres rounds.
 pub(super) fn within(a: &Value, b: &Value, off: u64) -> bool {
+    close(a, b, off, false)
+}
+
+fn close(a: &Value, b: &Value, off: u64, length: bool) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
-            (Some(x), Some(y)) => x.abs_diff(y) <= off,
+            (Some(x), Some(y)) => x.abs_diff(y) <= if length { off } else { 0 },
             _ => (x.as_f64().unwrap_or(0.0) - y.as_f64().unwrap_or(0.0)).abs() < 0.001,
         },
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| within(a, b, off)),
-        (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| within(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), off)),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| close(a, b, off, length)),
+        (Value::Object(x), Value::Object(y)) => x.keys().chain(y.keys()).all(|k| field(x, y, k, off)),
         _ => a == b,
     }
+}
+
+/// Whether the field `k` of two objects is the same.
+fn field(x: &Map<String, Value>, y: &Map<String, Value>, k: &str, off: u64) -> bool {
+    close(x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), off, LENGTHS.contains(&k))
 }
 
 /// The names of what is not the same in two objects.
@@ -39,7 +57,7 @@ pub(super) fn fields_within(a: &Value, b: &Value, skip: &[&str], off: u64) -> Ve
     let mut names: Vec<&String> = x.keys().chain(y.keys()).filter(|k| !skip.contains(&k.as_str())).collect();
     names.sort();
     names.dedup();
-    names.into_iter().filter(|k| !within(x.get(*k).unwrap_or(&Value::Null), y.get(*k).unwrap_or(&Value::Null), off)).map(|k| match k.as_str() { "at" => "place".into(), k => k.replace('_', " ") }).collect()
+    names.into_iter().filter(|k| !field(x, y, k, off)).map(|k| match k.as_str() { "at" => "place".into(), k => k.replace('_', " ") }).collect()
 }
 
 fn same_arc(a: &Arc, b: &Arc) -> bool {
@@ -52,18 +70,7 @@ fn same_arc(a: &Arc, b: &Arc) -> bool {
 
 /// Whether polygons cover the same: a hole is a slit in a KiCad file, so the corners can differ.
 fn same_area(a: &[Polygon], b: &[Polygon]) -> bool {
-    if a == b {
-        return true;
-    }
-    let area = |v: &[Polygon]| v.iter().map(|p| p.outline.len().min(1) as f64 * (Polygon::new(p.outline.clone()).area().abs() - p.holes.iter().map(|h| Polygon::new(h.clone()).area().abs()).sum::<f64>())).sum::<f64>();
-    let bounds = |v: &[Polygon]| crate::util::bbox_points(v.iter().flat_map(|p| p.outline.iter().copied()));
-    let (x, y) = (area(a), area(b));
-    let fits = match (bounds(a), bounds(b)) {
-        (Some(a), Some(b)) => near(a.0, b.0) && near(a.1, b.1),
-        (a, b) => a.is_none() && b.is_none(),
-    };
-    // A nanometre along an edge of 100 mm is 1e5 of these.
-    fits && (x - y).abs() <= 1e-5 * x.abs().max(y.abs()) + 1e7
+    a == b || coppercraft_pour::cover_the_same(a, b, 3 * NEAR)
 }
 
 /// What of a pad is not in `q`, but for how one shape can be told in more than one way.
@@ -237,9 +244,9 @@ impl Count {
 struct Items<'a> {
     now: &'a Board,
     again: &'a Board,
-    placed: &'a HashMap<Own, Vec<String>>,
-    /// Whether islands went from each pour as it was read.
-    islands: HashMap<Key, bool>,
+    log: &'a Log,
+    /// The pours as they were read.
+    pours: HashMap<Key, &'a Pour>,
 }
 
 impl Items<'_> {
@@ -249,10 +256,11 @@ impl Items<'_> {
         let within = parts.map(|p| p[1].id);
         let other = |a: &Item, b: &Item| {
             let mut out = differences(&a.kind, &b.kind);
-            // Islands stay in a zone that joins nothing on its net, which hangs on what is around it:
-            // nobody changed that setting.
-            if let Kind::Pour(p) = &a.kind && key(&a.origin).and_then(|k| self.islands.get(&k)) == Some(&p.remove_islands) {
-                out.retain(|d| d != "remove islands");
+            // Whether islands stay in a zone, and which of its corners KiCad does not round, hangs on
+            // what is around it: of a zone that nobody changed that is no difference.
+            if let Kind::Pour(p) = &a.kind && let Some(k) = key(&a.origin) && let Some(was) = self.pours.get(&k) {
+                let left = !self.log.changed.contains(&k.0) && was.outline == p.outline;
+                out.retain(|d| !(d == "remove islands" && was.remove_islands == p.remove_islands || d == "outline" && left));
             }
             if let Some([was, _, file]) = parts && let (Some(x), Some(y)) = (said(was, a), said(file, b)) && strayed(&a.kind, &b.kind, [x, y]) {
                 out.push("place".into());
@@ -271,15 +279,16 @@ impl Items<'_> {
         let name = |i: &Item| if who.is_empty() { describe(i) } else { format!("{who}: {}", describe(i)) };
         let (mut ids, mut n) = (HashMap::new(), Count::default());
         for i in ours {
-            if let Some(uuids) = self.placed.get(&(within, i.id)) {
+            if let Some(uuids) = self.log.placed.get(&(within, i.id)) {
                 let made: Vec<&Item> = uuids.iter().filter_map(|u| there.remove(&(u.clone(), 0, 0))).collect();
                 match &made[..] {
                     [] => r.say(name(i), "is not in the KiCad file"),
-                    [one] => {
+                    [one] if uuids.len() == 1 => {
                         ids.insert(i.id, one.id);
                         r.differs(name(i), &other(i, one));
                         self.net(i, one, (name(i), within), r);
                     }
+                    many if many.len() < uuids.len() => r.say(name(i), "is only partly in the KiCad file"),
                     many => many.iter().for_each(|m| self.net(i, m, (name(i), within), r)),
                 }
                 continue;
@@ -319,7 +328,7 @@ impl Items<'_> {
 
     fn net(&self, ours: &Item, file: &Item, (name, within): (String, Option<Id>), r: &mut Report) {
         let (a, b) = (net_of(self.now, ours), net_of(self.again, file));
-        if !a.is_empty() && b.is_empty() && !matches!(ours.kind, Kind::Pad(_) | Kind::Pour(_)) && within.is_some() && self.placed.contains_key(&(within, ours.id)) {
+        if !a.is_empty() && b.is_empty() && !matches!(ours.kind, Kind::Pad(_) | Kind::Pour(_)) && within.is_some() && self.log.placed.contains_key(&(within, ours.id)) {
             r.say(name, format!("it is on {a} here, and KiCad gives copper that is drawn in a part no net: it joins the pad it touches"));
         } else if a != b {
             let of = |n: &str| if n.is_empty() { "no net".to_string() } else { n.to_string() };
@@ -341,7 +350,26 @@ pub(super) fn other_params(a: &[Param], b: &[Param]) -> Vec<String> {
     names.into_iter().map(|n| if n == COMPONENT_KIND { "type".into() } else { format!("parameter {n}") }).collect()
 }
 
-fn part(a: &Component, b: &Component) -> Vec<String> {
+/// Whether the 3D models of two parts are the same files in the same places.
+fn same_models(a: &Component, b: &Component) -> bool {
+    let of = |c: &Component| c.footprint.bodies.iter().filter(|b| b.has_model()).map(|b| (b.model, b.file.clone(), b.model_place())).collect::<Vec<_>>();
+    let (a, mut b) = (of(a), of(b));
+    let same = |p: &ModelPlacement, q: &ModelPlacement| {
+        let turn = |m: &ModelPlacement| [m.rotation[0], m.rotation[1], m.rotation[2] + m.angle];
+        let angles = turn(p).into_iter().zip(turn(q)).all(|(a, b)| ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() < 0.001);
+        angles && near(p.offset, q.offset) && (p.dz - q.dz).abs() <= NEAR && p.scale.into_iter().zip(q.scale).all(|(a, b)| (a - b).abs() < 1e-5)
+    };
+    a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| (x.0, &x.1) == (y.0, &y.1) && same(&x.2, &y.2)).map(|i| b.swap_remove(i)).is_some())
+}
+
+/// What a part's bodies are besides their 3D models.
+fn plain_bodies(c: &Component) -> Vec<Body> {
+    c.footprint.bodies.iter().map(|b| Body { model: None, file: String::new(), placement: None, ..b.clone() }).collect()
+}
+
+/// What of a part is not in the file, where it is `b`. `was` is the part as it was read. Which part of a
+/// library it is from is told in our own files only.
+fn part(was: &Component, a: &Component, b: &Component) -> Vec<String> {
     let turn = (a.placement.rotation - b.placement.rotation + 180.0).rem_euclid(360.0) - 180.0;
     let mut out: Vec<String> = [
         ("designator", a.designator != b.designator),
@@ -350,17 +378,22 @@ fn part(a: &Component, b: &Component) -> Vec<String> {
         ("lock", a.locked != b.locked),
         ("footprint name", a.footprint.name != b.footprint.name),
         ("footprint description", a.footprint.description != b.footprint.description),
+        ("3D model", !same_models(a, b)),
+        ("3D body", a.footprint.bodies.len() != was.footprint.bodies.len() && a.footprint.bodies.iter().any(|b| !b.has_model()) || a.footprint.bodies.len() == was.footprint.bodies.len() && plain_bodies(a) != plain_bodies(was)),
+        ("place in the position file", a.in_pick_and_place() != b.in_pick_and_place()),
+        ("symbol in the schematic", a.unique_id != was.unique_id && a.unique_id != b.unique_id),
     ].into_iter().filter(|d| d.1).map(|d| d.0.to_string()).collect();
     // A part with no symbol is Graphical here, whatever KiCad says of it.
-    let lone = b.unique_id.is_empty() && !a.is_net_tie() && !b.is_net_tie();
-    out.extend(other_params(&a.params, &b.params).into_iter().filter(|n| !(lone && n == "type")));
+    let lone = b.unique_id.is_empty() && !a.is_net_tie() && !b.is_net_tie() && a.kind() == was.kind();
+    let place = format!("parameter {PICK_AND_PLACE}");
+    out.extend(other_params(&a.params, &b.params).into_iter().filter(|n| !(lone && n == "type") && *n != place));
     out
 }
 
 /// Everything of a board that is not in the file, which was read again as `again`.
-pub(super) fn board(was: &Board, now: &Board, again: &Board, placed: &HashMap<Own, Vec<String>>, r: &mut Report) {
-    let islands = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((key(&i.origin)?, p.remove_islands)) } else { None }).collect();
-    let items = Items { now, again, placed, islands };
+pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut Report) {
+    let pours = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((key(&i.origin)?, p)) } else { None }).collect();
+    let items = Items { now, again, log, pours };
     let mut ids = items.compare(now.items.iter().map(|i| &**i), again.items.iter().map(|i| &**i), "", None, r);
     let (mut n, mut m) = (Count::default(), Count::default());
     let mut there: HashMap<Nth, &Component> = again.components.iter().filter_map(|c| Some((n.next(&c.origin)?, &**c))).collect();
@@ -369,14 +402,14 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, placed: &HashMap<Ow
     let mut inner = vec![];
     for c in &now.components {
         let who = if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() };
-        let k = placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
+        let k = log.placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
         let Some(twin) = k.and_then(|k| there.remove(&k)) else {
             r.say(who, "is not in the KiCad file");
             continue;
         };
         ids.insert(c.id, twin.id);
-        r.differs(who.clone(), &part(c, twin));
         let was = key(&c.origin).and_then(|k| before.get(&k).copied()).unwrap_or(c);
+        r.differs(who.clone(), &part(was, c, twin));
         inner.extend(items.compare(c.footprint.items.iter(), twin.footprint.items.iter(), &who, Some([was, c, twin]), r));
     }
     // An item of a part can have the id of something on the board, which is the one that is meant.
@@ -420,9 +453,23 @@ pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Rep
     const DONE: [&str; 5] = ["sheets", "boards", "next_id", "models", "variants"];
     let json = |p: &Project| serde_json::to_value(Project { sheets: vec![], boards: vec![], ..p.clone() }).unwrap_or_default();
     let (a, b, c) = (json(was), json(now), json(again));
-    let changed = fields(&a, &b, &DONE);
-    for name in fields(&b, &c, &DONE).into_iter().filter(|n| changed.contains(n)) {
-        r.say(format!("project {name}"), "the change is not written to the KiCad files: make it in KiCad too");
+    settings("project", [&a, &b, &c], &DONE, r);
+}
+
+/// Name what differs in the settings of a design or a board: as it was read, as it is, and in the files.
+fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Report) {
+    // The ids of rules and the like are given anew each time the files are read.
+    fn bare(v: &Value) -> Value {
+        match v {
+            Value::Object(o) => o.iter().filter(|(k, _)| *k != "id").map(|(k, v)| (k.clone(), bare(v))).collect(),
+            Value::Array(a) => a.iter().map(bare).collect(),
+            v => v.clone(),
+        }
+    }
+    let changed = fields(&bare(was), &bare(now), done);
+    for name in fields(&bare(now), &bare(again), done) {
+        let what = if changed.contains(&name) { "the change is not written to the KiCad files: make it in KiCad too" } else { "it was not changed here and is another one in the KiCad file: check it there" };
+        r.say(format!("{of} {name}"), what);
     }
 }
 
@@ -435,9 +482,7 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         serde_json::to_value(bare).unwrap_or_default()
     };
     let (a, b, c) = (json(was), json(now), json(again));
-    for name in fields(&b, &c, &DONE).into_iter().filter(|n| fields(&a, &b, &DONE).contains(n)) {
-        r.say(format!("board {name}"), "the change is not written to the KiCad files: make it in KiCad too");
-    }
+    settings("board", [&a, &b, &c], &DONE, r);
     let to = |id: &Id| ids.get(id).copied();
     let unions = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
         let mut all: Vec<Vec<Id>> = b.unions.iter().map(|u| { let mut m: Vec<Id> = u.members.iter().filter_map(map).collect(); m.sort(); m }).filter(|m| m.len() > 1).collect();

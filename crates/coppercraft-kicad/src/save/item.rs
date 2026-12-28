@@ -49,6 +49,12 @@ pub(super) struct Log {
     pub gone: HashSet<String>,
     /// The KiCad ids of the objects that were changed.
     pub changed: HashSet<String>,
+    /// The parts that have another place now, by their KiCad ids.
+    pub moved: HashSet<String>,
+    /// The lists of a part, and the words of its `(attr ..)`, that were changed, with the part's KiCad id.
+    pub edited: HashSet<(String, String)>,
+    /// The texts of the objects without an id that were taken out.
+    pub loose: HashSet<String>,
     pub warnings: Vec<String>,
 }
 
@@ -103,6 +109,10 @@ pub(super) fn object<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces
     if let Some(d) = moved(pieces).filter(|_| pieces.iter().all(linked)) {
         let (dx, dy) = w.delta(d, old.head() == "zone");
         return points(e, old, &|(x, y)| (x + dx, y + dy));
+    }
+    let stale = |(was, now): &&Piece| matches!((&was.kind, now.map(|n| &n.kind)), (Kind::Pour(p), Some(Kind::Pour(q))) if p.outline != q.outline && p.fill == q.fill && !q.fill.is_empty());
+    if let Some((_, Some(now))) = pieces.iter().find(stale) {
+        log.warnings.push(format!("{} has another outline and still the copper of the old one: refill it here (Tools > Polygon Pours > Repour All) and save again, or fill all zones in KiCad", super::compare::describe(now)));
     }
     match (old.head(), pieces) {
         ("dimension", _) => {}
@@ -189,10 +199,38 @@ fn one<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, was: &Item, now: &It
             text(e, old, &a, &b);
         }
         "pad" => pad(e, old, &a, &b),
-        "zone" => merge(e, old, &without(a, &["priority"]), &without(b, &["priority"])),
-        "via" => merge(e, old, &a, &b),
+        "zone" => {
+            let (a, b) = unsmoothed(old, without(a, &["priority"]), without(b, &["priority"]));
+            merge(e, old, &a, &b);
+        }
+        "via" => {
+            if a.find("size") != b.find("size") {
+                log.warnings.extend(other_sizes(old, now));
+            }
+            merge(e, old, &a, &b);
+        }
         _ => drawn(e, old, like(a, old.head()), like(b, old.head())),
     }
+}
+
+/// The sizes of a via on layers of their own, which stay when its size is another one.
+fn other_sizes(old: Ref, now: &Item) -> Option<String> {
+    let of = |l: Ref| Some(format!("{} mm on {}", l.value("size")?, if l.word(0) == "Inner" { "the inner layers".into() } else { l.word(0) }));
+    let sizes: Vec<String> = old.find("padstack")?.find_all("layer").filter_map(of).collect();
+    (!sizes.is_empty()).then(|| format!("{} has a size for each layer in KiCad, and only the one of its top layer was changed: it is still {}; set those in KiCad (Properties of the via)", super::compare::describe(now), sizes.join(", ")))
+}
+
+/// A zone whose corners KiCad rounds or cuts itself, where the outline is another one now: ours has
+/// that done already, so KiCad must not do it again.
+fn unsmoothed(old: Ref, was: Node, new: Node) -> (Node, Node) {
+    let smooth = old.find("fill").and_then(|f| f.find("smoothing")).filter(|s| s.word(0) != "none");
+    let Some(smooth) = smooth.filter(|_| was.find("polygon") != new.find("polygon")) else { return (was, new) };
+    let fill = |n: Node, how: Vec<Node>| {
+        let f = without(n.find("fill").cloned().unwrap_or(node("fill")), &["smoothing", "radius"]);
+        with(n, f.children(how))
+    };
+    let radius = old.find("fill").and_then(|f| f.find("radius")).map(Ref::to_node);
+    (fill(was, std::iter::once(smooth.to_node()).chain(radius).collect()), fill(new, vec![node("smoothing").atom("none")]))
 }
 
 /// A line, arc, circle or polygon: all of its points are written when one of them changed, as KiCad
@@ -297,18 +335,18 @@ fn every_layer<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Pi
     if !nodes.iter().all(|(a, b)| a.head() == Some("zone") && b.head() == Some("zone") && bare(a) == was && bare(b) == new && a.find("layer") == b.find("layer")) {
         return false;
     }
+    let (was, mut new) = unsmoothed(old, was, new);
+    let filled = nodes.iter().any(|(_, b)| b.find("filled_polygon").is_some()) && old.find("fill").is_some_and(|f| f.arg(0).is_none_or(Ref::is_list));
+    if filled && let Some(Node::List(mut f)) = new.find("fill").cloned() {
+        f.insert(1, Node::Atom("yes".into()));
+        new = with(new, Node::List(f));
+    }
     merge(e, old, &was, &new);
     let fills = |n: &Node| n.find_all("filled_polygon").cloned().collect::<Vec<_>>();
     for (a, b) in nodes.iter().filter(|(a, b)| fills(a) != fills(b)) {
         let layer = a.find("layer").and_then(|l| l.arg(0)).unwrap_or("");
         old.find_all("filled_polygon").filter(|f| f.value("layer").as_deref() == Some(layer)).for_each(|f| e.remove(f));
         fills(b).iter().for_each(|f| e.append(old, f));
-    }
-    let filled = nodes.iter().any(|(_, b)| b.find("filled_polygon").is_some());
-    if let Some(f) = old.find("fill").filter(|f| filled && f.arg(0).is_none_or(Ref::is_list) && was.find("fill") == new.find("fill")) {
-        let Node::List(mut v) = f.to_node() else { return true };
-        v.insert(1, Node::Atom("yes".into()));
-        e.replace(f, &Node::List(v));
     }
     true
 }

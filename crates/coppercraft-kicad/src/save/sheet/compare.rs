@@ -309,13 +309,21 @@ fn nets(now: &Project, again: &Project, twins: &[Option<usize>], (done, there): 
     }
 }
 
-fn variants(was: &Project, now: &Project, again: &Project, r: &mut Report) {
+fn variants(was: &Project, now: &Project, again: &Project, done: &Done, r: &mut Report) {
     if off(now) != off(again) {
         let (a, b) = (off(now), off(again));
         let mut names: Vec<&String> = a.symmetric_difference(&b).collect();
         names.sort();
+        // The parts on a sheet that is used more than once.
+        let file = |u: &&Use| done.files[u.sheet].as_ref();
+        let many: HashSet<&str> = done.uses.iter().filter(|u| done.uses.iter().filter(|w| file(w) == file(u)).count() > 1).flat_map(|u| u.parts.values()).map(|(name, _)| name.as_str()).collect();
         for n in names {
-            r.say(n.clone(), if a.contains(n) { "it is not fitted here, and fitted in the KiCad file: KiCad has one setting for all uses of a sheet" } else { "it is fitted here, and not in the KiCad file: KiCad has one setting for all uses of a sheet" });
+            r.say(n.clone(), match (a.contains(n), many.contains(n.as_str())) {
+                (true, true) => "it is not fitted here, and fitted in the KiCad file: KiCad has one setting for all uses of a sheet",
+                (true, false) => "it is not fitted here, and fitted in the KiCad file: set Do not populate on its symbol in KiCad too",
+                (false, true) => "it is fitted here, and not in the KiCad file: KiCad has one setting for all uses of a sheet",
+                (false, false) => "it is fitted here, and not in the KiCad file: clear Do not populate on its symbol in KiCad too",
+            });
         }
     }
     let of = |p: &Project, name: &str| variant(p, name).map(|v| json!(&v));
@@ -357,7 +365,7 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
     out.retain(|u| told.insert((u.file.clone(), u.object.clone(), u.what.clone())));
     let top = again.sheets.first().and_then(|s| s.path.file_name()).unwrap_or_default().to_string_lossy();
     let mut whole = Report { file: &top, out: vec![], nets: vec![] };
-    variants(&was.project, now, &again.project, &mut whole);
+    variants(&was.project, now, &again.project, done, &mut whole);
     // With no edit there is nothing to work the nets out for.
     if !done.texts.is_empty() || !out.is_empty() || now.sheets.len() != was.project.sheets.len() {
         let roots: Vec<String> = again.sheets.iter().map(|s| root_id(&s.text)).collect();
