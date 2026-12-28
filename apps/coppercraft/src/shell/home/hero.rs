@@ -75,11 +75,7 @@ impl Hero {
     }
 
     fn launched(&self, now: f64) -> f32 {
-        match self.launch {
-            Launch::Over => f32::INFINITY,
-            Launch::Wanted => 0.0,
-            Launch::Since(then) => (now - then) as f32,
-        }
+        self.launch.age(now)
     }
 
     /// Fade to `scene`; to the new board the film leads.
@@ -87,10 +83,15 @@ impl Hero {
         if self.scenes.last().is_some_and(|(s, _)| *s == scene) {
             return;
         }
-        self.pulse = now + 0.3;
-        if let (Scene::Big(Of::New), Launch::Since(then)) = (&scene, &self.launch) {
-            let film = self.film.get_or_insert_with(film::Film::new);
-            self.pulse = then + f64::from(launch::SHOWS + film.seconds() + 0.5);
+        // Once the picture is there, and after the logo.
+        self.pulse = now + f64::from(FADE);
+        match (&scene, &self.launch) {
+            (Scene::Big(Of::New), Launch::Since(then)) => {
+                let film = self.film.get_or_insert_with(film::Film::new);
+                self.pulse = then + f64::from(launch::SHOWS + film.seconds() + 0.5);
+            }
+            (_, Launch::Since(then)) => self.pulse = self.pulse.max(then + f64::from(launch::DOCK[1])),
+            _ => {}
         }
         // Nobody saw the last one while the logo was on its own.
         if self.launched(now) < launch::SHOWS || self.stopped.is_some() {
@@ -186,6 +187,7 @@ impl Shell {
         below(ui, area, words, risen(age, 0.5));
         let brand = self.home.hero.brand.get_or_insert_with(|| Brand::load(&ctx));
         brand.paint(ui.painter(), area, area.min + vec2(page.margin, if page.margin < 50.0 { 20.0 } else { 54.0 * page.scale.min(1.0) }), age);
+        self.home.hero.launch.dim(ui.painter(), area, now);
         // Behind a window it waits, and has nothing to draw.
         if age < 3.2 && !matches!(self.home.hero.launch, Launch::Wanted) {
             ctx.request_repaint();
@@ -204,26 +206,27 @@ impl Shell {
         (projects, at)
     }
 
-    /// Start the launch once Set Up is closed, and end it at a click or key. Behind What's New there
-    /// is none: Home would be empty for as long as somebody reads.
+    /// Start the launch once no window is over Home, and end it at a click or key.
     fn home_clock(&mut self, ctx: &egui::Context, now: f64) {
-        let (covered, reading) = (self.set_up.open.is_some(), self.whats_new.open.is_some());
+        let (set_up, reading) = (self.set_up.open.is_some(), self.whats_new.open.is_some());
         let hero = &mut self.home.hero;
         if ctx.input(|i| !i.events.is_empty()) {
             hero.touched = now;
         }
-        match hero.launch {
-            Launch::Wanted if reading => hero.launch = Launch::Over,
-            Launch::Wanted if !covered => {
-                (hero.launch, hero.touched) = (Launch::Since(now), now);
-                // The splash or Set Up was over what was drawn before: the film is still to come.
-                hero.scenes.clear();
-            }
-            Launch::Since(_) if hero.stopped.is_none() && ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))) => {
+        // A key held since it closed a window, or since the start, is not one pressed now.
+        let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
+        if hero.stopped.is_none() {
+            if let Some(next) = hero.launch.next(now, set_up, reading) {
+                if matches!(next, Launch::Since(_)) {
+                    // What was drawn before had a window or the splash over it: the film is still to come.
+                    (hero.touched, hero.film) = (now, None);
+                    hero.scenes.clear();
+                }
+                hero.launch = next;
+            } else if matches!(hero.launch, Launch::Since(_) | Launch::Dims(_)) && ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(pressed)) {
                 (hero.launch, hero.film) = (Launch::Over, None);
                 hero.pulse = hero.pulse.min(now + 0.3);
             }
-            _ => {}
         }
         if hero.touched == 0.0 {
             hero.touched = now;
@@ -297,9 +300,7 @@ impl Shell {
                 // A sheet is small and stays clear of the shade: it is a picture of a few symbols.
                 let (middle, part, round) = if cutout { (stage::MIDDLE, vec2(0.62, 0.58), 0.0) } else { (vec2(0.72, 0.40), vec2(0.30, 0.34), 14.0) };
                 let room = Rect::from_center_size(rect.min + rect.size() * middle, rect.size() * part);
-                let size = texture.size_vec2();
-                let at = Rect::from_center_size(room.center(), size * (room.width() / size.x).min(room.height() / size.y));
-                rounded(p, texture, at, round);
+                rounded(p, texture, sharp(texture.size_vec2(), room, ctx.pixels_per_point()), round);
             }
             Scene::Big(of) => {
                 let Some(stage) = home.hero.stages.get(of) else { return };
@@ -678,6 +679,11 @@ fn button(ui: &mut Ui, at: Pos2, text: &str, help: &str, kind: Kind) -> Response
     }
     line(ui, rect.left() + pad, rect.center().y, text, FontId::proportional(size), ink, rect.width());
     resp.on_hover_text(help)
+}
+
+/// Where a picture of `size` pixels goes in `room`: as large as fits, but never stretched.
+fn sharp(size: Vec2, room: Rect, pixels_per_point: f32) -> Rect {
+    Rect::from_center_size(room.center(), size * (room.width() / size.x).min(room.height() / size.y).min(1.0 / pixels_per_point))
 }
 
 /// The picture of a sheet is paper: toned down a little here, with round corners.

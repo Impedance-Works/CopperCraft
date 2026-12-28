@@ -2,7 +2,8 @@
 //! looking at the lighting: `cargo run -p coppercraft-3d --example studio -- design.json out-dir name`
 //! writes `name-card.pam`, and with `all` after the name also `name.ppm` (the stage), `name.pgm` (its
 //! tracks) and `name.txt` (the main chip). With `mesh` it writes only the meshes, for Blender:
-//! `name.json` says what is in `name.bin`.
+//! `name.json` says what is in `name.bin`. A saved project (`.ccprj`) does instead of a script, and
+//! with `count` it says what the scene is made of and how long that took.
 
 use coppercraft_3d::studio::{Picture, Shot, take};
 use coppercraft_3d::{Board3d, What};
@@ -30,9 +31,8 @@ fn write_meshes(scene: &Board3d, to: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [script, dir, name, ..] = &args[..] else { return Err("give a script, a folder and a name".into()) };
+/// The project the command script `script` makes.
+fn made_by(script: &str, dir: &str, name: &str) -> Result<coppercraft_model::Project, Box<dyn Error>> {
     let mut session = coppercraft_engine::session();
     let scratch = Path::new(dir).join("project").join(name);
     fs::create_dir_all(&scratch)?;
@@ -48,8 +48,40 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         session.run_script(&serde_json::json!([step]))?;
     }
-    let board = session.project.boards.first().ok_or("the script makes no board")?;
-    let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(&session.project));
+    Ok(session.project.clone())
+}
+
+/// Triangles by what they are of, placed and with each shared mesh once.
+fn count(scene: &Board3d) {
+    let mut seen = std::collections::HashSet::new();
+    let mut sums = std::collections::BTreeMap::<String, [usize; 3]>::new();
+    for p in &scene.pieces {
+        let what = match p.what {
+            What::Board(m) => format!("{m:?}"),
+            What::Body(i) => if scene.bodies[i].bottom { "parts below" } else { "parts on top" }.into(),
+        };
+        let sum = sums.entry(what).or_default();
+        let n = p.mesh.triangles.len();
+        sum[0] += 1;
+        sum[1] += n;
+        sum[2] += if seen.insert(std::sync::Arc::as_ptr(&p.mesh)) { n } else { 0 };
+    }
+    println!("{:>14} {:>8} {:>10} {:>10}", "", "pieces", "triangles", "once each");
+    sums.iter().for_each(|(what, [pieces, all, once])| println!("{what:>14} {pieces:>8} {all:>10} {once:>10}"));
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [script, dir, name, ..] = &args[..] else { return Err("give a script, a folder and a name".into()) };
+    let project = if script.ends_with(".ccprj") { coppercraft_model::file::open(Path::new(script))? } else { made_by(script, dir, name)? };
+    let start = Instant::now();
+    let board = project.boards.first().ok_or("the script makes no board")?;
+    let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(&project));
+    println!("scene {:.1} s", start.elapsed().as_secs_f32());
+    if args.get(3).is_some_and(|a| a == "count") {
+        count(&scene);
+        return Ok(());
+    }
     if args.get(3).is_some_and(|a| a == "mesh") {
         return write_meshes(&scene, &Path::new(dir).join(name));
     }

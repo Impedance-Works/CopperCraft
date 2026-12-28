@@ -11,7 +11,7 @@ use egui::{ColorImage, TextureHandle, TextureOptions};
 use image::RgbaImage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
@@ -91,6 +91,8 @@ pub(super) struct Pictures {
     pub(super) stage_size: Option<(usize, usize)>,
     /// A big picture is being made: one at a time, and none once Home is not shown.
     pub(super) staging: bool,
+    /// The note of the try being made now: closing the app takes it back.
+    trying: Trying,
     /// How many designs were drawn.
     pub(super) drawn: Arc<AtomicUsize>,
 }
@@ -99,7 +101,7 @@ impl Pictures {
     /// Pictures under the app data folder `data`; none are made or read without one.
     pub(super) fn new(data: Option<&Path>) -> Self {
         let (tx, rx) = channel();
-        Self { dir: data.map(|d| d.join("pictures")), worker: None, tx, rx, cards: HashMap::new(), asked: HashSet::new(), waiting: 0, pass: 0, stage_size: (!cfg!(test)).then_some(STAGE), staging: false, drawn: Arc::default() }
+        Self { dir: data.map(|d| d.join("pictures")), worker: None, tx, rx, cards: HashMap::new(), asked: HashSet::new(), waiting: 0, pass: 0, stage_size: (!cfg!(test)).then_some(STAGE), staging: false, trying: Trying::default(), drawn: Arc::default() }
     }
 
     /// Draw the picture of the project at `path` in the background.
@@ -124,10 +126,10 @@ impl Pictures {
 
     fn send(&mut self, job: Job) {
         let Some(dir) = self.dir.clone() else { return };
-        let (tx, drawn) = (self.tx.clone(), self.drawn.clone());
+        let (tx, drawn, trying) = (self.tx.clone(), self.drawn.clone(), self.trying.clone());
         let worker = self.worker.get_or_insert_with(|| {
             let (jobs, queue) = channel();
-            std::thread::spawn(move || work(&dir, &queue, &tx, &drawn));
+            std::thread::spawn(move || work(&dir, &queue, &tx, &drawn, &trying));
             jobs
         });
         // A worker that is gone leaves the old picture: nothing to report.
@@ -216,6 +218,16 @@ impl Pictures {
     }
 }
 
+/// Closing the app in the middle of a picture says nothing about the design.
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        if let Some(tries) = lock(&self.trying).take() {
+            let left = std::fs::read(&tries).map_or(0, |t| t.len().saturating_sub(1));
+            let _ = if left == 0 { std::fs::remove_file(&tries) } else { std::fs::File::options().write(true).open(&tries).and_then(|f| f.set_len(left as u64)) };
+        }
+    }
+}
+
 /// What there is of the project at `path` on the disk, its pictures in `dir`.
 fn look(dir: Option<&Path>, path: &Path) -> Found {
     let missing = (!path.exists()).then(|| if path.parent().is_some_and(Path::is_dir) { "File not found" } else { NO_FOLDER });
@@ -256,12 +268,28 @@ fn color(image: &RgbaImage) -> ColorImage {
 /// forever.
 const GIVEN_UP: usize = 4;
 
-/// Beside the picture `at` while it is being made: a byte for each try, as one can be cut short by
-/// closing the app.
+/// Beside the picture `at` while it is being made: a byte for each try that ended with the app.
 fn tries_file(at: &Path) -> PathBuf {
+    with_end(at, ".failed")
+}
+
+/// What earlier versions wrote there. They counted closing the app and gave up large boards, so it
+/// says nothing.
+fn old_tries_file(at: &Path) -> PathBuf {
+    with_end(at, ".tries")
+}
+
+fn with_end(at: &Path, end: &str) -> PathBuf {
     let mut name = at.as_os_str().to_owned();
-    name.push(".tries");
+    name.push(end);
     name.into()
+}
+
+/// The file that notes the try being made now.
+type Trying = Arc<Mutex<Option<PathBuf>>>;
+
+fn lock(trying: &Trying) -> std::sync::MutexGuard<'_, Option<PathBuf>> {
+    trying.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// When the files of the project at `path` last changed.
@@ -299,19 +327,30 @@ fn note_try(at: &Path, of: Option<SystemTime>) -> std::io::Result<()> {
 fn ours(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
     let (hash, end) = name.split_at_checked(16)?;
-    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png", ".png.tries", ".jpg.tries"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
+    (hash.bytes().all(|b| b.is_ascii_hexdigit()) && ([".png", ".jpg", "-lit.png", ".png.tries", ".jpg.tries", ".png.failed", ".jpg.failed"].contains(&end) || (end.starts_with(['.', '-']) && end.ends_with(".part")))).then_some(hash)
 }
 
 /// Make the picture `to` of the project at `path`, unless a save has since Home looked. A design
 /// that cannot be drawn is not tried again until it changes. `make` gets the date to give what it
 /// makes.
-fn attempt(to: &Path, path: &Path, make: impl FnOnce(Option<SystemTime>) -> Option<()>) {
+fn attempt(to: &Path, path: &Path, trying: &Trying, make: impl FnOnce(Option<SystemTime>) -> Option<()>) {
     // From before the project is read, so that a later save is newer.
     let of = changed(path);
-    if !stale(to, path) || note_try(to, of).is_err() {
+    if !stale(to, path) {
+        return;
+    }
+    let _ = std::fs::remove_file(old_tries_file(to));
+    let noted = {
+        let mut trying = lock(trying);
+        let noted = note_try(to, of);
+        *trying = noted.is_ok().then(|| tries_file(to));
+        noted
+    };
+    if noted.is_err() {
         return;
     }
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(of))).ok().flatten();
+    *lock(trying) = None;
     if made.is_some() && date(to, of).is_ok() {
         let _ = std::fs::remove_file(tries_file(to));
     } else {
@@ -320,7 +359,7 @@ fn attempt(to: &Path, path: &Path, make: impl FnOnce(Option<SystemTime>) -> Opti
     }
 }
 
-fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize) {
+fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize, trying: &Trying) {
     for job in queue {
         match job {
             // The project was only opened: its studio pictures are better.
@@ -339,20 +378,21 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
             }
             Job::Make(path) => {
                 let to = file(dir, &path);
-                attempt(&to, &path, |_| {
+                attempt(&to, &path, trying, |_| {
                     drawn.fetch_add(1, Ordering::SeqCst);
                     save(&to, &picture(&coppercraft_model::file::open(&path).ok()?)?).ok()
                 });
                 let _ = tx.send(News::Drawn(path));
             }
             Job::Stage(path, size) => {
-                attempt(&stage_file(dir, &path), &path, |of| stage(dir, &path, size, of));
+                attempt(&stage_file(dir, &path), &path, trying, |of| stage(dir, &path, size, of));
                 let _ = tx.send(News::Staged(path));
             }
             Job::Remove(path) => {
                 for at in [file(dir, &path), stage_file(dir, &path), lit_file(dir, &path)] {
-                    let _ = std::fs::remove_file(tries_file(&at));
-                    let _ = std::fs::remove_file(at);
+                    for at in [tries_file(&at), old_tries_file(&at), at] {
+                        let _ = std::fs::remove_file(at);
+                    }
                 }
             }
             Job::Keep(kept) => {
@@ -455,7 +495,7 @@ fn trimmed(image: &RgbaImage) -> Option<RgbaImage> {
 mod tests {
     use super::*;
 
-    /// A save while a picture is being made, and an app closed in the middle of it, both leave it to
+    /// A save while a picture is being made, and an app stopped in the middle of it, both leave it to
     /// be made again. One that stops the app every time is given up, until the project changes.
     #[test]
     fn a_picture_is_as_old_as_the_project_it_was_made_from() {
@@ -468,15 +508,16 @@ mod tests {
         let save = |seconds| date(&path, Some(start + Duration::from_secs(seconds))).unwrap();
         let make = || std::fs::write(&to, "a picture").ok();
 
-        attempt(&to, &path, |_| make());
+        let trying = Trying::default();
+        attempt(&to, &path, &trying, |_| make());
         assert!(!stale(&to, &path) && !tries_file(&to).exists());
         save(10);
-        attempt(&to, &path, |_| {
+        attempt(&to, &path, &trying, |_| {
             save(20);
             make()
         });
         assert!(stale(&to, &path), "the save is not on Home");
-        attempt(&to, &path, |_| make());
+        attempt(&to, &path, &trying, |_| make());
         assert!(!stale(&to, &path));
 
         save(30);
@@ -486,10 +527,39 @@ mod tests {
         }
         assert!(!stale(&to, &path) && to.exists(), "tried forever");
         save(40);
-        attempt(&to, &path, |_| None);
+        attempt(&to, &path, &trying, |_| None);
         assert!(!stale(&to, &path), "one that cannot be drawn is tried again");
         save(50);
         assert!(stale(&to, &path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Closing the app in the middle of a picture is no failure however often it happens, and what
+    /// earlier versions noted does not stop a new picture. An app that stopped by itself counts.
+    #[test]
+    fn closing_the_app_is_no_failure() {
+        let dir = std::env::temp_dir().join(format!("cc-closing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pictures")).unwrap();
+        let (path, to) = (dir.join("One.ccprj"), dir.join("pictures/one.jpg"));
+        std::fs::write(&path, "").unwrap();
+        std::fs::write(old_tries_file(&to), "xxxx").unwrap();
+        note_try(&to, changed(&path)).unwrap();
+        for _ in 0..GIVEN_UP * 2 {
+            assert!(stale(&to, &path), "given up");
+            let app = Pictures::new(Some(&dir));
+            let trying = app.trying.clone();
+            let mut app = Some(app);
+            attempt(&to, &path, &trying, |_| {
+                app = None;
+                assert_eq!(std::fs::read(tries_file(&to)).unwrap().len(), 1, "the one crash");
+                // The thread ends here with the app.
+                std::fs::copy(tries_file(&to), dir.join("noted")).ok()?;
+                None
+            });
+            std::fs::rename(dir.join("noted"), tries_file(&to)).unwrap();
+        }
+        assert!(!old_tries_file(&to).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

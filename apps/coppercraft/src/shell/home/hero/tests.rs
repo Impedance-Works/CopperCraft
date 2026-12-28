@@ -145,7 +145,8 @@ fn the_launch_waits_and_can_be_skipped() {
 }
 
 /// The splash and Set Up are over a Home that is already drawn: the film still comes after them, and
-/// Home does not draw itself again behind Set Up. Behind What's New it is all there, and still.
+/// Home does not draw itself again behind Set Up. Behind What's New it is all there, and still, and
+/// the launch plays once that is closed.
 #[test]
 fn somebody_new_sees_the_film_after_the_splash() {
     MOVES.set(true);
@@ -163,10 +164,32 @@ fn somebody_new_sees_the_film_after_the_splash() {
     shell.home_launch();
     shell.whats_new.open = crate::shell::release_notes::all().first().map(|r| (r, 0));
     let wait = (0..4).map(|i| frame(&ctx, &mut shell, 30.0 + f64::from(i), vec![]).1).last().unwrap();
-    assert!(matches!(shell.home.hero.launch, Launch::Over));
+    assert!(matches!(shell.home.hero.launch, Launch::Behind) && shell.home.hero.launched(33.0).is_infinite());
     assert!(wait > Duration::from_secs(5), "draws again after {wait:?}");
+    shell.whats_new.open = None;
+    // The key that closed it is still held.
+    let held = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: true, modifiers: Default::default() };
+    for i in 0..5 {
+        frame(&ctx, &mut shell, 40.0 + f64::from(i) * 0.1, vec![held.clone()]);
+    }
+    assert!(matches!(shell.home.hero.launch, Launch::Since(t) if t > 40.0) && shell.home.hero.film.is_some(), "no launch after What's New");
+    // What's New opens late, over the logo: it comes again.
+    shell.whats_new.open = crate::shell::release_notes::all().first().map(|r| (r, 0));
+    frame(&ctx, &mut shell, 41.0, vec![]);
+    assert!(matches!(shell.home.hero.launch, Launch::Behind));
     MOVES.set(false);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The small picture is as large as its pixels at most, on a screen of any density.
+#[test]
+fn a_small_picture_is_not_stretched() {
+    let room = Rect::from_min_size(pos2(900.0, 200.0), vec2(1865.0, 980.0));
+    for density in [1.0, 2.0] {
+        let at = sharp(vec2(760.0, 480.0), room, density);
+        assert!((at.width() * density - 760.0).abs() < 0.1 && at.center() == room.center(), "{at:?}");
+    }
+    assert!(room.expand(0.1).contains_rect(sharp(vec2(7600.0, 4800.0), room, 2.0)));
 }
 
 /// With less motion there is no launch and no light, and an idle Home does not draw at all.
