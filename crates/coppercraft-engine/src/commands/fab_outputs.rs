@@ -80,7 +80,15 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
             Some(u) => return Err(Error::Refused(format!("units `{u}` is not mm or mil"))),
         };
         let p = document_project(s);
-        one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)
+        let mut r = one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)?;
+        if let Some(m) = super::eco::missing_sheets(s) {
+            let mut warnings = vec![json!(m)];
+            if let Some(old) = r["warnings"].as_array() {
+                warnings.extend(old.iter().filter(|w| !w.as_str().is_some_and(|w| w.starts_with("Deleted from the schematic"))).cloned());
+            }
+            r["warnings"] = json!(warnings);
+        }
+        Ok(r)
     });
 
 cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
@@ -95,7 +103,15 @@ cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist
         if p.boards.is_empty() {
             p.boards.push(Default::default());
         }
-        one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)
+        let mut r = one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)?;
+        if let Some(m) = super::eco::missing_sheets(s) {
+            let mut warnings = vec![json!(m)];
+            if let Some(old) = r["warnings"].as_array() {
+                warnings.extend(old.iter().cloned());
+            }
+            r["warnings"] = json!(warnings);
+        }
+        Ok(r)
     });
 
 /// A pad the fixture can probe: every pad of a test point part (designator TP1, TP2, ... or a
