@@ -15,7 +15,7 @@ mod pad;
 mod pattern;
 mod routing;
 mod picture;
-mod rules;
+pub(crate) mod rules;
 pub(crate) mod schematic;
 mod sheets;
 mod stack;
