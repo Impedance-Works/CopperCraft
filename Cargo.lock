@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "coppercraft-view"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "coppercraft-3d",
  "coppercraft-connect",
