@@ -50,6 +50,8 @@ impl Shell {
         self.v3_reset();
         self.windows = Default::default();
         self.param_manager = None;
+        // An open export window would write this project's files into the old one's folder.
+        self.export = None;
         // Its OK would write the old project's rules into this one.
         self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).

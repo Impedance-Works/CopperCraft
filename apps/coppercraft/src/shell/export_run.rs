@@ -255,6 +255,15 @@ mod tests {
         shell.export_look();
     }
 
+    #[test]
+    fn opening_another_project_closes_the_export_window() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.export = Some(ExportWindow::open(&KINDS[0], "p".to_string(), None, json!({"board": 0})));
+        shell.replace_project_session(coppercraft_engine::session());
+        assert!(shell.export.is_none());
+    }
+
     fn files_in(dir: &Path) -> Vec<String> {
         fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
