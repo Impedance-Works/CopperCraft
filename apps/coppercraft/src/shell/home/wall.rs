@@ -1,20 +1,47 @@
-//! Home once there are projects: a picture of each, pinned ones first, a search box, the ways to
-//! begin in the header and the examples below.
+//! Below the first window of Home once there are projects: a picture of each, pinned ones first,
+//! and the examples.
 
 use super::*;
 use super::super::export_window::tilde;
 
 /// The least a project card is wide.
 const CARD: f32 = 210.0;
+/// The most cards in a row: in a wide window they get larger instead.
+const COLUMNS: usize = 5;
+
+/// The cards in a row `width` wide when `n` projects are listed.
+fn columns(width: f32, n: usize) -> usize {
+    (((width + 12.0) / (CARD + 12.0)) as usize).clamp(1, if n < COLUMNS { COLUMNS - 1 } else { COLUMNS })
+}
 
 /// One project as a card says it.
 pub(super) struct Project {
-    path: PathBuf,
-    name: String,
-    folder: String,
-    when: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub folder: String,
+    pub when: String,
     pinned: bool,
-    open: bool,
+    pub open: bool,
+}
+
+impl Project {
+    pub fn path_shown(&self) -> String {
+        shown(&self.path)
+    }
+}
+
+/// The menu of a project, under the right mouse button.
+pub(super) fn project_menu(resp: &egui::Response, p: &Project) -> Option<Act> {
+    let mut act = None;
+    resp.context_menu(|ui| {
+        if ui.button(if p.pinned { "Unpin" } else { "Pin" }).clicked() {
+            act = Some(Act::Pin(p.path.clone()));
+        }
+        if ui.button("Remove from List").clicked() {
+            act = Some(Act::Forget(p.path.clone()));
+        }
+    });
+    act
 }
 
 /// `path` as a card says it.
@@ -42,16 +69,11 @@ impl Shell {
     }
 
     pub(super) fn home_wall(&mut self, ui: &mut Ui) -> Option<Act> {
-        let paths = self.home.recent.clone();
-        self.home.pictures.frame(ui.ctx(), &paths);
         let mut act = None;
         let full = ui.available_width();
         let (margin, gap) = margins(full);
         let width = full - 2.0 * margin;
-        ui.add_space(12.0);
-        self.home_header(ui, margin, width, &mut act);
-        ui.add_space(8.0);
-        self.home_error(ui, margin);
+        ui.add_space(24.0);
         let side = side_width(full);
         let left = side.map_or(width, |s| width - gap - s);
         ui.horizontal_top(|ui| {
@@ -73,70 +95,15 @@ impl Shell {
         act
     }
 
-    /// "Projects", the search box and the ways to begin, on one line when they fit.
-    fn home_header(&mut self, ui: &mut Ui, margin: f32, width: f32, act: &mut Option<Act>) {
-        let t = Tokens::get();
-        let buttons: f32 = STARTS.iter().map(|s| start_width(ui, s) + 10.0).sum();
-        let search = if width < 1350.0 { 270.0 } else { 400.0 };
-        let one_line = 160.0 + search + buttons <= width;
-        let id = egui::Id::unique("home-search");
-        // "/" goes to the search box, unless something is being typed.
-        // Not while a window or a menu is over Home.
-        let covered = ui.ctx().memory(|m| m.areas().visible_layer_ids().iter().any(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground)));
-        if !covered && !ui.ctx().egui_wants_keyboard_input() {
-            let slash = |e: &egui::Event| matches!(e, egui::Event::Text(s) if s == "/");
-            if ui.input(|i| i.events.iter().any(slash)) {
-                ui.input_mut(|i| i.events.retain(|e| !slash(e)));
-                ui.ctx().memory_mut(|m| m.request_focus(id));
-            }
-        }
-        let mut starts = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            for (i, s) in STARTS.iter().enumerate() {
-                if start_button(ui, s, i == 0) {
-                    *act = Some((s.act)());
-                }
-            }
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(margin);
-            ui.label(RichText::new("Projects").font(title_font(ui, 26.0)).color(t.text));
-            ui.add_space(14.0);
-            let field = egui::TextEdit::singleline(&mut self.home.search).id(id).hint_text("Search name or folder").desired_width(search - 16.0).margin(egui::Margin::symmetric(8, 8));
-            let resp = ui.add(field);
-            let edge = if resp.has_focus() { t.accent } else { t.file_border };
-            ui.painter().rect_stroke(resp.rect, 6.0, Stroke::new(1.0, edge), StrokeKind::Inside);
-            resp.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Search name or folder"));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.home.search.clear();
-            }
-            if self.home.search.is_empty() && !resp.has_focus() {
-                ui.painter().text(pos2(resp.rect.right() - 14.0, resp.rect.center().y), Align2::CENTER_CENTER, "/", FontId::monospace(12.0), t.file_dim);
-            }
-            if one_line {
-                ui.add_space((ui.available_width() - margin - buttons).max(0.0));
-                starts(ui);
-            }
-        });
-        if !one_line {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(margin);
-                column(ui, width, |ui| {
-                    ui.horizontal_wrapped(|ui| starts(ui));
-                });
-            });
-        }
-    }
-
     /// The project cards, then the examples.
     fn home_grid(&mut self, ui: &mut Ui, width: f32, merged: bool) -> Option<Act> {
         let t = Tokens::get();
         let mut act = None;
-        let cols = (((width + 12.0) / (CARD + 12.0)) as usize).max(1);
+        let cols = columns(width, self.home.recent.len());
         let w = ((width - 12.0 * (cols - 1) as f32) / cols as f32).floor();
         let mut all = self.home_projects();
-        all.sort_by_key(|p| !p.pinned);
+        // Pinned ones first, and the ones that cannot be opened last.
+        all.sort_by_key(|p| (!p.pinned, self.home.pictures.card(&p.path).is_some_and(|c| c.missing.is_some())));
         let clear = |ui: &mut Ui| ui.link("Clear Recent").clicked();
         if !self.home.search.trim().is_empty() {
             heading(ui, "Matches");
@@ -191,6 +158,7 @@ impl Shell {
         // Nothing is said of a picture until its file was looked at.
         let loaded = seen.is_some();
         let gone = seen.and_then(|c| c.missing);
+        let making = seen.is_some_and(|c| c.making);
         let missing = gone.is_some();
         let ph = (w * 0.49).round();
         let (name, open) = (if missing { format!("{} (missing)", p.name) } else { p.name.clone() }, if p.open { ", open now" } else { "" });
@@ -204,14 +172,14 @@ impl Shell {
         let well = egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
         ui.painter().rect_filled(pic, well, if missing { t.file_background } else { shade(&t) });
         match seen.and_then(|c| c.texture.as_ref().map(|x| (x, c.cutout))).filter(|_| !missing) {
-            Some((tex, true)) => contain(ui, tex, pic.shrink(6.0), false),
+            Some((tex, true)) => contain(ui, tex, pic.shrink(6.0)),
             Some((tex, false)) => {
                 egui::Image::new((tex.id(), pic.size())).corner_radius(well).paint_at(ui, pic);
             }
             None if !loaded => {}
             None => {
                 paint_glyph(ui.painter(), Rect::from_center_size(pic.center() - vec2(0.0, 10.0), Vec2::splat(28.0)), if missing { "gone" } else { "board" }, t.file_dim);
-                let words = gone.unwrap_or("Picture comes after the next save");
+                let words = gone.unwrap_or(if making { "Making the picture" } else { "No picture yet" });
                 let words = wrapped(ui, words, 12.5, t.file_dim, w - 16.0, 2);
                 ui.painter().galley(pos2(pic.center().x - words.size().x / 2.0, pic.center().y + 12.0), words, t.file_dim);
             }
@@ -227,7 +195,7 @@ impl Shell {
         let room = w - 30.0 - when.size().x;
         ui.painter().galley(pos2(r.right() - 11.0 - when.size().x, pic.bottom() + 36.0 - when.size().y / 2.0), when, t.file_dim);
         line(ui, r.left() + 11.0, pic.bottom() + 36.0, &p.folder, FontId::proportional(12.0), t.file_dim, room);
-        let resp = resp.on_hover_text(format!("{}\n{}", p.name, shown(&p.path)));
+        let resp = resp.on_hover_text(format!("{}\n{}", p.name, p.path_shown()));
         if resp.clicked() {
             act = Some(Act::Recent(p.path.clone()));
         }
@@ -244,21 +212,13 @@ impl Shell {
             button.on_hover_text(words).clicked()
         };
         let pin = if p.pinned { "Unpin" } else { "Pin" };
-        if corner(ui, 32.0, "pin", pin, p.pinned) {
+        if corner(ui, if missing { 62.0 } else { 32.0 }, "pin", pin, p.pinned) {
             act = Some(Act::Pin(p.path.clone()));
         }
-        if missing && corner(ui, 62.0, "remove", "Remove from list", true) {
+        if missing && corner(ui, 32.0, "remove", "Remove from list", true) {
             act = Some(Act::Forget(p.path.clone()));
         }
-        resp.context_menu(|ui| {
-            if ui.button(pin).clicked() {
-                act = Some(Act::Pin(p.path.clone()));
-            }
-            if ui.button("Remove from List").clicked() {
-                act = Some(Act::Forget(p.path.clone()));
-            }
-        });
-        act
+        act.or(project_menu(&resp, p))
     }
 
     /// The featured examples as cards, and the rest as a list beside or below them.
@@ -267,11 +227,14 @@ impl Shell {
         let mut act = None;
         heading(ui, "Examples");
         let beside = cols > FEATURED.len();
-        let per_row = cols.min(FEATURED.len());
+        // Beside the list there is a card for every other column.
+        let shown: Vec<usize> = FEATURED.into_iter().chain(other_examples()).take(if beside { cols - 1 } else { FEATURED.len() }).collect();
+        let rest: Vec<usize> = (0..EXAMPLES.len()).filter(|i| !shown.contains(i)).collect();
+        let art = (w * 0.36).max(88.0).round();
         let list = |shell: &mut Self, ui: &mut Ui, act: &mut Option<Act>| {
             column(ui, w, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                for i in other_examples() {
+                for &i in &rest {
                     let e = &EXAMPLES[i];
                     let resp = button_area(ui, vec2(w, 34.0), &format!("Open {}: {}", e.name, e.about));
                     let r = resp.rect;
@@ -279,7 +242,7 @@ impl Shell {
                         ui.painter().rect_filled(r, 5.0, shade(&t));
                     }
                     if let Some(tex) = &shell.home.examples[i] {
-                        contain(ui, tex, Rect::from_min_size(r.min + vec2(2.0, 3.0), vec2(40.0, 28.0)), false);
+                        contain(ui, tex, Rect::from_min_size(r.min + vec2(2.0, 3.0), vec2(40.0, 28.0)));
                     }
                     line(ui, r.left() + 50.0, r.center().y, e.name, FontId::proportional(14.0), t.text, w - 52.0);
                     if resp.on_hover_text(format!("{}\n{}", e.name, e.about)).clicked() {
@@ -288,20 +251,20 @@ impl Shell {
                 }
             });
         };
-        for (n, row) in FEATURED.chunks(per_row).enumerate() {
+        for (n, row) in shown.chunks(cols).enumerate() {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 for &i in row {
                     let e = &EXAMPLES[i];
-                    let resp = button_area(ui, vec2(w, 162.0), &format!("Open {}: {}", e.name, e.about));
+                    let resp = button_area(ui, vec2(w, art + 74.0), &format!("Open {}: {}", e.name, e.about));
                     let r = resp.rect;
                     frame(ui, r, &resp, t.file_border);
                     if let Some(tex) = &self.home.examples[i] {
-                        contain(ui, tex, Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(w - 8.0, 88.0)), false);
+                        contain(ui, tex, Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(w - 8.0, art)));
                     }
-                    line(ui, r.left() + 11.0, r.top() + 106.0, e.name, FontId::proportional(15.0), t.text, w - 22.0);
+                    line(ui, r.left() + 11.0, r.top() + art + 18.0, e.name, FontId::proportional(15.0), t.text, w - 22.0);
                     let about = wrapped(ui, e.about, 12.5, t.file_dim, w - 22.0, 2);
-                    ui.painter().galley(pos2(r.left() + 11.0, r.top() + 118.0), about, t.file_dim);
+                    ui.painter().galley(pos2(r.left() + 11.0, r.top() + art + 30.0), about, t.file_dim);
                     if resp.on_hover_text(format!("{}\n{}", e.name, e.about)).clicked() {
                         act = Some(Act::Example(i));
                     }
