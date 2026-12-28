@@ -5,6 +5,7 @@
 //! sized to the sheet (grown to fit its items) with the origin at the top left, so a point lands at
 //! `(x, page_height - y)`. Boards keep their own origin and only flip Y.
 
+pub mod compare;
 pub mod import;
 pub mod project;
 pub mod sexpr;
