@@ -1,25 +1,36 @@
 //! Routes differential pairs of real boards again the way a person does with the mouse: the live
-//! tool from the first part to the second with the corners and layer changes the pair had before,
-//! at the default sizes (then, when that does not work, at the width and gap it had, typed in, and
-//! last pushing things aside: try 1, 2 and 3), then the command that commits it, then DRC against the board without it.
+//! tool from the first part to the second, then the command that commits it, then DRC against the
+//! board without the pair. Widths, gaps and vias are those the board's rules give; the pours stay
+//! and are filled again before and after. The pair starts on its pads' layer.
+//!
+//! Each pair is routed four times, with less and less help from the way it took before (see
+//! [`Help`]). The last, without any, is what a person gets who clicks the first and the last pads,
+//! and is the score that counts. A pair is clean when both nets are connected and DRC finds nothing
+//! new on the board: no open net, no rule error and no length error.
 //!
 //! `COPPERCRAFT_PAIR_BOARDS` lists the projects with how many pairs to take from each,
-//! `path=8:path=12`; without it nothing runs. The pairs are those of two nets with two pads each,
-//! in name order and evenly spaced; `COPPERCRAFT_PAIR_SHIFT` (0 to 1, default 0) moves the choice on by
-//! that part of a step. `COPPERCRAFT_PAIR_NAMES` (`a,b`) names them instead. It is made before
-//! anything is routed. `COPPERCRAFT_PAIR_SKIP` (`a,b`) leaves some out before the choice.
-//! `COPPERCRAFT_PAIR_LIST` only prints the choice, `COPPERCRAFT_PAIR_WHY` every step.
+//! `path=8:path=12`; without it nothing runs. The pairs are those of two nets with two pads each, in
+//! an order made from their names only. `COPPERCRAFT_PAIR_HALF` (`work` or `sealed`) takes them from
+//! one half of the names: tune on `work`, and look at `sealed` only for a final score. With
+//! `sealed` or `COPPERCRAFT_PAIR_QUIET` only totals are printed. `COPPERCRAFT_PAIR_NAMES` (`a,b@v4`)
+//! names the pairs instead (`@`: only on a board with that in its path), `COPPERCRAFT_PAIR_SKIP` (`a,b`) leaves some out before the choice and
+//! `COPPERCRAFT_PAIR_ROWS` (`none`) keeps only some of the four rows. `COPPERCRAFT_PAIR_LIST` only
+//! prints the choice, `COPPERCRAFT_PAIR_WHY` every step.
+//!
+//! A board whose rules give most of its pairs a width they were not routed at (or that has no pair
+//! rule) says nothing about the router: it is scored, but listed apart.
 //!
 //! The build server gets files, not variables: the same settings can be lines of `pair_boards.txt` at
 //! the top of the worktree (`BOARDS=$C/a.PrjPcb=8`, `$C` being the folder in `COPPERCRAFT_CORPUS`).
 //! Do not commit that file. Times are of the thread's own work, so other jobs do not count.
 
-use coppercraft_drc::Kind;
+use coppercraft_drc::{ItemRef, Kind};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use coppercraft_engine::Session;
 use coppercraft_engine::commands::pcb_pair::Steering;
-use coppercraft_route::{InteractivePair, Mode, Pair, PairProposal, PairStart, SteerOptions};
+use coppercraft_model::rules::RuleKind;
+use coppercraft_route::{InteractivePair, Pair, PairProposal, PairStart, SteerOptions};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
@@ -44,8 +55,9 @@ fn mid(a: Point, b: Point) -> Point {
 }
 
 fn jobs(b: &Board) -> Vec<Job> {
+    let layers = b.stack.copper_count();
     let pads = |c: &pcb::Component, net: NetId| -> Vec<(Point, Layer)> {
-        c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind && p.net.or(i.net) == Some(net) { Some((c.placement.apply(p.at), if c.placement.mirror && p.layer == Layer::Copper(0) { Layer::Copper(b.stack.copper_count() as u8 - 1) } else { p.layer })) } else { None }).collect()
+        c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind && p.net.or(i.net) == Some(net) { Some((c.placement.apply(p.at), c.board_layer(p.layer, layers))) } else { None }).collect()
     };
     let routed = |net| b.items.iter().any(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }));
     let mut out = vec![];
@@ -198,21 +210,13 @@ struct Routed {
     sent: Value,
 }
 
-/// Route the pair as a person does, one way and once. `typed`:
-/// the width and gap to type on a layer, where they are not the default there.
-fn drive(b: &Board, j: &Job, way: &[Step], mode: Mode, typed: &HashMap<Layer, [i64; 2]>, via: Option<(i64, i64)>, times: &mut Vec<f64>) -> Result<Routed, String> {
-    let say = |t: String| if setting("WHY").is_some() { println!("    {} {mode:?}: {t}", j.pair.name) };
-    let first = way.iter().find_map(|s| if let Step::Via(l) = s { Some(*l) } else { None });
-    let on = if let l @ Layer::Copper(_) = j.from[0].1 { l } else { first.unwrap_or(if let l @ Layer::Copper(_) = j.to[0].1 { l } else { Layer::Copper(0) }) };
-    let mut r = Steering::new(InteractivePair::start(b, &PairStart::At(j.from[0].0), Some(on), SteerOptions { mode, via, ..Default::default() })?);
-    let size = |r: &mut Steering| {
-        let _ = r.set("width:rule").and_then(|()| r.set("gap:rule"));
-        if let Some([w, g]) = typed.get(&r.pair().layer()).filter(|s| (s[0] - r.pair().size().0).abs() > 2_000) {
-            let _ = r.set(&format!("width:{w}")).and_then(|()| r.set(&format!("gap:{g}")));
-        }
-    };
-    size(&mut r);
-    say(format!("on {on:?}, size {:?}, rules {:?}, via {:?} {}", r.pair().size(), r.pair().rules(), r.pair().via(), r.pair().via_spacing()));
+/// Route the pair as a person does, once, at the sizes the rules give.
+fn drive(b: &Board, j: &Job, way: &[Step], times: &mut Vec<f64>) -> Result<Routed, String> {
+    let say = |t: String| if setting("WHY").is_some() { println!("    {}: {t}", j.pair.name) };
+    // A pad through the board is on every layer: the tool chooses.
+    let on = Some(j.from[0].1).filter(|l| matches!(l, Layer::Copper(_)));
+    let mut r = Steering::new(InteractivePair::start(b, &PairStart::At(j.from[0].0), on, SteerOptions::default())?);
+    say(format!("on {:?}, size {:?}, rules {:?}, via {:?} {}", r.pair().layer(), r.pair().size(), r.pair().rules(), r.pair().via(), r.pair().via_spacing()));
     for (i, s) in way.iter().enumerate() {
         match *s {
             Step::To(_) if matches!(way.get(i + 1), Some(Step::Via(_))) => {}
@@ -230,7 +234,6 @@ fn drive(b: &Board, j: &Job, way: &[Step], mode: Mode, typed: &HashMap<Layer, [i
                     r.change_layer(l).map_err(|e| why = e).is_ok()
                 });
                 say(format!("vias {at:?} to {l:?}: spot {found:?}, last at {:?} {why}", r.pair().anchor()));
-                size(&mut r);
                 found.ok_or_else(|| format!("no vias to {l:?} at step {} of {}: {why}", i + 1, way.len()))?;
             }
         }
@@ -246,22 +249,73 @@ fn drive(b: &Board, j: &Job, way: &[Step], mode: Mode, typed: &HashMap<Layer, [i
         }
     }
     let ends = r.pair().ends();
-    let mut sent = json!({"board": 0, "from": [j.from[0].0.x, j.from[0].0.y], "layer": layer_word(on), "to_points": r.stops(), "mode": mode, "partial": true});
-    if let Some((d, h)) = via {
-        sent["via_size"] = json!(format!("{d}/{h}"));
-    }
+    let sent = json!({"board": 0, "from": [j.from[0].0.x, j.from[0].0.y], "layer": on.map(layer_word), "to_points": r.stops(), "partial": true});
     let near = |e: Point| j.to.iter().any(|p| p.0.distance(e) < 1e6);
     if near(ends[0]) && near(ends[1]) { Ok(Routed { shown: r.pair().placed(), sent }) } else { Err("finished on other pads".into()) }
 }
 
-/// Every DRC error but those of nets that are not routed or tuned yet.
-fn errors(b: &Board) -> Vec<(Kind, String)> {
-    let later = |k: Kind| matches!(k, Kind::Unrouted | Kind::NetAntenna | Kind::UnconnectedPin | Kind::MatchedLength | Kind::NetLength | Kind::UnpouredPolygon | Kind::PolygonConnect);
-    coppercraft_drc::check(b).into_iter().filter(|v| !later(v.kind)).map(|v| (v.kind, format!("{} at {:?}", v.message, v.at))).collect()
+/// How much of the way it took before a pair is routed with.
+#[derive(Clone, Copy, PartialEq)]
+enum Help {
+    Exact,
+    Moved,
+    Layers,
+    Nothing,
+}
+
+const ROWS: [(Help, &str, &str); 4] = [
+    (Help::Exact, "exact", "exact corners and layer changes"),
+    (Help::Moved, "moved", "the same, moved up to 0.3 mm"),
+    (Help::Layers, "layers", "layer changes only"),
+    (Help::Nothing, "none", "NONE (what a person gets)"),
+];
+
+impl Help {
+    fn of(self, way: &[Step]) -> Vec<Step> {
+        let mut h = 7u64;
+        let mut rnd = || {
+            h = h.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (h >> 33) as i64 % 600_001 - 300_000
+        };
+        match self {
+            Help::Exact => way.to_vec(),
+            Help::Moved => way.iter().map(|s| if let Step::To(p) = s { Step::To(pt(p.x + rnd(), p.y + rnd())) } else { *s }).collect(),
+            Help::Layers => way.iter().enumerate().filter(|(i, s)| matches!(s, Step::Via(_)) || matches!(way.get(i + 1), Some(Step::Via(_)))).map(|(_, s)| *s).collect(),
+            Help::Nothing => vec![],
+        }
+    }
 }
 
 fn layer_word(l: Layer) -> Value {
     if let Layer::Copper(n) = l { json!(n) } else { Value::Null }
+}
+
+type Errors = BTreeMap<(String, String), usize>;
+
+fn is_length(kind: &str) -> bool {
+    kind == "MatchedLength" || kind == "NetLength"
+}
+
+/// Every DRC error, by its kind and what tells it from the others. The words of an open net and of a
+/// length name the pads and lengths of the moment, so there it is the net.
+fn errors(b: &Board) -> Errors {
+    let nets: HashMap<_, _> = b.items.iter().filter_map(|i| Some((i.id, b.net_name(i.net?)?))).collect();
+    let mut out = Errors::new();
+    for v in coppercraft_drc::check(b) {
+        let kind = format!("{:?}", v.kind);
+        let what = match (v.kind, v.items.first()) {
+            (Kind::Unrouted, _) => v.message.split_once("net ").and_then(|m| m.1.split_once(": ")).map_or(v.message.clone(), |m| m.0.into()),
+            (Kind::MatchedLength | Kind::NetLength, Some(ItemRef::Item(id))) => nets.get(id).map_or(v.message.clone(), |n| n.to_string()),
+            _ => format!("{} at {:?}", v.message, v.at),
+        };
+        *out.entry((kind, what)).or_default() += 1;
+    }
+    out
+}
+
+/// What is in `now` more often than in `was`.
+fn added(now: Errors, was: &Errors) -> Vec<(String, String)> {
+    now.into_iter().filter(|(k, n)| *n > was.get(k).copied().unwrap_or(0)).map(|(k, _)| k).collect()
 }
 
 fn percentile(v: &mut [f64], p: f64) -> f64 {
@@ -269,67 +323,86 @@ fn percentile(v: &mut [f64], p: f64) -> f64 {
     v.get(((v.len() as f64 * p).ceil() as usize).saturating_sub(1)).copied().unwrap_or(0.0)
 }
 
+/// What became of the pairs with one amount of help.
+#[derive(Default, Clone, Copy)]
+struct Row {
+    routed: usize,
+    clean: usize,
+    /// Of the routed pairs that are not clean: those with nothing but length errors.
+    lengths: usize,
+}
+
 #[derive(Default)]
 struct Sum {
     pairs: usize,
-    done: usize,
-    clean: usize,
+    rows: [Row; 4],
+    /// How many of the pairs were clean as they were before.
+    before: usize,
     times: Vec<f64>,
 }
 
-/// One pair on its own copy of the design; the line of the table for it.
+fn quiet() -> bool {
+    setting("QUIET").is_some() || setting("HALF").as_deref() == Some("sealed")
+}
+
+/// One pair on its own copy of the design; its lines of the table.
 fn one(full: &Session, j: &Job, sum: &Mutex<Sum>) {
     let mine = |i: &pcb::Item| (i.net == Some(j.pair.pos) || i.net == Some(j.pair.neg)) && matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_));
-    let way = old_way(&full.project.boards[0], j);
-    if setting("WHY").is_some() {
-        println!("    {} before: {}", j.pair.name, was(&full.project.boards[0], j));
-    }
-    let mut s = full.clone();
-    let mut b = Board::clone(&s.project.boards[0]);
+    let had = &full.project.boards[0];
+    let way = old_way(had, j);
+    let mut b = Board::clone(had);
     b.items.retain(|i| !mine(i));
-    s.project.boards[0] = b.clone().into();
-    let before = errors(&b);
-    let vias: Vec<_> = full.project.boards[0].items.iter().filter(|i| mine(i) && matches!(i.kind, pcb::Kind::Via(_))).map(|i| i.id).collect();
-    let new = |b: &Board| errors(b).into_iter().filter(|e| !before.contains(e)).count();
-    let mut whole = Board::clone(&full.project.boards[0]);
-    whole.stripped.retain(|s| !vias.contains(&s.id));
-    let bare = full.project.boards[0].stripped.len() - whole.stripped.len();
-    let was_new = format!("the original: {} vias, {bare} without some inner pads, {} errors, {} if they had them all", vias.len(), new(&full.project.boards[0]), new(&whole));
+    let ids = coppercraft_pour::stale_since(&b, had);
+    let settings = coppercraft_pour::Settings::from_board(&b);
+    coppercraft_pour::repour_many(&mut b, &ids, &settings).unwrap();
+    let mut bare = full.clone();
+    bare.refill_pours = true;
+    bare.project.boards[0] = b.into();
+    let b = &bare.project.boards[0];
+    let before = errors(b);
+    let was = added(errors(had), &before);
     let mut times = vec![];
-    let mut tries = vec![];
-    let had = sizes(&full.project.boards[0], j);
-    // The via size as well, from the list in the app.
-    let via = full.project.boards[0].items.iter().filter(|i| mine(i)).find_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some((v.diameter, v.hole)) } else { None });
-    for (mode, typed, via) in [(Mode::Walkaround, &HashMap::new(), None), (Mode::Walkaround, &had, via), (Mode::HugPush, &had, via)] {
-        tries.push(drive(&b, j, &way, mode, typed, via, &mut times));
-        if tries.last().is_some_and(Result::is_ok) {
-            break;
+    let rows = ROWS.map(|(help, short, _)| {
+        if setting("ROWS").is_some_and(|r| !r.split(',').any(|r| r == short)) {
+            return Row::default();
         }
-    }
-    let (n, last) = (tries.len(), tries.pop().unwrap());
-    let done = last.is_ok();
-    let said = last.and_then(|p| s.run("pcb.route.diff_pair", p.sent.clone()).map(|v| (p, v)).map_err(|e| format!("the command refused: {e}"))).map(|(p, laid)| {
-        assert_eq!(laid["ends"], json!(p.shown.ends.map(|e| [e.x, e.y])), "{}: the board got another pair than was shown", j.pair.name);
-        let new: Vec<_> = errors(&s.project.boards[0]).into_iter().filter(|e| !before.contains(e)).collect();
-        let old = errors(&full.project.boards[0]);
-        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-        new.iter().for_each(|(k, _)| *kinds.entry(format!("{k:?}")).or_default() += 1);
-        if setting("WHY").is_some() {
-            new.iter().take(8).for_each(|(_, m)| println!("    {} new: {m}", j.pair.name));
+        let t = worked();
+        let said = drive(b, j, &help.of(&way), &mut times).and_then(|p| {
+            let mut s = bare.clone();
+            let laid = s.run("pcb.route.diff_pair", p.sent).map_err(|e| format!("the command refused: {e}"))?;
+            assert_eq!(laid["ends"], json!(p.shown.ends.map(|e| [e.x, e.y])), "{}: the board got another pair than was shown", j.pair.name);
+            Ok((added(errors(&s.project.boards[0]), &before), p.shown.numbers))
+        });
+        let row = said.as_ref().map_or(Row::default(), |(new, _)| Row { routed: 1, clean: usize::from(new.is_empty()), lengths: usize::from(!new.is_empty() && new.iter().all(|(k, _)| is_length(k))) });
+        if !quiet() {
+            let note = match &said {
+                Err(e) => format!("stuck: {e}"),
+                Ok((new, n)) => format!("{} mismatch {:.2} mm, {:.0?} for {:?} ohm", if new.is_empty() { "CLEAN".into() } else { format!("{:?}", kinds(new)) }, n.difference as f64 / 1e6, n.impedance, n.target),
+            };
+            println!("  {:<24} {:>6} {:>6} {short:<6} {:5.0} s {note}", j.pair.name, j.parts[0], j.parts[1], (worked() - t) / 1e3);
+            if let (Ok((new, _)), Some(_)) = (&said, setting("WHY")) {
+                new.iter().take(8).for_each(|(k, m)| println!("    {} {short} new {k}: {m}", j.pair.name));
+            }
         }
-        let also: Vec<_> = kinds.keys().filter(|k| old.iter().any(|(o, m)| format!("{o:?}") == **k && !before.contains(&(*o, m.clone())))).collect();
-        let nums = p.shown.numbers;
-        let note = format!("{kinds:?}{} mismatch {:.2} mm, {:.0?} for {:?} ohm", if also.is_empty() { String::new() } else { format!(" (the original had {also:?} too)") }, nums.difference as f64 / 1e6, nums.impedance, nums.target);
-        (new.is_empty(), note)
+        row
     });
-    let (clean, note) = said.unwrap_or_else(|e| (false, e));
-    println!("  {:<24} {:>6} {:>6} {:<7} try {n} {:<5} worst {:6.1} ms: {note}", j.pair.name, j.parts[0], j.parts[1], if done { "routed" } else { "stuck" }, if clean { "clean" } else { "" }, percentile(&mut times, 1.0));
-    println!("    {} {was_new}", j.pair.name);
+    if !quiet() {
+        println!("  {:<24} before: {:?}; {}", j.pair.name, kinds(&was), sizes_said(had, j));
+    }
     let mut t = sum.lock().unwrap();
     t.pairs += 1;
-    t.done += usize::from(done);
-    t.clean += usize::from(clean);
+    t.before += usize::from(was.is_empty());
+    for (all, r) in t.rows.iter_mut().zip(rows) {
+        *all = Row { routed: all.routed + r.routed, clean: all.clean + r.clean, lengths: all.lengths + r.lengths };
+    }
     t.times.extend(times);
+}
+
+/// How many errors there are of each kind.
+fn kinds(new: &[(String, String)]) -> BTreeMap<&str, usize> {
+    let mut out = BTreeMap::new();
+    new.iter().for_each(|(k, _)| *out.entry(k.as_str()).or_default() += 1);
+    out
 }
 
 /// The width and gap most of the pair had on each layer.
@@ -347,7 +420,7 @@ fn sizes(b: &Board, j: &Job) -> HashMap<Layer, [i64; 2]> {
 }
 
 /// The sizes the pair had: how much track of each width on each layer, and its vias.
-fn was(b: &Board, j: &Job) -> String {
+fn sizes_said(b: &Board, j: &Job) -> String {
     let mut m: BTreeMap<String, f64> = BTreeMap::new();
     for i in b.items.iter().filter(|i| i.net == Some(j.pair.pos)) {
         match &i.kind {
@@ -359,19 +432,58 @@ fn was(b: &Board, j: &Job) -> String {
     m.iter().map(|(k, v)| format!("{k}: {v:.1}")).collect::<Vec<_>>().join(", ")
 }
 
-/// The pairs asked for by name, or `count` of them evenly spaced.
-fn chosen(mut all: Vec<Job>, count: usize) -> Vec<Job> {
-    if let Some(names) = setting("NAMES") {
-        let names: Vec<&str> = names.split(',').collect();
-        return all.into_iter().filter(|j| names.contains(&j.pair.name.as_str())).collect();
+/// Whether the board's rules mean the pair as it was routed: it has a pair rule, and on some layer the
+/// width that rule gives is the pair's own, give or take a quarter.
+fn has_rule(b: &Board, j: &Job) -> bool {
+    b.rules.iter().any(|r| r.enabled() && r.kind() == RuleKind::DiffPairsRouting)
+        && sizes(b, j).iter().any(|(l, [w, _])| {
+            let want = coppercraft_route::pair_rules(b, &j.pair, Some(*l)).width;
+            (want - w).abs() * 4 <= *w
+        })
+}
+
+/// A number made from a pair's name only, for an order nobody chose.
+fn lot(name: &str) -> u64 {
+    let h = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    (h ^ h >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+/// The pairs asked for by name, or `count` of those in the half asked for.
+fn chosen(mut all: Vec<Job>, count: usize, path: &str) -> Vec<Job> {
+    let listed = |set: &str| setting(set).map(|s| s.split(',').map(str::to_string).collect::<Vec<_>>());
+    if let Some(names) = listed("NAMES") {
+        let here: Vec<&str> = names.iter().filter_map(|n| n.split_once('@').map_or(Some(n.as_str()), |(n, on)| path.contains(on).then_some(n))).collect();
+        all.retain(|j| here.contains(&j.pair.name.as_str()));
+        return all;
     }
-    let skip = setting("SKIP").unwrap_or_default();
-    all.retain(|j| skip.split(',').all(|s| s != j.pair.name));
-    let count = count.min(all.len());
-    let shift: f64 = setting("SHIFT").and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    let n = all.len();
-    let picks: Vec<usize> = (0..count).map(|k| ((k as f64 + shift) * n as f64 / count as f64) as usize).collect();
-    all.into_iter().enumerate().filter(|(i, _)| picks.contains(i)).map(|(_, j)| j).collect()
+    let skip = listed("SKIP").unwrap_or_default();
+    let half = setting("HALF").map(|h| match h.as_str() {
+        "work" => 0,
+        "sealed" => 1,
+        _ => panic!("HALF is `work` or `sealed`, not `{h}`"),
+    });
+    all.retain(|j| !skip.contains(&j.pair.name) && half.is_none_or(|h| lot(&j.pair.name) >> 63 == h));
+    all.sort_by_key(|j| lot(&j.pair.name));
+    all.truncate(count);
+    all
+}
+
+/// The board of a project, every pour filled by us, so that what is compared was poured alike.
+fn opened(path: &str) -> Session {
+    let mut s = coppercraft_engine::session();
+    let altium = path.to_lowercase().ends_with(".prjpcb");
+    s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).unwrap();
+    let mut b = Board::clone(&s.project.boards[0]);
+    coppercraft_pour::repour_all(&mut b).unwrap();
+    s.project.boards[0] = b.into();
+    s
+}
+
+fn table(name: &str, s: &Sum) {
+    println!("{name}: {} pairs, {} clean as they were before", s.pairs, s.before);
+    for ((_, _, what), r) in ROWS.iter().zip(s.rows) {
+        println!("  {what:<34} {:>3} clean, {:>3} routed ({} with nothing but length errors)", r.clean, r.routed, r.lengths);
+    }
 }
 
 #[test]
@@ -380,18 +492,17 @@ fn real_boards_route_their_pairs_again() {
         return coppercraft_skips::skip("real_boards_route_their_pairs_again", "a list of boards in pair_boards.txt");
     };
     let threads = setting("THREADS").and_then(|n| n.parse().ok()).unwrap_or(4);
+    let mut totals = [Sum::default(), Sum::default()];
     for part in list.split(':') {
         let (path, count) = part.rsplit_once('=').map_or((part, usize::MAX), |(p, n)| (p, n.parse().unwrap()));
-        let mut s = coppercraft_engine::session();
-        let altium = path.to_lowercase().ends_with(".prjpcb");
-        s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).unwrap();
-        let mut b = Board::clone(&s.project.boards[0]);
-        b.items.retain(|i| !matches!(i.kind, pcb::Kind::Pour(_)));
-        let all = jobs(&b);
-        s.project.boards[0] = b.into();
-        let n = all.len();
-        let jobs = chosen(all, count);
-        println!("{path}: {} of {n} pairs: {:?}", jobs.len(), jobs.iter().map(|j| j.pair.name.as_str()).collect::<Vec<_>>());
+        let s = opened(path);
+        let b = &s.project.boards[0];
+        let all = jobs(b);
+        let (n, ruled) = (all.len(), all.iter().filter(|j| has_rule(b, j)).count());
+        let apart = ruled * 2 < n;
+        let jobs = chosen(all, count, path);
+        let names: Vec<_> = jobs.iter().map(|j| j.pair.name.as_str()).collect();
+        println!("{path}: {} of {n} pairs{}, {ruled} with a usable pair rule{}", jobs.len(), if quiet() { String::new() } else { format!(": {names:?}") }, if apart { " (listed apart)" } else { "" });
         if setting("LIST").is_some() {
             continue;
         }
@@ -404,6 +515,18 @@ fn real_boards_route_their_pairs_again() {
             }
         });
         let mut s = sum.into_inner().unwrap();
-        println!("{path}: {} of {} pairs routed, {} clean; {} moves p50 {:.1} ms, p95 {:.1} ms, worst {:.1} ms", s.done, s.pairs, s.clean, s.times.len(), percentile(&mut s.times, 0.5), percentile(&mut s.times, 0.95), percentile(&mut s.times, 1.0));
+        table(path, &s);
+        println!("  {} moves p50 {:.1} ms, p95 {:.1} ms, worst {:.1} ms", s.times.len(), percentile(&mut s.times, 0.5), percentile(&mut s.times, 0.95), percentile(&mut s.times, 1.0));
+        let t = &mut totals[usize::from(apart)];
+        t.pairs += s.pairs;
+        t.before += s.before;
+        for (all, r) in t.rows.iter_mut().zip(s.rows) {
+            *all = Row { routed: all.routed + r.routed, clean: all.clean + r.clean, lengths: all.lengths + r.lengths };
+        }
+    }
+    let [good, apart] = &totals;
+    table("Boards with a usable pair rule", good);
+    if apart.pairs > 0 {
+        table("Apart, boards without one", apart);
     }
 }
