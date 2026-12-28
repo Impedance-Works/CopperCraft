@@ -48,6 +48,27 @@ fn copper_in_the_way_is_named() {
     assert!(!check(&b, &pair, &out).faults.is_empty());
 }
 
+/// The pair that goes from part to part by itself gets the same last check.
+#[test]
+fn an_automatic_pair_is_checked_too() {
+    let b = board();
+    let (pair, out) = laid(&b);
+    let way = |k: usize| vec![out.starts[k], out.ends[k]];
+    let r = PairRoute { pair, layer: Layer::Copper(0), width: mm(0.2), gap: mm(0.2), tolerance: None, pos: way(0), neg: way(1), pos_length: 0, neg_length: 0, mismatch: 0 };
+    let check = |was: &Board, r: &PairRoute| {
+        let mut now = was.clone();
+        let new = r.apply(&mut now, &mut (9000..).map(Id));
+        check_route(was, &now, r, &new)
+    };
+    let c = check(&b, &r);
+    assert!(c.faults.is_empty() && c.open.is_none(), "{c:?}");
+    let short = PairRoute { neg: vec![out.starts[1], p(20.0, 9.6)], ..r.clone() };
+    assert!(check(&b, &short).open.is_some_and(|o| o.contains("D_N")));
+    let mut b = b;
+    track(&mut b, 2, p(20.0, 5.0), p(20.0, 15.0));
+    assert!(messages(&check(&b, &r)).contains("net X"));
+}
+
 #[test]
 fn a_missing_piece_is_an_open_end() {
     let b = board();

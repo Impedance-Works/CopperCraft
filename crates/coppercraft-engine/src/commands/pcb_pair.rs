@@ -433,6 +433,7 @@ cmd!(PCB_ROUTE_AUTO_PAIR, "pcb.route.auto_route.pair", "Auto Route Pair", "Let C
                 ties.extend(t.ties.iter().map(|x| json!({"pad": x.pad, "at": [x.at.x, x.at.y], "net": name(x.net), "length": x.length, "vias": x.vias.len()})));
             }
         }
+        gate(&work, &r.pair, &coppercraft_route::check_route(&was, &work, &r, &new), &new, false)?;
         let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         *b = work;

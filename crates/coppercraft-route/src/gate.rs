@@ -3,9 +3,9 @@
 //! is not laid.
 
 use crate::room::{around, extent};
-use crate::{Pair, PairProposal};
+use crate::{Pair, PairProposal, PairRoute};
 use coppercraft_drc::{ItemRef, Kind, Violation, names};
-use coppercraft_geom::{Coord, Rect};
+use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Layer, NetId};
 use coppercraft_model::rules::{Clearances, RuleKind};
@@ -56,12 +56,19 @@ fn found(was: &Board, now: &Board, changed: &HashSet<Id>) -> Vec<Violation> {
     out
 }
 
+/// Where the two tracks start and end, positive first, and whether they end on copper of theirs.
+struct Way {
+    from: ([Point; 2], Layer),
+    to: ([Point; 2], Layer),
+    finished: bool,
+}
+
 /// What the pair, or something it pushed, does not join, in words.
-fn open(was: &Board, now: &Board, pair: &Pair, out: &PairProposal, changed: &HashSet<Id>) -> Option<String> {
+fn open(was: &Board, now: &Board, pair: &Pair, way: &Way, changed: &HashSet<Id>) -> Option<String> {
     let name = |n: NetId| now.net_name(n).unwrap_or("?").to_string();
     for (k, net) in [pair.pos, pair.neg].into_iter().enumerate() {
-        let (start, end) = ((out.starts[k], out.start_layer), (out.ends[k], out.layer));
-        let held = coppercraft_drc::joins(was, net, &[start]) && (!out.finished || coppercraft_drc::joins(was, net, &[end]));
+        let [start, end] = [way.from, way.to].map(|(ends, layer)| (ends[k], layer));
+        let held = coppercraft_drc::joins(was, net, &[start]) && (!way.finished || coppercraft_drc::joins(was, net, &[end]));
         if !held || !coppercraft_drc::joins(now, net, &[start, end]) {
             return Some(format!("{} would stay open between its ends", name(net)));
         }
@@ -74,7 +81,17 @@ fn open(was: &Board, now: &Board, pair: &Pair, out: &PairProposal, changed: &Has
 /// Look at `out` of `pair` on the board `now`, where its new items are `new`; `was` is the board without it.
 pub fn check_pair(was: &Board, now: &Board, pair: &Pair, out: &PairProposal, new: &[Id]) -> Checked {
     let moved = out.pos.moved.iter().flat_map(|m| m.ids());
-    let changed: HashSet<Id> = new.iter().copied().chain(moved).collect();
+    let way = Way { from: (out.starts, out.start_layer), to: (out.ends, out.layer), finished: out.finished };
+    check(was, now, pair, &way, new.iter().copied().chain(moved).collect())
+}
+
+/// The same for a pair that found its way from pad to pad by itself, with all that was laid for it.
+pub fn check_route(was: &Board, now: &Board, r: &PairRoute, new: &[Id]) -> Checked {
+    let ends = |f: fn(&[Point]) -> Option<&Point>| ([&r.pos, &r.neg].map(|p| f(p).copied().unwrap_or_default()), r.layer);
+    check(was, now, &r.pair, &Way { from: ends(<[Point]>::first), to: ends(<[Point]>::last), finished: true }, new.iter().copied().collect())
+}
+
+fn check(was: &Board, now: &Board, pair: &Pair, way: &Way, changed: HashSet<Id>) -> Checked {
     if changed.is_empty() {
         return Checked::default();
     }
@@ -88,5 +105,5 @@ pub fn check_pair(was: &Board, now: &Board, pair: &Pair, out: &PairProposal, new
         }
     }
     let sizes = kinds.into_iter().map(|(_, m, more)| if more > 0 { format!("{m}, and {more} more like it") } else { m }).collect();
-    Checked { faults, open: open(was, now, pair, out, &changed), sizes }
+    Checked { faults, open: open(was, now, pair, way, &changed), sizes }
 }
