@@ -145,7 +145,7 @@ fn the_launch_waits_and_can_be_skipped() {
 }
 
 /// The splash and Set Up are over a Home that is already drawn: the film still comes after them, and
-/// Home does not draw itself again behind Set Up. Behind What's New it is all there.
+/// Home does not draw itself again behind Set Up. Behind What's New it is all there, and still.
 #[test]
 fn somebody_new_sees_the_film_after_the_splash() {
     MOVES.set(true);
@@ -162,8 +162,9 @@ fn somebody_new_sees_the_film_after_the_splash() {
 
     shell.home_launch();
     shell.whats_new.open = crate::shell::release_notes::all().first().map(|r| (r, 0));
-    frame(&ctx, &mut shell, 30.0, vec![]);
+    let wait = (0..4).map(|i| frame(&ctx, &mut shell, 30.0 + f64::from(i), vec![]).1).last().unwrap();
     assert!(matches!(shell.home.hero.launch, Launch::Over));
+    assert!(wait > Duration::from_secs(5), "draws again after {wait:?}");
     MOVES.set(false);
     std::fs::remove_dir_all(&dir).unwrap();
 }

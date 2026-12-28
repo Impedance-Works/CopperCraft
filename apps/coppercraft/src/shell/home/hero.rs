@@ -104,7 +104,7 @@ impl Hero {
 
     /// The next picture of the light, if there is one: it starts again while somebody is there.
     fn pulse(&mut self, ctx: &egui::Context, now: f64) -> Option<f32> {
-        if !self.moves() || matches!(self.launch, Launch::Wanted) {
+        if !self.moves() {
             return None;
         }
         let there = ctx.input(|i| i.focused) && now - self.touched < IDLE;
@@ -256,8 +256,9 @@ impl Shell {
             back = back.translate(vec2(follow("home-x", at.x * -14.0), follow("home-y", at.y * -10.0)));
         }
         p.rect_filled(area, 0.0, DARK);
-        // Scrolled away, it does not keep the page drawing.
-        let light = if ui.clip_rect().is_positive() { self.home.hero.pulse(ctx, now) } else { None };
+        // Scrolled away or behind a window, it does not keep the page drawing.
+        let seen = ui.clip_rect().is_positive() && self.set_up.open.is_none() && self.whats_new.open.is_none();
+        let light = if seen { self.home.hero.pulse(ctx, now) } else { None };
         let ages: Vec<f32> = self.home.hero.scenes.iter().map(|(_, since)| self.home.hero.age(now, *since)).collect();
         let last = ages.len().saturating_sub(1);
         if ages.last().is_some_and(|age| *age < 1.2) {

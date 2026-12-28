@@ -279,9 +279,12 @@ fn stale(at: &Path, path: &Path) -> bool {
 }
 
 /// Date `at` as the project it was made from: a save while it was being made leaves it stale, and
-/// a wrong clock does not have it made again and again.
+/// a wrong clock does not have it made again and again. Nor does a disk that keeps whole or even
+/// seconds: there it gets the next one.
 fn date(at: &Path, of: Option<SystemTime>) -> std::io::Result<()> {
-    std::fs::File::options().append(true).open(at)?.set_modified(of.unwrap_or_else(SystemTime::now))
+    let (file, of) = (std::fs::File::options().append(true).open(at)?, of.unwrap_or_else(SystemTime::now));
+    file.set_modified(of)?;
+    if at.metadata()?.modified()? < of { file.set_modified(of + Duration::from_secs(2)) } else { Ok(()) }
 }
 
 /// Before the picture `at` is made: note the try. The picture that is there stays as it is.
