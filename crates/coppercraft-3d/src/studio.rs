@@ -7,6 +7,7 @@ mod tree;
 use crate::{Board3d, Material, What};
 use coppercraft_model::pcb;
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tree::{Tree, Tri, V};
 
 /// How a picture is taken.
@@ -139,6 +140,11 @@ impl Light {
         Light { at, across: across * w, up: up * h, faces, area: w * h, glow: colour * (power / (std::f32::consts::PI * w * h)) }
     }
 
+    /// Carried round the table by an angle given as its cosine and sine.
+    fn turned(&self, by: (f32, f32)) -> Light {
+        Light { at: turned(self.at, by), across: turned(self.across, by), up: turned(self.up, by), faces: turned(self.faces, by), ..*self }
+    }
+
     /// The light it sends towards a ray that meets it, and how far away.
     fn seen(&self, from: V, dir: V) -> Option<(f32, V)> {
         let along = dir.dot(self.faces);
@@ -150,6 +156,10 @@ impl Light {
         let inside = |side: V| on.dot(side).abs() <= side.dot(side) * 0.5;
         (t > 0.0 && inside(self.across) && inside(self.up)).then_some((t, self.glow))
     }
+}
+
+fn turned(v: V, (c, s): (f32, f32)) -> V {
+    V(v.0 * c - v.1 * s, v.0 * s + v.1 * c, v.2)
 }
 
 /// The dim room, as matt surfaces see it.
@@ -228,14 +238,41 @@ impl Spot {
         self.metal |= m.surface.mirror.light() > 0.3;
         self.rays += 1;
     }
+
+    /// The colour in the picture, straight RGBA.
+    fn shown(&self, clear: bool) -> [u8; 4] {
+        let whole = self.colour * self.lit + self.shine;
+        // The table is not in a clear picture, so only the board's rays have colour there.
+        let (c, alpha) = match (clear, self.edge) {
+            (false, false) => (film(whole), 1.0),
+            (false, true) => (self.seen, 1.0),
+            (true, false) => (film(whole) * self.board.round(), if self.board > 0.5 { 1.0 } else { (1.0 - self.lit.0).clamp(0.0, 1.0) * 0.9 }),
+            (true, true) => {
+                let alpha = self.board + self.shadow.max(0.0) * 0.9;
+                (self.seen * (1.0 / alpha.max(1e-3)), alpha.min(1.0))
+            }
+        };
+        [byte(c.0), byte(c.1), byte(c.2), byte(alpha)]
+    }
 }
 
-struct Studio {
+/// A board on the table, ready for any number of shots.
+pub struct Studio {
     tree: Tree,
     surfaces: Vec<Surface>,
-    lights: [Light; 3],
     table: f32,
     tracks: Tracks,
+    /// The corners of every piece, and the middle of the top of the main chip.
+    corners: Vec<V>,
+    chip: Option<V>,
+}
+
+/// The studio with its lights and camera set up for one shot.
+struct Set<'a> {
+    studio: &'a Studio,
+    lights: [Light; 3],
+    eye: Eye,
+    clear: bool,
 }
 
 /// A piece of track in studio space: from, to and half the width.
@@ -283,27 +320,27 @@ impl Tracks {
     }
 }
 
-/// Where board space goes on the table: turned, centred and scaled to one size.
+/// Where board space goes on the table: centred and scaled to one size.
 struct Place {
     middle: (f64, f64),
-    turn: (f64, f64),
     scale: f64,
 }
 
 impl Place {
-    fn new(b: &Board3d, turn: f64) -> Place {
+    fn new(b: &Board3d) -> Place {
         let (lo, hi) = (b.bounds.min, b.bounds.max);
-        let turn = turn.to_radians();
-        Place { middle: ((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0), turn: (turn.cos(), turn.sin()), scale: f64::from(SIZE) / (hi.x - lo.x).hypot(hi.y - lo.y).max(1e-3) }
-    }
-
-    fn dir(&self, v: crate::Vec3) -> V {
-        let (c, s) = self.turn;
-        V((v.x * c - v.y * s) as f32, (v.x * s + v.y * c) as f32, v.z as f32)
+        Place { middle: ((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0), scale: f64::from(SIZE) / (hi.x - lo.x).hypot(hi.y - lo.y).max(1e-3) }
     }
 
     fn point(&self, v: crate::Vec3) -> V {
-        self.dir(crate::Vec3::new((v.x - self.middle.0) * self.scale, (v.y - self.middle.1) * self.scale, v.z * self.scale))
+        V(((v.x - self.middle.0) * self.scale) as f32, ((v.y - self.middle.1) * self.scale) as f32, (v.z * self.scale) as f32)
+    }
+
+    fn corners(&self, b: &solidcraft_viewport::vec::Bounds) -> [V; 8] {
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+            let pick = |bit: i32, lo: f64, hi: f64| if i & bit == 0 { lo } else { hi };
+            self.point(crate::Vec3::new(pick(1, b.min.x, b.max.x), pick(2, b.min.y, b.max.y), pick(4, b.min.z, b.max.z)))
+        })
     }
 
     /// The tracks on the top copper of `b`.
@@ -342,9 +379,10 @@ struct Eye {
 }
 
 impl Eye {
-    /// A camera aimed as the shot asks at a board whose corners are `corners`.
-    fn new(shot: &Shot, corners: &[V]) -> Eye {
+    /// A camera aimed as the shot asks at a board whose corners are `corners`, carried round it by `by`.
+    fn new(shot: &Shot, corners: &[V], by: (f32, f32)) -> Eye {
         let (at, to) = if shot.clear { (V(0.0, -185.0, 135.0), V(0.0, 2.0, 0.0)) } else { (V(6.0, -165.0, 105.0), V(-10.0, 2.0, 0.0)) };
+        let (at, to) = (turned(at, by), turned(to, by));
         let ahead = (to - at).unit();
         let right = ahead.cross(V(0.0, 0.0, 1.0)).unit();
         let mut eye = Eye { at, ahead, right, up: right.cross(ahead), zoom: 1.0, shift: (0.0, 0.0) };
@@ -389,7 +427,12 @@ fn fresnel(mirror: V, cos: f32) -> V {
 }
 
 impl Studio {
-    fn new(b: &Board3d, board: &pcb::Board, place: &Place) -> Studio {
+    /// None when there is nothing to show.
+    pub fn new(b: &Board3d, board: &pcb::Board) -> Option<Studio> {
+        if b.bounds.is_empty() {
+            return None;
+        }
+        let place = &Place::new(b);
         let mask_colour = b.pieces.iter().find(|p| p.what == What::Board(Material::Mask)).map_or(V(0.005, 0.10, 0.04), |p| mask(p.color));
         let surfaces: Vec<Surface> = b.pieces.iter().map(|p| surface(p, mask_colour)).collect();
         let tris = b.pieces.par_iter().enumerate().flat_map_iter(|(made_of, p)| {
@@ -401,7 +444,8 @@ impl Studio {
             };
             let normal = move |k: u32, m: &crate::Mesh| {
                 let n = m.normals.get(k as usize).copied().unwrap_or(crate::Vec3::new(0.0, 0.0, 1.0));
-                place.dir(xf.as_ref().map_or(n, |x| x.d(n)))
+                let n = xf.as_ref().map_or(n, |x| x.d(n));
+                V(n.x as f32, n.y as f32, n.z as f32)
             };
             (0..mesh.triangles.len()).map(move |i| {
                 let t = mesh.triangles[i];
@@ -410,21 +454,109 @@ impl Studio {
             })
         });
         let table = (b.bounds.min.z * place.scale) as f32 - 0.05;
+        let corners = b.pieces.iter().filter(|p| !p.bounds.is_empty()).flat_map(|p| place.corners(&p.bounds)).collect();
+        let chip = chip(b).and_then(|i| {
+            let mut top: Vec<V> = b.pieces.iter().filter(|p| p.what == What::Body(i)).flat_map(|p| place.corners(&p.bounds)).collect();
+            top.sort_by(|a, b| b.2.total_cmp(&a.2));
+            (!top.is_empty()).then(|| top.iter().fold(V::ZERO, |s, v| s + *v) * (1.0 / top.len() as f32))
+        });
+        Some(Studio { tree: Tree::new(tris.collect()), surfaces, table, tracks: Tracks::new(place.tracks(board)), corners, chip })
+    }
+
+    /// Turning the board one way is carrying the lights and the camera round it the other way.
+    fn set(&self, shot: &Shot) -> Set<'_> {
+        let by = (-shot.turn).to_radians();
+        let by = (by.cos() as f32, by.sin() as f32);
         let lights = [
             Light::new(V(-120.0, 90.0, 130.0), (140.0, 140.0), 900_000.0, V(1.0, 0.96, 0.90)),
             Light::new(V(170.0, 90.0, 70.0), (60.0, 200.0), 700_000.0, V(0.55, 0.74, 1.0)),
             Light::new(V(60.0, -190.0, 60.0), (160.0, 30.0), 160_000.0, V(1.0, 0.66, 0.40)),
         ];
-        Studio { tree: Tree::new(tris.collect()), surfaces, lights, table, tracks: Tracks::new(place.tracks(board)) }
+        Set { studio: self, lights: lights.map(|l| l.turned(by)), eye: Eye::new(shot, &self.corners, by), clear: shot.clear }
     }
 
+    /// Where the main chip is in a shot, as parts of 1 from the top left.
+    pub fn chip(&self, shot: &Shot) -> (f32, f32) {
+        self.chip.map_or((shot.middle.0 as f32, shot.middle.1 as f32), |p| {
+            let (x, y) = self.set(shot).eye.sees(p);
+            (x, y * shot.width as f32 / shot.height as f32)
+        })
+    }
+
+    /// Takes the rows of a picture from `first` down, on the rayon threads this is called on, and
+    /// hands them over a strip at a time. The rows are the same wherever it starts. `watch` hears
+    /// how much of the whole picture is done, from 0 to 1, and stops it by answering false, as
+    /// `strip` does. Whether it came to the end.
+    pub fn take(&self, shot: &Shot, first: usize, watch: &Watch, mut strip: impl FnMut(Strip) -> bool) -> bool {
+        let (width, height) = (shot.width, shot.height);
+        let (set, stop) = (self.set(shot), AtomicBool::new(false));
+        let done = AtomicUsize::new(first);
+        // What was traced and is still needed: the rows from `from` on.
+        let (mut from, mut spots): (usize, Vec<Spot>) = (first.saturating_sub(REACH), vec![]);
+        let mut top = first;
+        while top < height {
+            let end = (top + STRIP).min(height);
+            let keep = top.saturating_sub(REACH);
+            spots.drain(..(keep - from) * width);
+            from = keep;
+            let old = spots.len();
+            spots.resize(((end + REACH).min(height) - from) * width, Spot::default());
+            let start = from * width + old;
+            spots[old..].par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                for (x, spot) in row.iter_mut().enumerate() {
+                    *spot = set.spot(shot, start + y * width + x);
+                }
+                let rows = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if !watch((rows.min(height)) as f32 / height as f32) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            });
+            if stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            // The next strip smooths over the same rows as they were traced.
+            let next = end.saturating_sub(REACH).max(from);
+            let traced = if end < height { spots[(next - from) * width..].to_vec() } else { vec![] };
+            smooth(&mut spots, width);
+            let ready = &spots[(top - from) * width..(end - from) * width];
+            if !strip(Strip { rgba: ready.iter().flat_map(|s| s.shown(shot.clear)).collect(), tracks: ready.iter().map(|s| byte(s.track)).collect() }) {
+                return false;
+            }
+            (from, spots, top) = (next, traced, end);
+        }
+        true
+    }
+}
+
+/// Told how much is done, from 0 to 1; false stops the work.
+pub type Watch<'a> = dyn Fn(f32) -> bool + Sync + 'a;
+
+/// Whole rows of a picture, as in [`Picture`].
+pub struct Strip {
+    pub rgba: Vec<u8>,
+    pub tracks: Vec<u8>,
+}
+
+/// Rows handed over at once: few enough that a large picture fits in little memory.
+const STRIP: usize = 192;
+/// How far [`smooth`] looks, all its passes together.
+const REACH: usize = 64;
+
+fn byte(v: f32) -> u8 {
+    (v * 255.0).round() as u8
+}
+
+impl Set<'_> {
     fn meets(&self, from: V, dir: V) -> Option<Met> {
-        let down = if dir.2 < -1e-6 { (self.table - from.2) / dir.2 } else { f32::MAX };
+        let down = if dir.2 < -1e-6 { (self.studio.table - from.2) / dir.2 } else { f32::MAX };
         let far = if down > 0.0 { down } else { f32::MAX };
-        if let Some(h) = self.tree.meets(from, dir, far, false) {
-            let (flat, normal) = self.tree.normals(&h, dir);
-            let piece = self.tree.tris[h.tri].made_of;
-            return Some(Met { at: from + dir * h.t, flat, normal, surface: self.surfaces[piece as usize], piece: Some(piece) });
+        if let Some(h) = self.studio.tree.meets(from, dir, far, false) {
+            let (flat, normal) = self.studio.tree.normals(&h, dir);
+            let piece = self.studio.tree.tris[h.tri].made_of;
+            return Some(Met { at: from + dir * h.t, flat, normal, surface: self.studio.surfaces[piece as usize], piece: Some(piece) });
         }
         let up = V(0.0, 0.0, 1.0);
         (far < 4_000.0).then(|| Met { at: from + dir * far, flat: up, normal: up, surface: TABLE, piece: None })
@@ -440,7 +572,7 @@ impl Studio {
             return (V::ZERO, V::ZERO);
         }
         let open = light.glow * (k * light.area / (far * far * std::f32::consts::PI));
-        let hidden = m.flat.dot(dir) <= 0.0 || self.tree.meets(m.at + m.flat * 2e-3, dir, far, true).is_some();
+        let hidden = m.flat.dot(dir) <= 0.0 || self.studio.tree.meets(m.at + m.flat * 2e-3, dir, far, true).is_some();
         (if hidden { V::ZERO } else { open }, open)
     }
 
@@ -486,7 +618,7 @@ impl Studio {
     }
 
     /// Everything one ray from the eye finds, added to `spot`.
-    fn look(&self, from: V, dir: V, dice: &mut Dice, pixel: u32, clear: bool, spot: &mut Spot) {
+    fn look(&self, from: V, dir: V, dice: &mut Dice, pixel: u32, spot: &mut Spot) {
         let Some(m) = self.meets(from, dir) else { return };
         let mut lit = V::ZERO;
         let mut open = V::ZERO;
@@ -500,7 +632,7 @@ impl Studio {
         spot.rough += m.surface.rough;
         spot.board += if m.piece.is_some() { 1.0 } else { 0.0 };
         spot.meet(&m);
-        if clear && m.piece.is_none() {
+        if self.clear && m.piece.is_none() {
             // Only the shadow is kept: the part of the light that arrives.
             let k = lit.light() / open.light().max(1e-6);
             spot.lit += V(k, k, k);
@@ -528,12 +660,37 @@ impl Studio {
         spot.lit += lit;
         spot.colour += colour;
         spot.seen += film(colour * lit + shine);
-        spot.track += if m.surface.track && m.flat.2 > 0.9 && self.tracks.at(m.at) { 1.0 } else { 0.0 };
+        spot.track += if m.surface.track && m.flat.2 > 0.9 && self.studio.tracks.at(m.at) { 1.0 } else { 0.0 };
+    }
+    /// What the rays through pixel `i` of the shot find.
+    fn spot(&self, shot: &Shot, i: usize) -> Spot {
+        let (width, rays) = (shot.width, shot.rays.max(1).next_power_of_two());
+        let mut spot = Spot::default();
+        let pixel = i as u32 + 1;
+        // Where surfaces meet nothing evens out the grain, and on metal it is worst, so those
+        // pixels get more rays.
+        let most = rays * 4;
+        let mut dice = Dice { state: pixel.wrapping_mul(0x85EB_CA6B), ray: 0, rays: most };
+        let mut taken = 0;
+        while taken < if spot.edge || spot.metal { most } else { rays } {
+            dice.ray = taken;
+            let (dx, dy) = dice.two(0, pixel);
+            let dir = self.eye.towards(((i % width) as f32 + dx) / width as f32, ((i / width) as f32 + dy) / width as f32);
+            self.look(self.eye.at, dir, &mut dice, pixel, &mut spot);
+            taken += 1;
+            // The bare table is even enough to smooth out from a few rays.
+            if taken == rays / 4 && spot.board == 0.0 {
+                break;
+            }
+        }
+        let k = 1.0 / taken as f32;
+        Spot { colour: spot.colour * k, lit: spot.lit * k, shine: spot.shine * k, normal: spot.normal.unit(), at: spot.at * k, board: spot.board * k, track: spot.track * k, rough: spot.rough * k, seen: spot.seen * k, shadow: spot.shadow * k, ..spot }
     }
 }
 
 /// Evens out the grain, keeping to one surface: each pass looks twice as far.
-fn smooth(spots: &mut [Spot], width: usize, height: usize) {
+fn smooth(spots: &mut [Spot], width: usize) {
+    let height = spots.len() / width;
     const NEAR: [f32; 3] = [0.375, 0.25, 0.0625];
     // Single pixels are too grainy to compare, so shadows and reflections are told apart by the brightness around them.
     let mut around: Vec<(f32, f32)> = vec![];
@@ -608,66 +765,17 @@ fn chip(b: &Board3d) -> Option<usize> {
     (0..sizes.len()).filter(|&i| sizes[i].0 > 0.0).max_by(|&a, &c| sizes[a].1.cmp(&sizes[c].1).then(sizes[a].0.total_cmp(&sizes[c].0)))
 }
 
-/// Takes the picture, on the rayon threads this is called on. None when there is nothing to show.
+/// Takes one whole picture, on the rayon threads this is called on. None when there is nothing to show.
 pub fn take(b: &Board3d, board: &pcb::Board, shot: &Shot) -> Option<Picture> {
-    if b.bounds.is_empty() || shot.width == 0 || shot.height == 0 {
+    if shot.width == 0 || shot.height == 0 {
         return None;
     }
-    let place = Place::new(b, shot.turn);
-    let corners = |b: &solidcraft_viewport::vec::Bounds| [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
-        let pick = |bit: i32, lo: f64, hi: f64| if i & bit == 0 { lo } else { hi };
-        place.point(crate::Vec3::new(pick(1, b.min.x, b.max.x), pick(2, b.min.y, b.max.y), pick(4, b.min.z, b.max.z)))
+    let studio = Studio::new(b, board)?;
+    let (mut rgba, mut tracks) = (vec![], vec![]);
+    studio.take(shot, 0, &|_| true, |mut s| {
+        rgba.append(&mut s.rgba);
+        tracks.append(&mut s.tracks);
+        true
     });
-    let all: Vec<V> = b.pieces.iter().filter(|p| !p.bounds.is_empty()).flat_map(|p| corners(&p.bounds)).collect();
-    let eye = Eye::new(shot, &all);
-    let studio = Studio::new(b, board, &place);
-    let (width, height, rays) = (shot.width, shot.height, shot.rays.max(1).next_power_of_two());
-    let mut spots: Vec<Spot> = (0..width * height).into_par_iter().with_min_len(256).map(|i| {
-        let mut spot = Spot::default();
-        let pixel = i as u32 + 1;
-        // Where surfaces meet nothing evens out the grain, and on metal it is worst, so those
-        // pixels get more rays.
-        let most = rays * 4;
-        let mut dice = Dice { state: pixel.wrapping_mul(0x85EB_CA6B), ray: 0, rays: most };
-        let mut taken = 0;
-        while taken < if spot.edge || spot.metal { most } else { rays } {
-            dice.ray = taken;
-            let (dx, dy) = dice.two(0, pixel);
-            let dir = eye.towards(((i % width) as f32 + dx) / width as f32, ((i / width) as f32 + dy) / width as f32);
-            studio.look(eye.at, dir, &mut dice, pixel, shot.clear, &mut spot);
-            taken += 1;
-            // The bare table is even enough to smooth out from a few rays.
-            if taken == rays / 4 && spot.board == 0.0 {
-                break;
-            }
-        }
-        let k = 1.0 / taken as f32;
-        Spot { colour: spot.colour * k, lit: spot.lit * k, shine: spot.shine * k, normal: spot.normal.unit(), at: spot.at * k, board: spot.board * k, track: spot.track * k, rough: spot.rough * k, seen: spot.seen * k, shadow: spot.shadow * k, ..spot }
-    }).collect();
-    smooth(&mut spots, width, height);
-    let byte = |v: f32| (v * 255.0).round() as u8;
-    let mut rgba = Vec::with_capacity(spots.len() * 4);
-    for s in &spots {
-        let whole = s.colour * s.lit + s.shine;
-        // The table is not in a clear picture, so only the board's rays have colour there.
-        let (c, alpha) = match (shot.clear, s.edge) {
-            (false, false) => (film(whole), 1.0),
-            (false, true) => (s.seen, 1.0),
-            (true, false) => (film(whole) * s.board.round(), if s.board > 0.5 { 1.0 } else { (1.0 - s.lit.0).clamp(0.0, 1.0) * 0.9 }),
-            (true, true) => {
-                let alpha = s.board + s.shadow.max(0.0) * 0.9;
-                (s.seen * (1.0 / alpha.max(1e-3)), alpha.min(1.0))
-            }
-        };
-        rgba.extend([byte(c.0), byte(c.1), byte(c.2), byte(alpha)]);
-    }
-    let chip = chip(b).and_then(|i| {
-        let mut top: Vec<V> = b.pieces.iter().filter(|p| p.what == What::Body(i)).flat_map(|p| corners(&p.bounds)).collect();
-        top.sort_by(|a, b| b.2.total_cmp(&a.2));
-        (!top.is_empty()).then(|| top.iter().fold(V::ZERO, |s, v| s + *v) * (1.0 / top.len() as f32))
-    }).map_or((shot.middle.0 as f32, shot.middle.1 as f32), |p| {
-        let (x, y) = eye.sees(p);
-        (x, y * width as f32 / height as f32)
-    });
-    Some(Picture { width, height, tracks: spots.iter().map(|s| byte(s.track)).collect(), rgba, chip })
+    Some(Picture { width: shot.width, height: shot.height, rgba, tracks, chip: studio.chip(shot) })
 }

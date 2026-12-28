@@ -173,7 +173,7 @@ impl Shell {
         let ctx = ui.ctx().clone();
         let now = self.home.hero.stopped.unwrap_or(ctx.input(|i| i.time));
         let new = self.home.recent.is_empty();
-        let (projects, picked) = self.home_pick(&ctx);
+        let (projects, picked) = self.home_pick(&ctx, area);
         self.home_clock(&ctx, now);
         self.home_scene(&ctx, now, new, projects.get(picked));
 
@@ -196,12 +196,12 @@ impl Shell {
     }
 
     /// The projects in the order of the strip, and the picked one of them.
-    fn home_pick(&mut self, ctx: &egui::Context) -> (Vec<Project>, usize) {
+    fn home_pick(&mut self, ctx: &egui::Context, area: Rect) -> (Vec<Project>, usize) {
         let mut projects = self.home_projects();
         projects.sort_by_key(|p| self.home.pictures.card(&p.path).is_some_and(|c| c.missing.is_some()));
         let at = projects.iter().position(|p| Some(&p.path) == self.home.hero.picked.as_ref()).unwrap_or(0);
         let paths = self.home.recent.clone();
-        self.home.pictures.frame(ctx, &paths, projects.get(at).map(|p| p.path.as_path()));
+        self.home.pictures.frame(ctx, &paths, projects.get(at).map(|p| p.path.as_path()), stage::pixels(area, ctx.pixels_per_point()));
         self.home.forget_temporary();
         (projects, at)
     }
@@ -237,7 +237,7 @@ impl Shell {
     fn home_scene(&mut self, ctx: &egui::Context, now: f64, new: bool, picked: Option<&Project>) {
         let home = &mut self.home;
         let card = picked.and_then(|p| home.pictures.card(&p.path)).filter(|c| c.missing.is_none());
-        let of = if new { Some(Of::New) } else { picked.zip(card.and_then(|c| c.stage)).map(|(p, made)| Of::Project(p.path.clone(), made)) };
+        let of = if new { Some(Of::New) } else { picked.zip(card.and_then(|c| c.big)).map(|(p, big)| Of::Project(p.path.clone(), big)) };
         if let Some(of) = &of {
             home.hero.stages.want(ctx, of, home.pictures.dir());
             if home.hero.stages.get(of).is_none() && home.hero.stages.reading() {
@@ -291,7 +291,7 @@ impl Shell {
     /// Paint one of the scenes over `area`.
     fn home_scene_at(&mut self, ctx: &egui::Context, p: &Painter, area: Rect, scene: usize, now: f64, light: Option<f32>) {
         let home = &mut self.home;
-        let rect = stage::cover(vec2(1600.0, 1000.0), area, vec2(0.75, 0.40));
+        let rect = stage::cover(stage::SHAPE, area, vec2(0.75, 0.40));
         match &home.hero.scenes[scene].0 {
             Scene::Empty => stage::studio(p, area),
             Scene::Quick(path) => {
@@ -523,7 +523,12 @@ impl Shell {
         let (left, bottom) = (page.left(), page.strip - 76.0 + up);
         let row = bottom - BIG;
         let line = row - 20.0 - said.size().y;
-        ui.painter().galley(pos2(left, line - 14.0 - name.size().y), name, TEXT);
+        let top = line - 14.0 - name.size().y;
+        ui.painter().galley(pos2(left, top), name, TEXT);
+        if let Some(making) = self.home_making(p) {
+            let making = fitted(ui, &making, 14.0, wide);
+            ui.painter().galley(pos2(left, top - 10.0 - making.size().y), making, DIM);
+        }
         ui.painter().galley(pos2(left, line), said, QUIET);
         if let Some(e) = &self.home.error {
             error(ui, e, pos2(left, bottom + 6.0), wide);
@@ -544,6 +549,13 @@ impl Shell {
             }
         }
         None
+    }
+
+    /// What to say while a big picture is being made, with `p` picked.
+    fn home_making(&self, p: Option<&Project>) -> Option<String> {
+        let (path, done) = self.home.pictures.progress()?;
+        let of = if p.is_some_and(|p| p.path == path) { "your board".into() } else { path.file_stem()?.to_string_lossy() };
+        Some(format!("Making a picture of {of}{}", done.map_or(String::new(), |d| format!(", {d}%"))))
     }
 
     /// Open the project at `path` with its board or schematic in front.

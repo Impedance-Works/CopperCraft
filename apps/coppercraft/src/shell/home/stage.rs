@@ -2,19 +2,21 @@
 //! the CopperCraft board somebody new sees, and the light that runs out of its chip along the
 //! tracks. Read and prepared on a thread, as that takes a moment.
 
+use super::pictures::Big;
 use egui::{Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use image::{GrayImage, Luma, imageops};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::SystemTime;
 
 /// The board and its tracks. assets/brand/render/home.py makes them.
 const NEW: &[u8] = include_bytes!("../../../assets/home/new.jpg");
 const NEW_LIT: &[u8] = include_bytes!("../../../assets/home/new-lit.png");
 /// How many big pictures stay ready.
-const KEPT: usize = 3;
+const KEPT: usize = 2;
 /// How wide the light on the tracks is worked out.
-const GLOW: u32 = 1200;
+pub(super) const GLOW: u32 = 1200;
+/// The shape of every picture.
+pub(super) const SHAPE: Vec2 = vec2(1600.0, 1000.0);
 /// Where the board is in every picture.
 pub(super) const MIDDLE: Vec2 = vec2(0.62, 0.40);
 /// Seconds from one pulse of light to the next, and the part of them it is on the board.
@@ -25,8 +27,8 @@ pub(super) const LIT: f32 = 0.78;
 #[derive(Clone, PartialEq)]
 pub(super) enum Of {
     New,
-    /// A project's, made at that time.
-    Project(PathBuf, SystemTime),
+    /// A project's: a rough one and the sharp one after it are of one time, but not of one width.
+    Project(PathBuf, Big),
 }
 
 pub(super) struct Stage {
@@ -125,6 +127,11 @@ fn glow(mut lit: GrayImage) -> (ColorImage, Vec2) {
         Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), core.max(bloom))
     };
     (ColorImage::new(size, lit.pixels().zip(bloom.pixels()).map(light).collect()), chip)
+}
+
+/// How many pixels across a picture must be to fill `area` sharply, and the little it moves.
+pub(super) fn pixels(area: Rect, pixels_per_point: f32) -> usize {
+    (cover(SHAPE, area.expand(10.0), Vec2::ZERO).width() * pixels_per_point).ceil() as usize
 }
 
 /// Where a picture `size` large goes to fill `area`, the part at `focus` staying in it.
