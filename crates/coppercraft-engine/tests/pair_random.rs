@@ -1,0 +1,223 @@
+//! Differential pairs over random boards with random stops: what goes through is clean by DRC, joins
+//! what it says it joins, and is taken back whole. A failure prints the seed of its case.
+
+use super::diff_pair::{corner_session, p, routed, session};
+use super::pair_copper::{track, via_at, wrong};
+use coppercraft_engine::Session;
+use coppercraft_model::geom::mm;
+use coppercraft_model::pcb::{Kind, Layer};
+use serde_json::{Value, json};
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn f(&mut self, a: f64, b: f64) -> f64 {
+        ((a + (b - a) * (self.next() % 10_000) as f64 / 10_000.0) * 100.0).round() / 100.0
+    }
+    fn n(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// A board with random GND and CC copper and keepouts, clean before the pair goes on.
+fn random_board(g: &mut Rng, turned: bool) -> Session {
+    let mut s = if turned { corner_session() } else { session() };
+    for _ in 0..6 + g.n(8) {
+        let before = s.project.clone();
+        let (x, y) = (g.f(6.0, 22.5), g.f(1.0, 19.0));
+        match g.n(6) {
+            0 | 1 => via_at(&mut s, [x, y], "GND"),
+            2..=4 => {
+                let (dx, dy) = (g.f(-3.0, 3.0), g.f(-3.0, 3.0));
+                let l = g.n(2) as u8;
+                track(&mut s, l, &[[x, y], [(x + dx).clamp(1.0, 23.0), (y + dy).clamp(1.0, 19.0)]], "GND");
+            }
+            _ => {
+                let l = if g.n(2) == 0 { "all" } else { "top" };
+                s.run("pcb.place.keepout", json!({"board": 0, "a": [mm(x), mm(y)], "b": [mm(x + 0.8), mm(y + 0.8)], "layer": l})).unwrap();
+            }
+        }
+        if !wrong(&s).is_empty() {
+            s.project = before;
+        }
+    }
+    s
+}
+
+fn random_stops(g: &mut Rng, settings: bool) -> Vec<Value> {
+    let mut out = vec![];
+    for _ in 0..1 + g.n(4) {
+        if settings && g.n(3) == 0 {
+            let all = ["corner:45", "corner:arc45", "corner:90", "corner:arc90", "corner:any", "arc_radius:0.5mm", "arc_radius:2mm", "arc_radius:rule", "via_size:0.8mm/0.4mm", "via_size:0.5mm/0.3mm", "width:0.2mm", "width:rule", "gap:0.3mm", "gap:rule", "gather:2mm", "via_spacing:1.2mm", "mode:shove", "mode:walkaround", "mode:hug_push", "mode:stop", "ground_vias:on", "ground_vias:off"];
+            out.push(json!(all[g.n(all.len() as u64) as usize]));
+        }
+        if g.n(6) == 0 {
+            out.push(json!("flip"));
+        }
+        out.push(json!([mm(g.f(1.0, 29.0)), mm(g.f(1.0, 19.0))]));
+        if g.n(3) == 0 {
+            out.push(json!("via"));
+        }
+        if g.n(8) == 0 {
+            out.push(json!("back"));
+        }
+    }
+    if g.n(3) > 0 {
+        out.push(json!("U1"));
+    }
+    out
+}
+
+fn unrouted(s: &Session) -> Vec<String> {
+    coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Unrouted).map(|v| v.message).collect()
+}
+
+fn fuzz(settings: bool, auto: bool, cases: u64, salt: u64) {
+    let threads = 4;
+    let out: Vec<(String, u64)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads).map(|t| sc.spawn(move || {
+            let mut notes: Vec<(String, u64)> = vec![];
+            for k in (0..cases).filter(|k| k % threads == t) {
+                let mut g = Rng(0x9E37_79B9_7F4A_7C15 ^ (k + 1).wrapping_mul(salt));
+                (0..5).for_each(|_| { g.next(); });
+                let turned = g.n(2) == 0;
+                let mut s = random_board(&mut g, turned);
+                let before = s.project.clone();
+                let was_open = unrouted(&s).into_iter().filter(|m| !m.contains("net D")).count();
+                let mode = ["walkaround", "shove", "hug_push", "stop"][g.n(4) as usize];
+                let corner = ["45", "arc45", "90", "arc90", "any"][g.n(5) as usize];
+                let (cmd, v) = if auto {
+                    ("pcb.route.auto_route.pair", json!({"from": "J1", "to": "U1"}))
+                } else {
+                    ("pcb.route.diff_pair", json!({"from": "J1", "to_points": random_stops(&mut g, settings), "mode": mode, "corner": corner, "partial": g.n(4) > 0, "ground_vias": g.n(4) == 0}))
+                };
+                let started = std::time::Instant::now();
+                let r = s.run(cmd, v.clone());
+                let ms = started.elapsed().as_millis() as u64;
+                if ms > 5000 { notes.push((format!("SLOW {ms} ms"), k)); }
+                match r {
+                    Err(e) => {
+                        notes.push(("refused".into(), k));
+                        if s.project != before { notes.push(("FAILED COMMAND CHANGED THE PROJECT".into(), k)); }
+                        let e = e.to_string();
+                        if e.len() < 20 { notes.push((format!("SHORT ERROR {e}"), k)); }
+                    }
+                    Ok(r) => {
+                        let w = wrong(&s);
+                        notes.push(("ok".into(), k));
+                        if !w.is_empty() {
+                            let kinds: Vec<String> = w.iter().map(|(a, b)| format!("{a}x{}", b.len())).collect();
+                            eprintln!("WRONG {k} {kinds:?} {v} first {:?}", w.values().next().unwrap()[0]);
+                            notes.push(("WRONG COPPER".into(), k));
+                        }
+                        let done = auto || r["finished"] == json!(true);
+                        if done { notes.push(("finished".into(), k)); }
+                        if done && !(routed(&s, "D+") && routed(&s, "D-")) { notes.push(("FINISHED BUT OPEN".into(), k)); eprintln!("OPEN {k} {v}"); }
+                        if !done && routed(&s, "D+") && routed(&s, "D-") { notes.push(("routed, not said".into(), k)); }
+                        if !auto && r["reached"] == json!(true) && !done && v["to_points"].as_array().unwrap().last() == Some(&json!("U1")) { notes.push(("REACHED U1 NOT FINISHED".into(), k)); eprintln!("REACHED {k} {v}"); }
+                        let open = unrouted(&s).into_iter().filter(|m| !m.contains("net D")).count();
+                        if open > was_open { notes.push(("OTHER NET OPENED".into(), k)); eprintln!("OPENED {k} {v}"); }
+                        if s.project.boards[0].components != before.boards[0].components { notes.push(("PART MOVED".into(), k)); }
+                        if !r["moved"].as_array().is_none_or(Vec::is_empty) { notes.push(("pushed".into(), k)); }
+                        if s.project.boards[0] == before.boards[0] { notes.push(("nothing changed".into(), k)); if r["ids"].as_array().is_none_or(|i| !i.is_empty()) { notes.push(("IDS OF NOTHING".into(), k)); } continue; }
+                        s.run("edit.undo", json!({})).unwrap();
+                        if s.project.boards[0] != before.boards[0] { notes.push(("UNDO NOT EXACT".into(), k)); }
+                    }
+                }
+            }
+            notes
+        })).collect();
+        hs.into_iter().flat_map(|h| h.join().expect("a case panicked")).collect()
+    });
+    let mut sum = std::collections::BTreeMap::<String, Vec<u64>>::new();
+    out.into_iter().for_each(|(a, k)| sum.entry(a).or_default().push(k));
+    for (a, k) in &sum {
+        eprintln!("FUZZ settings {settings} auto {auto}: {a}: {} {:?}", k.len(), &k[..k.len().min(8)]);
+    }
+    let bad: Vec<&String> = sum.keys().filter(|a| a.chars().take(5).all(|c| !c.is_lowercase())).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn random_pairs_with_the_same_settings_throughout() {
+    fuzz(false, false, 400, 0x1234_5677);
+}
+
+#[test]
+fn random_pairs_with_settings_changed_on_the_way() {
+    fuzz(true, false, 400, 0x7654_3211);
+}
+
+#[test]
+fn random_auto_pairs() {
+    fuzz(false, true, 200, 0x0BAD_CAFF);
+}
+
+/// The app's session against the command, with the cursor wandering between clicks.
+#[test]
+fn random_steering_gives_the_commands_copper() {
+    use coppercraft_engine::commands::pcb_pair::Steering;
+    use coppercraft_route::{InteractivePair, PairStart, SteerOptions};
+    let (mut same, mut differ, mut refused, mut empty) = (0, vec![], vec![], 0);
+    for k in 0..500u64 {
+        let mut g = Rng(0xA5A5_1234_9876_0001 ^ (k + 1).wrapping_mul(0x51_7CC1_B727_2203));
+        (0..5).for_each(|_| { g.next(); });
+        let turned = g.n(2) == 0;
+        let mut s = random_board(&mut g, turned);
+        let mode = ["walkaround", "shove", "hug_push", "stop"][g.n(4) as usize];
+        let corner = ["45", "arc45", "90", "arc90", "any"][g.n(5) as usize];
+        let opts = SteerOptions { mode: serde_json::from_value(json!(mode)).unwrap(), corner: serde_json::from_value(json!(corner)).unwrap(), ..Default::default() };
+        let b = &s.project.boards[0];
+        let mut r = Steering::new(InteractivePair::start(b, &PairStart::At(p(4.0, 9.75)), None, opts).unwrap());
+        for _ in 0..1 + g.n(5) {
+            for _ in 0..g.n(4) {
+                r.show(p(g.f(1.0, 29.0), g.f(1.0, 19.0)));
+            }
+            match g.n(8) {
+                0 => r.flip(),
+                1 => { r.back(); }
+                2 => { let _ = r.change_layer(Layer::Copper(g.n(2) as u8)); }
+                3 => { let _ = r.set(["corner:arc45", "corner:90", "width:0.2mm", "gap:0.3mm", "mode:shove", "via_size:0.8mm/0.4mm", "arc_radius:2mm"][g.n(7) as usize]); }
+                _ => { r.click(p(g.f(1.0, 29.0), g.f(1.0, 19.0))); }
+            }
+        }
+        let shown = r.pair().placed();
+        if shown.is_empty() {
+            empty += 1;
+            continue;
+        }
+        let kinds = |b: &coppercraft_model::pcb::Board| { let mut v: Vec<String> = b.items.iter().map(|i| format!("{:?} {:?}", i.net, i.kind)).collect(); v.sort(); v };
+        let extent = |b: &coppercraft_model::pcb::Board| {
+            let mut v = std::collections::BTreeMap::<String, i64>::new();
+            for i in &b.items {
+                match &i.kind {
+                    Kind::Track { layer, a, b, width } => *v.entry(format!("{:?} {layer:?} {width}", i.net)).or_default() += (a.distance(*b) / 100.0).round() as i64,
+                    k => *v.entry(format!("{:?} {k:?}", i.net)).or_default() += 1,
+                }
+            }
+            v
+        };
+        let mut want = (*s.project.boards[0]).clone();
+        let mut ids = (1_000_000..).map(coppercraft_model::Id);
+        shown.apply(&mut want, &mut ids);
+        let v = json!({"board": 0, "from": [mm(4.0), mm(9.75)], "mode": mode, "corner": corner, "partial": true, "to_points": r.stops()});
+        match s.run("pcb.route.diff_pair", v.clone()) {
+            Err(e) => { eprintln!("STEER {k} refused {e} {v}"); refused.push(k); }
+            Ok(_) if kinds(&s.project.boards[0]) == kinds(&want) => same += 1,
+            // The board joins two tracks in one line into one: the same copper.
+            Ok(_) if extent(&s.project.boards[0]) == extent(&want) => same += 1,
+            Ok(_) => {
+                let (a, b) = (kinds(&s.project.boards[0]), kinds(&want));
+                eprintln!("STEER {k} differs {v}\n  only the command: {:#?}\n  only the screen: {:#?}", a.iter().filter(|x| !b.contains(x)).collect::<Vec<_>>(), b.iter().filter(|x| !a.contains(x)).collect::<Vec<_>>());
+                differ.push(k);
+            }
+        }
+    }
+    eprintln!("STEER same {same} empty {empty} differ {differ:?} refused {refused:?}");
+    assert!(differ.is_empty() && refused.is_empty());
+}

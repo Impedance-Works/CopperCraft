@@ -7,7 +7,7 @@ use coppercraft_model::pcb::{Component, Edge, Footprint, Item, Kind, Layer, Net,
 use coppercraft_model::rules::RuleSet;
 use serde_json::{Value, json};
 
-fn p(x: f64, y: f64) -> Point {
+pub(crate) fn p(x: f64, y: f64) -> Point {
     pt(mm(x), mm(y))
 }
 
@@ -34,7 +34,7 @@ fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads: &[(&str, 
 /// A 30 x 20 mm board: a USB-C-like J1 on the left (CC, D+, D-, GND at 0.5 mm pitch facing right)
 /// and U1 on the right (GND, D+, D-, GND facing left), with a GND pad in between. Rules for
 /// 0.5 mm pitch: 0.15 mm clearance, pair at 10 mil wide with a 0.15 mm gap.
-fn session() -> Session {
+pub(crate) fn session() -> Session {
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let b = &mut s.project.boards[0];
@@ -52,7 +52,7 @@ fn session() -> Session {
 
 /// As [`session`], with U1 above the right half of the board, its pads facing down: the pair
 /// turns a corner, so the outside track is longer.
-fn corner_session() -> Session {
+pub(crate) fn corner_session() -> Session {
     let mut s = session();
     s.project.boards[0].components.retain(|c| c.designator != "U1");
     let col = |nets: [&'static str; 4]| -> Vec<(&'static str, Point, &'static str)> { ["1", "2", "3", "4"].iter().zip(nets).enumerate().map(|(i, (n, net))| (*n, p(-0.75 + 0.5 * i as f64, -2.0), net)).collect() };
@@ -72,7 +72,7 @@ fn track_widths(s: &Session) -> Vec<i64> {
     s.project.boards[0].items.iter().filter_map(|i| if let Kind::Track { width, .. } = i.kind { Some(width) } else { None }).collect()
 }
 
-fn routed(s: &Session, n: &str) -> bool {
+pub(crate) fn routed(s: &Session, n: &str) -> bool {
     let b = &s.project.boards[0];
     !coppercraft_drc::check(b).iter().any(|v| v.kind == coppercraft_drc::Kind::Unrouted && v.message.contains(&format!("net {n}:")))
 }

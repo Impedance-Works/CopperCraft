@@ -64,6 +64,8 @@ mod npth_copper;
 mod open_nets_export;
 mod overwrite_keeps;
 mod pair_boards;
+mod pair_copper;
+mod pair_random;
 mod panel_rules;
 mod part_create_warnings;
 mod part_items;
