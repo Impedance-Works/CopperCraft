@@ -8,7 +8,7 @@ mod raster;
 
 use common::*;
 use coppercraft_kicad::project::import_project;
-use coppercraft_kicad::save::{Saved, save_into};
+use coppercraft_kicad::save::{Saved, Unwritten, save_into};
 use coppercraft_kicad::sexpr::Doc;
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, PadShape};
@@ -199,7 +199,10 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
             assert!(s.changed.is_empty() && s.unwritten.is_empty(), "{name}: {:?} {:?}", s.changed, s.unwritten);
         }
         // A zone we read as lines is drawn anew when they change, and then leaves its KiCad group.
-        if WRITTEN.contains(what) && s.unwritten.iter().any(|u| u.object != "unions") {
+        // A net tie, and a part that only the board says not to fit, are known by the footprint: the
+        // sheets do not say it when that is gone or has another name.
+        let unsaid = |u: &Unwritten| matches!(*what, "every other part deleted" | "part fields") && u.file.ends_with(".kicad_sch") && (u.what == "the KiCad file has another kind" || u.what.starts_with("it is not fitted here"));
+        if WRITTEN.contains(what) && s.unwritten.iter().any(|u| u.object != "unions" && !unsaid(u)) {
             t.broken.push(format!("{name}: {what}"));
         }
         t.unwritten += s.unwritten.len();
