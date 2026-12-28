@@ -119,7 +119,7 @@ impl LayerMap {
         }
         let edge_free = b.outline.is_empty() && b.cutouts.iter().all(|c| c.is_empty());
         let kept = kept_of(b);
-                LayerMap { copper, total, edge_free, kept, imported: false }
+        LayerMap { copper, total, edge_free, kept, imported: false }
     }
 
     /// The KiCad names of all copper layers including padding inner layers, top to bottom, with
