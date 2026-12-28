@@ -5,16 +5,40 @@ mod common;
 mod raster;
 
 use common::*;
+use coppercraft_kicad::sexpr::Node;
 use coppercraft_kicad::project::import_project;
 use coppercraft_model::geom::{Point, Polygon, Rect, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer, RuleKind};
 use coppercraft_shapes::Place;
 use raster::{Raster, differences, layers, raster};
+use std::collections::HashMap;
 use std::path::Path;
 
+/// How many times wider than high KiCad sets the letters of each text in an outline font. Our texts
+/// have a height and no width, so ours are not wider for it.
+fn wide_texts(n: &Node, out: &mut HashMap<String, f64>) {
+    let text = match n.head() {
+        Some("gr_text") => n.arg(0),
+        Some("fp_text" | "property") => n.arg(1),
+        _ => None,
+    };
+    let size = n.find("effects").and_then(|e| e.find("font")).filter(|f| f.find("face").is_some()).and_then(|f| f.find("size"));
+    let num = |s: &Node, i| s.arg(i).and_then(|v| v.parse::<f64>().ok());
+    if let (Some(text), Some(Some(high)), Some(Some(wide))) = (text, size.map(|s| num(s, 0)), size.map(|s| num(s, 1))) {
+        for line in text.split('\n') {
+            let most = out.entry(line.to_string()).or_insert(1.0);
+            *most = most.max(wide / high);
+        }
+    }
+    if let Node::List(all) = n {
+        all.iter().for_each(|c| wide_texts(c, out));
+    }
+}
+
 /// The boxes of the texts on each layer that is plotted, with room for KiCad's letters, whose shapes
-/// and widths are not ours. Where texts stand has a test of its own.
-fn texts(board: &Board) -> Vec<(Layer, Polygon)> {
+/// and widths are not ours, and for those `wide_texts` finds, what KiCad's size adds along the text.
+/// Where texts stand has a test of its own.
+fn texts(board: &Board, wide: &HashMap<String, f64>) -> Vec<(Layer, Polygon)> {
     let free = board.items.iter().map(|i| (&**i, Place::FREE));
     let parts = board.components.iter().flat_map(|c| c.footprint.items.iter().map(move |i| (i, Place::of(c))));
     free.chain(parts).filter_map(|(i, place)| {
@@ -22,7 +46,8 @@ fn texts(board: &Board) -> Vec<(Layer, Polygon)> {
         let layer = if place.mirror() { t.layer.other_side(board.flip()) } else { t.layer };
         let t = place.text(t);
         let w = coppercraft_model::stroke_font::width(&t.text, t.height);
-        let (x0, x1) = (-t.height - w / 2, w + w / 2 + t.height);
+        let more = (w as f64 * (wide.get(&t.text).unwrap_or(&1.0) - 1.0)) as i64;
+        let (x0, x1) = (-t.height - w / 2 - more, w + w / 2 + t.height + more);
         let side = if t.mirror { -1 } else { 1 };
         let ring = [(x0, -t.height), (x1, -t.height), (x1, 2 * t.height), (x0, 2 * t.height)];
         Some((layer, Polygon::new(ring.iter().map(|(x, y)| t.at + pt(side * x, *y).rotated(t.angle)).collect())))
@@ -150,7 +175,9 @@ fn plotted_apart(cli: &Path, board: &Path, dir: &Path) -> Vec<Apart> {
             *width = (*width).max(100_000);
         }
     }
-    let letters = texts(&imported.project.boards[0]);
+    let mut wide = HashMap::new();
+    wide_texts(&coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(board).unwrap()).unwrap(), &mut wide);
+    let letters = texts(&imported.project.boards[0], &wide);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
         out.push(Apart { what: format!("{what} of {}", drilled.len()), n, some, at: vec![] });
@@ -181,6 +208,18 @@ fn plotted_apart(cli: &Path, board: &Path, dir: &Path) -> Vec<Apart> {
         out.push(Apart { what: what.clone(), n: at.len(), some: some.join("; "), at });
     }
     out
+}
+
+/// A clear line cuts what was drawn before it, also an area, and nothing drawn after it.
+#[test]
+fn pictures_of_plots_are_painted_in_the_order_of_the_file() {
+    let square = |x: i64| format!("G36*\nX{x}Y0D02*\nG01*\nX{}Y0D01*\nX{}Y1000000D01*\nX{x}Y1000000D01*\nX{x}Y0D01*\nG37*\n", x + 1_000_000, x + 1_000_000);
+    let text = format!("%FSLAX46Y46*%\n%MOMM*%\n%TF.FileFunction,Legend,Top*%\n%ADD10C,0.200000*%\n{}%LPC*%\nD10*\nX500000Y0D02*\nG01*\nX500000Y1000000D01*\nX2500000Y1000000D01*\n%LPD*%\n{}M02*\n", square(0), square(2_000_000));
+    let layer = coppercraft_gerber::read::read_text("t.gto", &text);
+    let picture = raster(&layer, Rect { min: pt(0, 0), max: pt(3_000_000, 1_000_000) }, PIXEL);
+    let dark = |x: i64, y: i64| picture.bits[(y / PIXEL) as usize * picture.width + (x / PIXEL) as usize];
+    assert!(dark(200_000, 500_000) && !dark(500_000, 500_000), "the line cuts the area before it");
+    assert!(dark(2_500_000, 980_000), "and not the area after it");
 }
 
 #[test]
@@ -397,6 +436,8 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
         text("gr_text", "F.Mask", "", "20 20", 1), text("gr_text", "B.Mask", "(justify mirror)", "20 20 30", 2), text("gr_text", "F.Cu", "(justify left bottom)", "20 40 90", 3),
         part("F.Cu", "50 20 37", 4, text("fp_text user", "F.Mask", "", "1 2 37", 5)), part("B.Cu", "50 40 90", 6, text("fp_text user", "B.Mask", "(justify mirror)", "1 2 90", 7)),
         part("B.Cu", "80 20 0", 8, text("fp_text user", "B.Cu", "(justify mirror)", "0 0 0", 9)),
+        // Silk, where we set our own letters: much wider than high, so KiCad's end far past them.
+        text("gr_text", "F.SilkS", "(justify left bottom)", "20 60", 10).replace("(size 3 3)", "(size 2 6)"),
     ].concat();
     let dir = temp_dir("letters");
     let file = dir.join("letters.kicad_pcb");
@@ -408,7 +449,7 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
     assert!(import_project(&file).unwrap().warnings.iter().any(|w| w.contains("shapes KiCad stored")));
     let apart = plotted_apart(&cli, &file, &dir);
     std::fs::remove_dir_all(&dir).ok();
-    for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom"] {
+    for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom", "Legend Top"] {
         let a = apart.iter().find(|a| a.what == layer).unwrap_or_else(|| panic!("no {layer}"));
         assert_eq!(a.n, 0, "{layer}: {}", a.some);
     }
