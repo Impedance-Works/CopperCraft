@@ -94,7 +94,7 @@ impl Place {
     /// Give a library file the full paths that 0.2.2 wrote, and take its copies away.
     fn as_022(&self, dir: &str) {
         let file = self.at(dir).join("t.cclib");
-        let old = std::fs::read_to_string(&file).unwrap().replace("\"models/", &format!("\"{}/", self.at("steps").display()));
+        let old = std::fs::read_to_string(&file).unwrap().replace("\"models/", &format!("\"{}/", self.at("steps").display().to_string().replace('\\', "\\\\")));
         std::fs::write(file, old).unwrap();
         std::fs::remove_dir_all(self.at(dir).join("models")).unwrap();
     }
@@ -183,7 +183,7 @@ fn files_of_one_name_and_files_that_cannot_be_read_are_kept_apart() {
     at.part(&mut s, "BOX-2", "far");
     std::fs::write(at.at("far/lid.step"), "not a model").unwrap();
     run(&mut s, "part.save", json!({"part": "BOX-2"}));
-    let lid = at.at("far/lid.step").to_string_lossy().into_owned();
+    let lid = at.at("far").join("lid.step").to_string_lossy().into_owned();
     let mut all = vec![lid.as_str(), "models/box-2.step", "models/box.step", "models/lid.step"];
     all.sort_unstable();
     at.named("proj/t.cclib", &all);
