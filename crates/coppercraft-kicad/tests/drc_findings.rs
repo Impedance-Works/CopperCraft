@@ -225,3 +225,20 @@ fn a_copper_shape_on_the_board_keeps_its_net() {
     let back = coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pcb")).unwrap();
     assert_eq!(back.project.boards[0].items.iter().filter(|i| i.net.is_some()).count(), 2);
 }
+
+/// KiCad names a net without a label after one of its pins, and calls any other name on the board
+/// a difference from the schematic.
+#[test]
+fn a_net_without_a_label_has_kicads_name_on_the_board() {
+    let netted = |it: pcb::Item| pcb::Item { net: Some(NetId(0)), ..it };
+    let wired = netted(item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0))));
+    let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![wired])], vec![]);
+    // The board's own spelling of the name, in other capitals.
+    p.boards[0].nets = vec![Net { name: "NETR1_2".into() }];
+    let parts = [resistor("R1", "1k", pt(mm(20.0), mm(20.0)), "uid-R1"), resistor("R2", "1k", pt(mm(50.0), mm(20.0)), "uid-R2")];
+    let mut items: Vec<sch::Item> = parts.into_iter().enumerate().map(|(i, c)| sch_item(10 + i as u64, c)).collect();
+    items.push(wire(20, pt(mm(25.08), mm(20.0)), pt(mm(44.92), mm(20.0))));
+    p.sheets = vec![Sheet { name: "demo".into(), items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into()];
+    let (text, _) = checked(&p, "autonets");
+    assert!(text.contains("Net-(R1-Pad2)") && !text.contains("NETR1_2"), "{text}");
+}
