@@ -41,7 +41,7 @@ pub fn field(l: &LabelPlace, symbol: &Placement) -> Field {
 
 /// The names and texts of a written symbol's fields, without those its footprint has of its own.
 pub(crate) fn of_symbol(symbol: &Node) -> Vec<(String, String)> {
-    let own = |name: &&str| !matches!(*name, "Reference" | "Value" | "Footprint");
+    let own = |name: &&str| !matches!(*name, "Reference" | "Footprint");
     symbol.find_all("property").filter_map(|p| Some((p.arg(0).filter(own)?.to_string(), p.arg(1)?.to_string()))).collect()
 }
 

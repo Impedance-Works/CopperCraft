@@ -250,8 +250,11 @@ fn a_footprint_has_the_fields_of_its_symbol() {
     symbol.params.push(coppercraft_model::Param { name: "Datasheet".into(), value: "r.pdf".into() });
     let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0)))])], vec![]);
     p.sheets = vec![Sheet { name: "demo".into(), items: vec![sch_item(10, symbol).into()], ..Default::default() }.into()];
+    // The board's part says another value than the schematic's.
+    p.boards[0].components[0].params = vec![coppercraft_model::Param { name: "Comment".into(), value: "R1".into() }].into();
     let (text, found) = checked(&p, "symbolfields");
-    for field in ["(property \"Tolerance\" \"1%\"", "(property \"Datasheet\" \"r.pdf\"", "(property \"Description\" \"Resistor\""] {
+    assert!(!found.iter().any(|t| t == "footprint_symbol_mismatch"), "{found:?}");
+    for field in ["(property \"Value\" \"1k\"", "(property \"Tolerance\" \"1%\"", "(property \"Datasheet\" \"r.pdf\"", "(property \"Description\" \"Resistor\""] {
         assert_eq!(text.matches(field).count(), 1, "{field} in {text}");
     }
     assert!(!found.iter().any(|t| t == "footprint_symbol_field_mismatch"), "{found:?}");
