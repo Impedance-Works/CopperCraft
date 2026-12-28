@@ -32,7 +32,7 @@ pub mod world;
 pub use area::Areas;
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
-pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
+pub use hispeed::{GroupNet, LengthGroup, length_groups, pair_apart, within_pair};
 pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
 pub use cut_off::{CutOff, cut_off};

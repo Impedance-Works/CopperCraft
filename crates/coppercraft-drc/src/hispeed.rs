@@ -224,11 +224,20 @@ impl Run {
     }
 }
 
+/// How much of each of a pair's two tracks (positive, negative) runs further from the other than
+/// `max_gap` gives for the layer, nm: what the uncoupled length limit counts. Layers without a gap
+/// are left out.
+pub fn pair_apart(pos: &[coppercraft_model::Shared<Item>], neg: &[coppercraft_model::Shared<Item>], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> [Coord; 2] {
+    let (p, n) = (item_runs(pos.iter().map(|i| &**i)), item_runs(neg.iter().map(|i| &**i)));
+    [(&p, &n), (&n, &p)].map(|(mine, other)| mine.iter().filter_map(|r| max_gap(r.layer).map(|g| r.len - r.coupled(other, g as f64).0)).sum::<f64>().round() as Coord)
+}
+
 fn runs(items: &length::NetItems, net: NetId) -> Vec<Run> {
+    item_runs(items.pieces(net).iter().copied())
+}
+
+fn item_runs<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<Run> {
     items
-        .pieces(net)
-        .iter()
-        .copied()
         .filter_map(|i| match &i.kind {
             pcb::Kind::Track { layer, a, b, width } => Some(Run { id: i.id, layer: *layer, a: *a, b: *b, arc: None, width: *width, len: ((b.x - a.x) as f64).hypot((b.y - a.y) as f64) }),
             pcb::Kind::Arc { layer, arc, width } => Some(Run { id: i.id, layer: *layer, a: arc.centre, b: arc.centre, arc: Some(*arc), width: *width, len: arc.radius as f64 * arc.sweep.abs().to_radians() }),
