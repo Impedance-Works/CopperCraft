@@ -48,15 +48,18 @@ fn pieces<'a>(s: &Sheets<'a>, on: &[usize]) -> HashMap<String, (Vec<Piece<'a>>, 
     out
 }
 
+/// The objects that have each id, in the order of the file.
+type Held<'a> = HashMap<String, Vec<Ref<'a>>>;
+
 /// The objects of a sheet file and the cells of its tables, with their ids, and all that have each id.
-pub(super) fn named_nodes(root: Ref<'_>) -> (Vec<(Ref<'_>, String)>, HashMap<String, Vec<Ref<'_>>>) {
+pub(super) fn named_nodes(root: Ref<'_>) -> (Vec<(Ref<'_>, String)>, Held<'_>) {
     let id = |n: Ref<'_>| n.value("uuid").or_else(|| n.find("polyline").filter(|_| n.head() == "rule_area")?.value("uuid")).map(|id| id.into_owned());
     let mut nodes = vec![];
     for n in root.lists() {
         if n.head() == "table" { nodes.extend(n.find("cells").into_iter().flat_map(|c| c.find_all("table_cell"))) } else { nodes.push(n) }
     }
     let nodes: Vec<(Ref, String)> = nodes.into_iter().filter_map(|n| Some((n, id(n)?))).collect();
-    let mut held: HashMap<String, Vec<Ref>> = HashMap::new();
+    let mut held = Held::new();
     nodes.iter().for_each(|(n, id)| held.entry(id.clone()).or_default().push(*n));
     (nodes, held)
 }

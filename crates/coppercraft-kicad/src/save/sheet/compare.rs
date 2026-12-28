@@ -242,8 +242,11 @@ fn settings(was: Option<&Sheet>, now: &Sheet, file: &Sheet, r: &mut Report) {
     }
 }
 
+/// A part in one use of its sheet: the path, its KiCad id and its place among those of that id.
+type Place<'a> = (&'a str, (String, usize));
+
 /// What the parts are called in each use of the sheets.
-fn called(all: &[Use]) -> BTreeMap<(&str, (String, usize)), &(String, u32)> {
+fn called(all: &[Use]) -> BTreeMap<Place<'_>, &(String, u32)> {
     all.iter().flat_map(|u| {
         let parts: BTreeMap<Key, _> = u.parts.iter().map(|(k, v)| (k.clone(), v)).collect();
         ranked(parts.into_iter()).map(|(k, v)| ((u.path.as_str(), k), v))

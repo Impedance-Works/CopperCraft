@@ -22,8 +22,13 @@ pub(super) fn sheet_twins(was: &Project, now: &Project) -> Vec<Option<usize>> {
         let mine: HashSet<Key> = keys(s).collect();
         w.items.is_empty() || keys(w).any(|k| mine.contains(&k))
     };
-    let same: [&dyn Fn(&Sheet, &Sheet) -> bool; 3] = [&|s, w| s.id == w.id && s.file == w.file, &|s, w| s.file == w.file, &|s, w| s.id == w.id && shares(s, w)];
-    for same in same {
+    // The surest first.
+    for step in 0..3 {
+        let same = |s: &Sheet, w: &Sheet| match step {
+            0 => s.id == w.id && s.file == w.file,
+            1 => s.file == w.file,
+            _ => s.id == w.id && shares(s, w),
+        };
         for (s, twin) in now.sheets.iter().zip(&mut out).filter(|t| t.1.is_none()) {
             *twin = left.iter().position(|&i| same(s, &was.sheets[i])).map(|at| left.remove(at));
         }
