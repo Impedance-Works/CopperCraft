@@ -5,7 +5,7 @@
 //! code that draws it need not know. Where there can be only one window
 //! ([`possible`] is false, also in a headless run) nothing can leave.
 
-use egui::{Context, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
+use egui::{Context, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
 
 /// The place of something that is in its own window.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -125,7 +125,7 @@ pub fn in_main(ctx: &Context, opening: bool) {
     let pass = pass(ctx);
     ctx.data_mut(|d| d.insert_temp(Id::unique("popout_in_main"), pass));
     if opening && ctx.input(|i| i.raw.viewports.iter().any(|(id, v)| *id != ViewportId::ROOT && v.focused == Some(true))) {
-        super::doc_windows::bring_up(ctx, ViewportId::ROOT);
+        bring_up(ctx, ViewportId::ROOT);
     }
 }
 
@@ -143,7 +143,14 @@ pub fn keep(ctx: &Context, id: Id, out: Option<Out>) {
     });
 }
 
-#[cfg(test)]
+/// Put a window in front, from the dock or taskbar if need be.
+pub fn bring_up(ctx: &Context, window: ViewportId) {
+    ctx.send_viewport_cmd_to(window, ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd_to(window, ViewportCommand::Focus);
+    ctx.request_repaint_of(window);
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
 pub mod fake {
     //! Stand-ins for the system's windows: each viewport is drawn at once, without a real window.
 
@@ -235,10 +242,9 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Shell, dialog};
+    use super::super::popup as dialog;
     use super::*;
     use egui::Event;
-    use serde_json::json;
 
     /// One pass of a test dialog called "Rules".
     fn dialog(ctx: &Context, open: &mut bool, events: Vec<Event>) -> (Vec<(String, Rect)>, Vec<fake::Seen>) {
@@ -358,50 +364,5 @@ mod tests {
         frame(vec![]);
         assert_eq!(shown.last(), Some(&true), "Esc in its window closes it");
         assert!(!shown[..shown.len() - 1].contains(&true));
-    }
-
-    /// Design Rules open, in the main window or its own: the board under it pans, zooms and selects.
-    #[test]
-    fn the_board_works_while_design_rules_is_open() {
-        for out in [false, true] {
-            let ctx = fake::context();
-            let mut shell = Shell::new(&ctx, None);
-            shell.engine("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "100mm"]})).expect("a board");
-            shell.engine("pcb.place.fill", json!({"layer": "Top Layer", "a": ["2mm", "2mm"], "b": ["58mm", "98mm"]})).expect("a fill");
-            shell.rebuild_docs();
-            shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
-            shell.open_rules_editor(0);
-            let frame = |shell: &mut Shell, events| {
-                fake::pass(&ctx, events, |ui| {
-                    shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked));
-                    shell.rules_editor(ui.ctx());
-                })
-            };
-            for _ in 0..200 {
-                frame(&mut shell, vec![]);
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            let id = Id::unique(("popup", "pcb_rules_editor"));
-            if out {
-                keep(&ctx, id, Some(Out::over(&ctx, fake::MAIN.shrink(200.0))));
-            }
-            assert_eq!(frame(&mut shell, vec![]).1.len(), usize::from(out));
-            let free = super::super::docking::uncovered().unwrap();
-            // The window is 800 tall in the middle of 1000: the (tall, narrow) board shows under it.
-            let on = if out { free.center() } else { egui::pos2(free.center().x, 930.0) };
-            let (zoom, centre) = (shell.docs[shell.active].zoom, shell.docs[shell.active].centre);
-            for events in fake::click(on) {
-                frame(&mut shell, events);
-            }
-            assert!(!shell.session.selection.is_empty(), "out {out}: a click selects");
-            use egui::PointerButton::Secondary;
-            for events in [vec![fake::button(on, Secondary, true)], vec![Event::PointerMoved(on + vec2(60.0, 0.0))], vec![fake::button(on + vec2(60.0, 0.0), Secondary, false)]] {
-                frame(&mut shell, events);
-            }
-            assert_ne!(shell.docs[shell.active].centre, centre, "out {out}: a right drag pans");
-            let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 5.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad, modifiers: Default::default() };
-            frame(&mut shell, vec![Event::PointerMoved(on), wheel]);
-            assert_ne!(shell.docs[shell.active].zoom, zoom, "out {out}: the wheel zooms");
-        }
     }
 }

@@ -150,6 +150,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 |---|---|
 | `apps/coppercraft` | Desktop app |
 | `apps/coppercraft-cli` | Command line |
+| `coppercraft-ui` | Controls and looks the app's windows and panels share: popups, rows, icons |
 | `coppercraft-view` | Sheets and boards drawn with egui, and what is under the pointer |
 | `coppercraft-engine` | The session: every change is an undoable command |
 | `coppercraft-engine-core` | What a command is written against: the session, its history and the command type |

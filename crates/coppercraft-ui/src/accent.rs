@@ -13,8 +13,6 @@ const SOFT_LIGHT: Color32 = Color32::from_rgb(0xFA, 0xE3, 0xD2);
 const LINK_DARK: Color32 = Color32::from_rgb(0xF5, 0xA3, 0x66);
 const LINK_LIGHT: Color32 = Color32::from_rgb(0x9D, 0x4A, 0x10);
 
-pub use crate::view::DRAWN_BLUE;
-
 /// The tokens of `dark` with copper orange in place of the blue accent.
 pub fn tokens(dark: bool) -> Tokens {
     let accent = if dark { DARK } else { LIGHT };
