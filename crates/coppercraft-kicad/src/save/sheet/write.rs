@@ -122,8 +122,12 @@ pub(super) fn file(s: &mut Sheets, file: &Path, on: &[usize], old: Option<&str>)
     if let Some(&k) = on.iter().find(|&&k| twin(k).is_none_or(|t| *t != w.s.now.sheets[k].params)) {
         object::title(&mut e, root, twin(k).map_or(&[][..], |t| t), &w.s.now.sheets[k].params);
     }
-    if let Some(l) = root.find("lib_symbols") {
-        w.symbols.iter().for_each(|n| e.append(l, n));
+    match root.find("lib_symbols") {
+        Some(l) => w.symbols.iter().for_each(|n| e.append(l, n)),
+        None if w.symbols.is_empty() => {}
+        None => if let Some(before) = ["title_block", "paper", "uuid"].iter().find_map(|h| root.find(h)) {
+            e.insert_after(before, &node("lib_symbols").children(w.symbols.iter().cloned()));
+        },
     }
     // What is new goes after the last object of the sheet.
     const END: [&str; 4] = ["sheet_instances", "symbol_instances", "embedded_fonts", "embedded_files"];
