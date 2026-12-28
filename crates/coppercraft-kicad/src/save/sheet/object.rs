@@ -10,6 +10,7 @@ use crate::symbols::justify_str;
 use coppercraft_model::contact::port_ends;
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{FrameAlign, Item, Kind, Port, Text, TextFrame};
+use coppercraft_model::sch_look::TEXT_H;
 use std::collections::HashSet;
 
 /// A thing as it was read, and as it is now.
@@ -65,14 +66,39 @@ pub(super) fn text<'a>(e: &mut Edits<'a>, n: Ref<'a>, pieces: &[Piece], pg: Page
             _ => one(e, n, was, now, pg, ids),
         },
         _ => {
-            let by: HashSet<Option<(i64, i64)>> = pieces.iter().map(|(was, now)| match (&was.kind, &now.as_ref()?.kind) {
-                (Kind::Text(a), Kind::Text(b)) => Some(step(pg, a.at, b.at)),
-                _ => None,
-            }).collect();
-            if let [Some(by)] = by.into_iter().collect::<Vec<_>>()[..] { shift(e, n, by) }
+            lines(e, n, pieces, pg);
             true
         }
     }
+}
+
+/// A text that reads upwards, whose lines are each a thing here: lines that were taken out, and a move of
+/// all that are left.
+fn lines<'a>(e: &mut Edits<'a>, n: Ref<'a>, pieces: &[Piece], pg: Page) {
+    let moves: HashSet<Option<(i64, i64)>> = pieces.iter().filter_map(|(was, now)| Some(match (&was.kind, &(*now)?.kind) {
+        (Kind::Text(a), Kind::Text(b)) => Some(step(pg, a.at, b.at)),
+        _ => None,
+    })).collect();
+    let mut by = if let [Some(by)] = moves.into_iter().collect::<Vec<_>>()[..] { by } else { (0, 0) };
+    let (said, at) = (n.word(0), n.find("at").map(|a| pg.ours((a.nm(0).unwrap_or(0), a.nm(1).unwrap_or(0)))));
+    let mut left: Vec<&str> = said.trim_end_matches('\n').split('\n').collect();
+    let full: Vec<usize> = (0..left.len()).filter(|&i| !left[i].trim().is_empty()).collect();
+    if let (Some(at), Some((Item { kind: Kind::Text(first), .. }, _)), Some(old)) = (at, pieces.first(), n.arg(0))
+        && full.len() == pieces.len() && pieces.iter().any(|p| p.1.is_none())
+    {
+        // An empty line in its place keeps the others in theirs, and the text ends at the last one.
+        full.iter().zip(pieces).filter(|(_, p)| p.1.is_none()).for_each(|(&i, _)| left[i] = "");
+        let count = left.len() as i64;
+        while left.last().is_some_and(|l| l.trim().is_empty()) { left.pop(); }
+        e.replace(old, &Node::Str(left.join("\n")));
+        // How far the first line is above the place of the text, which goes with the number of lines.
+        let pitch = if first.size > 0 { first.size } else { TEXT_H } * 3 / 2;
+        let above = (first.at - at).rotated(-first.angle).y + pitch * full[0] as i64;
+        let off = Point { x: 0, y: above - above * (left.len() as i64 - 1) / (count - 1).max(1) }.rotated(first.angle);
+        let more = step(pg, at, at + off);
+        by = (by.0 + more.0, by.1 + more.1);
+    }
+    shift(e, n, by);
 }
 
 fn frame_look(f: &TextFrame) -> Node {
