@@ -4,7 +4,7 @@ use super::Unwritten;
 use super::board::{Key, key, net_of, same_edge};
 use super::item::Log;
 use coppercraft_model::geom::{Arc, Point, Polygon};
-use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, Text};
+use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -289,7 +289,12 @@ impl Items<'_> {
                         self.net(i, one, (name(i), within), r);
                     }
                     many if many.len() < uuids.len() => r.say(name(i), "is only partly in the KiCad file"),
-                    many => many.iter().for_each(|m| self.net(i, m, (name(i), within), r)),
+                    many => {
+                        if !in_pieces(i, many) {
+                            r.say(name(i), "one of the objects it is in the KiCad file is not as it is here");
+                        }
+                        many.iter().for_each(|m| self.net(i, m, (name(i), within), r));
+                    }
                 }
                 continue;
             }
@@ -335,6 +340,34 @@ impl Items<'_> {
             r.nets.push(format!("{name} is on {} here and on {} in the KiCad file", of(&a), of(&b)));
         }
     }
+}
+
+/// Whether `made` is all that one thing of ours is drawn as, where KiCad has no such object: the lines
+/// and the text of a dimension, copper on every layer, and the halves of a copper circle.
+fn in_pieces(it: &Item, made: &[&Item]) -> bool {
+    let layer = |i: &Item| match &i.kind {
+        Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } => Some(*layer),
+        _ => None,
+    };
+    let kinds = match &it.kind {
+        Kind::Dimension(d) => d.shapes(),
+        _ if layer(it) == Some(Layer::MultiLayer) => {
+            let mut layers: Vec<Layer> = made.iter().filter_map(|m| layer(m)).collect();
+            layers.sort_unstable();
+            layers.dedup();
+            layers.into_iter().map(|l| crate::pcb::on_layer(it, l).kind).collect()
+        }
+        k => vec![k.clone()],
+    };
+    let whole: Vec<Kind> = kinds.into_iter().flat_map(|k| match k {
+        Kind::Arc { layer, arc, width } if arc.is_circle() && !made.iter().any(|m| matches!(&m.kind, Kind::Arc { arc, .. } if arc.is_circle())) => {
+            [0.0, 180.0].map(|on| Kind::Arc { layer, arc: Arc { start: arc.start + on, sweep: 180.0, ..arc }, width }).to_vec()
+        }
+        k => vec![k],
+    }).collect();
+    let mut left = made.to_vec();
+    let found = |k: &Kind| left.iter().position(|m| super::shift::alike(k, &m.kind) || differences(k, &m.kind).is_empty()).map(|at| left.swap_remove(at)).is_some();
+    whole.len() == made.len() && whole.iter().all(found)
 }
 
 fn params(p: &[Param]) -> BTreeMap<&str, &str> {

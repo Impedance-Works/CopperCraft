@@ -265,7 +265,7 @@ fn on_copper(lm: &LayerMap, layer: Layer) -> bool {
 }
 
 /// `it`, drawn copper, on `to` instead.
-fn on_layer(it: &Item, to: Layer) -> Item {
+pub(crate) fn on_layer(it: &Item, to: Layer) -> Item {
     let mut it = it.clone();
     if let Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } = &mut it.kind {
         *layer = to;

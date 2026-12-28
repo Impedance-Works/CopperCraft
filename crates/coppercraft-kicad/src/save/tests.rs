@@ -7,7 +7,10 @@ use super::{DAMAGE, Hurt, save_into};
 use crate::project::import_project;
 use crate::sexpr::{Doc, Ref};
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::Kind;
+use coppercraft_model::Project;
+use coppercraft_model::dimension::{DimKind, Dimension};
+use coppercraft_model::geom::Arc;
+use coppercraft_model::pcb::{Item, Kind, Layer};
 use small::uid;
 use std::ops::Range;
 
@@ -145,13 +148,18 @@ fn part_damage() -> Vec<(&'static str, Hurt)> {
 
 /// What the save says, when a text is moved in `src` and the writer also does `damage`.
 fn said(src: &str, damage: Option<Hurt>) -> Result<Vec<String>, String> {
+    said_after(src, &|p| for item in &mut p.boards[0].items {
+        if let Kind::Text(t) = &mut item.kind { t.at = t.at + pt(1_000_000, 0) }
+    }, damage)
+}
+
+/// What the save says after `edit`, when the writer also does `damage`.
+fn said_after(src: &str, edit: &dyn Fn(&mut Project), damage: Option<Hurt>) -> Result<Vec<String>, String> {
     let dir = std::env::temp_dir().join(format!("coppercraft-kicad-damage-{}-{:?}", std::process::id(), std::thread::current().id()));
     let from = small::project(&dir);
     std::fs::write(from.with_extension("kicad_pcb"), src).unwrap();
     let mut i = import_project(&from).unwrap();
-    for item in &mut i.project.boards[0].items {
-        if let Kind::Text(t) = &mut item.kind { t.at = t.at + pt(1_000_000, 0) }
-    }
+    edit(&mut i.project);
     let hurt = damage.map(|f| -> Hurt { Box::new(move |t| { let new = f(t); assert!(new != t, "no damage done"); new }) });
     DAMAGE.with(|d| *d.borrow_mut() = hurt);
     let r = save_into(&i.project, &from, &i.read, &dir.join("out"));
@@ -182,4 +190,44 @@ fn the_priority_of_the_only_zone() {
 fn a_part_that_is_fitted_only_here() {
     let s = said(&rich(), Some(swap(R1, "(attr smd)", "(attr smd dnp)"))).unwrap();
     assert!(s.contains(&"R1: it is fitted here, and not in the KiCad file: clear Do not populate on its symbol in KiCad too".to_string()), "{s:?}");
+}
+
+/// Every object of the board whose text has `mark` in it.
+fn marked(text: &str, mark: &str) -> Vec<Range<usize>> {
+    Doc::parse(text).unwrap().root().lists().filter(|l| l.raw().contains(mark)).map(|l| l.range()).collect()
+}
+
+/// A new thing that is several objects in KiCad: each of them has to be there, and as it is here.
+#[test]
+fn every_piece_of_a_new_thing_is_looked_at() {
+    let dimension = || {
+        let mut d = Dimension::new(DimKind::Linear, Layer::TopOverlay, vec![pt(2_000_000, 2_000_000), pt(22_000_000, 2_000_000)]);
+        (d.line_width, d.offset) = (123_000, 3_000_000);
+        Kind::Dimension(d)
+    };
+    let track = || Kind::Track { layer: Layer::MultiLayer, a: pt(2_000_000, 1_000_000), b: pt(8_000_000, 1_000_000), width: 123_000 };
+    let circle = || Kind::Arc { layer: Layer::Copper(1), arc: Arc { centre: pt(26_000_000, 3_000_000), radius: 1_000_000, start: 0.0, sweep: 360.0 }, width: 123_000 };
+    // Four copper layers, for a thing on every layer to be more than two.
+    let src = small::board().replacen("\t\t(2 \"B.Cu\" signal)\n", "\t\t(4 \"In1.Cu\" signal)\n\t\t(6 \"In2.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n", 1);
+    let things: [(&str, &dyn Fn() -> Kind, usize); 3] = [("dimension", &dimension, 3), ("track on every layer", &track, 4), ("circle", &circle, 2)];
+    for (name, kind, least) in things {
+        let edit = |p: &mut Project| {
+            let id = p.new_id();
+            p.boards[0].items.push(Item { id, origin: None, net: None, kind: kind() }.into());
+        };
+        const MARK: &str = "(width 0.123)";
+        assert_eq!(said_after(&src, &edit, Some(Box::new(move |t| {
+            let n = marked(t, MARK).len();
+            assert!(n >= least, "{name}: {n} objects");
+            format!("{t}\n")
+        }))), Ok(vec![]), "{name}");
+        for (what, with) in [("only partly", ""), ("not as it is here", "(width 0.223)")] {
+            let s = said_after(&src, &edit, Some(Box::new(move |t| {
+                let r = marked(t, MARK).swap_remove(1);
+                let piece = if with.is_empty() { String::new() } else { t[r.clone()].replace(MARK, with) };
+                format!("{}{piece}{}", &t[..r.start], &t[r.end..])
+            }))).unwrap();
+            assert!(s.iter().any(|s| s.contains(what)), "{name}, {what}: {s:?}");
+        }
+    }
 }

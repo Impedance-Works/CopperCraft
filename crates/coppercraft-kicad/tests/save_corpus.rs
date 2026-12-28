@@ -158,6 +158,8 @@ struct Tally {
     plotted: usize,
     /// Layers that KiCad plots from the saved file as we do not plot them from the design.
     unlike: usize,
+    /// Profiles that are unlike on a board with a text on Edge.Cuts.
+    known: usize,
     /// Edits that are to be written in full and were not.
     broken: Vec<String>,
     log: String,
@@ -179,10 +181,18 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
     let from = copy_of(cli, b);
     let mut t = Tally::default();
     let name = b.file_stem().unwrap().to_string_lossy().into_owned();
-    let was = match import_project(&from) {
+    let mut was = match import_project(&from) {
         Err(e) if e.contains("has no copper layers") => return None,
         r => r.unwrap(),
     };
+    // KiCad draws letters again with the fonts of this computer, and we take the shapes in the file:
+    // saved by KiCad here, the file has the same ones.
+    if was.warnings.iter().any(|w| w.contains("shapes KiCad stored")) {
+        let o = run(cli, &["pcb", "upgrade", "--force", from.with_extension("kicad_pcb").to_str().unwrap()]);
+        assert!(o.status.success(), "{}", out_text(&o));
+        was = import_project(&from).unwrap();
+    }
+    let cut_text = was.warnings.iter().any(|w| w.contains("text on Edge.Cuts is left out"));
     for (what, change) in CHANGES.iter().filter(|c| c.0.contains(only)) {
         let mut p = was.project.clone();
         change(&mut p);
@@ -212,8 +222,10 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
             let plots = temp_dir("plots");
             t.plotted += 1;
             for a in plot::plotted_apart(cli, &dir.join(b.file_name().unwrap()), Some(&p.boards[0]), &plots).iter().filter(|a| a.n > 0) {
-                t.unlike += 1;
-                writeln!(t.log, "    PLOT {}: {} {}", a.what, a.n, a.some).unwrap();
+                // KiCad plots a text on Edge.Cuts, which the import leaves out and says so.
+                let known = cut_text && a.what == "Profile Both";
+                *(if known { &mut t.known } else { &mut t.unlike }) += 1;
+                writeln!(t.log, "    PLOT{} {}: {} {}", if known { " (text on Edge.Cuts)" } else { "" }, a.what, a.n, a.some).unwrap();
             }
             std::fs::remove_dir_all(plots).unwrap();
         }
@@ -243,7 +255,7 @@ fn edits_of_the_corpus_are_written() {
     });
     let all = all.into_inner().unwrap();
     let sum = |f: fn(&Tally) -> usize| all.iter().flatten().map(f).sum::<usize>();
-    eprintln!("{} boards, {} skipped as undrawn; {} saves, {} refused, {} things not written; {} saves plotted, {} layers unlike", all.len(), all.iter().filter(|t| t.is_none()).count(), sum(|t| t.saves), sum(|t| t.refused), sum(|t| t.unwritten), sum(|t| t.plotted), sum(|t| t.unlike));
+    eprintln!("{} boards, {} skipped as undrawn; {} saves, {} refused, {} things not written; {} saves plotted, {} layers unlike, and {} profiles with a text on Edge.Cuts", all.len(), all.iter().filter(|t| t.is_none()).count(), sum(|t| t.saves), sum(|t| t.refused), sum(|t| t.unwritten), sum(|t| t.plotted), sum(|t| t.unlike), sum(|t| t.known));
     let broken: Vec<&String> = all.iter().flatten().flat_map(|t| &t.broken).collect();
     assert!(broken.is_empty(), "not written in full: {broken:?}");
 }
