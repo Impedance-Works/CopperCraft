@@ -10,7 +10,7 @@ mod merge;
 mod part;
 mod shift;
 
-use crate::project::{Age, BOARD, VARIANT, files as project_files, import_with};
+use crate::project::{Age, BOARD, Given, VARIANT, files as project_files, import_with};
 use crate::sexpr::Doc;
 use crate::util::read_text;
 use compare::Report;
@@ -48,7 +48,7 @@ pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, 
     let dir = files::target(&root, dir)?;
     // Read once: the text that is changed has to be the one the reference is made from.
     let text = if pcb.exists() { Some(read_text(&pcb)?) } else { None };
-    let was = import_with(source, text.as_deref())?;
+    let was = import_with(source, Given { board: text.as_deref(), ..Given::default() })?;
     let (mut out, mut log) = (Saved::default(), Log::default());
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let boards = (was.project.boards.first(), project.boards.first());
@@ -63,7 +63,7 @@ pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, 
         }
     }
     let again = match &new {
-        Some(text) => Some(import_with(source, Some(text)).map_err(|e| format!("nothing was written: the changed KiCad files could not be read again; please report this: {e}"))?),
+        Some(text) => Some(import_with(source, Given { board: Some(text), ..Given::default() }).map_err(|e| format!("nothing was written: the changed KiCad files could not be read again; please report this: {e}"))?),
         None => None,
     };
     let again = again.as_ref().unwrap_or(&was);

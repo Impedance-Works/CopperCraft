@@ -35,6 +35,7 @@ use coppercraft_model::{Origin, Project};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What an import made, and what to tell the user about it.
 #[derive(Debug, Default)]
@@ -50,10 +51,26 @@ pub struct Imported {
     pub(crate) files: Vec<PathBuf>,
     /// KiCad's own names of the board's nets, by their place in its list.
     pub(crate) net_names: Vec<String>,
+    /// The file each sheet of the project is from. Two sheets can be from one.
+    pub(crate) sheets: Vec<SheetText>,
+}
+
+/// A sheet file as it was read.
+#[derive(Debug, Clone)]
+pub(crate) struct SheetText {
+    pub path: PathBuf,
+    pub text: Arc<str>,
+}
+
+/// Texts to read in the place of files on the disk: the board's, and those of sheets by full path.
+#[derive(Default)]
+pub(crate) struct Given<'a> {
+    pub board: Option<&'a str>,
+    pub sheets: HashMap<PathBuf, String>,
 }
 
 pub(crate) use board::VARIANT;
-pub(crate) use sheets::plain;
+pub(crate) use sheets::{SCHEMATIC, plain};
 
 /// Where each object came from: its KiCad file and uuid, and a number for each of the pieces it is here.
 struct Origins {
@@ -242,11 +259,11 @@ fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
 /// Open the KiCad project at `path` (a `.kicad_pro`, `.kicad_pcb` or `.kicad_sch`, or a folder with
 /// one project).
 pub fn import_project(path: &Path) -> Result<Imported, String> {
-    import_with(path, None)
+    import_with(path, Given::default())
 }
 
-/// [`import_project`], with `given` as the text of its board file when there is one.
-pub(crate) fn import_with(path: &Path, given: Option<&str>) -> Result<Imported, String> {
+/// [`import_project`], where the files in `given` have the text there.
+pub(crate) fn import_with(path: &Path, given: Given) -> Result<Imported, String> {
     let (pcb, pro, dru) = files(path)?;
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut out = Imported { project: Project::new(&name), ..Default::default() };
@@ -289,7 +306,7 @@ pub(crate) fn import_with(path: &Path, given: Option<&str>) -> Result<Imported, 
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if pcb.exists() {
         go_on(&format!("Reading {file}"), 0, 0)?;
-        let (root, age) = match given {
+        let (root, age) = match given.board {
             Some(text) => tree(text, &file, &BOARD)?,
             None => tree(&read_text(&pcb)?, &file, &BOARD)?,
         };
@@ -311,8 +328,8 @@ pub(crate) fn import_with(path: &Path, given: Option<&str>) -> Result<Imported, 
         }
     } else {
         go_on("Reading the schematic", 0, 0)?;
-        let read = schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
-        out.files.extend(read);
+        schematic::import(&dir, &name, &sheets, given.sheets, &settings, &mut out)?;
+        out.files.extend(out.sheets.iter().map(|s| s.path.clone()));
     }
     drawing_sheet(&dir, &settings, &mut out);
     go_on("Reading the 3D models", 0, 0)?;
