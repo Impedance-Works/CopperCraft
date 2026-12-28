@@ -296,8 +296,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
-    v.extend(pcb_route::all());
-    v.extend(pcb_pair::all());
+    v.extend(pcb_route::all().into_iter().chain(pcb_pair::all()));
     v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(drc_report::all());
