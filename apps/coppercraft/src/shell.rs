@@ -71,12 +71,18 @@ mod props;
 mod route_props;
 mod tool_rows;
 mod soon;
+mod unbuilt;
+mod fonts;
+mod marks;
 #[cfg(test)]
 mod dead_buttons;
 #[cfg(test)]
 mod release_view;
 pub(crate) mod dialog;
 mod popout;
+#[cfg(test)]
+mod popout_tests;
+pub(crate) mod popup;
 mod net_pick;
 mod panel_fields;
 mod panel_parts;

@@ -1,9 +1,9 @@
 //! A list row of a side panel: its indent, fold arrow, picture and name, then a dim note and, in
 //! the Projects panel, the check and git marks at the right edge.
 
-use super::eco::view::bold;
+use super::fonts::bold;
 use super::icons;
-use super::panels::project_marks::{Check, Git, Mark};
+use super::marks::{Check, Git, Mark};
 use egui::{Align, Color32, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 

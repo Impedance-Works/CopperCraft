@@ -2,7 +2,7 @@
 //! row is [`super::panel_rows::Row`]; the bigger header, boxes and folds of Properties are in
 //! [`super::prop_rows`].
 
-use super::eco::view::bold;
+use super::fonts::bold;
 use super::panel_rows::{NOTE, ROW, TEXT, line_text};
 use super::{prop_rows, soon};
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
