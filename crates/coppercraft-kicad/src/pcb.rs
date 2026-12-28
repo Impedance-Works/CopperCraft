@@ -3,6 +3,7 @@
 use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
 use crate::slit::bridged;
+use crate::netcopper;
 use crate::tidy;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
@@ -300,10 +301,15 @@ pub fn footprint_items(
     let mut has_hole = false;
     let items = drawn(lm, items);
     let open = if lm.tidy() { tidy::open_courtyard(&items) } else { Default::default() };
+    let joined = if lm.tidy() { netcopper::of_pads(&items) } else { vec![None; items.len()] };
     for (i, it) in items.iter().enumerate() {
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
         let drawn_on = |l: Layer| if open.contains(&i) { lm.name(l, fl).replace("CrtYd", "Fab") } else { lm.name(l, fl) };
+        if let Some(Item { kind: Kind::Pad(pad), net, .. }) = joined[i].map(|p| &items[p]) {
+            out.extend(pad_shape_of(lm, frame, nets, it, pad, *net, &s));
+            continue;
+        }
         match &it.kind {
             Kind::Track { layer, a, b, width } => out.push(line_node("fp", &|p| frame.pt(p), [*a, *b], *width, &drawn_on(*layer), &s)),
             Kind::Arc { layer, arc, width } => out.push(arc_node("fp", &|p| frame.pt(p), arc, *width, &drawn_on(*layer), &s)),
@@ -357,6 +363,39 @@ pub fn footprint_items(
         }
     }
     (out, has_hole)
+}
+
+/// The drawn copper `it` as a further shape of `pad`, with the pad's number and net: copper only,
+/// no mask opening or paste, as a drawing has none. Its anchor is a dot inside `pad`.
+fn pad_shape_of(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, it: &Item, pad: &Pad, net: Option<NetId>, seed: &str) -> Option<Node> {
+    let (x, y) = frame.pt(pad.at);
+    let at = |p: Point| {
+        let (px, py) = frame.pt(p);
+        // Whole nanometres, as the difference of two is not.
+        (((px - x) * 1e6).round() / 1e6, ((py - y) * 1e6).round() / 1e6)
+    };
+    let (layer, shape) = match &it.kind {
+        Kind::Track { layer, a, b, width } => (*layer, node("gr_line").child(xyn("start", at(*a))).child(xyn("end", at(*b))).child(node("width").num(mm(*width)))),
+        Kind::Arc { layer, arc, width } => {
+            let [a, m, e] = tx(arc);
+            (*layer, node("gr_arc").child(xyn("start", at(a))).child(xyn("mid", at(m))).child(xyn("end", at(e))).child(node("width").num(mm(*width))))
+        }
+        Kind::Fill { layer, a, b, angle } => (*layer, filled(&fill_corners(*a, *b, *angle).map(at))),
+        Kind::Region { layer, polygon, .. } => (*layer, filled(&bridged(polygon).iter().map(|&p| at(p)).collect::<Vec<_>>())),
+        _ => return None,
+    };
+    let dot = mm(pad.size.x.min(pad.size.y) / 2);
+    let mut n = node("pad").str(&pad.name).atom("smd").atom("custom").child(at_angle(x, y, frame.angle(0.0))).child(node("size").num(dot).num(dot));
+    n = n.child(node("layers").str(&lm.name(layer, frame.flip)));
+    if let Some((id, name)) = nets.and_then(|n| n.id(pad.net.or(net))) {
+        n = n.child(node("net").int(id).str(&name));
+    }
+    let options = node("options").child(node("clearance").atom("outline")).child(node("anchor").atom("circle"));
+    Some(n.child(options).child(node("primitives").child(shape)).child(node("uuid").str(&uuid(seed))))
+}
+
+fn filled(points: &[(f64, f64)]) -> Node {
+    node("gr_poly").child(pts(points)).child(node("width").num(0.0)).child(node("fill").atom("yes"))
 }
 
 pub(crate) fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: bool) -> Node {

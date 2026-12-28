@@ -181,3 +181,30 @@ fn an_arcs_ends_are_the_very_points_its_neighbours_end_on() {
     // The two outer tracks' far ends are the only loose ones.
     assert!(!found.iter().any(|t| t == "unconnected_items") && found.iter().filter(|t| *t == "track_dangling").count() <= 2, "{found:?}");
 }
+
+/// Copper drawn in a footprint has no net in KiCad, which calls it a short where it meets a pad.
+#[test]
+fn copper_drawn_onto_a_pad_is_part_of_that_pad() {
+    let netted = |it: pcb::Item, net| pcb::Item { net, ..it };
+    let fill = |a: Point, b: Point| item(0, pcb::Kind::Fill { layer: Layer::Copper(0), a, b, angle: 0.0 });
+    let one = netted(item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0))), Some(NetId(0)));
+    let two = netted(item(0, pcb::Kind::Pad(Pad { name: "2".into(), at: pt(mm(4.0), 0), ..pad(Layer::Copper(0), 1.0) })), Some(NetId(1)));
+    // A patch beside pad 1 with a track on to it, a patch from pad 1 to pad 2 on the other side,
+    // and a mark that meets neither.
+    let patch = fill(pt(mm(0.4), mm(-0.3)), pt(mm(1.2), mm(0.3)));
+    let tail = line(Layer::Copper(0), pt(mm(1.2), 0), pt(mm(2.0), 0));
+    let mark = fill(pt(mm(-3.0), mm(2.0)), pt(mm(-2.0), mm(3.0)));
+    let items = vec![one.clone(), two.clone(), patch, tail, mark];
+    let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), items)], vec![]);
+    p.boards[0].nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+    let (text, found) = checked(&p, "padcopper");
+    assert_eq!(text.matches("smd custom").count(), 2, "{text}");
+    assert_eq!(text.matches("(fp_poly").count(), 1, "{text}");
+    assert!(!found.iter().any(|t| t == "clearance" || t == "shorting_items" || t == "solder_mask_bridge"), "{found:?}");
+
+    // Copper between pads of two numbers is left as drawn.
+    let bridge = fill(pt(0, mm(-0.1)), pt(mm(4.0), mm(0.1)));
+    let p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![one, two, bridge])], vec![]);
+    let (text, _) = checked(&p, "padbridge");
+    assert!(!text.contains("smd custom"), "{text}");
+}

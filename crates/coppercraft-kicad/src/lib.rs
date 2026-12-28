@@ -18,6 +18,7 @@ mod labels;
 pub use labels::kicad_names;
 mod layers;
 pub mod models;
+mod netcopper;
 mod netdiff;
 mod pcb;
 mod pro;
