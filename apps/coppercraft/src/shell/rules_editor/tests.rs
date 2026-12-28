@@ -322,6 +322,9 @@ fn changing_a_via_width_leaves_the_common_and_other_widths() {
     let mut rule = Rule::new(RuleKind::PolygonConnect, "Apart", 1);
     for (key, v) in [
         ("CONNECTSTYLE", "Relief"),
+        // Direct, so that their rows leave the vias' room in the window.
+        ("THPAD.CONNECTSTYLE", "Direct"),
+        ("SMDPAD.CONNECTSTYLE", "Direct"),
         ("RELIEFCONDUCTORWIDTH", "4mil"),
         ("THPAD.RELIEFCONDUCTORWIDTH", "8mil"),
         ("SMDPAD.RELIEFCONDUCTORWIDTH", "12mil"),
