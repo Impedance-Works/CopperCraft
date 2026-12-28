@@ -19,6 +19,12 @@ use std::collections::{HashMap, HashSet};
 /// What to do about a sheet the project was opened without.
 pub(super) const PUT_BACK: &str = "put the file back beside the project (from git or a backup) and open the project again (project.open), or, if the sheet is not wanted any more, take its line out of the .ccprj file and open it again";
 
+/// The warning for sheets whose files were missing when the project was opened: none when every sheet is open.
+pub(super) fn missing_sheets(s: &Session) -> Option<String> {
+    let absent = s.sheets_not_opened();
+    (!absent.is_empty()).then(|| format!("this project was opened without {}, whose file was missing, so its parts and connections are left out here: {PUT_BACK}", absent.join(", ")))
+}
+
 /// What a change does, in the order the change order lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
