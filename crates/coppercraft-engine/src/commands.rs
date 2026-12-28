@@ -200,6 +200,7 @@ pub mod stackup;
 pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
+mod stack_moves;
 mod board_edit;
 pub mod polygon_vertex;
 pub mod pad_array;

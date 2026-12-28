@@ -71,6 +71,7 @@ mod part_params;
 mod part_text;
 mod pin_pad_case;
 mod pin_table;
+mod plane_stack;
 mod project_files;
 mod project_lib;
 mod props_leftovers;

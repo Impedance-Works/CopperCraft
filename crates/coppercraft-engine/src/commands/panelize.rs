@@ -7,6 +7,7 @@
 //! `templates/panels/*.ccpanel`, each with the page it was read from.
 
 use super::check::outline_ring;
+use super::stack_moves::{Moves, carry};
 use super::{Len, P, parse_len};
 use crate::{Command, Error, Session, params};
 use coppercraft_model::geom::{Coord, Point, Rect, mm, pt, ring_contains, to_mm};
@@ -608,9 +609,8 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let pb = &mut s.project.boards[pi];
         pb.items.retain(|i| !is_auto(i));
         // The board's stack as it is now; copper added by hand on the panel's bottom stays there.
-        if pb.stack.copper_count() != child.stack.copper_count() {
-            super::stackup::renumber(pb, child.stack.copper_count().max(2))?;
-        }
+        let moves = Moves::onto(pb, &child.stack);
+        carry(pb, &moves, |b, blocked| super::stackup_apply::refusal(b, moves.count(), blocked))?;
         (pb.stack, pb.stackup) = (child.stack.clone(), child.stackup.clone());
         pb.items.extend(items.into_iter().map(Into::into));
         (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
