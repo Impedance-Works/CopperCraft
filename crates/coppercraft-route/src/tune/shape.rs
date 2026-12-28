@@ -146,7 +146,7 @@ impl Frame {
         (x * self.d.0 + y * self.d.1, y * self.d.0 - x * self.d.1)
     }
 
-    fn world(&self, (x, y): P) -> Point {
+    pub fn world(&self, (x, y): P) -> Point {
         pt(self.o.x + (self.d.0 * x - self.d.1 * y).round() as Coord, self.o.y + (self.d.1 * x + self.d.0 * y).round() as Coord)
     }
 }
@@ -189,21 +189,24 @@ pub(super) struct Place<'a> {
 }
 
 /// The measures a pattern's bumps share.
+#[derive(Clone, Copy)]
 pub(super) struct Pattern {
     pub style: Style,
     /// Leg to leg, centre to centre.
     pub u: f64,
     /// The most a bump stands out.
     pub amp: f64,
-    w: f64,
+    pub w: f64,
     /// Centre to centre of a pair; 0 for a single track.
-    d: f64,
+    pub d: f64,
+    /// Accordion bumps go to both sides in turn.
+    pub both: bool,
 }
 
 impl Pattern {
     pub fn new(opts: &TuneOptions, w: f64, d: f64) -> Pattern {
         let u = (opts.spacing.map_or(3.0 * w, |g| g as f64) + w + d).round();
-        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d }
+        Pattern { style: opts.style, u, amp: opts.amplitude.map_or(opts.style.default_amplitude(w), |a| a as f64), w, d, both: false }
     }
 
     /// The corner radius for a bump `h` high, or how far 45 degrees cuts back each side. An
@@ -227,16 +230,25 @@ impl Pattern {
     /// two quarter arcs of radius `r` in each leg gets sloping legs instead.
     fn outline(&self, b: Bumps, r: f64) -> Vec<P> {
         let (h, u) = (b.h, self.u);
-        let lean = if b.bend.corners == Corners::Rounded && h < 2.0 * r {
-            let cos = 1.0 - h / (2.0 * r);
-            r * (cos.acos() / 2.0).tan() * cos
-        } else {
-            0.0
+        // A leg at `x` from one height to the other.
+        let leg = |x: f64, from: f64, to: f64| {
+            let h = (to - from).abs();
+            let lean = if b.bend.corners == Corners::Rounded && h < 2.0 * r {
+                let cos = 1.0 - h / (2.0 * r);
+                r * (cos.acos() / 2.0).tan() * cos
+            } else {
+                0.0
+            };
+            [(x - lean, from), (x + lean, to)]
         };
-        let bump = |x: f64, y: f64| [(x - lean, 0.0), (x + lean, h), (y - lean, h), (y + lean, 0.0)];
+        let bump = |x: f64, y: f64| [leg(x, 0.0, h), leg(y, h, 0.0)].concat();
         match self.style {
+            Style::Accordion if self.both => {
+                let height = |i: usize| if i == 0 || i > b.k { 0.0 } else if i % 2 == 1 { h } else { -h };
+                (0..=b.k).flat_map(|i| leg(i as f64 * u, height(i), height(i + 1))).collect()
+            }
             Style::Accordion => (0..b.k).flat_map(|i| bump(2.0 * i as f64 * u, (2 * i + 1) as f64 * u)).collect(),
-            Style::Trombone => bump(0.0, b.run).to_vec(),
+            Style::Trombone => bump(0.0, b.run),
             Style::Sawtooth => std::iter::once((0.0, 0.0)).chain((0..b.k).flat_map(|i| [((2 * i + 1) as f64 * u, h), ((2 * i + 2) as f64 * u, 0.0)])).collect(),
         }
     }
@@ -257,6 +269,21 @@ impl Pattern {
     pub fn gain(&self, b: Bumps) -> f64 {
         let added = |off| self.draw(b, 1.0, off).map_or(0.0, |v| v.iter().map(Stroke::length).sum::<f64>() - b.run - 2.0 * self.u);
         added(self.d / 2.0).max(added(-self.d / 2.0))
+    }
+
+    /// How much track `k` bumps take of `span`.
+    pub fn run(&self, k: usize, span: f64) -> f64 {
+        if self.both { k as f64 * self.u } else { self.style.run(k, self.u, span) }
+    }
+
+    /// How many bumps fit in `span`.
+    pub fn fit(&self, span: f64) -> usize {
+        if span < self.u { 0 } else if self.both { (span / self.u).floor() as usize } else { self.style.fit(span, self.u) }
+    }
+
+    /// How far before its first leg a pattern leaves the straight track.
+    pub fn inset(&self, bend: Bend, h: f64) -> f64 {
+        self.size(bend, h) + if bend.corners == Corners::Rounded { 0.0 } else { self.d / 2.0 }
     }
 
     /// How many bumps of full height add `need`, up to `most`.

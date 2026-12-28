@@ -409,6 +409,13 @@ A project imported by an older version keeps the pin's own name: import it again
    (skew tuning), give a track of the shorter net and `"match_to"` its partner. This is what the app's Route >
    Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew Tuning do with
    the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
+   The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
+   `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
+   `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
+   `target`, `match_to` or `target_from: "rules"`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it along its
+   track). A change with no room is refused and changes nothing. `pcb.tuning.delete {"id": 40}` puts the straight track
+   back; `pcb.tuning.convert {"id": 40}` leaves plain tracks. Do not move, cut, delete or reroute one of its tracks on its
+   own: the copper stays as you left it, but the pattern becomes plain tracks (`tuning_patterns` in that result says so).
    A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    `pcb.place.via` without `net` takes the net of the copper it lands on; where it touches two or more nets it

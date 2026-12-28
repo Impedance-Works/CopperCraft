@@ -99,6 +99,7 @@ mod symbol_editor;
 mod tune_corners;
 mod tune_interactive;
 mod tune_joints;
+mod tuning_patterns;
 mod turn_symbols;
 mod undo_rounds;
 mod update_links;

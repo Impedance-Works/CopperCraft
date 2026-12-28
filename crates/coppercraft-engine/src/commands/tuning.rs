@@ -1,0 +1,365 @@
+//! Length tuning patterns after they were placed: list them, change their settings, delete them,
+//! or turn them into plain tracks. `pcb.route.tune_length` and importing an Altium board make them.
+
+use super::nettools::board_ref;
+use super::pcb_route::{repour_crossed, rule_target};
+use super::{Len, P, board_mut};
+use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::pcb::{self, Kind};
+use coppercraft_model::tuning::{TargetFrom, Tuning, TuningCorners, TuningSettings, TuningStyle};
+use coppercraft_model::{Id, Project, Shared};
+use coppercraft_route::pattern::{self, Applied, Redraw};
+use coppercraft_route::{TuneOptions, Tuned};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&TUNING_LIST, &TUNING_SET, &TUNING_DELETE, &TUNING_CONVERT]
+}
+
+/// The patterns `ids` name, each by its own id or by one of its tracks; the selection when none.
+fn named(s: &Session, board: usize, ids: &[u64]) -> Result<Vec<Id>> {
+    let b = board_ref(s, board)?;
+    let picked: Vec<u64> = if ids.is_empty() { s.selection.iter().filter_map(|x| if let Sel::Board { board: k, id } = x { (*k == board).then_some(*id) } else { None }).collect() } else { ids.to_vec() };
+    let mut out: Vec<Id> = vec![];
+    for i in picked {
+        match b.tuning(Id(i)).or_else(|| b.tuning_of(Id(i))) {
+            Some(t) if out.contains(&t.id) => {}
+            Some(t) => out.push(t.id),
+            None if ids.is_empty() => {}
+            None => return Err(Error::Refused(format!("{i} is not a length tuning pattern or a track of one (pcb.tuning.list has them; pcb.route.tune_length makes one)"))),
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::Refused("give the `id` of a length tuning pattern (pcb.tuning.list has them), or select one".into()));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct Pick {
+    #[serde(default)]
+    board: usize,
+    id: Option<u64>,
+    #[serde(default)]
+    ids: Vec<u64>,
+}
+
+impl Pick {
+    fn patterns(&self, s: &Session) -> Result<Vec<Id>> {
+        named(s, self.board, &self.ids.iter().copied().chain(self.id).collect::<Vec<_>>())
+    }
+}
+
+/// Put the bumps of tuned nets on the board, repour what they cross and keep them as patterns:
+/// several nets tuned together (a pair) share one. The result for each net.
+pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: &TuneOptions, from: TargetFrom) -> Result<Vec<Value>> {
+    let refill = s.refill_pours;
+    let mut done = vec![];
+    let mut made: Vec<Vec<Id>> = vec![];
+    for t in tuned {
+        let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
+        let b = board_mut(s, board)?;
+        let was = b.clone();
+        let new = t.apply(b, &mut ids.into_iter());
+        let pours = repour_crossed(b, &was, refill)?;
+        done.push(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}));
+        made.push(new);
+    }
+    let lanes: Vec<Applied> = tuned.iter().zip(made.iter().map(Vec::as_slice)).collect();
+    let patterns = with_ids(s, board, |b, fresh| Ok(pattern::keep(b, &lanes, opts, from, fresh)))?;
+    for d in &mut done {
+        d["patterns"] = json!(patterns.iter().map(|i| i.0).collect::<Vec<_>>());
+    }
+    Ok(done)
+}
+
+/// Run `f` on a board with a source of new ids.
+fn with_ids<T>(s: &mut Session, board: usize, f: impl FnOnce(&mut pcb::Board, &mut dyn FnMut() -> Id) -> Result<T>) -> Result<T> {
+    let mut next = s.project.next_id.max(1);
+    let out = f(board_mut(s, board)?, &mut || {
+        next += 1;
+        Id(next - 1)
+    })?;
+    s.project.next_id = next;
+    Ok(out)
+}
+
+fn describe(b: &pcb::Board, t: &Tuning) -> Value {
+    let nets: Vec<Value> = t.lanes.iter().map(|l| {
+        let n = b.lane_on(l).and_then(|x| x.0);
+        json!({"net": n.and_then(|n| b.net_name(n)), "length": n.map(|n| coppercraft_drc::net_length(b, n)), "pattern_length": pattern::lane_length(b, l).round() as Coord})
+    }).collect();
+    let length = nets.iter().filter_map(|n| n["length"].as_i64()).max().unwrap_or(0);
+    let mut v = serde_json::to_value(&t.settings).unwrap_or_default();
+    let r = b.tuning_bounds(t);
+    let run = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b)));
+    let layer = t.lanes.first().and_then(|l| b.lane_on(l)).map(|x| super::nettools::layer_label(b, x.1));
+    let short = t.settings.target.map(|x| x - length);
+    let more = json!({
+        "id": t.id.0, "layer": layer, "nets": nets, "length": length, "short": short.map(|x| x.max(0)),
+        "on_target": short.map(|x| x.abs() <= t.settings.tolerance.max(1_000)),
+        "from": run.map(|r| [r.0.x, r.0.y]), "to": run.map(|r| [r.1.x, r.1.y]), "bounds": [[r.min.x, r.min.y], [r.max.x, r.max.y]],
+        "items": t.members().map(|m| m.0).collect::<Vec<_>>(),
+    });
+    if let (Some(v), Value::Object(more)) = (v.as_object_mut(), more) {
+        v.extend(more);
+    }
+    v
+}
+
+cmd!(TUNING_LIST, "pcb.tuning.list", "List Length Tuning Patterns", "The length tuning patterns on the board (groups of bumps that make a net longer, placed here or read from an Altium file). Each has its `id`, settings, the `items` it is made of, and each net's `length` against the `target`: `short` is how much is still missing. Lengths are in nanometres.", edits: false, effect: Reads,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        let a: Pick = params("pcb.tuning.list", v)?;
+        let b = board_ref(s, a.board)?;
+        let only = if a.id.is_some() || !a.ids.is_empty() { Some(a.patterns(s)?) } else { None };
+        let list: Vec<Value> = b.tunings.iter().filter(|t| only.as_ref().is_none_or(|o| o.contains(&t.id))).map(|t| describe(b, t)).collect();
+        Ok(json!({"board": a.board, "patterns": list}))
+    });
+
+/// A word of `T` as the file has it, forgiving about case, spaces and dashes.
+fn word<T: serde::de::DeserializeOwned>(name: &str, v: &str, known: &str) -> Result<T> {
+    let w = v.trim().to_lowercase().replace([' ', '-'], "_");
+    serde_json::from_value(json!(w)).map_err(|_| Error::Refused(format!("{name} \"{v}\" is not {known}")))
+}
+
+#[derive(Deserialize)]
+struct SetArgs {
+    #[serde(default)]
+    board: usize,
+    id: Option<u64>,
+    style: Option<String>,
+    corners: Option<String>,
+    amplitude: Option<Len>,
+    #[serde(alias = "spacing")]
+    space: Option<Len>,
+    miter: Option<f64>,
+    single_side: Option<bool>,
+    side: Option<String>,
+    clip: Option<bool>,
+    target: Option<Len>,
+    match_to: Option<String>,
+    target_from: Option<String>,
+    tolerance: Option<Len>,
+    amplitude_step: Option<Len>,
+    space_step: Option<Len>,
+    from: Option<P>,
+    to: Option<P>,
+}
+
+/// The settings of pattern `t` with what `a` changes.
+fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
+    let mut n = t.settings.clone();
+    if let Some(k) = &a.style {
+        n.style = word::<TuningStyle>("style", k, "\"accordion\", \"trombone\" or \"sawtooth\"")?;
+    }
+    if let Some(k) = &a.corners {
+        // The words pcb.route.tune_length takes too.
+        let k = if k.trim() == "45" { "mitered_lines" } else { k };
+        n.corners = word::<TuningCorners>("corners", k, "\"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\"")?;
+    }
+    for (to, from) in [(&mut n.amplitude, &a.amplitude), (&mut n.space, &a.space), (&mut n.tolerance, &a.tolerance), (&mut n.amplitude_step, &a.amplitude_step), (&mut n.space_step, &a.space_step)] {
+        if let Some(x) = from {
+            *to = x.0;
+        }
+    }
+    if n.tolerance < 0 || n.amplitude_step <= 0 || n.space_step <= 0 {
+        return Err(Error::Refused("the tolerance cannot be negative and the steps must be above 0".into()));
+    }
+    n.miter = a.miter.unwrap_or(n.miter);
+    n.single_side = a.single_side.unwrap_or(n.single_side);
+    n.clip = a.clip.unwrap_or(n.clip);
+    let nets = || t.lanes.iter().filter_map(|l| b.lane_on(l)?.0);
+    let from = a.target_from.as_deref().map(|w| word::<TargetFrom>("target_from", w, "\"manual\", \"net\" or \"rules\"")).transpose()?;
+    match (&a.target, &a.match_to, from) {
+        (Some(x), None, None | Some(TargetFrom::Manual)) => (n.target, n.target_from) = (Some(x.0), TargetFrom::Manual),
+        (None, Some(m), None | Some(TargetFrom::Net)) => {
+            let m = b.net(m).ok_or_else(|| Error::Refused(format!("no net {m} on the board (net names are case sensitive)")))?;
+            if nets().any(|x| x == m) {
+                return Err(Error::Refused("a pattern cannot match the net it is on: give another net to `match_to`".into()));
+            }
+            (n.target, n.target_from) = (Some(coppercraft_drc::net_length(b, m)), TargetFrom::Net);
+        }
+        (None, None, Some(TargetFrom::Rules)) => {
+            let groups = coppercraft_drc::length_groups(b);
+            let target = nets().find_map(|x| rule_target(&groups, x).transpose()).transpose()?;
+            (n.target, n.target_from) = (Some(target.ok_or_else(|| Error::Refused("no MatchedLengths rule covers this net: give a `target`, or make one with rules.set".into()))?), TargetFrom::Rules);
+        }
+        (None, None, None | Some(TargetFrom::Manual)) => n.target_from = from.unwrap_or(n.target_from),
+        (None, None, Some(TargetFrom::Net)) => return Err(Error::Refused("name the net to match in `match_to`".into())),
+        _ => return Err(Error::Refused("give one of `target`, `match_to` and `target_from: \"rules\"`".into())),
+    }
+    Ok(n)
+}
+
+/// What only the panel shows: changing it draws nothing.
+fn same_shape(a: &TuningSettings, b: &TuningSettings) -> bool {
+    let plain = |x: &TuningSettings| TuningSettings { target_from: TargetFrom::Manual, tolerance: 0, amplitude_step: 0, space_step: 0, ..x.clone() };
+    plain(a) == plain(b)
+}
+
+cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". `amplitude` is how far its bumps stand out, `space` the copper to copper space between their legs, `corners` \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to`, or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track. The bumps keep the clearance rules. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
+    example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
+    run: |s, v| {
+        let a: SetArgs = params("pcb.tuning.set", v)?;
+        let id = named(s, a.board, &a.id.into_iter().collect::<Vec<_>>())?;
+        let [id] = id[..] else { return Err(Error::Refused("select one length tuning pattern, or give its `id`".into())) };
+        let b = board_ref(s, a.board)?;
+        let t = b.tuning(id).ok_or_else(|| Error::Refused("the pattern is gone".into()))?;
+        let settings = changed(b, t, &a)?;
+        let side = match a.side.as_deref() {
+            None => None,
+            Some("left") => Some(1),
+            Some("right") => Some(-1),
+            Some(x) => return Err(Error::Refused(format!("side {x} is not \"left\" or \"right\""))),
+        };
+        let run = if a.from.is_some() || a.to.is_some() {
+            let base = t.lanes.first().and_then(|l| Some((l.base.first()?.a, l.base.last()?.b))).ok_or_else(|| Error::Refused("this pattern does not say what track it replaced".into()))?;
+            Some((a.from.map_or(base.0, P::pt), a.to.map_or(base.1, P::pt)))
+        } else {
+            None
+        };
+        if run.is_none() && side.is_none() && same_shape(&settings, &t.settings) {
+            if settings != t.settings && let Some(t) = board_mut(s, a.board)?.tunings.iter_mut().find(|t| t.id == id) {
+                t.settings = settings;
+            }
+            let b = board_ref(s, a.board)?;
+            return Ok(json!({"pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": false}));
+        }
+        let refill = s.refill_pours;
+        let (r, pours) = with_ids(s, a.board, |b, fresh| {
+            let was = b.clone();
+            let r = pattern::redraw(b, id, &Redraw { settings, run, side }, fresh).map_err(Error::Refused)?;
+            Ok((r, repour_crossed(b, &was, refill)?))
+        })?;
+        let b = board_ref(s, a.board)?;
+        let out = json!({
+            "pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": true, "bumps": r.bumps, "short": r.short,
+            "nets": r.nets.iter().map(|(n, before, after)| json!({"net": b.net_name(*n), "before": before, "after": after})).collect::<Vec<_>>(),
+            "repoured": pours.repoured, "stale_pours": pours.stale,
+        });
+        keep_selected(s);
+        Ok(out)
+    });
+
+/// Take patterns off the board and put their straight tracks back; what was made straight.
+fn straighten(b: &mut pcb::Board, ids: &[Id], refill: bool) -> Result<Value> {
+    let was = b.clone();
+    let mut tracks = vec![];
+    for id in ids {
+        tracks.extend(pattern::straighten(b, *id).map_err(Error::Refused)?.into_iter().map(|x| x.track.0));
+    }
+    let pours = repour_crossed(b, &was, refill)?;
+    Ok(json!({"tracks": tracks, "repoured": pours.repoured, "stale_pours": pours.stale}))
+}
+
+cmd!(TUNING_DELETE, "pcb.tuning.delete", "Delete Pattern", "Delete length tuning patterns (`id`, `ids` or the selection): the bumps go and one straight track takes their place, so the net stays connected at the length it had before tuning. `tracks` in the result are the straight tracks.", edits: true,
+    example: json!({"board": 0, "id": 40}),
+    run: |s, v| {
+        let a: Pick = params("pcb.tuning.delete", v)?;
+        let ids = a.patterns(s)?;
+        let refill = s.refill_pours;
+        let b = board_mut(s, a.board)?;
+        let mut out = straighten(b, &ids, refill)?;
+        out["deleted"] = json!(ids.iter().map(|i| i.0).collect::<Vec<_>>());
+        keep_selected(s);
+        Ok(out)
+    });
+
+cmd!(TUNING_CONVERT, "pcb.tuning.convert", "Convert to Tracks", "Turn length tuning patterns (`id`, `ids` or the selection) into free tracks and arcs, as Altium's Explode Length Tuning to Free Primitives. The copper does not change, but the pattern's settings are gone and it can no longer be redrawn.", edits: true,
+    example: json!({"board": 0, "id": 40}),
+    run: |s, v| {
+        let a: Pick = params("pcb.tuning.convert", v)?;
+        let ids = a.patterns(s)?;
+        let b = board_mut(s, a.board)?;
+        let free: Vec<u64> = b.tunings.iter().filter(|t| ids.contains(&t.id)).flat_map(Tuning::members).map(|m| m.0).collect();
+        b.tunings.retain(|t| !ids.contains(&t.id));
+        Ok(json!({"converted": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "items": free}))
+    });
+
+/// Take what is no longer on its board out of the selection.
+fn keep_selected(s: &mut Session) {
+    let boards = &s.project.boards;
+    s.selection.retain(|x| if let Sel::Board { board, id } = x { boards.get(*board).is_some_and(|b| b.items.iter().any(|i| i.id.0 == *id) || b.components.iter().any(|c| c.id.0 == *id)) } else { true });
+}
+
+/// What an edit did to one pattern's copper.
+enum Fate {
+    Same,
+    Moved(Point),
+    Width(Coord),
+    /// All of it is gone.
+    Gone,
+    /// Some of it changed on its own.
+    Broken,
+}
+
+/// Whether each lane's copper is on one net, another one for each lane.
+fn own_nets(t: &Tuning, now: &HashMap<Id, &pcb::Item>) -> bool {
+    let nets: Vec<HashSet<Option<pcb::NetId>>> = t.lanes.iter().map(|l| l.members.iter().filter_map(|m| now.get(m)).map(|i| i.net).collect()).collect();
+    nets.iter().all(|n| n.len() == 1 && !n.contains(&None)) && nets.iter().skip(1).all(|n| nets.first() != Some(n))
+}
+
+fn fate(t: &Tuning, old: &HashMap<Id, &pcb::Item>, new: &HashMap<Id, &pcb::Item>) -> Fate {
+    let (mut by, mut width, mut left, mut on) = (None, None, 0, None);
+    let mut broken = own_nets(t, old) && !own_nets(t, new);
+    for m in t.members() {
+        let (Some(a), b) = (old.get(&m), new.get(&m)) else { return Fate::Same };
+        let Some(b) = b else { continue };
+        left += 1;
+        let (d, w, l) = match (&a.kind, &b.kind) {
+            (Kind::Track { a: p, b: q, width: w, .. }, Kind::Track { a: r, b: s, width: v, layer }) if *q - *p == *s - *r => (*r - *p, (*w != *v).then_some(*v), *layer),
+            (Kind::Arc { arc: p, width: w, .. }, Kind::Arc { arc: r, width: v, layer }) if (p.radius, p.start, p.sweep) == (r.radius, r.start, r.sweep) => (r.centre - p.centre, (*w != *v).then_some(*v), *layer),
+            _ => return Fate::Broken,
+        };
+        broken |= *by.get_or_insert(d) != d || *width.get_or_insert(w) != w || *on.get_or_insert(l) != l;
+    }
+    match (by, width.flatten()) {
+        _ if left == 0 => Fate::Gone,
+        _ if broken || left < t.members().count() => Fate::Broken,
+        (Some(d), Some(w)) if d == Point::default() => Fate::Width(w),
+        (Some(_), Some(_)) => Fate::Broken,
+        (Some(d), None) if d != Point::default() => Fate::Moved(d),
+        _ => Fate::Same,
+    }
+}
+
+/// After an edit, keep each pattern true to its copper: one that moved whole, or whose tracks all
+/// took a new width or layer, stays a pattern; one with a track moved, rerouted or taken away on its own
+/// becomes plain tracks, and the result says so.
+pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
+    let mut notes = vec![];
+    for b in &mut after.boards {
+        let Some(old) = before.boards.iter().find(|o| o.id == b.id) else { continue };
+        if b.tunings.is_empty() || Shared::same(b, old) {
+            continue;
+        }
+        // A pattern a command made or drew again is as it should be.
+        let kept: Vec<&Tuning> = b.tunings.iter().filter(|t| old.tuning(t.id).is_some_and(|o| o.lanes == t.lanes)).collect();
+        let ids: HashSet<Id> = kept.iter().flat_map(|t| t.members()).collect();
+        let copper = |b: &'_ pcb::Board| -> HashMap<Id, pcb::Item> { b.items.iter().filter(|i| ids.contains(&i.id)).map(|i| (i.id, (**i).clone())).collect() };
+        let (was, now) = (copper(old), copper(b));
+        let (was, now) = (was.iter().map(|(k, v)| (*k, v)).collect(), now.iter().map(|(k, v)| (*k, v)).collect());
+        let fates: Vec<(Id, Fate)> = kept.iter().map(|t| (t.id, fate(t, &was, &now))).filter(|f| !matches!(f.1, Fate::Same)).collect();
+        for (id, f) in fates {
+            let Some(k) = b.tunings.iter().position(|t| t.id == id) else { continue };
+            match f {
+                Fate::Same => {}
+                Fate::Moved(d) => b.tunings[k].shift(d),
+                Fate::Width(w) => b.tunings[k].lanes.iter_mut().flat_map(|l| &mut l.base).for_each(|s| s.width = w),
+                Fate::Gone => drop(b.tunings.remove(k)),
+                Fate::Broken => {
+                    let t = b.tunings.remove(k);
+                    let nets: Vec<&str> = t.lanes.iter().filter_map(|l| b.net_name(b.lane_on(l)?.0?)).collect();
+                    notes.push(format!("length tuning pattern {} on {} is plain tracks now: its tracks were changed by hand (to change the pattern use pcb.tuning.set, to remove it pcb.tuning.delete)", id.0, if nets.is_empty() { "the board".into() } else { nets.join(" and ") }));
+                }
+            }
+        }
+    }
+    if let (false, Value::Object(r)) = (notes.is_empty(), result) {
+        r.insert("tuning_patterns".into(), json!(notes));
+    }
+}

@@ -1,6 +1,7 @@
 //! Length tuning: lengthen a net with meanders (bumps to one side) in its free straight tracks,
 //! keeping the clearance rules, until it reaches a target length.
 
+pub mod pattern;
 mod shape;
 
 pub use shape::{Corners, Path, Piece};
@@ -151,7 +152,8 @@ fn segs(board: &Board, ix: &Index, net: NetId) -> Vec<Seg> {
         .items
         .iter()
         .enumerate()
-        .filter(|(_, i)| i.net == Some(net))
+        // The legs of a pattern are its own.
+        .filter(|(_, i)| i.net == Some(net) && board.tuning_of(i.id).is_none())
         .filter_map(|(at, i)| match i.kind {
             pcb::Kind::Track { layer, a, b, width } if a != b => Some(Seg { id: i.id, at, layer: ix.world.layer_pos(layer)?, a, b, width }),
             _ => None,
@@ -280,6 +282,22 @@ fn clear(board: &Board, ix: &Index, s: &Seg, net: NetId, skip: Option<usize>, pa
         && touching(ix, s, net).all(|o| path.iter().any(|p| matches!(p, Piece::Line(a, b) if straight(s, p) && distance(&Shape::capsule(*a, *b, s.width), &o.shape).0 < 0.5)))
 }
 
+/// The part of `lo..hi` along track `s` that bumps started at `start` can have, as they stay
+/// between the joints of it and of its `partner`; and those joints.
+fn stretch(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, NetId)>, (lo, hi): (f64, f64), start: f64) -> ((f64, f64), Vec<Joint>) {
+    let frame = Frame::new(s.a, s.b);
+    let mut taken = joints(board, ix, s, net);
+    if let Some((q, qn)) = partner {
+        taken.extend(joints(board, ix, q, qn).into_iter().map(|j| {
+            let (x, y) = (frame.local(on(q, j.lo)).0, frame.local(on(q, j.hi)).0);
+            Joint { lo: x.min(y), hi: x.max(y), what: j.what }
+        }));
+    }
+    let start = start.clamp(lo, hi);
+    let away = |r: &(f64, f64)| (r.0 - start).max(start - r.1).max(0.0);
+    (free(lo, hi, &taken).into_iter().min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or((lo, lo)), taken)
+}
+
 /// Bumps on track `s`, and with a `partner` (the other net of a pair, beside it) on both, the
 /// pair's gap kept: the bumps are drawn on the pair's centreline and each track follows it at half
 /// the pitch. Returns the bump count and each track's new path.
@@ -302,17 +320,7 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
     let pattern = Pattern::new(opts, w, d);
     let (amp, u) = (pattern.amp, pattern.u);
     let margin = u.max(if style == Style::Trombone { u } else { amp }) + w + d / 2.0;
-    // Bumps stay between joints: in the stretch where they were started.
-    let mut taken = joints(board, ix, s, net);
-    if let Some((q, qn)) = partner {
-        taken.extend(joints(board, ix, q, qn).into_iter().map(|j| {
-            let (x, y) = (local(on(q, j.lo)).0, local(on(q, j.hi)).0);
-            Joint { lo: x.min(y), hi: x.max(y), what: j.what }
-        }));
-    }
-    let start = local(al.from).0.clamp(lo, hi);
-    let away = |r: &(f64, f64)| (r.0 - start).max(start - r.1).max(0.0);
-    let (lo, hi) = free(lo, hi, &taken).into_iter().min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or((lo, lo));
+    let ((lo, hi), taken) = stretch(board, ix, s, net, partner, (lo, hi), local(al.from).0);
     let why = taken.first().map_or(String::new(), |j| format!(" (on track {}, {})", al.track.0, j.what));
     let short = || format!("track {} is too short for bumps {} apart (pick a longer track, or lower the gap){why}", al.track.0, mm(u));
     if hi - lo - 2.0 * margin < u {
@@ -407,6 +415,7 @@ struct Fitted {
 pub fn tune_length(board: &Board, net: NetId, opts: &TuneOptions) -> Result<Tuned, String> {
     let name = board.net_name(net).unwrap_or("?").to_string();
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
+    pattern::not_owned(board, opts)?;
     let before = net_length(board, net);
     let mut out = Tuned { net, before, after: before, target: opts.target, bumps: 0, replace: vec![] };
     if before == 0 {
@@ -608,6 +617,7 @@ fn stitch(out: &mut Tuned, segs: &[Seg]) {
 pub fn tune_pair(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions) -> Result<Vec<Tuned>, String> {
     let mm = |c: Coord| format!("{:.3}mm", c as f64 / 1e6);
     let al = opts.along.ok_or("pair tuning works on one track: give the `item`")?;
+    pattern::not_owned(board, opts)?;
     let ix = Index::new(board);
     let (sp, sn) = (segs(board, &ix, pos), segs(board, &ix, neg));
     let (s, net, others, other) = match (sp.iter().find(|s| s.id == al.track), sn.iter().find(|s| s.id == al.track)) {
