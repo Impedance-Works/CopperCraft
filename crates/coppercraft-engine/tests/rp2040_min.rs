@@ -61,9 +61,9 @@ fn rp2040_min_example_is_clean_and_exports() {
     }
     let py = "import sys\nfrom gerbonara import LayerStack\ns = LayerStack.open(sys.argv[1])\nassert len(s.copper_layers) == 2, len(s.copper_layers)\n";
     match std::process::Command::new("python3").args(["-c", py]).arg(&unpack).output() {
-        Ok(o) if String::from_utf8_lossy(&o.stderr).contains("No module named 'gerbonara'") => eprintln!("gerbonara not installed: skipping the gerbonara read of the fab zip"),
+        Ok(o) if String::from_utf8_lossy(&o.stderr).contains("No module named 'gerbonara'") => coppercraft_skips::skip("rp2040_min_example_is_clean_and_exports", "gerbonara"),
         Ok(o) => assert!(o.status.success(), "gerbonara could not read the fab files: {}", String::from_utf8_lossy(&o.stderr)),
-        Err(_) => eprintln!("python3 not found: skipping the gerbonara read of the fab zip"),
+        Err(_) => coppercraft_skips::skip("rp2040_min_example_is_clean_and_exports", "python3"),
     }
     std::fs::remove_dir_all(&dir).ok();
 }
