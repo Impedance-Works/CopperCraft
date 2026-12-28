@@ -26,6 +26,11 @@ fn near(a: Point, b: Point) -> bool {
     a.x.abs_diff(b.x) <= NEAR && a.y.abs_diff(b.y) <= NEAR
 }
 
+/// Whether a shape of a symbol shows a parameter, which KiCad has as a field of the part.
+fn is_field(s: &Shape) -> bool {
+    matches!(s, Shape::Text(t) if t.text.starts_with('.'))
+}
+
 /// What of the symbol `a` is not in `b`, but for how KiCad says the same another way.
 fn drawing(a: &Symbol, b: &Symbol) -> Option<String> {
     // The pins of one unit are on the symbol alone, and `~` is no name.
@@ -34,7 +39,8 @@ fn drawing(a: &Symbol, b: &Symbol) -> Option<String> {
         all.sort_by(|a, b| a.number.cmp(&b.number));
         json!(all)
     };
-    (!within(&pins(a), &pins(b), NEAR) || !within(&json!(&a.shapes), &json!(&b.shapes), NEAR)).then(|| "symbol".into())
+    let shapes = |s: &Symbol| json!(s.shapes.iter().filter(|s| !is_field(s)).collect::<Vec<_>>());
+    (!within(&pins(a), &pins(b), NEAR) || !within(&shapes(a), &shapes(b), NEAR)).then(|| "symbol".into())
 }
 
 /// What of a part is not in `b` as it is in `a`. What it is called is compared for each use of its sheet.
@@ -43,7 +49,8 @@ fn part(a: &Component, b: &Component) -> Vec<String> {
     out.extend(other_params(&a.params, &b.params));
     out.extend(fields_within(&json!(&a.attrs), &json!(&b.attrs), &["channels"], NEAR));
     out.extend(drawing(&a.symbol, &b.symbol));
-    if !within(&json!(&a.shown), &json!(&b.shown), NEAR) { out.push("shown parameters".into()) }
+    let usual = a.shown.is_none() && a.symbol.shapes.iter().any(is_field);
+    if !usual && !within(&json!(&a.shown), &json!(&b.shown), NEAR) { out.push("shown parameters".into()) }
     out
 }
 
@@ -107,9 +114,12 @@ fn twins(again: &Imported, done: &Done) -> Vec<Option<usize>> {
     }).collect()
 }
 
+const ONE_FILE: &str = "KiCad has one file for both: make the same change on each";
+
 /// Compare one sheet with what its file says. `was` has the things as they were read, by id, and `opens`
-/// says whether two sheet symbols open the same.
-fn sheet(s: &Sheet, file: &Sheet, was: &HashMap<Id, &Item>, opens: &dyn Fn(&SheetSymbol, &SheetSymbol) -> bool, done: &Done, r: &mut Report) {
+/// says whether two sheet symbols open the same. With `shared`, another sheet here is the same file, and
+/// what was done there is in this one too.
+fn sheet(s: &Sheet, (file, shared): (&Sheet, bool), was: &HashMap<Id, &Item>, opens: &dyn Fn(&SheetSymbol, &SheetSymbol) -> bool, done: &Done, r: &mut Report) {
     let mut there: HashMap<&str, Vec<&Item>> = HashMap::new();
     file.items.iter().filter_map(|i| Some((stream(i)?, &**i))).for_each(|(id, i)| there.entry(id).or_default().push(i));
     let lines: Vec<(&Item, [Point; 2])> = file.items.iter().flat_map(|i| segments(i).unwrap_or_default().into_iter().map(move |s| (&**i, s))).collect();
@@ -122,6 +132,7 @@ fn sheet(s: &Sheet, file: &Sheet, was: &HashMap<Id, &Item>, opens: &dyn Fn(&Shee
         let same = old.is_some_and(|w| same_look(w, i));
         let twin = id.and_then(|id| there.get(id)).and_then(|t| t.iter().find(|t| index(t) == old.map_or(0, index)).or(t.first())).copied();
         if same && (twin.is_some() || id.is_none()) {
+            if shared && twin.is_some_and(|t| !differences(i, t).is_empty()) { r.say(describe(i), format!("it was changed on another sheet, and {ONE_FILE}")) }
             continue;
         }
         if let Some(mine) = segments(i) {
@@ -139,6 +150,11 @@ fn sheet(s: &Sheet, file: &Sheet, was: &HashMap<Id, &Item>, opens: &dyn Fn(&Shee
         let mut names: Vec<String> = differences(i, twin).into_iter().filter(|n| mine.as_ref().is_none_or(|m| m.contains(n))).collect();
         if let (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) = (&i.kind, &twin.kind) && !opens(a, b) { names.push("sheet file".into()) }
         if !names.is_empty() { r.say(describe(i), format!("the KiCad file has another {}", names.join(", "))) }
+    }
+    let here: HashSet<&String> = s.items.iter().filter_map(|i| done.log.placed.get(&i.id)).flatten().collect();
+    let elsewhere: HashSet<&String> = if shared { done.log.placed.values().flatten().filter(|id| !here.contains(id)).collect() } else { HashSet::new() };
+    for i in file.items.iter().filter(|i| stream(i).is_some_and(|id| elsewhere.contains(&id.to_string()))) {
+        r.say(describe(i), format!("it is new on another sheet, and {ONE_FILE}"));
     }
     let kept = |id: &str| known.contains(id) || done.helpers.contains(id) || done.log.uuids.contains(id) && !was.values().any(|w| stream(w) == Some(id));
     let mut told = HashSet::new();
@@ -229,7 +245,8 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
         match twins[k] {
             Some(i) => {
                 let there = &again.project.sheets[i];
-                sheet(s, there, &items, &opens, done, &mut mine);
+                let shared = done.files.iter().filter(|f| **f == done.files[k]).count() > 1;
+                sheet(s, (there, shared), &items, &opens, done, &mut mine);
                 settings(done.twins[k].map(|i| &*was.project.sheets[i]), s, there, &mut mine);
             }
             None => mine.say(format!("sheet {}", s.name), "no sheet symbol opens it, so KiCad does not have it: place a sheet symbol for it"),

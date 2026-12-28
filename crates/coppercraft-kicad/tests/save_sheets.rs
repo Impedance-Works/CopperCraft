@@ -18,7 +18,9 @@ use coppercraft_model::sch::{Component, Kind, Port, PortIo, Sheet, SheetEntry, S
 use coppercraft_model::{Param, Project};
 use nets::{apart, kicad_nets, our_nets};
 use sheets::{Edited, edited, find, part, project, put, take};
-use std::path::Path;
+use page::Page;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 
 fn symbol<'a>(p: &'a mut Project, name: &str) -> &'a mut SheetSymbol {
     let i = p.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).find(|i| matches!(&i.kind, Kind::SheetSymbol(s) if s.name == name)).unwrap();
@@ -236,5 +238,74 @@ fn a_board_and_its_sheets_are_saved_at_once() {
     let twice = save_into(&again, &e.pro, &dir.join("twice")).unwrap();
     assert!(twice.changed.is_empty() && twice.unwritten.is_empty());
     assert!(find(&mut again.clone(), 0, |k| matches!(k, Kind::Component(c) if c.designator == "R60")).origin.is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A sheet used twice whose part is unit A in one use and B in the other: two sheets here and one file there.
+fn split(dir: &Path) -> PathBuf {
+    let (mut top, mut ch) = (Page::new(), Page::new());
+    let [one, two] = [("One", 10.0), ("Two", 20.0)].map(|(n, y)| format!("/{}/{}", top.id.clone(), top.sheet(n, "ch.kicad_sch", (30.0, y), "", &["IN"])));
+    ch.part("TWO", (10.0, 11.0), 1, "", &[(&one, "U1", ""), (&two, "U2", "")]).wire((6.0, 11.0), (10.0, 11.0)).label("hierarchical_label", "IN", (6.0, 11.0), 180);
+    ch.label("label", "ALONE", (10.0, 40.0), 0).wire((10.0, 40.0), (14.0, 40.0));
+    ch.body = ch.body.replace("(reference \"U2\") (unit 1)", "(reference \"U2\") (unit 2)");
+    std::fs::create_dir_all(dir).unwrap();
+    top.save(&dir.join("p.kicad_sch"), &sheets::library());
+    ch.save(&dir.join("ch.kicad_sch"), &sheets::library());
+    std::fs::write(dir.join("p.kicad_pro"), "{}").unwrap();
+    dir.join("p.kicad_pro")
+}
+
+#[test]
+fn an_edit_of_one_use_of_a_file_is_named() {
+    let dir = temp_dir("split");
+    let from = split(&dir.join("old"));
+    let rename = |p: &mut Project, k: usize| {
+        let Kind::NetLabel(l) = &mut find(p, k, |k| matches!(k, Kind::NetLabel(_))).kind else { unreachable!() };
+        l.size = mm(2.54);
+    };
+    let e = edited(&from, &dir.join("new"), |p| {
+        assert_eq!(p.sheets.len(), 3);
+        (1..3).for_each(|k| rename(p, k));
+    }).unwrap();
+    assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
+    assert_eq!((e.saved.changed.as_slice(), e.lines[0].1.len(), e.lines[0].2.len()), (["ch.kicad_sch".to_string()].as_slice(), 1, 1));
+    for k in 1..3 {
+        let edits: [(&str, &str, &dyn Fn(&mut Project)); 3] = [
+            ("changed", "ALONE", &|p| rename(p, k)),
+            ("gone", "ALONE", &|p| take(p, k, |k| matches!(k, Kind::NetLabel(_)))),
+            ("new", "junction", &|p| put(p, k, Kind::Junction { at: pt(mm(127.0), mm(50.8)) })),
+        ];
+        for (what, object, change) in edits {
+            let e = edited(&from, &dir.join("new"), change).unwrap();
+            assert!(e.saved.unwritten.iter().any(|u| u.object.contains(object)), "{what} on {k}: {:?}", e.saved.unwritten);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_part_of_our_library_brings_its_symbol_and_footprint() {
+    let dir = temp_dir("own");
+    let from = project(&dir.join("old"));
+    std::fs::write(dir.join("old/p.kicad_pcb"), small::board()).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("project.import_kicad", json!({ "path": from })).unwrap();
+    s.run("sch.place.part", json!({ "sheet": 0, "part": "RES-0603", "at": ["127mm", "50.8mm"], "value": "1k" })).unwrap();
+    s.run("sch.tools.annotate", json!({})).unwrap();
+    // Only the new part goes to the board: the update puts in others for the parts that are on it.
+    let mut now = s.project.clone();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let new = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().clone();
+    now.boards[0].components.push(new);
+    let saved = save_into(&now, &from, &dir.join("new")).unwrap();
+    let sch = at(&dir.join("new/p.kicad_sch"));
+    assert!(sch.contains("(symbol \"p:"), "{:?}", saved.changed);
+    let table = at(&dir.join("new/fp-lib-table"));
+    assert!(table.contains("${KIPRJMOD}/p.pretty"), "{table}");
+    assert_eq!(std::fs::read_dir(dir.join("new/p.pretty")).unwrap().count(), 1);
+    let lost: Vec<_> = saved.unwritten.iter().filter(|u| u.file.ends_with(".kicad_sch")).collect();
+    assert!(lost.is_empty(), "{lost:?}");
+    let again = import_project(&dir.join("new/p.kicad_pro")).unwrap().project;
+    assert_eq!(apart(&our_nets(&again), &our_nets(&now)), (vec![], vec![]));
     std::fs::remove_dir_all(dir).unwrap();
 }
