@@ -61,7 +61,7 @@ fn drawing(f: &Footprint) -> std::collections::BTreeMap<&'static str, usize> {
 #[test]
 fn a_public_altium_library_imports_exports_and_reimports_the_same_parts() {
     let Some(files) = public_library() else {
-        eprintln!("skipped: the public library is not fetched (scripts/bench/fetch.sh limesdr-usb)");
+        coppercraft_skips::skip("a_public_altium_library_imports_exports_and_reimports_the_same_parts", "the public Altium library (scripts/bench/fetch.sh limesdr-usb)");
         return;
     };
     let d = std::env::temp_dir().join(format!("coppercraft-public-lib-{}", std::process::id()));

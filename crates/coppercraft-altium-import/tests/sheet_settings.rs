@@ -221,8 +221,14 @@ fn a_new_system_font_changes_no_other_font() {
 /// read back, and no other field of another record changes.
 #[test]
 fn corpus_sheet_settings_reach_the_file() {
-    let Ok(root) = std::env::var("COPPERCRAFT_CORPUS") else { return };
-    let Some(src) = find(Path::new(&root), "prjpcb").into_iter().next() else { return };
+    let Some(root) = coppercraft_altium::corpus_dir() else {
+        coppercraft_skips::skip("corpus_sheet_settings_reach_the_file", "COPPERCRAFT_CORPUS");
+        return;
+    };
+    let Some(src) = find(&root, "prjpcb").into_iter().next() else {
+        coppercraft_skips::skip("corpus_sheet_settings_reach_the_file", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let mut p = import(&src).unwrap().project;
     let grown = |s: Point| s + pt(25_400_000, 12_700_000);
     for s in &mut p.sheets {
@@ -267,9 +273,14 @@ fn corpus_sheet_settings_reach_the_file() {
 /// Every file of a public design that nobody edited comes back byte for byte.
 #[test]
 fn corpus_without_edits_is_unchanged() {
-    let Ok(root) = std::env::var("COPPERCRAFT_CORPUS") else { return };
-    let root = Path::new(&root);
-    let src = find(root, "prjpcb").into_iter().chain(find(root, "pcbdoc")).next().unwrap();
+    let Some(root) = coppercraft_altium::corpus_dir() else {
+        coppercraft_skips::skip("corpus_without_edits_is_unchanged", "COPPERCRAFT_CORPUS");
+        return;
+    };
+    let Some(src) = find(&root, "prjpcb").into_iter().chain(find(&root, "pcbdoc")).next() else {
+        coppercraft_skips::skip("corpus_without_edits_is_unchanged", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let (files, report) = render(&import(&src).unwrap().project, &src).unwrap();
     let differ = files.iter().filter(|(n, bytes)| std::fs::read(src.parent().unwrap().join(n)).unwrap() != *bytes).count();
     println!("{} files without edits, {differ} differ, {} warnings", files.len(), report.warnings.len());

@@ -10,6 +10,7 @@ pcb.place.hole = mounting screw drill
 pcb.tools.interactive_length_tuning = meander serpentine length match
 view.connections.show_all = ratsnest airwires unrouted
 view.connections.hide_all = ratsnest airwires unrouted
+pcb.silk.tidy = silkscreen designators labels text callout legend overlay arrange
 pcb.drc.run = drc verify errors violations
 sch.tools.erc = electrical check verify errors
 reports.bill_of_materials = bom parts list

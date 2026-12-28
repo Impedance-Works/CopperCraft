@@ -7,7 +7,8 @@ You do not need to ask to:
 - say that your work uses, supports or is based on CopperCraft
 - pass on our own builds, unchanged, under the CopperCraft name
 - package CopperCraft for a Linux distribution, with only the changes the package needs
-- show the name or logo in a review, a talk, a lesson or an article.
+- show the name or logo in a review, a talk, a lesson or an article
+- put the "Designed in CopperCraft" badge on a board you designed in CopperCraft, and in its README.
 
 Please ask first to:
 
