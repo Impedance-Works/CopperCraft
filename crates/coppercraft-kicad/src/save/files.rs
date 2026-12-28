@@ -39,11 +39,13 @@ pub(super) fn target(root: &Path, dir: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// What a project is made of: the files that were read, some with other bytes than on the disk.
+/// What a project is made of: the files that were read, some with other bytes than on the disk, and new ones.
 pub(super) struct Copy<'a> {
     pub root: &'a Path,
     pub files: &'a [PathBuf],
     pub changed: &'a [(PathBuf, String)],
+    /// Those that are left out.
+    pub gone: &'a [PathBuf],
 }
 
 /// The files and folders that `texts`, files of the project, name by a path from its folder.
@@ -63,7 +65,7 @@ impl Copy<'_> {
         let root = plain(self.root);
         let mut read: Vec<(PathBuf, Vec<u8>)> = vec![];
         let mut away = vec![];
-        for from in self.files {
+        for from in self.files.iter().filter(|f| !self.gone.contains(f)).chain(self.changed.iter().map(|(p, _)| p)) {
             let from = plain(from);
             let file = from.file_name().unwrap_or_default().to_string_lossy();
             let Ok(to) = from.strip_prefix(&root) else {
@@ -86,6 +88,9 @@ impl Copy<'_> {
             read.push((to.to_path_buf(), bytes));
         }
         for table in ["sym-lib-table", "fp-lib-table", "design-block-lib-table"] {
+            if read.iter().any(|(p, _)| p == Path::new(table)) {
+                continue;
+            }
             match std::fs::read(root.join(table)) {
                 Ok(bytes) => read.push((table.into(), bytes)),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
