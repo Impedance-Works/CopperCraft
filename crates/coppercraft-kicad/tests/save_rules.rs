@@ -4,6 +4,8 @@
 mod common;
 #[path = "common/case.rs"]
 mod case;
+#[path = "common/ruled.rs"]
+mod ruled;
 #[path = "common/small.rs"]
 mod small;
 
@@ -12,95 +14,8 @@ use common::*;
 use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::{Saved, save_into};
 use coppercraft_model::pcb::{Board, FabSpec, Layer, NetClass, Rule, RuleKind, StackKind, StackLayer};
+use ruled::{DRU, PRO, four};
 use std::collections::BTreeSet;
-
-const PRO: &str = r#"{
-  "board": {
-    "design_settings": {
-      "defaults": { "copper_line_width": 0.2 },
-      "rule_severities": {
-        "clearance": "error",
-        "silk_overlap": "ignore"
-      },
-      "rules": {
-        "min_clearance": 0.0,
-        "min_copper_edge_clearance": 0.5,
-        "min_hole_to_hole": 0.25,
-        "min_resolved_spokes": 2,
-        "min_silk_clearance": 0.0,
-        "min_through_hole_diameter": 0.3,
-        "min_track_width": 0.150,
-        "min_via_annular_width": 0.1,
-        "min_via_diameter": 0.5
-      }
-    }
-  },
-  "meta": {
-    "filename": "small.kicad_pro",
-    "version": 3
-  },
-  "net_settings": {
-    "classes": [
-      {
-        "clearance": 0.2,
-        "name": "Default",
-        "priority": 2147483647,
-        "track_width": 0.25,
-        "via_diameter": 0.6,
-        "via_drill": 0.3,
-        "wire_width": 6
-      },
-      {
-        "clearance": 0.4,
-        "name": "Power",
-        "pcb_color": "rgba(0, 0, 0, 0.000)",
-        "priority": 0,
-        "track_width": 0.5
-      }
-    ],
-    "meta": {
-      "version": 5
-    },
-    "netclass_assignments": null,
-    "netclass_patterns": [
-      {
-        "netclass": "Power",
-        "pattern": "GND"
-      }
-    ]
-  },
-  "unknown":   [1, 2.50]
-}
-"#;
-
-const DRU: &str = r#"(version 1)
-# the supply is wide
-
-(rule "wide" # like this
-	(condition "A.hasNetclass('Power')")
-	(constraint track_width (min 0.3mm) (opt 0.6mm)))
-
-(rule "no vias here"
-	(condition "A.intersectsArea('x')")
-	(constraint disallow via))
-
-(rule "apart"
-	(severity warning)
-	(condition "A.NetName == 'GND' && B.NetName == '/A'")
-	(constraint clearance (min 0.35mm)))
-"#;
-
-/// Four layers, as KiCad has them.
-fn four() -> String {
-    let ply = |n: u32, of: &str, t: &str| format!("\t\t\t(layer \"dielectric {n}\"\n\t\t\t\t(type \"{of}\")\n\t\t\t\t(thickness {t})\n\t\t\t\t(material \"FR4\")\n\t\t\t\t(epsilon_r 4.5)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t)\n");
-    let copper = |n: &str| format!("\t\t\t(layer \"{n}\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n");
-    let mask = |s: &str, n: &str| format!("\t\t\t(layer \"{s}.Mask\"\n\t\t\t\t(type \"{n} Solder Mask\")\n\t\t\t\t(color \"Green\")\n\t\t\t\t(thickness 0.01)\n\t\t\t)\n");
-    let silk = |s: &str, n: &str| format!("\t\t\t(layer \"{s}.SilkS\"\n\t\t\t\t(type \"{n} Silk Screen\")\n\t\t\t\t(color \"White\")\n\t\t\t)\n");
-    let rows = [silk("F", "Top"), mask("F", "Top"), copper("F.Cu"), ply(1, "prepreg", "0.1"), copper("In1.Cu"), ply(2, "core", "1.24"), copper("In2.Cu"), ply(3, "prepreg", "0.1"), copper("B.Cu"), mask("B", "Bottom"), silk("B", "Bottom")].concat();
-    small::board()
-        .replace("\t\t(0 \"F.Cu\" signal)\n", "\t\t(0 \"F.Cu\" signal)\n\t\t(4 \"In1.Cu\" power)\n\t\t(6 \"In2.Cu\" signal \"Inner\")\n")
-        .replace("\t(setup\n", &format!("\t(setup\n\t\t(stackup\n{rows}\t\t\t(copper_finish \"ENIG\")\n\t\t\t(dielectric_constraints no)\n\t\t)\n"))
-}
 
 /// The lines taken out of `a` and put in in `b`.
 fn differ(a: &str, b: &str) -> (Vec<String>, Vec<String>) {
@@ -142,11 +57,21 @@ impl Out {
     }
 }
 
-fn case() -> Case {
+/// The texts of the settings, the custom rules and the board; no text is no file.
+type Texts<'a> = [Option<&'a str>; 3];
+const FILES: [&str; 3] = ["kicad_pro", "kicad_dru", "kicad_pcb"];
+
+fn case(texts: Texts) -> Case {
     let mut c = Case::new();
-    std::fs::write(&c.from, PRO).unwrap();
-    std::fs::write(c.from.with_extension("kicad_dru"), DRU).unwrap();
-    std::fs::write(c.from.with_extension("kicad_pcb"), four()).unwrap();
+    for (ext, text) in FILES.iter().zip(texts) {
+        let to = c.from.with_extension(ext);
+        match text {
+            Some(t) => std::fs::write(to, t).unwrap(),
+            None if to.exists() => std::fs::remove_file(to).unwrap(),
+            None => {}
+        }
+    }
+    c.from.set_extension("kicad_pcb");
     let i = import_project(&c.from).unwrap();
     (c.p, c.read) = (i.project, i.read);
     c
@@ -154,27 +79,30 @@ fn case() -> Case {
 
 /// Saves the project after `edit`, and gives the lines that differ. KiCad has to open it.
 fn save(edit: &dyn Fn(&mut Board)) -> Out {
-    let mut c = case();
+    save_from([Some(PRO), Some(DRU), Some(&four())], edit).unwrap()
+}
+
+fn save_from(texts: Texts, edit: &dyn Fn(&mut Board)) -> Result<Out, String> {
+    let mut c = case(texts);
     edit(c.board());
     let to = c.dir.join("out");
-    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
-    let text = |dir: &std::path::Path, of: &str| std::fs::read_to_string(dir.join("small").with_extension(of)).unwrap();
+    let saved = save_into(&c.p, &c.from, &c.read, &to).inspect_err(|_| std::fs::remove_dir_all(&c.dir).unwrap())?;
+    let text = |dir: &std::path::Path, of: &str| std::fs::read_to_string(dir.join("small").with_extension(of)).unwrap_or_default();
     let from = c.from.parent().unwrap();
-    let of = |ext: &str| {
+    let [pro, dru, pcb] = FILES.map(|ext| {
         let (a, b) = (text(from, ext), text(&to, ext));
         assert_eq!(a != b, saved.changed.contains(&format!("small.{ext}")), "{ext}: {:?}", saved.changed);
         differ(&a, &b)
-    };
-    let (pro, dru, pcb) = (of("kicad_pro"), of("kicad_dru"), of("kicad_pcb"));
+    });
     if saved.unwritten.is_empty() {
-        let again = import_project(&to.join("small.kicad_pro")).unwrap().project;
+        let again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
         let (file, here) = (rules(&again.boards[0]), rules(&c.p.boards[0]));
         assert!(file == here, "only in the file: {:#?}\nonly here: {:#?}\n{}\n{}", file.difference(&here).collect::<Vec<_>>(), here.difference(&file).collect::<Vec<_>>(), text(&to, "kicad_dru"), text(&to, "kicad_pro"));
         assert_eq!(classes(&again.boards[0]), classes(&c.p.boards[0]));
     }
     accepted(&to);
     std::fs::remove_dir_all(&c.dir).unwrap();
-    Out { saved, pro, dru, pcb }
+    Ok(Out { saved, pro, dru, pcb })
 }
 
 /// KiCad's design check opens the saved files, and reads the custom rules.
@@ -345,6 +273,9 @@ fn the_layer_stack() {
     let core = |l: &StackLayer| l.kind == StackKind::Dielectric && l.thickness > 1_000_000;
     let copper = |k: u8| move |l: &StackLayer| l.layer == Some(Layer::Copper(k));
     check(&|b| layer(b, &core).thickness = 1_140_000, &["(thickness 1.6)", "(thickness 1.24)"], &["(thickness 1.5)", "(thickness 1.14)"]);
+    let locked = |t: &str| t.replace("(thickness 1.24)", "(thickness 1.24 locked)");
+    let o = save_from([Some(PRO), Some(DRU), Some(&locked(&four()))], &|b| layer(b, &core).thickness = 1_140_000).unwrap();
+    assert_eq!((o.unwritten(), o.pcb), (String::new(), lines(&["(thickness 1.6)", "(thickness 1.24 locked)"], &["(thickness 1.5)", "(thickness 1.14 locked)"])));
     check(&|b| layer(b, &core).material = "Rogers 4350B".into(), &["(material \"FR4\")"], &["(material \"Rogers 4350B\")"]);
     check(&|b| layer(b, &core).dielectric_constant = Some(3.66), &["(epsilon_r 4.5)"], &["(epsilon_r 3.66)"]);
     check(&|b| layer(b, &copper(1)).name = "Ground".into(), &["(4 \"In1.Cu\" power)"], &["(4 \"In1.Cu\" power \"Ground\")"]);
@@ -352,25 +283,131 @@ fn the_layer_stack() {
 }
 
 #[test]
-fn layers_added_and_removed() {
+fn layers_removed() {
     // Two layers less: those that are left keep their places from the top.
-    let o = save(&|b| {
-        let at = |b: &Board, k: u8| b.stack.layers.iter().position(|l| l.layer == Some(Layer::Copper(k))).unwrap();
-        let (a, z) = (at(b, 1), at(b, 3));
-        b.stack.layers.drain(a..z);
-        b.stack.layers[a].layer = Some(Layer::Copper(1));
-        for i in &mut b.items {
-            i.kind = one_less(&i.kind);
-        }
-        for c in &mut b.components {
-            c.footprint.items.iter_mut().for_each(|i| i.kind = one_less(&i.kind));
-        }
-    });
+    let o = save(&two_less);
     assert_eq!(o.unwritten(), "");
     assert!(o.pcb.0.iter().any(|l| l.starts_with("(4 \"In1.Cu\"")) && o.pcb.0.iter().any(|l| l.starts_with("(6 \"In2.Cu\"")), "{:?}", o.pcb);
+}
+
+/// Takes out the first inner layer and what is around it.
+fn two_less(b: &mut Board) {
+    let at = |b: &Board, k: u8| b.stack.layers.iter().position(|l| l.layer == Some(Layer::Copper(k))).unwrap();
+    let (a, z) = (at(b, 1), at(b, 3));
+    b.stack.layers.drain(a..z);
+    b.stack.layers[a].layer = Some(Layer::Copper(1));
+    for i in &mut b.items {
+        i.kind = one_less(&i.kind);
+    }
+    for c in &mut b.components {
+        c.footprint.items.iter_mut().for_each(|i| i.kind = one_less(&i.kind));
+    }
+}
+
+/// Two layers more, under all others but the bottom.
+#[test]
+fn layers_added() {
+    let o = save(&|b| deeper(b, 2));
+    assert_eq!(o.unwritten(), "");
+    assert!(o.saved.warnings.iter().any(|w| w.contains("loss tangent")), "{:?}", o.saved.warnings);
+    assert!(["(8 \"In3.Cu\"", "(10 \"In4.Cu\""].iter().all(|r| o.pcb.1.iter().any(|l| l.starts_with(r))) && o.pcb.0.iter().all(|l| l.starts_with("(thickness") || l.starts_with("(loss_tangent")), "{:?}", o.pcb);
+}
+
+/// A thing on a layer that is taken out would leave a board KiCad cannot open.
+#[test]
+fn a_thing_on_a_removed_layer_is_refused() {
+    let hidden = format!("\t(gr_text_unknown\n\t\t(layer \"In2.Cu\")\n\t\t(uuid \"{}\")\n\t)\n)\n", small::uid(990));
+    let text = four();
+    let text = format!("{}{hidden}", text.trim_end().strip_suffix(')').unwrap());
+    let e = refused([Some(PRO), Some(DRU), Some(&text)], &two_less);
+    assert!(e.contains("In2.Cu") && e.contains("no layer of the board here"), "{e}");
 }
 
 fn one_less(k: &coppercraft_model::pcb::Kind) -> coppercraft_model::pcb::Kind {
     let json = serde_json::to_string(k).unwrap();
     serde_json::from_str(&json.replace("{\"copper\":3}", "{\"copper\":1}")).unwrap()
+}
+
+/// What the save says when it writes nothing.
+fn refused(texts: Texts, edit: &dyn Fn(&mut Board)) -> String {
+    save_from(texts, edit).err().expect("it was saved")
+}
+
+/// Puts `n` copper layers, each with a dielectric above it, over the bottom of the board.
+fn deeper(b: &mut Board, n: u8) {
+    let at = b.stack.layers.iter().rposition(|l| l.layer.is_some_and(|l| l.is_copper())).unwrap();
+    let ply = b.stack.layers[at - 1].clone();
+    for k in 0..n {
+        let mut copper = b.stack.layers[at].clone();
+        (copper.name, copper.layer) = (format!("Mid {}", k + 3), Some(Layer::Copper(k + 3)));
+        b.stack.layers.splice(at..at, [copper, ply.clone()]);
+    }
+    let mut inner = 0;
+    for l in b.stack.layers.iter_mut().filter(|l| matches!(l.layer, Some(Layer::Copper(k)) if k > 0)) {
+        inner += 1;
+        l.layer = Some(Layer::Copper(inner));
+    }
+}
+
+#[test]
+fn an_odd_number_of_layers_is_refused() {
+    let four = four();
+    let e = refused([Some(PRO), Some(DRU), Some(&four)], &|b| deeper(b, 1));
+    assert!(e.contains("5 copper layers here") && e.contains("Layer Stack Manager"), "{e}");
+}
+
+/// A project with no custom rules gets the file only for a rule that needs it.
+#[test]
+fn a_project_with_no_custom_rules() {
+    let four = four();
+    let with = |edit: &dyn Fn(&mut Board)| save_from([Some(PRO), None, Some(&four)], edit).unwrap();
+    let o = with(&|b| rule(b, "MinimumAnnularRing").set("MINIMUMRING", "0.13mm"));
+    assert_eq!((o.unwritten(), o.dru, o.saved.changed), (String::new(), none(), vec!["small.kicad_pro".to_string()]));
+    let o = with(&|b| above(b, RuleKind::Clearance, "vias", ["IsVia", "All"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")]));
+    assert_eq!((o.unwritten(), &o.pro, &o.dru.1[0]), (String::new(), &none(), &"(version 1)".to_string()));
+}
+
+/// A board alone, with no settings: what has no place there is written or named.
+#[test]
+fn a_project_with_no_settings() {
+    let four = four();
+    let o = save_from([None, None, Some(&four)], &|_| {}).unwrap();
+    assert!(o.saved.changed.is_empty() && o.saved.unwritten.is_empty(), "{:?} {}", o.saved.changed, o.unwritten());
+    let o = save_from([None, None, Some(&four)], &|b| above(b, RuleKind::Clearance, "vias", ["IsVia", "All"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")])).unwrap();
+    assert_eq!(o.unwritten(), "");
+}
+
+/// Classes that say little: one with a name only, and no Default at all.
+#[test]
+fn classes_that_say_little() {
+    let four = four();
+    let bare = PRO.replace("        \"clearance\": 0.4,\n", "").replace("\"priority\": 0,\n        \"track_width\": 0.5\n", "\"priority\": 0\n");
+    assert!(!bare.contains("\"track_width\": 0.5"));
+    let a = bare.find("      {\n        \"clearance\": 0.2,").unwrap();
+    let z = a + bare[a..].find("},\n").unwrap() + 3;
+    let no_default = format!("{}{}", &bare[..a], &bare[z..]);
+    for pro in [&bare, &no_default] {
+        let with = |edit: &dyn Fn(&mut Board)| save_from([Some(pro), None, Some(&four)], edit).unwrap();
+        let o = with(&|b| rule(b, "MinimumAnnularRing").set("MINIMUMRING", "0.13mm"));
+        assert_eq!((o.unwritten(), o.pro), (String::new(), lines(&["\"min_via_annular_width\": 0.1,"], &["\"min_via_annular_width\": 0.13,"])));
+        let o = with(&|b| b.classes.iter_mut().find(|c| c.name == "Power").unwrap().nets.clear());
+        assert_eq!(o.unwritten(), "");
+        let o = with(&|b| above(b, RuleKind::Clearance, "Clearance_Power", ["InNetClass('Power')", "All"], &[("GAP", "0.3mm"), ("GENERICCLEARANCE", "0.3mm")]));
+        assert_eq!(o.unwritten(), "");
+        assert!(o.pro.1.iter().any(|l| l.starts_with("\"clearance\": 0.3")) || !o.dru.1.is_empty(), "{:?}", o.pro);
+    }
+}
+
+/// KiCad writes a slash in a net's name as `{slash}`.
+#[test]
+fn a_net_with_a_slash_in_its_name() {
+    let four = four().replace("\"/A\"", "\"/D{slash}C\"");
+    let o = save_from([Some(PRO), None, Some(&four)], &|b| {
+        let net = b.nets.iter().find(|n| n.name.contains("/D")).unwrap().name.clone();
+        let of = format!("InNet('{net}')");
+        above(b, RuleKind::Clearance, "data", [&of, "All"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")]);
+        b.classes.push(NetClass { name: "Data".into(), nets: vec![net] });
+    }).unwrap();
+    assert_eq!(o.unwritten(), "");
+    assert!(o.dru.1.join(" ").contains("{slash}") && o.pro.1.join(" ").contains("{slash}"), "{:?} {:?}", o.dru, o.pro);
 }

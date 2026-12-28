@@ -6,6 +6,7 @@ use super::item::Log;
 use super::rules::Files;
 use crate::import::model_or_why;
 use crate::sexpr::{Doc, Node, Ref};
+use coppercraft_model::pcb::Board;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -142,12 +143,14 @@ impl Check<'_, '_, '_> {
     }
 }
 
+/// Both texts read, if they differ.
+pub(super) fn apart(old: &str, new: &str) -> Result<Option<(Doc, Doc)>, String> {
+    Ok(if old == new { None } else { Some((Doc::parse(old)?, Doc::parse(new)?)) })
+}
+
 /// Name what the save changed in `new`, the text of a board that was `old`, besides what `log` says.
 pub(super) fn board(old: &str, new: &str, log: &Log, r: &mut Report) -> Result<(), String> {
-    if old == new {
-        return Ok(());
-    }
-    let (old, new) = (Doc::parse(old)?, Doc::parse(new)?);
+    let Some((old, new)) = apart(old, new)? else { return Ok(()) };
     let ((a, x), (b, y)) = (held(old.root()), held(new.root()));
     let mut c = Check { log, r };
     c.objects(&a, &b, "", false);
@@ -179,7 +182,7 @@ pub(super) fn settings(old: &Files, new: &Files, r: &mut Report) -> Result<(), S
     if a == b {
         return Ok(());
     }
-    let read = |t: &str| serde_json::from_str::<Value>(t).map_err(|e| format!("nothing was written: the changed settings could not be read again; please report this: {e}"));
+    let read = |t: &str| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).map_err(|e| format!("nothing was written: the changed settings could not be read again; please report this: {e}"));
     let (mut a, mut b) = (read(a)?, read(b)?);
     // What a net class says that is no rule here, by its name.
     let classes = |v: &Value| -> BTreeMap<String, Value> {
@@ -191,7 +194,11 @@ pub(super) fn settings(old: &Files, new: &Files, r: &mut Report) -> Result<(), S
         }).collect()
     };
     let (x, y) = (classes(&a), classes(&b));
-    let mut lost: Vec<String> = x.iter().filter(|(k, v)| y.get(*k).is_some_and(|w| w != *v)).map(|(k, _)| format!("net class {k}")).collect();
+    // Of a check a rule here says only whether it is off.
+    let level = |v: &Value, k: &str| v["board"]["design_settings"]["rule_severities"][k].as_str().map(str::to_string);
+    let checks = &super::settings::written()[1].1;
+    let turned = checks.iter().filter_map(|k| Some((k, level(&a, k)?, level(&b, k)))).filter(|(_, x, y)| y.as_ref() != Some(x) && x != "ignore" && y.as_deref() != Some("ignore")).map(|(k, ..)| format!("severity of {k}"));
+    let mut lost: Vec<String> = x.iter().filter(|(k, v)| y.get(*k).is_some_and(|w| w != *v)).map(|(k, _)| format!("net class {k}")).chain(turned).collect();
     for v in [&mut a, &mut b] {
         if let Some(n) = v.get_mut("net_settings").and_then(Value::as_object_mut) {
             ["classes", "netclass_patterns", "netclass_assignments"].iter().for_each(|k| drop(n.remove(*k)));
@@ -235,8 +242,8 @@ fn differ(at: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
 }
 
 /// Name what the save changed in the custom rules that is no rule here: comments, and what of a rule is
-/// not read.
-pub(super) fn custom(old: &Files, new: &Files, r: &mut Report) -> Result<(), String> {
+/// not read. `was` is the board as the old ones were read.
+pub(super) fn custom(old: &Files, new: &Files, was: &Board, renamed: &[(String, String)], r: &mut Report) -> Result<(), String> {
     let (Some(a), Some(b)) = (&old.dru, &new.dru) else {
         if old.dru.is_some() {
             r.say("custom rules", "the file is lost: please report this");
@@ -246,6 +253,9 @@ pub(super) fn custom(old: &Files, new: &Files, r: &mut Report) -> Result<(), Str
     if a == b {
         return Ok(());
     }
+    let mut a = super::custom::Custom::read(a)?;
+    renamed.iter().for_each(|(old, new)| a.rename(old, new));
+    let a = &a.text();
     let known: BTreeSet<&str> = super::custom::KINDS.iter().filter_map(|k| Some(super::custom::limits(k)?.0)).collect();
     let left: BTreeSet<String> = Doc::parse_many(b)?.roots().filter(|l| l.head() == "rule").map(|l| l.word(0).into_owned()).collect();
     let said = |t: &str| -> Result<Vec<String>, String> {
@@ -254,7 +264,12 @@ pub(super) fn custom(old: &Files, new: &Files, r: &mut Report) -> Result<(), Str
         // What is in a rule goes with it when it is deleted.
         let mut between = t.to_string();
         for l in doc.roots().filter(|l| l.head() == "rule").collect::<Vec<_>>().into_iter().rev() {
-            if left.contains(&*l.word(0)) {
+            let name = l.word(0).to_lowercase();
+            if !was.rules.iter().any(|r| r.name().to_lowercase().starts_with(&name)) {
+                // Nobody here can have changed a rule that is not read.
+                out.push(l.raw().to_string());
+            } else if left.contains(&*l.word(0)) {
+                out.extend(l.find_all("severity").map(|s| s.raw().to_string()));
                 out.extend(l.find_all("constraint").filter(|c| !known.contains(&*c.word(0))).map(|c| c.raw().to_string()).chain(comments(l.raw())));
             }
             between.replace_range(l.range(), "");

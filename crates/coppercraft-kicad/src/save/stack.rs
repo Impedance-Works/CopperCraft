@@ -160,7 +160,8 @@ fn put<'a>(e: &mut Edits<'a>, row: Ref<'a>, of: &[Ref<'a>], names: &[&str], new:
     for name in names {
         let old = of.iter().find(|r| r.head() == *name);
         match (old, new.iter().find(|n| n.head() == Some(*name))) {
-            (Some(old), Some(new)) => e.replace(*old, new),
+            // Words after the value stay, as a thickness can be locked.
+            (Some(old), Some(new)) => e.replace(*old, &new.clone().children(old.children().skip(2).map(|w| w.to_node()))),
             (Some(old), None) => e.remove(*old),
             (None, Some(new)) => match of.last() {
                 Some(last) => e.insert_after(*last, new),
@@ -423,11 +424,8 @@ pub(super) fn compare(now: &Board, again: &Board, r: &mut Report) {
 }
 
 /// Name what of the text besides the stack, the finish and the setup numbers is not in `new` as it was in `old`.
-pub(super) fn kept(old: &str, new: &str, now: &Board, r: &mut Report) -> Result<(), String> {
-    if old == new {
-        return Ok(());
-    }
-    let (old, new) = (Doc::parse(old)?, Doc::parse(new)?);
+pub(super) fn kept(old: &str, new: &str, was: &Board, now: &Board, r: &mut Report) -> Result<(), String> {
+    let Some((old, new)) = super::kept::apart(old, new)? else { return Ok(()) };
     let (a, b) = (old.root(), new.root());
     let list = |root: Ref, name: &str, skip: &[&str]| root.find(name).map(|n| without(n.to_node(), skip));
     let mut lost: Vec<String> = vec![];
@@ -437,30 +435,36 @@ pub(super) fn kept(old: &str, new: &str, now: &Board, r: &mut Report) -> Result<
             lost.push(name.into());
         }
     }
-    // Rows that are not of copper stay, and those of copper but for their names.
+    // Rows that are not of copper stay, and those of copper but for their names, and their kinds when these changed here.
+    let kinds = |b: &Board| b.stack.layers.iter().filter(|l| is_copper(l)).map(|l| l.kind).collect::<Vec<_>>();
+    let words = if kinds(was) == kinds(now) { 3 } else { 2 };
     let rows = |root: Ref| root.find("layers").into_iter().flat_map(|l| l.lists()).map(|l| l.to_node()).map(|n| match n {
-        Node::List(v) if v.get(1).and_then(Node::text).is_some_and(|t| t.ends_with(".Cu")) => Node::List(v.into_iter().take(2).collect()),
+        Node::List(v) if v.get(1).and_then(Node::text).is_some_and(|t| t.ends_with(".Cu")) => Node::List(v.into_iter().take(words).collect()),
         n => n,
-    }).filter(|n| !matches!(n, Node::List(v) if v.get(1).and_then(Node::text).is_some_and(|t| t.starts_with("In")))).collect::<Vec<_>>();
+    }).filter(|n| words == 3 || !matches!(n, Node::List(v) if v.get(1).and_then(Node::text).is_some_and(|t| t.starts_with("In")))).collect::<Vec<_>>();
     if rows(a) != rows(b) {
         lost.push("layers".into());
     }
+    // The rows between the outer copper are new ones when there are more or fewer of them.
+    let made = |b: &Board| self::rows(&b.stack).gaps.iter().map(|g| g.iter().map(|l| l.ply).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let steady = made(was) == made(now);
     let outside = |root: Ref| {
         let s = root.find("setup").and_then(|s| s.find("stackup"))?;
         let ours = ["thickness", "material", "epsilon_r", "color"];
-        let rows = s.find_all("layer").filter(|l| !l.word(0).starts_with("In") && !l.word(0).starts_with("dielectric")).map(|l| without(l.to_node(), &ours)).collect::<Vec<_>>();
+        let rows = s.find_all("layer").filter(|l| steady || !l.word(0).starts_with("In") && !l.word(0).starts_with("dielectric")).map(|l| without(l.to_node(), &ours)).collect::<Vec<_>>();
         Some((rows, without(s.to_node(), &["layer", "copper_finish"])))
     };
-    let was = outside(a);
-    if was.is_some() && was != outside(b) {
+    let before = outside(a);
+    if before.is_some() && before != outside(b) {
         lost.push("stackup".into());
     }
     let rest = |root: Ref| root.lists().filter(|l| !matches!(l.head(), "general" | "setup" | "layers")).map(|l| l.raw().to_string()).collect::<Vec<_>>();
     if rest(a) != rest(b) {
         lost.push("objects".into());
     }
-    let total = b.find("general").and_then(|g| g.find("thickness")).and_then(|t| t.nm(0));
-    if total != a.find("general").and_then(|g| g.find("thickness")).and_then(|t| t.nm(0)) && total != Some(now.stack.thickness()) {
+    let total = |root: Ref| root.find("general").and_then(|g| g.find("thickness")).and_then(|t| t.nm(0));
+    let due = if now.stack.thickness() == was.stack.thickness() { total(a) } else { Some(now.stack.thickness()) };
+    if total(b) != due && total(b).is_some() {
         lost.push("thickness".into());
     }
     if !lost.is_empty() {

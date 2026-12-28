@@ -497,6 +497,9 @@ pub(crate) struct Ground<'a> {
     pub blind: bool,
 }
 
+/// A custom rule: its place in the file, and the rules it is here.
+type Read = (usize, Vec<(Rule, Stands)>);
+
 /// The rules, each with the place of the custom rule in its file that it is of, and the net classes.
 pub(crate) type Said = (Vec<(Rule, Option<usize>)>, Vec<NetClass>);
 
@@ -639,7 +642,7 @@ impl Ground<'_> {
 
     /// The rules of the `.kicad_dru` file with their places there, the one that decides first in front:
     /// it is last there.
-    fn custom_rules(&self, text: Option<&str>, notes: &mut Notes) -> Result<Vec<(usize, Vec<(Rule, Stands)>)>, String> {
+    fn custom_rules(&self, text: Option<&str>, notes: &mut Notes) -> Result<Vec<Read>, String> {
         let Some(text) = text else { return Ok(vec![]) };
         let file = self.rules_file();
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;

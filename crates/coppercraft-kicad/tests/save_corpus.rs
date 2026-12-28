@@ -11,7 +11,7 @@ use coppercraft_kicad::project::{Fingerprints, import_project};
 use coppercraft_kicad::save::{Saved, Unwritten, save_into};
 use coppercraft_kicad::sexpr::Doc;
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, PadShape};
+use coppercraft_model::pcb::{Board, Item, Kind, NetClass, PadShape, Rule, RuleKind, StackKind};
 use coppercraft_model::Project;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -69,7 +69,7 @@ fn inside(b: &mut Board, f: &mut dyn FnMut(&mut Item)) {
 
 type Change = fn(&mut Project);
 
-const CHANGES: [(&str, Change); 22] = [
+const CHANGES: [(&str, Change); 28] = [
     ("nothing", |_| {}),
     ("parts moved", |p| p.boards[0].components.iter_mut().for_each(|c| c.placement.at = c.placement.at + pt(1_234_567, -770_000))),
     ("parts turned", |p| p.boards[0].components.iter_mut().for_each(|c| c.placement.rotation = (c.placement.rotation + 30.0) % 360.0)),
@@ -132,6 +132,39 @@ const CHANGES: [(&str, Change); 22] = [
             }
         }
     }),
+    ("values of the settings' rules", |p| p.boards[0].rules.iter_mut().for_each(|r| {
+        let key = match r.kind() {
+            RuleKind::MinimumAnnularRing => "MINIMUMRING",
+            RuleKind::HoleToHoleClearance | RuleKind::BoardOutlineClearance => "GAP",
+            _ => return,
+        };
+        if matches!(r.name(), "MinimumAnnularRing" | "HoleToHoleClearance" | "BoardOutlineClearance") {
+            r.set(key, "0.1234mm");
+        }
+    })),
+    ("a new rule", |p| {
+        let b = &mut *p.boards[0];
+        b.rules.iter_mut().for_each(|r| { let n = r.priority(); r.set_priority(n + 1) });
+        let mut new = Rule::new(RuleKind::Clearance, "a rule of ours", 1);
+        new.set_scope1("IsVia");
+        new.set_scope2("All");
+        new.set_gap("0.1234mm");
+        b.rules.insert(0, new);
+    }),
+    ("every other rule deleted", |p| { let mut n = 0; p.boards[0].rules.retain(|_| { n += 1; n % 2 == 0 }) }),
+    ("a new net class", |p| {
+        let nets = p.boards[0].nets.iter().map(|n| n.name.clone()).filter(|n| !n.is_empty()).step_by(3).collect();
+        p.boards[0].classes.push(NetClass { name: "a class of ours".into(), nets });
+    }),
+    ("every net class deleted", |p| {
+        p.boards[0].classes.clear();
+        p.boards[0].rules.retain(|r| !format!("{} {}", r.scope1(), r.scope2()).contains("InNetClass"));
+    }),
+    ("the layer stack", |p| for l in p.boards[0].stack.layers.iter_mut().filter(|l| l.kind == StackKind::Dielectric) {
+        l.thickness += 12_300;
+        l.material = "FR408".into();
+        l.dielectric_constant = Some(3.7);
+    }),
     ("the first of each kind deleted", |p| {
         let mut seen = std::collections::HashSet::new();
         p.boards[0].items.retain(|i| !seen.insert(std::mem::discriminant(&i.kind)));
@@ -142,7 +175,7 @@ const CHANGES: [(&str, Change); 22] = [
 const PLOTTED: [&str; 8] = ["nothing", "parts moved", "parts to the other side", "objects moved", "texts", "every other object deleted", "pad sizes", "objects copied"];
 
 /// The edits that are written in full on every board.
-const WRITTEN: [&str; 9] = ["nothing", "parts moved", "widths", "vias", "one end", "the outline moved", "part fields", "every other part deleted", "pours"];
+const WRITTEN: [&str; 13] = ["nothing", "parts moved", "widths", "vias", "one end", "the outline moved", "part fields", "every other part deleted", "pours", "values of the settings' rules", "a new rule", "a new net class", "the layer stack"];
 
 fn save(p: &Project, from: &Path, read: &Fingerprints) -> Result<(Saved, PathBuf), String> {
     let dir = temp_dir("saved");

@@ -1,5 +1,7 @@
 //! The check after a save finds what the writer did to things that nobody edited.
 
+#[path = "../../tests/common/ruled.rs"]
+mod ruled;
 #[path = "../../tests/common/small.rs"]
 mod small;
 
@@ -12,7 +14,9 @@ use coppercraft_model::dimension::{DimKind, Dimension};
 use coppercraft_model::geom::Arc;
 use coppercraft_model::pcb::{Item, Kind, Layer};
 use small::uid;
+use coppercraft_model::pcb::StackKind;
 use std::ops::Range;
+use std::path::Path;
 
 const TEXT: u32 = 5;
 const TRACK: u32 = 6;
@@ -158,11 +162,16 @@ fn said_after(src: &str, edit: &dyn Fn(&mut Project), damage: Option<Hurt>) -> R
     let dir = std::env::temp_dir().join(format!("coppercraft-kicad-damage-{}-{:?}", std::process::id(), std::thread::current().id()));
     let from = small::project(&dir);
     std::fs::write(from.with_extension("kicad_pcb"), src).unwrap();
-    let mut i = import_project(&from).unwrap();
+    said_of(&dir, &from, edit, damage.map(|d| ("kicad_pcb", d)))
+}
+
+/// The same for the project `from` in the folder `dir`, with damage to one of its files.
+fn said_of(dir: &Path, from: &Path, edit: &dyn Fn(&mut Project), damage: Option<(&'static str, Hurt)>) -> Result<Vec<String>, String> {
+    let mut i = import_project(from).unwrap();
     edit(&mut i.project);
-    let hurt = damage.map(|f| -> Hurt { Box::new(move |t| { let new = f(t); assert!(new != t, "no damage done"); new }) });
-    DAMAGE.with(|d| *d.borrow_mut() = hurt.map(|h| ("kicad_pcb", h)));
-    let r = save_into(&i.project, &from, &i.read, &dir.join("out"));
+    let hurt = damage.map(|(of, f)| -> (&'static str, Hurt) { (of, Box::new(move |t| { let new = f(t); assert!(new != t, "no damage done"); new })) });
+    DAMAGE.with(|d| *d.borrow_mut() = hurt);
+    let r = save_into(&i.project, from, &i.read, &dir.join("out"));
     DAMAGE.with(|d| *d.borrow_mut() = None);
     std::fs::remove_dir_all(dir).unwrap();
     r.map(|s| s.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect())
@@ -230,4 +239,89 @@ fn every_piece_of_a_new_thing_is_looked_at() {
             assert!(s.iter().any(|s| s.contains(what)), "{name}, {what}: {s:?}");
         }
     }
+}
+
+fn settings_damage() -> Vec<(&'static str, Hurt)> {
+    vec![
+        ("colour of a class", all("0.000)", "0.500)")),
+        ("wire width of a class", all("\"wire_width\": 6", "\"wire_width\": 7")),
+        ("clearance of a class", all("\"clearance\": 0.4", "\"clearance\": 0.3")),
+        ("track width of a class gone", all("\"track_width\": 0.25,", "")),
+        ("rank of a class", all("\"priority\": 0", "\"priority\": 5")),
+        ("name of a class", all("\"name\": \"Power\"", "\"name\": \"Pover\"")),
+        ("nets of a class", all("\"pattern\": \"GND\"", "\"pattern\": \"/A\"")),
+        ("least clearance", all("\"min_clearance\": 0.0", "\"min_clearance\": 0.3")),
+        ("least track", all("\"min_track_width\": 0.150", "\"min_track_width\": 0.1")),
+        ("check turned off", all("\"clearance\": \"error\"", "\"clearance\": \"ignore\"")),
+        ("check turned to a warning", all("\"clearance\": \"error\"", "\"clearance\": \"warning\"")),
+        ("line width of drawings", all("\"copper_line_width\": 0.2", "\"copper_line_width\": 0.1")),
+        ("name of the file", all("small.kicad_pro", "x.kicad_pro")),
+        ("what we do not know", all("2.50", "2.51")),
+        ("what we do not know gone", all(",\n  \"unknown\":   [1, 2.50]", "")),
+    ]
+}
+
+fn custom_damage() -> Vec<(&'static str, Hurt)> {
+    vec![
+        ("comment", all("# the supply is wide", "")),
+        ("comment in a rule", all(" # like this", "")),
+        ("rule we do not read", all("(constraint disallow via)", "(constraint disallow track)")),
+        ("its condition", all("('x')", "('y')")),
+        ("its name", all("no vias here", "no vias")),
+        ("condition", all("hasNetclass('Power')", "hasNetclass('Default')")),
+        ("least width", all("(min 0.3mm)", "(min 0.2mm)")),
+        ("usual width gone", all(" (opt 0.6mm)", "")),
+        ("name", all("(rule \"wide\"", "(rule \"wise\"")),
+        ("severity", all("(severity warning)", "(severity error)")),
+        ("severity gone", all("\t(severity warning)\n", "")),
+        ("turned off", all("(severity warning)", "(severity ignore)")),
+        ("rule gone", cut(span("(rule \"apart\"", "mm)))"))),
+    ]
+}
+
+fn stack_damage() -> Vec<(&'static str, Hurt)> {
+    vec![
+        ("name of a layer", all(" \"Inner\"", "")),
+        ("kind of a layer", all("\"In1.Cu\" power", "\"In1.Cu\" signal")),
+        ("row of another layer", all("\t\t(33 \"B.Fab\" user)\n", "")),
+        ("thickness of copper", all("(thickness 0.035)", "(thickness 0.07)")),
+        ("dielectric constant", all("(epsilon_r 4.5)", "(epsilon_r 4.4)")),
+        ("loss", all("(loss_tangent 0.02)", "(loss_tangent 0.03)")),
+        ("material", all("\"FR4\"", "\"FR5\"")),
+        ("core or prepreg", all("(type \"core\")", "(type \"prepreg\")")),
+        ("mask colour", all("(color \"Green\")", "(color \"Red\")")),
+        ("silkscreen colour", all("(color \"White\")", "(color \"Black\")")),
+        ("finish", all("\"ENIG\"", "\"None\"")),
+        ("impedance control", all("(dielectric_constraints no)", "(dielectric_constraints yes)")),
+        ("total", all("(thickness 1.5)", "(thickness 1.6)")),
+        ("rank of the top layer", all("\"F.Cu\" signal", "\"F.Cu\" mixed")),
+        ("mask bridges", all("(allow_soldermask_bridges_in_footprints no)", "(allow_soldermask_bridges_in_footprints yes)")),
+        ("teardrops", all("(legacy_teardrops no)", "(legacy_teardrops yes)")),
+        ("a drawing", gone(2)),
+    ]
+}
+
+/// The same for the rules, the net classes and the layer stack: each file is changed by an edit, and
+/// the writer does more than that to it.
+#[test]
+fn damage_to_the_rules_and_the_stack_is_named() {
+    let ring = |p: &mut Project| p.boards[0].rules.iter_mut().find(|r| r.name() == "MinimumAnnularRing").unwrap().set("MINIMUMRING", "0.13mm");
+    let apart = |p: &mut Project| p.boards[0].rules.iter_mut().find(|r| r.name() == "apart").unwrap().set_gap("0.4mm");
+    let core = |p: &mut Project| p.boards[0].stack.layers.iter_mut().find(|l| l.kind == StackKind::Dielectric && l.thickness > 1_000_000).unwrap().thickness -= 100_000;
+    let files: [(&'static str, &dyn Fn(&mut Project), Vec<(&str, Hurt)>); 3] = [("kicad_pro", &ring, settings_damage()), ("kicad_dru", &apart, custom_damage()), ("stack", &core, stack_damage())];
+    let mut missed = vec![];
+    for (of, edit, damage) in files {
+        for (name, f) in std::iter::once(("nothing", None)).chain(damage.into_iter().map(|(n, f)| (n, Some(f)))) {
+            let dir = std::env::temp_dir().join(format!("coppercraft-kicad-rule-damage-{}", std::process::id()));
+            let from = small::project(&dir);
+            for (ext, text) in [("kicad_pro", ruled::PRO), ("kicad_dru", ruled::DRU), ("kicad_pcb", &ruled::four())] {
+                std::fs::write(from.with_extension(ext), text).unwrap();
+            }
+            let whole = f.is_none();
+            let r = said_of(&dir, &from, edit, f.map(|f| (of, f)));
+            println!("{of}, {name}: {r:?}");
+            if r.is_ok_and(|s| s.is_empty()) != whole { missed.push(format!("{of}: {name}")) }
+        }
+    }
+    assert!(missed.is_empty(), "not seen, or named with no damage: {missed:?}");
 }

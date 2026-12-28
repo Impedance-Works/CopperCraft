@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 type Hurt = Box<dyn Fn(&str) -> String>;
 
-/// The text as a test wants it, `of` the file with this extension.
+/// The text as a test wants it, `of` the file with this extension; "stack" is the board before its objects are written.
 #[cfg(test)]
 fn hurt(of: &str, text: String) -> String {
     DAMAGE.with(|d| d.borrow().as_ref().filter(|d| d.0 == of).map(|d| d.1(&text))).unwrap_or(text)
@@ -133,7 +133,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         compare::board(a, b, c, &log, &mut r);
         stack::compare(b, c, &mut r);
         if let (Some(old), Some(new)) = (&text, &new) {
-            stack::kept(old, &set.base, b, &mut r)?;
+            stack::kept(old, &set.base, a, b, &mut r)?;
             kept::board(&set.base, new, &log, &mut r)?;
         }
         let named = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -142,7 +142,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         rules::compare(b, c, &set.renamed, &mut mine);
         kept::settings(&set.old, &set.new, &mut mine)?;
         let mut custom = Report::new(&dru);
-        kept::custom(&set.old, &set.new, &mut custom)?;
+        kept::custom(&set.old, &set.new, a, &set.renamed, &mut custom)?;
         for mut m in [mine, custom] {
             r.out.append(&mut m.out);
             r.warnings.append(&mut m.warnings);
@@ -183,7 +183,7 @@ impl Settings {
         (self.new, self.renamed) = rules::save(&self.old, was, now, names)?;
         self.new.pro = self.new.pro.take().map(|t| hurt("kicad_pro", t));
         self.new.dru = self.new.dru.take().map(|t| hurt("kicad_dru", t));
-        self.base = stack::save(text, was, now, self.new.setup, &mut log.warnings)?;
+        self.base = hurt("stack", stack::save(text, was, now, self.new.setup, &mut log.warnings)?);
         Ok(())
     }
 

@@ -70,9 +70,11 @@ pub(super) fn save(files: &Files, was: &Board, now: &Board, names: &[String]) ->
     let (before, (layers, here)) = (own(of_board(was, &[]).1), of_board(now, &[]));
     let here = own(here);
     let alike = before.len() == here.len() && before.iter().zip(&here).all(|(a, b)| a.kind == b.kind && a.same(b));
-    let Some(pro) = files.pro.as_ref().filter(|_| !alike || !same_classes(&was.classes, &now.classes)) else {
+    if alike && same_classes(&was.classes, &now.classes) {
         return Ok((files.clone(), vec![]));
-    };
+    }
+    // Without settings KiCad takes its own, as with empty ones.
+    let pro = files.pro.as_deref().unwrap_or("{}");
     let on = Ground { file: &now.file, nets: &now.nets, copper: layers.copper.clone(), setup: files.setup, blind: false };
     let dru = Custom::read(files.dru.as_deref().unwrap_or(""))?;
     let mut p = Plan { on, nets: named(was, now, names), names: layers, here, pro: Json::new(pro)?, dru, setup: files.setup };
@@ -91,7 +93,8 @@ pub(super) fn save(files: &Files, was: &Board, now: &Board, names: &[String]) ->
     }
     let dru = p.dru.text();
     let dru = if files.dru.is_none() && dru.is_empty() { None } else { Some(dru) };
-    Ok((Files { pro: Some(p.pro.text().into()), dru, setup: p.setup }, p.names.renamed))
+    let pro = Some(p.pro.text().to_string()).filter(|t| files.pro.is_some() || t != pro);
+    Ok((Files { pro, dru, setup: p.setup }, p.names.renamed))
 }
 
 /// The most places tried for the border between custom rules and those of the settings.

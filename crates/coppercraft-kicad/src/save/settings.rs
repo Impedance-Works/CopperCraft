@@ -40,6 +40,9 @@ enum Slot {
     Setup(usize),
 }
 
+/// A place, the value a rule has for it, and whether the file has another one.
+type Need = (Slot, Option<Held>, bool);
+
 enum Place {
     Design(&'static str),
     Class(&'static str),
@@ -226,7 +229,7 @@ impl Plan<'_> {
     pub(super) fn values(&mut self) -> Result<(), String> {
         for _ in 0..8 {
             let file = self.said()?;
-            let (mut needs, mut cut): (Vec<(Slot, Option<Held>, bool)>, Vec<Slot>) = (vec![], vec![]);
+            let (mut needs, mut cut): (Vec<Need>, Vec<Slot>) = (vec![], vec![]);
             for (_, a, b) in kinds(&self.here, &file.entries) {
                 let (pairs, _) = align(a, b);
                 for (e, f) in a.iter().zip(&pairs).filter_map(|(e, f)| Some((e, &b[(*f)?]))).filter(|(e, f)| e.same_scopes(f) && file.of(f).is_none()) {
