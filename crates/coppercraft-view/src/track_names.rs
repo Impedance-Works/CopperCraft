@@ -213,7 +213,7 @@ impl Name {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{LayerLook, board, rgb, tests::scene};
+    use crate::{LayerLook, board, rgb, scene};
     use coppercraft_model::geom::pt;
     use egui::{Shape, vec2};
 

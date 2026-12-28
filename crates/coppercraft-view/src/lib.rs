@@ -4,6 +4,8 @@
 mod palette;
 mod par;
 mod pick;
+#[cfg(any(test, feature = "test-helpers"))]
+mod scene;
 mod thumb;
 mod track_names;
 mod words;
@@ -12,7 +14,9 @@ mod layers;
 mod board_draw;
 mod find;
 
-pub use palette::{ColorSet, on_board, palette};
+pub use palette::{ColorSet, DRAWN_BLUE, USER_COLORS, UserColors, on_board, palette};
+#[cfg(any(test, feature = "test-helpers"))]
+pub use scene::scene;
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, tailed_box, text_mark};
@@ -20,7 +24,7 @@ pub use words::{hovered_label, label_box, tailed_box, text_mark};
 use sheet_draw::{laid_out, symbol_stroke_joins, text_frame, underline};
 use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape, sheet_items, text};
 pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, port, power_port, sheet_cached};
-pub(crate) use sheet_draw::text_in;
+pub use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
 pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind, seen_kind};
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
@@ -28,7 +32,7 @@ use board_draw::{bounds, drill, owners, prim, primitives};
 pub use board_draw::{board, board_cached};
 pub mod budget;
 use find::wire_joints;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
 pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
 
@@ -121,7 +125,7 @@ pub static SHOW_TRACK_NETS: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// Layers and Display > 3D Bodies: each footprint body's outline on its mechanical layer.
 pub static SHOW_BODIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Held by a test that turns [`SHOW_BODIES`] off or counts on it being on.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub static BODIES_OFF: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Layers and Display > Special Strings: footprint strings such as `.Designator` and `.Comment`
 /// drawn as their values; off shows the strings as typed.
@@ -469,17 +473,17 @@ impl SheetGhost {
         Self { sheet, cache }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn len(&self) -> usize {
         self.sheet.items.len()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn designators(&self) -> Vec<String> {
         self.sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn items(&self) -> impl Iterator<Item = &sch::Item> {
         self.sheet.items.iter().map(|i| &**i)
     }
@@ -1073,4 +1077,4 @@ impl BoardGhost {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

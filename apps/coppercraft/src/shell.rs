@@ -538,6 +538,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
+        #[cfg(test)] prefs::install_user_colors();
         ctx.add_plugin(view::budget::Guard::default());
         accent::set_dark(prefs::get().dark);
         prefs::install_fonts(ctx);
@@ -1100,6 +1101,7 @@ impl eframe::App for Shell {
         self.cross_frame();
         self.cross_follow(&ctx);
         self.auto_panels();
+        self.open_dropped(&ctx);
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);

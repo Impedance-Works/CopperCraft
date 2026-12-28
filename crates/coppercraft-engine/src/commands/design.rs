@@ -107,7 +107,8 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         }
         let symbol = part.unit(unit);
         let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
-        let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: Some(part.footprint.name).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs: Default::default() };
+        let attrs = sch::PartAttrs { kind: part.part_type(), ..Default::default() };
+        let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: Some(part.footprint.name).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs };
         let before = s.project.clone();
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;
         if let Some(id) = out["id"].as_u64() { super::inline::landed(s, &before, &[crate::Sel::Sheet { sheet: a.sheet, id }], a.inline, &mut out)? }
@@ -1167,7 +1168,7 @@ mod tests {
         assert_eq!(n.get("VIN").unwrap().pins.len(), 3);
         assert_eq!(n.get("GND").unwrap().pins.len(), 3);
         let b = &s.project.boards[0];
-        assert_eq!(b.components.len(), 4);
+        assert_eq!(b.components.len(), 5, "four parts and the logo");
         for c in &b.components {
             for i in &c.footprint.items {
                 if let pcb::Kind::Pad(p) = &i.kind {

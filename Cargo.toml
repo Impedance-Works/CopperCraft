@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*", "bench"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Impedance-Works/CopperCraft"
@@ -46,7 +46,8 @@ unsafe_code = "forbid"
 # What people download: no symbol tables, and optimised as one program so unused code drops out.
 [profile.release]
 strip = true
-lto = "fat"
+# "fat" took the app 14 minutes instead of 5.5, for 8% less size and no speed we could measure (#1236).
+lto = "thin"
 codegen-units = 1
 
 # In one piece this crate takes 10 GB to compile, and the package jobs have 14 GB for everything: in

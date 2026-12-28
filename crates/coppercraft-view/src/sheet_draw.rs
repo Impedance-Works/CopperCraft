@@ -123,7 +123,7 @@ pub(super) fn letter(face: &coppercraft_gerber::ttf::Face, c: char, family: &str
 /// default font. In both, text set by its bottom stands on the bottom of its line ([`sch::text_baseline`]).
 /// Outlines are tessellated once per text and placement and kept.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
+pub fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, at: Point, s: &str, size: Coord, anchor: Align2, angle: f64, color: Color32) {
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font else {
         return text(p, xf, at, s, size, anchor, angle, color);
     };

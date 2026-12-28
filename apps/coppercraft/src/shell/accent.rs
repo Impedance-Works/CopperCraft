@@ -13,8 +13,7 @@ const SOFT_LIGHT: Color32 = Color32::from_rgb(0xFA, 0xE3, 0xD2);
 const LINK_DARK: Color32 = Color32::from_rgb(0xF5, 0xA3, 0x66);
 const LINK_LIGHT: Color32 = Color32::from_rgb(0x9D, 0x4A, 0x10);
 
-/// The blue of a picked symbol or sheet entry: what is drawn on a sheet never takes the accent.
-pub const DRAWN_BLUE: Color32 = Color32::from_rgb(0x3A, 0x88, 0xEE);
+pub use crate::view::DRAWN_BLUE;
 
 /// The tokens of `dark` with copper orange in place of the blue accent.
 pub fn tokens(dark: bool) -> Tokens {

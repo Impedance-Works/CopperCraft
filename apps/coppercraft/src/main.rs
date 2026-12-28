@@ -4,7 +4,7 @@
 
 mod shell;
 mod splash;
-mod view;
+use coppercraft_view as view;
 
 /// A build date, followed by the run number when packaged by CI.
 pub fn version() -> &'static str {
@@ -37,6 +37,7 @@ fn main() -> std::process::ExitCode {
     if coppercraft_cli::called() {
         return coppercraft_cli::main();
     }
+    shell::prefs::install_user_colors();
     match window() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

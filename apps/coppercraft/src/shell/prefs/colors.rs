@@ -28,6 +28,11 @@ pub fn board_colors() -> ColorSet {
     with(|p| p.board_colors)
 }
 
+/// Let drawing see the user's colours.
+pub fn install_user_colors() {
+    view::USER_COLORS.get_or_init(|| view::UserColors { layer_color: |name| layer_color(name), board_colors });
+}
+
 pub fn set_board_colors(set: ColorSet) -> Result<(), String> {
     let mut p = get();
     p.board_colors = set;
@@ -198,6 +203,7 @@ mod tests {
     /// brings them back. Both are there after a restart.
     #[test]
     fn colours_changed_by_hand_survive_going_to_another_set_and_back() {
+        install_user_colors();
         let top = || view::layer_color(Layer::Copper(0), 4);
         let own = ColorSet::ALL.map(|s| s.palette().layer(Layer::Copper(0), 4));
         assert_eq!((board_colors(), top()), (ColorSet::Classic, own[0]));
@@ -222,6 +228,7 @@ mod tests {
     /// Preferences written before there were sets, or by a later version, open in the Classic set.
     #[test]
     fn everyone_starts_with_the_classic_set() {
+        assert_eq!(board_colors(), ColorSet::Classic, "it is what everyone starts with");
         let old = super::super::from_json(&json!({"layer_colors": {"Top Layer": "#123456"}}));
         assert_eq!((old.board_colors, old.changed().get("Top Layer")), (ColorSet::Classic, Some(&0x123456)));
         assert_eq!(super::super::from_json(&json!({"board_colors": "sunset"})).board_colors, ColorSet::Classic);

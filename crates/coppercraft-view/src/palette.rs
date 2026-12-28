@@ -38,9 +38,22 @@ impl ColorSet {
     }
 }
 
+/// What drawing takes from the user's preferences, which the app keeps. Unset: no colour of the
+/// user's own, and the Classic set.
+pub struct UserColors {
+    /// The colour the user gave the layer of this name, as 0xRRGGBB.
+    pub layer_color: fn(&dyn Fn() -> String) -> Option<u32>,
+    pub board_colors: fn() -> ColorSet,
+}
+
+pub static USER_COLORS: std::sync::OnceLock<UserColors> = std::sync::OnceLock::new();
+
+/// The blue of a picked symbol or sheet entry: what is drawn on a sheet never takes the accent.
+pub const DRAWN_BLUE: Color32 = Color32::from_rgb(0x3A, 0x88, 0xEE);
+
 /// The colours of the set in use.
 pub fn palette() -> &'static Palette {
-    crate::shell::prefs::board_colors().palette()
+    crate::USER_COLORS.get().map_or_else(ColorSet::default, |user| (user.board_colors)()).palette()
 }
 
 /// A colour of a mark, a tool or its words that was picked for a dark board, as the board in use

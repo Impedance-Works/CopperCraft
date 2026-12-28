@@ -120,7 +120,7 @@ pub fn hovered_label(cache: &SheetCache, sheet: &sch::Sheet, q: Point, tol: Coor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{align, text_in};
+    use crate::{align, text_in};
     use coppercraft_model::sch::Justify;
     use egui::{Pos2, Shape};
 
@@ -157,7 +157,7 @@ mod tests {
                 for angle in [0.0, 90.0, 180.0, 270.0] {
                     for anchor in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
                         let l = sch::LabelPlace { text: text.into(), at: pt(0, 0), anchor, size: h, angle, flipped: false };
-                        let drawn = ink(&crate::view::tests::scene(|p| text_in(p, &xf, &font, l.at, text, h, align(anchor), angle, Color32::BLACK)));
+                        let drawn = ink(&crate::scene(|p| text_in(p, &xf, &font, l.at, text, h, align(anchor), angle, Color32::BLACK)));
                         let r = label_box(&font, &l);
                         let want = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
                         let px = xf.len(h);
@@ -179,7 +179,7 @@ mod tests {
         let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
         for (justify, angle, reads) in [(Justify::BottomLeft, 180.0, 0.0), (Justify::TopRight, 180.0, 0.0), (Justify::MiddleCentre, 180.0, 0.0), (Justify::BottomLeft, 0.0, 0.0), (Justify::BottomLeft, 270.0, 90.0_f32)] {
             let t = sch::Text { at: pt(0, 0), text: "VCC3V3".into(), size: 2_540_000, angle, justify, font: TextFont::Stroke };
-            let shapes = crate::view::tests::scene(|p| crate::view::sheet_draw::free_text(p, &xf, &t, &t.text, Color32::BLACK));
+            let shapes = crate::scene(|p| crate::sheet_draw::free_text(p, &xf, &t, &t.text, Color32::BLACK));
             let turn = shapes.iter().find_map(|s| if let Shape::Text(t) = s { Some(-t.angle.to_degrees()) } else { None });
             assert!((turn.unwrap() - reads).abs() < 0.01, "{angle}: drawn at {turn:?}");
             let r = label_box(&t.font, &t.place());
@@ -197,7 +197,7 @@ mod tests {
         let power = sch::PowerPort { net: "VCC".into(), show_net: true, angle: 90.0, ..Default::default() };
         for kind in [sch::Kind::NetLabel(label), sch::Kind::Text(words), sch::Kind::PowerPort(power)] {
             let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() };
-            let draw = |ids: &[u64]| crate::view::tests::scene(|p| crate::view::sheet_glow(p, &xf, &SheetCache::default(), &sheet, ids, Color32::from_rgba_unmultiplied(0, 0xB4, 0xFF, 130), 2.5));
+            let draw = |ids: &[u64]| crate::scene(|p| crate::sheet_glow(p, &xf, &SheetCache::default(), &sheet, ids, Color32::from_rgba_unmultiplied(0, 0xB4, 0xFF, 130), 2.5));
             let marked = draw(&[1]);
             let boxes: Vec<_> = marked.iter().filter_map(|s| if let Shape::Rect(r) = s { Some(r) } else { None }).collect();
             assert_eq!(boxes.len(), 1, "{:?}", sheet.items[0].kind);
@@ -216,7 +216,7 @@ mod tests {
             for angle in [0.0, 90.0, 180.0, 270.0] {
                 let l = sch::Label { at: pt(0, 0), text: "PWR_K".into(), angle, size: 0, justify: Default::default(), font: TextFont::Stroke };
                 let (r, mark) = (net_label_box(&l), net_label_mark(&l));
-                let shapes = crate::view::tests::scene(|p| text_mark(p, &xf, mark, Color32::BLUE));
+                let shapes = crate::scene(|p| text_mark(p, &xf, mark, Color32::BLUE));
                 let drawn = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.rect) } else { None }).unwrap();
                 let letters = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
                 let out = [letters.min.x - drawn.min.x, letters.min.y - drawn.min.y, drawn.max.x - letters.max.x, drawn.max.y - letters.max.y];
@@ -232,7 +232,7 @@ mod tests {
         let t = sch::Text { at: pt(0, 0), text: "Fit for test only".into(), size: 10, angle: 0.0, justify: Default::default(), font: TextFont::Stroke };
         let r = label_box(&t.font, &t.place());
         let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Text(t) }.into()], ..Default::default() };
-        let pick = |x| crate::view::pick_sheet(&sheet, pt(x, r.centre().y), 0);
+        let pick = |x| crate::pick_sheet(&sheet, pt(x, r.centre().y), 0);
         assert_eq!((pick(r.max.x - 100_000), pick(r.max.x + 500_000)), (Some(1), None));
     }
 
@@ -270,7 +270,7 @@ mod tests {
 
     fn label_boxes(sheet: &sch::Sheet) -> (Vec<String>, Vec<Rect>) {
         let seen = std::cell::RefCell::new(vec![]);
-        let names = crate::view::sch_labels_in(sheet, |r| {
+        let names = crate::sch_labels_in(sheet, |r| {
             seen.borrow_mut().push(r);
             true
         });
@@ -291,7 +291,7 @@ mod tests {
         let (want, plain) = (label_box(&arial, &p), label_box(&TextFont::Stroke, &p));
         assert_ne!(want, plain);
         let q = [want, plain].into_iter().flat_map(|r| [r.min, r.max, pt(r.min.x, r.max.y), pt(r.max.x, r.min.y)]).find(|q| want.contains(*q) != plain.contains(*q)).expect("a point only one font covers");
-        assert_eq!(crate::view::sch_label_at(&sheet, q, 0), want.contains(q).then(|| "P:1|Tolerance".to_string()));
+        assert_eq!(crate::sch_label_at(&sheet, q, 0), want.contains(q).then(|| "P:1|Tolerance".to_string()));
         let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
         let mut cache = SheetCache::default();
         cache.update(0, &project, 0, None, None);
@@ -307,6 +307,6 @@ mod tests {
         let (d, v, p) = part_labels(&sheet);
         let (_, boxes) = label_boxes(&sheet);
         assert_eq!(boxes, [label_box(&TextFont::Stroke, &d), label_box(&TextFont::Stroke, &v)]);
-        assert_eq!(crate::view::sch_label_at(&sheet, label_box(&TextFont::Stroke, &p).centre(), 0), Some("P:1|Tolerance".to_string()));
+        assert_eq!(crate::sch_label_at(&sheet, label_box(&TextFont::Stroke, &p).centre(), 0), Some("P:1|Tolerance".to_string()));
     }
 }

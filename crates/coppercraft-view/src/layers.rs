@@ -4,7 +4,7 @@ use super::*;
 
 /// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the colour set's.
 pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
-    crate::shell::prefs::layer_color(|| layer_name(l, copper)).map_or_else(|| palette().layer(l, copper), rgb)
+    USER_COLORS.get().and_then(|user| (user.layer_color)(&|| layer_name(l, copper))).map_or_else(|| palette().layer(l, copper), rgb)
 }
 
 /// The name of a layer on a board with `copper` copper layers.

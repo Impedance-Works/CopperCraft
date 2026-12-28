@@ -52,6 +52,7 @@ mod hierarchy;
 mod hole_keepout;
 mod inline_parts;
 mod kept_import_warnings;
+mod logo_part;
 mod missing_buttons;
 mod missing_file;
 mod models_3d;

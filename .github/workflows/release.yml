@@ -147,8 +147,6 @@ jobs:
       COPPERCRAFT_BUILD: ${{ needs.version.outputs.build }}
       COPPERCRAFT_BUILD_TIME: ${{ needs.version.outputs.time }}
       COPPERCRAFT_CHANNEL: ${{ needs.version.outputs.channel }}
-      # Whole-program optimisation on one core is slow; this kind uses them all.
-      CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,7 +172,6 @@ jobs:
       COPPERCRAFT_BUILD: ${{ needs.version.outputs.build }}
       COPPERCRAFT_BUILD_TIME: ${{ needs.version.outputs.time }}
       COPPERCRAFT_CHANNEL: ${{ needs.version.outputs.channel }}
-      CARGO_PROFILE_RELEASE_LTO: thin
       SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
       OTHER_BINARY: other/coppercraft
     steps:

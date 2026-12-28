@@ -68,6 +68,7 @@ Write our own words for menus, panels, messages and help, and draw our own icons
 
 - `crates/coppercraft-engine/src/commands.rs`, `commands/design.rs`: command definitions (`cmd!` macro).
 - `crates/coppercraft-model`: the design model and file formats.
+- `crates/coppercraft-view`: how the app draws sheets and boards and finds what is under the pointer. It knows nothing of the Shell; what it takes from the user's preferences comes in through `USER_COLORS`.
 - `crates/coppercraft-shapes`: where a board object lands, on which copper layers and what it covers there, plus board text and fonts. Gerbers, DRC, pours and views all start from it; do not work out a pad's or hole's shape anywhere else.
 - `crates/coppercraft-parts/src/cclib.rs`: the `.cclib` single-file library format (parts with shared symbols and footprints); `<project>.cclib` beside each `.ccprj` is the project's own library.
 - `crates/coppercraft-parts`: components and the parametric starter library (`generate.rs`).

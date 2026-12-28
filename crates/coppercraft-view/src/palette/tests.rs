@@ -30,7 +30,6 @@ fn classic_has_the_colour_every_layer_always_had() {
     let mid = [0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF, 0x00FFFF, 0x800080, 0xFF00FF, 0x808000];
     let plane = [0x008000, 0x800000, 0x808000, 0x008080];
     let mech = [0xFF00FF, 0x800080, 0x008000, 0x808000, 0xFF6600, 0x0080FF, 0x00FF80, 0xFFAAFF, 0xB0B000, 0x80FFFF, 0x6699FF, 0xFF9999, 0xCC66FF, 0x99FF66, 0x00CCCC, 0xFFCC66];
-    assert_eq!(crate::shell::prefs::board_colors(), ColorSet::Classic, "it is what everyone starts with");
     for copper in [2, 4, 32] {
         for l in layers(copper) {
             let was = match l {
@@ -48,7 +47,7 @@ fn classic_has_the_colour_every_layer_always_had() {
                 DrillDrawing => 0xFF002A,
                 MultiLayer => 0xC0C0C0,
             };
-            assert_eq!(crate::view::layer_color(l, copper as usize), rgb(was), "{l:?} of {copper}");
+            assert_eq!(crate::layer_color(l, copper as usize), rgb(was), "{l:?} of {copper}");
         }
     }
     let p = palette();
