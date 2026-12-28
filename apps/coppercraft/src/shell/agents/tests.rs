@@ -66,8 +66,8 @@ fn what_runs_without_asking_is_what_says_it_reads() {
     use coppercraft_engine::Effect;
     let s = coppercraft_engine::session();
     for c in s.commands() {
-        // These two read files or set a folder list, so the panel asks.
-        if gate::reach(c.id, c.edits, &json!({})) == Reach::Read || matches!(c.id, "reports.fab_files" | "preferences.device_sheets") {
+        // These read files anywhere or set a folder list, so the panel asks.
+        if gate::reach(c.id, c.edits, &json!({})) == Reach::Read || matches!(c.id, "reports.fab_files" | "project.compare_kicad" | "preferences.device_sheets") {
             assert!(matches!(c.effect(), Effect::Reads | Effect::Selects), "{}: {:?}", c.id, c.effect());
         } else {
             assert!(!matches!(c.effect(), Effect::Reads | Effect::Selects), "{}: {:?}", c.id, c.effect());

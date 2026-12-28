@@ -345,6 +345,8 @@ pub struct Ctx<'a> {
     pub symlib: &'a mut SymLib,
     /// Footprint name (as the model has it) to its name in the footprint library.
     pub fp_names: &'a HashMap<String, String>,
+    /// The library name a board part has, by (its designator or unique id, footprint name in lower case).
+    pub fp_parts: &'a HashMap<(String, String), String>,
     pub plan: &'a Plan<'a>,
     pub pwr_count: &'a mut u32,
     /// Component unique id to the path of its KiCad instance, for the board's `(path)`.
@@ -435,7 +437,11 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
     let fp = c
         .footprints
         .first()
-        .map(|f| format!("{}:{}", ctx.fp_nick, ctx.fp_names.get(f).cloned().unwrap_or_else(|| sanitize(f))))
+        .map(|f| {
+            let parts = [refs.first().map_or(c.designator.as_str(), |r| r.1), c.unique_id.as_str()];
+            let own = parts.iter().find_map(|p| ctx.fp_parts.get(&(p.to_string(), f.to_lowercase())));
+            format!("{}:{}", ctx.fp_nick, own.or_else(|| ctx.fp_names.get(f)).cloned().unwrap_or_else(|| sanitize(f)))
+        })
         .unwrap_or_default();
     let (designator, comment) = part_fields(c, &value, shown);
     // A property where the schematic shows it, or hidden.
