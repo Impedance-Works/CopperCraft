@@ -327,6 +327,8 @@ impl<'a> Field<'a> {
             if w.layer.is_some_and(|l| l != self.layer) || (w.net.is_some() && w.net == self.net) || !w.shape.bbox.intersects(&q) {
                 continue;
             }
+            // It takes as long to measure as an obstacle of the board.
+            self.ix.use_up(1);
             let k = Key::Wall(i);
             if self.near_to(&cap, k) && f(k) {
                 return;

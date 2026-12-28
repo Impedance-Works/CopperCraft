@@ -205,6 +205,15 @@ fn random_pairs_where_a_pushed_via_went_wrong_before() {
     fuzz(Fuzz { settings: true, crowded: true, auto: false }, FOUND, 0x4141_5929);
 }
 
+/// Cases that took up to 20 seconds each: what a search looks at of the pair's own copper was not
+/// counted as work, so it did not stop in time.
+#[test]
+fn random_pairs_that_were_slow_before() {
+    fuzz(Fuzz::default(), [866], 0x2234_5679);
+    fuzz(Fuzz { settings: true, ..Default::default() }, [1922], 0x8654_3213);
+    fuzz(Fuzz { settings: true, crowded: true, auto: false }, [152, 207, 918], 0x4141_5929);
+}
+
 const FOUND: [u64; 11] = [476, 1138, 1212, 1346, 1399, 1733, 1929, 2095, 2413, 2866, 2880];
 
 #[test]

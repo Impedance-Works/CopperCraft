@@ -219,15 +219,18 @@ fn through(b: &pcb::Board, r: &mut InteractivePair, a: &Steer) -> Result<Option<
             Stop::Name(n) if pair_stop(r, n).map_err(Error::Refused)? => continue,
             Stop::Name(n) => (n.clone(), end_pad(b, r, n)?),
         };
+        if r.finished() && !a.partial {
+            return Err(Error::Refused(format!("pair {} is finished before {what}: leave out the stops after the pad it ends on, or put \"back\" before them to take that end back", r.pair().name)));
+        }
         let last = r.aim(at);
         if !last.reached && !a.partial {
             let by = blocked(b, &last.blocked);
             let by = if by.is_empty() { "the room there is for two tracks and their gap".to_string() } else { by.join(", ") };
             return Err(Error::Refused(format!(
-                "pair {} could not reach {what} on {}: blocked by {by}, it stops at {}. Put a point before it to go another way, add a \"via\" stop to use another layer, use \"mode\": \"shove\" to push other tracks aside, or \"partial\": true to keep the part that fits",
+                "pair {} could not reach {what} on {}: blocked by {by}, {}. Put a point before it to go another way, add a \"via\" stop to use another layer, use \"mode\": \"shove\" to push other tracks aside, or \"partial\": true to keep the part that fits",
                 r.pair().name,
                 layer_name(b, last.layer),
-                mm(last.end)
+                if last.end == at { "it gets that far, but its tracks do not fit all the way there".to_string() } else { format!("it stops at {}", mm(last.end)) }
             )));
         }
         // Vias go where the pair is on its way to the point before them.

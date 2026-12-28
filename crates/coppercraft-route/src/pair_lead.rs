@@ -3,6 +3,7 @@
 
 use crate::index::{Field, Index, Ob, Wall};
 use crate::pair_shape::{along, half_pitch, unit};
+use crate::shove::length;
 use crate::{Corner, search};
 use coppercraft_drc::Info;
 use coppercraft_drc::world::Shape;
@@ -63,10 +64,6 @@ pub(crate) struct Lead {
     /// Each track from its pad to its side of `g`, positive first; one point when it is there already.
     pub paths: [Vec<Point>; 2],
     pub len: f64,
-}
-
-fn length(p: &[Point]) -> f64 {
-    p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
 /// The two ways from `a` to `b` with one 45 degree bend, seen along `u`: straight first, then

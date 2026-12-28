@@ -17,7 +17,7 @@ const ATTEMPTS: usize = 3;
 /// How deep a push may chain into further pushes.
 pub(crate) const DEPTH: usize = 3;
 
-fn length(p: &[Point]) -> f64 {
+pub(crate) fn length(p: &[Point]) -> f64 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 

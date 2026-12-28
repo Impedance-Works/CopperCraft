@@ -5,6 +5,8 @@
 //! MatchedLengths rules.
 
 use crate::index::{Field, Index, Key, Ob, Wall};
+use crate::pair_shape::along;
+use crate::shove::length;
 use crate::{Corner, search};
 use coppercraft_drc::Info;
 use coppercraft_drc::world::{Shape, World};
@@ -332,10 +334,6 @@ struct End {
     h: f64,
 }
 
-fn along(p: Point, d: (f64, f64), t: f64) -> Point {
-    pt(p.x + (d.0 * t).round() as Coord, p.y + (d.1 * t).round() as Coord)
-}
-
 fn end(f: &Field, p: &PadAt, n: &PadAt, run: f64, what: &str) -> Result<End, String> {
     let v = n.at - p.at;
     let l = v.length();
@@ -407,10 +405,6 @@ fn meet(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     }
     let t = (c - a).cross(s) as f64 / den;
     Some(pt(a.x + (r.x as f64 * t).round() as Coord, a.y + (r.y as f64 * t).round() as Coord))
-}
-
-fn length(p: &[Point]) -> Coord {
-    p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>().round() as Coord
 }
 
 fn describe(ix: &Index, k: Key) -> String {
@@ -561,6 +555,6 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
             }
         }
     }
-    let (pl, nl) = (length(&pos), length(&negp));
+    let (pl, nl) = (length(&pos).round() as Coord, length(&negp).round() as Coord);
     Ok(PairRoute { pair: pair.clone(), layer, width, gap, tolerance: rules.tolerance, pos, neg: negp, pos_length: pl, neg_length: nl, mismatch: (pl - nl).abs() })
 }

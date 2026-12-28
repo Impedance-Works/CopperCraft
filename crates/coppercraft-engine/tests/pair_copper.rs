@@ -156,3 +156,12 @@ fn a_gap_below_the_clearance_is_refused_at_the_start_too() {
     let start = steer(&mut session(), json!({"gap": "0.01mm"}), json!([["12mm", "10mm"]])).unwrap_err();
     assert!(start.contains("0.01mm") && start == stop, "{start}\n{stop}");
 }
+
+/// Stops after the end are not passed over without a word, unless the last end is taken back first.
+#[test]
+fn a_stop_after_the_end_is_refused() {
+    let e = steer(&mut session(), json!({}), json!(["U1", ["12mm", "10mm"]])).unwrap_err();
+    assert!(e.contains("finished before") && e.contains("back"), "{e}");
+    let r = steer(&mut session(), json!({}), json!(["U1", "back", ["12mm", "10mm"]])).unwrap();
+    assert_eq!(r["finished"], json!(false));
+}
