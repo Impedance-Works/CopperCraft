@@ -21,13 +21,18 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// The folders where KiCad's installers put its stock models.
+pub fn kicad_folders() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return ["10.0", "9.0", "8.0"].iter().map(|v| format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels").into()).collect();
+    }
+    ["/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels", "/usr/share/kicad/3dmodels", "/usr/local/share/kicad/3dmodels"].map(PathBuf::from).to_vec()
+}
+
 /// Where KiCad keeps its stock models when `KICAD10_3DMODEL_DIR` is not set.
 static KICAD_MODELS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let mut places = vec!["/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels".to_string(), "/usr/share/kicad/3dmodels".into(), "/usr/local/share/kicad/3dmodels".into()];
-    if cfg!(windows) {
-        places = ["10.0", "9.0", "8.0"].iter().map(|v| format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels")).collect();
-    }
-    places.iter().find(|p| std::path::Path::new(p).is_dir()).unwrap_or(&places[0]).clone()
+    let places = kicad_folders();
+    places.iter().find(|p| p.is_dir()).unwrap_or(&places[0]).to_string_lossy().into_owned()
 });
 
 /// The models of one project: its embedded STEP files and any file a footprint names.
