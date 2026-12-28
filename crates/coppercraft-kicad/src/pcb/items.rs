@@ -117,7 +117,7 @@ impl<'a> BoardItems<'a> {
                 }
             }
             Kind::Text(t) => {
-                let l = lm.name(t.layer, false);
+                let l = lm.text_name(t.layer, false);
                 let (at, angle, effects) = text_effects(t.at, t.height, t.stroke, t.angle, t.mirror);
                 let (x, y) = frame_pt(at);
                 out.push(

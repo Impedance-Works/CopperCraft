@@ -339,7 +339,7 @@ pub fn footprint_items(
                 }
             },
             Kind::Text(t) => {
-                let l = lm.name(t.layer, fl);
+                let l = lm.text_name(t.layer, fl);
                 // Placed as the Gerbers place it: a part on the bottom mirrors its text and
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;

@@ -190,6 +190,12 @@ impl LayerMap {
         }
     }
 
+    /// [`name`](Self::name) for a text. A mark in the profile is what KiCad's text on Edge.Cuts
+    /// is; only a text, as a line there would be outline.
+    pub fn text_name(&self, l: Layer, flip: bool) -> String {
+        if l == Layer::OUTLINE_MARKS { "Edge.Cuts".into() } else { self.name(l, flip) }
+    }
+
     pub fn is_through(&self, from: Layer, to: Layer) -> bool {
         let (a, b) = (self.name(from, false), self.name(to, false));
         from == Layer::MultiLayer
