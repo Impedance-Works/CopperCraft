@@ -150,7 +150,7 @@ pub fn bring_up(ctx: &Context, window: ViewportId) {
     ctx.request_repaint_of(window);
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub mod fake {
     //! Stand-ins for the system's windows: each viewport is drawn at once, without a real window.
 
@@ -242,7 +242,7 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::super::dialog;
+    use super::super::popup as dialog;
     use super::*;
     use egui::Event;
 

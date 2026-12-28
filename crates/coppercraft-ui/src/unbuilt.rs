@@ -8,7 +8,7 @@ use solidcraft_theme::Tokens;
 /// release (or a candidate for one) leaves it out. `COPPERCRAFT_RELEASE_VIEW=1` gives a development
 /// build the release's view. It goes by the build, not by the update channel picked in Preferences.
 pub fn shown() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     if release_view::on() {
         return false;
     }
@@ -25,7 +25,7 @@ fn shown_in(built: Option<Channel>, release_view: bool) -> bool {
 }
 
 /// The release's view for one test: [`shown`] says no on this thread until the guard goes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 pub mod release_view {
     thread_local!(static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 

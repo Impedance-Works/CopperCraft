@@ -48,7 +48,7 @@ pub enum Glyph {
 
 impl Glyph {
     /// Its drawing in `ui/icons.txt`.
-    pub(super) fn icon(self) -> &'static str {
+    pub fn icon(self) -> &'static str {
         match self {
             Glyph::Project => "project",
             Glyph::Folder => "folder",

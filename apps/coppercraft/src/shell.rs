@@ -3,7 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
-pub(crate) mod accent;
+pub(crate) use coppercraft_ui::accent;
 mod agents;
 mod altium_watch;
 mod annotation;
@@ -66,27 +66,27 @@ mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
 mod sheet_panel;
-mod prop_rows;
+use coppercraft_ui::prop_rows;
 mod props;
 mod route_props;
 mod tool_rows;
 mod soon;
-mod unbuilt;
-mod fonts;
-mod marks;
+use coppercraft_ui::unbuilt;
+use coppercraft_ui::fonts;
+use coppercraft_ui::marks;
 #[cfg(test)]
 mod dead_buttons;
 #[cfg(test)]
 mod release_view;
 pub(crate) mod dialog;
-mod popout;
+use coppercraft_ui::popout;
 #[cfg(test)]
 mod popout_tests;
-pub(crate) mod popup;
+pub(crate) use coppercraft_ui::popup;
 mod net_pick;
 mod panel_fields;
-mod panel_parts;
-mod panel_rows;
+use coppercraft_ui::panel_parts;
+use coppercraft_ui::panel_rows;
 mod part_rows;
 mod pause;
 mod plane_note;

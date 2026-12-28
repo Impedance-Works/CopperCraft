@@ -4,7 +4,7 @@
 
 use super::fonts::bold;
 use super::panel_rows::{NOTE, ROW, TEXT, line_text};
-use super::{prop_rows, soon};
+use super::{prop_rows, unbuilt};
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
@@ -12,7 +12,7 @@ use solidcraft_theme::Tokens;
 pub const CONTROL: f32 = 24.0;
 /// What a panel whose list fills it leaves under the list for the closed [`coming_soon`].
 pub fn soon_room() -> f32 {
-    if soon::shown() { CONTROL + 14.0 } else { 0.0 }
+    if unbuilt::shown() { CONTROL + 14.0 } else { 0.0 }
 }
 const CHIP: f32 = 22.0;
 /// What a field's label takes, and the least its control is left with beside it.
@@ -85,7 +85,7 @@ pub fn coming_soon<'a>(ui: &mut Ui, id: &str, parts: &[(&'a str, Vec<&'a str>)])
             if !name.is_empty() {
                 super::panel_rows::heading(ui, name, 0);
             }
-            fields.iter().for_each(|f| soon::field_row(ui, f));
+            fields.iter().for_each(|f| unbuilt::field_row(ui, f));
         }
     });
 }
@@ -417,7 +417,7 @@ pub fn empty<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mut Ui) 
 pub fn unbuilt(ui: &mut Ui, title: &str, text: &str) {
     empty(ui, title, text, |ui| {
         let (r, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
-        soon::pill(ui, r.right(), r.center().y);
+        unbuilt::pill(ui, r.right(), r.center().y);
     });
 }
 

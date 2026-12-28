@@ -15,10 +15,13 @@ fn every_popup_is_the_shared_one() {
         }
     }
     let mut files = vec![];
-    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for src in ["src", "../../crates/coppercraft-ui/src"] {
+        walk(&app.join(src), &mut files);
+    }
     let needles = [["Window", "::new("], ["Modal", "::new("], ["dialog::", "window("], ["Message", "Dialog"], ["show_viewport_", "immediate("], ["show_viewport_", "deferred("]].map(|n| n.concat());
     // The shared popup, its tests and its way out of the main window.
-    let allowed = ["shell/dialog/tests.rs", "shell/popup.rs", "shell/popup/tests.rs", "shell/popout.rs"];
+    let allowed = ["shell/dialog/tests.rs", "coppercraft-ui/src/popup.rs", "coppercraft-ui/src/popup/tests.rs", "coppercraft-ui/src/popout.rs"];
     let (mut bare, mut popups) = (vec![], 0);
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
