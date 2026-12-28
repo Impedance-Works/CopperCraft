@@ -27,6 +27,10 @@ pub struct Page {
 pub type Steps = (i64, i64);
 
 impl Page {
+    /// A page of KiCad's own, `h` high, on which things stay where they are.
+    pub(crate) fn of_height(h: Coord) -> Page {
+        Page { dx: 0, dy: 0, h, w: 0 }
+    }
     pub fn p(&self, p: Point) -> (f64, f64) {
         (mm(p.x + self.dx), mm(self.h - (p.y + self.dy)))
     }
@@ -241,11 +245,11 @@ fn prop_at(name: &str, value: &str, pg: &Page, f: &Field, hide: bool) -> Node {
     node("property").str(name).str(value).child(at_angle(x, y, f.angle)).child(effects(f.size, Some(&f.justify), hide))
 }
 
-fn stroke0() -> Node {
+pub(crate) fn stroke0() -> Node {
     node("stroke").child(node("width").num(0.0)).child(node("type").atom("default"))
 }
 
-fn io_shape(io: PortIo) -> &'static str {
+pub(crate) fn io_shape(io: PortIo) -> &'static str {
     match io {
         PortIo::Output => "output",
         PortIo::Input => "input",
@@ -263,7 +267,7 @@ fn junction_node(at_: (f64, f64), seed: &str) -> Node {
 }
 
 /// Whether anything on the sheet connects at `q`, other than the port `me`.
-fn touches(sheet: &Sheet, me: usize, q: Point) -> bool {
+pub(crate) fn touches(sheet: &Sheet, me: usize, q: Point) -> bool {
     let on = |p: Point| p.distance(q) <= ROUNDING;
     sheet.items.iter().enumerate().any(|(i, it)| match &it.kind {
         Kind::Wire { points, .. } | Kind::Bus { points, .. } => points.windows(2).any(|w| distance_to_segment(q, w[0], w[1]) <= ROUNDING),
@@ -301,7 +305,7 @@ pub fn unwritten(plan: &Plan, project: &Project) -> Vec<String> {
 /// Where KiCad needs junctions: our T joints, which need no item, and power symbols on the middle
 /// of a wire. Points with a junction item already are left out. Both ends of a wire shorter than
 /// our reach touch what one of them is on, so the end that is there is looked for.
-fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
+pub(crate) fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
     let mut at = junction_points(sheet);
     let inside = |q: Point| {
         sheet.items.iter().any(|i| matches!(&i.kind, Kind::Wire { points, .. } if points.windows(2).any(|w| w.iter().all(|p| p.distance(q) > ROUNDING) && distance_to_segment(q, w[0], w[1]) <= ROUNDING)))
@@ -316,7 +320,7 @@ fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
 
 /// Which way a label's text runs from its point. KiCad centres the text of a global or
 /// hierarchical label in its box; only a plain one stands on its wire.
-fn label_justify(angle: f64, boxed: bool) -> &'static str {
+pub(crate) fn label_justify(angle: f64, boxed: bool) -> &'static str {
     match (quarter(angle) as i64, boxed) {
         (180 | 270, true) => "right",
         (_, true) => "left",
@@ -420,7 +424,7 @@ fn holder<'c>(c: &'c Component, value: &str, text: &str) -> &'c str {
 
 /// The part's designator and value where the schematic shows them; the value with the property that
 /// holds it and its text.
-fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option<LabelPlace>)) -> (Option<Field>, Option<(String, String, Field)>) {
+pub(crate) fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option<LabelPlace>)) -> (Option<Field>, Option<(String, String, Field)>) {
     let (name, text) = shown;
     let field = |l: &LabelPlace| field(l, &c.placement);
     let shows = |l: &LabelPlace| !l.text.trim().is_empty();
@@ -518,7 +522,7 @@ fn part_node(ctx: &mut Ctx, w: &Writing, id: Id, c: &Component, room: &LabelRoom
 
 /// Where a power port's net name goes: past its symbol, which is smaller than ours, on the side ours
 /// has it.
-fn power_field(p: &PowerPort, rotation: f64) -> Field {
+pub(crate) fn power_field(p: &PowerPort, rotation: f64) -> Field {
     use coppercraft_model::sch::PowerStyle::*;
     let end = match p.style {
         Circle => 1.905,
@@ -566,7 +570,7 @@ fn power_nodes(ctx: &mut Ctx, w: &Writing, seed: &str, p: &PowerPort, local: boo
 }
 
 /// One sheet symbol. `pages` is the page it opens at each path of its own sheet.
-fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &str, ss: &SheetSymbol, pages: &[(&str, u32)]) -> Node {
+pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &str, ss: &SheetSymbol, pages: &[(&str, u32)]) -> Node {
     let (x, y) = pg.p(ss.at);
     let (w, h) = (mm(ss.size.x), mm(ss.size.y));
     let mut inst = node("project").str(project);

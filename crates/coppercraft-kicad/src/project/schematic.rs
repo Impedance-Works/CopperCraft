@@ -108,7 +108,7 @@ fn font(s: &TextStyle) -> Font {
 }
 
 /// The size of the page, and the height that turns KiCad's Y, which goes down, into ours.
-fn page(root: &Node) -> (Point, Coord) {
+pub(crate) fn page(root: &Node) -> (Point, Coord) {
     let paper = root.find("paper");
     let name = paper.and_then(|p| p.arg(0)).unwrap_or("A4");
     let portrait = paper.is_some_and(|p| p.arg(1) == Some("portrait"));

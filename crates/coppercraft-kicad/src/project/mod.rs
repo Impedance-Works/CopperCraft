@@ -71,6 +71,7 @@ pub(crate) struct Given<'a> {
 
 pub(crate) use board::VARIANT;
 pub(crate) use sheets::{SCHEMATIC, plain};
+pub(crate) use symbol::placement;
 
 /// Where each object came from: its KiCad file and uuid, and a number for each of the pieces it is here.
 struct Origins {
