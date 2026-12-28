@@ -216,7 +216,7 @@ fn drive(b: &Board, j: &Job, way: &[Step], times: &mut Vec<f64>) -> Result<Route
     // A pad through the board is on every layer: the tool chooses.
     let on = Some(j.from[0].1).filter(|l| matches!(l, Layer::Copper(_)));
     let mut r = Steering::new(InteractivePair::start(b, &PairStart::At(j.from[0].0), on, SteerOptions::default())?);
-    say(format!("on {:?}, size {:?}, rules {:?}, via {:?} {}", r.pair().layer(), r.pair().size(), r.pair().rules(), r.pair().via(), r.pair().via_spacing()));
+    say(format!("on {:?}, size {:?}, rules {:?}, via {:?} {}, widths {:?}, vias {:?}", r.pair().layer(), r.pair().size(), r.pair().rules(), r.pair().via(), r.pair().via_spacing(), r.pair().width_limits(), r.pair().via_limits()));
     for (i, s) in way.iter().enumerate() {
         match *s {
             Step::To(_) if matches!(way.get(i + 1), Some(Step::Via(_))) => {}

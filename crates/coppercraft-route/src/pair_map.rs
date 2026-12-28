@@ -6,6 +6,7 @@
 
 use crate::index::{Field, Ob, Wall};
 use crate::live_pair::InteractivePair;
+use crate::pair::limits;
 use coppercraft_geom::{Coord, Point, Rect, distance_to_segment, pt};
 use coppercraft_model::rules::{ObjectInfo, ObjectKind};
 
@@ -33,6 +34,8 @@ pub(crate) struct Map {
     pub high: usize,
     /// Room for the two side by side, by layer; None for a layer that is not routed on.
     pub both: Vec<Option<Sheet>>,
+    /// The same at the least width the rules allow, and that width; None where the pair is as thin already.
+    pub thin: Vec<Option<(Coord, Sheet)>>,
     /// Room for one track.
     pub one: Vec<Option<Sheet>>,
     /// Room for one via, through every layer.
@@ -148,12 +151,12 @@ impl InteractivePair {
         }
         let [left, right, down, up] = size(cell);
         let (wide, high) = ((left + right + 1) as usize, (down + up + 1) as usize);
-        let mut map = Map { from: ends[0] - pt(left * cell, down * cell), cell, wide, high, both: vec![], one: vec![], via: vec![], poured: vec![] };
+        let mut map = Map { from: ends[0] - pt(left * cell, down * cell), cell, wide, high, both: vec![], thin: vec![], one: vec![], via: vec![], poured: vec![] };
         let nets = [Some(self.pair.pos), Some(self.pair.neg)];
         let gone = |o: &Ob| self.gone(o) || nets.contains(&o.net) && o.info.is_some();
         let pushed: &[Wall] = &[];
         let draw = |f: &Field, sheet: &mut Sheet| map.draw(f, sheet);
-        let (mut both, mut one, mut poured, mut via) = (vec![], vec![], vec![], vec![FREE; wide * high]);
+        let (mut both, mut thin, mut one, mut poured, mut via) = (vec![], vec![], vec![], vec![], vec![FREE; wide * high]);
         for (l, routed) in layers.into_iter().enumerate() {
             let sheet = |width: Coord| {
                 let mut s = vec![FREE; wide * high];
@@ -162,12 +165,21 @@ impl InteractivePair {
             };
             let (w, gap) = self.sizes(l);
             both.push(routed.then(|| sheet(2 * w + gap)));
-            one.push(routed.then(|| sheet(w)));
+            let least = self.least_width(l).filter(|least| routed && *least < w);
+            thin.push(least.map(|w| (w, sheet(2 * w + gap))));
+            one.push(routed.then(|| sheet(least.unwrap_or(w))));
             poured.push(routed.then(|| self.poured(&map, l)));
             draw(&Field::new(ix, l, self.via.0, &self.via_infos[0], nets[0], &gone, pushed), &mut via);
         }
-        (map.both, map.one, map.via, map.poured) = (both, one, via, poured);
+        (map.both, map.thin, map.one, map.via, map.poured) = (both, thin, one, via, poured);
         map
+    }
+
+    /// How thin the rules let the pair get on a layer. None when a width was asked for.
+    fn least_width(&self, l: usize) -> Option<Coord> {
+        let (w, b) = (&self.r.ix.world, &self.r.board);
+        let own = w.width_range(&self.r.infos[l]).0.unwrap_or(0);
+        self.opts.width.is_none().then(|| limits(w, b, &self.pair, l).0.0.max(own))
     }
 
     fn poured(&self, map: &Map, layer: usize) -> Sheet {

@@ -72,6 +72,26 @@ fn a_slit_that_is_a_hair_too_narrow_is_left_for_the_way_around() {
     done(&mut s, "U1");
 }
 
+/// The only way is through a slit for thinner tracks: thin there if the rule allows it, else refused.
+#[test]
+fn a_pair_gets_thin_only_as_far_as_its_rule_allows() {
+    let slit = || {
+        let mut s = session();
+        track(&mut s, 1, &[[15.0, 0.4], [15.0, 19.6]], "GND");
+        track(&mut s, 0, &[[15.0, 0.4], [15.0, 9.5]], "GND");
+        track(&mut s, 0, &[[15.0, 10.5], [15.0, 19.6]], "GND");
+        s
+    };
+    let e = auto(&mut slit(), json!({"to_points": ["auto", "U1"], "pair": "D"})).unwrap_err();
+    assert!(e.contains("found no way"), "{e}");
+    let mut s = slit();
+    s.run("rules.set", json!({"name": "Width", "values": {"MINLIMIT": "0.15mm"}})).unwrap();
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"TOPLAYER_MINWIDTH": "0.15mm"}})).unwrap();
+    let r = done(&mut s, "U1");
+    assert!(r["found"].as_array().unwrap().contains(&json!("width:0.15mm")), "{r}");
+    assert_eq!(r["warnings"], json!([]));
+}
+
 /// A capacitor in each line: two parts with one net of the pair each.
 #[test]
 fn a_part_in_each_line_is_an_end_too() {

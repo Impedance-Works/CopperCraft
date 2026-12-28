@@ -25,9 +25,10 @@ const VIAS: u32 = 5 * MM;
 const APART: u32 = 3 * MM;
 const BEND: u32 = MM / 5;
 const STUCK: u32 = 2 * MM;
-/// Open, tight, and with room only for one track at a time: how much dearer a cell is.
+/// Open, tight, with room only for thinner tracks, and only for one track at a time: how much dearer a cell is.
 const OPEN: u32 = 2;
 const SNUG: u32 = 3;
+const THIN: u32 = 4;
 const SINGLE: u32 = 6;
 /// The router got to a place when it is this near.
 const THERE: f64 = 250_000.0;
@@ -35,6 +36,8 @@ const THERE: f64 = 250_000.0;
 const AHEAD: f64 = 1_200_000.0;
 const BESIDE: Coord = 250_000;
 const VIAS_BESIDE: Coord = 500_000;
+/// It gets thin this much before it must be.
+const BEFORE: f64 = 1_000_000.0;
 
 /// One step of a way that was found, as a person would do it with the mouse.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +46,8 @@ pub enum Hop {
     To(Point),
     /// The vias at a place, and on on that layer.
     Change(Point, Layer),
+    /// Tracks this wide from here on; None: as wide as before.
+    Width(Option<Coord>),
 }
 
 /// What the search knows besides the map: the ends, and what was learnt.
@@ -77,6 +82,9 @@ impl Search<'_> {
             FREE => return Some(OPEN),
             TIGHT => return Some(SNUG),
             _ => {}
+        }
+        if self.map.thin[layer].as_ref().is_some_and(|t| t.1[cell] != FULL) {
+            return Some(THIN);
         }
         let at = self.map.at(cell);
         let near = |i: usize| {
@@ -215,22 +223,47 @@ impl Search<'_> {
         })
     }
 
+    /// How wide the pair is from each spot of the way on: thin from shortly before it must be until
+    /// the next vias. Two thin tracks run too close together to get wide between those.
+    fn widths(&self, way: &[Spot]) -> Vec<Option<Coord>> {
+        let mut out = vec![];
+        for run in way.chunk_by(|a, b| a.layer == b.layer) {
+            let layer = run[0].layer;
+            let wide = |s: &Spot| self.map.both[layer].as_ref().is_some_and(|b| b[s.cell] != FULL);
+            let at = |s: &Spot| self.map.at(s.cell);
+            let thin = self.map.thin[layer].as_ref();
+            let first = thin.and_then(|t| run.iter().find(|s| !wide(s) && t.1[s.cell] != FULL));
+            let from = first.and_then(|f| run.iter().position(|s| at(s).distance(at(f)) < BEFORE)).unwrap_or(run.len());
+            out.extend((0..run.len()).map(|k| thin.filter(|_| k >= from).map(|t| t.0)));
+        }
+        out
+    }
+
     /// The way as the clicks of a person: few corners, each where the pair fits side by side. With
     /// each the number of its spot on the way.
     fn hops(&self, way: &[Spot], layers: &[Layer], last: Point) -> Vec<(Hop, usize)> {
         let mut out = vec![];
         let mut from = 0;
+        let widths = self.widths(way);
+        let mut width = None;
         while from + 1 < way.len() {
+            if widths[from] != width {
+                width = widths[from];
+                out.push((Hop::Width(width), from));
+            }
             let end = (from + 1..way.len()).find(|&k| way[k].layer != way[from].layer).unwrap_or(way.len()) - 1;
+            // Another width starts at a corner.
+            let end = (from + 1..end).find(|&k| widths[k] != width).unwrap_or(end);
             while from < end {
                 let to = (from + 1..=end).rev().find(|&k| k == from + 1 || self.direct(way[from], way[k])).unwrap_or(end);
                 from = to;
-                let fits = self.map.both[way[to].layer].as_ref().is_some_and(|s| s[way[to].cell] != FULL);
-                if to < end && fits {
+                let fits = self.map.both[way[to].layer].as_ref().is_some_and(|s| s[way[to].cell] != FULL) || width.is_some() && self.map.thin[way[to].layer].as_ref().is_some_and(|t| t.1[way[to].cell] != FULL);
+                let layer_ends = way.get(to + 1).is_none_or(|s| s.layer != way[to].layer);
+                if !layer_ends && fits {
                     out.push((Hop::To(self.map.at(way[to].cell)), to));
                 }
             }
-            if end + 1 < way.len() {
+            if way.get(end + 1).is_some_and(|s| s.layer != way[end].layer) {
                 out.push((Hop::Change(self.map.at(way[end].cell), layers[way[end + 1].layer]), end));
                 from = end + 1;
             }
@@ -241,7 +274,7 @@ impl Search<'_> {
 }
 
 /// Where the pair stands between two hops.
-type Stand = (State, Vec<State>);
+type Stand = (State, Vec<State>, Option<Coord>);
 
 impl InteractivePair {
     /// Go on to the pads (via, open end) of the pair at `to` without any help, on whatever layers it
@@ -258,7 +291,7 @@ impl InteractivePair {
         let map = self.map([from, mid(ends)]);
         let start = (self.st.run.layer, map.cell_of(from));
         let mut s = Search { start, ends: [from, mid(ends)], inside: [spread(now), spread(ends)], last, spacing: self.via_spacing(), dear: HashMap::new(), dear_vias: HashMap::new(), vias: vec![0; map.cells()], map: &map };
-        let first: Stand = (self.st.clone(), self.undo.clone());
+        let first: Stand = self.stand_here();
         // What was done before is not done again when the next plan starts the same.
         let mut done: Vec<(Hop, Stand)> = vec![];
         let (mut nearest, mut why) = (f64::MAX, None);
@@ -279,7 +312,7 @@ impl InteractivePair {
             let mut stuck = None;
             for (k, &(hop, _)) in hops.iter().enumerate().skip(same) {
                 match self.hop(hop, k + 1 == hops.len()) {
-                    Ok(()) => done.push((hop, (self.st.clone(), self.undo.clone()))),
+                    Ok(()) => done.push((hop, self.stand_here())),
                     Err(e) => {
                         stuck = Some((k, e));
                         break;
@@ -304,15 +337,22 @@ impl InteractivePair {
         Err(why.unwrap_or_default())
     }
 
-    fn stand_at(&mut self, (st, undo): Stand) {
+    fn stand_here(&self) -> Stand {
+        (self.st.clone(), self.undo.clone(), self.opts.width)
+    }
+
+    fn stand_at(&mut self, (st, undo, width): Stand) {
         self.stand(st);
-        self.undo = undo;
+        (self.undo, self.opts.width) = (undo, width);
         self.settle();
     }
 
     /// One hop. When it fails: where the pair got to, and what was in the way.
     fn hop(&mut self, hop: Hop, last: bool) -> Result<(), (Point, String)> {
-        let (Hop::To(at) | Hop::Change(at, _)) = hop;
+        let at = match hop {
+            Hop::To(at) | Hop::Change(at, _) => at,
+            Hop::Width(w) => return self.set_size(w, self.opts.gap).map_err(|e| (self.st.end, e)),
+        };
         let head = self.aim(at);
         if let Hop::Change(_, to) = hop {
             return self.switch_to(to).map(|_| ()).map_err(|e| (at, e));
