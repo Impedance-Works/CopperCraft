@@ -60,7 +60,7 @@ fn look(t: &ParamText) -> Node {
 }
 
 fn shown<'c>(c: &'c Component, name: &str) -> Option<&'c ParamText> {
-    c.shown.iter().flatten().find(|t| t.name == if name == "Reference" { "Designator" } else { name })
+    c.shown.iter().flatten().find(|t| t.name.trim() == if name == "Reference" { "Designator" } else { name })
 }
 
 /// Turn and move a symbol to `now`, in the form KiCad has it where it is not turned.
@@ -99,9 +99,15 @@ fn write_fields<'a>(e: &mut Edits<'a>, n: Ref<'a>, was: &Component, now: &Compon
     let moved = was.placement != now.placement;
     let (before, after) = (fields(was), fields(now));
     let mut last = n.find("uuid").unwrap_or(n);
+    let mut has: HashSet<String> = HashSet::new();
     for p in n.find_all("property") {
         last = p;
-        let name = p.word(0).into_owned();
+        // Names are read without the spaces around them, and the first field of a name counts.
+        let name = p.word(0).trim().to_string();
+        if !has.insert(name.clone()) {
+            if moved { carry(e, p, &was.placement, &now.placement, pg) }
+            continue;
+        }
         let old = before.iter().find(|f| f.0 == name).map(|f| f.1);
         let new = after.iter().find(|f| f.0 == name).map(|f| f.1);
         match name.as_str() {
@@ -136,10 +142,9 @@ fn write_fields<'a>(e: &mut Edits<'a>, n: Ref<'a>, was: &Component, now: &Compon
             merge(e, l, &a.map_or(usual, look), &look(b));
         }
     }
-    let has = |name: &str| field(n, name).is_some();
     let text = |name: &str| after.iter().find(|f| f.0 == name).map(|f| f.1);
-    let mut extra: Vec<(&str, &str)> = after.iter().copied().filter(|f| !has(f.0) && !f.1.is_empty()).collect();
-    extra.extend([("Footprint", footprint), ("Description", &now.description)].into_iter().filter(|f| !has(f.0) && !f.1.is_empty() && text(f.0).is_none()));
+    let mut extra: Vec<(&str, &str)> = after.iter().copied().filter(|f| !has.contains(f.0) && !f.1.is_empty()).collect();
+    extra.extend([("Footprint", footprint), ("Description", &now.description)].into_iter().filter(|f| !has.contains(f.0) && !f.1.is_empty() && text(f.0).is_none()));
     for (name, v) in extra {
         let at = |p: Point, turn: f64| pg.at(p, turn);
         let new = match shown(now, name) {
