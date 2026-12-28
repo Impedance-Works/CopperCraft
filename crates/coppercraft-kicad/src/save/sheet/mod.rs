@@ -61,18 +61,23 @@ pub(super) struct Done {
     pub log: Log,
 }
 
+/// The names in a folder in lower case: many disks have one file for `Power` and `power`.
+fn names_in(folder: &Path) -> HashSet<String> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().to_lowercase()).collect()
+}
+
 /// The file for each sheet of `now`: the one it has, or a new one for a sheet that a sheet symbol opens.
 fn places(was: &Imported, now: &Project, twins: &[Option<usize>], root: &Path) -> Vec<Option<PathBuf>> {
     let opened: HashSet<usize> = now.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { child_sheet(now, s) } else { None }).collect();
-    let mut taken: HashSet<PathBuf> = was.sheets.iter().map(|s| s.path.clone()).collect();
+    let mut taken = names_in(root);
     now.sheets.iter().zip(twins).enumerate().map(|(k, (s, twin))| {
         if let Some(i) = twin {
             return Some(was.sheets[*i].path.clone());
         }
         let called = if s.name.is_empty() { &s.file } else { &s.name };
         let stem = sanitize(called.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".kicad_sch"));
-        let path = |n: u32| root.join(if n == 1 { format!("{stem}.kicad_sch") } else { format!("{stem}_{n}.kicad_sch") });
-        opened.contains(&k).then(|| (1..).map(path).find(|p| !p.exists() && taken.insert(p.clone())).unwrap_or_default())
+        let name = |n: u32| if n == 1 { format!("{stem}.kicad_sch") } else { format!("{stem}_{n}.kicad_sch") };
+        opened.contains(&k).then(|| root.join((1..).map(name).find(|n| taken.insert(n.to_lowercase())).unwrap_or_default()))
     }).collect()
 }
 

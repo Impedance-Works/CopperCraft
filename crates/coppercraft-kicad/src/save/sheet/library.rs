@@ -10,7 +10,7 @@ use crate::symbols::SymLib;
 use crate::util::sanitize;
 use coppercraft_model::Project;
 use coppercraft_model::sch::{Component, Kind, PowerPort, Symbol};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// A symbol of the sheets as a part here, with the names it has there.
@@ -134,11 +134,11 @@ impl<'a> Library<'a> {
         };
         let mut file = sanitize(name);
         let folder = self.root.join(format!("{}.pretty", self.nick));
-        let taken: HashSet<PathBuf> = self.made.iter().map(|m| m.0.clone()).collect();
+        let mut taken = super::names_in(&folder);
+        taken.extend(self.made.iter().filter_map(|m| Some(m.0.file_name()?.to_string_lossy().to_lowercase())));
         let base = file.clone();
         for k in 2.. {
-            let path = folder.join(format!("{file}.kicad_mod"));
-            if !path.exists() && !taken.contains(&path) {
+            if !taken.contains(&format!("{file}.kicad_mod").to_lowercase()) {
                 break;
             }
             file = format!("{base}_{k}");
