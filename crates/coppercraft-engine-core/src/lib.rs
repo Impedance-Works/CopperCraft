@@ -324,6 +324,12 @@ impl Session {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
+    /// The sheets the project lists but was opened without, as their files were missing. Until it
+    /// is opened with them, the open sheets are not the whole schematic.
+    pub fn sheets_not_opened(&self) -> Vec<String> {
+        self.path.as_deref().map(|p| coppercraft_model::file::sheets_not_opened(&self.project, p)).unwrap_or_default()
+    }
+
     /// Fill in what title blocks show by themselves: the revision from version control and the
     /// date of the last save or commit. Opening, saving and committing call it.
     pub fn refresh_stamp(&mut self) {

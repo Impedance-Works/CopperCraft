@@ -125,7 +125,9 @@ fn a_missing_sheet_stays_listed_through_a_recovery_and_two_saves() {
     let r = run(&mut s, "project.open", json!({"path": file}));
     assert!(r["recovery"]["autosave"].is_string(), "{r}");
     run(&mut s, "project.recover", json!({}));
+    assert_eq!(s.sheets_not_opened(), ["Extra.ccsch"]);
     run(&mut s, "project.save", json!({}));
+    assert_eq!(s.sheets_not_opened(), ["Extra.ccsch"]);
     run(&mut s, "sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "more"}));
     run(&mut s, "project.save", json!({}));
     std::fs::rename(&away, t.0.join("Extra.ccsch")).unwrap();
@@ -166,4 +168,65 @@ fn discarding_a_change_works_beside_a_missing_sheet() {
     run(&mut s, "project.save", json!({}));
     std::fs::rename(&away, t.0.join("Extra.ccsch")).unwrap();
     assert_eq!(parts(&open(&file)), both());
+}
+
+/// The parts of the first board, and what `design.check` says under `name`.
+fn on_board(s: &Session) -> Vec<String> {
+    let mut d: Vec<String> = s.project.boards[0].components.iter().map(|c| c.designator.clone()).collect();
+    d.sort();
+    d
+}
+
+fn checked(s: &mut Session, name: &str) -> Value {
+    run(s, "design.check", json!({}))["checks"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone()
+}
+
+fn refused(s: &mut Session) {
+    for id in ["pcb.update_from_schematic", "sch.update_from_pcb"] {
+        for v in [json!({}), json!({"preview": true})] {
+            let e = s.run(id, v).unwrap_err().to_string();
+            assert!(e.contains("Extra.ccsch") && e.contains("open the project again"), "{id}: {e}");
+        }
+    }
+    assert_eq!(on_board(s), ["R1", "R2"]);
+}
+
+#[test]
+fn a_missing_sheets_parts_stay_on_the_board() {
+    let t = temp("board");
+    let (mut s, file) = saved(&t.0);
+    run(&mut s, "pcb.board.add", json!({"name": "Main"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    run(&mut s, "project.save", json!({}));
+    assert_eq!(on_board(&s), ["R1", "R2"]);
+    assert_eq!(checked(&mut s, "sheets_opened")["ok"], true);
+    let (sheet, away) = (t.0.join("Extra.ccsch"), t.0.join("Extra.moved"));
+    std::fs::rename(&sheet, &away).unwrap();
+
+    let mut s = open(&file);
+    refused(&mut s);
+    let missing = checked(&mut s, "sheets_opened");
+    assert!(missing["ok"] == false && missing["details"][0].as_str().unwrap().starts_with("Extra.ccsch "), "{missing}");
+    assert!(!checked(&mut s, "board_matches_schematic")["fix"].to_string().contains("update_from_schematic"));
+    // Still after a save, and with the file back while the project is open without it.
+    run(&mut s, "project.save", json!({}));
+    refused(&mut s);
+    std::fs::rename(&sheet.with_extension("moved"), &sheet).unwrap();
+    refused(&mut s);
+    run(&mut s, "project.save", json!({}));
+    refused(&mut s);
+
+    let mut s = open(&file);
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    assert_eq!(on_board(&s), ["R1", "R2"]);
+}
+
+#[test]
+fn saving_elsewhere_names_the_sheet_that_does_not_come_along() {
+    let t = temp("elsewhere");
+    let (mut s, file, _) = without_extra(&t.0);
+    let own = run(&mut s, "project.save_as", json!({"path": file}));
+    assert!(!own["warnings"].to_string().contains("not in the project saved here"), "{own}");
+    let new = run(&mut s, "project.save_as", json!({"path": t.0.join("new/q.ccprj")}));
+    assert!(new["warnings"].to_string().contains("Extra.ccsch was missing"), "{new}");
 }

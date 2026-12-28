@@ -70,6 +70,11 @@ impl Left {
         self.known.as_ref().filter(|_| self.dir == real(dir))
     }
 
+    /// Whether the file of `e` was not there when it was last looked at.
+    pub(super) fn was_gone(&self, e: &Entry) -> bool {
+        self.docs.get(&e.id).is_some_and(|(rel, held)| *rel == e.rel && held.is_none())
+    }
+
     /// Whether both are of one project folder.
     pub fn same_place(&self, other: &Left) -> bool {
         self.dir == other.dir

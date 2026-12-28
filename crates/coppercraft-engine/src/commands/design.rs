@@ -1253,5 +1253,7 @@ mod area_tests {
         assert!(!area.is_empty());
         assert!(area[0].as_array().unwrap().len() > 2);
         assert!(area[0][0].is_array() && area[0][0].as_array().unwrap().len() == 2);
+        // It can be waived as it came.
+        s.run("pcb.drc.waive", json!({"board": 0, "violation": clr, "reason": "meant"})).unwrap();
     }
 }
