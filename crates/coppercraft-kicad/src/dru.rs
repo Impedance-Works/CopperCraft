@@ -28,6 +28,14 @@ fn layer_name(altium: &str, b: &Board) -> Option<String> {
     None
 }
 
+/// A name as a string of a condition. KiCad reads `${` in one as a variable, which nothing undoes.
+fn value(name: &str) -> Result<String, String> {
+    if name.contains("${") {
+        return Err(format!("KiCad cannot name `{name}` in a condition"));
+    }
+    Ok(format!("'{}'", name.replace('\'', "\\'")))
+}
+
 /// One side of a scope as a KiCad condition on `who` (`A` or `B`), or why not.
 fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Result<Option<String>, String> {
     let s = src.trim();
@@ -41,11 +49,11 @@ fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Re
         // One name only: `InNet('A') or InNet('B')` is not one.
         let arg = || a.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(x, _)| x.trim()).filter(|x| !x.contains("')")).map(|x| x.trim_matches('\'').to_string());
         parts.push(match lower.as_str() {
-            l if l.starts_with("innetclass(") => format!("{who}.NetClass == '{}'", arg().ok_or("bad InNetClass")?),
+            l if l.starts_with("innetclass(") => format!("{who}.NetClass == {}", value(&arg().ok_or("bad InNetClass")?)?),
             l if l.starts_with("innet(") => {
                 let net = arg().ok_or("bad InNet")?;
                 let net = names.get(&net).cloned().unwrap_or(net);
-                format!("{who}.NetName == '{net}'")
+                format!("{who}.NetName == {}", value(&net)?)
             }
             "isvia" => format!("{who}.Type == 'Via'"),
             "ispad" => format!("{who}.Type == 'Pad'"),
@@ -127,7 +135,8 @@ pub fn build(b: &Board, names: &HashMap<String, String>) -> Dru {
         }
         text.push_str(&format!("(rule \"{}\"\n", quote(&name)));
         if !cond.is_empty() {
-            text.push_str(&format!("\t(condition \"{}\")\n", cond.join(" && ")));
+            let cond = cond.join(" && ").replace('\\', "\\\\").replace('"', "\\\"");
+            text.push_str(&format!("\t(condition \"{cond}\")\n"));
         }
         for c in cs {
             text.push_str(&format!("\t{c}\n"));
