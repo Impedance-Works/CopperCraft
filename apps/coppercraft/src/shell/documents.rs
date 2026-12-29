@@ -46,8 +46,9 @@ impl Shell {
         session.track_document_saves();
         // The project on screen is left: what is autosaved of it is no longer open in a window.
         coppercraft_engine::autosave::let_go(&self.session);
+        let store = self.session.altium_originals.clone();
         self.session = session;
-        self.ask_save.forget();
+        self.ask_save_forget();
         self.v3_reset();
         self.windows = Default::default();
         self.param_manager = None;
@@ -73,7 +74,9 @@ impl Shell {
         self.bom = Default::default();
         self.session.refill_pours = false;
         self.session.device_sheet_folders = prefs::device_sheet_folders();
-        self.session.altium_originals = originals();
+        if self.session.altium_originals.is_none() {
+            self.session.altium_originals = store.or_else(originals);
+        }
         self.session.find_originals();
         self.reset_project_references();
         self.forget_editing_session();

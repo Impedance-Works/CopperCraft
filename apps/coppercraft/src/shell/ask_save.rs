@@ -40,6 +40,9 @@ pub struct State {
     answer_path: Option<PathBuf>,
     answer_project: Option<u64>,
     epoch: u64,
+    asked_path: Option<PathBuf>,
+    asked_project: Option<u64>,
+    asked_load: u64,
     project: String,
     backup: PathBuf,
     choice: Option<Choice>,
@@ -49,7 +52,7 @@ pub struct State {
 impl State {
     #[cfg(test)]
     fn opened() -> Self {
-        Self { open: true, answered: None, answer_path: None, answer_project: None, epoch: 0, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
+        Self { open: true, answered: None, answer_path: None, answer_project: None, epoch: 0, asked_path: None, asked_project: None, asked_load: 0, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
     }
 
     /// The answer, when it was given for this project's KiCad files.
@@ -59,24 +62,44 @@ impl State {
     }
 
     /// Open a new question, so an older save finishing later cannot answer for it.
-    fn begin(&mut self, backup: PathBuf, project: String, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
+    fn begin(&mut self, s: &Session, backup: PathBuf, project: String, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
         self.epoch = self.epoch.wrapping_add(1);
         self.open = true;
         self.answered = None;
         self.answer_path = None;
         self.answer_project = None;
+        self.asked_path = s.project.kicad.as_ref().map(|k| k.path.clone());
+        self.asked_project = Some(s.project_replacement());
+        self.asked_load = s.project_generation();
         self.project = project;
         self.backup = backup;
         self.choice = None;
         self.then = then;
     }
 
-    /// A project was loaded fresh: forget the old answer and any save still finishing for it.
-    pub(in crate::shell) fn forget(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
+    /// Whether the question is still for the project and load that is open now.
+    fn asked_here(&self, s: &Session) -> bool {
+        let path = s.project.kicad.as_ref().map(|k| k.path.as_path());
+        self.asked_path.as_deref() == path && self.asked_project == Some(s.project_replacement()) && self.asked_load == s.project_generation()
+    }
+
+    /// Close the question, dropping its pending choice and handing back any caller still waiting.
+    fn close(&mut self) -> Option<Box<dyn FnOnce(&mut Shell, bool)>> {
+        self.open = false;
         self.answered = None;
         self.answer_path = None;
         self.answer_project = None;
+        self.asked_path = None;
+        self.asked_project = None;
+        self.asked_load = 0;
+        self.choice = None;
+        self.then.take()
+    }
+
+    /// A project was loaded fresh: forget the old answer, close any prompt for it and hand back its caller.
+    fn forget(&mut self) -> Option<Box<dyn FnOnce(&mut Shell, bool)>> {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.close()
     }
 
     /// Remember consent only when the save succeeded for the same KiCad project that was asked about.
@@ -199,6 +222,14 @@ pub fn must_ask(from_kicad: bool, has_project_file: bool, answered: Option<bool>
 }
 
 impl Shell {
+    /// A project was loaded fresh: close any Save prompt left for the old one and tell its caller.
+    pub(super) fn ask_save_forget(&mut self) {
+        let then = self.ask_save.forget();
+        if let Some(then) = then {
+            then(self, false);
+        }
+    }
+
     /// Open the Save window for a project from KiCad files, unless it has been answered for.
     pub(super) fn ask_save_open(&mut self, backup: PathBuf, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
         let from_kicad = self.session.came_from_kicad();
@@ -206,7 +237,7 @@ impl Shell {
         if must_ask(from_kicad, has_project_file, self.ask_save.answer_for(&self.session)) {
             let prev = self.ask_save.then.take();
             let project = self.session.project.name.clone();
-            self.ask_save.begin(backup, project, then);
+            self.ask_save.begin(&self.session, backup, project, then);
             if let Some(prev) = prev {
                 prev(self, false);
             }
@@ -217,6 +248,13 @@ impl Shell {
 
     pub(super) fn ask_save_window(&mut self, ctx: &egui::Context) {
         if !self.ask_save.open {
+            return;
+        }
+        if !self.ask_save.asked_here(&self.session) {
+            let then = self.ask_save.close();
+            if let Some(then) = then {
+                then(self, false);
+            }
             return;
         }
         if !must_ask(self.session.came_from_kicad(), super::convert::has_project_file(&self.session), self.ask_save.answer_for(&self.session)) {
@@ -801,8 +839,15 @@ mod tests {
         assert!(save_into_kicad(&ctx, &mut shell), "the first save confirms the KiCad files");
         assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true));
         let from = root.join("A/A.kicad_pro");
+        let saved = files(&root);
         shell.open_reporting(&from);
         finish(&ctx, &mut shell);
+        assert!(shell.session.came_from_kicad(), "the fresh load opened the real KiCad project");
+        assert_eq!(shell.session.project.name, "A");
+        assert_eq!(shell.session.project.kicad.as_ref().map(|k| k.path.as_path()), Some(from.as_path()), "the fresh load points at the KiCad files");
+        assert!(shell.session.path.is_none(), "the fresh load has no CopperCraft project file");
+        assert!(!super::super::convert::has_project_file(&shell.session), "the fresh load is not a CopperCraft project");
+        assert_eq!(files(&root), saved, "opening the KiCad project wrote nothing");
         assert!(shell.ask_save.answer_for(&shell.session).is_none(), "a fresh load forgets the old answer");
         edit(&mut shell.session);
         let before = files(&root);
@@ -837,6 +882,46 @@ mod tests {
         assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the answer was for the first project");
         assert_eq!(heard.get(), None);
         assert_eq!(files(&root), before, "nothing was written yet");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn switching_projects_closes_an_open_save_prompt_and_asks_again() {
+        let root = temp("open-prompt-switch");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before_a = files(&root.join("A"));
+        let heard_a = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens for A");
+        shell_click(&ctx, &mut shell, "Save into the KiCad files");
+        assert_eq!(shell.ask_save.choice, Some(Choice::IntoKicad), "A has a pending choice");
+        assert_eq!(heard_a.get(), None, "A's caller still waits");
+        let from = kicad_project(&root.join("B"), "B");
+        let before_b = files(&root.join("B"));
+        shell.session.run("project.import_kicad", json!({"path": from})).unwrap();
+        edit(&mut shell.session);
+        shell_frame(&ctx, &mut shell, vec![]);
+        assert!(!shell.ask_save.open, "the stale prompt for A closes on the switch");
+        assert_eq!(shell.ask_save.choice, None, "A's pending choice is gone");
+        assert_eq!(heard_a.get(), Some(false), "A's caller hears it was not saved");
+        assert!(!shell.job_running(), "no save started for either project");
+        assert_eq!(files(&root.join("A")), before_a, "A's files are untouched");
+        assert_eq!(files(&root.join("B")), before_b, "B's files are untouched");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the switch recorded no answer");
+        let heard_b = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the next Save asks for B");
+        assert_eq!(shell.ask_save.project, "B", "the Save window names B");
+        assert_eq!(shell.ask_save.choice, None, "B starts with no choice");
+        assert_eq!(heard_b.get(), None, "B's caller waits for the answer");
+        shell_frame(&ctx, &mut shell, vec![]);
+        assert_eq!(files(&root.join("A")), before_a, "asking for B writes nothing in A");
+        assert_eq!(files(&root.join("B")), before_b, "asking for B writes nothing in B");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard_b.get(), Some(true), "the normal Save for B writes B");
+        assert_eq!(files(&root.join("A")), before_a, "A's files are still untouched");
+        assert_ne!(files(&root.join("B")), before_b, "B's files were written");
         let _ = std::fs::remove_dir_all(&root);
     }
 
