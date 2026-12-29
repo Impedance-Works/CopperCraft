@@ -3,6 +3,16 @@
 
 use serde_json::{Map, Value, json};
 
+mod edit;
+mod output;
+mod part;
+mod pcb;
+mod pcb_place;
+mod pcb_tools;
+mod project;
+mod sch;
+mod sch_place;
+
 /// One parameter a command takes.
 pub struct Param {
     pub name: &'static str,
@@ -104,7 +114,15 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("italic", Kind::Yes, false, "Italic TrueType text; default false."),
             p("justify", Kind::Choice(&["bottom_left", "bottom_centre", "bottom_right", "middle_left", "middle_centre", "middle_right", "top_left", "top_centre", "top_right"]), false, "Which point of the text sits on at; default \"bottom_left\"."),
         ] }),
-        _ => None,
+        _ => edit::stated(id)
+            .or_else(|| output::stated(id))
+            .or_else(|| part::stated(id))
+            .or_else(|| pcb::stated(id))
+            .or_else(|| pcb_place::stated(id))
+            .or_else(|| pcb_tools::stated(id))
+            .or_else(|| project::stated(id))
+            .or_else(|| sch::stated(id))
+            .or_else(|| sch_place::stated(id)),
     }
 }
 
