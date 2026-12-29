@@ -14,7 +14,7 @@ use common::*;
 use coppercraft_kicad::compare::{What, compare};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[test]
 fn nets_check_compare_and_gerbers_through_kicad() {
@@ -83,13 +83,69 @@ const EXPORT_FAULT_TYPES: &[&str] = &[
     "annular_width",
 ];
 
-fn bench_project(relative: &str) -> Option<PathBuf> {
-    let cache = std::env::var_os("COPPERCRAFT_BENCH").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/coppercraft-bench")))?;
-    let prj = cache.join(relative);
-    prj.is_file().then_some(prj)
+fn refused(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+}
+
+fn bench_root() -> Option<PathBuf> {
+    std::env::var_os("COPPERCRAFT_BENCH").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/coppercraft-bench")))
+}
+
+fn public_project(root: &Path, relative: &str) -> std::io::Result<Option<PathBuf>> {
+    let names: Vec<_> = Path::new(relative)
+        .components()
+        .map(|c| match c {
+            Component::Normal(name) => Ok(name),
+            _ => Err(refused(format!("{relative:?} is not a plain relative path"))),
+        })
+        .collect::<std::io::Result<_>>()?;
+    if names.is_empty() {
+        return Err(refused(format!("{relative:?} is not a plain relative path")));
+    }
+    let root_meta = match std::fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if root_meta.file_type().is_symlink() {
+        return Err(refused(format!("{} is a symbolic link", root.display())));
+    }
+    if !root_meta.is_dir() {
+        return Ok(None);
+    }
+    let mut at = root.to_path_buf();
+    for (i, name) in names.iter().enumerate() {
+        at.push(Path::new(*name));
+        let meta = match std::fs::symlink_metadata(&at) {
+            Ok(meta) => meta,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(refused(format!("{} is a symbolic link", at.display())));
+        }
+        if i + 1 == names.len() {
+            return Ok(meta.is_file().then_some(at));
+        }
+        if !meta.is_dir() {
+            return Ok(None);
+        }
+    }
+    Ok(None)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let root = std::fs::symlink_metadata(from)?;
+    if root.file_type().is_symlink() {
+        return Err(refused(format!("{} is a symbolic link", from.display())));
+    }
+    if !root.is_dir() {
+        return Err(refused(format!("{} is not a folder", from.display())));
+    }
+    copy_folder(from, to)
+}
+
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
@@ -97,20 +153,96 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
             continue;
         }
         let (p, q) = (e.path(), to.join(e.file_name()));
-        let kind = std::fs::metadata(&p)?.file_type();
-        if kind.is_dir() {
-            copy_tree(&p, &q)?;
+        let kind = std::fs::symlink_metadata(&p)?.file_type();
+        if kind.is_symlink() {
+            return Err(refused(format!("{} is a symbolic link", p.display())));
+        } else if kind.is_dir() {
+            copy_folder(&p, &q)?;
         } else if kind.is_file() {
             std::fs::copy(&p, &q)?;
+        } else {
+            return Err(refused(format!("{} is not a regular file or folder", p.display())));
         }
     }
     Ok(())
 }
 
+fn source_drc_kind(kicad: &str) -> Option<&'static str> {
+    match kicad {
+        "shorting_items" => Some("short"),
+        "unconnected_items" => Some("unrouted"),
+        "annular_width" => Some("annular_ring"),
+        "items_not_allowed" => Some("keep_out"),
+        "clearance" => Some("clearance"),
+        "track_width" => Some("width"),
+        "hole_clearance" => Some("hole"),
+        "copper_edge_clearance" => Some("edge_clearance"),
+        "courtyards_overlap" => Some("component_clearance"),
+        "silk_overlap" => Some("silk_to_silk"),
+        "silk_over_copper" => Some("silk_to_solder_mask"),
+        "hole_to_hole" => Some("hole_to_hole"),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_copy_refuses_links_and_stays_in_its_folder() {
+    use std::os::unix::fs::symlink;
+    let dir = temp_dir("fixture-copy-links");
+    let src = dir.join("src");
+    std::fs::create_dir_all(src.join("sub/.git")).unwrap();
+    std::fs::write(src.join("a.txt"), "a").unwrap();
+    std::fs::write(src.join("sub/b.txt"), "b").unwrap();
+    std::fs::write(src.join("sub/.git/HEAD"), "ref").unwrap();
+    let dst = dir.join("copy");
+    copy_tree(&src, &dst).unwrap();
+    assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(dst.join("sub/b.txt")).unwrap(), "b");
+    assert!(!dst.join("sub/.git").exists());
+
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, "outside").unwrap();
+    symlink(&outside, src.join("sub/outside")).unwrap();
+    let err = copy_tree(&src, &dir.join("copy-outside")).unwrap_err();
+    assert!(err.to_string().contains("symbolic link") && !dir.join("copy-outside/sub/outside").exists(), "{err}");
+
+    let cyclic = dir.join("cyclic");
+    std::fs::create_dir_all(cyclic.join("sub")).unwrap();
+    symlink("..", cyclic.join("sub/up")).unwrap();
+    let err = copy_tree(&cyclic, &dir.join("copy-cyclic")).unwrap_err();
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+
+    symlink(&src, dir.join("root-link")).unwrap();
+    let err = copy_tree(&dir.join("root-link"), &dir.join("copy-root")).unwrap_err();
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+
+    let fixture = dir.join("fixture");
+    std::fs::create_dir_all(fixture.join("real")).unwrap();
+    std::fs::write(fixture.join("real/Board.PrjPcb"), "board").unwrap();
+    symlink("real", fixture.join("linked")).unwrap();
+    let err = public_project(&fixture, "linked/Board.PrjPcb").unwrap_err();
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+    let link_root = dir.join("fixture-link");
+    symlink(&fixture, &link_root).unwrap();
+    let err = public_project(&link_root, "real/Board.PrjPcb").unwrap_err();
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+    assert_eq!(public_project(&fixture, "real/Board.PrjPcb").unwrap(), Some(fixture.join("real/Board.PrjPcb")));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 fn public_altium_board(test: &str, tag: &str, relative: &str) {
-    let Some(prj) = bench_project(relative) else {
+    let Some(root) = bench_root() else {
         coppercraft_skips::skip(test, "the public Altium project from scripts/bench/fetch.sh");
         return;
+    };
+    let prj = match public_project(&root, relative) {
+        Ok(Some(prj)) => prj,
+        Ok(None) => {
+            coppercraft_skips::skip(test, "the public Altium project from scripts/bench/fetch.sh");
+            return;
+        }
+        Err(e) => panic!("the public Altium project path was refused: {e}"),
     };
     let Some(cli) = kicad_cli() else {
         coppercraft_skips::skip(test, "kicad-cli");
@@ -126,6 +258,18 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
     let (sheets, boards, parts, tracks, input_nets) = (count("sheets"), count("boards"), count("board_components"), count("tracks"), count("nets"));
     assert!(sheets > 0 && boards > 0 && parts > 0 && tracks > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, boards {boards}, parts {parts}, tracks {tracks}, nets {input_nets}");
+
+    let list_pours = |s: &mut coppercraft_engine::Session| -> Vec<Value> {
+        s.run("pcb.pour.list", json!({"board": 0})).unwrap_or_else(|e| panic!("listing pours failed: {e}"))["pours"].as_array().cloned().unwrap_or_default()
+    };
+    let pours_before = list_pours(&mut s);
+    let stale_before = pours_before.iter().filter(|p| p["state"] == "out of date").count();
+    let repoured = s.run("pcb.pour.repour", json!({"board": 0})).unwrap_or_else(|e| panic!("repouring the scratch copy failed: {e}"));
+    let pours_after = list_pours(&mut s);
+    let pours_changed = pours_before.iter().filter(|p| !pours_after.iter().any(|q| q["id"] == p["id"] && q["state"] == p["state"] && q["area_mm2"] == p["area_mm2"] && q["islands"] == p["islands"])).count();
+    let repour_warnings = repoured["warnings"].as_array().map_or(0, Vec::len);
+    let repour_shrunk = repoured["shrunk"].as_array().map_or(0, Vec::len);
+    let source_drc = s.run("pcb.drc", json!({"board": 0, "limit": 1})).unwrap_or_else(|e| panic!("Design check of the imported board failed: {e}"));
 
     let kicad = dir.join("kicad");
     let exported = s.run("export.kicad", json!({"dir": &kicad, "name": "Board", "export_anyway": true})).unwrap_or_else(|e| panic!("KiCad export failed: {e}"));
@@ -146,9 +290,7 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     };
     let (ours, theirs) = (connected(&our), connected(&their));
     let (only_ours, only_kicad) = (ours.difference(&theirs).count(), theirs.difference(&ours).count());
-    assert!(!ours.is_empty(), "the project has no connected net groups");
-    assert!(!theirs.is_empty(), "KiCad read no connected net groups");
-    assert_eq!((only_ours, only_kicad), (0, 0), "net connectivity differs: {only_ours} groups only here, {only_kicad} only in KiCad");
+    let nets_failed = ours.is_empty() || theirs.is_empty() || only_ours != 0 || only_kicad != 0;
 
     let drc = dir.join("drc.json");
     let drc_out = run(&cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", drc.to_str().unwrap(), board.to_str().unwrap()]);
@@ -174,7 +316,28 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     }
     let drc_faults: usize = violations_by_type.values().copied().sum();
     let parity_faults: usize = parity_by_type.values().copied().sum();
-    assert!(drc_faults == 0 && unconnected == 0 && parity_faults == 0, "KiCad DRC export faults: violations {violations_by_type:?}, unconnected {unconnected}, parity {parity_by_type:?}");
+    let mut fault_counts = violations_by_type.clone();
+    for (kind, &n) in &parity_by_type {
+        *fault_counts.entry(*kind).or_default() += n;
+    }
+    if unconnected > 0 {
+        *fault_counts.entry("unconnected_items").or_default() += unconnected;
+    }
+    let (mut source_linked, mut export_only, mut unclassified) = (0, 0, 0);
+    let mut classified_by_type: BTreeMap<&str, (usize, Option<usize>)> = BTreeMap::new();
+    for (kind, &n) in &fault_counts {
+        let source = source_drc_kind(*kind).and_then(|k| source_drc["kinds"].get(k)).and_then(Value::as_u64).map(|s| s as usize);
+        match source {
+            Some(s) => {
+                let same = n.min(s);
+                source_linked += same;
+                export_only += n - same;
+            }
+            None => unclassified += n,
+        }
+        classified_by_type.insert(*kind, (n, source));
+    }
+    let drc_failed = drc_faults != 0 || unconnected != 0 || parity_faults != 0;
 
     let plots = dir.join("plots");
     let apart = plot::plotted_apart(&cli, &board, Some(&s.project.boards[0]), &plots);
@@ -186,16 +349,23 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let kicad_copper = copper_layers(&plots.join("kicad"));
     let our_copper = copper_layers(&plots.join("ours"));
     let want_layers = s.project.boards[0].stack.copper_count();
-    assert!(!copper_apart.is_empty(), "no copper Gerbers were compared");
-    assert_eq!(kicad_copper.len(), want_layers, "KiCad wrote {} copper Gerbers for a {want_layers}-layer board", kicad_copper.len());
-    assert_eq!(our_copper.len(), want_layers, "our Gerbers have {} copper layers for a {want_layers}-layer board", our_copper.len());
-    assert!(our_copper.iter().any(|(_, l)| !l.objs.is_empty()), "our Gerbers have no copper at all");
-    assert_eq!(missing, 0, "copper layers only KiCad plotted: {missing}");
-    assert_eq!(different, 0, "copper Gerber geometry differs on {different} layers in {pixels} pixels");
+    let plots_failed = copper_apart.is_empty() || kicad_copper.len() != want_layers || our_copper.len() != want_layers || !our_copper.iter().any(|(_, l)| !l.objs.is_empty()) || missing != 0 || different != 0;
     std::fs::remove_dir_all(&dir).ok();
 
+    let mut failed = Vec::new();
+    if nets_failed {
+        failed.push(format!("nets: ours {} groups, KiCad {} groups, only ours {only_ours}, only KiCad {only_kicad}", ours.len(), theirs.len()));
+    }
+    if drc_failed {
+        failed.push(format!("DRC: violations {violations_by_type:?}, unconnected {unconnected}, parity {parity_by_type:?}; source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}, by type {classified_by_type:?}"));
+    }
+    if plots_failed {
+        failed.push(format!("copper: layers {want_layers}, compared {}, KiCad {}, ours {}, missing {missing}, different {different} layers in {pixels} pixels", copper_apart.len(), kicad_copper.len(), our_copper.len()));
+    }
     let groups = ours.len();
-    eprintln!("public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}, connected groups {groups}, warnings {warnings}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}; copper layers {want_layers} compared, {pixels} pixels differ: PASS");
+    let status = if failed.is_empty() { "PASS" } else { "FAIL" };
+    eprintln!("public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {stale_before}, changed {pours_changed}, warnings {repour_warnings}, shrunk {repour_shrunk}; connected groups {groups} (KiCad {}), only ours {only_ours}, only KiCad {only_kicad}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}", pours_before.len(), theirs.len(), copper_apart.len());
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]
