@@ -223,6 +223,69 @@ fn the_settings_file_keeps_what_it_does_not_know_and_stops_when_changed() {
 }
 
 #[test]
+fn three_successive_edits_keep_settings_and_kicad_changes() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    let start = text(&s).1;
+    let set = from.with_extension("ccset");
+    let board = from.with_extension("kicad_pcb");
+
+    s.run("pcb.impedance.profile", json!({"name": "50R", "target": 50})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.ccset"]), "{r}");
+    assert_eq!(r["settings"], json!(["small.kicad_pcb: impedance profiles 50R"]), "{r}");
+    let first = concat!(
+        "{\"format\":\"ccset 1\"}\n",
+        "{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"impedance\",\"value\":[{\"name\":\"50R\",\"target\":50.0}]}\n",
+    );
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), first, "the saved .ccset should hold only the 50R profile");
+
+    rewrite(&board, "Rev  1", "Rev  2");
+    let theirs = files(&from);
+    edit(&mut s);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("small.kicad_pcb") && e.contains("import the project again") && e.contains("export.kicad"), "{e}");
+    assert_eq!(files(&from), theirs, "a save from the old import overwrote KiCad's edit");
+
+    let unknown = [
+        r#"{"on":"gone-uuid","file":"small.kicad_pcb","what":"mystery","value":{"a":[1,2]}}"#,
+        r#"{"on":"board","file":"small.kicad_pcb","what":"board-only","value":{"keep":true}}"#,
+    ];
+    std::fs::write(&set, format!("{first}{}\n{}\n", unknown[0], unknown[1])).unwrap();
+
+    let (mut s, r) = import(&from, &store);
+    assert_eq!((text(&s).1.x, text(&s).2), (start.x, "Rev  2".to_string()));
+    assert_eq!(s.project.boards[0].impedance.len(), 1);
+    let p = &s.project.boards[0].impedance[0];
+    assert_eq!((p.name.as_str(), p.target), ("50R", 50.0));
+    let said = r["warnings"].to_string();
+    assert!(said.contains("gone-uuid") && said.contains("matches nothing"), "{r}");
+    assert!(said.contains("board-only") && said.contains("not one this version knows"), "{r}");
+
+    edit(&mut s);
+    s.run("pcb.impedance.profile", json!({"name": "90R", "target": 90})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb", "small.ccset"]), "{r}");
+    assert_eq!(r["settings"], json!(["small.kicad_pcb: impedance profiles 50R, 90R"]), "{r}");
+    let second = concat!(
+        "{\"format\":\"ccset 1\"}\n",
+        "{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"board-only\",\"value\":{\"keep\":true}}\n",
+        "{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"impedance\",\"value\":[{\"name\":\"50R\",\"target\":50.0},{\"name\":\"90R\",\"target\":90.0}]}\n",
+        "{\"on\":\"gone-uuid\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":{\"a\":[1,2]}}\n",
+    );
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), second, "the save changed the .ccset entries");
+    assert!(std::fs::read_to_string(&board).unwrap().contains("Rev  2"), "the board lost KiCad's text edit");
+
+    let (s, r) = import(&from, &store);
+    assert_eq!((text(&s).1.x, text(&s).2), (start.x + 1_000_000, "Rev  2".to_string()));
+    let profiles: Vec<(&str, f64)> = s.project.boards[0].impedance.iter().map(|p| (p.name.as_str(), p.target)).collect();
+    assert_eq!(profiles, [("50R", 50.0), ("90R", 90.0)]);
+    let said = r["warnings"].to_string();
+    assert!(said.contains("gone-uuid") && said.contains("matches nothing"), "{r}");
+    assert!(said.contains("board-only") && said.contains("not one this version knows"), "{r}");
+}
+
+#[test]
 fn saving_into_the_kicad_files_clears_unsaved_changes() {
     let (_dir, from, store) = bench();
     let (mut s, _) = import(&from, &store);

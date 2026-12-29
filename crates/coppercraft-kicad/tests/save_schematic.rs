@@ -218,6 +218,30 @@ fn kicad_finds_the_nets_that_are_here() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// KiCad opens the saved sheets for the edits of a part and a wire, and reads the same nets.
+#[test]
+fn saved_schematic_edits_open_in_kicad() {
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("saved_schematic_edits_open_in_kicad", "kicad-cli");
+        return;
+    };
+    let dir = temp_dir("sch-open");
+    let from = project(&dir.join("old"));
+    let edits: [Edit; 3] = [
+        ("moved part", 0, |p| by(&mut part(p, "U1").placement.at), 1, 1),
+        ("changed value", 1, |p| part(p, "R10").params.iter_mut().find(|q| q.name == "Value").unwrap().value = "4k7".into(), 1, 1),
+        ("moved wire", 0, |p| step(&mut find(p, 0, |k| matches!(k, Kind::Wire { points, .. } if points[0].x == mm(25.4) && points[1].x == mm(35.56) && points[0].y < mm(130.0))).kind), 1, 1),
+    ];
+    for (what, sheet, change, gone, new) in edits {
+        let e = edited(&from, &dir.join("new"), change).unwrap_or_else(|e| panic!("{what}: {e}"));
+        check(what, &e, FILES[sheet], gone, new);
+        let ours = our_nets(&e.now);
+        let theirs = kicad_nets(&cli, &e.pro.with_extension("kicad_sch"), &dir.join("out.net"));
+        assert_eq!(apart(&theirs, &ours), (vec![], vec![]), "{what}, by KiCad");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A change of the first thing that takes it.
 type Look = (&'static str, fn(&mut Kind) -> bool);
 

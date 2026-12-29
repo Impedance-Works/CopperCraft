@@ -4,7 +4,7 @@ mod small;
 use super::*;
 use crate::project::import_project;
 use coppercraft_model::geom::pt;
-use coppercraft_model::pcb::Kind;
+use coppercraft_model::pcb::{Kind, Layer};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -55,6 +55,16 @@ fn move_text(p: &mut Project) {
         if let Kind::Text(t) = &mut item.kind {
             t.at = t.at + pt(1_000_000, 0);
         }
+    }
+}
+
+/// Put a copper line drawn in a part on a net, which KiCad's footprints have no place for.
+fn net_a_part_line(p: &mut Project) {
+    let gnd = p.boards[0].net("GND").expect("the small board has GND");
+    let line = p.boards[0].components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()).find(|i| matches!(&i.kind, Kind::Track { .. })).expect("a line drawn in a part");
+    line.net = Some(gnd);
+    if let Kind::Track { layer, .. } = &mut line.kind {
+        *layer = Layer::Copper(0);
     }
 }
 
@@ -112,6 +122,202 @@ fn a_source_changed_on_disk_stops_it() {
     let e = save_over(&project, &from, &read, &store, &[]).unwrap_err();
     assert!(e.contains("nothing was written") && e.contains("small.kicad_sch"), "{e}");
     assert_eq!(all(&root), on_disk, "the originals stay as they are on disk");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+/// Makes `f` happen while the next save is between checking the originals and writing.
+fn during_save(f: impl FnOnce() + 'static) {
+    DURING.with(|d| *d.borrow_mut() = Some(Box::new(f)));
+}
+
+#[test]
+fn a_net_change_that_cannot_be_written_refuses_the_save_without_a_backup() {
+    let (dir, from, mut project, read) = bench("net-change");
+    net_a_part_line(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let e = save_over(&project, &from, &read, &store, &[]).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("the nets in the KiCad files would not be the nets here"), "{e}");
+    assert!(e.contains("GND") && e.contains("no net"), "{e}");
+    assert_eq!(all(&root), before, "the source bytes are unchanged");
+    assert!(!store.exists(), "no backup folder is made when the net refusal happens first");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_file_that_appears_while_saving_is_not_replaced() {
+    let (dir, from, project, read) = bench("appears");
+    let root = from.parent().unwrap().to_path_buf();
+    let appeared = root.join("new.ccset");
+    let path = appeared.clone();
+    during_save(move || std::fs::write(&path, "theirs").unwrap());
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("new.ccset".to_string(), Some(b"mine".to_vec()))];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("new.ccset"), "{e}");
+    let mut after = all(&root);
+    assert_eq!(after.remove("new.ccset"), Some(b"theirs".to_vec()));
+    assert_eq!(after, before, "nothing else was written");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_source_that_changes_while_saving_is_not_replaced() {
+    let (dir, from, mut project, read) = bench("changes");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let board = from.with_extension("kicad_pcb");
+    let path = board.clone();
+    during_save(move || {
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}\n")).unwrap();
+    });
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let e = save_over(&project, &from, &read, &store, &[]).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb"), "{e}");
+    let mut theirs = before.clone();
+    theirs.get_mut("small.kicad_pcb").unwrap().push(b'\n');
+    assert_eq!(all(&root), theirs, "the change made during the save stays");
+    let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap().as_slice(), before["small.kicad_pcb"].as_slice());
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_source_changed_before_the_save_keeps_an_older_backup_and_makes_no_new_one() {
+    let (dir, from, mut project, read) = bench("older-import");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let store = dir.0.join("store");
+    let older = store.join("older-backup");
+    std::fs::create_dir_all(&older).unwrap();
+    let sentinel = b"older backup".to_vec();
+    std::fs::write(older.join("small.kicad_pcb"), &sentinel).unwrap();
+    let board = from.with_extension("kicad_pcb");
+    let text = std::fs::read_to_string(&board).unwrap();
+    std::fs::write(&board, format!("{text}\n")).unwrap();
+    let on_disk = all(&root);
+    let e = save_over(&project, &from, &read, &store, &[]).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb"), "{e}");
+    assert!(!e.contains(&older.display().to_string()), "the older backup is not named as this save's: {e}");
+    assert_eq!(all(&root), on_disk, "the changed source is left as it is");
+    let backups: Vec<PathBuf> = std::fs::read_dir(&store).unwrap().flatten().map(|entry| entry.path()).collect();
+    assert_eq!(backups, vec![older.clone()], "no new backup is made for a refusal before backup");
+    assert_eq!(std::fs::read(older.join("small.kicad_pcb")).unwrap(), sentinel, "the older backup is not overwritten");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_refusal_after_the_backup_keeps_it_named_beside_the_older_one() {
+    let (dir, from, mut project, read) = bench("older-backup");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let board = from.with_extension("kicad_pcb");
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let older = store.join("older-backup");
+    std::fs::create_dir_all(&older).unwrap();
+    let sentinel = b"older backup".to_vec();
+    std::fs::write(older.join("small.kicad_pcb"), &sentinel).unwrap();
+    let path = board.clone();
+    during_save(move || {
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}\n")).unwrap();
+    });
+    let e = save_over(&project, &from, &read, &store, &[]).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb"), "{e}");
+    let mut theirs = before.clone();
+    theirs.get_mut("small.kicad_pcb").unwrap().push(b'\n');
+    assert_eq!(all(&root), theirs, "the change made while saving stays and no other source file changed");
+    let backups: Vec<PathBuf> = std::fs::read_dir(&store).unwrap().flatten().map(|entry| entry.path()).filter(|path| path != &older).collect();
+    assert_eq!(backups.len(), 1, "one new backup holds the files about to be replaced: {backups:?}");
+    let backup = &backups[0];
+    assert!(e.contains(&backup.display().to_string()), "the refusal names the backup it left: {e}");
+    assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap().as_slice(), before["small.kicad_pcb"].as_slice(), "the new backup holds the bytes from before the change");
+    assert_eq!(std::fs::read(older.join("small.kicad_pcb")).unwrap(), sentinel, "the older backup is not overwritten");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
+    let (dir, from, mut project, read) = bench("removed");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let notes = root.join("notes.txt");
+    let path = notes.clone();
+    during_save(move || std::fs::write(&path, "changed while saving").unwrap());
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("notes.txt".to_string(), None)];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("notes.txt"), "{e}");
+    let mut expected = before.clone();
+    expected.insert("notes.txt".to_string(), b"changed while saving".to_vec());
+    let after = all(&root);
+    assert_eq!(after.get("small.kicad_pcb"), before.get("small.kicad_pcb"), "the project edit is not written");
+    assert_eq!(after.get("notes.txt"), expected.get("notes.txt"), "the changed file to remove stays");
+    assert_eq!(after, expected, "the changed file stays and nothing else is written");
+    let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("notes.txt")).unwrap().as_slice(), before["notes.txt"].as_slice());
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_partial_rollback_without_originals_does_not_point_at_an_empty_backup() {
+    let (dir, from, project, read) = bench("no-originals");
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [
+        ("new".to_string(), Some(b"one".to_vec())),
+        ("new/inner".to_string(), Some(b"two".to_vec())),
+    ];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
+    assert!(!store.exists(), "there were no originals, so no backup folder was made");
+    assert!(e.contains("there is no backup") && !e.contains("The files as they were are in"), "no empty backup path is named: {e}");
+    let after = all(&root);
+    for (name, old) in &before {
+        assert_eq!(after.get(name), Some(old), "{name} stays as it was");
+    }
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_partial_rollback_with_originals_names_the_backup_that_holds_them() {
+    let (dir, from, mut project, read) = bench("partial-backup");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [
+        ("notes.txt".to_string(), None),
+        ("new".to_string(), Some(b"one".to_vec())),
+        ("new/inner".to_string(), Some(b"two".to_vec())),
+    ];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
+    assert!(e.contains("save again"), "the recovery instruction says what to do next: {e}");
+    assert!(e.contains("The files as they were are in") && !e.contains("there is no backup") && !e.contains("old files are back as they were"), "a partial rollback names its backup and does not claim everything is back: {e}");
+    let backups: Vec<PathBuf> = std::fs::read_dir(&store).unwrap().flatten().map(|entry| entry.path()).collect();
+    assert_eq!(backups.len(), 1, "one backup folder was made: {backups:?}");
+    let backup = &backups[0];
+    assert!(backup.is_dir() && e.contains(&backup.display().to_string()), "the message names the real backup folder: {e}");
+    assert_eq!(
+        all(backup),
+        BTreeMap::from([
+            ("notes.txt".to_string(), before["notes.txt"].clone()),
+            ("small.kicad_pcb".to_string(), before["small.kicad_pcb"].clone()),
+        ]),
+        "the backup holds the old bytes of every replaced or removed file",
+    );
+    let after = all(&root);
+    for (name, old) in &before {
+        assert_eq!(after.get(name), Some(old), "{name} stays as it was");
+    }
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 

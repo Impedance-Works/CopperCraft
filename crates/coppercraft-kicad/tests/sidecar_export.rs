@@ -1,8 +1,30 @@
 //! A new KiCad export (not a save into the originals) writes the project, and the settings KiCad
 //! has no place for travel in the `.ccset` sidecar so a reimport has the board's impedance profiles.
 
+mod common;
+#[path = "common/small.rs"]
+#[allow(dead_code)]
+mod small;
+
+use common::*;
 use coppercraft_kicad::save::Extra;
+use coppercraft_kicad::sexpr;
+use coppercraft_model::altium_link::KICAD_BACKUPS;
+use coppercraft_model::pcb::Kind;
 use serde_json::json;
+
+fn ground_fill(board: &std::path::Path) -> String {
+    let root = sexpr::parse(&std::fs::read_to_string(board).unwrap()).unwrap();
+    let uuid = small::uid(9);
+    let zone = root.find_all("zone").find(|z| z.find("uuid").and_then(|u| u.arg(0)) == Some(uuid.as_str())).unwrap_or_else(|| panic!("the ground zone is missing from {}", board.display()));
+    zone.find_all("filled_polygon").map(|f| f.to_text()).collect()
+}
+
+fn assert_original_link(s: &coppercraft_engine::Session, from: &std::path::Path) {
+    let link = s.project.kicad.as_ref().unwrap_or_else(|| panic!("the imported project has no KiCad link"));
+    assert!(!link.elsewhere, "the KiCad link points elsewhere: {link:?}");
+    assert_eq!(std::fs::canonicalize(&link.path).unwrap(), std::fs::canonicalize(from).unwrap(), "the KiCad link lost the original project path: {link:?}");
+}
 
 #[test]
 fn a_new_export_carries_impedance_profiles_to_a_reimport() {
@@ -378,5 +400,92 @@ fn write_project_refuses_linked_and_unsupported_sidecars_before_writing() {
         let names: Vec<String> = std::fs::read_dir(&linked_dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["Demo.ccset".to_string()], "write_project wrote files before refusing the sidecar: {names:?}");
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn native_kicad_refill_keeps_settings_and_edits() {
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("native_kicad_refill_keeps_settings_and_edits", "kicad-cli");
+        return;
+    };
+    let root = temp_dir("sidecar-native");
+    let from = small::project(&root);
+    let board = from.with_extension("kicad_pcb");
+    let set = from.with_extension("ccset");
+    let store = root.join("store");
+    let text = std::fs::read_to_string(&board).unwrap();
+    let marker = "\t(embedded_fonts no)\n)";
+    assert_eq!(text.matches(marker).count(), 1, "the small board changed shape");
+    let obstacle = format!("\t(segment\n\t\t(start 104 104)\n\t\t(end 105 104)\n\t\t(width 0.25)\n\t\t(layer \"B.Cu\")\n\t\t(net \"/A\")\n\t\t(uuid \"{}\")\n\t)\n", small::uid(900));
+    std::fs::write(&board, text.replace(marker, &format!("{obstacle}{marker}"))).unwrap();
+
+    let mut s = coppercraft_engine::session();
+    s.altium_originals = Some(store.clone());
+    s.run("project.import_kicad", json!({"path": &from})).unwrap();
+    assert_original_link(&s, &from);
+
+    let before_save = std::fs::read(&board).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+    let first = s.run("project.save_kicad", json!({})).unwrap();
+    assert_eq!(first["written"], json!(["small.ccset"]), "{first}");
+    assert_eq!(first["settings"], json!(["small.kicad_pcb: impedance profiles 50R"]), "{first}");
+    assert!(first["backup"].is_null(), "the first save replaced no file, so it has no backup: {first}");
+    assert!(!store.exists(), "the first save replaced no file, so it made no backup folder: {first}");
+    assert_eq!(std::fs::read(&board).unwrap(), before_save, "the profile save wrote the board: {first}");
+    let first_set = concat!(
+        "{\"format\":\"ccset 1\"}\n",
+        "{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"impedance\",\"value\":[{\"name\":\"50R\",\"target\":50.0}]}\n",
+    );
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), first_set);
+
+    let held = std::fs::read(&set).unwrap();
+    let fill_before = ground_fill(&board);
+    assert!(!fill_before.is_empty(), "the fixture has no ground fill to change");
+    let report = root.join("native-drc.txt");
+    let out = run(&cli, &["pcb", "drc", "--refill-zones", "--save-board", "-o", report.to_str().unwrap(), board.to_str().unwrap()]);
+    assert!(out.status.success(), "native KiCad refill failed: {}", out_text(&out));
+    assert!(report.is_file(), "native KiCad wrote no DRC report: {}", out_text(&out));
+    assert_ne!(std::fs::read(&board).unwrap(), before_save, "native KiCad --save-board left the board unchanged: {}", out_text(&out));
+    let fill_after = ground_fill(&board);
+    assert_ne!(fill_after, fill_before, "native KiCad refilled the zone to the same fill: {}", out_text(&out));
+    assert_eq!(std::fs::read(&set).unwrap(), held, "native KiCad changed the .ccset sidecar");
+
+    let mut s = coppercraft_engine::session();
+    s.altium_originals = Some(store.clone());
+    s.run("project.import_kicad", json!({"path": &from})).unwrap();
+    assert_original_link(&s, &from);
+    let profiles: Vec<(&str, f64)> = s.project.boards[0].impedance.iter().map(|p| (p.name.as_str(), p.target)).collect();
+    assert_eq!(profiles, [("50R", 50.0)], "reimport lost the impedance profile");
+
+    let (item, x, wording) = s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+        Kind::Text(t) => Some((i.id.0, t.at.x, t.text.clone())),
+        _ => None,
+    }).unwrap_or_else(|| panic!("the board has no free text"));
+    let before_third = std::fs::read(&board).unwrap();
+    assert_eq!(ground_fill(&board), fill_after, "the board lost KiCad's refill before the next save");
+    s.run("pcb.text.set", json!({"items": [{"in": "board", "board": 0, "id": item}], "x": x + 1_000_000})).unwrap();
+    let third = s.run("project.save_kicad", json!({})).unwrap();
+    assert_eq!(third["written"], json!(["small.kicad_pcb"]), "{third}");
+    assert_eq!(third["settings"], json!(["small.kicad_pcb: impedance profiles 50R"]), "{third}");
+    let backup = std::path::Path::new(third["backup"].as_str().unwrap_or_else(|| panic!("replacing the board made no backup: {third}")));
+    let backups = std::fs::canonicalize(store.join(KICAD_BACKUPS)).unwrap();
+    assert!(std::fs::canonicalize(backup).unwrap().starts_with(&backups), "the backup is not under {}: {third}", backups.display());
+    assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap(), before_third, "the backup does not hold the board bytes that were replaced: {third}");
+    assert_eq!(ground_fill(&board), fill_after, "the third save overwrote KiCad's refill: {third}");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), first_set, "the third save changed the settings sidecar: {third}");
+
+    let mut back = coppercraft_engine::session();
+    back.altium_originals = Some(store.clone());
+    back.run("project.import_kicad", json!({"path": &from})).unwrap();
+    assert_original_link(&back, &from);
+    let profiles: Vec<(&str, f64)> = back.project.boards[0].impedance.iter().map(|p| (p.name.as_str(), p.target)).collect();
+    assert_eq!(profiles, [("50R", 50.0)], "reopen lost the impedance profile");
+    let moved = back.project.boards[0].items.iter().find_map(|i| match &i.kind {
+        Kind::Text(t) => Some((t.at.x, t.text.clone())),
+        _ => None,
+    }).unwrap_or_else(|| panic!("the reopened board has no free text"));
+    assert_eq!(moved, (x + 1_000_000, wording), "reopen lost the third edit");
+    assert_eq!(ground_fill(&board), fill_after, "reopen gave a board without KiCad's refill");
     let _ = std::fs::remove_dir_all(&root);
 }
