@@ -207,6 +207,41 @@ fn a_partial_rollback_without_originals_does_not_point_at_an_empty_backup() {
 }
 
 #[test]
+fn a_partial_rollback_with_originals_names_the_backup_that_holds_them() {
+    let (dir, from, mut project, read) = bench("partial-backup");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [
+        ("notes.txt".to_string(), None),
+        ("new".to_string(), Some(b"one".to_vec())),
+        ("new/inner".to_string(), Some(b"two".to_vec())),
+    ];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
+    assert!(e.contains("save again"), "the recovery instruction says what to do next: {e}");
+    assert!(e.contains("The files as they were are in") && !e.contains("there is no backup") && !e.contains("old files are back as they were"), "a partial rollback names its backup and does not claim everything is back: {e}");
+    let backups: Vec<PathBuf> = std::fs::read_dir(&store).unwrap().flatten().map(|entry| entry.path()).collect();
+    assert_eq!(backups.len(), 1, "one backup folder was made: {backups:?}");
+    let backup = &backups[0];
+    assert!(backup.is_dir() && e.contains(&backup.display().to_string()), "the message names the real backup folder: {e}");
+    assert_eq!(
+        all(backup),
+        BTreeMap::from([
+            ("notes.txt".to_string(), before["notes.txt"].clone()),
+            ("small.kicad_pcb".to_string(), before["small.kicad_pcb"].clone()),
+        ]),
+        "the backup holds the old bytes of every replaced or removed file",
+    );
+    let after = all(&root);
+    for (name, old) in &before {
+        assert_eq!(after.get(name), Some(old), "{name} stays as it was");
+    }
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
 fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
     let (dir, from, _, _) = bench("folder");
     let root = from.parent().unwrap().to_path_buf();
