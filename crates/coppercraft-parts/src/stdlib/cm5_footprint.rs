@@ -18,7 +18,9 @@
 //! tracks, vias, pads of other parts and free copper out of it; a footprint's own keepout does not
 //! apply to its own copper, though all 200 signal pads lie outside it. Normal copper pours clear
 //! the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing
-//! engine and may need a plane cutout. Pad size equals the drill, so the NPTH hole leaves no
+//! engine, so each internal plane layer with a plane pour requires a layer-specific pour cutout
+//! around each mounting hole, followed by `pcb.pour.repour` and `pcb.drc` `keep_out` check. Pad
+//! size equals the drill, so the NPTH hole leaves no
 //! copper annulus. The rounded outline's corner arcs
 //! are centred on the holes at radius 3.5 mm, so the 3.05 mm mask opening radius stays 0.375 mm
 //! from the silk line edge, clear of the 0.152 mm silk-to-mask clearance. For pin `i` from 1 to
@@ -126,8 +128,25 @@ fn source() -> Value {
                 "solder_mask_margin_represented": true,
                 "clearance_mm": HOLE_CLEARANCE,
                 "clearance_represented": true,
+                "clearance_unresolved": true,
                 "clearance_keepout_radius_mm": HOLE_KEEPOUT_RADIUS,
-                "note": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion, preserved unchanged. CopperCraft's Pad has no per-pad copper clearance, so each hole has a native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm). DRC enforces it for tracks, vias, pads of other parts and free copper, except that a footprint's own keepout does not apply to its own copper; all 200 signal pads lie outside it. Normal copper pours clear the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing engine, so a plane layer can need a plane cutout around the holes. Pad size equals the drill, so the NPTH hole leaves no copper annulus"
+                "clearance_ordinary_copper": {
+                    "represented": true,
+                    "unresolved": false,
+                    "coverage": "DRC enforces the native all-copper (Layer::KeepOut) footprint keepout for tracks, vias, pads of other parts and free copper; a footprint's own keepout does not apply to its own copper (all 200 signal pads lie outside it); normal copper pours clear the keepout plus the board clearance rule",
+                    "checks": ["pcb.drc keep_out", "pcb.pour.repour"]
+                },
+                "clearance_internal_planes": {
+                    "represented": false,
+                    "unresolved": true,
+                    "requires_pour_cutout": true,
+                    "pour_cutout_radius_mm": HOLE_KEEPOUT_RADIUS,
+                    "layers": "each internal plane layer with a plane pour, around each of the 4 mounting holes",
+                    "note": "internal plane pours ignore keepouts in the existing engine; add a layer-specific pour cutout on the plane layer's stack name or copper number (pcb.place.region kind pour_cutout) around each mounting hole, then repour",
+                    "commands": ["pcb.place.region {\"kind\": \"pour_cutout\", \"layer\": \"<plane name or copper number>\"}", "pcb.pour.repour", "pcb.drc"],
+                    "checks": ["pcb.drc keep_out", "pcb.pour.list shows the plane poured, not out of date"]
+                },
+                "note": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion, preserved unchanged. CopperCraft's Pad has no per-pad copper clearance, so each hole has a native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm). DRC enforces it for tracks, vias, pads of other parts and free copper, except that a footprint's own keepout does not apply to its own copper; all 200 signal pads lie outside it. Normal copper pours clear the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing engine, so each internal plane layer with a plane pour requires a layer-specific pour cutout around each mounting hole (pcb.place.region kind pour_cutout), followed by pcb.pour.repour and pcb.drc keep_out check. Pad size equals the drill, so the NPTH hole leaves no copper annulus"
             },
             "outline": {
                 "layer": "top_overlay",
@@ -539,9 +558,28 @@ mod tests {
         assert_eq!(facts["mounting_holes"]["solder_mask_margin_represented"], json!(true));
         assert_eq!(facts["mounting_holes"]["clearance_mm"], json!(1.7));
         assert_eq!(facts["mounting_holes"]["clearance_represented"], json!(true));
+        assert_eq!(facts["mounting_holes"]["clearance_unresolved"], json!(true));
         assert_eq!(facts["mounting_holes"]["clearance_keepout_radius_mm"], json!(3.05));
+        assert_eq!(facts["mounting_holes"]["clearance_ordinary_copper"]["represented"], json!(true));
+        assert_eq!(facts["mounting_holes"]["clearance_ordinary_copper"]["unresolved"], json!(false));
+        assert_eq!(facts["mounting_holes"]["clearance_internal_planes"]["represented"], json!(false));
+        assert_eq!(facts["mounting_holes"]["clearance_internal_planes"]["unresolved"], json!(true));
+        assert_eq!(facts["mounting_holes"]["clearance_internal_planes"]["requires_pour_cutout"], json!(true));
+        assert_eq!(facts["mounting_holes"]["clearance_internal_planes"]["pour_cutout_radius_mm"], json!(3.05));
         let hole_note = facts["mounting_holes"]["note"].as_str().unwrap();
-        for needle in ["no per-pad copper clearance", "native all-copper", "3.05 mm", "preserved unchanged", "own keepout does not apply", "internal plane pours ignore keepouts"] {
+        for needle in [
+            "no per-pad copper clearance",
+            "native all-copper",
+            "3.05 mm",
+            "preserved unchanged",
+            "own keepout does not apply",
+            "internal plane pours ignore keepouts",
+            "each internal plane layer",
+            "pour cutout",
+            "pcb.place.region",
+            "pcb.pour.repour",
+            "pcb.drc keep_out",
+        ] {
             assert!(hole_note.contains(needle), "mounting_holes note lacks {needle}");
         }
         assert_eq!(facts["outline"]["x_mm"], json!([-3.5, 36.5]));

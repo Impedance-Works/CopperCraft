@@ -323,6 +323,16 @@ const CM5IO_REV: &str = "RP-008099-DD-1, 6 Oct 2025 (CM5IO rev 2)";
 pub fn raspberry_pi() -> Vec<Part> {
     let (fp, mut src) = cm5_footprint::footprint();
     src["docs"]["cm5io"]["url"] = json!(CM5IO_DOC);
+    src["library"] = json!({
+        "path": "modules/raspberry_pi.cclib",
+        "part_id": "RASPBERRY-PI-CM5",
+        "footprint": "RaspberryPi_CM5",
+        "generate": "library.generate.standard {\"only\": [\"modules/\"]} (shell: coppercraft-cli lib generate --out <dir> --only modules/)",
+        "add": "library.add {\"path\": \"<generated>/modules/raspberry_pi.cclib\"}",
+        "search": "library.search {\"query\": \"RASPBERRY-PI-CM5\"}",
+        "placement": "sch.place.part {\"part\": \"RASPBERRY-PI-CM5\"}; pcb.update_from_schematic; pcb.component.place for the board position",
+        "unverified": true
+    });
     src["symbol"] = json!({
         "kind": "datasheet_module_symbol",
         "document": CM5_DATASHEET,
@@ -331,6 +341,7 @@ pub fn raspberry_pi() -> Vec<Part> {
         "pin_numbers_and_names": "RP-008180-DS-9 section 4.2: all 200 pin numbers and names checked; no aliases; still unverified",
         "groups": "pins 1-100 and 101-200 grouped by connector and function; pins 57, 61-64, 67-70, 72-73 and 75 are the SD bus, present only on CM5Lite",
         "pin_types": {
+            "verified": false,
             "policy": "set only where the role is clear; everything else stays passive pending verification",
             "power_output": [84, 86, 88, 90],
             "power": [76, 77, 78, 79, 81, 83, 85, 87, "GND pins"],
@@ -344,8 +355,24 @@ pub fn raspberry_pi() -> Vec<Part> {
         "mounting_hole_copper_mm": 1.7,
         "keepout_radius_mm": 3.05,
         "represented": true,
-        "unresolved": false,
-        "note": "the official CM5IO rev 2 reference gives each 2.7 mm NPTH mounting hole a 1.7 mm radial copper clearance; CopperCraft's Pad has no per-pad copper clearance field, so each hole has a native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm). DRC keeps tracks, vias, pads of other parts and free copper out of it; a footprint's own keepout does not apply to its own copper, though all 200 signal pads lie outside it. Normal copper pours clear the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing engine and may need a plane cutout"
+        "unresolved": true,
+        "ordinary_copper": {
+            "represented": true,
+            "unresolved": false,
+            "coverage": "DRC keeps tracks, vias, pads of other parts and free copper out of the native all-copper (Layer::KeepOut) footprint keepout; a footprint's own keepout does not apply to its own copper (all 200 signal pads lie outside it); normal copper pours clear the keepout plus the board clearance rule",
+            "checks": ["pcb.drc keep_out", "pcb.pour.repour"]
+        },
+        "internal_planes": {
+            "represented": false,
+            "unresolved": true,
+            "requires_pour_cutout": true,
+            "pour_cutout_radius_mm": 3.05,
+            "layers": "each internal plane layer with a plane pour, around each of the 4 mounting holes",
+            "note": "internal plane pours ignore Layer::KeepOut keepouts in the existing engine; add a layer-specific pour cutout on the plane layer's stack name or copper number (pcb.place.region kind pour_cutout) around each mounting hole, then repour",
+            "commands": ["pcb.place.region {\"kind\": \"pour_cutout\", \"layer\": \"<plane name or copper number>\"}", "pcb.pour.repour", "pcb.drc"],
+            "checks": ["pcb.drc keep_out", "pcb.pour.list shows the plane poured, not out of date"]
+        },
+        "note": "the official CM5IO rev 2 reference gives each 2.7 mm NPTH mounting hole a 1.7 mm radial copper clearance; CopperCraft's Pad has no per-pad copper clearance field, so each hole has a native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm). DRC keeps tracks, vias, pads of other parts and free copper out of it; a footprint's own keepout does not apply to its own copper, though all 200 signal pads lie outside it. Normal copper pours clear the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing engine, so each internal plane layer requires a layer-specific pour cutout around each mounting hole, then pcb.pour.repour and pcb.drc keep_out check"
     });
     src["assembly"] = json!({
         "mating_connectors": [
@@ -357,27 +384,29 @@ pub fn raspberry_pi() -> Vec<Part> {
             "no_metal_beneath": true,
             "plane_cutout_min_mm": [6.5, 11.0],
             "plane_cutout_ideal_mm": [8.0, 15.0],
-            "antenna_location_guessed": false
+            "antenna_location_guessed": false,
+            "caveat": "keep 10 mm antenna clearance, no metal beneath the antenna, and a ground plane cutout of at least 6.5 x 11 mm (ideally 8 x 15 mm); antenna location is not dimensioned here and is not guessed"
         },
         "caveats": [
             "choose Amphenol 10164227-1001A1RLF (mounted height 4.94 mm, no clearance below) or 10164227-1004A1RLF (mounted height 7.44 mm, 2.5 mm clearance below)",
             "wireless placement: keep 10 mm antenna clearance, no metal beneath the antenna, and a ground plane cutout of at least 6.5 x 11 mm (ideally 8 x 15 mm); antenna location is not dimensioned here and is not guessed",
             "SD bus pins 57, 61-64, 67-70, 72-73 and 75 are present only on CM5Lite",
-            "mounting-hole copper clearance is enforced by native all-copper 3.05 mm radius footprint keepouts; DRC keeps tracks, vias, pads of other parts and free copper out, and normal copper pours clear them plus the board clearance rule; a footprint's own keepout does not apply to its own copper (all 200 signal pads lie outside it), while internal plane pours ignore keepouts in the existing engine and may need a plane cutout"
+            "mounting-hole copper clearance is enforced by native all-copper 3.05 mm radius footprint keepouts; DRC keeps tracks, vias, pads of other parts and free copper out, and normal copper pours clear them plus the board clearance rule; a footprint's own keepout does not apply to its own copper (all 200 signal pads lie outside it), while internal plane pours ignore keepouts in the existing engine, so each internal plane layer requires its own pour cutout around each mounting hole, followed by pcb.pour.repour and pcb.drc keep_out"
         ]
     });
     let pin_types = src["symbol"]["pin_types"].clone();
     src["pin_types"] = pin_types;
     src["limitations"] = json!([
         "unverified: all 200 pin numbers and names and all 200 pad positions and sizes were checked against RP-008180-DS-9 sections 4.1-4.2 and CM5IO rev 2, but the part is not marked verified",
-        "1.7 mm mounting-hole copper clearance is enforced by native 3.05 mm radius all-copper footprint keepouts for tracks, vias, pads of other parts and free copper; a footprint's own keepout does not apply to its own copper (all 200 signal pads lie outside it); normal copper pours clear the keepout plus the board clearance rule, but internal plane pours ignore keepouts in the existing engine and may need a plane cutout",
-        "pin electrical types are set only for the roles the symbol documents; the rest remain passive pending verification",
+        "ordinary-copper 1.7 mm mounting-hole copper clearance is enforced by native 3.05 mm radius all-copper footprint keepouts for tracks, vias, pads of other parts and free copper; a footprint's own keepout does not apply to its own copper (all 200 signal pads lie outside it); normal copper pours clear the keepout plus the board clearance rule",
+        "internal plane pours ignore keepouts in the existing engine: add a layer-specific pour cutout around each mounting hole on each internal plane layer (pcb.place.region kind pour_cutout), repour with pcb.pour.repour, and check pcb.drc keep_out",
+        "pin electrical types are unverified and set only for the roles the symbol documents; the rest remain passive pending verification",
         "assembly caveats cover the mating connector choice, wireless antenna clearance and CM5Lite-only SD bus pins"
     ]);
     src["verified"] = json!(false);
     let note = src["note"].as_str().unwrap_or("unverified").to_string();
     src["note"] = json!(format!(
-        "{note}; mounting-hole clearance: native all-copper 3.05 mm radius footprint keepouts (1.35 mm hole radius + 1.7 mm clearance) are enforced by DRC for tracks, vias, pads of other parts and free copper, and normal copper pours clear them plus the board clearance rule; a footprint's own keepout does not apply to its own copper, while internal plane pours ignore keepouts in the existing engine and may need a plane cutout; pin types stay passive where the role is not clear; follow the mating connector and antenna assembly caveats; keep unverified"
+        "{note}; mounting-hole clearance: native all-copper 3.05 mm radius footprint keepouts (1.35 mm hole radius + 1.7 mm clearance) are enforced by DRC for tracks, vias, pads of other parts and free copper, and normal copper pours clear them plus the board clearance rule; a footprint's own keepout does not apply to its own copper, while internal plane pours ignore keepouts in the existing engine and require a layer-specific pour cutout around each mounting hole on each internal plane layer, then pcb.pour.repour and pcb.drc keep_out; pin electrical types are unverified and stay passive where the role is not clear; follow the mating connector and antenna assembly caveats; keep unverified"
     ));
     let mut p = make(
         "RASPBERRY-PI-CM5",
@@ -641,10 +670,21 @@ mod tests {
         assert!(p.datasheet_rev.contains("RP-008180-DS-9") && p.datasheet_rev.contains("RP-008099-DD-1"));
         let src = p.footprint_source.as_ref().expect("CM5 source metadata");
         assert_eq!(src["verified"], json!(false));
+        assert_eq!(src["library"]["path"], json!("modules/raspberry_pi.cclib"));
+        assert_eq!(src["library"]["part_id"], json!("RASPBERRY-PI-CM5"));
+        assert_eq!(src["library"]["footprint"], json!("RaspberryPi_CM5"));
+        assert_eq!(src["library"]["unverified"], json!(true));
         assert_eq!(src["clearance"]["mounting_hole_copper_mm"], json!(1.7));
         assert_eq!(src["clearance"]["keepout_radius_mm"], json!(3.05));
         assert_eq!(src["clearance"]["represented"], json!(true));
-        assert_eq!(src["clearance"]["unresolved"], json!(false));
+        assert_eq!(src["clearance"]["unresolved"], json!(true));
+        assert_eq!(src["clearance"]["ordinary_copper"]["represented"], json!(true));
+        assert_eq!(src["clearance"]["ordinary_copper"]["unresolved"], json!(false));
+        assert_eq!(src["clearance"]["internal_planes"]["represented"], json!(false));
+        assert_eq!(src["clearance"]["internal_planes"]["unresolved"], json!(true));
+        assert_eq!(src["clearance"]["internal_planes"]["requires_pour_cutout"], json!(true));
+        assert_eq!(src["clearance"]["internal_planes"]["pour_cutout_radius_mm"], json!(3.05));
+        assert_eq!(src["symbol"]["pin_types"]["verified"], json!(false));
         assert_eq!(src["pin_types"]["input"], json!([16]));
         assert_eq!(src["pin_types"]["open_collector"], json!([19]));
         assert_eq!(src["pin_types"]["power_output"], json!([84, 86, 88, 90]));
@@ -657,13 +697,23 @@ mod tests {
             "4.1-4.2",
             "RP-008099-DD-1",
             "6 Oct 2025",
+            "modules/raspberry_pi.cclib",
+            "RASPBERRY-PI-CM5",
+            "RaspberryPi_CM5",
+            "library.search",
+            "sch.place.part",
+            "pcb.component.place",
             "unverified",
             "1.7 mm",
             "3.05 mm radius",
             "native all-copper",
             "own keepout does not apply",
             "internal plane pours ignore keepouts",
-            "may need a plane cutout",
+            "each internal plane layer",
+            "pour cutout",
+            "pcb.place.region",
+            "pcb.pour.repour",
+            "pcb.drc keep_out",
             "keep unverified",
             "stays passive pending verification",
             "10164227-1001A1RLF",
