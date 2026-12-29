@@ -82,6 +82,26 @@ fn courtyard_lines_that_close_no_loop_are_drawn_on_fab() {
 }
 
 #[test]
+fn a_courtyard_arc_is_written_where_the_lines_it_meets_end() {
+    let arc = Arc::from_angles(pt(0, 0), mm(2.0), 20.0, 110.0);
+    let near = |p: Point, by: i64| pt(p.x + by, p.y - by);
+    let (a, b) = (near(arc.start_point(), 30), near(arc.end_point(), -20));
+    let c = pt(mm(0.5), mm(0.5));
+    let items = vec![
+        item(1, pcb::Kind::Arc { layer: Layer::COURTYARD, arc, width: mm(0.05) }),
+        line(Layer::COURTYARD, b, c),
+        line(Layer::COURTYARD, c, a),
+    ];
+    let (text, found) = checked(&project(vec![part("R1", pt(mm(20.0), mm(20.0)), items)], vec![]), "courtyard-arc");
+    let at = |p: Point| format!("{} {}", coppercraft_model::geom::to_mm(p.x), -coppercraft_model::geom::to_mm(p.y));
+    for shared in [a, b, c] {
+        assert_eq!(text.matches(&at(shared)).count(), 2, "{} in {text}", at(shared));
+    }
+    assert_eq!(text.matches("\"F.CrtYd\"").count() - 1, 3, "{text}");
+    assert!(!found.iter().any(|t| t == "malformed_courtyard"), "{found:?}");
+}
+
+#[test]
 fn a_keepout_writes_only_what_it_keeps_out() {
     let area = |id| item(id, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(square(pt(mm(10.0), mm(10.0)), 5.0).to_vec()), kind: RegionKind::KeepOut });
     let track = line(Layer::Copper(0), pt(mm(11.0), mm(12.0)), pt(mm(14.0), mm(12.0)));

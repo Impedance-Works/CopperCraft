@@ -11,6 +11,10 @@ fn near(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= SAME && (a.y - b.y).abs() <= SAME
 }
 
+fn cell(p: Point, by: Coord) -> (Coord, Coord) {
+    (p.x.div_euclid(by), p.y.div_euclid(by))
+}
+
 /// The two ends of a line or arc drawn on a courtyard layer; none for a full circle.
 fn courtyard_ends(kind: &Kind) -> Option<(Layer, [Point; 2])> {
     let (layer, ends) = match kind {
@@ -39,6 +43,29 @@ pub(crate) fn open_courtyard(items: &[Item]) -> HashSet<usize> {
         left.retain(|x| !found.contains(&x.0));
         open.extend(found);
     }
+}
+
+/// The ends of the courtyard lines and arcs that [`open_courtyard`] keeps, each moved onto the
+/// first end on the same layer within [`SAME`] of it, so KiCad sees the very same point where
+/// they meet. An arc's ends come from its centre and angles and can miss the lines it was drawn
+/// to by a few nanometres. Lines come first, so arcs move onto them.
+pub(crate) fn courtyard_joins(items: &[Item], open: &HashSet<usize>) -> HashMap<usize, [Point; 2]> {
+    let mut out = HashMap::new();
+    let mut known = [Grid::new(SAME), Grid::new(SAME)];
+    for arcs in [false, true] {
+        for (i, it) in items.iter().enumerate() {
+            if open.contains(&i) || matches!(&it.kind, Kind::Arc { .. }) != arcs {
+                continue;
+            }
+            let Some((layer, [a, b])) = courtyard_ends(&it.kind) else { continue };
+            let k = usize::from(layer == Layer::BOTTOM_COURTYARD);
+            let ends = joined_ends(&mut known[k], [a, b]);
+            if ends != [a, b] {
+                out.insert(i, ends);
+            }
+        }
+    }
+    out
 }
 
 /// `edges` without the pieces too short to cut, their neighbours joined across the gap.
@@ -72,6 +99,15 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Edge> {
         .collect()
 }
 
+fn joined_ends(corners: &mut Grid, [a, b]: [Point; 2]) -> [Point; 2] {
+    if near(a, b) {
+        return [a, b];
+    }
+    let ja = corners.join(a, SAME);
+    let jb = corners.join(b, SAME);
+    if ja == jb { [a, b] } else { [ja, jb] }
+}
+
 /// Whether `pad`'s paste margin takes the whole opening away, which KiCad wants said by leaving
 /// the pad off the paste layer.
 pub(crate) fn no_paste(pad: &Pad) -> bool {
@@ -80,6 +116,45 @@ pub(crate) fn no_paste(pad: &Pad) -> bool {
 
 /// How far a worked-out arc end may be from the point it was drawn to.
 const ROUNDING: Coord = 100;
+
+struct Grid {
+    cell: Coord,
+    at: HashMap<(Coord, Coord), Vec<Point>>,
+}
+
+impl Grid {
+    fn new(cell: Coord) -> Grid {
+        Grid { cell, at: HashMap::new() }
+    }
+
+    fn key(&self, p: Point) -> (Coord, Coord) {
+        cell(p, self.cell)
+    }
+
+    fn add(&mut self, p: Point) {
+        self.at.entry(self.key(p)).or_default().push(p);
+    }
+
+    /// The point already here within `by` of `p`, nearest first.
+    fn find(&self, p: Point, by: Coord) -> Option<Point> {
+        let close = |q: &Point| (p.x - q.x).abs() <= by && (p.y - q.y).abs() <= by;
+        let (x, y) = self.key(p);
+        (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (x + i, y + j)))
+            .filter_map(|c| self.at.get(&c))
+            .flatten()
+            .filter(|q| close(q))
+            .min_by_key(|q| (q.x - p.x).abs() + (q.y - p.y).abs())
+            .copied()
+    }
+
+    fn join(&mut self, p: Point, by: Coord) -> Point {
+        self.find(p, by).unwrap_or_else(|| {
+            self.add(p);
+            p
+        })
+    }
+}
 
 /// The points a board's tracks, vias and pads are at, for arc ends to be moved onto: KiCad joins
 /// an arc only where the ends are the very same point.
@@ -164,8 +239,13 @@ mod tests {
 
     /// `kind` as a part's item.
     fn in_part(imported: bool, kind: Kind) -> String {
+        in_part_items(imported, vec![kind])
+    }
+
+    fn in_part_items(imported: bool, kinds: Vec<Kind>) -> String {
         let frame = Frame::placed(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
-        footprint_items(&map(imported), &frame, None, &[item(kind)], "s", &|_| vec![]).0.iter().map(|n| n.to_text()).collect()
+        let items: Vec<_> = kinds.into_iter().map(item).collect();
+        footprint_items(&map(imported), &frame, None, &items, "s", &|_| vec![]).0.iter().map(|n| n.to_text()).collect()
     }
 
     fn pad(paste: Option<i64>) -> Pad {
@@ -178,6 +258,73 @@ mod tests {
         let line = || Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width: 50_000 };
         assert!(in_part(false, line()).contains("F.Fab"));
         assert!(in_part(true, line()).contains("F.CrtYd"));
+    }
+
+    #[test]
+    fn a_courtyard_arc_joins_the_lines_it_meets() {
+        let arc = Arc::from_angles(at(0, 0), 2_000_000, 37.0, 111.0);
+        let near = |p: Point, by: i64| at(p.x + by, p.y - by);
+        let (a, b) = (near(arc.start_point(), 30), near(arc.end_point(), -20));
+        let c = at(500_000, 500_000);
+        let kinds = || vec![
+            Kind::Arc { layer: Layer::COURTYARD, arc, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: b, b: c, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: c, b: a, width: 50_000 },
+        ];
+        let items: Vec<_> = kinds().into_iter().map(item).collect();
+        let open = super::open_courtyard(&items);
+        assert!(open.is_empty());
+        assert_eq!(super::courtyard_joins(&items, &open).get(&0).copied(), Some([a, b]));
+        let joined = in_part_items(false, kinds());
+        let at = |p: Point| format!("{} {}", mm(p.x), -mm(p.y));
+        for p in [a, b, c] {
+            assert_eq!(joined.matches(&at(p)).count(), 2, "{} in {joined}", at(p));
+        }
+        // Saving over KiCad's own files writes what is there.
+        let saved = in_part_items(true, kinds());
+        assert_eq!(saved.matches(&at(a)).count(), 1, "{saved}");
+        assert_eq!(saved.matches(&at(arc.start_point())).count(), 1, "{saved}");
+    }
+
+    #[test]
+    fn courtyard_joins_keep_both_layers_apart() {
+        let arc = Arc::from_angles(at(0, 0), 2_000_000, 37.0, 111.0);
+        let near = |p: Point, by: i64| at(p.x + by, p.y - by);
+        let top = (near(arc.start_point(), 30), near(arc.end_point(), -20));
+        let bottom = (near(arc.start_point(), 10), near(arc.end_point(), -10));
+        let c = at(500_000, 500_000);
+        let kinds = || vec![
+            Kind::Arc { layer: Layer::COURTYARD, arc, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: top.1, b: c, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: c, b: top.0, width: 50_000 },
+            Kind::Arc { layer: Layer::BOTTOM_COURTYARD, arc, width: 50_000 },
+            Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: bottom.1, b: c, width: 50_000 },
+            Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: c, b: bottom.0, width: 50_000 },
+        ];
+        let items: Vec<_> = kinds().into_iter().map(item).collect();
+        let open = super::open_courtyard(&items);
+        assert!(open.is_empty());
+        let joins = super::courtyard_joins(&items, &open);
+        assert_eq!(joins.get(&0).copied(), Some([top.0, top.1]));
+        assert_eq!(joins.get(&3).copied(), Some([bottom.0, bottom.1]));
+    }
+
+    #[test]
+    fn short_courtyard_segments_and_near_full_arcs_keep_both_ends() {
+        let almost = Arc { centre: at(0, 0), radius: 1_000_000, start: 37.0, sweep: 359.99 };
+        let (sa, sb) = (at(500_000, 500_000), at(500_500, 500_250));
+        let kinds = || vec![
+            Kind::Arc { layer: Layer::COURTYARD, arc: almost, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: sa, b: sb, width: 50_000 },
+        ];
+        let items: Vec<_> = kinds().into_iter().map(item).collect();
+        let joins = super::courtyard_joins(&items, &std::collections::HashSet::new());
+        assert!(joins.is_empty(), "{joins:?}");
+        let joined = in_part_items(false, kinds());
+        for p in [almost.start_point(), almost.end_point(), sa, sb] {
+            let text = format!("{} {}", mm(p.x), -mm(p.y));
+            assert_eq!(joined.matches(&text).count(), 1, "{text} in {joined}");
+        }
     }
 
     #[test]

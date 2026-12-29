@@ -394,7 +394,7 @@ impl fmt::Display for NativeDrcCounts {
 }
 
 fn public_altium_board(test: &str, tag: &str, relative: &str) {
-    let Some(PublicAltium { dir, cli, mut s, imported }) = open_public_altium(test, tag, relative) else { return };
+    let Some(PublicAltium { dir, cli, session: mut s, imported }) = open_public_altium(test, tag, relative) else { return };
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
     let (sheets, boards, parts, tracks, input_nets) = (count("sheets"), count("boards"), count("board_components"), count("tracks"), count("nets"));
     assert!(sheets > 0 && boards > 0 && parts > 0 && tracks > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, boards {boards}, parts {parts}, tracks {tracks}, nets {input_nets}");
@@ -516,7 +516,7 @@ const AFC_NETLIST_TEST: &str = "public_altium_afc_netlist_v4_dune_matches_kicad"
 
 #[test]
 fn public_altium_afc_netlist_v4_dune_matches_kicad() {
-    let Some(PublicAltium { dir, cli, mut s, imported }) = open_public_altium(AFC_NETLIST_TEST, "afc-netlist", AFC_V4_DUNE) else { return };
+    let Some(PublicAltium { dir, cli, session: mut s, imported }) = open_public_altium(AFC_NETLIST_TEST, "afc-netlist", AFC_V4_DUNE) else { return };
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
     let (sheets, parts, input_nets) = (count("sheets"), count("board_components"), count("nets"));
     assert!(sheets > 0 && parts > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, parts {parts}, nets {input_nets}");
