@@ -7,6 +7,7 @@ mod compare;
 mod files;
 mod gone;
 mod item;
+pub mod keep;
 mod kept;
 mod merge;
 mod own;
