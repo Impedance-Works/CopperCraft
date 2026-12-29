@@ -3,6 +3,7 @@
 
 mod clear;
 mod fit;
+pub mod group_limits;
 mod lay;
 mod old;
 pub mod pattern;
