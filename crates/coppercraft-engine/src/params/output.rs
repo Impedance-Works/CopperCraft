@@ -282,6 +282,67 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("net", Kind::Text, false, "Net name to list; default all nets."),
         ] }),
         "reports.report_project_statistics" => Some(const { &[] }),
+        "outjob.set_variant" => Some(const { &[
+            p("job", Kind::Text, true, "Export Set file, relative to the project's folder."),
+            p("output", Kind::Text, false, "Output as \"Container/Output\" or its name when only one container has it; default the whole job."),
+            p("variant", Kind::Text, true, "Variant name, \"[No Variations]\", \"[Current Variant]\" or \"[Job Variant]\"."),
+        ] }),
+        "reports.component_cross_reference" => Some(const { &[] }),
+        "reports.report_project_hierarchy" => Some(const { &[] }),
+        "reports.measure_distance" => Some(const { &[
+            p("a", Kind::Point, true, "First point [x, y]."),
+            p("b", Kind::Point, true, "Second point [x, y]."),
+        ] }),
+        "library.update_symbols" => Some(const { &[
+            p("designators", Kind::Any, false, "List of designators to update; default every component whose part is in the library."),
+            p("apply", Kind::Yes, false, "Apply the changes; default false."),
+            p("allow_pin_changes", Kind::Yes, false, "Allow removed or swapped pins; default false."),
+        ] }),
+        "library.where_used" => Some(const { &[
+            p("part", Kind::Text, false, "Library part id; give this or footprint."),
+            p("footprint", Kind::Text, false, "Footprint name; give this or part."),
+        ] }),
+        "export.pdf.schematic" => Some(const { &[
+            p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Schematic.pdf."),
+            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+            p("include_hover_notes", Kind::Yes, false, "Embed component parameters and net connections as hover notes; default false."),
+            p("include_bookmarks", Kind::Yes, false, "Write the sheet, part and net bookmarks; default true."),
+            p("paper", Kind::Choice(&["as_sheet", "a4", "a3", "a2", "a1", "a0", "letter", "legal", "tabloid"]), false, "Paper size; default \"as_sheet\"."),
+            p("orientation", Kind::Choice(&["auto", "landscape", "portrait"]), false, "Page orientation; default \"auto\"."),
+            p("scale_mode", Kind::Choice(&["fit", "percent"]), false, "How to scale sheets; default \"fit\"."),
+            p("scale_percent", Kind::Any, false, "Scale percentage when scale_mode is percent; default 100."),
+            p("margin_mm", Kind::Any, false, "Blank border on every side in millimeters; default 0."),
+            p("colour_set", Kind::Choice(&["colour", "gray", "mono"]), false, "Color set; default \"colour\"."),
+        ] }),
+        "export.pdf.assembly" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Assembly.pdf."),
+            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+        ] }),
+        "export.pdf.fab_drawing" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Fab-Drawing.pdf."),
+            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+        ] }),
+        "export.ipc2581" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("path", Kind::Text, false, "XML file or folder to write; default Project Outputs/<project>-IPC-2581C.xml."),
+            p("variant", Kind::Text, false, "Variant to build for; default the active variant, or \"\" for the base design."),
+            p("export_anyway", Kind::Yes, false, "Write the file even when the Altium import could not hold a pad, via or hole; default false."),
+            p("preview", Kind::Yes, false, "List the file without writing it; default false."),
+        ] }),
+        "export.step" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("path", Kind::Text, false, "STEP file or folder to write; default Project Outputs/<project>-3D.step."),
+            p("variant", Kind::Text, false, "Variant to build for; default the active variant, or \"\" for the base design."),
+            p("preview", Kind::Yes, false, "List the file without writing it; default false."),
+        ] }),
+        "reports.port_cross_reference.add_to_sheet" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index; default every sheet."),
+        ] }),
+        "reports.port_cross_reference.remove_from_sheet" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index; default every sheet."),
+        ] }),
         _ => None,
     }
 }
