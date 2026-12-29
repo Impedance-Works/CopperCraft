@@ -1,7 +1,7 @@
 //! Auto size: the amplitude and space of tuning bumps that reach the target, inside the clearance
 //! rules and the room there is.
 
-use super::{Style, TuneOptions, Tuned, attempt};
+use super::{PatternOptions, Style, TuneOptions, Tuned, attempt};
 use crate::index::Index;
 use coppercraft_geom::Coord;
 use coppercraft_model::pcb::{Board, Kind, NetId};
@@ -40,8 +40,14 @@ pub(super) fn gap(board: &Board, ix: &Index, net: NetId, layer: usize) -> Coord 
 /// does. Bumps put on one track by hand ([`TuneOptions::along`]) keep the ordinary size. The error
 /// is that of the size that comes nearest.
 pub fn tune_fitted(board: &Board, net: NetId, opts: &TuneOptions) -> Result<(Tuned, TuneOptions), String> {
+    let form = PatternOptions::from_options(opts);
+    tune_fitted_with(board, net, opts, &form)
+}
+
+/// [`tune_fitted`], drawing the bumps with `form`: both sides in turn, and mitered corners.
+pub fn tune_fitted_with(board: &Board, net: NetId, opts: &TuneOptions, form: &PatternOptions) -> Result<(Tuned, TuneOptions), String> {
     let ix = Index::new(board);
-    let mut nearest = match attempt(board, &ix, net, opts, "") {
+    let mut nearest = match attempt(board, &ix, net, opts, form, "") {
         Ok(t) => return Ok((t, opts.clone())),
         Err(e) => e,
     };
@@ -54,7 +60,7 @@ pub fn tune_fitted(board: &Board, net: NetId, opts: &TuneOptions) -> Result<(Tun
     let gap = tracks().filter_map(|t| ix.world.layer_pos(t.1)).collect::<BTreeSet<_>>().into_iter().map(|l| gap(board, &ix, net, l)).max().unwrap_or(0);
     for (amplitude, space) in sizes(opts.style, width, gap) {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), ..opts.clone() };
-        match attempt(board, &ix, net, &opts, "") {
+        match attempt(board, &ix, net, &opts, form, "") {
             Ok(t) => return Ok((t, opts)),
             Err(e) if e.have > nearest.have => nearest = e,
             Err(_) => {}

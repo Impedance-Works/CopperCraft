@@ -4,9 +4,10 @@ use super::tuning_patterns::{MM, board, faults, joined, line, listed, pad, sessi
 use super::tuning_redraw::{At, bent, import, lane, near, set};
 use coppercraft_engine::Session;
 use coppercraft_model::Id;
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::pcb::{Board, Kind};
-use coppercraft_model::tuning::{Lane, ends};
+use coppercraft_model::tuning::{Lane, TuningCorners, ends};
+use coppercraft_route::{Corners, PatternOptions, Style, TuneOptions};
 use serde_json::json;
 
 /// The run of lane `k`, corner by corner, in micrometres.
@@ -317,5 +318,91 @@ fn sawtooth_single_side_switches_between_one_side_and_alternating() {
         assert_eq!(*board(&s), alt, "{corners}");
         assert!(s.undo().is_some(), "{corners}");
         assert_eq!(*board(&s), fresh, "{corners}");
+    }
+}
+
+#[test]
+fn a_new_sawtooth_takes_both_sides_and_miter_and_preview_matches() {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 40.0, 0.0);
+    let track = line(&mut s, "A", (0.0, 0.0), (40.0, 0.0));
+    let before = board(&s).clone();
+    let net = before.net("A").unwrap();
+    let target = 50 * MM;
+    let preview = coppercraft_route::tune_length_with(
+        &before,
+        net,
+        &TuneOptions { target, amplitude: Some(1_400_000), spacing: Some(800_000), style: Style::Sawtooth, corners: Corners::Lines, along: None },
+        &PatternOptions { single_side: false, corners: TuningCorners::MiteredLines, miter: 25.0 },
+    ).unwrap_or_else(|e| panic!("preview: {e}"));
+    assert!(near(preview.after, target), "preview {}", preview.after);
+    assert_eq!(preview.replace.len(), 1);
+    let (id, path) = &preview.replace[0];
+    assert_eq!(*id, Id(track));
+    assert_eq!((path[0].start(), path[path.len() - 1].end()), (pt(0, 0), pt(40 * MM, 0)));
+
+    let r = s.run("pcb.route.tune_length", json!({
+        "net": "A", "target": "50mm", "amplitude": "1.4mm", "spacing": "0.8mm",
+        "style": "sawtooth", "corners": "mitered_lines", "miter": 25.0, "single_side": false,
+    })).unwrap_or_else(|e| panic!("{e}"));
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    assert!(near(r["tuned"][0]["after"].as_i64().unwrap(), preview.after), "{r}");
+    let l = listed(&mut s);
+    let p = &l[0];
+    assert_eq!((&p["style"], &p["corners"], &p["single_side"], &p["miter"]), (&json!("sawtooth"), &json!("mitered_lines"), &json!(false), &json!(25.0)), "{p}");
+    assert!(near(p["length"].as_i64().unwrap(), target), "{p}");
+    joined(board(&s), id);
+    clean(&mut s);
+    let b = board(&s);
+    let sides = bump_sides(b, &b.tunings[0].lanes[0]);
+    assert!(sides.iter().all(|x| x.len() >= 4 && x.windows(2).all(|w| w[0] != w[1])), "{sides:?}");
+    let copper: Vec<(Point, Point)> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match &i.kind {
+        Kind::Track { a, b, .. } => Some((*a, *b)),
+        Kind::Arc { arc, .. } => Some((arc.start_point(), arc.end_point())),
+        _ => None,
+    }).collect();
+    assert!(copper.iter().any(|(a, _)| *a == pt(0, 0)) && copper.iter().any(|(_, e)| *e == pt(40 * MM, 0)), "{copper:?}");
+    assert!(copper.iter().flat_map(|(a, b)| [*a, *b]).all(|q| (0..=40 * MM).contains(&q.x)), "an end moved");
+    assert!(s.undo().is_some());
+    assert_eq!(*board(&s), before);
+}
+
+#[test]
+fn a_new_pattern_keeps_old_defaults_and_refuses_a_miter_out_of_range() {
+    for bad in [-0.5, 50.5, 100.0] {
+        let mut s = session();
+        pad(&mut s, "a", "A", 0.0, 0.0);
+        pad(&mut s, "b", "A", 20.0, 0.0);
+        line(&mut s, "A", (0.0, 0.0), (20.0, 0.0));
+        let before = board(&s).clone();
+        let e = s.run("pcb.route.tune_length", json!({"net": "A", "target": "26mm", "miter": bad})).unwrap_err().to_string();
+        assert!(e.contains("miter") && e.contains("0 to 50"), "{bad}: {e}");
+        assert_eq!(*board(&s), before, "{bad}");
+        assert!(listed(&mut s).is_empty(), "{bad}");
+    }
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 20.0, 0.0);
+    line(&mut s, "A", (0.0, 0.0), (20.0, 0.0));
+    s.run("pcb.route.tune_length", json!({
+        "net": "A", "target": "26mm", "amplitude": "0.8mm", "spacing": "0.4mm",
+        "style": "sawtooth", "corners": "mitered_lines",
+    })).unwrap();
+    let t = &board(&s).tunings[0].settings;
+    assert_eq!((t.single_side, t.miter, t.corners), (true, 50.0, TuningCorners::MiteredLines));
+    let sides = bump_sides(board(&s), &board(&s).tunings[0].lanes[0]);
+    assert!(sides.iter().all(|x| x.len() == 1), "{sides:?}");
+    for miter in [0.0, 50.0] {
+        let mut s = session();
+        pad(&mut s, "a", "A", 0.0, 0.0);
+        pad(&mut s, "b", "A", 20.0, 0.0);
+        line(&mut s, "A", (0.0, 0.0), (20.0, 0.0));
+        s.run("pcb.route.tune_length", json!({
+            "net": "A", "target": "26mm", "amplitude": "0.8mm", "spacing": "0.4mm",
+            "style": "sawtooth", "corners": "mitered_lines", "miter": miter,
+        })).unwrap_or_else(|e| panic!("{miter}: {e}"));
+        assert_eq!(board(&s).tunings[0].settings.miter, miter);
+        clean(&mut s);
     }
 }

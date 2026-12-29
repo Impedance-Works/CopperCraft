@@ -2,6 +2,7 @@
 
 use super::{Style, TuneOptions};
 use coppercraft_geom::{Arc, Coord, Point, pt};
+use coppercraft_model::tuning::TuningCorners;
 use serde::Serialize;
 
 /// How far the chords an arc is checked as may be inside it.
@@ -58,6 +59,20 @@ impl Corners {
 pub(super) struct Bend {
     pub corners: Corners,
     pub fit: f64,
+}
+
+/// The ways to draw a pattern's corners, best first: those asked for, then smaller ones.
+pub(super) fn corner_ways(corners: TuningCorners, miter: f64) -> Vec<Bend> {
+    let (kind, fit) = match corners {
+        TuningCorners::Square => (Corners::Square, 0.0),
+        TuningCorners::Rounded => (Corners::Rounded, 1.0),
+        _ if miter <= 0.0 => (Corners::Square, 0.0),
+        TuningCorners::MiteredArcs => (Corners::Rounded, miter / TuningCorners::MOST),
+        // At most half of a regular octagon, which is as much as the bumps are ever cut.
+        TuningCorners::MiteredLines => (Corners::Lines, (miter / 29.3).min(1.0)),
+    };
+    let smaller = kind.ways().into_iter().filter(|b| b.corners != kind || b.fit < fit);
+    std::iter::once(Bend { corners: kind, fit }).chain(smaller).collect()
 }
 
 /// One track or arc of a tuned path.
@@ -332,7 +347,7 @@ impl Pattern {
 
     /// How many bumps of full height add `need`, up to `most`.
     pub fn count(&self, bend: Bend, need: f64, run: f64, most: usize) -> Option<usize> {
-        (1..=most).find(|&k| self.gain(Bumps::even(bend, k, self.amp, self.style.run(k, self.u, run))) >= need)
+        (1..=most).find(|&k| self.gain(Bumps::even(bend, k, self.amp, self.run(k, run))) >= need)
     }
 
     /// Whether two bumps `b` look better than one twice as high: they still turn a full quarter.

@@ -8,7 +8,7 @@ use super::old::{beside, near_enough, old_copper, radius, stay};
 use super::pattern::{NEAR, SAME, Straightened, lane_length, no_pattern, straighten};
 use super::search::{Ask, Drawn};
 use super::shape::{Bend, Frame, Pattern};
-use super::{Corners, Seg, TuneOptions, segs, stretch};
+use super::{Seg, TuneOptions, segs, stretch};
 use crate::index::Index;
 use crate::pair::least_gap;
 use coppercraft_drc::net_length;
@@ -41,19 +41,10 @@ pub struct Redrawn {
     pub short: Coord,
 }
 
-/// The ways to draw a pattern's corners, best first, as [`Corners::ways`] has them: those asked
-/// for, then smaller ones.
+/// The ways to draw a pattern's corners, best first, as [`super::shape::corner_ways`] has them:
+/// those asked for, then smaller ones.
 fn ways(s: &TuningSettings) -> Vec<Bend> {
-    let (corners, fit) = match s.corners {
-        TuningCorners::Square => (Corners::Square, 0.0),
-        TuningCorners::Rounded => (Corners::Rounded, 1.0),
-        _ if s.miter <= 0.0 => (Corners::Square, 0.0),
-        TuningCorners::MiteredArcs => (Corners::Rounded, s.miter / TuningCorners::MOST),
-        // At most half of a regular octagon, which is as much as the bumps are ever cut.
-        TuningCorners::MiteredLines => (Corners::Lines, (s.miter / 29.3).min(1.0)),
-    };
-    let smaller = corners.ways().into_iter().filter(|b| b.corners != corners || b.fit < fit);
-    std::iter::once(Bend { corners, fit }).chain(smaller).collect()
+    super::shape::corner_ways(s.corners, s.miter)
 }
 
 /// One track of the pattern on a straight piece of its run.

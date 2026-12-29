@@ -10,7 +10,7 @@ use coppercraft_model::pcb::{self, Kind};
 use coppercraft_model::tuning::{TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
 use coppercraft_model::{Id, Project, Shared};
 use coppercraft_route::pattern::{self, Applied, Redraw};
-use coppercraft_route::{TuneOptions, Tuned};
+use coppercraft_route::{PatternOptions, TuneOptions, Tuned};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -55,7 +55,7 @@ impl Pick {
 
 /// Put the bumps of tuned nets on the board, repour what they cross and keep them as patterns:
 /// several nets tuned together (a pair) share one. The result for each net.
-pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: &TuneOptions, how: (TargetFrom, TuningSize)) -> Result<Vec<Value>> {
+pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: &TuneOptions, form: &PatternOptions, how: (TargetFrom, TuningSize)) -> Result<Vec<Value>> {
     let refill = s.refill_pours;
     let mut done = vec![];
     let mut made: Vec<Vec<Id>> = vec![];
@@ -69,7 +69,7 @@ pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: 
         made.push(new);
     }
     let lanes: Vec<Applied> = tuned.iter().zip(made.iter().map(Vec::as_slice)).collect();
-    let patterns = with_ids(s, board, |b, fresh| Ok(pattern::keep(b, &lanes, opts, how, fresh)))?;
+    let patterns = with_ids(s, board, |b, fresh| Ok(pattern::keep(b, &lanes, opts, form, how, fresh)))?;
     for d in &mut done {
         d["patterns"] = json!(patterns.iter().map(|i| i.0).collect::<Vec<_>>());
     }
@@ -127,6 +127,19 @@ fn word<T: serde::de::DeserializeOwned>(name: &str, v: &str, known: &str) -> Res
     serde_json::from_value(json!(w)).map_err(|_| Error::Refused(format!("{name} \"{v}\" is not {known}")))
 }
 
+/// A corner style by our name or Altium's: `pcb.route.tune_length` and `pcb.tuning.set` take
+/// the same words.
+pub(super) fn corners(name: &str) -> Result<TuningCorners> {
+    let k = name.trim().to_lowercase().replace([' ', '-'], "_");
+    match k.as_str() {
+        "rounded" | "round" | "arcs" => Ok(TuningCorners::Rounded),
+        "mitered_arcs" => Ok(TuningCorners::MiteredArcs),
+        "45" | "45_degree" | "45_degrees" | "lines" | "mitered_lines" => Ok(TuningCorners::MiteredLines),
+        "square" => Ok(TuningCorners::Square),
+        _ => Err(Error::Refused(format!("corners \"{name}\" is not \"rounded\", \"45\" or \"square\" (or \"mitered_arcs\"/\"mitered_lines\")"))),
+    }
+}
+
 #[derive(Deserialize)]
 struct SetArgs {
     #[serde(default)]
@@ -169,9 +182,7 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
         n.style = word::<TuningStyle>("style", k, "\"accordion\", \"trombone\" or \"sawtooth\"")?;
     }
     if let Some(k) = &a.corners {
-        // The words pcb.route.tune_length takes too.
-        let k = if k.trim() == "45" { "mitered_lines" } else { k };
-        n.corners = word::<TuningCorners>("corners", k, "\"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\"")?;
+        n.corners = corners(k)?;
     }
     for (to, from) in [(&mut n.amplitude, &a.amplitude), (&mut n.space, &a.space), (&mut n.tolerance, &a.tolerance), (&mut n.amplitude_step, &a.amplitude_step), (&mut n.space_step, &a.space_step)] {
         if let Some(x) = from {
@@ -189,6 +200,9 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
         return Err(Error::Refused("the tolerance cannot be negative and the steps must be above 0".into()));
     }
     n.miter = a.miter.unwrap_or(n.miter);
+    if !(0.0..=TuningCorners::MOST).contains(&n.miter) {
+        return Err(Error::Refused(format!("miter {} is not from 0 to 50 percent (0 is square, 50 the most)", n.miter)));
+    }
     n.single_side = a.single_side.unwrap_or(n.single_side);
     n.clip = a.clip.unwrap_or(n.clip);
     let nets = || t.lanes.iter().filter_map(|l| b.lane_on(l)?.0);

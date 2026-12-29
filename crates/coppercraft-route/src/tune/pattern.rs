@@ -3,7 +3,7 @@
 
 use super::shape::Frame;
 pub use super::redraw::{Redraw, Redrawn, redraw};
-use super::{Corners, Path, Piece, Seg, Style, TuneOptions, Tuned, off_line, straight};
+use super::{Corners, Path, PatternOptions, Piece, Seg, Style, TuneOptions, Tuned, off_line, straight};
 use crate::index::Index;
 use coppercraft_drc::world::{Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
@@ -48,6 +48,16 @@ impl From<Corners> for TuningCorners {
     }
 }
 
+impl From<TuningCorners> for Corners {
+    fn from(c: TuningCorners) -> Corners {
+        match c {
+            TuningCorners::Rounded | TuningCorners::MiteredArcs => Corners::Rounded,
+            TuningCorners::MiteredLines => Corners::Lines,
+            TuningCorners::Square => Corners::Square,
+        }
+    }
+}
+
 /// Refuse to put bumps on a track that belongs to a pattern.
 pub(super) fn not_owned(board: &Board, opts: &TuneOptions) -> Result<(), String> {
     match opts.along.and_then(|al| Some((al.track, board.tuning_of(al.track)?.id))) {
@@ -61,7 +71,7 @@ pub type Applied<'a> = (&'a Tuned, &'a [Id]);
 
 /// Keep the bumps just drawn as patterns: one for each group of bumps on a track, and for a pair
 /// (two `lanes`) one with both nets. The straight track before and after stays a track of its own.
-pub fn keep(board: &mut Board, lanes: &[Applied], opts: &TuneOptions, (from, size): (TargetFrom, TuningSize), fresh: &mut dyn FnMut() -> Id) -> Vec<Id> {
+pub fn keep(board: &mut Board, lanes: &[Applied], opts: &TuneOptions, form: &PatternOptions, (from, size): (TargetFrom, TuningSize), fresh: &mut dyn FnMut() -> Id) -> Vec<Id> {
     let mut found: Vec<(TuningSettings, Vec<Lane>)> = vec![];
     for (n, (t, new)) in lanes.iter().enumerate() {
         let mut new = new.iter().copied();
@@ -72,9 +82,11 @@ pub fn keep(board: &mut Board, lanes: &[Applied], opts: &TuneOptions, (from, siz
             let mut settings = TuningSettings {
                 size,
                 style: opts.style.into(),
-                corners: opts.corners.into(),
+                corners: form.corners,
                 amplitude: opts.amplitude.unwrap_or(opts.style.default_amplitude(width as f64).round() as Coord),
                 space: opts.spacing.unwrap_or(3 * width),
+                miter: form.miter,
+                single_side: form.single_side,
                 target: Some(opts.target),
                 target_from: from,
                 ..Default::default()

@@ -6,9 +6,9 @@ use super::tuning::apply_tuned;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Coord, Point, mm as nm_of_mm, pt};
-use coppercraft_model::tuning::{TargetFrom, TuningSize};
+use coppercraft_model::tuning::{TargetFrom, TuningCorners, TuningSize};
 use coppercraft_model::{Id, pcb};
-use coppercraft_route::{Corner, InteractiveRoute, ItemRef, Mode, Options, Proposal, Start};
+use coppercraft_route::{Corner, InteractiveRoute, ItemRef, Mode, Options, PatternOptions, Proposal, Start};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -671,17 +671,26 @@ fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     out
 }
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs; without both, their size is worked out to reach the target. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" (45 degree lines) or \"square\".", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs; without both, their size is worked out to reach the target. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. The bumps are length tuning patterns, whose ids are in `patterns`: change one with pcb.tuning.set, take it off with pcb.tuning.delete. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" (45 degree lines), \"mitered_arcs\", \"mitered_lines\" or \"square\"; `miter` is the size of cut corners in percent of the distance between legs (0 is square, 50 the most, default 50). Accordion and sawtooth bumps alternate sides when `single_side` is false and there is room (default true: one side only; a trombone is one wide U).", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion", "corners": "rounded"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String>, corners: Option<String>, item: Option<u64>, from: Option<P>, to: Option<P>, side: Option<String> }
+        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String>, corners: Option<String>, miter: Option<f64>, single_side: Option<bool>, item: Option<u64>, from: Option<P>, to: Option<P>, side: Option<String> }
         let a: A = params("pcb.route.tune_length", v)?;
         let style = match a.style.as_deref() {
             None => coppercraft_route::Style::Accordion,
             Some(st) => coppercraft_route::Style::parse(st).ok_or_else(|| Error::Refused(format!("style {st} is not \"accordion\", \"trombone\" or \"sawtooth\"")))?,
         };
-        let corners = a.corners.as_deref().map_or(Ok(coppercraft_route::Corners::default()), |c| coppercraft_route::Corners::parse(c).ok_or_else(|| Error::Refused(format!("corners {c} is not \"rounded\", \"45\" or \"square\""))))?;
+        let tuning_corners = match a.corners.as_deref() {
+            None => TuningCorners::default(),
+            Some(c) => super::tuning::corners(c)?,
+        };
+        let corners: coppercraft_route::Corners = tuning_corners.into();
+        let miter = a.miter.unwrap_or(TuningCorners::MOST);
+        if !(0.0..=TuningCorners::MOST).contains(&miter) {
+            return Err(Error::Refused(format!("miter {miter} is not from 0 to 50 percent (0 is square, 50 the most)")));
+        }
+        let form = PatternOptions { single_side: a.single_side.unwrap_or(true), corners: tuning_corners, miter };
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
         let len = |n: pcb::NetId| coppercraft_drc::net_length(b, n);
@@ -723,8 +732,8 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             together = Some((pr, target));
         }
         if let Some((pr, (target, from))) = together {
-            let t = coppercraft_route::tune_pair(b, pr.pos, pr.neg, &opts(target)).map_err(Error::Refused)?;
-            let done = apply_tuned(s, a.board, &t, &opts(target), (from, size))?;
+            let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(Error::Refused)?;
+            let done = apply_tuned(s, a.board, &t, &opts(target), &form, (from, size))?;
             return Ok(json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)}));
         }
         match (&pair_arg, &net_arg) {
@@ -770,8 +779,8 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
         let mut done = vec![];
         for (net, target, from) in jobs {
             let b = &s.project.boards[a.board];
-            let (t, used) = if size == TuningSize::Auto { coppercraft_route::tune_fitted(b, net, &opts(target)) } else { coppercraft_route::tune_length(b, net, &opts(target)).map(|t| (t, opts(target))) }.map_err(Error::Refused)?;
-            done.extend(apply_tuned(s, a.board, &[t], &used, (from, size))?);
+            let (t, used) = if size == TuningSize::Auto { coppercraft_route::tune_fitted_with(b, net, &opts(target), &form) } else { coppercraft_route::tune_length_with(b, net, &opts(target), &form).map(|t| (t, opts(target))) }.map_err(Error::Refused)?;
+            done.extend(apply_tuned(s, a.board, &[t], &used, &form, (from, size))?);
         }
         let b = &s.project.boards[a.board];
         let matched = pair.map(|pr| pair_skew(b, &pr));
