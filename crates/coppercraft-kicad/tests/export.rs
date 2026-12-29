@@ -352,6 +352,10 @@ fn a_clearance_rule_with_a_narrower_side_is_not_a_class_clearance() {
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&files.project).unwrap()).unwrap();
     assert_eq!(json["net_settings"]["classes"][1]["clearance"], 0.15);
+    let dru = std::fs::read_to_string(files.rules.as_ref().unwrap()).unwrap();
+    for condition in ["A.Type == 'Zone' && (B.NetClass == 'Fast' || B.NetClass == 'Power')", "A.NetClass == 'Power' && A.Type == 'Track'"] {
+        assert!(dru.contains(&condition), "{condition}\n{dru}");
+    }
 }
 
 /// A 10 mm square of copper with a 2 mm square hole in the middle.

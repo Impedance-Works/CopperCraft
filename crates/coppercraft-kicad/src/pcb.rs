@@ -376,6 +376,11 @@ fn pad_shape_of(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, it: &Item, pa
     };
     let (layer, shape) = match &it.kind {
         Kind::Track { layer, a, b, width } => (*layer, node("gr_line").child(xyn("start", at(*a))).child(xyn("end", at(*b))).child(node("width").num(mm(*width)))),
+        // A full circle's ends are one point, which no arc can say.
+        Kind::Arc { layer, arc, width } if arc.is_circle() => {
+            let edge = Point { x: arc.centre.x + arc.radius, y: arc.centre.y };
+            (*layer, node("gr_circle").child(xyn("center", at(arc.centre))).child(xyn("end", at(edge))).child(node("width").num(mm(*width))).child(node("fill").atom("no")))
+        }
         Kind::Arc { layer, arc, width } => {
             let [a, m, e] = tx(arc);
             (*layer, node("gr_arc").child(xyn("start", at(a))).child(xyn("mid", at(m))).child(xyn("end", at(e))).child(node("width").num(mm(*width))))

@@ -42,7 +42,11 @@ fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Re
 
 /// [`scope`] for a part of one. The error names what KiCad has no words for.
 fn said(e: &Expr, who: &str, b: &Board, names: &HashMap<String, String>) -> Result<Option<String>, String> {
-    let is = |what: &str, value: &str| Ok(Some(format!("{who}.{what} == '{}'", condition_name(value))));
+    // KiCad reads `${` as a variable, which nothing undoes.
+    let is = |what: &str, value: &str| match value.contains("${") {
+        true => Err(format!("the name `{value}`")),
+        false => Ok(Some(format!("{who}.{what} == '{}'", condition_name(value)))),
+    };
     match e {
         Expr::Const(true) | Expr::Call(Func::All, _) => Ok(None),
         Expr::Call(Func::InNetClass, a) if a.len() == 1 => is("NetClass", &a[0]),
@@ -79,9 +83,9 @@ fn conditions(r: &Rule, b: &Board, names: &HashMap<String, String>) -> Result<Ve
     Ok([one, two].into_iter().flatten().collect())
 }
 
-/// Whether [`build`] has KiCad's words for this rule's scope.
+/// Whether [`build`] can say this rule in KiCad's words.
 pub(crate) fn has_words_for(r: &Rule, b: &Board, names: &HashMap<String, String>) -> bool {
-    conditions(r, b, names).is_ok()
+    constraints(r, b).is_some() && conditions(r, b, names).is_ok()
 }
 
 fn len(r: &Rule, key: &str) -> Option<f64> {
@@ -149,7 +153,8 @@ pub fn build(b: &Board, names: &HashMap<String, String>) -> Dru {
         }
         text.push_str(&format!("(rule \"{}\"\n", quote(&name)));
         if !cond.is_empty() {
-            text.push_str(&format!("\t(condition \"{}\")\n", cond.join(" && ")));
+            let cond = cond.join(" && ").replace('\\', "\\\\").replace('"', "\\\"");
+            text.push_str(&format!("\t(condition \"{cond}\")\n"));
         }
         for c in cs {
             text.push_str(&format!("\t{c}\n"));

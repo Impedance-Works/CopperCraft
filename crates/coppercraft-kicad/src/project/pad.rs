@@ -175,7 +175,7 @@ impl Read<'_> {
 
 impl Cx<'_> {
     /// The items of one `(pad ..)` of a part.
-    pub fn pad(&mut self, n: &Node, frame: &Frame, around: Margins, part: &str) -> Vec<Item> {
+    pub fn pad(&mut self, n: &Node, frame: &Frame, around: Margins, part: &str, more: bool) -> Vec<Item> {
         let (kind, shape) = (n.arg(1).unwrap_or("smd"), n.arg(2).unwrap_or("rect"));
         let name = n.arg(0).unwrap_or("").to_string();
         let at = n.find("at");
@@ -190,8 +190,13 @@ impl Cx<'_> {
             net: self.nets.of(n),
             margins: margins(n, around),
         };
-        self.pad_losses(n, &r.who);
         let mut form = form(n, shape);
+        let copper: Vec<Layer> = (0..self.copper.len()).filter(|i| takes_in(&r.layers, &self.copper[*i])).map(|i| Layer::Copper(i as u8)).collect();
+        if more {
+            let on: Vec<Layer> = copper.iter().map(|l| frame.layer(*l)).collect();
+            return self.exact_copper(&r, &form, &on);
+        }
+        self.pad_losses(n, &r.who);
         let (hole, turned) = drill(n, kind);
         let offset = n.find("drill").and_then(|d| d.find("offset")).map_or(Point::ZERO, |o| pt(mm(num(o, 0)), mm(-num(o, 1))));
         if offset != Point::ZERO {
@@ -213,7 +218,6 @@ impl Cx<'_> {
         {
             form.size = pt(h.slot.unwrap_or(h.diameter), h.diameter);
         }
-        let copper: Vec<Layer> = (0..self.copper.len()).filter(|i| takes_in(&r.layers, &self.copper[*i])).map(|i| Layer::Copper(i as u8)).collect();
         let layer = match &copper[..] {
             _ if hole.is_some() => Layer::MultiLayer,
             [] => return self.openings(&r, &form),
@@ -371,6 +375,19 @@ impl Cx<'_> {
         }
         out
     }
+}
+
+/// Whether `n` is drawn copper that a file of ours wrote as a further shape of a pad of `part`:
+/// a custom pad on one copper layer alone, its anchor a dot inside another pad of the number at
+/// the same point. Read as a pad, it would be one pad more after every export.
+pub(super) fn more_of_a_pad(n: &Node, part: &Node) -> bool {
+    let shape_only = |p: &Node| p.arg(2) == Some("custom") && matches!(names(p)[..], [l] if l.ends_with(".Cu"));
+    if n.arg(1) != Some("smd") || !shape_only(n) || n.find("options").and_then(|o| child_text(o, "anchor")) != Some("circle") {
+        return false;
+    }
+    let at = |p: &Node| p.find("at").map(|a| (num(a, 0), num(a, 1)));
+    let dot = p2(n, "size").0;
+    part.find_all("pad").any(|o| o.arg(0) == n.arg(0) && !shape_only(o) && at(o) == at(n) && takes_in(&names(o), names(n)[0]) && p2(o, "size").0.min(p2(o, "size").1) >= dot)
 }
 
 /// A pad's hole, and whether its slot runs along the pad's Y: ours run along X.

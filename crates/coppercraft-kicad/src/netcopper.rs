@@ -2,26 +2,32 @@
 //! check calls one that touches a pad a short. Written as a shape of the pad it has the pad's net.
 
 use coppercraft_model::geom::{Coord, Point, ring_contains, segment_distance};
-use coppercraft_model::pcb::{Item, Kind, Layer, Pad, RegionKind};
+use coppercraft_model::pcb::{Item, Kind, Layer, NetId, Pad, RegionKind};
 use coppercraft_shapes::{Corners, Place, Shape, pad_ring};
 
 /// An outline or a line with a width: what one piece of copper covers.
 struct Cover {
     points: Vec<Point>,
+    /// Rings inside a closed outline that it does not cover.
+    holes: Vec<Vec<Point>>,
     closed: bool,
     radius: Coord,
 }
 
 impl Cover {
     fn edges(&self) -> impl Iterator<Item = (Point, Point)> + '_ {
-        let n = self.points.len();
-        let sides = if self.closed { n } else { n.saturating_sub(1) };
-        (0..sides).map(move |i| (self.points[i], self.points[(i + 1) % n]))
+        let closed = self.closed;
+        std::iter::once(&self.points).chain(&self.holes).flat_map(move |ring| {
+            let n = ring.len();
+            let sides = if closed { n } else { n.saturating_sub(1) };
+            (0..sides).map(move |i| (ring[i], ring[(i + 1) % n]))
+        })
     }
 
     fn touches(&self, o: &Cover) -> bool {
         let reach = (self.radius + o.radius) as f64;
-        let inside = |a: &Cover, b: &Cover| a.closed && b.points.first().is_some_and(|&p| ring_contains(&a.points, p));
+        let within = |a: &Cover, p| ring_contains(&a.points, p) && !a.holes.iter().any(|h| ring_contains(h, p));
+        let inside = |a: &Cover, b: &Cover| a.closed && b.points.first().is_some_and(|&p| within(a, p));
         inside(self, o) || inside(o, self) || self.edges().any(|(a, b)| o.edges().any(|(c, d)| segment_distance(a, b, c, d) <= reach))
     }
 }
@@ -38,20 +44,21 @@ fn drawn_copper(kind: &Kind) -> Option<(Layer, Cover)> {
         return None;
     }
     let cover = match shape {
-        Shape::Line(a, b, w) => Cover { points: vec![a, b], closed: false, radius: w / 2 },
-        Shape::Arc(arc, w) => Cover { points: arc.flatten(1_000), closed: false, radius: w / 2 },
-        Shape::Area(g) => Cover { points: g.outline, closed: true, radius: 0 },
+        Shape::Line(a, b, w) => Cover { points: vec![a, b], holes: vec![], closed: false, radius: w / 2 },
+        Shape::Arc(arc, w) => Cover { points: arc.flatten(1_000), holes: vec![], closed: false, radius: w / 2 },
+        Shape::Area(g) => Cover { points: g.outline, holes: g.holes, closed: true, radius: 0 },
     };
     Some((layer, cover))
 }
 
 fn pad_cover(pad: &Pad, layer: Layer) -> Option<Cover> {
     let on = pad.hole.is_some() || pad.layer == layer || pad.layer == Layer::MultiLayer;
-    on.then(|| Cover { points: pad_ring(pad.at, pad.angle, pad.shape, pad.size, Corners::Inside(8)), closed: true, radius: 0 })
+    on.then(|| Cover { points: pad_ring(pad.at, pad.angle, pad.shape, pad.size, Corners::Inside(8)), holes: vec![], closed: true, radius: 0 })
 }
 
 /// For each piece of drawn copper joined to the pads of one number, the index of one of those
-/// pads. Copper that joins no pad, or pads of two numbers, stays a drawing.
+/// pads. Copper that joins no pad, pads of two numbers, or has a net that is not the pad's stays a
+/// drawing: KiCad must still call it a short.
 pub(crate) fn of_pads(items: &[Item]) -> Vec<Option<usize>> {
     let copper: Vec<(usize, Layer, Cover)> = items.iter().enumerate().filter_map(|(i, it)| drawn_copper(&it.kind).map(|(l, c)| (i, l, c))).collect();
     let mut out = vec![None; items.len()];
@@ -74,14 +81,15 @@ pub(crate) fn of_pads(items: &[Item]) -> Vec<Option<usize>> {
             k += 1;
         }
         let layer = copper[first].1;
-        let pads: Vec<(usize, &Pad)> = items
+        let pads: Vec<(usize, &Pad, Option<NetId>)> = items
             .iter()
             .enumerate()
-            .filter_map(|(i, it)| if let Kind::Pad(p) = &it.kind { Some((i, p)) } else { None })
-            .filter(|(_, p)| pad_cover(p, layer).is_some_and(|pc| group.iter().any(|&g| copper[g].2.touches(&pc))))
+            .filter_map(|(i, it)| if let Kind::Pad(p) = &it.kind { Some((i, p, p.net.or(it.net))) } else { None })
+            .filter(|(_, p, _)| pad_cover(p, layer).is_some_and(|pc| group.iter().any(|&g| copper[g].2.touches(&pc))))
             .collect();
-        let Some(&(to, pad)) = pads.first() else { continue };
-        if pads.iter().all(|(_, p)| p.name == pad.name && p.net == pad.net) && !pad.name.is_empty() {
+        let Some(&(to, pad, net)) = pads.first() else { continue };
+        let own = group.iter().all(|&g| items[copper[g].0].net.is_none_or(|n| Some(n) == net));
+        if own && pads.iter().all(|&(_, p, n)| p.name == pad.name && n == net) && !pad.name.is_empty() {
             group.iter().for_each(|&g| out[copper[g].0] = Some(to));
         }
     }
