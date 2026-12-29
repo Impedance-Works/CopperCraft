@@ -170,7 +170,7 @@ fn text_box(n: &Node, text: &str) -> Vec<(Shape, Style)> {
 }
 
 /// How a placed symbol stands: KiCad flips it after turning it, and we before.
-pub(super) fn placement(n: &Node, at: Point) -> Placement {
+pub(crate) fn placement(n: &Node, at: Point) -> Placement {
     let turn = n.find("at").map_or(0.0, |a| num(a, 2));
     let (rotation, mirror) = match child_text(n, "mirror") {
         Some("y") => (-turn, true),

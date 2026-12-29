@@ -1046,6 +1046,7 @@ dependencies = [
  "coppercraft-parts",
  "coppercraft-pour",
  "coppercraft-shapes",
+ "coppercraft-skips",
  "image",
  "serde_json",
  "thiserror 2.0.21",

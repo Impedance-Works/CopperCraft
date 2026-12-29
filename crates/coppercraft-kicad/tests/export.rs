@@ -336,7 +336,7 @@ fn board_extras_reach_the_files() {
     assert!(pcb.contains("(clearance 0.4)"), "pour clearance");
     assert!(pcb.contains("(connect_pads yes"), "direct pad connection");
     assert!(pcb.contains("filled_polygon"));
-    assert!(pcb.contains("Coppercraft:MountingHole"), "free NPTH pad becomes a mounting hole");
+    assert!(pcb.contains("(footprint \"MountingHole\""), "free NPTH pad becomes a mounting hole");
     let dru = std::fs::read_to_string(files.rules.as_ref().expect("a rules file")).unwrap();
     assert!(dru.contains("(constraint clearance (min 0.4mm))"), "{dru}");
     assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
