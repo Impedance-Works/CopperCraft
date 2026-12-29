@@ -662,6 +662,37 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
             },
         )
     };
+    // A sheet used twice, whose two connectors a harness joins: each channel has its own nets.
+    let channels = || {
+        let mut top = Draw::new(1, "A");
+        let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(110.0)), size: pt(mm(30.0), mm(20.0)), name: "Repeat(B,1,2)".into(), file: "B.SchDoc".into(), ..Default::default() };
+        top.add(item(1, Kind::SheetSymbol(symbol)));
+        let mut b = harness(false).sheets.swap_remove(0);
+        (b.name, b.file) = ("B".into(), "B.SchDoc".into());
+        let mut p = project(vec![top]);
+        p.sheets.push(b);
+        p
+    };
+    // The same sheet under two symbols, on nets whose names are not one name with a channel ending.
+    let two_names = || {
+        let mut top = Draw::new(1, "A");
+        for (r, y, name) in [("R1", 100.0, "LEFT"), ("R2", 60.0, "RIGHT")] {
+            let entry = sch::SheetEntry { name: "SIG".into(), side: sch::Side::Left, offset: mm(10.0), io: PortIo::Bidirectional, ..Default::default() };
+            let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(y + 10.0)), size: pt(mm(30.0), mm(20.0)), name: format!("B{r}"), file: "B.SchDoc".into(), entries: vec![entry], ..Default::default() };
+            top.add(item(top.next(), Kind::SheetSymbol(symbol))).r(r, 100.0, y).wire(&[(105.08, y), (150.0, y)]).label(120.0, y, name);
+        }
+        let mut b = harness(false).sheets.swap_remove(0);
+        (b.name, b.file) = ("B".into(), "B.SchDoc".into());
+        let mut port = Draw(Sheet::default());
+        port.port(60.0, 95.0, "SIG").wire(&[(70.0, 95.0), (100.0, 95.0)]);
+        for (n, mut i) in port.0.items.into_iter().enumerate() {
+            i.id = Id(100 + n as u64);
+            b.items.push(i);
+        }
+        let mut p = project(vec![top]);
+        p.sheets.push(b);
+        p
+    };
     let powers = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
     // SIG names one net by a port and another by a label.
     let same = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); d.pair("R3", "R4", 60.0).label(120.0, 60.0, "SIG"); }, &|d| { d.r("R9", 100.0, 100.0); });
@@ -692,9 +723,11 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
     let wired = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Passive).wire(&[(94.92, 60.0), (80.0, 60.0)]).power(80.0, 60.0, "VCC"); }, &|_| {});
     let hidden_label = || two(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Power).hidden("R4", 100.0, 40.0, "VCC", sch::PinType::Power); }, &|_| {});
     vec![
-        ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
+        ("harness", harness(false), vec![]),
         ("harness-labelled", harness(true), vec![]),
-        ("harness-signals", signals(), vec!["signal harness", "R3.1 to R1.2", "R4.1 to R2.2"]),
+        ("harness-signals", signals(), vec![]),
+        ("harness-channels", channels(), vec![]),
+        ("harness-two-names", two_names(), vec![]),
         // Power ports that stay on their sheets are written as net labels, which do too.
         ("strict", scoped(powers(), "Strict Hierarchical"), vec![]),
         ("not-strict", scoped(powers(), "Hierarchical"), vec![]),
@@ -741,6 +774,71 @@ fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The groups of two or more joined pins of a project.
+fn groups(p: &Project) -> Groups {
+    let pins = |n: &coppercraft_connect::Net| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>();
+    coppercraft_connect::netlist(p).nets.iter().map(pins).filter(|g| g.len() > 1).collect()
+}
+
+/// The harness designs, and each again with unrelated nets on the top sheet labelled with the very
+/// names that the labels of the harness fill in.
+fn harness_designs() -> Vec<(String, Project)> {
+    let mut out = vec![];
+    for (tag, p, _) in renamed().into_iter().filter(|d| d.0.starts_with("harness")) {
+        let names: Vec<String> = coppercraft_connect::netlist(&p).nets.into_iter().filter(|n| n.pins.len() > 1).map(|n| n.name).collect();
+        let mut clash = p.clone();
+        let mut d = Draw::new(1, "A");
+        for (k, name) in names.iter().enumerate() {
+            let y = -40.0 * k as f64;
+            d.pair(&format!("X{k}"), &format!("Y{k}"), y).label(120.0, y, name);
+        }
+        for (n, mut i) in d.0.items.into_iter().enumerate() {
+            i.id = Id(1000 + n as u64);
+            clash.sheets[0].items.push(i);
+        }
+        out.push((tag.to_string(), p));
+        out.push((format!("{tag}-clash"), clash));
+    }
+    out
+}
+
+/// A harness written with filled-in global labels joins only its own pins, KiCad keeps that when
+/// it loads and saves the sheets, and our import of the sheets reads the same nets.
+#[test]
+fn harness_labels_survive_kicad_and_come_back() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p) in harness_designs() {
+        let dir = temp_dir(&tag);
+        let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        let ours = groups(&p);
+        let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
+        if groups(&back.project) != ours {
+            wrong += &format!("{tag}: imported as {:?}, not {ours:?}\n", groups(&back.project));
+        }
+        if let Some(cli) = &cli {
+            let read = |name: &str| -> Groups {
+                let pins = |pins: &[(String, String)]| pins.iter().filter(|p| !p.0.starts_with('#')).map(|(r, p)| format!("{r}.{p}")).collect::<BTreeSet<_>>();
+                netlist(cli, &files.root_sheet, &dir.join(name)).iter().map(|n| pins(&n.1)).filter(|g| g.len() > 1).collect()
+            };
+            let written = read("written.net");
+            for sheet in &files.schematics {
+                let out = run(cli, &["sch", "upgrade", "--force", sheet.to_str().unwrap()]);
+                assert!(out.status.success(), "{tag}: {}", out_text(&out));
+            }
+            let saved = read("saved.net");
+            if written != ours || saved != ours {
+                wrong += &format!("{tag}: ours {ours:?}\n written {written:?}\n saved {saved:?}\n");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    if cli.is_none() {
+        coppercraft_skips::skip("harness_labels_survive_kicad_and_come_back", "kicad-cli");
+    }
 }
 
 /// Designs whose labels must stay where they are, or stay global, for KiCad to have our nets.
@@ -836,6 +934,48 @@ fn a_design_read_from_kicad_goes_out_with_the_names_it_came_with() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// KiCad names the net of a pin on nothing, and its parity check wants that name on the pad.
+#[test]
+fn pads_on_no_net_get_the_names_kicad_gives_them() {
+    use coppercraft_model::geom::BoardPlacement;
+    use coppercraft_model::pcb;
+    let mut a = Draw::new(1, "A");
+    a.r("R1", 100.0, 100.0).r("R2", 100.0, 80.0).wire(&[(105.08, 100.0), (115.0, 100.0), (115.0, 80.0), (105.08, 80.0)]);
+    a.r("R3", 100.0, 60.0);
+    if let Kind::Component(c) = &mut a.0.items.last_mut().unwrap().kind {
+        c.symbol.pins[1].name = "IO/3".into();
+    }
+    let mut p = project(vec![a]);
+    let wired = coppercraft_connect::netlist(&p).nets.into_iter().find(|n| n.pins.len() == 2).unwrap().name;
+    let mut board = pcb::Board { id: Id(50), name: "Main".into(), nets: vec![pcb::Net { name: wired }], ..Default::default() };
+    for (i, designator) in ["R1", "R2", "R3"].into_iter().enumerate() {
+        let pad = |name: &str, x: f64| {
+            let net = (name == "2" && i < 2).then_some(pcb::NetId(0));
+            let pad = pcb::Pad { name: name.into(), at: pt(mm(x), mm(0.0)), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net };
+            pcb::Item { id: Id(60 + u64::from(x > 0.0)), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
+        };
+        let footprint = pcb::Footprint { name: "R".into(), description: String::new(), items: vec![pad("1", -1.0), pad("2", 1.0)], bodies: vec![] };
+        let placement = BoardPlacement::from_xf(Placement { at: pt(mm(10.0), mm(10.0 * (i + 1) as f64)), rotation: 0.0, mirror: false });
+        board.components.push(pcb::Component { id: Id(100 + i as u64), origin: None, part: Default::default(), designator: designator.into(), placement, footprint, params: vec![], unique_id: format!("uid-{designator}"), locked: false }.into());
+    }
+    p.boards = vec![board.into()];
+    let dir = temp_dir("lone");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+    // R1.1 and R2.1 are on nothing, and both of R3's; the wired pins are pin 2.
+    for net in ["unconnected-(R1-Pad1)", "unconnected-(R3-Pad1)", "unconnected-(R3-IO{slash}3-Pad2)"] {
+        assert!(text.contains(net), "no {net}");
+    }
+    if let Some(cli) = kicad_cli() {
+        let report = dir.join("drc.json");
+        run(&cli, &["pcb", "drc", "--schematic-parity", "--format", "json", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+        let report: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        let conflicts: Vec<_> = report["schematic_parity"].as_array().unwrap().iter().filter(|v| v["type"] == "net_conflict").collect();
+        assert!(conflicts.is_empty(), "{conflicts:#?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // ---- review of #55: the nets of the written board beside KiCad's netlist ----
 
 /// `p` with a board that has a part for each designator, its pads on the nets of our netlist.
@@ -846,7 +986,16 @@ fn with_board(mut p: Project) -> Project {
     for (k, n) in nl.nets.iter().enumerate() {
         n.pins.iter().for_each(|x| parts.entry(x.designator.clone()).or_default().push((x.pin.clone(), k)));
     }
-    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: Some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: (net != usize::MAX).then_some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    // Every part has both pads, as one symbol of a repeated sheet names one footprint for all of them.
+    for pins in parts.values_mut() {
+        for n in ["1", "2"] {
+            if !pins.iter().any(|p| p.0 == n) {
+                pins.push((n.to_string(), usize::MAX));
+            }
+        }
+        pins.sort();
+    }
     let comps = parts.iter().enumerate().map(|(i, (d, pins))| pcb::Component {
         part: Default::default(), id: Id(1000 + i as u64), origin: None, designator: d.clone(),
         placement: coppercraft_model::geom::BoardPlacement::from_xf(Placement { at: pt(0, mm(5.0 * i as f64)), rotation: 0.0, mirror: false }),
