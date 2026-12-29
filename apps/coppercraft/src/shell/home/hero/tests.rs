@@ -161,8 +161,11 @@ fn a_stopped_picture_goes_on() {
         let wide = image::image_dimensions(pictures::stage_file(&to, &paths[0])).unwrap().0;
         (ended == pictures::Ended::Done, wide, rough.into_inner(), saved.into_inner() > 0, from.into_inner().unwrap())
     };
+    // Stopped at the small one, after the rough one: that is still to come.
+    let (done, wide, rough, saved, _) = go("one", 0.3);
+    assert!(!done && wide == 400 && rough == 1 && !saved, "{done} {wide} {rough} {saved}");
     let (done, wide, rough, saved, _) = go("one", 0.9);
-    assert!(!done && wide == 400 && rough == 2 && saved, "{done} {wide} {rough} {saved}");
+    assert!(!done && wide == 400 && rough == 1 && saved, "{done} {wide} {rough} {saved}");
     assert!(rows_file(&dir.join("one"), &paths[0]).exists());
     let (done, wide, rough, _, from) = go("one", 1.0);
     assert!(done && wide == 1008 && rough == 0 && from > 0.2, "{done} {wide} {rough} {from}");

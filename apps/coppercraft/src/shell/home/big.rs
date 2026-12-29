@@ -8,7 +8,7 @@ use image::imageops::{FilterType, resize};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Whom to tell how it goes.
 pub(super) struct Told<'a> {
@@ -112,7 +112,8 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>,
                 image::RgbaImage::from_raw(w, h, whole.rgba).is_some_and(|card| save(&at, &card).is_ok() && date(&at, of).is_ok())
             } else {
                 let data = whole.rgba.chunks_exact(4).zip(&whole.tracks).flat_map(|(p, t)| [p[0], p[1], p[2], *t]).collect();
-                write(dir, path, shot, data, studio.chip(shot)).is_some() && date(&to, of).is_ok()
+                // Dated before the project: after a stop there is more to make.
+                write(dir, path, shot, data, studio.chip(shot)).is_some() && date(&to, of.map(|t| t - Duration::from_secs(3))).is_ok()
             };
             if !written {
                 return Some(Ended::Unsaved);

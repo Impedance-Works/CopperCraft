@@ -526,8 +526,8 @@ impl Shell {
         let top = line - 14.0 - name.size().y;
         ui.painter().galley(pos2(left, top), name, TEXT);
         if let Some(making) = self.home_making(p) {
-            let making = fitted(ui, &making, 14.0, wide);
-            ui.painter().galley(pos2(left, top - 10.0 - making.size().y), making, DIM);
+            let making = paragraph(ui, &making, 14.0, wide);
+            ui.painter().galley(pos2(left, top - 10.0 - making.size().y), making, QUIET);
         }
         ui.painter().galley(pos2(left, line), said, QUIET);
         if let Some(e) = &self.home.error {
