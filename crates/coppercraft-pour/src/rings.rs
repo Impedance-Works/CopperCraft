@@ -1,21 +1,21 @@
-//! The pad rings that would touch another net's internal plane in a tool that has pads on planes,
-//! as KiCad does. Our planes have none: they clear the hole, not the ring round it.
+//! The pad rings that would come too near another net's internal plane in a tool that has pads on
+//! planes, as KiCad does. Our planes have none: they clear the hole, not the ring round it.
 
 use super::*;
 use coppercraft_geom::{RectGrid, segment_distance};
 use coppercraft_model::geom::Rect;
 use coppercraft_model::pcb::NetId;
 use flat::Geo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A via or free pad by its id, or a part's pad by the part's, and its place there.
 pub type Holed = (Id, Point);
 
 #[derive(Default)]
 pub struct Rings {
-    /// The planes each can lose its ring on.
+    /// The planes each can lose its ring on: those it touches or comes nearer than the clearance.
     pub off: HashMap<Holed, Vec<Layer>>,
-    /// Those that touch a plane too, but whose rings join copper of their own net.
+    /// Those that touch a plane, but whose rings join copper of their own net.
     pub kept: Vec<Holed>,
 }
 
@@ -23,9 +23,11 @@ pub struct Rings {
 /// taken to join.
 const SURE: f64 = 10_000.0;
 const CELL: Coord = 1_000_000;
+/// How far under the clearance a gap is before it is too near: flattened curves are this rough.
+const ROUGH: f64 = 1_000.0;
 
-/// A line of the edge of a plane's fill, and its net.
-type Edge = (Point, Point, Option<NetId>);
+/// A line of the edge of a plane's fill, and its pour's place among the board's items and net.
+type Edge = (Point, Point, usize, Option<NetId>);
 
 /// From `geo` to the line `a` to `b`: none where they meet.
 fn gap(geo: &Geo, a: Point, b: Point) -> f64 {
@@ -90,7 +92,8 @@ impl Near<'_> {
     }
 }
 
-/// The rings of plated holes that touch the fill of a plane of another net, and whether each can go.
+/// The rings of plated holes that are too near the fill of a plane of another net, and whether each
+/// can go.
 pub fn rings_on_planes(board: &Board) -> Rings {
     let (layers, mut out) = (Copper::of(board), Rings::default());
     let plane = |pos: usize| matches!(layers.0[pos], Layer::Plane(_));
@@ -99,17 +102,34 @@ pub fn rings_on_planes(board: &Board) -> Rings {
     }
     let (book, cu) = (Book::of(board), flat::flatten(board, Settings::from_board(board).tolerance.max(100)));
     let mut fills: Vec<(Vec<Edge>, RectGrid)> = layers.0.iter().map(|_| (vec![], RectGrid::new(CELL))).collect();
-    for c in cu.iter().filter(|c| plane(c.layer) && c.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_)))) {
-        let (Geo::Poly(rings), (edges, grid)) = (&c.geo, &mut fills[c.layer]) else { continue };
+    let settings = Settings::from_board(board);
+    let mut gaps = HashMap::new();
+    for c in cu.iter().filter(|c| plane(c.layer)) {
+        let (Geo::Poly(rings), Some(pour), (edges, grid)) = (&c.geo, c.item, &mut fills[c.layer]) else { continue };
+        if !matches!(board.items[pour].kind, Kind::Pour(_)) {
+            continue;
+        }
+        gaps.entry(pour).or_insert_with(|| book.gaps(pour, &settings));
         for (a, b) in rings.iter().flat_map(|r| (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()]))) {
             grid.insert(edges.len(), [a, b].into_iter().collect());
-            edges.push((a, b, c.net));
+            edges.push((a, b, pour, c.net));
         }
     }
-    let mut near = None;
+    let reach = gaps.values().map(|g| g.reach()).max().unwrap_or(0);
+    let (mut near, mut stays) = (None, HashSet::new());
     for c in cu.iter().filter(|c| plane(c.layer) && !c.drilled && matches!(c.role, Role::Pad | Role::Via)) {
         let (edges, grid) = &fills[c.layer];
-        if !grid.any_candidate(around(&c.geo), |i, _| (c.net.is_none() || edges[i].2 != c.net) && gap(&c.geo, edges[i].0, edges[i].1) == 0.0) {
+        let (mut close, mut touches) = (false, false);
+        grid.any_candidate(around(&c.geo).inflate(reach), |i, _| {
+            let (a, b, pour, net) = edges[i];
+            if c.net.is_none() || net != c.net {
+                let far = gap(&c.geo, a, b);
+                touches |= far == 0.0;
+                close |= far == 0.0 || far + ROUGH < gaps[&pour].to(c) as f64;
+            }
+            touches
+        });
+        if !close {
             continue;
         }
         let Some((item, part)) = book.source(c) else { continue };
@@ -120,14 +140,18 @@ pub fn rings_on_planes(board: &Board) -> Rings {
         };
         let (Some((first, last)), true) = (ends, hole > 0) else { continue };
         let key = (part.map_or(item.id, |p| p.id), at);
-        if board.stripped_layers(key.0, name).contains(&layers.0[c.layer]) || out.kept.contains(&key) {
+        if board.stripped_layers(key.0, name).contains(&layers.0[c.layer]) {
             continue;
         }
         let near = near.get_or_insert_with(|| Near::of(board, &layers, &cu));
         // The rings at a hole's two ends stay. KiCad looks at every other layer when it refills.
-        if !(first + 1..last).contains(&c.layer) || (first + 1..last).any(|l| near.needs(board, c, hole as f64 / 2.0, l)) {
+        if stays.contains(&key) || !(first + 1..last).contains(&c.layer) || (first + 1..last).any(|l| near.needs(board, c, hole as f64 / 2.0, l)) {
             out.off.remove(&key);
-            out.kept.push(key);
+            stays.insert(key);
+            // A ring that stays and only comes near is no short.
+            if touches && !out.kept.contains(&key) {
+                out.kept.push(key);
+            }
         } else {
             out.off.entry(key).or_default().push(layers.0[c.layer]);
         }

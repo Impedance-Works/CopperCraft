@@ -1,6 +1,6 @@
 //! Our planes clear each hole from its edge and have no pads on them. KiCad must get no ring where
-//! it would touch a plane of another net, unless copper of its own net needs that ring: then the
-//! export warns.
+//! it would come nearer a plane of another net than the clearance, unless copper of its own net needs
+//! that ring: then the export warns if it touches.
 
 mod common;
 use common::*;
@@ -118,13 +118,15 @@ fn needed() -> Board {
 }
 
 #[test]
-fn a_ring_goes_only_where_it_touches_a_plane_of_another_net() {
+fn a_ring_goes_only_where_it_comes_too_near_a_plane_of_another_net() {
     let on = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect::<Vec<_>>());
-    let (p1, both) = (|| on(&["In2.Cu", "In3.Cu"]), || on(&["In2.Cu"]));
+    // In1 and In3 are the planes, In2 the signal layer: what keeps its ring on neither, on P1, on P2.
+    // P2 clears holes by 0.5 mm, so a small ring stops short of its fill but nearer than that.
+    let (none, p1, p2) = (|| on(&["In2.Cu"]), || on(&["In1.Cu", "In2.Cu"]), || on(&["In2.Cu", "In3.Cu"]));
     let want = [
-        p1(), None, // the part's
-        p1(), both(), p1(), None, None, p1(), both(),
-        p1(), None, None, p1(),
+        none(), None, // the part's
+        none(), none(), none(), None, p1(), p2(), none(),
+        none(), None, p1(), p2(),
     ];
     assert_eq!(rings(board(true)), (want.to_vec(), vec![]));
     let (kept, warnings) = rings(board(false));
@@ -136,7 +138,7 @@ fn a_ring_its_net_needs_stays_and_is_warned_of() {
     let (kept, warnings) = rings(needed());
     // Pads 24 and 25 follow the nine before them; then come the vias.
     let stays: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].is_none()).collect();
-    assert_eq!(stays, [1, 5, 6, 10, 11, 12, 13, 15, 16], "{kept:?}");
+    assert_eq!(stays, [1, 5, 10, 11, 12, 15, 16], "{kept:?}");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("rings of 4 pads or vias") && warnings[0].contains("5, 20 mm") && warnings[0].contains("25, 20 mm") && warnings[0].contains("and 1 more") && warnings[0].contains("do not make the board from this file") && warnings[0].contains("make the fab files in CopperCraft"), "{warnings:?}");
 }
