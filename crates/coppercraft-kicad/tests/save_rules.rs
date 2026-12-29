@@ -197,6 +197,28 @@ fn custom_rules_changed_renamed_and_deleted() {
     check(&|b| b.rules.retain(|r| r.name() != "apart"), &["(rule \"apart\"", "(severity warning)", "(condition \"A.NetName == 'GND' && B.NetName == '/A'\")", "(constraint clearance (min 0.35mm)))"], &[]);
 }
 
+/// One rule changes: the save and reopen keep every other rule, what we do not read, and opaque settings.
+#[test]
+fn one_rule_edit_keeps_opaque_settings_and_other_rules() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    rule(c.board(), "apart").set_gap("0.4mm");
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    let read = |ext: &str| std::fs::read_to_string(to.join("small").with_extension(ext)).unwrap();
+    assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+    assert_eq!(saved.changed, vec!["small.kicad_dru".to_string()]);
+    assert_eq!(read("kicad_pro"), PRO, "the project's opaque keys stay");
+    assert_eq!(read("kicad_dru"), DRU.replace("(constraint clearance (min 0.35mm)))", "(constraint clearance (min 0.4mm)))"), "only the edited rule changes");
+    assert_eq!(read("kicad_pcb"), four());
+    let mut again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
+    let changed = rule(c.board(), "apart").get("GAP").map(str::to_string);
+    assert_eq!(rule(&mut again.boards[0], "apart").get("GAP").map(str::to_string), changed);
+    assert_eq!(rules(&again.boards[0]), rules(&c.p.boards[0]));
+    assert_eq!(classes(&again.boards[0]), classes(&c.p.boards[0]));
+    accepted(&to);
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
 #[test]
 fn a_new_rule_is_a_custom_one() {
     let o = save(&|b| above(b, RuleKind::Clearance, "vias", ["IsVia", "InNet('/A')"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")]));
