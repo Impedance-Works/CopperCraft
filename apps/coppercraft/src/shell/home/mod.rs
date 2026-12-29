@@ -24,6 +24,7 @@ use egui::Role;
 use solidcraft_theme::Tokens;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 const RECENT_MAX: usize = 10;
 pub(super) const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
@@ -229,7 +230,9 @@ impl State {
 
 /// Whether `path` was in a folder for temporary files, where what is gone does not come back.
 fn temporary(path: &Path) -> bool {
-    path.starts_with(std::env::temp_dir()) || ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].iter().any(|d| path.starts_with(d))
+    // Recent lists full paths, which on Windows start with `\\?\` and have no short names. Asked of the disk once.
+    static FULL: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::temp_dir().canonicalize().ok());
+    path.starts_with(std::env::temp_dir()) || FULL.as_ref().is_some_and(|d| path.starts_with(d)) || ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].iter().any(|d| path.starts_with(d))
 }
 
 /// The app data folder. A test has none, and an automated run only the one it was given.
