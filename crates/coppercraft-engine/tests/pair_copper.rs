@@ -177,3 +177,46 @@ fn a_stop_after_the_end_is_refused() {
     let r = steer(&mut session(), json!({}), json!(["U1", "back", ["12mm", "10mm"]])).unwrap();
     assert_eq!(r["finished"], json!(false));
 }
+
+/// The slit on the straight way with room only for tracks 0.15mm wide.
+fn thin_slit() -> Session {
+    let mut s = session();
+    track(&mut s, 1, &[[15.0, 0.4], [15.0, 19.6]], "GND");
+    track(&mut s, 0, &[[15.0, 0.4], [15.0, 9.5]], "GND");
+    track(&mut s, 0, &[[15.0, 10.5], [15.0, 19.6]], "GND");
+    s.run("rules.set", json!({"name": "Width", "values": {"MINLIMIT": "0.15mm"}})).unwrap();
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"TOPLAYER_MINWIDTH": "0.15mm"}})).unwrap();
+    s
+}
+
+/// A pair that gets thin in a slit says where, how wide and how long it went thin.
+#[test]
+fn a_pair_that_gets_thin_says_where() {
+    let r = steer(&mut thin_slit(), json!({"pair": "D"}), json!(["auto", "U1"])).unwrap();
+    let thin = r["thin"].as_array().unwrap();
+    assert!(!thin.is_empty(), "{r}");
+    for t in thin {
+        assert_eq!(t["layer"], json!("the top layer"), "{t}");
+        assert_eq!(t["width"], json!("0.15mm"), "{t}");
+        let length = t["length"].as_str().unwrap().strip_suffix("mm").unwrap().parse::<f64>().unwrap();
+        assert!(length > 0.0, "{t}");
+        assert_eq!(t["from"].as_array().unwrap().len(), 2, "{t}");
+        assert_eq!(t["to"].as_array().unwrap().len(), 2, "{t}");
+    }
+}
+
+/// A pair with room for its usual width has no thin stretches.
+#[test]
+fn a_pair_with_room_has_no_thin_stretches() {
+    let r = steer(&mut session(), json!({"pair": "D"}), json!(["auto", "U1"])).unwrap();
+    assert_eq!(r["thin"], json!([]), "{r}");
+}
+
+/// A width the caller asked for is not reported as thinning the pair did by itself.
+#[test]
+fn a_width_asked_for_by_the_caller_is_not_reported_as_thin() {
+    let r = steer(&mut thin_slit(), json!({"pair": "D", "width": "0.15mm"}), json!(["auto", "U1"])).unwrap();
+    assert_eq!(r["thin"], json!([]), "{r}");
+    let r = steer(&mut thin_slit(), json!({"pair": "D"}), json!(["width:0.15mm", "auto", "U1"])).unwrap();
+    assert_eq!(r["thin"], json!([]), "{r}");
+}

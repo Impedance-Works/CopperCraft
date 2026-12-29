@@ -332,6 +332,8 @@ fn percentile(v: &mut [f64], p: f64) -> f64 {
 struct Row {
     routed: usize,
     clean: usize,
+    /// Of the clean pairs: those with a stretch thinner than the rule's width.
+    thin: usize,
     /// Of the routed pairs that are not clean: those with nothing but length errors.
     lengths: usize,
 }
@@ -388,16 +390,16 @@ fn one(full: &Session, j: &Job, sum: &Mutex<Sum>) {
             assert_eq!(laid["ends"], json!(p.shown.ends.map(|e| [e.x, e.y])), "{}: the board got another pair than was shown", j.pair.name);
             let mut now = Board::clone(&s.project.boards[0]);
             settle(&mut now, b);
-            Ok((added(errors(&now), &before), p.shown.numbers))
+            Ok((added(errors(&now), &before), p.shown.numbers, thinned(&now, j)))
         });
-        let row = said.as_ref().map_or(Row::default(), |(new, _)| Row { routed: 1, clean: usize::from(new.is_empty()), lengths: usize::from(!new.is_empty() && new.iter().all(|(k, _)| is_length(k))) });
+        let row = said.as_ref().map_or(Row::default(), |(new, _, thin)| Row { routed: 1, clean: usize::from(new.is_empty()), thin: usize::from(new.is_empty() && *thin), lengths: usize::from(!new.is_empty() && new.iter().all(|(k, _)| is_length(k))) });
         if !quiet() {
             let note = match &said {
                 Err(e) => format!("stuck: {e}"),
-                Ok((new, n)) => format!("{} mismatch {:.2} mm, {:.0?} for {:?} ohm", if new.is_empty() { "CLEAN".into() } else { format!("{:?}", kinds(new)) }, n.difference as f64 / 1e6, n.impedance, n.target),
+                Ok((new, n, _)) => format!("{} mismatch {:.2} mm, {:.0?} for {:?} ohm", if new.is_empty() { "CLEAN".into() } else { format!("{:?}", kinds(new)) }, n.difference as f64 / 1e6, n.impedance, n.target),
             };
             println!("  {:<24} {:>6} {:>6} {short:<6} {:5.0} s {note}", j.pair.name, j.parts[0], j.parts[1], (worked() - t) / 1e3);
-            if let (Ok((new, _)), Some(_)) = (&said, setting("WHY")) {
+            if let (Ok((new, _, _)), Some(_)) = (&said, setting("WHY")) {
                 new.iter().take(8).for_each(|(k, m)| println!("    {} {short} new {k}: {m}", j.pair.name));
             }
         }
@@ -410,7 +412,7 @@ fn one(full: &Session, j: &Job, sum: &Mutex<Sum>) {
     t.pairs += 1;
     t.before += usize::from(was.is_empty());
     for (all, r) in t.rows.iter_mut().zip(rows) {
-        *all = Row { routed: all.routed + r.routed, clean: all.clean + r.clean, lengths: all.lengths + r.lengths };
+        *all = Row { routed: all.routed + r.routed, clean: all.clean + r.clean, thin: all.thin + r.thin, lengths: all.lengths + r.lengths };
     }
     t.times.extend(times);
 }
@@ -447,6 +449,17 @@ fn sizes_said(b: &Board, j: &Job) -> String {
         }
     }
     m.iter().map(|(k, v)| format!("{k}: {v:.1}")).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether the pair has a track or arc thinner than its rule's width on that layer.
+fn thinned(b: &Board, j: &Job) -> bool {
+    let mut usual = HashMap::new();
+    b.items.iter().filter(|i| i.net == Some(j.pair.pos) || i.net == Some(j.pair.neg)).any(|i| match &i.kind {
+        pcb::Kind::Track { layer, width, .. } | pcb::Kind::Arc { layer, width, .. } => {
+            *usual.entry(*layer).or_insert_with(|| coppercraft_route::pair_rules(b, &j.pair, Some(*layer)).width) > *width
+        }
+        _ => false,
+    })
 }
 
 /// Whether the board's rules mean the pair as it was routed: it has a pair rule, and on some layer the
@@ -499,7 +512,7 @@ fn opened(path: &str) -> Session {
 fn table(name: &str, s: &Sum) {
     println!("{name}: {} pairs, {} clean as they were before", s.pairs, s.before);
     for ((_, _, what), r) in ROWS.iter().zip(s.rows) {
-        println!("  {what:<34} {:>3} clean, {:>3} routed ({} with nothing but length errors)", r.clean, r.routed, r.lengths);
+        println!("  {what:<34} {:>3} clean ({} at full width), {:>3} routed ({} with nothing but length errors)", r.clean, r.clean - r.thin, r.routed, r.lengths);
     }
 }
 
@@ -538,7 +551,7 @@ fn real_boards_route_their_pairs_again() {
         t.pairs += s.pairs;
         t.before += s.before;
         for (all, r) in t.rows.iter_mut().zip(s.rows) {
-            *all = Row { routed: all.routed + r.routed, clean: all.clean + r.clean, lengths: all.lengths + r.lengths };
+            *all = Row { routed: all.routed + r.routed, clean: all.clean + r.clean, thin: all.thin + r.thin, lengths: all.lengths + r.lengths };
         }
     }
     let [good, apart] = &totals;
