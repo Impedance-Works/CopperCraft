@@ -231,30 +231,102 @@ fn fixture_copy_refuses_links_and_stays_in_its_folder() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-fn public_altium_board(test: &str, tag: &str, relative: &str) {
+struct PublicAltium {
+    dir: PathBuf,
+    cli: PathBuf,
+    session: coppercraft_engine::Session,
+    imported: Value,
+}
+
+fn open_public_altium(test: &str, tag: &str, relative: &str) -> Option<PublicAltium> {
     let Some(root) = bench_root() else {
         coppercraft_skips::skip(test, "the public Altium project from scripts/bench/fetch.sh");
-        return;
+        return None;
     };
     let prj = match public_project(&root, relative) {
         Ok(Some(prj)) => prj,
         Ok(None) => {
             coppercraft_skips::skip(test, "the public Altium project from scripts/bench/fetch.sh");
-            return;
+            return None;
         }
         Err(e) => panic!("the public Altium project path was refused: {e}"),
     };
     let Some(cli) = kicad_cli() else {
         coppercraft_skips::skip(test, "kicad-cli");
-        return;
+        return None;
     };
     let dir = temp_dir(tag);
     let source = dir.join("source");
     copy_tree(prj.parent().expect("project folder"), &source).unwrap_or_else(|e| panic!("copying the project into scratch failed: {e}"));
     let scratch_prj = source.join(prj.file_name().expect("project file name"));
 
-    let mut s = coppercraft_engine::session();
-    let imported = s.run("project.import_altium", json!({"path": &scratch_prj})).unwrap_or_else(|e| panic!("Altium import failed: {e}"));
+    let mut session = coppercraft_engine::session();
+    let imported = session.run("project.import_altium", json!({"path": &scratch_prj})).unwrap_or_else(|e| panic!("Altium import failed: {e}"));
+    Some(PublicAltium { dir, cli, session, imported })
+}
+
+struct ExportedKicad {
+    board: PathBuf,
+    root: PathBuf,
+    warnings: usize,
+}
+
+fn export_public_altium_kicad(session: &mut coppercraft_engine::Session, dir: &Path) -> ExportedKicad {
+    let kicad = dir.join("kicad");
+    let exported = session.run("export.kicad", json!({"dir": &kicad, "name": "Board", "export_anyway": true})).unwrap_or_else(|e| panic!("KiCad export failed: {e}"));
+    let exported_boards = exported["boards"].as_array().expect("export boards");
+    let schematics = exported["schematics"].as_array().expect("export schematics");
+    assert_eq!(exported_boards.len(), session.project.boards.len(), "KiCad export wrote {} of {} boards", exported_boards.len(), session.project.boards.len());
+    assert!(!exported_boards.is_empty(), "KiCad export wrote no board");
+    assert!(schematics.iter().any(|n| n.as_str() == Some("Board.kicad_sch")), "KiCad export wrote no root sheet");
+    let board = kicad.join(exported_boards[0].as_str().expect("board file name"));
+    let root = kicad.join("Board.kicad_sch");
+    assert!(board.is_file() && root.is_file() && kicad.join("Board.kicad_pro").is_file(), "KiCad export did not write the project files");
+    let warnings = exported["warnings"].as_array().map_or(0, Vec::len);
+    ExportedKicad { board, root, warnings }
+}
+
+struct NetDiff {
+    groups: usize,
+    kicad_groups: usize,
+    only_ours: usize,
+    only_kicad: usize,
+    gap_summary: nets::GapSummary,
+    split_causes: nets::SplitCauses,
+    design_signals: nets::DesignSignals,
+}
+
+impl NetDiff {
+    fn failed(&self) -> bool {
+        self.groups == 0 || self.kicad_groups == 0 || self.only_ours != 0 || self.only_kicad != 0
+    }
+
+    fn detail(&self) -> String {
+        format!(
+            "connected groups {} (KiCad {}), only ours {}, only KiCad {}; {}; {}; {}",
+            self.groups, self.kicad_groups, self.only_ours, self.only_kicad, self.gap_summary, self.split_causes, self.design_signals
+        )
+    }
+}
+
+fn compare_netlists(project: &coppercraft_model::Project, cli: &Path, root: &Path, out: &Path) -> NetDiff {
+    let our = nets::our_nets(project);
+    let their = nets::kicad_nets(cli, root, out);
+    let (ours, theirs) = (nets::connected(&our), nets::connected(&their));
+    let repeated = nets::repeated_designators(project);
+    NetDiff {
+        groups: ours.len(),
+        kicad_groups: theirs.len(),
+        only_ours: ours.difference(&theirs).count(),
+        only_kicad: theirs.difference(&ours).count(),
+        gap_summary: nets::gaps_with_repeated(&our, &their, &repeated),
+        split_causes: nets::split_causes(project, &our, &their),
+        design_signals: nets::signals(project),
+    }
+}
+
+fn public_altium_board(test: &str, tag: &str, relative: &str) {
+    let Some(PublicAltium { dir, cli, mut s, imported }) = open_public_altium(test, tag, relative) else { return };
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
     let (sheets, boards, parts, tracks, input_nets) = (count("sheets"), count("boards"), count("board_components"), count("tracks"), count("nets"));
     assert!(sheets > 0 && boards > 0 && parts > 0 && tracks > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, boards {boards}, parts {parts}, tracks {tracks}, nets {input_nets}");
@@ -271,27 +343,9 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let repour_shrunk = repoured["shrunk"].as_array().map_or(0, Vec::len);
     let source_drc = s.run("pcb.drc", json!({"board": 0, "limit": 1})).unwrap_or_else(|e| panic!("Design check of the imported board failed: {e}"));
 
-    let kicad = dir.join("kicad");
-    let exported = s.run("export.kicad", json!({"dir": &kicad, "name": "Board", "export_anyway": true})).unwrap_or_else(|e| panic!("KiCad export failed: {e}"));
-    let exported_boards = exported["boards"].as_array().expect("export boards");
-    let schematics = exported["schematics"].as_array().expect("export schematics");
-    assert_eq!(exported_boards.len(), s.project.boards.len(), "KiCad export wrote {} of {} boards", exported_boards.len(), s.project.boards.len());
-    assert!(!exported_boards.is_empty(), "KiCad export wrote no board");
-    assert!(schematics.iter().any(|n| n.as_str() == Some("Board.kicad_sch")), "KiCad export wrote no root sheet");
-    let board = kicad.join(exported_boards[0].as_str().expect("board file name"));
-    let root = kicad.join("Board.kicad_sch");
-    assert!(board.is_file() && root.is_file() && kicad.join("Board.kicad_pro").is_file(), "KiCad export did not write the project files");
-    let warnings = exported["warnings"].as_array().map_or(0, Vec::len);
+    let ExportedKicad { board, root, warnings } = export_public_altium_kicad(&mut s, &dir);
 
-    let our = nets::our_nets(&s.project);
-    let their = nets::kicad_nets(&cli, &root, &dir.join("board.net"));
-    let (ours, theirs) = (nets::connected(&our), nets::connected(&their));
-    let (only_ours, only_kicad) = (ours.difference(&theirs).count(), theirs.difference(&ours).count());
-    let repeated = nets::repeated_designators(&s.project);
-    let gap_summary = nets::gaps_with_repeated(&our, &their, &repeated);
-    let split_causes = nets::split_causes(&s.project, &our, &their);
-    let design_signals = nets::signals(&s.project);
-    let nets_failed = ours.is_empty() || theirs.is_empty() || only_ours != 0 || only_kicad != 0;
+    let net = compare_netlists(&s.project, &cli, &root, &dir.join("board.net"));
 
     let drc = dir.join("drc.json");
     let drc_out = run(&cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", drc.to_str().unwrap(), board.to_str().unwrap()]);
@@ -357,8 +411,11 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     std::fs::remove_dir_all(&dir).ok();
 
     let mut failed = Vec::new();
-    if nets_failed {
-        failed.push(format!("nets: ours {} groups, KiCad {} groups, only ours {only_ours}, only KiCad {only_kicad}; {gap_summary}; {split_causes}; {design_signals}", ours.len(), theirs.len()));
+    if net.failed() {
+        failed.push(format!(
+            "nets: ours {} groups, KiCad {} groups, only ours {}, only KiCad {}; {}; {}; {}",
+            net.groups, net.kicad_groups, net.only_ours, net.only_kicad, net.gap_summary, net.split_causes, net.design_signals
+        ));
     }
     if drc_failed {
         failed.push(format!("DRC: violations {violations_by_type:?}, unconnected {unconnected}, parity {parity_by_type:?}; source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}, by type {classified_by_type:?}"));
@@ -388,15 +445,40 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
         }
         failed.push(format!("copper: layers {want_layers}, compared {}, KiCad {}, ours {}: {}", copper_apart.len(), kicad_copper.len(), our_copper.len(), why.join("; ")));
     }
-    let groups = ours.len();
     let status = if failed.is_empty() { "PASS" } else { "FAIL" };
-    eprintln!("public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {stale_before}, changed {pours_changed}, warnings {repour_warnings}, shrunk {repour_shrunk}; connected groups {groups} (KiCad {}), only ours {only_ours}, only KiCad {only_kicad}; {gap_summary}; {split_causes}; {design_signals}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}", pours_before.len(), theirs.len(), copper_apart.len());
+    eprintln!(
+        "public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {stale_before}, changed {pours_changed}, warnings {repour_warnings}, shrunk {repour_shrunk}; {}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}",
+        pours_before.len(),
+        net.detail(),
+        copper_apart.len()
+    );
     assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]
 fn public_altium_afc_v4_dune_exports_to_kicad() {
     public_altium_board("public_altium_afc_v4_dune_exports_to_kicad", "afc-v4-dune", AFC_V4_DUNE);
+}
+
+const AFC_NETLIST_TEST: &str = "public_altium_afc_v4_dune_netlist_matches_kicad";
+
+#[test]
+fn public_altium_afc_v4_dune_netlist_matches_kicad() {
+    let Some(PublicAltium { dir, cli, mut s, imported }) = open_public_altium(AFC_NETLIST_TEST, "afc-netlist", AFC_V4_DUNE) else { return };
+    let count = |k: &str| imported[k].as_u64().unwrap_or(0);
+    let (sheets, parts, input_nets) = (count("sheets"), count("board_components"), count("nets"));
+    assert!(sheets > 0 && parts > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, parts {parts}, nets {input_nets}");
+
+    let ExportedKicad { root, warnings, .. } = export_public_altium_kicad(&mut s, &dir);
+    let net = compare_netlists(&s.project, &cli, &root, &dir.join("board.net"));
+    std::fs::remove_dir_all(&dir).ok();
+
+    let summary = format!(
+        "public AFC netlist: sheets {sheets}, parts {parts}, nets {input_nets}; {}; warnings {warnings}",
+        net.detail()
+    );
+    eprintln!("{summary}");
+    assert!(!net.failed(), "{summary}");
 }
 
 #[test]
