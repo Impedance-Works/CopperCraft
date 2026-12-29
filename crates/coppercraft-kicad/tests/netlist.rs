@@ -183,10 +183,7 @@ fn children() -> Project {
 
 #[test]
 fn kicad_reads_the_same_netlist() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_the_same_netlist", "kicad-cli") };
     let designs = [
         ("flat", flat()),
         ("flat-scope", scoped(flat(), "Flat")),
@@ -200,10 +197,7 @@ fn kicad_reads_the_same_netlist() {
 
 #[test]
 fn kicad_reads_the_examples_netlists() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_the_examples_netlists", "kicad-cli") };
     let examples = [
         ("led-board", include_str!("../../../examples/led-board/design.json")),
         ("rp2040-min", include_str!("../../../examples/rp2040-min/design.json")),
@@ -428,10 +422,7 @@ fn kicad_reads_repeated_sheets_with_their_channel_names() {
         std::fs::remove_dir_all(&dir).ok();
         assert!(files.warnings.is_empty(), "{tag}: {:?}", files.warnings);
     }
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_repeated_sheets_with_their_channel_names", "kicad-cli") };
     let wrong: String = designs.iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -462,7 +453,7 @@ fn a_repeated_sheets_label_stays_as_drawn_in_global_scope() {
     assert!(root.find_all("symbol").any(|s| s.find_all("property").any(|f| f.arg(0) == Some("Value") && f.arg(1) == Some("GND"))), "{text}");
     match kicad_cli() {
         Some(cli) => assert_eq!(differences(&cli, &p, "repeated-label"), None),
-        None => eprintln!("kicad-cli not found, skipping"),
+        None => coppercraft_skips::skip("a_repeated_sheets_label_stays_as_drawn_in_global_scope", "kicad-cli"),
     }
 }
 
@@ -563,10 +554,7 @@ fn kicad_reads_shared_pins_and_leaves_masked_parts_out() {
         }
         std::fs::remove_dir_all(&dir).ok();
     }
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_shared_pins_and_leaves_masked_parts_out", "kicad-cli") };
     let wrong: String = [("shared", &shared), ("masked", &masked)].iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -862,7 +850,7 @@ fn with_board(mut p: Project) -> Project {
     let comps = parts.iter().enumerate().map(|(i, (d, pins))| pcb::Component {
         part: Default::default(), id: Id(1000 + i as u64), origin: None, designator: d.clone(),
         placement: coppercraft_model::geom::BoardPlacement::from_xf(Placement { at: pt(0, mm(5.0 * i as f64)), rotation: 0.0, mirror: false }),
-        footprint: Footprint { name: "F".into(), description: String::new(), items: pins.iter().enumerate().map(|(x, (n, k))| pad(n, x, *k)).collect(), bodies: vec![] },
+        footprint: Footprint { name: "R_0805".into(), description: String::new(), items: pins.iter().enumerate().map(|(x, (n, k))| pad(n, x, *k)).collect(), bodies: vec![] },
         params: vec![], unique_id: format!("uid-{d}"), locked: false,
     }.into()).collect();
     p.boards = vec![Board { id: Id(900), nets: nl.nets.iter().map(|n| Net { name: n.name.clone() }).collect(), components: comps, ..Default::default() }.into()];

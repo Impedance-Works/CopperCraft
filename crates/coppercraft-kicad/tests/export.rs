@@ -354,7 +354,7 @@ fn a_clearance_rule_with_a_narrower_side_is_not_a_class_clearance() {
     assert_eq!(json["net_settings"]["classes"][1]["clearance"], 0.15);
     let dru = std::fs::read_to_string(files.rules.as_ref().unwrap()).unwrap();
     for condition in ["A.Type == 'Zone' && (B.NetClass == 'Fast' || B.NetClass == 'Power')", "A.NetClass == 'Power' && A.Type == 'Track'"] {
-        assert!(dru.contains(&condition), "{condition}\n{dru}");
+        assert!(dru.contains(condition), "{condition}\n{dru}");
     }
 }
 
