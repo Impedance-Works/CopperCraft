@@ -7,6 +7,7 @@
 //! `run_script`, `screenshot` (a PNG of a sheet or board, drawn without a window) and
 //! `skill_reference` (the guides in `skills/`).
 
+use coppercraft_engine::params::{check, schema, stated};
 use coppercraft_engine::{Command, Session};
 use coppercraft_model::pcb;
 use serde_json::{Map, Value, json};
@@ -71,6 +72,10 @@ pub fn schema_from_example(example: &Value) -> Value {
     json!({"type": "object", "properties": props, "additionalProperties": true})
 }
 
+fn input_schema(c: &Command) -> Value {
+    stated(c.id).map(schema).unwrap_or_else(|| schema_from_example(&(c.example)()))
+}
+
 fn effect(c: &Command) -> Effect {
     use coppercraft_engine::Effect as Of;
     match c.effect() {
@@ -107,6 +112,9 @@ impl CoppercraftTools {
 
     fn run_command(&mut self, id: &str, params: Value) -> Value {
         let id = self.session.commands().iter().find(|c| c.id == id || tool_name(c.id) == id).map_or(id.to_string(), |c| c.id.to_string());
+        if let Err(e) = check(&id, &params) {
+            return text_result(e, true);
+        }
         let result = match &mut self.attached {
             Some(a) => a.call("command.run", json!({"id": id, "params": params})),
             None => self.session.run(&id, params).map_err(|e| e.to_string()),
@@ -138,7 +146,7 @@ impl CoppercraftTools {
         ranked.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then(a.id.cmp(b.id)));
         let total = ranked.len();
         let matches: Vec<Value> =
-            ranked.iter().take(limit).map(|(_, c)| json!({"id": c.id, "title": c.title, "help": c.help, "example": (c.example)(), "edits": c.edits})).collect();
+            ranked.iter().take(limit).map(|(_, c)| json!({"id": c.id, "title": c.title, "help": c.help, "example": (c.example)(), "params": input_schema(c), "edits": c.edits})).collect();
         let mut reply = json!({"matches": matches, "total": total});
         if total == 0 {
             reply["hint"] = json!("no command matched: try a part of an id such as \"route\", \"wire\", \"drc\" or \"gerber\"");
@@ -278,7 +286,7 @@ impl Tools for CoppercraftTools {
                 object(json!({"topic": string("\"workflow\", \"units\", \"schematic\", \"board\", \"symbol\", \"footprint\" or \"library\"")}), &[]), Effect::ReadOnly),
         ];
         if !self.core_only {
-            tools.extend(self.session.commands().iter().map(|c| tool(&tool_name(c.id), c.title, &describe(c), schema_from_example(&(c.example)()), effect(c))));
+            tools.extend(self.session.commands().iter().map(|c| tool(&tool_name(c.id), c.title, &describe(c), input_schema(c), effect(c))));
         }
         tools
     }
