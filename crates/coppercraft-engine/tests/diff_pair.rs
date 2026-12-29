@@ -605,9 +605,10 @@ fn live_pair_preview_and_commit_keep_rule_width_and_gap_without_thinning() {
     assert!(!t.stops().iter().any(|s| s.as_str().is_some_and(|s| s.starts_with("width:"))), "{:?}", t.stops());
     let segs = |tracks: &[coppercraft_route::Seg]| tracks.iter().map(|t| (t.layer, t.a, t.b, t.width)).collect::<Vec<_>>();
     let gap_of = |side: &[(Layer, Point, Point, i64)], other: &[(Layer, Point, Point, i64)]| {
-        let (layer, a, b, w) = *side.iter().max_by_key(|t| t.1.distance(t.2)).expect("a trace");
-        let mid = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-        let d = other.iter().filter(|t| t.0 == layer).map(|t| coppercraft_model::geom::segment_distance(mid, mid, t.1, t.2) - (w + t.3) as f64 / 2.0).fold(f64::MAX, f64::min);
+        assert!(!side.is_empty(), "no trace on one side of the pair");
+        let (layer, a, b, w) = *side.iter().max_by_key(|t| (t.2 - t.1).dot(t.2 - t.1)).expect("a trace");
+        let mid = pt(i64::midpoint(a.x, b.x), i64::midpoint(a.y, b.y));
+        let d = other.iter().filter(|t| t.0 == layer).map(|t| coppercraft_model::geom::segment_distance(mid, mid, t.1, t.2) - (w + t.3) as f64 / 2.0).reduce(f64::min).expect("a trace on the same layer on the other side");
         d.round() as i64
     };
     for side in [&shown.pos, &shown.neg] {
