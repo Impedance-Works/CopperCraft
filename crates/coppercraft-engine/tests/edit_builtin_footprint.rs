@@ -38,6 +38,16 @@ fn width(s: &Session, d: &str) -> i64 {
     c.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None }).unwrap()
 }
 
+/// The net name of pad `pad` on component `d` of board 0.
+fn pad_net(s: &Session, d: &str, pad: &str) -> Option<String> {
+    let b = &s.project.boards[0];
+    let c = b.components.iter().find(|c| c.designator == d).unwrap();
+    c.footprint.items.iter().find_map(|i| match &i.kind {
+        Kind::Pad(p) if p.name == pad => Some(p.net.and_then(|n| b.net_name(n)).map(str::to_string)),
+        _ => None,
+    }).unwrap_or_else(|| panic!("no pad {pad}"))
+}
+
 /// Open RES-0603 for editing, make pad 1 `size` wide, save and close it. Returns part.open's answer.
 fn edit(s: &mut Session, size: &str) -> Value {
     let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();
@@ -187,15 +197,37 @@ fn an_unambiguous_pad_rename_keeps_the_pad_net() {
     s.run("part.close", json!({"part": id})).unwrap();
     s.run("sch.component.replace", json!({"designators": ["R1"], "part": id, "pins": {"1": "A"}})).unwrap();
     s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
-    let b = &s.project.boards[0];
-    let c = b.components.iter().find(|c| c.designator == "R1").unwrap();
-    let net = |name: &str| {
+    assert_eq!((pad_net(&s, "R1", "A"), pad_net(&s, "R1", "2")), (Some("IN".to_string()), Some("OUT".to_string())));
+    s.undo();
+    assert_eq!((pad_net(&s, "R1", "1"), pad_net(&s, "R1", "2")), (Some("IN".to_string()), Some("OUT".to_string())));
+    s.redo();
+    assert_eq!((pad_net(&s, "R1", "A"), pad_net(&s, "R1", "2")), (Some("IN".to_string()), Some("OUT".to_string())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_ambiguous_pad_rename_does_not_guess_the_net() {
+    let dir = dir("pad-rename-ambiguous");
+    let mut s = design(&dir);
+    s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["IN", "OUT"], "pads": {"R1.1": "IN", "R1.2": "OUT"}})).unwrap();
+    let (at, size) = {
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
         c.footprint.items.iter().find_map(|i| match &i.kind {
-            Kind::Pad(p) if p.name == name => Some(p.net.and_then(|n| b.net_name(n)).map(str::to_string)),
+            Kind::Pad(p) if p.name == "1" => Some((p.at, p.size)),
             _ => None,
-        }).unwrap_or_else(|| panic!("no pad {name}"))
+        }).unwrap()
     };
-    assert_eq!((net("A"), net("2")), (Some("IN".to_string()), Some("OUT".to_string())));
+    let id = s.run("part.open", json!({"part": "RES-0603"})).unwrap()["part"].as_str().unwrap().to_string();
+    s.run("part.pad.remove", json!({"part": id, "pad": "1"})).unwrap();
+    // Two new pads in the old pad 1's place match it equally, so neither is proved to be its rename.
+    for name in ["A", "B"] {
+        s.run("part.pad.add", json!({"part": id, "name": name, "at": [at.x, at.y], "size": [size.x, size.y]})).unwrap();
+    }
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("part.close", json!({"part": id})).unwrap();
+    s.run("sch.component.replace", json!({"designators": ["R1"], "part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    assert_eq!((pad_net(&s, "R1", "A"), pad_net(&s, "R1", "B"), pad_net(&s, "R1", "2")), (None, None, Some("OUT".to_string())));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
