@@ -140,6 +140,7 @@ mod edit2;
 pub use edit2::unannotated;
 mod imported;
 mod kicad;
+mod save_kicad;
 mod staged;
 mod find;
 mod labels;
@@ -273,6 +274,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
+    v.extend(save_kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
     v.extend(contribute::all());

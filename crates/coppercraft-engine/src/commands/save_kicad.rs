@@ -1,0 +1,111 @@
+//! Saving an imported design back into its own KiCad files. Only `project.save_kicad` does it:
+//! Save and the autosave write CopperCraft's files and nothing else.
+
+use crate::{Command, Error, Result, Session, params};
+use coppercraft_kicad::save::{Extra, Saved, save_over, settings_of};
+use coppercraft_model::KicadLink;
+use coppercraft_model::altium_link::{KICAD_BACKUPS, fingerprint};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PROJECT_SAVE_KICAD]
+}
+
+/// The fingerprint of the settings file at `path`, when there is one.
+pub(super) fn settings_print(path: &Path) -> Option<String> {
+    std::fs::read(path).ok().map(|b| fingerprint(&b))
+}
+
+/// The KiCad project file to write into: the one given, else the one the link names.
+fn target(s: &Session, link: &KicadLink, given: Option<PathBuf>) -> Result<PathBuf> {
+    let name = link.path.file_name().unwrap_or_default();
+    let path = match given {
+        Some(p) => {
+            let p = super::kicad::from_project(s.path.as_deref(), &p);
+            if p.is_dir() { p.join(name) } else { p }
+        }
+        // Only a name is known, and another project of that name may be beside this one.
+        None if link.elsewhere => return Err(Error::Refused(format!("nothing was written: the project does not say where {} is on this computer; give its path as `source`", name.to_string_lossy()))),
+        None => link.path.clone(),
+    };
+    if !path.is_file() {
+        return Err(Error::Refused(format!("nothing was written: there is no {}; give the KiCad project this design was imported from as `source`", path.display())));
+    }
+    Ok(path)
+}
+
+/// What goes into the settings file beside `source`, and the lines that say what that is.
+fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<String>, Vec<String>)> {
+    let path = settings_of(source);
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if settings_print(&path) != link.settings {
+        return Err(Error::Refused(format!("nothing was written: {name} was changed since it was read, so the save would lose what is new in it; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)")));
+    }
+    let mut extra = Extra::read(&path).map_err(Error::Refused)?;
+    let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let held = s.project.boards.first().map_or_else(Vec::new, |b| extra.take(b, &board));
+    Ok((name, extra.text(), held))
+}
+
+fn answer(saved: Saved, backup: &Path, written: &[PathBuf], held: Vec<String>) -> Value {
+    let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let unwritten: Vec<Value> = saved.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect();
+    json!({
+        "written": written.iter().map(name).collect::<Vec<_>>(),
+        "backup": Some(backup).filter(|b| !b.as_os_str().is_empty()),
+        "settings": held,
+        "unwritten": unwritten,
+        "taken_out": saved.taken_out,
+        "warnings": saved.warnings,
+    })
+}
+
+fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
+    let Some(link) = s.project.kicad.clone() else {
+        return Err(Error::Refused("this design was not imported from KiCad, so it has no KiCad files to save into; export.kicad writes new ones".into()));
+    };
+    let moved = given.is_some();
+    let source = target(s, &link, given)?;
+    let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the KiCad files in".into()))?.join(KICAD_BACKUPS);
+    let (name, text, held) = settings(s, &link, &source)?;
+    let print = text.as_ref().map(|t| fingerprint(t.as_bytes()));
+    let over = save_over(&s.project, &source, &link.files, &store, &[(name, text.map(String::into_bytes))]).map_err(Error::Refused)?;
+    let mut out = answer(over.saved, &over.backup, &over.files, held);
+    let mut now = if moved { link.moved_to(&source) } else { link.clone() };
+    let mut warnings = vec![];
+    if !over.files.is_empty() {
+        now.settings = print;
+        match coppercraft_kicad::project::import_project(&source) {
+            Ok(imp) => now.files = imp.read,
+            Err(e) => warnings.push(format!("the KiCad files were written but could not be read back ({e}): import the project again before the next save")),
+        }
+    }
+    if now != link {
+        s.project.kicad = Some(now);
+        s.dirty = true;
+        // Without this a project opened again would take what was just written for work done in KiCad.
+        let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
+        if ours && let Err(e) = s.run("project.save", json!({})) {
+            warnings.push(format!("the KiCad files were written, but this project was not saved ({e}): save it, or it will not know what they hold now"));
+        }
+    }
+    if let Some(all) = out["warnings"].as_array_mut() {
+        all.extend(warnings.into_iter().map(Value::String));
+    }
+    Ok(out)
+}
+
+cmd!(PROJECT_SAVE_KICAD, "project.save_kicad", "Save to KiCad Files", "Write the design back into the KiCad 10 project it was imported from (project.import_kicad), over those files; Save (project.save) never does this. Only the files that change are written, all of them or none, and what was not edited keeps its text. The files as they were are copied first to a folder outside the project, named in `backup`. Refused, with nothing written, when the KiCad files or the `.ccset` file beside them changed since they were read, or when a net would change. `written` lists the files written, `unwritten` what of the design KiCad's files do not say, `taken_out` what was deleted here and so from the board, and `settings` what was kept in the `.ccset` file because KiCad has no place for it. A project opened from its .ccprj is saved too, so that it knows what the KiCad files now hold. `source` is the .kicad_pro, needed when the design's project does not say where that is (it is not in the project's folder).", edits: false, effect: Files,
+    example: json!({}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] source: Option<PathBuf> }
+        let a: A = params("project.save_kicad", v)?;
+        save(s, a.source)
+    });
+
+#[cfg(test)]
+#[path = "save_kicad_tests.rs"]
+mod tests;

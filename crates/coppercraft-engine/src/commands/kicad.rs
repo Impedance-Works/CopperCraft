@@ -85,10 +85,26 @@ fn paths_in(text: &str) -> std::collections::BTreeMap<String, PathBuf> {
 }
 
 /// A relative path is taken from the folder of the project at `project`.
-fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
+pub(super) fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
     match project {
         Some(p) if path.is_relative() => (if p.is_dir() { p } else { p.parent().unwrap_or(Path::new("")) }).join(path),
         _ => path.to_path_buf(),
+    }
+}
+
+/// Put what the settings file beside `source` holds into the design, and say what it could not.
+fn kept_settings(imp: &mut coppercraft_kicad::project::Imported, source: &Path, link: &mut coppercraft_model::KicadLink) {
+    let path = coppercraft_kicad::save::settings_of(source);
+    link.settings = super::save_kicad::settings_print(&path);
+    let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match coppercraft_kicad::save::Extra::read(&path) {
+        Ok(extra) => {
+            imp.warnings.extend(extra.warnings.clone());
+            if let Some(b) = imp.project.boards.first_mut() {
+                imp.warnings.extend(extra.put_into(b, &board));
+            }
+        }
+        Err(e) => imp.warnings.push(e),
     }
 }
 
@@ -114,6 +130,11 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_kicad", v)?;
         let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
+        let source = ["kicad_pro", "kicad_pcb", "kicad_sch"].into_iter().map(|ext| imp.dir.join(format!("{}.{ext}", imp.project.name))).find(|p| p.is_file()).unwrap_or_else(|| imp.dir.join(format!("{}.kicad_pro", imp.project.name)));
+        let read = std::mem::take(&mut imp.read);
+        let mut link = coppercraft_model::KicadLink::now(&source, read);
+        kept_settings(&mut imp, &source, &mut link);
+        imp.project.kicad = Some(link);
         // KiCad's own models are found by their variable; the others go with the design. One that is
         // not there keeps its file name alone, as its folder tells of the computer it was on.
         let dir = std::mem::take(&mut imp.dir);
@@ -122,7 +143,7 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         }
         let paths = kicad_paths();
         let env = |var: &str| std::env::var_os(var).map(PathBuf::from).or_else(|| paths.get(var).cloned());
-        let mut missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)));
+        let mut missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)), |file| Some(coppercraft_model::Model::kicad_tag(file)));
         for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
             if let Some(stock) = stock_for(&body.file, &stock_there) {
                 body.file = stock;
@@ -248,7 +269,9 @@ mod tests {
         assert!(said.len() == 1 && said[0].starts_with("1 3D models") && said[0].contains("gone.step"), "{said:?}");
         assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pcb")).unwrap(), board);
 
-        let text = serde_json::to_string(&s.project).unwrap();
+        let mut bare = s.project.clone();
+        bare.kicad = None;
+        let text = serde_json::to_string(&bare).unwrap();
         assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "the design holds the folder it came from");
         s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
         let mut again = crate::session();
@@ -263,6 +286,38 @@ mod tests {
             assert!(s.project == before, "{file}");
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_kicad_import_remembers_its_originals_and_their_fingerprints() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut made = crate::session();
+        made.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let kicad = dir.join("kicad");
+        made.run("export.kicad", json!({"dir": &kicad, "name": "Demo"})).unwrap();
+        let pro = kicad.join("Demo.kicad_pro").canonicalize().unwrap();
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": &pro})).unwrap();
+        let link = s.project.kicad.clone().expect("the import remembers its KiCad project");
+        // Windows spells a canonical path `\\?\C:\...`, which the link does not keep.
+        assert_eq!(link.path.canonicalize().unwrap(), pro);
+        assert!(link.files.contains_key("Demo.kicad_pro") && link.files.contains_key("Demo.kicad_pcb"), "{:?}", link.files.keys().collect::<Vec<_>>());
+        assert!(link.differs(&pro).is_empty());
+        // The link's files are those save_into compares with: saving back into the originals finds them as imported.
+        let saved = coppercraft_kicad::save::save_into(&s.project, &link.path, &link.files, &dir.join("saved")).unwrap();
+        assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+        let file = kicad.join("Copper.ccprj");
+        s.run("project.save", json!({"path": &file})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": &file})).unwrap();
+        assert_eq!(again.project.kicad.as_ref(), Some(&link), "a relative link opens as it was");
+        // Save As keeps the link, by its path rules for the new folder.
+        s.run("project.save_as", json!({"path": dir.join("copy/Copy.ccprj")})).unwrap();
+        let copy = std::fs::read_to_string(dir.join("copy/Copy.ccprj")).unwrap();
+        assert!(copy.contains(r#""kicad":{"path":"Demo.kicad_pro","elsewhere":true,"files":{"#), "{copy}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A model that is read goes with the design; of one that is not, only the file name does.
@@ -495,6 +550,82 @@ mod tests {
         let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].starts_with("3 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
+        std::fs::remove_dir_all(top).ok();
+    }
+
+    /// An imported part's models keep their bytes when saved unedited, and only what changed is written.
+    #[test]
+    fn saving_an_imported_project_keeps_its_models() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-model-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join("board");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.step"), "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n").unwrap();
+        let model = |file: &str| format!("(model \"{file}\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\"))
+                (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"c\")) {} {}))",
+            model("${KIPRJMOD}/mine.step"), model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let pro = dir.join("Demo.kicad_pro");
+        let read = coppercraft_kicad::project::import_project(&pro).unwrap().read;
+        let open = || {
+            let mut s = crate::session();
+            s.run("project.import_kicad", json!({"path": pro})).unwrap();
+            assert_eq!(s.project.boards[0].components[0].footprint.bodies.len(), 2);
+            assert_eq!(s.project.models.len(), 1);
+            s
+        };
+        let save = |s: &crate::Session, name: &str| {
+            let out = top.join(name);
+            let saved = coppercraft_kicad::save::save_into(&s.project, &pro, &read, &out).unwrap();
+            assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+            std::fs::read_to_string(out.join("Demo.kicad_pcb")).unwrap()
+        };
+        assert_eq!(save(&open(), "same"), board);
+        for i in 0..2 {
+            let mut s = open();
+            s.project.boards[0].components[0].footprint.bodies.remove(i);
+            let text = save(&s, &format!("gone{i}"));
+            let (keep, lost) = if i == 0 {
+                ("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step", "${KIPRJMOD}/mine.step")
+            } else {
+                ("${KIPRJMOD}/mine.step", "${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
+            };
+            assert_eq!(text.matches("(model \"").count(), 1);
+            assert!(text.contains(keep) && !text.contains(lost), "{i}: {text}");
+        }
+        for i in 0..2 {
+            let mut s = open();
+            s.project.boards[0].components[0].footprint.bodies[i].placement = Some(coppercraft_model::pcb::ModelPlacement { rotation: [90.0, 0.0, 0.0], ..Default::default() });
+            let text = save(&s, &format!("turn{i}"));
+            assert_eq!(text.matches("(model \"").count(), 2);
+            assert_eq!(text.matches("(rotate (xyz -90 0 0))").count(), 1, "{text}");
+            let other = if i == 0 { model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step") } else { model("${KIPRJMOD}/mine.step") };
+            assert!(text.contains(&other), "{i}: {text}");
+        }
+        // A model taken away and an unrelated one added: the new one never gets the old path.
+        let swap = |file: &str, embedded: bool, name: &str| {
+            let mut s = open();
+            let id = s.project.new_id();
+            let bodies = &mut s.project.boards[0].components[0].footprint.bodies;
+            let mut new = bodies.remove(0);
+            (new.origin, new.file, new.model) = (None, file.into(), embedded.then_some(id));
+            bodies.push(new);
+            if embedded {
+                s.project.models.push(coppercraft_model::Model::new(id, "other.step".into(), b"ISO-10303-21; other".to_vec()));
+            }
+            let out = top.join(name);
+            let saved = coppercraft_kicad::save::save_into(&s.project, &pro, &read, &out).unwrap();
+            (std::fs::read_to_string(out.join("Demo.kicad_pcb")).unwrap(), format!("{:?}", saved.unwritten))
+        };
+        let (text, unwritten) = swap("${KIPRJMOD}/other.step", false, "file");
+        assert!(text.contains("${KIPRJMOD}/other.step") && !text.contains("mine.step") && unwritten == "[]", "{unwritten} {text}");
+        let (text, unwritten) = swap("", true, "embedded");
+        assert!(unwritten.contains("3D model") && unwritten.contains("R1") && !text.contains("other.step"), "{unwritten} {text}");
         std::fs::remove_dir_all(top).ok();
     }
 
