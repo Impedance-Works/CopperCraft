@@ -371,6 +371,34 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("keep_designators", Kind::Yes, false, "Keep copied designators; default false."),
             p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
         ] }),
+        "edit.find_text" => Some(const { &[
+            p("text", Kind::Text, true, "Text to find."),
+            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text; default all."),
+            p("case_sensitive", Kind::Yes, false, "Match case; default false."),
+            p("whole_word", Kind::Yes, false, "Match whole words only; default false."),
+        ] }),
+        "edit.replace_text" => Some(const { &[
+            p("find", Kind::Text, true, "Text to find."),
+            p("replace", Kind::Text, true, "Text to replace it with."),
+            p("dry_run", Kind::Yes, false, "Only list what would change; default false."),
+            p("in", Kind::Any, false, "List of fields to search: designators, values, net_labels, power_ports, ports or text; default all."),
+            p("case_sensitive", Kind::Yes, false, "Match case; default false."),
+            p("whole_word", Kind::Yes, false, "Match whole words only; default false."),
+        ] }),
+        "edit.find_similar" => Some(const { &[
+            p("item", Kind::Any, false, "Object as {in: \"sheet\"|\"board\"|\"part\", ...}; default the one selected object."),
+            p("same", Kind::Any, false, "List of property names that must match; default [\"kind\"]."),
+            p("different", Kind::Any, false, "List of property names that must differ; default none."),
+            p("select", Kind::Yes, false, "Select the matches; default true."),
+            p("sheets", Kind::Any, false, "List of schematic sheet indexes to search as well; default the reference sheet only."),
+            p("add", Kind::Yes, false, "Keep the current selection when selecting matches; default false."),
+        ] }),
+        "edit.move.bring_to_front" => Some(const { &[
+            p("items", Kind::Any, false, "List of objects as [{in: \"sheet\"|\"board\"|\"part\", ...}]; default the selection."),
+        ] }),
+        "edit.move.send_to_back" => Some(const { &[
+            p("items", Kind::Any, false, "List of objects as [{in: \"sheet\"|\"board\"|\"part\", ...}]; default the selection."),
+        ] }),
         _ => None,
     }
 }
