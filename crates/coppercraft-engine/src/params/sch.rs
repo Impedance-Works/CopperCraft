@@ -140,6 +140,58 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("sheet", Kind::Whole, false, "Sheet index to change."),
             p("selection", Kind::Yes, false, "Change the selected parts; default false."),
         ] }),
+        "sch.navigator.net" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Object id of the wire, net label, power port or port."),
+        ] }),
+        "sch.parameters.table" => Some(const { &[
+            p("include", Kind::Any, false, "Object of owner flags {parts, ports, sheet_symbols}; default parts only."),
+            p("only", Kind::Any, false, "List of {sheet, id} objects; default all."),
+            p("sheet", Kind::Whole, false, "Sheet index to limit to; default every sheet."),
+            p("exclude_system", Kind::Yes, false, "Leave out internal and LibReference parameters; default true."),
+        ] }),
+        "sch.parameters.apply" => Some(const { &[
+            p("changes", Kind::Any, true, "List of {sheet, id, name, value} or {designator, name, value} changes."),
+            p("preview", Kind::Yes, false, "Only return the change order; default false."),
+        ] }),
+        "sch.parameters.set_columns" => Some(const { &[
+            p("columns", Kind::Any, true, "List of parameter names in column order."),
+        ] }),
+        "sch.drag" => Some(const { &[
+            p("items", Kind::Any, false, "Items to move as [{in: \"sheet\"|\"board\"|\"part\", ...}]; default the selection."),
+            p("dx", Kind::Length, false, "How far to move along X; default 0."),
+            p("dy", Kind::Length, false, "How far to move along Y; default 0."),
+            p("angle", Kind::Angle, false, "Turn counter-clockwise about about; default none."),
+            p("mirror", Kind::Choice(&["x", "y"]), false, "Flip about about: x swaps left and right, y top and bottom."),
+            p("about", Kind::Point, false, "Point [x, y] to turn or flip about; needed with angle or mirror."),
+            p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
+        ] }),
+        "sch.resize" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index; default 0."),
+            p("id", Kind::Whole, true, "Object id of the box to resize."),
+            p("handle", Kind::Choice(&["top_left", "top", "top_right", "right", "bottom_right", "bottom", "bottom_left", "left"]), false, "Edge or corner to drag; default \"bottom_right\"."),
+            p("by", Kind::Point, false, "How far the edge or corner goes [x, y]."),
+            p("size", Kind::Point, false, "New size [width, height]."),
+        ] }),
+        "sch.blanket.nets" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Object id of the blanket or a directive on its edge."),
+        ] }),
+        "sch.component.replace" => Some(const { &[
+            p("designators", Kind::Any, false, "Designator or list of designators to replace."),
+            p("sheet", Kind::Whole, false, "Sheet index of the parts."),
+            p("ids", Kind::Any, false, "List of object ids to replace; default none."),
+            p("part", Kind::Text, true, "Library part id, such as \"RES-0805\"."),
+            p("value", Kind::Text, false, "New value parameter; default the new part's."),
+            p("connections", Kind::Choice(&["keep", "leave"]), false, "How to keep connections: keep or leave; default keep."),
+            p("pins", Kind::Any, false, "Object of old pin number to new pin number; default none."),
+        ] }),
+        "sch.design.generate_netlist" => Some(const { &[
+            p("format", Kind::Choice(&["json", "protel", "kicad"]), false, "Netlist format; default json."),
+            p("sheet", Kind::Whole, false, "Sheet index to limit the netlist to."),
+            p("path", Kind::Text, false, "File to write the netlist to; default none."),
+        ] }),
+        "sch.design.make_schematic_library" => Some(&[]),
         _ => None,
     }
 }
