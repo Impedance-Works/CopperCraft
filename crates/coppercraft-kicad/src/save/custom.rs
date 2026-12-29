@@ -311,7 +311,7 @@ impl Custom {
         let mut cut = text.len();
         for line in text.split_inclusive('\n').rev() {
             let comment = line.trim_start().starts_with('#');
-            if !comment && !(line.trim().is_empty() && !line.ends_with('\n')) {
+            if !(comment || line.trim().is_empty() && !line.ends_with('\n')) {
                 break;
             }
             cut -= line.len();
