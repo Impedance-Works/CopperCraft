@@ -99,6 +99,7 @@ mod stitch;
 mod stitch_area;
 mod symbol_editor;
 mod tune_corners;
+mod tune_inter_pair_gap;
 mod tune_interactive;
 mod tune_joints;
 mod tuning_auto;
