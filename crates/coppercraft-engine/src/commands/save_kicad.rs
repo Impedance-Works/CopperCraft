@@ -72,24 +72,33 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let (name, text, held) = settings(s, &link, &source)?;
     let print = text.as_ref().map(|t| fingerprint(t.as_bytes()));
     let over = save_over(&s.project, &source, &link.files, &store, &[(name, text.map(String::into_bytes))]).map_err(Error::Refused)?;
+    let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
+    let unwritten = !over.saved.unwritten.is_empty();
     let mut out = answer(over.saved, &over.backup, &over.files, held);
     let mut now = if moved { link.moved_to(&source) } else { link.clone() };
     let mut warnings = vec![];
+    let mut read_back = true;
     if !over.files.is_empty() {
         now.settings = print;
         match coppercraft_kicad::project::import_project(&source) {
             Ok(imp) => now.files = imp.read,
-            Err(e) => warnings.push(format!("the KiCad files were written but could not be read back ({e}): import the project again before the next save")),
+            Err(e) => {
+                read_back = false;
+                warnings.push(format!("the KiCad files were written but could not be read back ({e}): import the project again before the next save"));
+            }
         }
     }
     if now != link {
         s.project.kicad = Some(now);
         s.dirty = true;
         // Without this a project opened again would take what was just written for work done in KiCad.
-        let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
         if ours && let Err(e) = s.run("project.save", json!({})) {
             warnings.push(format!("the KiCad files were written, but this project was not saved ({e}): save it, or it will not know what they hold now"));
         }
+    }
+    // Without a .ccprj the KiCad files are all there is, so the project is saved when they hold it all.
+    if !ours && read_back && !unwritten {
+        s.dirty = false;
     }
     if let Some(all) = out["warnings"].as_array_mut() {
         all.extend(warnings.into_iter().map(Value::String));
