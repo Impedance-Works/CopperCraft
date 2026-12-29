@@ -157,6 +157,12 @@ pub fn escaped(name: &str) -> String {
     name.replace('/', "{slash}")
 }
 
+/// An automatic net name as KiCad writes it: a slash inside the brackets is `{slash}`.
+fn automatic(name: &str) -> Option<String> {
+    let prefix = ["Net-(", "unconnected-("].into_iter().find(|p| name.starts_with(*p))?;
+    Some(format!("{prefix}{})", escaped(name.strip_prefix(prefix)?.strip_suffix(')')?)))
+}
+
 /// The sheet symbol names above each compiled sheet, root first: empty for the root sheet.
 fn sheet_paths(design: &Design) -> Vec<Vec<String>> {
     let sheets = &design.project.sheets;
@@ -278,7 +284,12 @@ pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, written: 
         if let (1, Some(name)) = (all.len(), all.first())
             && found[name].len() == 1
         {
-            if *name == net { names.remove(net) } else { names.insert(net.into(), (*name).into()) };
+            let kicad = automatic(name);
+            let keep = kicad.is_some() && names.get(net).is_some_and(|n| automatic(n).is_none());
+            if !keep {
+                let name = kicad.unwrap_or_else(|| (*name).to_string());
+                if name.as_str() == net { names.remove(net) } else { names.insert(net.into(), name) };
+            }
         }
     }
 }
@@ -448,10 +459,16 @@ pub fn place(sheet: &Sheet, entangled: &HashMap<String, bool>, plain: &HashSet<S
 mod tests {
     use super::*;
 
+    fn net(name: &str, pins: &[&str]) -> coppercraft_connect::Net {
+        coppercraft_connect::Net { name: name.into(), pins: pins.iter().map(|p| PinRef { designator: "IC?".into(), pin: (*p).into() }).collect() }
+    }
+
+    fn list(nets: Vec<coppercraft_connect::Net>) -> Netlist {
+        Netlist { nets, ..Default::default() }
+    }
+
     #[test]
     fn a_net_keeps_its_name_where_kicad_has_it_under_two() {
-        let net = |name: &str, pins: &[&str]| coppercraft_connect::Net { name: name.into(), pins: pins.iter().map(|p| PinRef { designator: "IC?".into(), pin: (*p).into() }).collect() };
-        let list = |nets| Netlist { nets, ..Default::default() };
         // Two unnumbered parts: pin 10 is on ground on one and unconnected on the other, and
         // ground is one net with a supply in KiCad.
         let ours = list(vec![net("GND", &["10", "11"]), net("VCC", &["1"])]);
@@ -459,5 +476,34 @@ mod tests {
         let mut names = HashMap::new();
         as_written(&mut names, &ours, &written);
         assert!(names.is_empty(), "{names:?}");
+    }
+
+    #[test]
+    fn a_slash_in_an_automatic_name_is_escaped() {
+        let ours = list(vec![net("N", &["1"])]);
+        let written = list(vec![net("Net-(R1-A/B)", &["1"])]);
+        let mut names = HashMap::new();
+        as_written(&mut names, &ours, &written);
+        assert_eq!(names.get("N").map(String::as_str), Some("Net-(R1-A{slash}B)"));
+        assert_eq!(automatic("Net-(R1-A/B)").as_deref(), Some("Net-(R1-A{slash}B)"));
+        assert_eq!(automatic("unconnected-(U1-A/B-Pad1)").as_deref(), Some("unconnected-(U1-A{slash}B-Pad1)"));
+    }
+
+    #[test]
+    fn a_hierarchical_name_stays_as_it_is() {
+        let ours = list(vec![net("SIG", &["1"])]);
+        let written = list(vec![net("/sheet/SIG", &["1"])]);
+        let mut names = HashMap::new();
+        as_written(&mut names, &ours, &written);
+        assert_eq!(names.get("SIG").map(String::as_str), Some("/sheet/SIG"));
+    }
+
+    #[test]
+    fn a_pin_name_does_not_replace_a_name_from_a_label() {
+        let ours = list(vec![net("{x}", &["1"])]);
+        let written = list(vec![net("Net-(IC?-A)", &["1"])]);
+        let mut names = HashMap::from([("{x}".to_string(), "/{x}".to_string())]);
+        as_written(&mut names, &ours, &written);
+        assert_eq!(names.get("{x}").map(String::as_str), Some("/{x}"));
     }
 }
