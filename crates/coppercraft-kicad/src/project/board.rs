@@ -36,7 +36,6 @@ pub(super) struct Source<'a> {
 pub(super) struct Cx<'a> {
     pub file: &'a str,
     pub project: &'a mut Project,
-    pub warnings: &'a mut Vec<String>,
     /// The copper layers, top to bottom, by KiCad's names and by ours, which the user may have given.
     pub copper: Vec<String>,
     pub shown: Vec<String>,
@@ -283,7 +282,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     let setup = |name: &str| stack::setup(root, name).unwrap_or(0.0);
     let default_edge = src.settings["board"]["design_settings"]["rules"]["min_copper_edge_clearance"].as_f64().unwrap_or(0.5);
     let mut cx = Cx {
-        file: src.file, project: &mut out.project, warnings: &mut out.warnings,
+        file: src.file, project: &mut out.project,
         flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
         nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },

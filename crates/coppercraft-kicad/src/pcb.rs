@@ -266,7 +266,7 @@ fn on_copper(lm: &LayerMap, layer: Layer) -> bool {
 }
 
 /// `it`, drawn copper, on `to` instead.
-fn on_layer(it: &Item, to: Layer) -> Item {
+pub(crate) fn on_layer(it: &Item, to: Layer) -> Item {
     let mut it = it.clone();
     if let Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } = &mut it.kind {
         *layer = to;
@@ -330,7 +330,7 @@ pub fn footprint_items(
                 // The footprint's own rule areas, which move with it. KiCad keeps their corners in
                 // board coordinates, unlike the footprint's graphics and pads.
                 RegionKind::Cutout | RegionKind::KeepOut => {
-                    let o: Vec<Point> = polygon.outline.iter().map(|&p| frame.place.apply(p)).collect();
+                    let o: Vec<Point> = bridged(polygon).iter().map(|&p| frame.place.apply(p)).collect();
                     out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), &s));
                 }
                 RegionKind::Copper | RegionKind::Teardrop => {
@@ -376,6 +376,11 @@ fn pad_shape_of(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, it: &Item, pa
     };
     let (layer, shape) = match &it.kind {
         Kind::Track { layer, a, b, width } => (*layer, node("gr_line").child(xyn("start", at(*a))).child(xyn("end", at(*b))).child(node("width").num(mm(*width)))),
+        // A full circle's ends are one point, which no arc can say.
+        Kind::Arc { layer, arc, width } if arc.is_circle() => {
+            let edge = Point { x: arc.centre.x + arc.radius, y: arc.centre.y };
+            (*layer, node("gr_circle").child(xyn("center", at(arc.centre))).child(xyn("end", at(edge))).child(node("width").num(mm(*width))).child(node("fill").atom("no")))
+        }
         Kind::Arc { layer, arc, width } => {
             let [a, m, e] = tx(arc);
             (*layer, node("gr_arc").child(xyn("start", at(a))).child(xyn("mid", at(m))).child(xyn("end", at(e))).child(node("width").num(mm(*width))))

@@ -52,11 +52,11 @@ fn check(what: &str, e: &Edited, file: &str, gone: usize, new: usize) {
     let (_, a, b) = &e.lines[0];
     assert!((a.len(), b.len()) == (gone, new), "{what}: gone {a:#?} new {b:#?}");
     // What was saved is what is read, and saves again as it is.
-    let again = import_project(&e.pro).unwrap().project;
-    let twice = save_into(&again, &e.pro, &e.pro.parent().unwrap().with_extension("twice")).unwrap();
+    let again = import_project(&e.pro).unwrap();
+    let twice = save_into(&again.project, &e.pro, &again.read, &e.pro.parent().unwrap().with_extension("twice")).unwrap();
     assert!(twice.changed.is_empty() && twice.unwritten.is_empty(), "{what}: {:?} {:?}", twice.changed, twice.unwritten);
     std::fs::remove_dir_all(e.pro.parent().unwrap().with_extension("twice")).unwrap();
-    assert_eq!(apart(&our_nets(&e.now), &our_nets(&again)), (vec![], vec![]), "{what}");
+    assert_eq!(apart(&our_nets(&e.now), &our_nets(&again.project)), (vec![], vec![]), "{what}");
 }
 
 fn lone(k: &Kind) -> bool {

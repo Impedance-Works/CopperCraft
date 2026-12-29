@@ -120,7 +120,12 @@ pub(super) fn is_point(head: &str) -> bool {
 
 /// Give the points in `n` other places.
 pub(super) fn points<'a>(e: &mut Edits<'a>, n: Ref<'a>, to: &dyn Fn((i64, i64)) -> (i64, i64)) {
-    for c in n.lists() {
+    points_but(e, n, "", to);
+}
+
+/// The same, but for the points in its lists called `but`.
+pub(super) fn points_but<'a>(e: &mut Edits<'a>, n: Ref<'a>, but: &str, to: &dyn Fn((i64, i64)) -> (i64, i64)) {
+    for c in n.lists().filter(|c| c.head() != but) {
         if is_point(c.head()) {
             point(e, c, to);
         } else {

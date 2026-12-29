@@ -145,6 +145,28 @@ fn respelled(names: &mut HashMap<String, String>, project: &Project, nets: &copp
     }
 }
 
+/// `names` with no two nets of a board under one name, which KiCad would take for one net. The
+/// schematic's net keeps the name; one the board alone still has gets its own, or a number after it.
+fn kept_apart(names: &mut HashMap<String, String>, project: &Project, nets: &coppercraft_connect::Netlist) {
+    let ours: HashSet<&str> = nets.nets.iter().map(|n| n.name.as_str()).collect();
+    for b in &project.boards {
+        let (drawn, stale): (Vec<&str>, Vec<&str>) = b.nets.iter().map(|n| n.name.as_str()).partition(|n| ours.contains(n));
+        let called = |names: &HashMap<String, String>, n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
+        let mut taken: HashSet<String> = drawn.iter().map(|n| called(names, n)).collect();
+        for net in stale {
+            let name = called(names, net);
+            if taken.insert(name.clone()) {
+                continue;
+            }
+            let own = std::iter::once(net.to_string()).chain((2..).map(|k| format!("{name}_{k}"))).find(|n| !taken.contains(n));
+            if let Some(own) = own {
+                taken.insert(own.clone());
+                names.insert(net.to_string(), own);
+            }
+        }
+    }
+}
+
 /// The sheets of a project as they are written.
 struct Sheets<'a> {
     plan: sch::Plan<'a>,
@@ -177,6 +199,7 @@ impl<'a> Sheets<'a> {
         let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
         let mut files: Vec<(String, String)> = vec![];
         let mut fields = HashMap::new();
+        let mut under = labels::UnderPorts::new();
         let mut ctx = sch::Ctx {
             project,
             name,
@@ -193,6 +216,8 @@ impl<'a> Sheets<'a> {
             entangled: &entangled,
             plain: &plain,
             bridges: &bridges,
+            nets: &nets,
+            under: &mut under,
         };
         if plan.root_sheet.is_none() {
             files.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
@@ -205,7 +230,10 @@ impl<'a> Sheets<'a> {
             labels::as_written(&mut names, &nets, &written);
             apart = harness::left_apart(&bridges, &nets, &written, &names);
         }
+        labels::named_by_ports(&mut names, &plan.design, &nets, &under);
+        labels::automatic_look_alikes(&mut names, &plan.design, &nets);
         respelled(&mut names, project, &nets);
+        kept_apart(&mut names, project, &nets);
         let lone = netdiff::lone_pins(&plan.design, &nets);
         Sheets { plan, files, symlib, paths, refs, fields, names, apart, lone }
     }

@@ -1,17 +1,31 @@
 //! Edits of a part on the board, written into its KiCad footprint.
 
 use super::board::{Grouped, Sides, grouped, net_of};
-use super::item::{Log, Writer, object};
-use super::merge::{identified, place as place_at, points, ten, without};
-use crate::models::Written;
+use super::item::{Log, Writer, faced, object};
+use super::merge::{identified, merge, place as place_at, points, points_but, ten, with, without};
+use crate::import::model_or_why;
+use crate::models::{Written, model_node};
 use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::norm_angle;
 use coppercraft_model::geom::{BoardPlacement, Point};
-use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer};
+use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer, PICK_AND_PLACE, Pad};
 use coppercraft_model::Param;
 use coppercraft_model::sch::PartType;
 use std::collections::{HashMap, HashSet};
+
+/// A bare hole with no copper round it.
+fn ringless(p: &Pad) -> bool {
+    p.hole.as_ref().is_some_and(|h| !h.plated && p.size.x <= h.slot.unwrap_or(h.diameter) && p.size.y <= h.diameter)
+}
+
+/// The pad `n` without its copper layers, where it has others. KiCad may have a hole with no ring on
+/// the mask alone, so the layers have to be told again when the hole gets a ring.
+fn uncoppered(n: Node) -> Node {
+    let Some(Node::List(v)) = n.find("layers") else { return n };
+    let rest: Vec<Node> = v.iter().filter(|l| !l.text().is_some_and(|l| l.ends_with(".Cu"))).cloned().collect();
+    if rest.len() < 2 { n } else { with(n, Node::List(rest)) }
+}
 
 /// The items of a part, both as it was and as it is now where the part was.
 struct OnPart<'a> {
@@ -25,7 +39,12 @@ impl Writer for OnPart<'_> {
         let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
         let frame = Frame::placed(self.place.xf());
         let (nodes, _) = footprint_items(&self.s.lm, &frame, Some(&Nets { board: b, names: &self.s.none }), std::slice::from_ref(it), "n", &|p| b.stripped_layers(c.id, Some(&p.name)).to_vec());
-        self.s.ten(now, it, nodes)
+        let nodes = self.s.ten(now, it, nodes);
+        match &it.kind {
+            Kind::Text(t) => nodes.into_iter().map(|n| faced(n, t)).collect(),
+            Kind::Pad(p) if ringless(p) => nodes.into_iter().map(uncoppered).collect(),
+            _ => nodes,
+        }
     }
 
     fn links(&self, now: bool, it: &Item) -> (String, Vec<Layer>) {
@@ -54,15 +73,21 @@ fn property<'a>(old: Ref<'a>, name: &str) -> Option<Ref<'a>> {
 }
 
 /// Set the second word of a field.
-fn say<'a>(e: &mut Edits<'a>, p: Ref<'a>, value: &str) {
+fn say<'a>(e: &mut Edits<'a>, p: Ref<'a>, value: &str, log: &mut Log) {
+    log.changed.extend(p.value("uuid").map(|u| u.into_owned()));
     if let Some(v) = p.arg(1).filter(|_| p.word(1) != value) {
         e.replace(v, &Node::Str(value.into()));
     }
 }
 
+/// Whether the parameter `name` is a word of the footprint's `(attr ..)`, not a field.
+fn worded_param(name: &str) -> bool {
+    matches!(name, COMPONENT_KIND | PICK_AND_PLACE)
+}
+
 fn params<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &[Param], now: &[Param], fab: &str, log: &mut Log, seed: &str) {
     let of = |all: &[Param], name: &str| all.iter().find(|p| p.name == name).map(|p| p.value.clone());
-    let mut names: Vec<&str> = was.iter().chain(now).map(|p| p.name.as_str()).filter(|n| *n != COMPONENT_KIND).collect();
+    let mut names: Vec<&str> = was.iter().chain(now).map(|p| p.name.as_str()).filter(|n| !worded_param(n)).collect();
     let mut seen = HashSet::new();
     names.retain(|n| seen.insert(*n));
     for name in names {
@@ -79,7 +104,7 @@ fn params<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &[Param], now: &[Param], fab
                 }
                 e.remove(p);
             }
-            (Some(p), b) => say(e, p, &b.unwrap_or_default()),
+            (Some(p), b) => say(e, p, &b.unwrap_or_default(), log),
             (None, Some(b)) if !empty => {
                 let u = (0..).map(|k| crate::util::uuid(&format!("{seed}/{name}/{k}"))).find(|u| !log.uuids.contains(u)).unwrap_or_default();
                 log.uuids.insert(u.clone());
@@ -92,6 +117,35 @@ fn params<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &[Param], now: &[Param], fab
             _ => {}
         }
     }
+}
+
+/// The 3D models of a part that are files. One that is embedded here has no file to name.
+fn model_nodes(c: &Component) -> Vec<Node> {
+    c.footprint.bodies.iter().filter(|b| b.model.is_none() && b.has_model()).map(|b| model_node(&b.file, &b.model_place())).collect()
+}
+
+/// Write what was done to a part's 3D models. Those the import leaves out stay as they are.
+fn models<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Component, now: &Component) {
+    let (was, mut new) = (model_nodes(was), model_nodes(now));
+    if was == new {
+        return;
+    }
+    let there = old.find_all("model").filter(|m| matches!(model_or_why(&m.to_node()), Ok(Some(_))));
+    let mut other = vec![];
+    for (at, was) in there.zip(&was) {
+        match new.iter().position(|n| n == was) {
+            Some(i) => drop(new.remove(i)),
+            None => other.push((at, was)),
+        }
+    }
+    let mut new = new.into_iter();
+    for (at, was) in other {
+        match new.next() {
+            Some(n) => merge(e, at, was, &n),
+            None => e.remove(at),
+        }
+    }
+    new.for_each(|n| e.append(old, &n));
 }
 
 /// Put `(name yes)` on, or take it off.
@@ -108,10 +162,12 @@ fn flag<'a>(e: &mut Edits<'a>, old: Ref<'a>, name: &str, on: bool) {
 /// whether it is one to fit, as it was and as it is.
 pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Component, now: &Component, (fitted, twice): ((bool, bool), &HashSet<String>), log: &mut Log) {
     let fab = if was.placement.mirror { "B.Fab" } else { "F.Fab" };
+    let own = old.value("uuid").unwrap_or_default().into_owned();
+    let edits = [("locked", was.locked != now.locked), ("descr", was.footprint.description != now.footprint.description), ("name", was.footprint.name != now.footprint.name), ("model", was.footprint.bodies != now.footprint.bodies)];
     if was.designator != now.designator {
         let own = old.find_all("fp_text").find(|t| t.word(0) == "reference");
         if let Some(p) = property(old, "Reference").or(own) {
-            say(e, p, &now.designator);
+            say(e, p, &now.designator, log);
         }
     }
     params(e, old, &was.params, &now.params, fab, log, &format!("coppercraft/{}", now.id.0));
@@ -135,8 +191,14 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
     if fitted.0 != fitted.1 {
         words.push(("dnp", !fitted.1));
     }
+    if was.in_pick_and_place() != now.in_pick_and_place() {
+        words.push(("exclude_from_pos_files", !now.in_pick_and_place()));
+    }
+    log.edited.extend(edits.iter().filter(|w| w.1).chain(&words).map(|w| (own.clone(), w.0.to_string())));
+    models(e, old, was, now);
     attrs(e, old, &words);
     let w = OnPart { s, parts: [was, now], place: was.placement };
+    log.within = Some(now.id);
     let Grouped { of: mut groups, new, .. } = grouped(&w, was.footprint.items.iter(), now.footprint.items.iter());
     for n in old.lists() {
         if let Some(p) = n.value("uuid").filter(|u| !twice.contains(&**u)).and_then(|u| groups.remove(&*u)) {
@@ -147,7 +209,8 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
         let nodes = w.nodes(true, it);
         if let ([n], Some(p)) = (&nodes[..], shown_field(old, it)) {
             show(e, p, n);
-            log.placed.insert(it.id, vec![p.value("uuid").unwrap_or_default().into_owned()]);
+            log.changed.extend(p.value("uuid").map(|u| u.into_owned()));
+            log.place(it.id, p.value("uuid").unwrap_or_default().into_owned());
             continue;
         }
         for n in nodes {
@@ -155,6 +218,7 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
             e.append(old, &n);
         }
     }
+    log.within = None;
 }
 
 /// The hidden field that a new text of a part shows.
@@ -214,8 +278,12 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
     let known = ["Value", "Datasheet", "Description"];
     let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
     if let Node::List(v) = &mut n {
+        if !c.footprint.bodies.iter().any(|b| b.has_model()) {
+            // Our own KiCad files give a standard chip KiCad's model.
+            v.retain(|f| f.head() != Some("model"));
+        }
         v[1] = Node::Str(super::board::footprint_name(root, &c.footprint.name));
-        for p in c.params.iter().filter(|p| p.name != COMPONENT_KIND && !p.value.is_empty()) {
+        for p in c.params.iter().filter(|p| !worded_param(&p.name) && !p.value.is_empty()) {
             let old = v.iter_mut().find(|f| f.head() == Some("property") && f.arg(0) == Some(&p.name)).filter(|_| known.contains(&p.name.as_str()));
             match old {
                 Some(Node::List(f)) => f[2] = Node::Str(p.value.clone()),
@@ -234,15 +302,24 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
         let words = [&type_words(c.kind().unwrap_or_default())[..], &[("dnp", !fitted)]].concat();
         v.iter_mut().filter(|a| a.head() == Some("attr")).for_each(|a| *a = worded(a.clone(), &words));
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
-        let items = c.footprint.items.iter().filter(|i| !matches!(i.kind, Kind::Via(_) | Kind::Pour(_)));
-        let mut ids = items.flat_map(|i| match &i.kind { Kind::Dimension(d) => vec![i.id; d.shapes().len()], _ => vec![i.id] });
+        let nodes = |i: &Item| footprint_items(&s.lm, &Frame::placed(c.placement.xf()), None, std::slice::from_ref(i), "n", &|_| vec![]).0.len();
+        log.within = Some(c.id);
+        let mut ids = c.footprint.items.iter().flat_map(|i| std::iter::repeat_n(i, nodes(i)));
         for f in v.iter_mut() {
             let ours = f.head() == Some("property");
             if f.find("uuid").is_some() {
-                let id = if ours { c.id } else { ids.next().unwrap_or(c.id) };
-                *f = if ours { log.anonymous(f.clone()) } else { log.named(f.clone(), id) };
+                let it = if ours { None } else { ids.next() };
+                let n = match it.map(|i| &i.kind) {
+                    Some(Kind::Text(t)) => faced(f.clone(), t),
+                    _ => f.clone(),
+                };
+                *f = match it {
+                    Some(i) => log.named(n, i.id),
+                    None => log.anonymous(n),
+                };
             }
         }
+        log.within = None;
     }
     log.named(n, c.id)
 }
@@ -252,14 +329,71 @@ pub(super) fn place(text: &str, s: &Sides, moved: &HashMap<String, (&Component, 
     if moved.is_empty() {
         return Ok(text.into());
     }
+    let of = |n: Ref| n.value("uuid").and_then(|u| moved.get(&*u)).map(|(a, b)| (a.placement, b.placement));
     let doc = Doc::parse(text)?;
     let mut e = Edits::new(&doc);
     for n in doc.root().find_all("footprint") {
-        if let Some((was, now)) = n.value("uuid").and_then(|u| moved.get(&*u)) {
-            move_part(&mut e, s, n, was.placement, now.placement);
+        if let Some((was, now)) = of(n) {
+            move_part(&mut e, s, n, was, now);
         }
     }
+    let text = e.apply()?;
+    let doc = Doc::parse(&text)?;
+    let mut e = Edits::new(&doc);
+    for n in doc.root().find_all("footprint").filter(|n| of(*n).is_some_and(|(a, b)| a.mirror != b.mirror)) {
+        n.find_all("pad").for_each(|p| layers_swapped(&mut e, s, p));
+    }
     e.apply()
+}
+
+/// What a pad and each layer of its padstack say of a shape.
+const SHAPE: [&str; 12] = ["size", "rect_delta", "roundrect_rratio", "chamfer_ratio", "chamfer", "thermal_gap", "thermal_bridge_width", "thermal_bridge_angle", "zone_connect", "clearance", "options", "primitives"];
+
+/// Turn the padstack of a pad over: what the front had goes to the back, and the other way round. The
+/// pad itself has the front's.
+fn layers_swapped<'a>(e: &mut Edits<'a>, s: &Sides, pad: Ref<'a>) {
+    let Some(stack) = pad.find("padstack") else { return };
+    let copper: Vec<&str> = s.lm.copper.iter().map(|c| c.1.as_str()).collect();
+    for l in stack.find_all("layer") {
+        let (Some(name), Some(i)) = (l.arg(0), copper.iter().position(|c| *c == l.word(0))) else { continue };
+        if i > 0 && i + 1 < copper.len() {
+            e.replace(name, &Node::Str(copper[copper.len() - 1 - i].into()));
+        }
+    }
+    let Some(back) = stack.find_all("layer").find(|l| l.word(0) == "B.Cu") else { return };
+    if let (Some(a), Some(b)) = (pad.arg(2), back.find("shape").and_then(|s| s.arg(0))) {
+        let (front, rear) = (a.to_node(), b.to_node());
+        e.replace(a, &rear);
+        e.replace(b, &front);
+    }
+    for name in SHAPE {
+        match (pad.find(name), back.find(name)) {
+            (Some(a), Some(b)) => {
+                e.replace(a, &b.to_node());
+                e.replace(b, &a.to_node());
+            }
+            (Some(from), None) => { e.append(back, &from.to_node()); e.remove(from); }
+            (None, Some(from)) => { e.append(pad, &from.to_node()); e.remove(from); }
+            (None, None) => {}
+        }
+    }
+    // The pad has the offset of its shape with its hole.
+    let hole = pad.find("drill");
+    match (hole.and_then(|d| d.find("offset")), back.find("offset")) {
+        (Some(a), Some(b)) => {
+            e.replace(a, &b.to_node());
+            e.replace(b, &a.to_node());
+        }
+        (Some(a), None) => { e.append(back, &a.to_node()); e.remove(a); }
+        (None, Some(b)) => {
+            match hole {
+                Some(h) => e.append(h, &b.to_node()),
+                None => e.append(pad, &node("drill").child(b.to_node())),
+            }
+            e.remove(b);
+        }
+        (None, None) => {}
+    }
 }
 
 fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, now: BoardPlacement) {
@@ -272,15 +406,14 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
         place_at(e, at, (now.at.x, -now.at.y), norm_angle(now.rotation));
     }
     let across = |(x, y): (i64, i64)| (x, if flip { -y } else { y });
+    let (a, b) = (was.xf(), now.xf());
+    let on_board = |(x, y): (i64, i64)| {
+        let p = b.apply(a.unapply(Point { x, y: -y }));
+        (p.x, -p.y)
+    };
     for c in n.lists() {
         match c.head() {
-            "zone" => {
-                let (a, b) = (was.xf(), now.xf());
-                points(e, c, &|(x, y)| {
-                    let p = b.apply(a.unapply(Point { x, y: -y }));
-                    (p.x, -p.y)
-                });
-            }
+            "zone" => points(e, c, &on_board),
             "pad" | "property" | "fp_text" => {
                 let mut across_the_point = false;
                 if let Some(at) = c.find("at") {
@@ -297,11 +430,15 @@ fn move_part<'a>(e: &mut Edits<'a>, s: &Sides, n: Ref<'a>, was: BoardPlacement, 
                 }
                 justified(e, c, flip, across_the_point);
                 if flip {
-                    mirrored(e, c);
+                    c.find("padstack").into_iter().flat_map(|p| p.find_all("layer")).chain([c]).for_each(|l| mirrored(e, l));
                 }
             }
-            h if flip && h.starts_with("fp_") => points(e, c, &across),
+            h if flip && h.starts_with("fp_") => points_but(e, c, "render_cache", &across),
             _ => {}
+        }
+        if let Some(letters) = c.find("render_cache") {
+            // The shapes of the letters, which are where they are on the board.
+            points(e, letters, &on_board);
         }
         if flip {
             c.find("layer").into_iter().chain(c.find("layers")).chain(c.find_all("filled_polygon").filter_map(|f| f.find("layer"))).for_each(|l| other_side(e, s, l));
@@ -369,11 +506,11 @@ fn justified<'a>(e: &mut Edits<'a>, c: Ref<'a>, flip: bool, across: bool) {
     }
 }
 
-/// What the pad `c` has in its own frame, seen from the other side.
+/// What the pad `c`, or a layer of its padstack, has in its own frame, seen from the other side.
 fn mirrored<'a>(e: &mut Edits<'a>, c: Ref<'a>) {
     let down = |n: Ref<'a>, i: usize| n.arg(i).zip(n.nm(i)).filter(|(_, v)| *v != 0).map(|(r, v)| (r, super::merge::length(-v)));
-    let offset = c.find("drill").and_then(|d| d.find("offset")).and_then(|o| down(o, 1));
-    let delta = c.find("rect_delta").and_then(|d| down(d, 0));
+    let offset = c.find("offset").or_else(|| c.find("drill")?.find("offset")).and_then(|o| down(o, 1));
+    let delta = c.find("rect_delta").and_then(|d| down(d, 1));
     offset.into_iter().chain(delta).for_each(|(r, n)| e.replace(r, &n));
     if let Some(ch) = c.find("chamfer") {
         for w in ch.children().skip(1) {

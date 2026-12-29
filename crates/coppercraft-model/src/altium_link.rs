@@ -51,12 +51,17 @@ impl Differs {
     }
 }
 
-/// The hash of a file's contents. Git can write a text file (a .PrjPcb) with other line endings,
-/// which changes nothing in the design: a text is hashed with those Altium writes.
+/// The hash of a file's contents.
 fn hash(file: &Path) -> Option<String> {
-    let bytes = std::fs::read(file).ok()?;
+    Some(fingerprint(&std::fs::read(file).ok()?))
+}
+
+/// The hash of the contents of a design file of another tool. Git can write a text file (a .PrjPcb)
+/// with other line endings, which changes nothing in the design: a text is hashed with those Altium
+/// writes.
+pub fn fingerprint(bytes: &[u8]) -> String {
     if bytes.contains(&0) || !bytes.contains(&b'\n') {
-        return Some(crate::file::sha256_hex(&bytes));
+        return crate::file::sha256_hex(bytes);
     }
     let mut text = Vec::with_capacity(bytes.len());
     for line in bytes.split_inclusive(|b| *b == b'\n') {
@@ -65,7 +70,7 @@ fn hash(file: &Path) -> Option<String> {
             None => text.extend_from_slice(line),
         }
     }
-    Some(crate::file::sha256_hex(&text))
+    crate::file::sha256_hex(&text)
 }
 
 /// What a folder and all in it take on the disk.

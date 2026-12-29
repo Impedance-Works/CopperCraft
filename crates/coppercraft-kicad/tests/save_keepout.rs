@@ -38,7 +38,7 @@ fn a_moved_rule_area_keeps_its_footprint_setting() {
             }
         }
         assert_eq!(moved, 1);
-        save_into(&p, &from, &dir.join("out")).unwrap();
+        save_into(&p, &from, &imported.read, &dir.join("out")).unwrap();
         let saved = std::fs::read_to_string(dir.join("out/small.kicad_pcb")).unwrap();
         assert!(saved.contains("(xy 121 120)"), "{saved}");
         assert!(saved.contains(&format!("(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints {footprints})")), "{saved}");
