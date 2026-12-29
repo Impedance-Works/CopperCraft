@@ -42,7 +42,7 @@ use search::Piece;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// Router work done on this thread, for tests that must not depend on machine speed.
+// Router work done on this thread, for tests that must not depend on machine speed.
 #[cfg(test)]
 thread_local! {
     pub(crate) static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
