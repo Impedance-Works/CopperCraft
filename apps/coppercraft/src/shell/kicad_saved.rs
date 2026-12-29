@@ -2,13 +2,15 @@
 //! written, what KiCad has no place for, and what could not be written.
 
 use super::dialog;
-use egui::{Align, Align2, Context, Id, Layout, Rect, RichText, Ui, vec2};
+use egui::{Align, Align2, Context, Id, Key, Layout, Modifiers, Rect, RichText, Ui, vec2};
 use serde_json::Value;
 
 const WIDTH: f32 = 360.0;
 const MARGIN: f32 = 14.0;
 const FILES_SHOWN: usize = 8;
 const KINDS_SHOWN: usize = 6;
+/// How long it stays when nothing in it has unwritten kinds.
+const STAYS: f64 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
@@ -17,6 +19,9 @@ pub struct Card {
     settings: Vec<String>,
     unwritten: Vec<(String, usize)>,
     backup: Option<String>,
+    /// When the time was last looked at, and how long is left before it goes by itself.
+    since: Option<f64>,
+    left: f64,
 }
 
 impl Card {
@@ -31,7 +36,21 @@ impl Card {
             settings: strings("settings"),
             unwritten,
             backup: v["backup"].as_str().map(String::from),
+            since: None,
+            left: STAYS,
         }
+    }
+
+    /// Whether it should go now; being hovered holds its time.
+    fn gone(&mut self, now: f64, hovered: bool) -> bool {
+        if !self.unwritten.is_empty() {
+            return false;
+        }
+        let since = self.since.replace(now).unwrap_or(now);
+        if !hovered {
+            self.left -= (now - since).max(0.0);
+        }
+        self.left <= 0.0
     }
 }
 
@@ -49,13 +68,31 @@ impl Shell {
 
     /// Draw the card, if there is one, over the bottom right of `area`.
     pub(super) fn kicad_saved_card(&mut self, ctx: &Context, area: Rect) {
+        if self.kicad_saved.is_none() {
+            return;
+        }
+        if !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.kicad_saved = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
         let Some(card) = self.kicad_saved.as_ref() else { return };
         let place = egui::Area::new(Id::unique("kicad saved card")).order(egui::Order::Tooltip).pivot(Align2::RIGHT_BOTTOM).fixed_pos(area.right_bottom() - vec2(MARGIN, MARGIN)).fade_in(false);
-        let act = place.show(ctx, |ui| draw(ui, card)).inner;
-        match act {
-            Some(Act::Close) => self.kicad_saved = None,
-            Some(Act::Reveal(path)) => super::outjob_doc::reveal(std::path::Path::new(&path)),
-            None => {}
+        let shown = place.show(ctx, |ui| draw(ui, card));
+        let hovered = shown.response.contains_pointer();
+        let act = shown.inner;
+        let Some(card) = self.kicad_saved.as_mut() else { return };
+        let gone = card.gone(now, hovered);
+        let (left, auto) = (card.left, card.unwritten.is_empty());
+        if auto && !gone {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
+        }
+        let close = matches!(&act, Some(Act::Close)) || gone;
+        if let Some(Act::Reveal(path)) = act {
+            super::outjob_doc::reveal(std::path::Path::new(&path));
+        }
+        if close {
+            self.kicad_saved = None;
         }
     }
 }
