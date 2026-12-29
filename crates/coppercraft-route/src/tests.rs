@@ -273,8 +273,8 @@ fn ninety_degree_corners() {
 }
 
 /// 200 tracks of other nets in a comb, too tight to pass between; every mode replays the same
-/// moves with the same previews and commits with only unfinished-route DRC findings. Timing is
-/// printed with `COPPERCRAFT_TIMING=1` but never asserted, so a busy CI cannot fail it.
+/// moves with the same previews and commits with only unfinished-route DRC findings. Counted route
+/// work is bounded per move, so a busy CI cannot fail it and a search slowdown still does.
 #[test]
 fn move_to_is_fast_on_a_200_track_board() {
     let mut b = board();
@@ -285,21 +285,26 @@ fn move_to_is_fast_on_a_200_track_board() {
         track(&mut b, 1 + (i % 2) as u32, &[p(x, y0), p(x, y0 + 3.0)]);
     }
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
-    for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop] {
+    const N: u64 = 20;
+    for (mode, limit) in [(Mode::Walkaround, 35_000), (Mode::Shove, 48_000), (Mode::Stop, 130)] {
         let replay = |timed: bool| {
             let mut r = route(&b, mode);
             let mut previews = vec![r.move_to(p(25.0, 30.0))];
+            WORK.with(|c| c.set(0));
             let t = timed.then(std::time::Instant::now);
-            for k in 0..20 {
+            for k in 0..N {
                 previews.push(r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9)));
             }
-            let each = t.map(|t| t.elapsed() / 20);
-            (r, previews, each)
+            let work = WORK.with(|c| c.get());
+            let each = t.map(|t| t.elapsed() / N as u32);
+            (r, previews, each, work)
         };
-        let (r, previews, each) = replay(timing);
+        let (r, previews, each, work) = replay(timing);
         if let Some(each) = each {
             eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
         }
+        eprintln!("{mode:?} move_to on 200 tracks: {work} units of work, limit {}", limit * N);
+        assert!(work <= limit * N, "{mode:?} move_to on 200 tracks did {work} units of work, limit {}", limit * N);
         for prop in &previews {
             assert_eq!(prop.net, Some(NetId(0)), "{mode:?}: {prop:?}");
             assert_eq!(prop.layer, Layer::Copper(0), "{mode:?}: {prop:?}");
@@ -312,8 +317,9 @@ fn move_to_is_fast_on_a_200_track_board() {
                 assert!(b.items.iter().any(|i| i.id == id && i.net != Some(NetId(0))), "{mode:?}: moved {id:?} outside the other nets");
             }
         }
-        let (again, same_previews, _) = replay(false);
+        let (again, same_previews, _, same_work) = replay(false);
         assert_eq!(previews, same_previews, "{mode:?} previews changed between identical runs");
+        assert_eq!(work, same_work, "{mode:?} counted work changed between identical runs");
         let (out, c) = commit(&b, r);
         let (_, same_c) = commit(&b, again);
         assert_eq!(c, same_c, "{mode:?} committed changes changed between identical runs");

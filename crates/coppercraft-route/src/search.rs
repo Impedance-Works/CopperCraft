@@ -121,6 +121,8 @@ pub(crate) fn walkaround_with(f: &Field, s: Point, e: Point, corner: Corner, bud
             if closed[v] {
                 continue;
             }
+            #[cfg(test)]
+            crate::count();
             let ok = *edges.entry((u, v, var)).or_insert_with(|| {
                 let p = &corner_paths(nodes[u], nodes[v], corner)[var];
                 path_clear(f, p, &mut found)

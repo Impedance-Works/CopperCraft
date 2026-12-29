@@ -201,6 +201,8 @@ impl<'a> Field<'a> {
             if !self.see(o) {
                 continue;
             }
+            #[cfg(test)]
+            crate::count();
             let k = Key::Ob(i);
             let gap = self.gap(k);
             // A rule with no gap to a line on the KeepOut layer lets copper cross it.
@@ -213,6 +215,8 @@ impl<'a> Field<'a> {
             if w.layer.is_some_and(|l| l != self.layer) || (w.net.is_some() && w.net == self.net) || !w.shape.bbox.intersects(&q) {
                 continue;
             }
+            #[cfg(test)]
+            crate::count();
             let k = Key::Wall(i);
             if distance(&cap, &w.shape).0 < self.gap(k) as f64 && f(k) {
                 return;

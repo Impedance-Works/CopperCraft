@@ -42,6 +42,19 @@ use search::Piece;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+/// Router work done on this thread, for tests that must not depend on machine speed.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one unit of router work; absent outside tests.
+#[cfg(test)]
+#[inline]
+pub(crate) fn count() {
+    WORK.with(|c| c.set(c.get() + 1));
+}
+
 /// What the head does about obstacles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
