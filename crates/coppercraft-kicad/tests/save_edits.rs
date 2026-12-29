@@ -423,6 +423,76 @@ fn a_copied_part_with_copper_on_every_layer() {
     assert!(s.unwritten.iter().all(|u| u.what.contains("no net")), "{:?}", s.unwritten);
 }
 
+/// A pad of a shape of its own is several things here and one in KiCad, with its shape in its own frame.
+#[test]
+fn a_pad_with_a_drawn_shape_is_moved_once() {
+    let custom = "(pad \"1\" smd custom\n\t\t\t(at -0.9125 0)\n\t\t\t(size 1 0.8)\n\t\t\t(layers \"F.Cu\" \"F.Mask\")\n\t\t\t(options (clearance outline) (anchor rect))\n\t\t\t(primitives (gr_poly (pts (xy -0.6 -0.6) (xy 0.6 -0.6) (xy 0 0.9)) (width 0) (fill yes)))";
+    let case = || Case::with("(pad \"1\" smd roundrect\n\t\t\t(at -0.9125 0 0)\n\t\t\t(size 1 1.45)\n\t\t\t(layers \"F.Cu\" \"F.Mask\" \"F.Paste\")\n\t\t\t(roundrect_rratio 0.25)", custom);
+    let shape = "(xy -0.6 -0.6) (xy 0.6 -0.6) (xy 0 0.9)";
+
+    // All of it moved: the place of the pad, and not its shape as well.
+    let mut c = case();
+    let d = pt(100_000, 50_000);
+    let mut moved = 0;
+    for i in &mut c.part(TOP).footprint.items {
+        match &mut i.kind {
+            Kind::Pad(p) if p.name == "1" => p.at = p.at + d,
+            Kind::Region { polygon, .. } => polygon.outline.iter_mut().for_each(|p| *p = *p + d),
+            _ => continue,
+        }
+        moved += 1;
+    }
+    assert!(moved > 1);
+    let (_, text) = c.saved();
+    assert!(text.contains("(at -0.8125 -0.05)") && text.contains(shape), "{text}");
+
+    // The pad without its shape: the file cannot say it, and the shape stays where it is here.
+    for (d, turn) in [(d, 0.0), (pt(0, 0), 90.0)] {
+        let mut c = case();
+        for i in &mut c.part(TOP).footprint.items {
+            if let Kind::Pad(p) = &mut i.kind && p.name == "1" {
+                (p.at, p.angle) = (p.at + d, p.angle + turn);
+                p.name = "7".into();
+            }
+        }
+        let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
+        let text = std::fs::read_to_string(c.dir.join("out/small.kicad_pcb")).unwrap();
+        std::fs::remove_dir_all(&c.dir).unwrap();
+        assert!(text.contains("(pad \"7\" smd custom") && text.contains("(at -0.9125 0)") && text.contains(shape), "{text}");
+        assert_eq!(s.unwritten.len(), 1, "{d:?} {turn}: {:?}", s.unwritten);
+        assert!(s.unwritten[0].object.contains("pad"), "{:?}", s.unwritten);
+    }
+}
+
+/// KiCad works out the opening for the paste from the pad: it does not hold the pad where it was.
+#[test]
+fn a_pad_with_an_opening_of_its_own_is_moved() {
+    let ratio = "(pad \"1\" smd roundrect\n\t\t\t(at -0.9125 0 0)\n\t\t\t(size 1 1.45)\n\t\t\t(solder_paste_margin -0.05)\n\t\t\t(solder_paste_margin_ratio -0.1)";
+    let mut c = Case::with("(pad \"1\" smd roundrect\n\t\t\t(at -0.9125 0 0)\n\t\t\t(size 1 1.45)", ratio);
+    assert!(c.part(TOP).footprint.items.iter().any(|i| matches!(i.kind, Kind::Region { .. })));
+    for i in &mut c.part(TOP).footprint.items {
+        if let Kind::Pad(p) = &mut i.kind && p.name == "1" {
+            p.at = p.at + pt(100_000, 50_000);
+        }
+    }
+    let s = save_into(&c.p, &c.from, &c.read, &c.dir.join("out")).unwrap();
+    let text = std::fs::read_to_string(c.dir.join("out/small.kicad_pcb")).unwrap();
+    std::fs::remove_dir_all(&c.dir).unwrap();
+    assert!(text.contains("(at -0.8125 -0.05"), "{text}");
+    assert!(s.unwritten.len() == 1 && s.unwritten[0].object.contains("region"), "{:?}", s.unwritten);
+}
+
+/// KiCad works out a stroke the file does not give from the size of the text.
+#[test]
+fn a_larger_text_without_a_stroke_in_the_file_keeps_it() {
+    let mut c = Case::with("\n\t\t\t\t(thickness 0.15)\n\t\t\t)\n\t\t\t(justify left bottom)", "\n\t\t\t)\n\t\t\t(justify left bottom)");
+    let Kind::Text(t) = &mut c.item(TEXT).kind else { panic!() };
+    t.height += 200_000;
+    let (_, text) = c.saved();
+    assert_eq!(text.matches("(size 1.2 1.2)").count(), 1, "{text}");
+    assert_eq!(text.matches("(thickness 0.15)").count(), small::board().matches("(thickness 0.15)").count(), "{text}");
+}
+
 /// The letters of an outline font are copper where they are on the board, not where the part is.
 #[test]
 fn letters_of_a_moved_part() {
