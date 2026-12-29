@@ -2,6 +2,7 @@
 //! that it said, also where the import does not read it.
 
 use super::compare::Report;
+use super::told;
 use super::custom::{Custom, names_class, sayable};
 use super::item::Log;
 use super::rules::Files;
@@ -72,7 +73,7 @@ impl Check<'_, '_, '_> {
     fn say(&mut self, within: &str, object: String, lists: &[String]) {
         if !lists.is_empty() {
             let object = if within.is_empty() { object } else { format!("{within}: {object}") };
-            self.r.say(object, format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lists.join(", ")));
+            self.r.say(super::told::DAMAGED, object, format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lists.join(", ")));
         }
     }
 
@@ -204,7 +205,7 @@ pub(super) fn settings(old: &Files, new: &Files, r: &mut Report) -> Result<(), S
             !plain && !added.iter().any(|w| w.get(k.as_str()) == Some(*v))
         }).map(|(k, _)| k.replace('_', " ")).collect();
         if !lost.is_empty() {
-            r.say(format!("net class {name}"), format!("it is not in the KiCad file any more, and what it said there went with it ({}): if you gave it another name, set these for the new class in KiCad (Board Setup > Net Classes)", lost.join(", ")));
+            r.say(told::CLASS_LOST, format!("net class {name}"), format!("it is not in the KiCad file any more, and what it said there went with it ({}): if you gave it another name, set these for the new class in KiCad (Board Setup > Net Classes)", lost.join(", ")));
         }
     }
     let patterns = |v: &Value| -> Vec<(String, String)> {
@@ -237,7 +238,7 @@ pub(super) fn settings(old: &Files, new: &Files, r: &mut Report) -> Result<(), S
     }
     differ("", &a, &b, &mut lost);
     if !lost.is_empty() {
-        r.say("project settings", format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lost.join(", ")));
+        r.say(told::DAMAGED, "project settings", format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lost.join(", ")));
     }
     Ok(())
 }
@@ -269,7 +270,7 @@ fn differ(at: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
 pub(super) fn custom(old: &Files, new: &Files, was: &Board, renamed: &[(String, String)], r: &mut Report) -> Result<(), String> {
     let (Some(a), Some(b)) = (&old.dru, &new.dru) else {
         if old.dru.is_some() {
-            r.say("custom rules", "the file is lost: please report this");
+            r.say(told::DAMAGED, "custom rules", "the file is lost: please report this");
         }
         return Ok(());
     };
@@ -277,10 +278,10 @@ pub(super) fn custom(old: &Files, new: &Files, was: &Board, renamed: &[(String, 
         let doc = Doc::parse_many(b)?;
         let with: Vec<String> = doc.roots().filter(|l| l.head() == "rule" && names_class(*l, old)).map(|l| l.word(0).into_owned()).collect();
         if !with.is_empty() {
-            r.say(format!("net class {new}"), format!("KiCad's custom rules cannot hold this name, so they still name {old}, which is no class there now: give the class another name (Design > Classes), and save again"));
+            r.say(told::UNSAYABLE, format!("net class {new}"), format!("KiCad's custom rules cannot hold this name, so they still name {old}, which is no class there now: give the class another name (Design > Classes), and save again"));
         }
         for rule in with {
-            r.say(format!("rule {rule}"), format!("its condition still names the net class {old}, as KiCad's rules cannot hold the name {new}: it matches nothing there"));
+            r.say(told::UNSAYABLE, format!("rule {rule}"), format!("its condition still names the net class {old}, as KiCad's rules cannot hold the name {new}: it matches nothing there"));
         }
     }
     if a == b {
@@ -314,7 +315,7 @@ pub(super) fn custom(old: &Files, new: &Files, was: &Board, renamed: &[(String, 
     let mut there = said(b)?;
     let lost: Vec<String> = said(a)?.into_iter().filter(|x| there.iter().position(|y| y == x).map(|i| there.swap_remove(i)).is_none()).collect();
     if !lost.is_empty() {
-        r.say("custom rules", format!("the save took this out, and you did not: {}: put it back in KiCad (Board Setup > Custom Rules), and please report this", lost.iter().take(5).cloned().collect::<Vec<_>>().join("; ")));
+        r.say(told::DAMAGED, "custom rules", format!("the save took this out, and you did not: {}: put it back in KiCad (Board Setup > Custom Rules), and please report this", lost.iter().take(5).cloned().collect::<Vec<_>>().join("; ")));
     }
     Ok(())
 }
@@ -336,7 +337,7 @@ fn renamed_rules(a: &str, b: &str, was: &Board, known: &BTreeSet<&str>, r: &mut 
         let said = l.find_all("severity").map(|s| s.raw().to_string()).chain(l.find_all("constraint").filter(|c| !known.contains(&*c.word(0))).map(|c| c.raw().to_string())).chain(comments(l.raw()));
         let lost: Vec<String> = said.filter(|x| !heirs.iter().any(|n| n.1.contains(x.as_str()))).collect();
         if !heirs.is_empty() && !lost.is_empty() {
-            r.say(format!("rule {name}"), format!("it is not in the KiCad file any more, and this went with it: {}: if you gave it another name, put that into the new rule in KiCad (Board Setup > Custom Rules)", lost.join("; ")));
+            r.say(told::RULE_LOST, format!("rule {name}"), format!("it is not in the KiCad file any more, and this went with it: {}: if you gave it another name, put that into the new rule in KiCad (Board Setup > Custom Rules)", lost.join("; ")));
         }
     }
     Ok(())

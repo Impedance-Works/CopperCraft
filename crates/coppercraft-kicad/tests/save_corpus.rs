@@ -202,22 +202,18 @@ struct Tally {
     unexpected: Vec<String>,
 }
 
-/// What was not written, by kind: how many, and one of them.
-fn kinds(s: &Saved) -> BTreeMap<String, (usize, String)> {
-    let mut kinds: BTreeMap<String, (usize, String)> = BTreeMap::new();
+/// What was not written, by its kind and what is said of it: how many, and one of them.
+fn kinds(s: &Saved) -> BTreeMap<(&'static str, String), (usize, String)> {
+    let mut kinds = BTreeMap::new();
     for u in &s.unwritten {
-        const THINGS: [&str; 14] = ["track", "arc", "via", "pad", "fill", "region", "text", "polygon", "polygons", "dimension", "board", "unions", "keepouts", "unused"];
-        let (inside, thing) = u.object.rsplit_once(": ").map_or((false, &*u.object), |o| (true, o.1));
-        let first = thing.split(' ').next().unwrap_or("");
-        let kind = if THINGS.contains(&first) { format!("{first}{}", if inside { " in a part" } else { "" }) } else { "part".into() };
-        let e = kinds.entry(format!("{kind}: {}", u.what)).or_default();
+        let e: &mut (usize, String) = kinds.entry((u.kind, u.what.clone())).or_default();
         *e = (e.0 + 1, u.object.clone());
     }
     kinds
 }
 
-/// Why something may be left unwritten: the edits, the things and what is said of them (`another ..`
-/// by its words), when it is that, and the cause.
+/// Why something may be left unwritten: the edits, its kinds, what may be another one there, when it
+/// is that, and the cause.
 type Cause = (&'static [&'static str], &'static [&'static str], &'static [&'static str], When, &'static str);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -229,40 +225,34 @@ enum When {
     Opening,
 }
 
-const PADS: [&str; 2] = ["pad", "pad in a part"];
-const REGIONS: [&str; 2] = ["region", "region in a part"];
-const STILL: &str = "was taken out here and is still in the KiCad file";
-const MISSING: &str = "is not in the KiCad file";
-const CLASSES: &str = "it was not changed here and is another one in the KiCad file: check it there";
-const CAUSES: [Cause; 16] = [
-    (&["pad sizes"], &PADS, &["size", "expansion", "angle"], When::Always, "a pad with a shape of its own in KiCad keeps its size"),
-    (&["pads"], &PADS, &["angle", "shape"], When::Always, "a pad with a shape of its own in KiCad keeps it and its angle"),
-    (&["pad sizes", "pads"], &REGIONS, &["shape"], When::Always, "KiCad works out the openings of a pad from the pad"),
-    (&["every other part object deleted"], &["pad", "pad in a part", "region", "region in a part"], &[STILL], When::Always, "a part of a pad is not taken out by itself"),
-    (&["pads", "every other part object deleted"], &["board"], &[CLASSES], When::Always, "a pad class does not go along with another name of the pad"),
-    (&["parts copied"], &["region in a part"], &["no net"], When::Always, "copper drawn in a part has no net in KiCad"),
-    (&["parts copied"], &["part"], &["type"], When::Always, "the copy of a net tie is a plain part"),
-    (&["every other part deleted", "part fields"], &["part"], &["kind", "not fitted"], When::Always, "only the footprint said it, and it is gone or renamed"),
-    (&["every other object deleted", "one end", "the first of each kind deleted"], &["unions"], &["which objects are in a union is not the same in KiCad's groups"], When::Always, "a zone drawn anew leaves its group"),
-    (&["parts to the other side"], &["text in a part"], &["place"], When::Always, "KiCad turns a text of several lines as one"),
-    (&["parts copied"], &["board"], &["the outline or a cutout is another one in the KiCad file"], When::Opening, "an opening of a part"),
-    (&["parts copied", "parts turned", "parts to the other side", "part objects moved"], &["region in a part"], &[MISSING, STILL], When::Opening, "an opening of a part"),
-    (&["objects moved"], &["region"], &["shape"], When::IdTwice, "an id is used twice in the file"),
-    (&["every other object deleted", "the first of each kind deleted"], &["region", "keepouts"], &[STILL, "what a keepout keeps out is not the same in the KiCad file"], When::IdTwice, "an id is used twice in the file"),
-    (&["part objects moved"], &["pad in a part", "region in a part"], &["place", "shape"], When::IdTwice, "an id is used twice in the file"),
-    (&["pads"], &["pad in a part"], &["angle", "name", "shape"], When::IdTwice, "an id is used twice in the file"),
+const PAD: &str = "A pad is not the same in the KiCad file";
+const REGION: &str = "A region is not the same in the KiCad file";
+const REGION_LEFT: &str = "A region was deleted here and is still in the KiCad file";
+const PIECE: &str = "A piece of an object was deleted here, and KiCad still has the whole object";
+const PART: &str = "A part is not the same in the KiCad file";
+const FITTED: &str = "Whether a part is fitted is not the same in the KiCad file";
+const UNIONS: &str = "The unions are not the same as the groups in the KiCad file";
+const CAUSES: [Cause; 14] = [
+    (&["pad sizes"], &[PAD], &["size", "expansion", "angle"], When::Always, "a pad with a shape of its own in KiCad keeps its size"),
+    (&["pads"], &[PAD], &["angle", "shape"], When::Always, "a pad with a shape of its own in KiCad keeps it and its angle"),
+    (&["pad sizes", "pads"], &[REGION], &["shape"], When::Always, "KiCad works out the openings of a pad from the pad"),
+    (&["every other part object deleted"], &[PIECE], &[], When::Always, "a part of a pad is not taken out by itself"),
+    (&["pads", "every other part object deleted"], &["A setting that you did not change is not the same in the KiCad file"], &[], When::Always, "a pad class does not go along with another name of the pad"),
+    (&["parts copied"], &["Copper drawn in a part has no net in KiCad"], &[], When::Always, "copper drawn in a part has no net in KiCad"),
+    (&["every other part deleted", "part fields"], &[PART, FITTED], &["kind"], When::Always, "only the footprint said it, and it is gone or renamed"),
+    (&["every other object deleted", "one end", "the first of each kind deleted"], &[UNIONS], &[], When::Always, "a zone drawn anew leaves its group"),
+    (&["parts to the other side"], &["A text is not the same in the KiCad file"], &["place"], When::Always, "KiCad turns a text of several lines as one"),
+    (&["parts copied", "parts turned", "parts to the other side", "part objects moved", "every other part object deleted"], &["The board shape is not the same in the KiCad file", "An opening in the board is not in the KiCad file", "An opening in the board was deleted here and is still in the KiCad file"], &[], When::Opening, "an opening of a part"),
+    (&["objects moved"], &[REGION], &["shape"], When::IdTwice, "an id is used twice in the file"),
+    (&["every other object deleted", "the first of each kind deleted"], &[REGION_LEFT, PIECE, "Keepouts do not keep out the same things in the KiCad file"], &[], When::IdTwice, "an id is used twice in the file"),
+    (&["part objects moved"], &[PAD, REGION], &["place", "shape"], When::IdTwice, "an id is used twice in the file"),
+    (&["pads"], &[PAD], &["angle", "name", "shape"], When::IdTwice, "an id is used twice in the file"),
 ];
 
-/// The known cause of what is said in `kind` after `edit`.
-fn cause(edit: &str, kind: &str, now: &[When]) -> Option<&'static str> {
-    let (thing, what) = kind.split_once(": ")?;
-    let words: Vec<&str> = match what.strip_prefix("the KiCad file has another ") {
-        Some(w) => w.split(", ").collect(),
-        None if what.contains("KiCad gives copper that is drawn in a part no net") => vec!["no net"],
-        None if what.starts_with("it is not fitted here") => vec!["not fitted"],
-        None => vec![what],
-    };
-    CAUSES.iter().find(|c| c.0.contains(&edit) && c.1.contains(&thing) && words.iter().all(|w| c.2.contains(w)) && now.contains(&c.3)).map(|c| c.4)
+/// The known cause of a `kind` with what is said of it after `edit`.
+fn cause(edit: &str, (kind, what): &(&'static str, String), now: &[When]) -> Option<&'static str> {
+    let words = what.strip_prefix("the KiCad file has another ").unwrap_or("");
+    CAUSES.iter().find(|c| c.0.contains(&edit) && c.1.contains(kind) && words.split(", ").all(|w| w.is_empty() || c.2.contains(&w)) && now.contains(&c.3)).map(|c| c.4)
 }
 
 /// What the board has that keeps edits out of the file.
@@ -312,8 +302,8 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
         // A zone we read as lines is drawn anew when they change, and then leaves its KiCad group.
         // A net tie, and a part that only the board says not to fit, are known by the footprint: the
         // sheets do not say it when that is gone or has another name.
-        let unsaid = |u: &Unwritten| matches!(*what, "every other part deleted" | "part fields") && u.file.ends_with(".kicad_sch") && (u.what == "the KiCad file has another kind" || u.what.starts_with("it is not fitted here"));
-        if WRITTEN.contains(what) && s.unwritten.iter().any(|u| u.object != "unions" && !unsaid(u)) {
+        let unsaid = |u: &Unwritten| matches!(*what, "every other part deleted" | "part fields") && u.file.ends_with(".kicad_sch") && (u.what == "the KiCad file has another kind" || u.kind == FITTED);
+        if WRITTEN.contains(what) && s.unwritten.iter().any(|u| u.kind != UNIONS && !unsaid(u)) {
             t.broken.push(format!("{name}: {what}"));
         }
         t.unwritten += s.unwritten.len();
@@ -321,10 +311,10 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
         for (k, (n, one)) in kinds(&s) {
             match cause(what, &k, &now) {
                 Some(c) => *t.causes.entry(c).or_default() += n,
-                None => t.unexpected.push(format!("{name}: {what}: {n} {k} ({one})")),
+                None => t.unexpected.push(format!("{name}: {what}: {n} {}: {} ({one})", k.0, k.1)),
             }
         }
-        kinds(&s).iter().take(12).for_each(|(k, (n, e))| writeln!(t.log, "    {n} {k} ({e})").unwrap());
+        kinds(&s).iter().take(12).for_each(|(k, (n, e))| writeln!(t.log, "    {n} {}: {} ({e})", k.0, k.1).unwrap());
         if PLOTTED.contains(what) {
             let plots = temp_dir("plots");
             t.plotted += 1;

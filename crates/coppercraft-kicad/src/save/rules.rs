@@ -3,6 +3,7 @@
 
 use super::board::named;
 use super::stack::{followed, moved_names};
+use super::told;
 use super::compare::Report;
 use super::custom::{Custom, Of, sayable, written};
 use super::form::{Entry, Names, align, dead, distance, entries, kinds, of, unlike};
@@ -303,20 +304,20 @@ pub(super) fn compare(was: &Board, now: &Board, again: &Board, renamed: &[(Strin
                 }
             };
             if told.insert(e.rule) {
-                r.say(format!("rule {}", e.name), what);
+                r.say(told::RULE, format!("rule {}", e.name), what);
             }
         }
         for (j, f) in b.iter().enumerate().filter(|(j, _)| !pairs.contains(&Some(*j)) && !dead(b, *j)) {
             // One of ours in more than one way is told of above.
             if !a.iter().any(|e| told.contains(&e.rule) && e.name.eq_ignore_ascii_case(&f.name)) && !b[..j].iter().any(|o| o.name == f.name && !pairs.contains(&b.iter().position(|x| std::ptr::eq(x, o)))) {
-                r.say(format!("rule {}", f.name), "the KiCad files have it, and it is not here");
+                r.say(told::RULE_LEFT, format!("rule {}", f.name), "the KiCad files have it, and it is not here");
             }
         }
     }
     let set = |c: &NetClass| c.nets.iter().cloned().collect::<BTreeSet<_>>();
     for c in &now.classes {
         let Some(twin) = again.classes.iter().find(|a| a.name == c.name) else {
-            r.say(format!("net class {}", c.name), "it is not in the KiCad files");
+            r.say(told::CLASS, format!("net class {}", c.name), "it is not in the KiCad files");
             continue;
         };
         // The nets are those the file has: one that nothing is on any more is in no class there.
@@ -326,11 +327,11 @@ pub(super) fn compare(was: &Board, now: &Board, again: &Board, renamed: &[(Strin
         let list = |v: Vec<&String>| v.into_iter().take(5).cloned().collect::<Vec<_>>().join(", ");
         for (what, nets) in [("in the KiCad files these nets are not in it", list(a.difference(&b).collect())), ("in the KiCad files it also has the nets", list(b.difference(&a).collect()))] {
             if !nets.is_empty() {
-                r.say(format!("net class {}", c.name), format!("{what}: {nets}"));
+                r.say(told::CLASS, format!("net class {}", c.name), format!("{what}: {nets}"));
             }
         }
     }
     for c in again.classes.iter().filter(|c| !now.classes.iter().any(|n| n.name == c.name)) {
-        r.say(format!("net class {}", c.name), "the KiCad files have it, and it is not here");
+        r.say(told::CLASS_LEFT, format!("net class {}", c.name), "the KiCad files have it, and it is not here");
     }
 }

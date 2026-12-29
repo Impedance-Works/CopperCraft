@@ -1,13 +1,13 @@
 //! The check after a save: the files are read again and every difference from the design is named.
 
-use super::Unwritten;
 use super::board::{Key, key, net_of, same_edge};
 use super::item::Log;
+use super::told::{self, Kinds, Unwritten};
 use coppercraft_model::geom::{Arc, Point, Polygon};
 use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, PourConnect, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Lengths this near are one: KiCad keeps six decimals of a millimetre, and an arc by three points.
 const NEAR: i64 = 20;
@@ -220,14 +220,24 @@ impl<'a> Report<'a> {
         Report { file, out: vec![], nets: vec![], warnings: vec![] }
     }
 
-    pub fn say(&mut self, object: impl Into<String>, what: impl Into<String>) {
-        self.out.push(Unwritten { file: self.file.into(), object: object.into(), what: what.into() });
+    pub fn say(&mut self, kind: &'static str, object: impl Into<String>, what: impl Into<String>) {
+        self.tell(kind, String::new(), object, what);
     }
 
-    fn differs(&mut self, object: String, names: &[String]) {
+    /// Say something of the KiCad object `id`, or of a piece of it.
+    pub fn tell(&mut self, kind: &'static str, id: String, object: impl Into<String>, what: impl Into<String>) {
+        self.out.push(Unwritten { file: self.file.into(), kind, id, object: object.into(), what: what.into() });
+    }
+
+    fn differs(&mut self, kind: &'static str, id: String, object: String, names: &[String]) {
         if !names.is_empty() {
-            self.say(object, format!("the KiCad file has another {}", names.join(", ")));
+            self.tell(kind, id, object, format!("the KiCad file has another {}", names.join(", ")));
         }
+    }
+
+    /// Say that a setting is another one in the file, which `changed` says was changed here.
+    pub fn setting(&mut self, object: impl Into<String>, changed: bool) {
+        self.say(told::setting(changed), object, if changed { "the change is not written to the KiCad files: make it in KiCad too" } else { "it was not changed here and is another one in the KiCad file: check it there" });
     }
 }
 
@@ -307,21 +317,25 @@ impl Items<'_> {
             }
         }
         let name = |i: &Item| if who.is_empty() { describe(i) } else { format!("{who}: {}", describe(i)) };
+        // The pieces of one KiCad object have its id here too.
+        let one = |id: &str, nth: u32| format!("{within:?} {id} {nth}");
         let (mut ids, mut n) = (HashMap::new(), Count::default());
         for i in ours {
+            let Kinds { missing, other: unlike, .. } = told::on_board(&i.kind);
             if let Some(uuids) = self.log.placed.get(&(within, i.id)) {
+                let id = one(uuids.first().map_or("", |u| u), 0);
                 let made: Vec<&Item> = uuids.iter().filter_map(|u| there.remove(&(u.clone(), 0, 0))).collect();
                 match &made[..] {
-                    [] => r.say(name(i), "is not in the KiCad file"),
+                    [] => r.tell(missing, id, name(i), "is not in the KiCad file"),
                     [one] if uuids.len() == 1 => {
                         ids.insert(i.id, one.id);
-                        r.differs(name(i), &other(i, one));
+                        r.differs(unlike, id, name(i), &other(i, one));
                         self.net(i, one, (name(i), within), r);
                     }
-                    many if many.len() < uuids.len() => r.say(name(i), "is only partly in the KiCad file"),
+                    many if many.len() < uuids.len() => r.tell(told::PARTLY, id, name(i), "is only partly in the KiCad file"),
                     many => {
                         if !in_pieces(i, many) {
-                            r.say(name(i), "one of the objects it is in the KiCad file is not as it is here");
+                            r.tell(unlike, id, name(i), "one of the objects it is in the KiCad file is not as it is here");
                         }
                         many.iter().for_each(|m| self.net(i, m, (name(i), within), r));
                     }
@@ -336,10 +350,11 @@ impl Items<'_> {
                         ids.insert(i.id, twin.id);
                         self.net(i, twin, (name(i), within), r);
                     }
-                    None => r.say(name(i), "is not in the KiCad file"),
+                    None => r.tell(missing, one(&format!("{:?}", i.id), 0), name(i), "is not in the KiCad file"),
                 }
                 continue;
             };
+            let id = one(&k.0, k.2);
             // The pieces of one KiCad object can come in another order.
             let same = |t: &&Item| super::shift::alike(&i.kind, &t.kind) || differences(&i.kind, &t.kind).is_empty();
             let elsewhere = || there.range((k.0.clone(), 0, 0)..=(k.0.clone(), u32::MAX, u32::MAX)).find(|(_, t)| same(t)).map(|(k, _)| k.clone());
@@ -348,23 +363,29 @@ impl Items<'_> {
                 Some(twin) => {
                     ids.insert(i.id, twin.id);
                     if !super::shift::alike(&i.kind, &twin.kind) {
-                        r.differs(name(i), &other(i, twin));
+                        r.differs(unlike, id, name(i), &other(i, twin));
                     }
                     self.net(i, twin, (name(i), within), r);
                 }
-                None => r.say(name(i), "is not in the KiCad file"),
+                None => r.tell(missing, id, name(i), "is not in the KiCad file"),
             }
         }
-        let mut left: Vec<&Item> = there.into_values().chain(loose).collect();
-        left.sort_by_key(|i| i.id);
-        left.into_iter().for_each(|i| r.say(name(i), "was taken out here and is still in the KiCad file"));
+        let mut left: Vec<(&Item, Option<Nth>)> = there.into_iter().map(|(k, i)| (i, Some(k))).chain(loose.into_iter().map(|i| (i, None))).collect();
+        left.sort_by_key(|(i, _)| i.id);
+        let held: HashSet<&str> = n.0.keys().map(|k| &*k.0).collect();
+        for (i, k) in left {
+            // Another piece of the same KiCad object is still here.
+            let piece = k.as_ref().is_some_and(|k| held.contains(&*k.0) && !n.0.contains_key(&(k.0.clone(), k.1)));
+            let kind = if piece { told::PIECE } else { told::on_board(&i.kind).left };
+            r.tell(kind, k.map_or_else(|| one(&format!("{:?}", i.id), 0), |k| one(&k.0, k.2)), name(i), "was taken out here and is still in the KiCad file");
+        }
         ids
     }
 
     fn net(&self, ours: &Item, file: &Item, (name, within): (String, Option<Id>), r: &mut Report) {
         let (a, b) = (net_of(self.now, ours), net_of(self.again, file));
         if !a.is_empty() && b.is_empty() && !matches!(ours.kind, Kind::Pad(_) | Kind::Pour(_)) && within.is_some() && self.log.placed.contains_key(&(within, ours.id)) {
-            r.say(name, format!("it is on {a} here, and KiCad gives copper that is drawn in a part no net: it joins the pad it touches"));
+            r.say(told::NO_NET, name, format!("it is on {a} here, and KiCad gives copper that is drawn in a part no net: it joins the pad it touches"));
         } else if a != b {
             let of = |n: &str| if n.is_empty() { "no net".to_string() } else { n.to_string() };
             r.nets.push(format!("{name} is on {} here and on {} in the KiCad file", of(&a), of(&b)));
@@ -473,19 +494,19 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
         let who = if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() };
         let k = log.placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
         let Some(twin) = k.and_then(|k| there.remove(&k)) else {
-            r.say(who, "is not in the KiCad file");
+            r.say(told::PART.missing, who, "is not in the KiCad file");
             continue;
         };
         ids.insert(c.id, twin.id);
         let was = key(&c.origin).and_then(|k| before.get(&k).copied()).unwrap_or(c);
-        r.differs(who.clone(), &part(was, c, twin));
+        r.differs(told::PART.other, String::new(), who.clone(), &part(was, c, twin));
         inner.extend(items.compare(c.footprint.items.iter(), twin.footprint.items.iter(), &who, Some([was, c, twin]), r));
     }
     // An item of a part can have the id of something on the board, which is the one that is meant.
     inner.into_iter().for_each(|(ours, file)| { ids.entry(ours).or_insert(file); });
     let mut left: Vec<&Component> = there.into_values().collect();
     left.sort_by_key(|c| c.id);
-    left.into_iter().for_each(|c| r.say(c.designator.clone(), "was taken out here and is still in the KiCad file"));
+    left.into_iter().for_each(|c| r.say(told::PART.left, c.designator.clone(), "was taken out here and is still in the KiCad file"));
     shape(now, again, r);
     order(now, again, &ids, r);
     rest(was, now, again, &ids, r);
@@ -505,7 +526,7 @@ fn shape(now: &Board, again: &Board, r: &mut Report) {
     let (a, mut b) = (all(now), all(again));
     let same = a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| same_edge(x, y)).map(|i| b.swap_remove(i)).is_some());
     if !same {
-        r.say("board shape", "the outline or a cutout is another one in the KiCad file");
+        r.say(told::SHAPE, "board shape", "the outline or a cutout is another one in the KiCad file");
     }
 }
 
@@ -516,15 +537,15 @@ fn order(now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
     let mut pairs: Vec<(u32, u32)> = of(now).into_iter().filter_map(|(id, o)| Some((o, *there.get(ids.get(&id)?)?))).collect();
     pairs.sort_unstable();
     if pairs.windows(2).any(|w| w[0].0 < w[1].0 && w[0].1 >= w[1].1) {
-        r.say("polygons", "their pour order is another one in the KiCad file");
+        r.say(told::ORDER, "polygons", "their pour order is another one in the KiCad file");
     }
 }
 
 /// What a design has besides its first board and its sheets: its other boards and its settings. `again` is what the files say after the save.
 pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Report) {
     match (was.boards.len(), now.boards.len()) {
-        (1, 0) => r.say("board", "was taken out here and is still in the KiCad file"),
-        (was, now) if now > was => r.say("board", "a board that was added here is not in the KiCad files, which hold the one they had"),
+        (1, 0) => r.say(told::BOARD_LEFT, "board", "was taken out here and is still in the KiCad file"),
+        (was, now) if now > was => r.say(told::BOARD_NEW, "board", "a board that was added here is not in the KiCad files, which hold the one they had"),
         _ => {}
     }
     // What a save of our own files sets is no change to the design.
@@ -532,11 +553,6 @@ pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Rep
     let json = |p: &Project| serde_json::to_value(Project { sheets: vec![], boards: vec![], ..p.clone() }).unwrap_or_default();
     let (a, b, c) = (json(was), json(now), json(again));
     settings("project", [&a, &b, &c], &DONE, r);
-}
-
-/// What to say of a setting that is another one in the file.
-pub(super) fn unlike(changed: bool) -> &'static str {
-    if changed { "the change is not written to the KiCad files: make it in KiCad too" } else { "it was not changed here and is another one in the KiCad file: check it there" }
 }
 
 /// Name what differs in the settings of a design or a board: as it was read, as it is, and in the files.
@@ -551,7 +567,7 @@ fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Rep
     }
     let changed = fields(&bare(was), &bare(now), done);
     for name in fields(&bare(now), &bare(again), done) {
-        r.say(format!("{of} {name}"), unlike(changed.contains(&name)));
+        r.setting(format!("{of} {name}"), changed.contains(&name));
     }
 }
 
@@ -573,7 +589,7 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         all
     };
     if unions(now, &to) != unions(again, &|i| Some(*i)) {
-        r.say("unions", "which objects are in a union is not the same in KiCad's groups");
+        r.say(told::UNIONS, "unions", "which objects are in a union is not the same in KiCad's groups");
     }
     let kinds = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
         let mut all: Vec<(Id, String)> = b.keepout_kinds.iter().filter_map(|k| Some((map(&k.id)?, format!("{:?}", k.kinds)))).collect();
@@ -581,7 +597,7 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         all
     };
     if kinds(now, &to) != kinds(again, &|i| Some(*i)) {
-        r.say("keepouts", "what a keepout keeps out is not the same in the KiCad file");
+        r.say(told::KEEPOUTS, "keepouts", "what a keepout keeps out is not the same in the KiCad file");
     }
     let stripped = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
         let mut all: Vec<(Id, String)> = b.stripped.iter().filter_map(|k| Some((map(&k.id)?, format!("{:?} {:?}", k.pad, k.layers)))).collect();
@@ -589,6 +605,6 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         all
     };
     if stripped(now, &to) != stripped(again, &|i| Some(*i)) {
-        r.say("unused pads", "which pads have their unused shapes removed is not the same in the KiCad file");
+        r.say(told::UNUSED, "unused pads", "which pads have their unused shapes removed is not the same in the KiCad file");
     }
 }

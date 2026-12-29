@@ -2,6 +2,7 @@
 //! what differs of the lists `general`, `layers` and `setup`.
 
 use super::compare::Report;
+use super::told;
 use super::merge::{length, without};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use coppercraft_model::geom::Coord;
@@ -475,11 +476,11 @@ pub(super) fn astray(text: &str) -> Result<(), String> {
 pub(super) fn compare(now: &Board, again: &Board, r: &mut Report) {
     let (a, b) = (rows(&now.stack), rows(&again.stack));
     if a.copper.len() != b.copper.len() {
-        r.say("layer stack", format!("it has {} copper layers here and {} in the KiCad file", a.copper.len(), b.copper.len()));
+        r.say(told::STACK, "layer stack", format!("it has {} copper layers here and {} in the KiCad file", a.copper.len(), b.copper.len()));
         return;
     }
     let off = |a: Coord, b: Coord| (a - b).abs() > 5;
-    let mut differs = |of: String, what: Vec<&str>| if !what.is_empty() { r.say(of, format!("the KiCad file has another {}", what.join(", "))) };
+    let mut differs = |of: String, what: Vec<&str>| if !what.is_empty() { r.say(told::STACK, of, format!("the KiCad file has another {}", what.join(", "))) };
     for (x, y) in a.copper.iter().zip(&b.copper) {
         let what = [("name", !x.name.is_empty() && !canonical(&x.name) && x.name != y.name), ("thickness", off(x.thickness, y.thickness))];
         differs(format!("layer {}", x.name), what.into_iter().filter(|d| d.1).map(|d| d.0).collect());
@@ -516,18 +517,18 @@ pub(super) fn compare(now: &Board, again: &Board, r: &mut Report) {
     for (what, (x, y)) in ["surface finish", "solder mask colour", "silkscreen colour"].into_iter().zip(x.iter().zip(&y)) {
         if !x.eq_ignore_ascii_case(y) {
             let say = |t: &str| if t.is_empty() { "none".to_string() } else { t.to_string() };
-            r.say(what, format!("it is {} here and {} in the KiCad file{}", say(x), say(y), if what.ends_with("colour") && colour(x).is_none() && !x.is_empty() { format!(", which has {} only", COLOURS.join(", ")) } else { String::new() }));
+            r.say(told::STACK, what, format!("it is {} here and {} in the KiCad file{}", say(x), say(y), if what.ends_with("colour") && colour(x).is_none() && !x.is_empty() { format!(", which has {} only", COLOURS.join(", ")) } else { String::new() }));
         }
     }
     let rules = |b: &Board| b.fab.as_ref().and_then(|f| f.rules.clone());
     if rules(now) != rules(again) {
-        r.say("fab rules", "the name and the silkscreen limits of the fab's rules have no place in KiCad's files; the design rules made from them are looked at one by one");
+        r.say(told::NO_PLACE, "fab rules", "the name and the silkscreen limits of the fab's rules have no place in KiCad's files; the design rules made from them are looked at one by one");
     }
     if now.stackup != again.stackup {
-        r.say("layer stack", "the name of the stackup that was picked here has no place in KiCad's files; its layers are looked at one by one");
+        r.say(told::NO_PLACE, "layer stack", "the name of the stackup that was picked here has no place in KiCad's files; its layers are looked at one by one");
     }
     for x in a.copper.iter().filter(|l| l.kind == StackKind::Plane) {
-        r.say(format!("layer {}", x.name), "it is a plane here, and in KiCad a layer with no copper until a zone is drawn on it: draw one (Place > Polygon Pour) on its net and make it a signal layer");
+        r.say(told::PLANE, format!("layer {}", x.name), "it is a plane here, and in KiCad a layer with no copper until a zone is drawn on it: draw one (Place > Polygon Pour) on its net and make it a signal layer");
     }
 }
 
@@ -576,7 +577,7 @@ pub(super) fn kept(old: &str, new: &str, was: &Board, now: &Board, r: &mut Repor
         lost.push("thickness".into());
     }
     if !lost.is_empty() {
-        r.say("board settings", format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lost.join(", ")));
+        r.say(told::DAMAGED, "board settings", format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lost.join(", ")));
     }
     Ok(())
 }

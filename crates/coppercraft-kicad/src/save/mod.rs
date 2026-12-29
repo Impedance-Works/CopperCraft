@@ -19,6 +19,7 @@ mod settings;
 mod shift;
 mod sheet;
 mod stack;
+mod told;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ use coppercraft_model::pcb::{Board, Component};
 use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+pub use told::{Group, Unwritten, grouped};
 
 /// What a test does to a text.
 #[cfg(test)]
@@ -51,14 +53,6 @@ fn hurt(_: &str, text: String) -> String {
 thread_local! {
     /// What a test does to the text of the file with this extension after it is written and before it is checked.
     static DAMAGE: std::cell::RefCell<Option<(&'static str, Hurt)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Something of the design that is not in the KiCad files after a save.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unwritten {
-    pub file: String,
-    pub object: String,
-    pub what: String,
 }
 
 /// What a save wrote.
@@ -144,7 +138,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         kept::settings(&set.old, &set.new, &mut mine)?;
         let mut custom = Report::new(&dru);
         kept::custom(&set.old, &set.new, a, &set.renamed, &mut custom)?;
-        set.stale.iter().for_each(|(rule, what)| custom.say(format!("rule {rule}"), what.as_str()));
+        set.stale.iter().for_each(|(rule, what)| custom.say(told::STALE_RULE, format!("rule {rule}"), what.as_str()));
         for mut m in [mine, custom] {
             r.out.append(&mut m.out);
             r.warnings.append(&mut m.warnings);

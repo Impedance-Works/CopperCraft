@@ -2,7 +2,8 @@
 //! and names and numbers them anew at each read. So when a part goes or has another name, others stand
 //! for the same: what each pad has is compared, and not what its class is called.
 
-use super::compare::{Report, unlike};
+use super::compare::Report;
+use super::told;
 use coppercraft_model::pcb::{Board, Kind, PadClass, Rule};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +41,7 @@ pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut
         let mut followed = now.clone();
         followed.pad_classes.clone_from(&was.pad_classes);
         followed.follow_components(was);
-        r.say("board pad classes", unlike(others(was) != others(now) || of_pads(&pads, &followed.pad_classes, &was.rules) != ours));
+        r.setting("board pad classes", others(was) != others(now) || of_pads(&pads, &followed.pad_classes, &was.rules) != ours);
     }
     // The other rules are looked at one by one.
     let own = |b: &Board| {
@@ -53,7 +54,7 @@ pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut
     };
     let (a, b) = (own(was), own(now));
     for name in a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter(|n| a.get(*n) != b.get(*n)) {
-        r.say(format!("rule {name}"), "it is made of what the pads of parts say in the KiCad files, and they still say the same: change those pads in KiCad too");
+        r.say(told::PAD_RULE, format!("rule {name}"), "it is made of what the pads of parts say in the KiCad files, and they still say the same: change those pads in KiCad too");
     }
 }
 
