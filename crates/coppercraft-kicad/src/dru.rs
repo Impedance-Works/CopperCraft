@@ -42,27 +42,51 @@ fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Re
     if s.is_empty() || s.eq_ignore_ascii_case("all") {
         return Ok(None);
     }
-    let mut parts = vec![];
-    for atom in s.split(" and ").flat_map(|p| p.split(" And ")).flat_map(|p| p.split(" AND ")) {
-        let a = atom.trim();
-        let lower = a.to_lowercase();
-        // One name only: `InNet('A') or InNet('B')` is not one.
-        let arg = || a.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(x, _)| x.trim()).filter(|x| !x.contains("')")).map(|x| x.trim_matches('\'').to_string());
-        parts.push(match lower.as_str() {
-            l if l.starts_with("innetclass(") => format!("{who}.NetClass == {}", value(&arg().ok_or("bad InNetClass")?)?),
-            l if l.starts_with("innet(") => {
-                let net = arg().ok_or("bad InNet")?;
-                let net = names.get(&net).cloned().unwrap_or(net);
-                format!("{who}.NetName == {}", value(&net)?)
-            }
-            "isvia" => format!("{who}.Type == 'Via'"),
-            "ispad" => format!("{who}.Type == 'Pad'"),
-            "istrack" => format!("{who}.Type == 'Track'"),
-            l if l.starts_with("onlayer(") => format!("{who}.Layer == '{}'", layer_name(&arg().ok_or("bad OnLayer")?, b).ok_or_else(|| format!("layer in `{a}` has no KiCad name"))?),
-            _ => return Err(format!("scope `{a}` has no KiCad condition")),
-        });
+    let parts: Result<Vec<String>, String> = s.split(" and ").flat_map(|p| p.split(" And ")).flat_map(|p| p.split(" AND ")).map(|a| atom(a.trim(), who, b, names)).collect();
+    Ok(Some(parts?.join(" && ")))
+}
+
+/// What is inside `a`, when one pair of brackets goes round all of it.
+fn bracketed(a: &str) -> Option<&str> {
+    let inner = a.strip_prefix('(')?.strip_suffix(')')?;
+    let (mut depth, mut quoted) = (0i32, false);
+    for c in inner.chars() {
+        quoted ^= c == '\'';
+        depth += match c {
+            '(' if !quoted => 1,
+            ')' if !quoted => -1,
+            _ => 0,
+        };
+        if depth < 0 {
+            return None;
+        }
     }
-    Ok(Some(parts.join(" && ")))
+    Some(inner.trim())
+}
+
+/// One term of a scope, or a bracketed choice of terms.
+fn atom(a: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Result<String, String> {
+    if let Some(inner) = bracketed(a) {
+        let any = inner.split(" or ").flat_map(|p| p.split(" Or ")).flat_map(|p| p.split(" OR ")).map(|x| atom(x.trim(), who, b, names)).collect::<Result<Vec<_>, _>>()?;
+        return Ok(if any.len() == 1 { any.join("") } else { format!("({})", any.join(" || ")) });
+    }
+    let lower = a.to_lowercase();
+    // One name only: `InNet('A') or InNet('B')` is not one.
+    let arg = || a.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(x, _)| x.trim()).filter(|x| !x.contains("')")).map(|x| x.trim_matches('\'').to_string());
+    Ok(match lower.as_str() {
+        l if l.starts_with("innetclass(") => format!("{who}.NetClass == {}", value(&arg().ok_or("bad InNetClass")?)?),
+        l if l.starts_with("innet(") => {
+            let net = arg().ok_or("bad InNet")?;
+            let net = names.get(&net).cloned().unwrap_or(net);
+            format!("{who}.NetName == {}", value(&net)?)
+        }
+        "isvia" => format!("{who}.Type == 'Via'"),
+        "ispad" => format!("{who}.Type == 'Pad'"),
+        "istrack" | "iswire" => format!("{who}.Type == 'Track'"),
+        "inpoly" | "inpolygon" | "inanypolygon" => format!("{who}.Type == 'Zone'"),
+        l if l.starts_with("onlayer(") => format!("{who}.Layer == '{}'", layer_name(&arg().ok_or("bad OnLayer")?, b).ok_or_else(|| format!("layer in `{a}` has no KiCad name"))?),
+        _ => return Err(format!("scope `{a}` has no KiCad condition")),
+    })
 }
 
 /// Whether [`build`] can say `r` in KiCad's words.
