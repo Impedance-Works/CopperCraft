@@ -1,6 +1,6 @@
 //! Edits of a part on the board, written into its KiCad footprint.
 
-use super::board::{Grouped, Sides, duplicate_items, grouped, net_of, nodes_by_uuid, shape_key};
+use super::board::{Grouped, Sides, duplicate_items, grouped, item_group_change, net_of, nodes_by_uuid, shape_key};
 use super::item::{Log, Writer, faced, object};
 use super::merge::{identified, merge, place as place_at, points, points_but, ten, with, without};
 use crate::import::model_or_why;
@@ -211,8 +211,19 @@ pub(super) fn edit<'a, 'b>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &'b 
             continue;
         }
         match duplicate_items(&w, list, uuid, was.footprint.items.iter(), now.footprint.items.iter()) {
-            Some(items) => items.into_iter().for_each(|it| drop(plans.insert(it.node.range().start, Some((it.old, it.new))))),
-            None => list.iter().for_each(|n| drop(plans.insert(n.range().start, None))),
+            Some(items) => {
+                for it in items {
+                    plans.insert(it.node.range().start, Some((it.old, it.new)));
+                }
+            }
+            None => {
+                if let Some(object) = item_group_change(uuid, was.footprint.items.iter(), now.footprint.items.iter()) {
+                    log.refuse(uuid, object);
+                }
+                for n in list.iter() {
+                    plans.insert(n.range().start, None);
+                }
+            }
         }
     }
     for n in old.lists() {

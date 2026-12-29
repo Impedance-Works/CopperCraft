@@ -89,7 +89,7 @@ fn new_parts_with_the_ids_of_others() {
 fn objects_that_share_an_id() {
     let read = small::board();
     let track = object(&read, 6);
-    let twice = |o: &str| read.replacen(o, &format!("{o}\n\t{}", o.replace("105)", "106)").replace("(at 120 110 90)", "(at 125 110 90)")), 1);
+    let twice = |o: &str| read.replacen(o, &format!("{o}\n\t{o}"), 1);
     let nth = |p: &Project, n: u32, k: usize| p.boards[0].items.iter().enumerate().filter(|(_, i)| is(i, n)).nth(k).unwrap().0;
     for k in 0..2 {
         let two = twice(&track);

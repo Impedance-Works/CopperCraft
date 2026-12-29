@@ -36,11 +36,20 @@ pub(super) trait Writer {
 /// library keep the ids they have there, which other things on the board can have too.
 pub(super) type Own = (Option<Id>, Id);
 
+/// A change refused because more than one object has its KiCad id and shape.
+pub(super) struct Refused {
+    pub within: Option<Id>,
+    pub id: String,
+    pub object: String,
+}
+
 /// What a save did to a file, for the check that follows it.
 #[derive(Default)]
 pub(super) struct Log {
     /// The part whose items are being written.
     pub within: Option<Id>,
+    /// The changes not written because more than one object has the same KiCad id and shape.
+    pub refused: Vec<Refused>,
     /// The KiCad ids in the file.
     pub uuids: HashSet<String>,
     /// The KiCad ids that things of ours were given, where they are not those they came with.
@@ -84,6 +93,19 @@ impl Log {
         let k = self.placed.get(&(self.within, id)).map_or(0, Vec::len);
         let new = self.new_uuid(id, k);
         super::merge::identified(n, &new)
+    }
+
+    /// Note that a change to the KiCad object `id` is not written, as another has its place and shape.
+    pub fn refuse(&mut self, id: &str, object: String) {
+        let within = self.within;
+        if !self.is_refused(within, id) {
+            self.refused.push(Refused { within, id: id.to_string(), object });
+        }
+    }
+
+    /// Whether a change to `id` in `within` is not written.
+    pub fn is_refused(&self, within: Option<Id>, id: &str) -> bool {
+        self.refused.iter().any(|r| r.within == within && r.id == id)
     }
 }
 

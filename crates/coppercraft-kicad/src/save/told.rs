@@ -53,6 +53,7 @@ pub fn grouped(all: &[Unwritten]) -> Vec<Group> {
 
 pub(super) const PARTLY: &str = "Only some of an object is in the KiCad file";
 pub(super) const PIECE: &str = "A piece of an object was deleted here, and KiCad still has the whole object";
+pub(super) const REPEATED: &str = "A change to an object that shares its id and shape with another is not written to the KiCad file";
 pub(super) const NO_NET: &str = "Copper drawn in a part has no net in KiCad";
 pub(super) const DAMAGED: &str = "The save changed something in the KiCad file that you did not change";
 pub(super) const SHAPE: &str = "The board shape is not the same in the KiCad file";

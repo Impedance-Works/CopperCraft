@@ -152,6 +152,62 @@ pub(super) struct DupPart<'a, 'd> {
     pub new: Option<&'a Component>,
 }
 
+/// What of a group of objects that share one KiCad id was changed here, when their shapes cannot
+/// tell them apart. None when they are as they were read.
+fn group_change<'a, T: PartialEq>(
+    uuid: &str,
+    old: impl Iterator<Item = &'a T>,
+    new: impl Iterator<Item = &'a T>,
+    origin: impl Fn(&T) -> Option<Key>,
+    name: impl Fn(&T) -> String,
+) -> Option<String> {
+    let mut old: Vec<(Key, &'a T)> = old
+        .filter_map(|t| {
+            let k = origin(t)?;
+            if k.0 == uuid { Some((k, t)) } else { None }
+        })
+        .collect();
+    old.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut new: Vec<(Key, &'a T)> = new
+        .filter_map(|t| {
+            let k = origin(t)?;
+            if k.0 == uuid { Some((k, t)) } else { None }
+        })
+        .collect();
+    new.sort_by(|a, b| a.0.cmp(&b.0));
+    if old.len() != new.len() {
+        for (k, t) in &old {
+            if !new.iter().any(|(n, _)| n == k) {
+                return Some(name(*t));
+            }
+        }
+        for (k, t) in &new {
+            if !old.iter().any(|(n, _)| n == k) {
+                return Some(name(*t));
+            }
+        }
+        return old.first().or_else(|| new.first()).map(|(_, t)| name(*t));
+    }
+    for ((ka, a), (kb, b)) in old.iter().zip(&new) {
+        if ka != kb || *a != *b {
+            return Some(name(if ka == kb { *b } else { *a }));
+        }
+    }
+    None
+}
+
+/// What of the board items that share a KiCad id was changed here, when their shapes cannot tell
+/// them apart.
+pub(super) fn item_group_change<'a>(uuid: &str, old: impl Iterator<Item = &'a Item>, new: impl Iterator<Item = &'a Item>) -> Option<String> {
+    group_change(uuid, old, new, |i| key(&i.origin), super::compare::describe)
+}
+
+/// What of the parts that share a KiCad id was changed here, when their places and shapes cannot
+/// tell them apart.
+fn part_group_change<'a>(uuid: &str, old: impl Iterator<Item = &'a Component>, new: impl Iterator<Item = &'a Component>) -> Option<String> {
+    group_change(uuid, old, new, |c| key(&c.origin), |c| if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() })
+}
+
 /// The place a footprint node has in the file.
 fn node_placement(n: Ref) -> Option<BoardPlacement> {
     let at = n.find("at")?;
@@ -399,16 +455,45 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
         let all_items = nodes.iter().all(|n| n.head() != "footprint");
         if all_parts {
             match duplicate_parts(&s, nodes, uuid, was, now) {
-                Some(parts) => parts.into_iter().for_each(|p| drop(plans.insert(p.node.range().start, RootPlan::Part(p.old, p.new)))),
-                None => nodes.iter().for_each(|n| drop(plans.insert(n.range().start, RootPlan::Refuse))),
+                Some(parts) => {
+                    for p in parts {
+                        plans.insert(p.node.range().start, RootPlan::Part(p.old, p.new));
+                    }
+                }
+                None => {
+                    if let Some(object) = part_group_change(uuid, was.components.iter().map(|c| &**c), now.components.iter().map(|c| &**c)) {
+                        log.refuse(uuid, object);
+                    }
+                    for n in nodes.iter() {
+                        plans.insert(n.range().start, RootPlan::Refuse);
+                    }
+                }
             }
         } else if all_items {
             match duplicate_items(&w, nodes, uuid, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i)) {
-                Some(items) => items.into_iter().for_each(|it| drop(plans.insert(it.node.range().start, RootPlan::Item(it.old, it.new)))),
-                None => nodes.iter().for_each(|n| drop(plans.insert(n.range().start, RootPlan::Refuse))),
+                Some(items) => {
+                    for it in items {
+                        plans.insert(it.node.range().start, RootPlan::Item(it.old, it.new));
+                    }
+                }
+                None => {
+                    if let Some(object) = item_group_change(uuid, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i)) {
+                        log.refuse(uuid, object);
+                    }
+                    for n in nodes.iter() {
+                        plans.insert(n.range().start, RootPlan::Refuse);
+                    }
+                }
             }
         } else {
-            nodes.iter().for_each(|n| drop(plans.insert(n.range().start, RootPlan::Refuse)));
+            if let Some(object) = item_group_change(uuid, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i))
+                .or_else(|| part_group_change(uuid, was.components.iter().map(|c| &**c), now.components.iter().map(|c| &**c)))
+            {
+                log.refuse(uuid, object);
+            }
+            for n in nodes.iter() {
+                plans.insert(n.range().start, RootPlan::Refuse);
+            }
         }
     }
     let mut e = Edits::new(&doc);
