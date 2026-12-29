@@ -51,11 +51,14 @@ fn all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn move_text(p: &mut Project) {
+    let mut moved = 0;
     for item in &mut p.boards[0].items {
         if let Kind::Text(t) = &mut item.kind {
             t.at = t.at + pt(1_000_000, 0);
+            moved += 1;
         }
     }
+    assert!(moved > 0, "the small board has text to edit");
 }
 
 fn last_temp() -> PathBuf {
@@ -170,6 +173,7 @@ fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
     let path = notes.clone();
     during_save(move || std::fs::write(&path, "changed while saving").unwrap());
     let before = all(&root);
+    assert!(before.contains_key("notes.txt"), "the file to remove is there before saving");
     let store = dir.0.join("store");
     let also = [("notes.txt".to_string(), None)];
     let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
@@ -181,7 +185,14 @@ fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
     assert_eq!(after.get("notes.txt"), expected.get("notes.txt"), "the changed file to remove stays");
     assert_eq!(after, expected, "the changed file stays and nothing else is written");
     let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
-    assert_eq!(std::fs::read(backup.join("notes.txt")).unwrap().as_slice(), before["notes.txt"].as_slice());
+    assert_eq!(
+        all(&backup),
+        BTreeMap::from([
+            ("notes.txt".to_string(), before["notes.txt"].clone()),
+            ("small.kicad_pcb".to_string(), before["small.kicad_pcb"].clone()),
+        ]),
+        "the backup holds the old bytes of both edits the save had staged",
+    );
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 
