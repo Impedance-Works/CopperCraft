@@ -1,6 +1,7 @@
 //! Design rules in a form in which two can be compared, however each is written: a rule for one
 //! thing or another is a rule for each.
 
+use crate::dru::condition_name;
 use coppercraft_model::pcb::{Rule, RuleKind};
 use coppercraft_model::rules::query::{CmpOp, Literal};
 use coppercraft_model::rules::{Expr, Func, Query, parse_length};
@@ -205,7 +206,11 @@ impl Entry {
 
 fn plain(scope: &[Atom]) -> Vec<Atom> {
     let low = |s: &String| s.to_lowercase();
+    // A condition has `?` for a quote, so a name with one is the pattern it is read back as.
+    let quoted = |s: &String| s.contains(['\'', '"']);
     let mut out: Vec<Atom> = scope.iter().map(|(w, is)| (match w {
+        What::Class(s) if quoted(s) => What::ClassLike(condition_name(&low(s))),
+        What::Net(s) if quoted(s) => What::NetLike(condition_name(&low(s))),
         What::Class(s) => What::Class(low(s)),
         What::ClassLike(s) => What::ClassLike(low(s)),
         What::Net(s) => What::Net(low(s)),

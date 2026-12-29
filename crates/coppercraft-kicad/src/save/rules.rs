@@ -3,7 +3,7 @@
 
 use super::board::named;
 use super::compare::Report;
-use super::custom::{Custom, Of, written};
+use super::custom::{Custom, Of, sayable, written};
 use super::form::{Entry, Names, align, dead, distance, entries, kinds, of, unlike};
 use super::json::Json;
 use super::own::is_own;
@@ -46,6 +46,8 @@ pub(super) struct Plan<'a> {
     pub pro: Json,
     pub dru: Custom,
     pub setup: [f64; 3],
+    /// The custom rules that name a net class by a name it has no more, as they cannot hold the new one.
+    pub frozen: Vec<Of>,
 }
 
 /// The copper layers of a board, top to bottom, by KiCad's names and by ours.
@@ -83,7 +85,7 @@ pub(super) fn save(files: &Files, was: &Board, now: &Board, names: &[String]) ->
     let pro = files.pro.as_deref().unwrap_or("{}");
     let on = Ground { file: &now.file, nets: &now.nets, copper: layers.copper.clone(), setup: files.setup, blind: false };
     let dru = Custom::read(files.dru.as_deref().unwrap_or(""))?;
-    let mut p = Plan { on, nets: named(was, now, names), names: layers, here, pro: Json::new(pro)?, dru, setup: files.setup };
+    let mut p = Plan { on, nets: named(was, now, names), names: layers, here, pro: Json::new(pro)?, dru, setup: files.setup, frozen: vec![] };
     let old: HashSet<&str> = was.nets.iter().map(|n| n.name.as_str()).collect();
     p.classes(&was.classes, &now.classes, &old)?;
     if !p.names.renamed.is_empty() {
@@ -169,7 +171,7 @@ impl Plan<'_> {
                 out.drop(block, kind);
                 continue;
             }
-            if pairs.iter().any(|(f, e)| !f.same_scopes(e)) {
+            if !self.frozen.contains(&block) && pairs.iter().any(|(f, e)| !f.same_scopes(e)) {
                 let ours: Vec<Entry> = here.iter().filter(|e| rules.contains(&e.rule)).cloned().collect();
                 let new = written(&ours, &self.names, &net, out.raw(block)).ok().filter(|t| rules.len() == 1 && t.len() == 1);
                 if !new.is_some_and(|t| out.replace(block, kind, &t[0])) {
@@ -198,18 +200,20 @@ impl Plan<'_> {
             }
             i += len;
         }
+        // A rule that is not read may be the stricter one, so what is new does not decide before it.
+        let over: Vec<Of> = out.rules().into_iter().filter(|b| matches!(b, Of::File(_)) && !there.iter().any(|f| file.of(f) == Some(*b)) && out.limits(*b, kind)).collect();
         out.order(&row.iter().filter_map(|r| r.0).collect::<Vec<_>>());
         let mut next = out.rules().iter().filter_map(|r| if let Of::New(n) = r { Some(n + 1) } else { None }).max().unwrap_or(0);
         let (mut above, mut new) = (None, vec![]);
         for (block, texts) in row.into_iter().chain([(None, vec![])]) {
             new.extend(texts.into_iter().map(|t| { next += 1; (Of::New(next - 1), t) }));
             if let Some(b) = block {
-                out.add(&std::mem::take(&mut new), Some(b), above);
+                out.add(&std::mem::take(&mut new), Some(b), above, &over);
                 above = Some(b);
             }
         }
         if !new.is_empty() {
-            out.add(&new, None, above);
+            out.add(&new, None, above, &over);
         }
         out
     }
@@ -218,8 +222,12 @@ impl Plan<'_> {
 /// Name every rule and net class of `now` that the files, which were read `again`, do not say.
 pub(super) fn compare(was: &Board, now: &Board, again: &Board, renamed: &[(String, String)], r: &mut Report) {
     let ((names, here), (_, file)) = (but_own(now, renamed, &[was, now]), but_own(again, &[], &[again]));
-    for (old, new) in renamed.iter().filter(|(old, _)| now.rules.iter().any(|r| format!("{} {}", r.scope1(), r.scope2()).to_lowercase().contains(&format!("'{}'", old.to_lowercase())))) {
+    for (old, new) in renamed.iter().filter(|(_, new)| sayable(new)).filter(|(old, _)| now.rules.iter().any(|r| format!("{} {}", r.scope1(), r.scope2()).to_lowercase().contains(&format!("'{}'", old.to_lowercase())))) {
         r.warnings.push(format!("the net class {old} is now {new}: in the KiCad files its rules go with it, but here they still name {old}, so change their scopes here too"));
+    }
+    let quoted = |c: &&NetClass| c.name.contains(['\'', '"']) && !was.classes.iter().any(|w| w.name == c.name);
+    for c in now.classes.iter().filter(quoted) {
+        r.warnings.push(format!("the net class {}: KiCad's custom rules have `?` for its quote, which any other character matches too", c.name));
     }
     for (_, a, b) in kinds(&here, &file) {
         let (pairs, _) = align(a, b);

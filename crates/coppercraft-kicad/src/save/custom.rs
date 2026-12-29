@@ -2,6 +2,7 @@
 //! that are not read here keep their place and their bytes.
 
 use super::form::{Atom, Entry, Held, Names, Values, What};
+use crate::dru::condition_name;
 use crate::sexpr::{Doc, Ref, fmt_num, node};
 use crate::util::mm;
 use coppercraft_model::pcb::RuleKind;
@@ -87,13 +88,38 @@ fn only(doc: &Doc) -> Option<Ref<'_>> {
     doc.roots().find(|r| r.head() == "rule")
 }
 
-fn constraint<'a>(rule: Ref<'a>, what: &str) -> Option<Ref<'a>> {
-    rule.find_all("constraint").find(|c| c.word(0) == what)
+/// Whether a constraint called `word` is part of the limit `what`: a clearance is one for holes too.
+fn part_of(what: &str, word: &str) -> bool {
+    word == what || what == "clearance" && word == "hole_clearance"
+}
+
+/// Whether a condition can hold this name: KiCad reads `${` as a variable, and `*` as any text.
+pub(super) fn sayable(name: &str) -> bool {
+    !name.contains("${") && !name.contains('*')
+}
+
+/// The condition `text` with the net class `old` called `new`.
+fn reclassed(text: &str, old: &str, new: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, from)) = rest.split_once('\'') {
+        let Some((name, after)) = from.split_once('\'') else { break };
+        let of = before.rsplit('.').next().unwrap_or("").trim_start().to_lowercase();
+        let is = [old, &condition_name(old)].iter().any(|o| name.eq_ignore_ascii_case(o)) && ["netclass", "hasnetclass", "hasexactnetclass"].iter().any(|w| of.starts_with(w));
+        out += &format!("{before}'{}'", if is { new } else { name });
+        rest = after;
+    }
+    out + rest
+}
+
+/// Whether the condition of a rule names the net class `name`.
+pub(super) fn names_class(rule: Ref, name: &str) -> bool {
+    rule.find("condition").and_then(|c| c.children().nth(1)?.text().map(|t| reclassed(&t, name, "") != *t)).unwrap_or(false)
 }
 
 /// The test `a` of KiCad's object `who`.
 fn test(who: &str, (what, is): &Atom, net: &dyn Fn(&str) -> String) -> Result<String, String> {
-    let quoted = |s: &str| if s.contains('\'') { Err(format!("the name {s} has a quote in it, which KiCad's rules cannot hold")) } else { Ok(format!("'{s}'")) };
+    let quoted = |s: &str| if s.contains("${") { Err(format!("KiCad would take the ${{ in the name {s} for a variable")) } else { Ok(format!("'{}'", condition_name(s))) };
     let exact = |s: &str| if s.contains(['*', '?']) { Err(format!("KiCad would take the name {s} for a pattern")) } else { quoted(s) };
     let by = if *is { "==" } else { "!=" };
     Ok(match what {
@@ -148,9 +174,10 @@ pub(super) fn written(rule: &[Entry], names: &Names, net: &dyn Fn(&str) -> Strin
     let last = names.copper.len().saturating_sub(1);
     let on = |l: usize| format!("\n\t(layer \"{}\")", names.copper.get(l).map_or("", |c| &c.0));
     let severity = old.and_then(|o| { let doc = Doc::parse_many(o).ok()?; Some(format!("\n\t{}", only(&doc)?.find("severity")?.raw())) }).unwrap_or_default();
+    let holes = if what == "clearance" { format!("\n\t(constraint hole_clearance{limit})") } else { String::new() };
     let one = |layer: &str, tests: &str| {
         let condition = if tests.is_empty() { String::new() } else { format!("\n\t{}", node("condition").str(tests).to_text().trim_end()) };
-        format!("{}{layer}{severity}\n\t(constraint {what}{limit}){condition})", node("rule").str(&first.name).to_text().trim_end().trim_end_matches(')'))
+        format!("{}{layer}{severity}\n\t(constraint {what}{limit}){holes}{condition})", node("rule").str(&first.name).to_text().trim_end().trim_end_matches(')'))
     };
     // KiCad reads `||` and `&&` in one condition in an order that not all know.
     if ways.len() > 1 && ways.iter().all(|(t, l)| t.len() == 1 && l.is_empty()) {
@@ -210,8 +237,7 @@ impl Custom {
     pub fn limit(&mut self, of: Of, kind: &RuleKind, was: &Values, now: &Values) {
         let Some((what, keys)) = limits(kind) else { return };
         self.edit(of, |text, rule| {
-            let Some(c) = constraint(rule, what) else { return vec![] };
-            keys.iter().zip(WORDS).filter(|(k, _)| !k.is_empty() && !super::form::unlike(&only_key(was, k), &only_key(now, k)).is_empty()).filter_map(|(k, word)| {
+            rule.find_all("constraint").filter(|c| part_of(what, &c.word(0))).flat_map(|c| keys.iter().zip(WORDS).filter(|(k, _)| !k.is_empty() && !super::form::unlike(&only_key(was, k), &only_key(now, k)).is_empty()).filter_map(move |(k, word)| {
                 let new = said(now.get(*k)).or_else(|| (keys[1..] == ["", ""]).then(|| "0mm".into()));
                 Some(match (c.find(word), new) {
                     (Some(old), Some(new)) => (old.children().nth(1)?.range(), new),
@@ -219,14 +245,14 @@ impl Custom {
                     (None, Some(new)) => (c.range().end - 1..c.range().end - 1, format!(" ({word} {new})")),
                     (None, None) => return None,
                 })
-            }).collect()
+            })).collect()
         });
     }
 
     /// Puts another text in the place of a rule, when `kind` is all that it limits. Else it is as it was.
     pub fn replace(&mut self, of: Of, kind: &RuleKind, text: &str) -> bool {
         let Some(at) = self.at(of) else { return false };
-        let alone = Doc::parse_many(self.parts[at].text.clone()).is_ok_and(|d| only(&d).is_some_and(|r| limits(kind).is_some_and(|(what, _)| r.find_all("constraint").all(|c| c.word(0) == what))));
+        let alone = Doc::parse_many(self.parts[at].text.clone()).is_ok_and(|d| only(&d).is_some_and(|r| limits(kind).is_some_and(|(what, _)| r.find_all("constraint").all(|c| part_of(what, &c.word(0))))));
         if alone {
             self.parts[at].text = text.into();
         }
@@ -243,8 +269,8 @@ impl Custom {
         let Some((what, _)) = limits(kind) else { return };
         let Some(i) = self.at(of) else { return };
         let Ok(doc) = Doc::parse_many(self.parts[i].text.clone()) else { return };
-        if only(&doc).is_some_and(|r| r.find_all("constraint").any(|c| c.word(0) != what)) {
-            self.edit(of, |text, r| r.find_all("constraint").filter(|c| c.word(0) == what).map(|c| (led(text, c.range()), String::new())).collect());
+        if only(&doc).is_some_and(|r| r.find_all("constraint").any(|c| !part_of(what, &c.word(0)))) {
+            self.edit(of, |text, r| r.find_all("constraint").filter(|c| part_of(what, &c.word(0))).map(|c| (led(text, c.range()), String::new())).collect());
             return;
         }
         self.parts.remove(i);
@@ -261,16 +287,45 @@ impl Custom {
         self.parts[i - 1].text += &after;
     }
 
+    /// Whether a rule limits what a rule of `kind` does.
+    pub fn limits(&self, of: Of, kind: &RuleKind) -> bool {
+        let Some((what, _)) = limits(kind) else { return false };
+        self.raw(of).and_then(|t| Doc::parse_many(t).ok()).is_some_and(|d| only(&d).is_some_and(|r| r.find_all("constraint").any(|c| part_of(what, &c.word(0)))))
+    }
+
+    /// The place in front of rule `of` and of the comments that are on the lines before it.
+    fn in_front(&mut self, of: Of) -> Option<usize> {
+        let at = self.at(of)?;
+        let text = &self.parts[at.checked_sub(1)?].text;
+        let mut cut = text.len();
+        for line in text.split_inclusive('\n').rev() {
+            let comment = line.trim_start().starts_with('#');
+            if !comment && !(line.trim().is_empty() && !line.ends_with('\n')) {
+                break;
+            }
+            cut -= line.len();
+        }
+        if !text[cut..].contains('#') {
+            return Some(at);
+        }
+        let comments = self.parts[at - 1].text.split_off(cut);
+        self.parts.insert(at, Part { text: comments, rule: None });
+        Some(at)
+    }
+
     /// Puts new rules, those that decide first in front, before what decides after them: `below`, or
-    /// else in front of what is `above` them. The last rule of the file decides first.
-    pub fn add(&mut self, rules: &[(Of, String)], below: Option<Of>, above: Option<Of>) {
+    /// else in front of what is `above` them. The last rule of the file decides first, and the new
+    /// ones decide after each of those that are `over` them.
+    pub fn add(&mut self, rules: &[(Of, String)], below: Option<Of>, above: Option<Of>, over: &[Of]) {
         if self.parts.iter().all(|p| p.text.trim().is_empty()) {
             self.parts = vec![Part { text: "(version 1)\n".into(), rule: None }];
         }
         let line = if self.parts[0].text.contains("\r\n") { "\r\n" } else { "\n" };
         let new = rules.iter().rev().map(|(of, text)| (*of, text.replace('\n', line)));
-        let after = below.and_then(|b| self.at(b)).map(|i| i + 1);
-        let before = above.and_then(|a| self.at(a));
+        let top = over.iter().copied().filter_map(|o| Some((self.at(o)?, o))).min_by_key(|o| o.0).map(|o| o.1);
+        let top = top.and_then(|t| self.in_front(t));
+        let after = below.and_then(|b| self.at(b)).map(|i| i + 1).filter(|at| top.is_none_or(|t| *at <= t));
+        let before = above.and_then(|a| self.at(a)).into_iter().chain(top).min();
         match (after, before) {
             (Some(at), _) => {
                 let new: Vec<Part> = new.flat_map(|(of, text)| [Part { text: line.into(), rule: None }, Part { text, rule: Some(of) }]).collect();
@@ -296,25 +351,25 @@ impl Custom {
         at.into_iter().zip(new).for_each(|(i, p)| self.parts[i] = p);
     }
 
-    /// Calls the net class `old` by its `new` name in every condition.
-    pub fn rename(&mut self, old: &str, new: &str) {
+    /// Calls the net class `old` by its `new` name in every condition. When a condition cannot hold
+    /// that name, its text stays, and these are the rules with it.
+    pub fn rename(&mut self, old: &str, new: &str) -> Vec<Of> {
+        let mut left = vec![];
         for of in self.rules() {
+            if !sayable(new) {
+                if self.raw(of).and_then(|t| Doc::parse_many(t).ok()).is_some_and(|d| only(&d).is_some_and(|r| names_class(r, old))) {
+                    left.push(of);
+                }
+                continue;
+            }
             self.edit(of, |_, rule| {
                 let Some(c) = rule.find("condition").and_then(|c| c.children().nth(1)) else { return vec![] };
                 let text = c.text().unwrap_or_default().into_owned();
-                let mut out = String::new();
-                let mut rest = &*text;
-                while let Some((before, from)) = rest.split_once('\'') {
-                    let Some((name, after)) = from.split_once('\'') else { break };
-                    let of = before.rsplit('.').next().unwrap_or("").trim_start().to_lowercase();
-                    let is = name.eq_ignore_ascii_case(old) && ["netclass", "hasnetclass", "hasexactnetclass"].iter().any(|w| of.starts_with(w));
-                    out += &format!("{before}'{}'", if is { new } else { name });
-                    rest = after;
-                }
-                out += rest;
+                let out = reclassed(&text, old, &condition_name(new));
                 if out == text { vec![] } else { vec![(c.range(), quoted(&out))] }
             });
         }
+        left
     }
 }
 
@@ -355,17 +410,20 @@ mod tests {
         assert_eq!(after(|c| c.name(Of::File(1), "b \"2\"")), FILE.replace("rule b", "rule \"b \\\"2\\\"\""));
         assert_eq!(after(|c| c.drop(Of::File(1), &RuleKind::Clearance)), FILE.replace(" (constraint clearance (min 8mil))", ""));
         assert_eq!(after(|c| c.drop(Of::File(0), &RuleKind::Width)), format!("(version 1)\n# first{}", &FILE[FILE.find("\n\n# second").unwrap()..]));
-        assert_eq!(after(|c| c.rename("hv", "New")), FILE.replace("'HV'", "'New'"));
+        assert_eq!(after(|c| { c.rename("hv", "New"); }), FILE.replace("'HV'", "'New'"));
         let b = "(rule b (constraint clearance (min 8mil)) (constraint hole_size (min 0.3mm)))";
         let a = &FILE[FILE.find("(rule \"a\"").unwrap()..FILE.find("\n\n# second").unwrap()];
         assert_eq!(after(|c| c.order(&[Of::File(0), Of::File(1)])), FILE.replace(a, "@").replace(b, a).replace('@', b));
         assert_eq!(after(|c| c.order(&[Of::File(1), Of::File(0)])), FILE);
         let new = [(Of::New(0), "(rule 0)".to_string()), (Of::New(1), "(rule 1)".to_string())];
-        assert_eq!(after(|c| c.add(&new, Some(Of::File(1)), None)), format!("{FILE}(rule 1)\n(rule 0)\n"));
-        assert_eq!(after(|c| c.add(&new, None, Some(Of::File(1)))), FILE.replace("(rule b", "(rule 1)\n(rule 0)\n(rule b"));
-        assert_eq!(after(|c| c.add(&new, None, None)), format!("{FILE}(rule 1)\n(rule 0)\n"));
+        assert_eq!(after(|c| c.add(&new, Some(Of::File(1)), None, &[])), format!("{FILE}(rule 1)\n(rule 0)\n"));
+        assert_eq!(after(|c| c.add(&new, None, Some(Of::File(1)), &[])), FILE.replace("(rule b", "(rule 1)\n(rule 0)\n(rule b"));
+        assert_eq!(after(|c| c.add(&new, None, None, &[])), format!("{FILE}(rule 1)\n(rule 0)\n"));
+        // Under a rule that stays on top, and above the comment that is on it.
+        assert_eq!(after(|c| c.add(&new, None, None, &[Of::File(1)])), FILE.replace("# second", "(rule 1)\n(rule 0)\n# second"));
+        assert_eq!(after(|c| c.add(&new, Some(Of::File(1)), None, &[Of::File(1)])), FILE.replace("# second", "(rule 1)\n(rule 0)\n# second"));
         let mut none = Custom::default();
-        none.add(&new[..1], None, None);
+        none.add(&new[..1], None, None, &[]);
         assert_eq!(none.text(), "(version 1)\n(rule 0)\n");
     }
 
@@ -379,7 +437,7 @@ mod tests {
             r.set(key, "7.874mil");
             written(&entries([&r].into_iter(), &names), &names, &|n| format!("/{n}"), None).map(|v| v.join("\n"))
         };
-        let gap = |a: &str, b: &str| of(RuleKind::Clearance, a, b, "GAP");
+        let gap = |a: &str, b: &str| of(RuleKind::Clearance, a, b, "GAP").map(|t| t.replace("\n\t(constraint hole_clearance (min 0.2mm))", ""));
         let rule = |text: &str| Ok(format!("(rule \"r\"{text})"));
         assert_eq!(gap("All", "All"), rule("\n\t(constraint clearance (min 0.2mm))"));
         assert_eq!(gap("InNetClass('HV') and not IsVia", "InNet('A')"), rule("\n\t(constraint clearance (min 0.2mm))\n\t(condition \"A.Type != 'Via' && A.hasNetclass('HV') && B.NetName == '/A'\")").map(|t| t.replace("A.Type != 'Via' && A.hasNetclass('HV')", "A.hasNetclass('HV') && A.Type != 'Via'")));
@@ -387,7 +445,8 @@ mod tests {
         assert_eq!(gap("IsPad or IsVia", "IsPad").unwrap().matches("(rule").count(), 2);
         assert_eq!(of(RuleKind::Width, "OnLayer('Top Layer') or OnLayer('Bottom Layer')", "", "MAXLIMIT"), rule("\n\t(layer outer)\n\t(constraint track_width (max 0.2mm))"));
         assert_eq!(of(RuleKind::Width, "OnLayer('In2.Cu')", "", "MINLIMIT"), rule("\n\t(layer \"In2.Cu\")\n\t(constraint track_width (min 0.2mm))"));
-        assert!(gap("not InNetClass('HV')", "All").is_err() && gap("InNetClass('H''V')", "All").is_err() && gap("OnTopLayer", "All").is_err() && gap("InNet('A*')", "All").is_err());
+        assert!(gap("not InNetClass('HV')", "All").is_err() && gap("InNetClass('${X}')", "All").is_err() && gap("OnTopLayer", "All").is_err() && gap("InNet('A*')", "All").is_err());
+        assert_eq!(of(RuleKind::Clearance, "InNetClass('H''V')", "All", "GAP"), rule("\n\t(constraint clearance (min 0.2mm))\n\t(constraint hole_clearance (min 0.2mm))\n\t(condition \"A.hasNetclass('H?V')\")"));
         assert!(of(RuleKind::Width, "All", "", "GAP").is_err() && of(RuleKind::AcuteAngle, "All", "", "MINIMUM").is_err());
     }
 }

@@ -203,7 +203,8 @@ fn a_new_rule_is_a_custom_one() {
     assert_eq!(o.unwritten(), "");
     assert_eq!((&o.pro, &o.pcb, &o.dru.0), (&none(), &none(), &vec![]));
     let new = o.dru.1.join(" ");
-    assert!(new.contains("(rule \"vias\"") && new.contains("A.Type == 'Via' && B.NetName == '/A'") && new.contains("(min 0.5mm)"), "{new}");
+    assert!(new.contains("(rule \"vias\"") && new.contains("A.Type == 'Via' && B.NetName == '/A'"), "{new}");
+    assert!(new.contains("(constraint clearance (min 0.5mm)) (constraint hole_clearance (min 0.5mm))"), "{new}");
 }
 
 #[test]
@@ -410,4 +411,74 @@ fn a_net_with_a_slash_in_its_name() {
     }).unwrap();
     assert_eq!(o.unwritten(), "");
     assert!(o.dru.1.join(" ").contains("{slash}") && o.pro.1.join(" ").contains("{slash}"), "{:?} {:?}", o.dru, o.pro);
+}
+
+/// Gives the class `Power` another name, with the rules that name it, as the app does.
+fn renamed(b: &mut Board, new: &str) {
+    b.classes.iter_mut().find(|c| c.name == "Power").unwrap().name = new.into();
+    let quoted = format!("'{}'", new.replace('\'', "''"));
+    for r in &mut b.rules {
+        let (s, n) = (r.scope1().replace("'Power'", &quoted), r.name().replace("_Power", &format!("_{new}")));
+        r.set_scope1(&s);
+        r.set_name(&n);
+    }
+}
+
+/// What a save wrote of the custom rules, and what it said.
+fn dru_after(dru: &str, edit: &dyn Fn(&mut Board)) -> (String, Saved) {
+    let mut c = case([Some(PRO), Some(dru), Some(&four())]);
+    edit(c.board());
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    let text = std::fs::read_to_string(to.join("small.kicad_dru")).unwrap();
+    accepted(&to);
+    std::fs::remove_dir_all(&c.dir).unwrap();
+    (text, saved)
+}
+
+/// KiCad drops all custom rules when a condition cannot be read, so no such name is written in one.
+#[test]
+fn a_class_name_that_a_condition_cannot_hold() {
+    let dru = format!("{DRU}\n(rule \"area\"\n\t(condition \"A.hasNetclass('Power') && A.insideArea('x')\")\n\t(constraint clearance (min 1mm)))\n");
+    for name in ["Bob's", "a\"b"] {
+        let (text, saved) = dru_after(&dru, &|b| renamed(b, name));
+        let said = if name.contains('"') { "a?b" } else { "Bob?s" };
+        assert_eq!(text, dru.replace("'Power'", &format!("'{said}'")), "{name}");
+        assert!(saved.warnings.iter().any(|w| w.contains("`?`")), "{name}: {:?}", saved.warnings);
+        assert!(saved.unwritten.is_empty(), "{name}: {:?}", saved.unwritten);
+    }
+    for name in ["${X}", "A*"] {
+        let (text, saved) = dru_after(&dru, &|b| renamed(b, name));
+        assert_eq!(text, dru, "{name}");
+        let told: Vec<&str> = saved.unwritten.iter().filter(|u| u.what.contains("Power")).map(|u| &*u.object).collect();
+        assert_eq!(told, [format!("net class {name}"), "rule wide".into(), "rule area".into()], "{:?}", saved.unwritten);
+    }
+}
+
+/// A rule that is not read stays the one that decides: what is new goes in front of it in the file,
+/// and the comment on it stays with it.
+#[test]
+fn a_new_rule_does_not_beat_one_that_is_not_read() {
+    let area = "# the high voltage part\n(rule \"hv area\"\n\t(condition \"A.insideArea('HV')\")\n\t(constraint clearance (min 3mm)))\n";
+    for dru in [format!("(version 1)\n{area}"), format!("{DRU}\n{area}")] {
+        let (text, saved) = dru_after(&dru, &|b| above(b, RuleKind::Clearance, "vias", ["IsVia", "All"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")]));
+        let at = |w: &str| text.find(w).unwrap_or_else(|| panic!("no {w} in {text}"));
+        assert!(at("(rule \"vias\"") < at("# the high voltage part") && text.contains(area), "{text}\n{:?}", saved.unwritten);
+    }
+}
+
+/// Our export says a clearance for holes too, and both change.
+#[test]
+fn a_clearance_and_its_hole_clearance() {
+    let dru = "(version 1)\n(rule \"gap\"\n\t(condition \"A.NetClass == 'Power'\")\n\t(constraint clearance (min 0.3mm))\n\t(constraint hole_clearance (min 0.3mm)))\n";
+    let o = save_from([Some(PRO), Some(dru), Some(&four())], &|b| {
+        let r = rule(b, "gap");
+        r.set("GAP", "0.6mm");
+        r.set("GENERICCLEARANCE", "0.6mm");
+    })
+    .unwrap();
+    assert_eq!(o.unwritten(), "");
+    assert_eq!(o.dru, lines(&["(constraint clearance (min 0.3mm))", "(constraint hole_clearance (min 0.3mm)))"], &["(constraint clearance (min 0.6mm))", "(constraint hole_clearance (min 0.6mm)))"]));
+    let o = save_from([Some(PRO), Some(dru), Some(&four())], &|b| b.rules.retain(|r| r.name() != "gap")).unwrap();
+    assert_eq!((o.unwritten(), o.dru.1.len()), (String::new(), 0));
 }

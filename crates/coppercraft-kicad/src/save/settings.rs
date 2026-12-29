@@ -142,7 +142,7 @@ impl Plan<'_> {
             let to = new.iter().find(|n| set(n) == set(c)).filter(|_| !c.nets.is_empty() && alike(&new) == 1 && alike(&gone) == 1);
             if let Some(to) = to {
                 self.names.renamed.push((c.name.clone(), to.name.clone()));
-                self.dru.rename(&c.name, &to.name);
+                self.frozen.extend(self.dru.rename(&c.name, &to.name));
             }
             rename(&mut self.pro, &c.name, to.map(|t| &*t.name));
         }

@@ -2,6 +2,7 @@
 //! that it said, also where the import does not read it.
 
 use super::compare::Report;
+use super::custom::{Custom, names_class, sayable};
 use super::item::Log;
 use super::rules::Files;
 use crate::import::model_or_why;
@@ -250,13 +251,23 @@ pub(super) fn custom(old: &Files, new: &Files, was: &Board, renamed: &[(String, 
         }
         return Ok(());
     };
+    for (old, new) in renamed.iter().filter(|(_, new)| !sayable(new)) {
+        let doc = Doc::parse_many(b)?;
+        let with: Vec<String> = doc.roots().filter(|l| l.head() == "rule" && names_class(*l, old)).map(|l| l.word(0).into_owned()).collect();
+        if !with.is_empty() {
+            r.say(format!("net class {new}"), format!("KiCad's custom rules cannot hold this name, so they still name {old}, which is no class there now: give the class another name (Design > Classes), and save again"));
+        }
+        for rule in with {
+            r.say(format!("rule {rule}"), format!("its condition still names the net class {old}, as KiCad's rules cannot hold the name {new}: it matches nothing there"));
+        }
+    }
     if a == b {
         return Ok(());
     }
-    let mut a = super::custom::Custom::read(a)?;
-    renamed.iter().for_each(|(old, new)| a.rename(old, new));
+    let mut a = Custom::read(a)?;
+    renamed.iter().for_each(|(old, new)| { a.rename(old, new); });
     let a = &a.text();
-    let known: BTreeSet<&str> = super::custom::KINDS.iter().filter_map(|k| Some(super::custom::limits(k)?.0)).collect();
+    let known: BTreeSet<&str> = super::custom::KINDS.iter().filter_map(|k| Some(super::custom::limits(k)?.0)).chain(["hole_clearance"]).collect();
     let left: BTreeSet<String> = Doc::parse_many(b)?.roots().filter(|l| l.head() == "rule").map(|l| l.word(0).into_owned()).collect();
     let said = |t: &str| -> Result<Vec<String>, String> {
         let doc = Doc::parse_many(t)?;
