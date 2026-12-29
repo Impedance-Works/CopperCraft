@@ -33,10 +33,26 @@ pub fn bridged(poly: &Polygon) -> (Vec<Point>, Vec<Vec<Point>>) {
             left.push(h);
             continue;
         };
-        let at = pt((x.round() as Coord).max(mp.x), mp.y);
-        out.insert(i, [at].into_iter().chain(h[m..].iter().chain(&h[..m]).copied()).chain([mp, at]));
+        let at = pt(x, mp.y);
+        let mut bridge: Vec<Point> = [at].into_iter().chain(h[m..].iter().chain(&h[..m]).copied()).chain([mp, at]).collect();
+        let (a, next) = out.points[i];
+        let b = out.points[next].0;
+        if bridge.first() == Some(&a) {
+            bridge.remove(0);
+        }
+        if bridge.last() == Some(&b) {
+            bridge.pop();
+        }
+        bridge.dedup();
+        out.insert(i, bridge.into_iter());
     }
     (out.points(), left)
+}
+
+/// `num / den` rounded to the nearest integer, ties away from zero, as `f64::round` does.
+fn round_div(num: i128, den: i128) -> Coord {
+    let (q, r) = (num / den, num % den);
+    (if 2 * r.abs() >= den { q + r.signum() } else { q }) as Coord
 }
 
 /// A growing contour that finds the edges level with a point without looking at them all: a pour
@@ -71,21 +87,40 @@ impl Chain {
         self.bands[a.min(b)..=a.max(b)].iter_mut().for_each(|e| e.push(i));
     }
 
-    /// Where the ray to the right from `p` first crosses an edge, and which edge.
-    fn right_of(&self, p: Point) -> Option<(f64, usize)> {
-        let mut best: Option<(f64, usize)> = None;
+    /// Where the ray to the right from `p` first crosses an edge, and which edge. A horizontal
+    /// edge along the ray counts from its nearest point, so a bridge joins an earlier bridge
+    /// instead of running along it.
+    fn right_of(&self, p: Point) -> Option<(Coord, usize)> {
+        let mut best: Option<(i128, i128, usize)> = None;
         for &i in &self.bands[self.band(p.y)] {
             let (a, next) = self.points[i];
             let b = self.points[next].0;
-            if (a.y <= p.y) == (b.y <= p.y) {
-                continue;
-            }
-            let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
-            if x >= p.x as f64 && best.is_none_or(|(bx, _)| x < bx) {
-                best = Some((x, i));
+            let (num, den) = if a.y == b.y {
+                if a.y != p.y {
+                    continue;
+                }
+                let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                if hi < p.x {
+                    continue;
+                }
+                (lo.max(p.x) as i128, 1)
+            } else {
+                if (a.y <= p.y) == (b.y <= p.y) {
+                    continue;
+                }
+                let dy = b.y as i128 - a.y as i128;
+                let num = a.x as i128 * dy + (p.y as i128 - a.y as i128) * (b.x as i128 - a.x as i128);
+                let (num, den) = if dy > 0 { (num, dy) } else { (-num, -dy) };
+                if num < p.x as i128 * den {
+                    continue;
+                }
+                (num, den)
+            };
+            if best.is_none_or(|(bn, bd, _)| num * bd < bn * den) {
+                best = Some((num, den, i));
             }
         }
-        best
+        best.map(|(num, den, i)| (round_div(num, den).max(p.x), i))
     }
 
     /// Puts points in the middle of edge `i`.
@@ -102,5 +137,43 @@ impl Chain {
     fn points(self) -> Vec<Point> {
         let mut at = 0;
         self.points.iter().map(|_| { let (p, next) = self.points[at]; at = next; p }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(x: Coord, y: Coord, w: Coord, h: Coord) -> Vec<Point> {
+        vec![pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)]
+    }
+
+    fn overlap(a: [Point; 2], b: [Point; 2]) -> bool {
+        let turn = |p: Point, q: Point, r: Point| (q - p).cross(r - p);
+        if turn(a[0], a[1], b[0]) != 0 || turn(a[0], a[1], b[1]) != 0 {
+            return false;
+        }
+        let along_x = a[0].x != a[1].x;
+        let (a0, a1) = if along_x { (a[0].x.min(a[1].x), a[0].x.max(a[1].x)) } else { (a[0].y.min(a[1].y), a[0].y.max(a[1].y)) };
+        let (b0, b1) = if along_x { (b[0].x.min(b[1].x), b[0].x.max(b[1].x)) } else { (b[0].y.min(b[1].y), b[0].y.max(b[1].y)) };
+        a0.max(b0) < a1.min(b1)
+    }
+
+    #[test]
+    fn aligned_holes_join_without_overlapping_bridges() {
+        let poly = Polygon { outline: square(0, 0, 100, 100), holes: vec![square(10, 10, 20, 20), square(50, 10, 20, 20)] };
+        let (ring, left) = bridged(&poly);
+        assert!(left.is_empty());
+        assert_eq!(ring_area(&ring).abs(), 100.0 * 100.0 - 2.0 * 20.0 * 20.0);
+        let edges: Vec<_> = (0..ring.len()).map(|i| [ring[i], ring[(i + 1) % ring.len()]]).collect();
+        for i in 0..edges.len() {
+            for j in i + 1..edges.len() {
+                let (a, b) = (edges[i], edges[j]);
+                if a[0] == b[1] && a[1] == b[0] {
+                    continue;
+                }
+                assert!(!overlap(a, b), "edges {i} {a:?} and {j} {b:?} overlap");
+            }
+        }
     }
 }
