@@ -5,7 +5,7 @@ use super::dialog::{Part, Popup, Size, button, main_button};
 use super::jobs::{Job, Update, Worker};
 use super::{Shell, recovery};
 use coppercraft_model::KicadLink;
-use coppercraft_model::altium_link::base_name;
+use coppercraft_model::altium_link::{Differs, base_name, fingerprint};
 use egui::{Context, Label, Ui};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -39,12 +39,25 @@ pub struct State {
 
 type Sign = Vec<Option<(SystemTime, u64)>>;
 
+fn differences(link: &KicadLink) -> Differs {
+    let mut differs = link.differs(&link.path);
+    let settings = link.path.with_extension("ccset");
+    let now = std::fs::read(&settings).ok().map(|b| fingerprint(&b));
+    if now != link.settings {
+        let name = settings.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if !differs.changed.contains(&name) {
+            differs.changed.push(name);
+        }
+    }
+    differs
+}
+
 fn watch(link: &KicadLink, worker: &Worker<News>) {
     let dir = link.path.parent().unwrap_or(Path::new(""));
     let files: Vec<PathBuf> = link.files.keys().map(|f| {
         let p = PathBuf::from(f);
         if p.is_absolute() { p } else { dir.join(f) }
-    }).collect();
+    }).chain(std::iter::once(link.path.with_extension("ccset"))).collect();
     let look = || -> Sign { files.iter().map(|f| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect() };
     let (mut read, mut last) = (None, None);
     for _ in 0u64.. {
@@ -53,7 +66,7 @@ fn watch(link: &KicadLink, worker: &Worker<News>) {
         }
         let now = look();
         if read.as_ref() != Some(&now) && last.as_ref() == Some(&now) {
-            let differs = link.differs(&link.path);
+            let differs = differences(link);
             // One that is there and cannot be read is held by KiCad: try again.
             if look() == now {
                 if !worker.part(News { link: link.clone(), changed: differs.changed, missing: differs.missing }) {
@@ -178,7 +191,7 @@ impl Shell {
                     self.open_reporting(&path);
                 }
             }
-            Some(Act::SaveCopy) => drop(self.file_command("app.save_project_as")),
+            Some(Act::SaveCopy) => drop(self.view_cmd("app.save_copy_as")),
             Some(Act::NotNow) | None => {}
         }
     }
@@ -229,6 +242,13 @@ mod tests {
         for events in fake::click(at) {
             frame(ctx, s, events);
         }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cc-kicad-watch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
@@ -289,5 +309,56 @@ mod tests {
             assert!(text.iter().any(|t| t.0 == want), "missing {want:?} in {text:?}");
         }
         assert!(!text.iter().any(|t| t.0 == "Reload"), "{text:?}");
+    }
+
+    #[test]
+    fn a_dirty_project_is_warned_that_reload_loses_its_changes() {
+        let l = link();
+        let (ctx, mut s) = open(l.clone());
+        s.session.dirty = true;
+        s.kicad_news(news(&l, &["Demo.kicad_pcb"], &[]));
+        let text = shown(&ctx, &mut s);
+        assert!(text.iter().any(|t| t.0 == "Reload loses the changes you made here."), "{text:?}");
+    }
+
+    #[test]
+    fn a_changed_settings_file_is_told_apart() {
+        let dir = temp("settings");
+        let pro = dir.join("Demo.kicad_pro");
+        let l = KicadLink { path: pro, ..Default::default() };
+        assert!(differences(&l).is_empty());
+        let set = dir.join("Demo.ccset");
+        std::fs::write(&set, "one\n").unwrap();
+        assert_eq!(differences(&l).changed, vec!["Demo.ccset".to_string()]);
+        let mut with = l.clone();
+        with.settings = Some(fingerprint(&std::fs::read(&set).unwrap()));
+        assert!(differences(&with).is_empty(), "as it was at import");
+        std::fs::write(&set, "two\n").unwrap();
+        assert_eq!(differences(&with).changed, vec!["Demo.ccset".to_string()]);
+        std::fs::remove_file(&set).unwrap();
+        assert_eq!(differences(&with).changed, vec!["Demo.ccset".to_string()]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_a_copy_keeps_working_on_the_imported_project() {
+        let dir = temp("save-copy");
+        let mut l = link();
+        l.path = dir.join("Demo.kicad_pro");
+        let (ctx, mut s) = open(l.clone());
+        s.session.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.kicad_news(news(&l, &["Demo.kicad_pcb"], &[]));
+        let _ = super::super::dialog::take_log();
+        press(&ctx, &mut s, "Save a Copy");
+        let start = std::time::Instant::now();
+        while s.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the copy never finished");
+            ctx.run_ui(egui::RawInput::default(), |ui| s.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(s.session.path.is_none(), "Save a Copy leaves the imported project open");
+        let log = super::super::dialog::take_log();
+        assert!(log.iter().any(|l| l.contains("Save a copy of the project")), "{log:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

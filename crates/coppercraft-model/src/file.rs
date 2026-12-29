@@ -970,6 +970,11 @@ fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
+/// The file beside the `.ccprj` at `header` that keeps its KiCad originals.
+pub fn kept_kicad_path(header: &Path) -> Option<PathBuf> {
+    has_ext(header, PROJECT_EXT).then(|| header.with_extension("cckicad"))
+}
+
 /// The `.ccprj` files directly inside a folder.
 fn projects_in(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && has_ext(p, PROJECT_EXT)).collect();

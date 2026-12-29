@@ -81,6 +81,7 @@ pub const BUILT: &[&str] = &[
     "app.save_project",
     "app.save_project_as",
     "project.save_kicad",
+    "project.convert",
     "app.export.gerber_files",
     "sch.place.wire",
     "sch.place.net_label",

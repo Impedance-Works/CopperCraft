@@ -829,6 +829,31 @@ mod tests {
     }
 
     #[test]
+    fn ready_says_where_it_writes_and_whether_it_overwrites() {
+        let ctx = egui::Context::default();
+        let destination = PathBuf::from("/tmp/coppercraft-export-destination");
+        let mut copy_listing = sample();
+        copy_listing.dir = destination.clone();
+        let mut copy = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(copy_listing), show_all: false };
+        let texts = warm(&ctx, &mut copy);
+        assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("export-destination")), "the destination folder is shown: {texts:?}");
+        assert!(texts.iter().any(|t| t == "Export"), "copy keeps the Export button: {texts:?}");
+        assert!(!texts.iter().any(|t| t == "Overwrite and Export"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("overwritten")), "{texts:?}");
+        let mut list = sample();
+        list.dir = destination.clone();
+        list.files[0].replaces = true;
+        let mut replace = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(list), show_all: false };
+        let texts = warm(&ctx, &mut replace);
+        assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("export-destination")), "the destination folder is shown: {texts:?}");
+        assert!(texts.iter().any(|t| t == "1 file in this folder is overwritten."), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("Overwrites file")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Overwrite and Export"), "{texts:?}");
+    }
+
+    #[test]
     fn ready_export_button_gives_export() {
         let ctx = egui::Context::default();
         let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), show_all: false };

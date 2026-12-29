@@ -23,10 +23,15 @@ fn importer(path: &Path) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Whether `path` is a command script.
+fn is_script(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json")
+}
+
 /// Read a project, a lone document, a design of another tool or a command script into a new session.
 pub(super) fn read(path: &Path) -> Read {
     let mut s = coppercraft_engine::session();
-    if path.extension().is_some_and(|e| e == "json") {
+    if is_script(path) {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let script: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         s.run_script(&script).map_err(|e| e.to_string())?;
@@ -89,13 +94,23 @@ impl Shell {
         match read {
             Ok((s, said)) => {
                 self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
-                if super::convert::from_session(&self.session).is_some() {
-                    self.convert.source = Some(super::convert::folder_of(path));
-                }
+                self.remember_convert_source(path);
                 self.transfer_warnings("Imported", importer(path).map_or("Import Altium Project", |(_, title)| title), &said);
             }
             Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
         }
+    }
+
+    /// Remember the folder Convert starts from: a script names none, so use the folder it imported.
+    fn remember_convert_source(&mut self, path: &Path) {
+        if super::convert::from_session(&self.session).is_none() {
+            return;
+        }
+        self.convert.source = Some(if is_script(path) {
+            super::convert::source_folder(&self.session).unwrap_or_else(|| super::convert::folder_of(path))
+        } else {
+            super::convert::folder_of(path)
+        });
     }
 
     /// Show the project read from `path`, or say why it could not be read.
@@ -104,9 +119,7 @@ impl Shell {
         match read {
             Ok((s, opened)) => {
                 self.replace_project_session(s);
-                if super::convert::from_session(&self.session).is_some() {
-                    self.convert.source = Some(super::convert::folder_of(path));
-                }
+                self.remember_convert_source(path);
                 // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
                 // A script that leaves parts open in the part editor names them too.
@@ -152,6 +165,23 @@ mod tests {
         let path = dir.join(format!("{name}.json"));
         std::fs::write(&path, json!([{"command": "project.new", "params": crate::shell::prefs::new_project(name)}, {"command": "sch.sheet.add", "params": {"name": "Main"}}]).to_string()).unwrap();
         path
+    }
+
+    /// A KiCad 10 project called `name` in `dir`, with board text so an import has a KiCad origin.
+    fn kicad_project(dir: &Path, name: &str) -> PathBuf {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.place.text", json!({"board": 0, "at": ["5mm", "5mm"], "text": "Rev 1"})).unwrap();
+        s.run("export.kicad", json!({"dir": dir, "name": name})).unwrap();
+        for (end, version) in [("kicad_pcb", "20260206"), ("kicad_sch", "20260306")] {
+            let file = dir.join(format!("{name}.{end}"));
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let at = text.find("(version ").expect("a version") + 9;
+                std::fs::write(&file, format!("{}{version}{}", &text[..at], &text[at + 8..])).unwrap();
+            }
+        }
+        dir.join(format!("{name}.kicad_pro"))
     }
 
     /// Draw frames until nothing is being opened.
@@ -220,6 +250,30 @@ mod tests {
         assert_eq!((shell.session.project.name.as_str(), shell.session.project.boards.len()), ("Thing", 1));
         assert!(shell.messages.last().is_some_and(|m| m.starts_with("Imported with")));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_script_importing_kicad_in_another_folder_uses_that_folder_to_convert() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let root = std::env::temp_dir().join(format!("cc-project-open-script-kicad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let kicad = root.join("kicad");
+        let scripts = root.join("scripts");
+        std::fs::create_dir_all(&kicad).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        assert_ne!(kicad, scripts, "the KiCad project is in its own folder");
+        let pro = kicad_project(&kicad, "Thing");
+        assert!(pro.is_file(), "the fixture has a .kicad_pro");
+        let script = scripts.join("import.json");
+        std::fs::write(&script, json!([{"command": "project.import_kicad", "params": {"path": pro.to_string_lossy().into_owned()}}]).to_string()).unwrap();
+        shell.open_reporting(&script);
+        finish(&ctx, &mut shell);
+        assert_eq!((shell.session.project.name.as_str(), shell.session.project.boards.len()), ("Thing", 1), "the script imported: {:?}", shell.messages.last());
+        assert!(shell.session.came_from_kicad(), "the imported board has KiCad origins");
+        let source = shell.convert.source.as_deref().expect("Convert remembers the imported folder");
+        assert_eq!(source.canonicalize().unwrap(), kicad.canonicalize().unwrap());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

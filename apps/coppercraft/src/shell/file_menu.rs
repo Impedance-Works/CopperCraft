@@ -223,6 +223,7 @@ impl Shell {
                 }
             }
             "project.save_kicad" => self.save_kicad_files(|_, _| {}),
+            "project.convert" => self.convert_command(),
             "app.close" | "app.close_project" => self.guard(After::Close),
             "app.recent_projects.clear_recent_projects" => {
                 self.home.clear_recent();

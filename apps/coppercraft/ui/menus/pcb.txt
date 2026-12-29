@@ -33,6 +33,7 @@ File
   Save Project                                  app.save_project
   Save Project As...                            app.save_project_as
   Save to KiCad Files                           project.save_kicad
+  Convert to CopperCraft...                     project.convert
   Import
     Altium Project...                           app.import.altium
     Altium Library...                           app.import.altium_library

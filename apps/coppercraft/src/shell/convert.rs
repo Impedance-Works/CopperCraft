@@ -52,9 +52,9 @@ pub fn folder_of(path: &Path) -> PathBuf {
     path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
 }
 
-/// Where the original files of an Altium import are.
+/// Where the original files of an imported project are.
 pub fn source_folder(s: &Session) -> Option<PathBuf> {
-    s.project.altium.as_ref().map(|l| folder_of(&l.path))
+    s.project.altium.as_ref().map(|l| folder_of(&l.path)).or_else(|| s.project.kicad.as_ref().map(|l| folder_of(&l.path)))
 }
 
 /// The default new folder: the original folder's name with `-coppercraft` beside it.
@@ -120,8 +120,8 @@ impl Window {
         if act.is_some() {
             return act;
         }
-        if shown.enter {
-            return Some(if can { Act::Convert } else { Act::Close });
+        if shown.enter && can {
+            return Some(Act::Convert);
         }
         shown.close.then_some(Act::Close)
     }
@@ -290,16 +290,30 @@ fn new_rows(s: &Session, folder: &Path) -> Vec<Entry> {
     let header = coppercraft_model::file::destination(&s.project, folder)
         .unwrap_or_else(|_| folder.join(format!("{}.ccprj", s.project.name)));
     let names = coppercraft_model::file::doc_names(&s.project, Some(&header));
+    let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut rows = vec![Entry { name: names.project.clone(), note: String::new() }];
     rows.extend(names.sheets.iter().map(|n| Entry { name: n.clone(), note: String::new() }));
     rows.extend(names.boards.iter().map(|n| Entry { name: n.clone(), note: String::new() }));
     let lib = header.with_extension(coppercraft_parts::cclib::EXT);
-    let lib_name = lib.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Ok(Some((parts, _))) = s.project_lib_parts(&lib) {
-        let n = parts.len();
-        if n > 0 {
-            rows.push(Entry { name: lib_name, note: format!("{n} part{}", if n == 1 { "" } else { "s" }) });
-        }
+    if let Ok(Some(lib)) = s.project_lib(&lib) {
+        let n = lib.contents.parts.len();
+        let note = match n {
+            0 => "Footprints".into(),
+            1 => "1 part".into(),
+            n => format!("{n} parts"),
+        };
+        rows.push(Entry { name: file_name(&lib.path), note });
+    }
+    if let Some(link) = &s.project.kicad
+        && link.there()
+        && link.differs(&link.path).is_empty()
+        && let Some(path) = coppercraft_model::file::kept_kicad_path(&header)
+    {
+        rows.push(Entry { name: file_name(&path), note: "KiCad originals".into() });
+    }
+    if !s.project.change_orders.is_empty() {
+        let path = coppercraft_model::change_order::path_of(&header);
+        rows.push(Entry { name: file_name(&path), note: "Change orders".into() });
     }
     rows
 }
@@ -337,22 +351,33 @@ pub struct State {
 }
 
 impl Shell {
-    /// Whether the Projects panel offers to convert. Saving into KiCad files does not exist yet, so
-    /// the strip waits until it does.
+    /// Whether the Projects panel offers to convert an imported project that has no `.ccprj` yet.
     pub(in crate::shell) fn offered(&self) -> bool {
-        false
+        from_session(&self.session).is_some() && !has_project_file(&self.session)
     }
 
-    /// Open the Convert to CopperCraft window for an imported project.
+    /// Open the Convert to CopperCraft window for an imported project, or say why not.
     pub(super) fn convert_open(&mut self) {
-        let Some(from) = from_session(&self.session) else { return };
+        let Some(from) = from_session(&self.session) else {
+            self.messages.push("Convert to CopperCraft needs a project imported from KiCad or Altium. Open an imported project first.".into());
+            return;
+        };
         if has_project_file(&self.session) {
+            self.messages.push("This project already has a CopperCraft project file, so there is nothing to convert.".into());
             return;
         }
         let source = self.convert.source.clone().or_else(|| source_folder(&self.session));
-        let Some(source) = source else { return };
+        let Some(source) = source else {
+            self.messages.push("Convert to CopperCraft could not find the imported project's files. Open the imported project from its folder again, then try again.".into());
+            return;
+        };
         let folder = default_folder(&source);
         self.convert.window = Some(Window::open(&self.session, from, &source, folder));
+    }
+
+    /// File > Convert to CopperCraft...: open the window for an eligible imported project, or say why not.
+    pub(super) fn convert_command(&mut self) {
+        self.convert_open();
     }
 
     pub(super) fn convert_window(&mut self, ctx: &egui::Context) {
@@ -437,7 +462,7 @@ impl Shell {
 mod tests {
     use super::*;
     use super::super::popout::fake;
-    use egui::{Event, Modifiers, Pos2, Rect, vec2};
+    use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cc-convert-{name}-{}", std::process::id()));
@@ -463,6 +488,35 @@ mod tests {
             ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    /// A KiCad 10 project called `name` in `dir`, with board text so an import has a KiCad origin.
+    fn kicad_project(dir: &Path, name: &str) -> PathBuf {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.place.text", json!({"board": 0, "at": ["5mm", "5mm"], "text": "Rev 1"})).unwrap();
+        s.run("export.kicad", json!({"dir": dir, "name": name})).unwrap();
+        for (end, version) in [("kicad_pcb", "20260206"), ("kicad_sch", "20260306")] {
+            let file = dir.join(format!("{name}.{end}"));
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let at = text.find("(version ").expect("a version") + 9;
+                std::fs::write(&file, format!("{}{version}{}", &text[..at], &text[at + 8..])).unwrap();
+            }
+        }
+        dir.join(format!("{name}.kicad_pro"))
+    }
+
+    /// Import the KiCad project at `pro` from `script` and return where Convert starts.
+    fn converted_from_script(script: &Path, pro: &Path) -> PathBuf {
+        std::fs::write(script, json!([{"command": "project.import_kicad", "params": {"path": pro.to_string_lossy().into_owned()}}]).to_string()).unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.open_reporting(script);
+        finish(&ctx, &mut shell);
+        assert_eq!((shell.session.project.name.as_str(), shell.session.project.boards.len()), ("Thing", 1), "the script imported: {:?}", shell.messages.last());
+        assert!(shell.session.came_from_kicad(), "the imported board has KiCad origins");
+        shell.convert.source.expect("Convert remembers a source folder")
     }
 
     fn frame(ctx: &egui::Context, w: &Window, events: Vec<Event>) -> (Option<Act>, Vec<(String, Rect)>) {
@@ -525,6 +579,8 @@ mod tests {
             got = act.or(got);
         }
         assert_eq!(got, None, "a disabled Convert does nothing");
+        let enter = vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        assert_eq!(frame(&ctx, &w, enter).0, None, "Enter does not close the window while Convert is off");
         std::fs::remove_dir_all(&src).ok();
         std::fs::remove_dir_all(&target).ok();
     }
@@ -535,6 +591,13 @@ mod tests {
         std::fs::write(dir.join("Demo.kicad_pro"), "x").unwrap();
         let s = small("Demo");
         let w = Window::open(&s, From::KiCad, &dir, default_folder(&dir));
+        let source = dir.file_name().expect("the temp folder has a name").to_string_lossy().into_owned();
+        let expected = dir.parent().expect("the temp folder has a parent").join(format!("{source}-coppercraft"));
+        assert_eq!(expected.parent(), dir.parent(), "the new folder is beside the source");
+        assert_eq!(w.folder, expected, "the default folder is the sibling named after the source");
+        let expected_text = expected.display().to_string();
+        let tail: String = expected_text.chars().rev().take(36).collect::<Vec<_>>().into_iter().rev().collect();
+        let expected_name = expected.file_name().expect("the new folder has a name").to_string_lossy().into_owned();
         let ctx = egui::Context::default();
         let texts = warm(&ctx, &w);
         for want in [
@@ -547,6 +610,7 @@ mod tests {
             "Convert",
             "Cancel",
             "New project in",
+            "Change...",
             "Files made for git",
             "One line for each object, so two people can work on one design and merge.",
             "Everything CopperCraft can store is kept",
@@ -557,6 +621,10 @@ mod tests {
         ] {
             assert!(texts.iter().any(|t| t.0 == want), "missing {want:?} in {texts:?}");
         }
+        assert!(
+            texts.iter().any(|t| t.0 == expected_text || t.0.ends_with(tail.as_str()) || t.0.ends_with(expected_name.as_str())),
+            "the destination folder is shown: {texts:?}"
+        );
         let at = texts.iter().find(|t| t.0 == "Convert").expect("the Convert button").1.center();
         let mut got = None;
         for events in fake::click(at) {
@@ -564,6 +632,8 @@ mod tests {
             got = act.or(got);
         }
         assert_eq!(got, Some(Act::Convert));
+        assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pro")).unwrap(), "x", "the source is unchanged");
+        assert!(!expected.exists(), "opening the window creates no folder beside the source");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -600,6 +670,48 @@ mod tests {
     }
 
     #[test]
+    fn convert_preview_lists_exactly_the_project_files_it_writes() {
+        let root = temp("preview-files");
+        let kicad = root.join("design");
+        std::fs::create_dir_all(&kicad).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        let snapshot = |dir: &Path| -> Vec<(String, Vec<u8>)> {
+            let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap()))
+                .collect();
+            files.sort();
+            files
+        };
+        let before = snapshot(&kicad);
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("project.import_kicad", json!({"path": pro.to_string_lossy().into_owned()})).unwrap();
+        assert!(shell.session.came_from_kicad());
+        shell.convert_open();
+        let win = shell.convert.window.as_ref().expect("the Convert window opens");
+        let preview: BTreeSet<String> = win.right.iter().map(|e| e.name.clone()).collect();
+        assert!(preview.contains("Thing.cckicad"), "the preview lists the KiCad files Save As keeps: {preview:?}");
+        assert!(!preview.iter().any(|n| n.ends_with(".cclib")), "no library is promised when the design has no parts: {preview:?}");
+        let new = win.folder.clone();
+        shell.convert_act(Act::Convert);
+        finish(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "the window closed: {:?}", shell.convert.window.as_ref().map(|w| w.error.clone()));
+        let actual: BTreeSet<String> = std::fs::read_dir(&new)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with(".git"))
+            .collect();
+        assert_eq!(actual, preview, "the preview lists exactly the files Convert writes");
+        assert_eq!(snapshot(&kicad), before, "Convert leaves the KiCad source bytes alone");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_failed_convert_stays_open_with_its_reason() {
         let root = temp("failed");
         let src = root.join("Demo");
@@ -623,36 +735,45 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    fn strip_frame(ctx: &egui::Context, hidden: &mut bool, events: Vec<Event>) -> (bool, Vec<(String, Rect)>) {
+    fn strip_frame(ctx: &egui::Context, from: From, hidden: &mut bool, events: Vec<Event>) -> (bool, Vec<(String, Rect)>) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 200.0))), events, ..Default::default() };
         let mut clicked = false;
-        let mut out = ctx.run_ui(input, |ui| clicked = offer(ui, From::KiCad, hidden));
+        let mut out = ctx.run_ui(input, |ui| clicked = offer(ui, from, hidden));
         out.textures_delta.clear();
         let texts = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
         (clicked, texts)
+    }
+
+    fn hide_strip(ctx: &egui::Context, from: From, hidden: &mut bool) {
+        strip_frame(ctx, from, hidden, vec![]);
+        let (_, texts) = strip_frame(ctx, from, hidden, vec![]);
+        let cross = texts.iter().find(|t| t.0 == "\u{d7}").expect("the hide cross").1.center();
+        for events in fake::click(cross) {
+            strip_frame(ctx, from, hidden, events);
+        }
     }
 
     #[test]
     fn the_strip_offers_to_convert_and_can_be_hidden() {
         let ctx = egui::Context::default();
         let mut hidden = false;
-        strip_frame(&ctx, &mut hidden, vec![]);
-        let (_, texts) = strip_frame(&ctx, &mut hidden, vec![]);
+        strip_frame(&ctx, From::KiCad, &mut hidden, vec![]);
+        let (_, texts) = strip_frame(&ctx, From::KiCad, &mut hidden, vec![]);
         assert!(texts.iter().any(|t| t.0 == "This project is saved as KiCad files."), "{texts:?}");
         let link = texts.iter().find(|t| t.0 == "Convert to CopperCraft").expect("the Convert link").1.center();
         let mut clicked = false;
         for events in fake::click(link) {
-            let (got, _) = strip_frame(&ctx, &mut hidden, events);
+            let (got, _) = strip_frame(&ctx, From::KiCad, &mut hidden, events);
             clicked |= got;
         }
         assert!(clicked, "the link clicks");
         assert!(!hidden);
         let cross = texts.iter().find(|t| t.0 == "\u{d7}").expect("the hide cross").1.center();
         for events in fake::click(cross) {
-            strip_frame(&ctx, &mut hidden, events);
+            strip_frame(&ctx, From::KiCad, &mut hidden, events);
         }
         assert!(hidden, "the cross hides it");
-        let (_, texts) = strip_frame(&ctx, &mut hidden, vec![]);
+        let (_, texts) = strip_frame(&ctx, From::KiCad, &mut hidden, vec![]);
         assert!(!texts.iter().any(|t| t.0 == "Convert to CopperCraft"));
         let shell = Shell::new(&ctx, None);
         assert!(!shell.offered());
@@ -670,5 +791,249 @@ mod tests {
         let (act, _) = frame(&ctx, &w, events);
         assert_eq!(act, Some(Act::Close));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cancel_closes_the_convert_window() {
+        let dir = temp("cancel");
+        std::fs::write(dir.join("Demo.kicad_pro"), "x").unwrap();
+        let s = small("Demo");
+        let w = Window::open(&s, From::KiCad, &dir, default_folder(&dir));
+        let ctx = egui::Context::default();
+        let texts = warm(&ctx, &w);
+        let at = texts.iter().find(|t| t.0 == "Cancel").expect("the Cancel button").1.center();
+        let mut got = None;
+        for events in fake::click(at) {
+            let (act, _) = frame(&ctx, &w, events);
+            got = act.or(got);
+        }
+        assert_eq!(got, Some(Act::Close));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_imported_project_without_a_ccprj_is_offered_convert() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        assert!(!shell.offered(), "a project made here has nothing to convert");
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        assert!(shell.offered(), "an imported project offers to convert");
+        shell.session.path = Some(PathBuf::from("/tmp/Demo.ccprj"));
+        assert!(!shell.offered(), "a saved CopperCraft project has nothing to convert");
+    }
+
+    #[test]
+    fn script_convert_source_stays_in_its_sibling_project_folder() {
+        let root = temp("source-sibling");
+        let kicad = root.join("design");
+        let scripts = root.join("design-tools");
+        std::fs::create_dir_all(&kicad).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        let source = converted_from_script(&scripts.join("import.json"), &pro);
+        assert_eq!(source.canonicalize().unwrap(), kicad.canonicalize().unwrap());
+        assert_ne!(source.canonicalize().unwrap(), scripts.canonicalize().unwrap(), "not the script's sibling folder");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn script_convert_source_uses_the_nested_imported_folder() {
+        let root = temp("source-nested-project");
+        let kicad = root.join("work").join("design").join("kicad");
+        std::fs::create_dir_all(&kicad).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        let script = root.join("work").join("import.json");
+        let source = converted_from_script(&script, &pro);
+        assert_eq!(source.canonicalize().unwrap(), kicad.canonicalize().unwrap());
+        assert_ne!(source.canonicalize().unwrap(), script.parent().unwrap().canonicalize().unwrap(), "not the script's folder");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn script_convert_source_widens_from_a_nested_script_to_the_imported_folder() {
+        let root = temp("source-nested-script");
+        let kicad = root.join("design");
+        let scripts = kicad.join("tools").join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        let source = converted_from_script(&scripts.join("import.json"), &pro);
+        assert_eq!(source.canonicalize().unwrap(), kicad.canonicalize().unwrap());
+        assert_ne!(source.canonicalize().unwrap(), scripts.canonicalize().unwrap(), "not the script's nested folder");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn convert_in_the_file_menu_works_after_the_offer_is_hidden_and_keeps_the_originals() {
+        let root = temp("menu-altium");
+        let src = root.join("Demo");
+        std::fs::create_dir_all(&src).unwrap();
+        let files = ["Demo.PrjPcb", "Main.SchDoc", "Board.PcbDoc"];
+        for f in files {
+            std::fs::write(src.join(f), format!("original {f}")).unwrap();
+        }
+        let before: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(src.join(f)).unwrap()).collect();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: src.join("Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        shell.rebuild_docs();
+        for menus in [&shell.ui.sch_menus, &shell.ui.pcb_menus] {
+            let path = super::super::guide::menu_path(menus, "project.convert").expect("Convert is in the File menu");
+            assert_eq!(path.iter().map(String::as_str).collect::<Vec<_>>(), ["File", "Convert to CopperCraft"]);
+        }
+        hide_strip(&ctx, From::Altium, &mut shell.convert.hidden);
+        assert!(shell.convert.hidden, "the strip is dismissed");
+        assert!(shell.offered(), "dismissing the strip keeps the project eligible");
+        for menus in [&shell.ui.sch_menus, &shell.ui.pcb_menus] {
+            let path = super::super::guide::menu_path(menus, "project.convert").expect("Convert stays in the File menu");
+            assert_eq!(path.iter().map(String::as_str).collect::<Vec<_>>(), ["File", "Convert to CopperCraft"]);
+        }
+        shell.dispatch("project.convert");
+        let win = shell.convert.window.as_ref().expect("File > Convert opens the window after dismissal");
+        assert_eq!(win.from, From::Altium);
+        assert_eq!(win.folder, default_folder(&src));
+        for (f, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(src.join(f)).unwrap(), old, "{f} is untouched when Convert opens");
+        }
+        shell.convert_act(Act::Convert);
+        finish(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "the window closed: {:?}", shell.convert.window.as_ref().map(|w| w.error.clone()));
+        let expected = root.join("Demo-coppercraft").join("Demo.ccprj");
+        assert!(expected.is_file(), "the new project was written");
+        assert_eq!(shell.session.path.as_deref(), Some(expected.as_path()), "the new project is open");
+        for (f, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(src.join(f)).unwrap(), old, "{f} is untouched after Convert");
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn convert_in_the_file_menu_reaches_a_kicad_project_after_dismissal_without_writing() {
+        let root = temp("menu-kicad");
+        let kicad = root.join("design");
+        std::fs::create_dir_all(&kicad).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        assert!(pro.is_file(), "the fixture has a project file");
+        let files: Vec<PathBuf> = ["Thing.kicad_pro", "Thing.kicad_sch", "Thing.kicad_pcb"].into_iter().map(|f| kicad.join(f)).filter(|p| p.is_file()).collect();
+        let before: Vec<Vec<u8>> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("project.import_kicad", json!({"path": pro.to_string_lossy().into_owned()})).unwrap();
+        assert!(shell.session.came_from_kicad());
+        assert!(shell.offered());
+        hide_strip(&ctx, From::KiCad, &mut shell.convert.hidden);
+        assert!(shell.convert.hidden, "the strip is dismissed");
+        assert!(shell.offered(), "dismissing the strip keeps the KiCad project eligible");
+        shell.dispatch("project.convert");
+        let win = shell.convert.window.as_ref().expect("File > Convert opens the window after dismissal");
+        assert_eq!(win.from, From::KiCad);
+        for (p, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(p).unwrap(), old, "{} is untouched", p.display());
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn convert_in_the_file_menu_explains_when_there_is_nothing_to_convert() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.dispatch("project.convert");
+        assert!(shell.convert.window.is_none());
+        let said: Vec<&str> = shell.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert!(said.iter().any(|m| m.contains("imported from KiCad or Altium")), "{said:?}");
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        shell.session.path = Some(PathBuf::from("/tmp/Demo.ccprj"));
+        let before = shell.messages.len();
+        shell.dispatch("project.convert");
+        assert!(shell.convert.window.is_none());
+        let new: Vec<&str> = shell.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
+        assert!(new.iter().any(|m| m.contains("already has a CopperCraft project file")), "{new:?}");
+    }
+
+    #[test]
+    fn hiding_the_convert_offer_is_only_for_that_project() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        hide_strip(&ctx, From::Altium, &mut shell.convert.hidden);
+        assert!(shell.convert.hidden, "the offer is hidden for this project");
+        let mut next = small("Next");
+        next.project.sheets[0].imported = 1;
+        next.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Next.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(next);
+        assert!(!shell.convert.hidden, "opening another imported project offers Convert again");
+        assert!(shell.offered());
+    }
+
+    #[test]
+    fn missing_source_after_opening_reports_it_without_writing_beside_the_script() {
+        let root = temp("source-missing");
+        let kicad = root.join("design");
+        let scripts = root.join("scripts");
+        std::fs::create_dir_all(&kicad).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        let script = scripts.join("import.json");
+        std::fs::write(&script, json!([{"command": "project.import_kicad", "params": {"path": pro.to_string_lossy().into_owned()}}]).to_string()).unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.open_reporting(&script);
+        finish(&ctx, &mut shell);
+        assert!(shell.session.came_from_kicad(), "the imported board has KiCad origins");
+        let source = shell.convert.source.clone().expect("Convert remembers the imported folder");
+        assert_eq!(source.canonicalize().unwrap(), kicad.canonicalize().unwrap(), "the source is the imported folder, not the script's");
+        std::fs::remove_dir_all(&kicad).unwrap();
+        assert!(!source.exists(), "the source folder is gone after opening");
+        shell.convert_open();
+        let win = shell.convert.window.as_ref().expect("the window opens for the imported project");
+        assert_eq!(win.folder, source.parent().unwrap().join("design-coppercraft"), "the new folder stays beside the imported folder");
+        assert!(!win.right.iter().any(|e| e.name.ends_with(".cckicad")), "the preview lists no kept KiCad file when the source is gone: {:?}", win.right.iter().map(|e| &e.name).collect::<Vec<_>>());
+        shell.convert_act(Act::Convert);
+        finish(&ctx, &mut shell);
+        let said: Vec<&str> = shell.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert!(
+            said.iter().any(|m| m.contains("the KiCad files were not kept") && m.contains("Thing.kicad_pcb") && m.contains("not there any more")),
+            "the missing source is reported: {said:?}"
+        );
+        assert_eq!(std::fs::read_dir(&scripts).unwrap().count(), 1, "nothing is written beside the script");
+        assert!(!scripts.join("Thing-coppercraft").exists(), "the script folder is not the fallback location");
+        let new = source.parent().unwrap().join("design-coppercraft");
+        assert!(new.join("Thing.ccprj").is_file(), "the new project was written beside the missing source");
+        assert!(!new.join("Thing.cckicad").exists(), "no kept KiCad file was written when the source is gone");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn unresolved_source_reports_the_fix_without_writing_or_changing_the_project() {
+        for (file, from) in [("Demo.kicad_sch", From::KiCad), ("Demo.SchDoc", From::Altium)] {
+            let root = temp(&format!("unresolved-{}", from.name().to_lowercase()));
+            let ctx = egui::Context::default();
+            let mut shell = Shell::new(&ctx, None);
+            let mut s = small("Demo");
+            s.project.sheets[0].items[0].origin = Some(coppercraft_model::Origin { file: file.into(), stream: String::new(), index: 0 });
+            shell.replace_project_session(s);
+            shell.session.altium_originals = Some(root.clone());
+            assert_eq!(super::from_session(&shell.session), Some(from));
+            assert!(shell.offered(), "the imported project offers Convert");
+            let (dirty, edits, path) = (shell.session.dirty, shell.session.edits, shell.session.path.clone());
+            shell.convert_open();
+            assert!(shell.convert.window.is_none(), "there is no source folder to show");
+            let said: Vec<&str> = shell.messages.items.iter().map(|m| m.text.as_str()).collect();
+            assert!(said.iter().any(|m| m.contains("could not find the imported project's files") && m.contains("Open the imported project from its folder again")), "the fix is in Messages: {said:?}");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing is written");
+            assert_eq!((shell.session.dirty, shell.session.edits, shell.session.path.clone()), (dirty, edits, path));
+            std::fs::remove_dir_all(&root).ok();
+        }
     }
 }

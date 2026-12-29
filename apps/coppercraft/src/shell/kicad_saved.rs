@@ -18,6 +18,7 @@ pub struct Card {
     written: Vec<String>,
     settings: Vec<String>,
     unwritten: Vec<(String, usize)>,
+    warnings: Vec<String>,
     backup: Option<String>,
     /// When the time was last looked at, and how long is left before it goes by itself.
     since: Option<f64>,
@@ -35,6 +36,7 @@ impl Card {
             written: strings("written"),
             settings: strings("settings"),
             unwritten,
+            warnings: strings("warnings"),
             backup: v["backup"].as_str().map(String::from),
             since: None,
             left: STAYS,
@@ -43,7 +45,7 @@ impl Card {
 
     /// Whether it should go now; being hovered holds its time.
     fn gone(&mut self, now: f64, hovered: bool) -> bool {
-        if !self.unwritten.is_empty() {
+        if !self.unwritten.is_empty() || !self.warnings.is_empty() {
             return false;
         }
         let since = self.since.replace(now).unwrap_or(now);
@@ -116,6 +118,13 @@ fn draw(ui: &mut Ui, card: &Card) -> Option<Act> {
             ui.add(egui::Label::new(RichText::new("No file needed a change.").size(t.font_label).color(t.text)).selectable(false).wrap());
         } else {
             files(ui, &card.written);
+        }
+        if !card.warnings.is_empty() {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new("Warnings").font(super::eco::view::bold(ui, t.font_label)).color(t.warning)).selectable(false));
+            for warning in &card.warnings {
+                ui.add(egui::Label::new(RichText::new(warning.as_str()).size(t.font_small).color(t.text)).selectable(false).wrap());
+            }
         }
         if !card.settings.is_empty() {
             ui.add_space(4.0);
@@ -260,7 +269,34 @@ mod tests {
 
         let card = Card::from_answer("small", &json!({}));
         assert_eq!(card.name, "small");
-        assert!(card.written.is_empty() && card.settings.is_empty() && card.unwritten.is_empty() && card.backup.is_none());
+        assert!(card.written.is_empty() && card.settings.is_empty() && card.unwritten.is_empty() && card.warnings.is_empty() && card.backup.is_none());
+    }
+
+    #[test]
+    fn warnings_are_shown_and_keep_the_card_open() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let answer = json!({
+            "written": ["small.kicad_pcb"],
+            "warnings": [
+                "the KiCad files were written but could not be read back (bad): import the project again before the next save",
+                "the KiCad files were written, but this project was not saved (disk): save it, or it will not know what they hold now"
+            ],
+            "unwritten_by_kind": []
+        });
+        let card = Card::from_answer("small", &answer);
+        assert_eq!(card.warnings, strings(&[
+            "the KiCad files were written but could not be read back (bad): import the project again before the next save",
+            "the KiCad files were written, but this project was not saved (disk): save it, or it will not know what they hold now",
+        ]));
+        shell.kicad_saved = Some(card);
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        assert!(seen.iter().any(|t| t == "Warnings"), "{seen:?}");
+        for want in ["could not be read back", "was not saved"] {
+            assert!(seen.iter().any(|t| t.contains(want)), "{want} in {seen:?}");
+        }
+        paint(&ctx, &mut shell, 100.0, vec![]);
+        assert!(shell.kicad_saved.is_some(), "a warning keeps the card until it is closed");
     }
 
     #[test]

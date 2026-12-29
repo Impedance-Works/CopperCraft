@@ -9,12 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn ccprj(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ccprj"))
-}
-
 fn kept_path(s: &Session) -> Option<PathBuf> {
-    s.path.as_deref().filter(|p| ccprj(p)).map(|p| p.with_extension("cckicad"))
+    s.path.as_deref().and_then(coppercraft_model::file::kept_kicad_path)
 }
 
 fn new_or_empty(dir: &Path) -> bool {
@@ -109,8 +105,10 @@ pub(crate) fn keep(s: &Session) -> Option<String> {
 /// Keep or bring along the kept KiCad files after a save, and tell what could not be kept.
 pub(crate) fn after_save(s: &Session, from: Option<&Path>, out: &mut Value) {
     if s.project.kicad.is_some() {
-        if let Some((old, new)) = from.filter(|p| ccprj(p)).zip(s.path.as_deref().filter(|p| ccprj(p))) {
-            let (old, new) = (old.with_extension("cckicad"), new.with_extension("cckicad"));
+        if let Some((old, new)) = from
+            .and_then(coppercraft_model::file::kept_kicad_path)
+            .zip(s.path.as_deref().and_then(coppercraft_model::file::kept_kicad_path))
+        {
             if old.is_file() && old != new && !new.exists() {
                 let _ = std::fs::copy(&old, &new);
             }

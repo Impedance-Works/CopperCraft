@@ -7,7 +7,7 @@ use coppercraft_engine::Session;
 use coppercraft_ui::panel_rows::lit;
 use egui::{Align, CursorIcon, Label, Layout, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What the user chose for a project from KiCad files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,7 +71,7 @@ impl State {
             }
         }
         let project = self.project.clone();
-        let popup = Popup { id: "ask_save", title: "Save", subtitle: &project, size: Size::Medium };
+        let popup = Popup { id: "ask_save", title: "Save", subtitle: &project, size: Size::Small };
         let shown = popup.show_modal(ctx, |ui, part| match part {
             Part::Body => self.body(ui),
             Part::Buttons => self.buttons(ui, &mut act),
@@ -98,11 +98,11 @@ impl State {
 
     fn body(&mut self, ui: &mut Ui) {
         let t = Tokens::get();
-        let backup = format!("A backup of them is made first, in {}.", self.backup.display());
-        if choice_row(ui, self.choice == Some(Choice::IntoKicad), "Save into the KiCad files", &backup) {
+        let (backup, full) = backup_words(&self.backup, std::env::home_dir().as_deref());
+        if choice_row(ui, self.choice == Some(Choice::IntoKicad), "Save into the KiCad files", &backup, Some(&full)) {
             self.choice = Some(Choice::IntoKicad);
         }
-        if choice_row(ui, self.choice == Some(Choice::Convert), "Make a CopperCraft project", "Your KiCad files stay as they are.") {
+        if choice_row(ui, self.choice == Some(Choice::Convert), "Make a CopperCraft project", "Your KiCad files stay as they are.", None) {
             self.choice = Some(Choice::Convert);
         }
         ui.add_space(4.0);
@@ -121,10 +121,21 @@ impl State {
     }
 }
 
-/// A large row with a radio mark, a title and what the choice means. True when clicked.
-fn choice_row(ui: &mut Ui, selected: bool, title: &str, about: &str) -> bool {
+/// The backup note shown with the home folder as `~`, and its full location for hover.
+fn backup_words(backup: &Path, home: Option<&Path>) -> (String, String) {
+    let full = format!("A backup of them is made first, in {}.", backup.display());
+    let shown = format!("A backup of them is made first, in {}.", super::export_window::tilde(backup, home));
+    (shown, full)
+}
+
+/// A row with a radio mark, a title and what the choice means, as tall as wrapped text needs. True when clicked.
+fn choice_row(ui: &mut Ui, selected: bool, title: &str, about: &str, full: Option<&str>) -> bool {
     let t = Tokens::get();
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    let width = ui.available_width();
+    let words_width = (width - 48.0).max(0.0);
+    let height = |words: RichText| egui::WidgetText::from(words).into_galley(ui, Some(egui::TextWrapMode::Wrap), words_width, egui::TextStyle::Body).size().y;
+    let content = 9.0 + height(RichText::new(title).strong().color(t.text)) + 2.0 + height(RichText::new(about).color(t.text_dim)) + 9.0;
+    let (rect, r) = ui.allocate_exact_size(vec2(width, content.max(64.0)), Sense::click());
     r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, title));
     lit(ui, &r, selected, 8.0);
     ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, if selected { t.accent } else { t.dialog_rule }), StrokeKind::Inside);
@@ -134,12 +145,14 @@ fn choice_row(ui: &mut Ui, selected: bool, title: &str, about: &str) -> bool {
         ui.painter().circle_filled(dot, 3.0, t.accent);
     }
     let words = egui::Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
-    ui.scope_builder(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min)), |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add_space(9.0);
-        ui.add(Label::new(RichText::new(title).strong().color(t.text)).selectable(false));
-        ui.add(Label::new(RichText::new(about).color(t.text_dim)).selectable(false).wrap());
-    });
+    let mut words_ui = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min)));
+    words_ui.spacing_mut().item_spacing.y = 2.0;
+    words_ui.add_space(9.0);
+    words_ui.add(Label::new(RichText::new(title).strong().color(t.text)).selectable(false).wrap());
+    let about_r = words_ui.add(Label::new(RichText::new(about).color(t.text_dim)).selectable(false).wrap());
+    if let Some(full) = full {
+        about_r.on_hover_text(full);
+    }
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
     let clicked = r.clicked();
     if clicked {
@@ -230,6 +243,34 @@ mod tests {
         frame(ctx, w, vec![]).1
     }
 
+    fn layout_at(ctx: &egui::Context, state: &mut State, screen: egui::Vec2) -> (Vec<(String, Rect, Rect)>, Vec<Rect>) {
+        fn walk(shape: &egui::Shape, clip: Rect, texts: &mut Vec<(String, Rect, Rect)>, cards: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    texts.push((t.galley.text().to_string(), r, r.intersect(clip)));
+                }
+                egui::Shape::Rect(rect) if rect.corner_radius.nw == 8 && rect.stroke.width > 0.0 => cards.push(rect.rect),
+                egui::Shape::Vec(v) => for shape in v { walk(shape, clip, texts, cards) },
+                _ => {}
+            }
+        }
+        let screen = Rect::from_min_size(Pos2::ZERO, screen);
+        let mut texts = vec![];
+        let mut cards = vec![];
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| drop(state.show(ui.ctx())));
+            out.textures_delta.clear();
+            texts.clear();
+            cards.clear();
+            for c in &out.shapes {
+                walk(&c.shape, c.clip_rect.intersect(screen), &mut texts, &mut cards);
+            }
+        }
+        cards.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        (texts, cards)
+    }
+
     fn key(key: Key) -> Vec<Event> {
         vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
     }
@@ -301,6 +342,68 @@ mod tests {
             "Cancel",
         ] {
             assert!(texts.iter().any(|t| t.0 == want), "missing {want:?} in {texts:?}");
+        }
+    }
+
+    #[test]
+    fn backup_words_hide_the_home_name_and_keep_the_full_location() {
+        let home = Path::new("/Users/alexandria");
+        let backup = home.join("Library").join("Application Support").join("CopperCraft").join("kicad-backups");
+        let (shown, full) = backup_words(&backup, Some(home));
+        let short = Path::new("~").join("Library").join("Application Support").join("CopperCraft").join("kicad-backups").display().to_string();
+        assert!(shown.contains(&short), "{shown}");
+        assert!(!shown.contains("alexandria"), "{shown}");
+        assert!(full.contains(&backup.display().to_string()), "{full}");
+        let outside = Path::new("/tmp/cc-backups");
+        let plain = format!("A backup of them is made first, in {}.", outside.display());
+        let (shown, full) = backup_words(outside, Some(home));
+        assert_eq!(shown, plain);
+        assert_eq!(full, plain);
+    }
+
+    #[test]
+    fn the_choices_leave_gaps_and_wrap_long_backup_paths_without_clipping() {
+        let long = Path::new("/Users/alexandria/Library/Application Support/CopperCraft/Store/kicad-backups");
+        let backup_about = format!("A backup of them is made first, in {}.", long.display());
+        for (width, height) in [(1600.0, 1000.0), (520.0, 800.0), (360.0, 720.0)] {
+            let ctx = egui::Context::default();
+            let mut state = State::opened();
+            state.backup = long.to_path_buf();
+            let (texts, cards) = layout_at(&ctx, &mut state, vec2(width, height));
+            assert_eq!(state.choice, None, "nothing starts selected at {width} x {height}");
+            assert_eq!(cards.len(), 2, "two choice borders at {width} x {height}: {cards:?}");
+            let touch = cards[1].top() - cards[0].bottom();
+            assert!(touch >= 7.0, "the choice borders touch at {width} x {height}: {cards:?}");
+            let text = |want: &str| {
+                let found = texts.iter().find(|t| t.0 == want).unwrap_or_else(|| panic!("missing {want:?} at {width} x {height}: {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>()));
+                assert!(found.2.expand(1.0).contains_rect(found.1), "{want:?} is clipped at {width} x {height}: {:?} in {:?}", found.1, found.2);
+                found.1
+            };
+            for want in [
+                "Save into the KiCad files",
+                backup_about.as_str(),
+                "Make a CopperCraft project",
+                "Your KiCad files stay as they are.",
+                "Asked once for each project while it is open.",
+            ] {
+                text(want);
+            }
+            let saved = text("Save into the KiCad files");
+            let backup = text(&backup_about);
+            let convert = text("Make a CopperCraft project");
+            let stay = text("Your KiCad files stay as they are.");
+            let note = text("Asked once for each project while it is open.");
+            assert!(cards[0].expand(1.0).contains_rect(backup), "the backup note leaves its option at {width} x {height}: {backup:?} in {:?}", cards[0]);
+            assert!(cards[1].expand(1.0).contains_rect(stay), "the second option's note leaves its border at {width} x {height}: {stay:?} in {:?}", cards[1]);
+            assert!(saved.top() >= cards[0].top() && saved.bottom() <= backup.top(), "the first option's text overlaps at {width} x {height}");
+            assert!(convert.bottom() <= stay.top() && stay.bottom() <= cards[1].bottom(), "the second option's text overlaps at {width} x {height}");
+            assert!(note.top() >= cards[1].bottom() + 8.0, "the note sits on the second option at {width} x {height}: {note:?} vs {:?}", cards[1]);
+            for (i, a) in texts.iter().enumerate() {
+                for b in &texts[i + 1..] {
+                    let both = a.1.intersect(b.1);
+                    assert!(both.width() < 1.0 || both.height() < 1.0 || !both.is_positive(), "{:?} is drawn over {:?} at {width} x {height}: {both:?}", b.0, a.0);
+                }
+            }
         }
     }
 
@@ -395,6 +498,13 @@ mod tests {
         }
     }
 
+    fn save_escape(ctx: &egui::Context, shell: &mut Shell) {
+        shell_frame(ctx, shell, vec![]);
+        shell_frame(ctx, shell, vec![]);
+        let events = vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        shell_frame(ctx, shell, events);
+    }
+
     fn finish(ctx: &egui::Context, shell: &mut Shell) {
         let start = std::time::Instant::now();
         while shell.job_running() {
@@ -452,15 +562,45 @@ mod tests {
     }
 
     #[test]
+    fn escape_writes_nothing_and_tells_the_caller() {
+        let root = temp("escape");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the Save window opens");
+        let _ = super::super::dialog::take_log();
+        save_escape(&ctx, &mut shell);
+        assert!(!shell.ask_save.open, "Esc closes the Save window");
+        assert!(!shell.job_running(), "nothing was written");
+        assert_eq!(heard.get(), Some(false), "the caller hears it was not saved");
+        assert_eq!(files(&root), before, "the KiCad files are untouched");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "Esc records no answer");
+        assert!(shell.session.dirty, "the project is still unsaved");
+        let log = super::super::dialog::take_log();
+        assert!(!log.iter().any(|l| l.starts_with("save:")), "no native Save As picker opened: {log:?}");
+        shell.dispatch("app.save");
+        assert!(shell.ask_save.open, "the next default Save asks again");
+        assert_eq!(files(&root), before, "asking again wrote nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn save_into_the_kicad_files_writes_them_and_tells_the_caller() {
         let root = temp("kicad");
         let ctx = egui::Context::default();
         let mut shell = kicad_shell(&ctx, &root, "A");
         edit(&mut shell.session);
+        let old_board = std::fs::read(root.join("A/A.kicad_pcb")).unwrap();
         let before = files(&root);
         assert!(save_into_kicad(&ctx, &mut shell));
         assert!(!shell.ask_save.open);
         assert_ne!(files(&root), before, "the KiCad files were written");
+        let backup = files(&root.join("store").join(coppercraft_model::altium_link::KICAD_BACKUPS));
+        assert!(backup.values().any(|b| b == &old_board), "the old board is in the backup");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -501,6 +641,209 @@ mod tests {
         assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the answer was for the first project");
         assert_eq!(heard.get(), None);
         assert_eq!(files(&root), before, "nothing was written yet");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn convert_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| shell.convert_window(ui.ctx()));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    fn convert_cancel(ctx: &egui::Context, shell: &mut Shell) {
+        convert_frame(ctx, shell, vec![]);
+        let seen = convert_frame(ctx, shell, vec![]);
+        let at = seen.iter().find(|t| t.0 == "Cancel").unwrap_or_else(|| panic!("missing Cancel in {seen:?}")).1.center();
+        for events in fake::click(at) {
+            convert_frame(ctx, shell, events);
+        }
+    }
+
+    fn convert_escape(ctx: &egui::Context, shell: &mut Shell) {
+        convert_frame(ctx, shell, vec![]);
+        convert_frame(ctx, shell, vec![]);
+        let events = vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        convert_frame(ctx, shell, events);
+    }
+
+    #[test]
+    fn choosing_convert_opens_the_convert_window_without_recording_an_answer() {
+        let root = temp("convert-open");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the Save window opens");
+        shell_click(&ctx, &mut shell, "Make a CopperCraft project");
+        shell_click(&ctx, &mut shell, "Continue");
+        assert_eq!(heard.get(), Some(false), "nothing is saved until the Convert window is done");
+        assert!(shell.convert.window.is_some(), "the Convert window opens for a KiCad project");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the choice is not remembered until Convert is done");
+        let from = kicad_project(&root.join("B"), "B");
+        shell.session.run("project.import_kicad", json!({"path": from})).unwrap();
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "another project is asked separately");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelling_convert_leaves_the_project_dirty_and_the_next_save_asks() {
+        let root = temp("convert-cancel");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        shell.save_design(false, |_, _| {});
+        assert!(shell.ask_save.open, "the Save window opens");
+        shell_click(&ctx, &mut shell, "Make a CopperCraft project");
+        shell_click(&ctx, &mut shell, "Continue");
+        assert!(shell.convert.window.is_some(), "the Convert window opens");
+        convert_cancel(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "Cancel closes the Convert window");
+        assert!(shell.session.dirty, "the project is still unsaved");
+        assert!(shell.session.path.is_none(), "there is still no CopperCraft project");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "cancelling records no answer");
+        assert_eq!(files(&root), before, "cancelling wrote nothing");
+        let _ = super::super::dialog::take_log();
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the next Save asks again");
+        assert_eq!(heard.get(), None, "the caller waits for the answer");
+        assert_eq!(files(&root), before, "the next Save wrote nothing yet");
+        let log = super::super::dialog::take_log();
+        assert!(!log.iter().any(|l| l.starts_with("save:")), "no native Save As picker opened: {log:?}");
+        shell_click(&ctx, &mut shell, "Save into the KiCad files");
+        shell_click(&ctx, &mut shell, "Continue");
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "the caller hears it saved");
+        assert!(!shell.ask_save.open, "the Save window stays closed");
+        assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true), "the answer is for this project");
+        assert!(!shell.session.dirty, "the saved design is clean");
+        assert_ne!(files(&root), before, "the KiCad files were written");
+
+        let saved_a = files(&root.join("A"));
+        let from = kicad_project(&root.join("B"), "B");
+        let before_b = files(&root.join("B"));
+        shell.session.run("project.import_kicad", json!({"path": from})).unwrap();
+        edit(&mut shell.session);
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "another project does not take this project's answer");
+        let heard_b = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to_b = heard_b.clone();
+        shell.save_design(false, move |_, saved| to_b.set(Some(saved)));
+        assert!(shell.ask_save.open, "another project asks when it is saved");
+        assert_eq!(heard_b.get(), None, "the other caller waits for its answer");
+        assert_eq!(files(&root.join("B")), before_b, "the other project's files are untouched");
+        assert_eq!(files(&root.join("A")), saved_a, "the saved project's files are untouched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn escape_closes_convert_and_file_save_reopens_it() {
+        let root = temp("convert-escape");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the Save window opens");
+        shell_click(&ctx, &mut shell, "Make a CopperCraft project");
+        shell_click(&ctx, &mut shell, "Continue");
+        assert_eq!(heard.get(), Some(false), "nothing is saved until Convert is done");
+        assert!(shell.convert.window.is_some(), "the Convert window opens");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "choosing Convert records no answer");
+        convert_escape(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "Esc closes the Convert window");
+        assert!(shell.session.dirty, "the project is still unsaved");
+        assert!(shell.session.path.is_none(), "there is still no CopperCraft project");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "closing Convert records no answer");
+        assert_eq!(files(&root), before, "closing Convert wrote nothing");
+        shell.dispatch("app.save");
+        assert!(shell.ask_save.open, "File > Save asks again after closing Convert");
+        shell_click(&ctx, &mut shell, "Make a CopperCraft project");
+        shell_click(&ctx, &mut shell, "Continue");
+        assert!(shell.convert.window.is_some(), "Convert reopens from File > Save");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the choice is still not remembered");
+        assert_eq!(files(&root), before, "reopening Convert wrote nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn choosing_convert_with_no_source_reports_the_fix_and_writes_nothing() {
+        let root = temp("convert-unresolved");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = coppercraft_engine::session();
+        s.project.name = "Demo".into();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.project.sheets[0].items[0].origin = Some(coppercraft_model::Origin { file: "Demo.kicad_sch".into(), stream: String::new(), index: 0 });
+        shell.replace_project_session(s);
+        shell.session.altium_originals = Some(root.clone());
+        let before = files(&root);
+        let (dirty, path) = (shell.session.dirty, shell.session.path.clone());
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the Save window opens");
+        shell_click(&ctx, &mut shell, "Make a CopperCraft project");
+        shell_click(&ctx, &mut shell, "Continue");
+        assert!(shell.convert.window.is_none(), "there is no source folder to show");
+        assert!(!shell.job_running(), "no conversion started");
+        assert_eq!(heard.get(), Some(false), "nothing is saved");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "no answer is recorded");
+        let said: Vec<&str> = shell.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert!(said.iter().any(|m| m.contains("could not find the imported project's files") && m.contains("Open the imported project from its folder again")), "the fix is in Messages: {said:?}");
+        assert_eq!(files(&root), before, "nothing is written");
+        assert_eq!((shell.session.dirty, shell.session.path.clone()), (dirty, path), "the project is left as it was");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_as_writes_a_coppercraft_project_and_leaves_the_save_answer_unset() {
+        let root = temp("save-as-unset");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root.join("A"));
+        let out = root.join("copy");
+        shell.save_as(out.join("A.ccprj"));
+        finish(&ctx, &mut shell);
+        assert!(out.join("A.ccprj").is_file(), "Save As wrote the CopperCraft project");
+        assert_eq!(files(&root.join("A")), before, "Save As leaves the KiCad files alone");
+        assert!(!shell.ask_save.open, "Save As did not open the Save window");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "Save As records no Save answer");
+        assert!(shell.ask_save.answered.is_none(), "Save As does not set a saved-into-KiCad answer");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_kicad_does_not_record_a_save_answer_and_the_next_save_still_asks() {
+        let root = temp("export-unset");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root.join("A"));
+        shell.dispatch("app.export.kicad");
+        finish(&ctx, &mut shell);
+        assert!(shell.export.is_some(), "Export to KiCad opens its window");
+        assert!(!shell.ask_save.open, "Export does not open the Save window");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "Export records no Save answer");
+        assert_eq!(files(&root.join("A")), before, "previewing the export writes nothing");
+        let screen = || Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0));
+        ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| shell.export_window(ui.ctx())).textures_delta.clear();
+        ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| shell.export_window(ui.ctx())).textures_delta.clear();
+        ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), events: key(Key::Escape), ..Default::default() }, |ui| shell.export_window(ui.ctx())).textures_delta.clear();
+        assert!(shell.export.is_none(), "Esc closes the export window");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "closing the export records no Save answer");
+        shell.dispatch("app.save");
+        assert!(shell.ask_save.open, "the next Save asks again");
+        assert_eq!(files(&root.join("A")), before, "asking again writes nothing");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
