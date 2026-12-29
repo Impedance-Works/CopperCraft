@@ -72,16 +72,18 @@ fn a_slit_that_is_a_hair_too_narrow_is_left_for_the_way_around() {
     done(&mut s, "U1");
 }
 
+/// The top layer has a slit 1 mm wide, with a wall over the whole bottom layer.
+fn slit() -> Session {
+    let mut s = session();
+    track(&mut s, 1, &[[15.0, 0.4], [15.0, 19.6]], "GND");
+    track(&mut s, 0, &[[15.0, 0.4], [15.0, 9.5]], "GND");
+    track(&mut s, 0, &[[15.0, 10.5], [15.0, 19.6]], "GND");
+    s
+}
+
 /// The only way is through a slit for thinner tracks: thin there if the rule allows it, else refused.
 #[test]
 fn a_pair_gets_thin_only_as_far_as_its_rule_allows() {
-    let slit = || {
-        let mut s = session();
-        track(&mut s, 1, &[[15.0, 0.4], [15.0, 19.6]], "GND");
-        track(&mut s, 0, &[[15.0, 0.4], [15.0, 9.5]], "GND");
-        track(&mut s, 0, &[[15.0, 10.5], [15.0, 19.6]], "GND");
-        s
-    };
     let e = auto(&mut slit(), json!({"to_points": ["auto", "U1"], "pair": "D"})).unwrap_err();
     assert!(e.contains("found no way"), "{e}");
     let mut s = slit();
@@ -90,6 +92,20 @@ fn a_pair_gets_thin_only_as_far_as_its_rule_allows() {
     let r = done(&mut s, "U1");
     assert!(r["found"].as_array().unwrap().contains(&json!("width:0.15mm")), "{r}");
     assert_eq!(r["warnings"], json!([]));
+}
+
+/// The same slit and least widths, but an impedance target that cannot be solved on the top layer
+/// keeps the pair at full width: refused, says why, and lays no copper.
+#[test]
+fn a_pair_kept_wide_by_an_impedance_target_says_why() {
+    let mut s = slit();
+    s.run("rules.set", json!({"name": "Width", "values": {"MINLIMIT": "0.15mm"}})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "100R", "target": 100, "differential": true, "layer": "top", "off": true})).unwrap();
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"TOPLAYER_MINWIDTH": "0.15mm", "IMPEDANCEPROFILE": "100R"}})).unwrap();
+    let before = copper(&s);
+    let e = auto(&mut s, json!({"to_points": ["auto", "U1"], "pair": "D"})).unwrap_err();
+    assert!(e.contains("found no way") && e.contains("it keeps its width for the 100 ohm impedance target of its rule"), "{e}");
+    assert_eq!(copper(&s), before);
 }
 
 /// Between the rows on the other layer the pair fits, but no usual via: the smallest the rule allows
