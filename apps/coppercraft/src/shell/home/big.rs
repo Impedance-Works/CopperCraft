@@ -2,7 +2,7 @@
 //! one from the top down. The rows that are done go to a file as they come (`-big.part`), so that
 //! after a stop, or when the app is started again, it goes on from there.
 
-use super::pictures::{Ended, current, date, file, first_board, lit_file, put, save, stage_file};
+use super::pictures::{Ended, beside, current, date, file, first_board, lit_file, put, save, stage_file};
 use coppercraft_3d::studio::{Shot, Strip, Studio};
 use image::imageops::{FilterType, resize};
 use std::fs::File;
@@ -62,8 +62,7 @@ impl Rows {
 
 /// Where the rows of the big picture of `path` are kept until it is done.
 pub(super) fn rows_file(dir: &Path, path: &Path) -> PathBuf {
-    let at = file(dir, path);
-    at.with_file_name(format!("{}-big.part", at.file_stem().unwrap_or_default().to_string_lossy()))
+    beside(dir, path, "-big.part")
 }
 
 /// Take the studio pictures of the board of the project at `path`, whose files are `of` that date, the

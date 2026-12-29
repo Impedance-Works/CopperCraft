@@ -374,8 +374,13 @@ pub(super) fn stage_file(dir: &Path, path: &Path) -> PathBuf {
 
 /// Where the tracks in the big picture of `path` are kept.
 pub(super) fn lit_file(dir: &Path, path: &Path) -> PathBuf {
+    beside(dir, path, "-lit.png")
+}
+
+/// The file of `path` whose name ends in `end`.
+pub(super) fn beside(dir: &Path, path: &Path, end: &str) -> PathBuf {
     let at = file(dir, path);
-    at.with_file_name(format!("{}-lit.png", at.file_stem().unwrap_or_default().to_string_lossy()))
+    at.with_file_name(format!("{}{end}", at.file_stem().unwrap_or_default().to_string_lossy()))
 }
 
 /// Where the picture of `path` is kept: FNV-1a of the path, the same in every version.
