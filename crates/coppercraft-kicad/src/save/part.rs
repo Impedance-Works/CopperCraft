@@ -1,6 +1,6 @@
 //! Edits of a part on the board, written into its KiCad footprint.
 
-use super::board::{Grouped, Sides, duplicate_items, grouped, item_group_change, net_of, nodes_by_uuid, shape_key};
+use super::board::{Grouped, Sides, duplicate_items, grouped, item_group_change, net_of, nodes_by_uuid};
 use super::item::{Log, Writer, faced, object};
 use super::merge::{identified, merge, place as place_at, points, points_but, ten, with, without};
 use crate::import::model_or_why;
@@ -381,9 +381,9 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
 }
 
 /// What a part draws, without its fields and name, for telling two parts of one KiCad id apart.
-pub(super) fn component_shape(s: &Sides, c: &Component) -> Option<String> {
+pub(super) fn component_shapes(s: &Sides, c: &Component) -> Option<Vec<Node>> {
     let w = OnPart { s, parts: [c, c], place: c.placement };
-    let mut keys = Vec::new();
+    let mut out = Vec::new();
     for it in &c.footprint.items {
         if matches!(it.kind, Kind::Text(_)) {
             continue;
@@ -392,10 +392,9 @@ pub(super) fn component_shape(s: &Sides, c: &Component) -> Option<String> {
         if nodes.is_empty() {
             return None;
         }
-        keys.extend(nodes.iter().map(shape_key));
+        out.extend(nodes);
     }
-    keys.sort();
-    Some(format!("{}|{}", c.footprint.name, keys.join("\u{1f}")))
+    Some(out)
 }
 
 /// Move the parts in `moved` to where they are now. Each place is the how manieth footprint with

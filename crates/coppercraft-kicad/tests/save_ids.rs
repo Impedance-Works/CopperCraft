@@ -58,7 +58,133 @@ fn shift(i: &mut Item) {
         Kind::Track { a, b, .. } => (a.y, b.y) = (a.y + 1_000_000, b.y + 1_000_000),
         Kind::Arc { arc, .. } => arc.centre.x += 1_000_000,
         Kind::Via(v) => v.at.x += 1_000_000,
+        Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| p.x += 1_000_000),
         k => panic!("{k:?}"),
+    }
+}
+
+fn nudge(i: &mut Item) {
+    match &mut i.kind {
+        Kind::Track { a, .. } => a.x += 250_000,
+        Kind::Region { polygon, .. } => {
+            if let Some(p) = polygon.outline.first_mut() {
+                p.x += 250_000;
+            }
+        }
+        k => panic!("{k:?}"),
+    }
+}
+
+const DUP_TRACK: u32 = 300;
+const DUP_REGION: u32 = 301;
+
+/// The small board with two coincident objects of one KiCad id and shape, each with its own unknown field.
+fn duplicate_source(id: u32, first: &str, second: &str) -> String {
+    let raw = |extra: &str| match id {
+        DUP_TRACK => format!(
+            "\t(segment\n\t\t(start 110.9125 105)\n\t\t(end 114 105)\n\t\t(width 0.25)\n\t\t(layer \"F.Cu\")\n\t\t(net \"/A\")\n\t\t{extra}\n\t\t(uuid \"{}\")\n\t)\n",
+            uid(id)
+        ),
+        DUP_REGION => format!(
+            "\t(gr_poly\n\t\t(pts\n\t\t\t(xy 120 108) (xy 122 108) (xy 122 110) (xy 120 110)\n\t\t)\n\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type solid)\n\t\t)\n\t\t(fill yes)\n\t\t(layer \"F.Cu\")\n\t\t(net \"/A\")\n\t\t{extra}\n\t\t(uuid \"{}\")\n\t)\n",
+            uid(id)
+        ),
+        _ => panic!("no coincident shape {id}"),
+    };
+    small::board().replacen("\t(embedded_fonts no)\n", &format!("{}{}\t(embedded_fonts no)\n", raw(first), raw(second)), 1)
+}
+
+/// Import, edit, save and open the result again, then save that too.
+fn save_again(read: &str, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
+    let dir = temp_dir("ids-again");
+    let from = small::project(&dir);
+    let pcb = from.with_extension("kicad_pcb");
+    std::fs::write(&pcb, read).unwrap();
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
+    edit(&mut p);
+    let to = dir.join("out");
+    let s = save_into(&p, &from, &i.read, &to).unwrap();
+    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), read, "the source was written");
+    let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
+    opens(&dir, &to.join("small.kicad_pcb"));
+    let again = import_project(&to.join("small.kicad_pro")).unwrap();
+    let to2 = dir.join("again");
+    let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
+    let stable = std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (s, text, again.project, s2, stable)
+}
+
+/// Identical coincident objects that share a KiCad id are all written when they all get the same
+/// move, keeping each raw occurrence's unknown fields and reopening as the same design.
+#[test]
+fn coincident_duplicates_move_together_and_reopen() {
+    for id in [DUP_TRACK, DUP_REGION] {
+        let read = duplicate_source(id, "(mystery \"one\")", "(mystery \"two\")");
+        let want = std::cell::RefCell::new(None);
+        let edit = |p: &mut Project| {
+            let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+            assert_eq!(targets.len(), 2, "two duplicates of {id}");
+            let mut expected = p.boards[0].items[targets[0]].clone();
+            shift(&mut expected);
+            *want.borrow_mut() = Some(expected.kind);
+            for at in targets {
+                shift(&mut p.boards[0].items[at]);
+            }
+        };
+        let (s, text, again, s2, stable) = save_again(&read, &edit);
+        let want = want.borrow_mut().take().expect("the expected shape");
+        assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+        assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+        assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+        assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+        assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+        let before = object(&read, id);
+        let after = object(&text, id);
+        assert_eq!((before.len(), after.len()), (2, 2), "{id}");
+        assert!(after[0].contains("(mystery \"one\")") && !after[0].contains("two"), "{id}: {}", after[0]);
+        assert!(after[1].contains("(mystery \"two\")") && !after[1].contains("one"), "{id}: {}", after[1]);
+        assert_ne!(after[0], before[0], "{id}");
+        assert_ne!(after[1], before[1], "{id}");
+        let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+        assert_eq!(kinds.len(), 2, "{id}");
+        assert!(kinds.iter().all(|k| *k == want), "{id}: both duplicates moved alike");
+    }
+}
+
+/// A partial or unequal edit to identical coincident duplicates is still refused as a whole, leaves
+/// the file as it was, and reopens with both objects.
+#[test]
+fn partial_edits_to_coincident_duplicates_are_refused() {
+    for id in [DUP_TRACK, DUP_REGION] {
+        let read = duplicate_source(id, "(mystery \"one\")", "(mystery \"two\")");
+        let name = if id == DUP_TRACK { "track" } else { "region" };
+        let cases: [(&str, &dyn Fn(&mut Project)); 2] = [
+            ("partial", &|p| {
+                let at = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).next().unwrap();
+                shift(&mut p.boards[0].items[at]);
+            }),
+            ("unequal", &|p| {
+                let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+                for &at in &targets {
+                    shift(&mut p.boards[0].items[at]);
+                }
+                nudge(&mut p.boards[0].items[targets[1]]);
+            }),
+        ];
+        for (what, edit) in cases {
+            let (s, text, again, s2, stable) = save_again(&read, edit);
+            assert!(told(&s).contains(name), "{name} {what}: {}", told(&s));
+            assert_eq!(s.unwritten.len(), 1, "{name} {what}: one refusal for the group: {:?}", s.unwritten);
+            assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "{name} {what}: {}", s.unwritten[0].kind);
+            assert_eq!(text, read, "{name} {what}: the file is left as it was");
+            assert_eq!(stable, text, "{name} {what}: saving the reopened file writes the same bytes");
+            assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{name} {what}: {:?} {:?}", s2.changed, s2.unwritten);
+            let reopened: Vec<&Item> = again.boards[0].items.iter().filter(|it| is(it, id)).collect();
+            assert_eq!(reopened.len(), 2, "{name} {what}: both duplicates reopen");
+            assert_eq!(object(&text, id), object(&read, id), "{name} {what}");
+        }
     }
 }
 
