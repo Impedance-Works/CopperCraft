@@ -71,8 +71,9 @@ fn find<'a>(list: &'a [Value], key: &str, value: &str) -> &'a Value {
     list.iter().find(|s| s[key] == value).unwrap_or_else(|| panic!("no suggestion {key} {value}: {list:?}"))
 }
 
-/// Pairs A and B, single nets S and V and unrelated net U. Bus covers A, B and S (target 26 mm);
-/// Side covers V and W (target 14 mm); U is longer than every group target and outside them.
+/// Pairs A and B, single nets S and V and unrelated net U. Bus covers A, B and S (target 21 mm);
+/// Side covers V and W (target 11 mm); U is longer than every group target and outside them.
+/// Positive targets are 1 mm beyond the short member, with realistic pair gaps, so each has room.
 fn main_board() -> Fixture {
     const NAMES: [&str; 8] = ["A_P", "A_N", "B_P", "B_N", "S", "U", "V", "W"];
     let mut f = Fixture::new(&NAMES, &[("A", 0, 1), ("B", 2, 3)]);
@@ -81,13 +82,13 @@ fn main_board() -> Fixture {
         b.classes = vec![NetClass { name: "Bus".into(), nets: NAMES[..5].iter().map(|n| (*n).into()).collect() }];
     }
     f.track(0, 0.0, 20.0);
-    f.track(1, 0.6, 20.0);
-    f.track(2, 6.0, 26.0);
-    f.track(3, 6.6, 26.0);
-    f.track(4, 12.0, 22.0);
+    f.track(1, 0.4, 20.0);
+    f.track(2, 6.0, 21.0);
+    f.track(3, 6.4, 21.0);
+    f.track(4, 12.0, 20.0);
     f.track(5, 18.0, 50.0);
     f.track(6, 24.0, 10.0);
-    f.track(7, 30.0, 14.0);
+    f.track(7, 30.0, 11.0);
     let b = &mut f.s.project.boards[0];
     b.rules.push(matched("Bus", 30, "InNetClass('Bus')", "0.1mm", false));
     b.rules.push(matched("Side", 20, "InNet('V') or InNet('W')", "0.1mm", false));
@@ -113,12 +114,12 @@ fn suggests_inter_pair_and_single_net_runs_with_names_ids_and_geometry() {
     assert_eq!(pair["partner"], json!("A_N"));
     assert_eq!(pair["partner_id"], json!(1));
     assert_eq!(pair["current"], json!(mm(20.0)));
-    assert_eq!(pair["target"], json!(mm(26.0)));
-    assert_eq!(pair["amount"], json!(mm(6.0)));
+    assert_eq!(pair["target"], json!(mm(21.0)));
+    assert_eq!(pair["amount"], json!(mm(1.0)));
     assert_eq!(pair["track"], json!(a_pos_track));
     assert_eq!(pair["layer"], json!("Top Layer"));
     assert_eq!(pair["range"], json!([[0, 0], [mm(20.0), 0]]));
-    assert!(pair["room"].as_i64().unwrap() >= mm(6.0), "{pair}");
+    assert!(pair["room"].as_i64().unwrap() >= mm(1.0), "{pair}");
     assert_eq!(pair["distance"], json!(0));
     assert!(pair["reason"].is_null(), "{pair}");
 
@@ -129,19 +130,19 @@ fn suggests_inter_pair_and_single_net_runs_with_names_ids_and_geometry() {
     assert_eq!(single["net_id"], json!(4));
     assert_eq!(single["partner"], Value::Null);
     assert_eq!(single["partner_id"], Value::Null);
-    assert_eq!(single["current"], json!(mm(22.0)));
-    assert_eq!(single["target"], json!(mm(26.0)));
-    assert_eq!(single["amount"], json!(mm(4.0)));
+    assert_eq!(single["current"], json!(mm(20.0)));
+    assert_eq!(single["target"], json!(mm(21.0)));
+    assert_eq!(single["amount"], json!(mm(1.0)));
     assert_eq!(single["track"], json!(s_track));
     assert_eq!(single["layer"], json!("Top Layer"));
-    assert_eq!(single["range"], json!([[0, mm(12.0)], [mm(22.0), mm(12.0)]]));
-    assert!(single["room"].as_i64().unwrap() >= mm(4.0), "{single}");
+    assert_eq!(single["range"], json!([[0, mm(12.0)], [mm(20.0), mm(12.0)]]));
+    assert!(single["room"].as_i64().unwrap() >= mm(1.0), "{single}");
     assert_eq!(single["distance"], json!(0));
     assert!(single["reason"].is_null(), "{single}");
 
     let side = find(list, "net", "V");
     assert_eq!(side["rule"], json!("Side"));
-    assert_eq!(side["amount"], json!(mm(4.0)));
+    assert_eq!(side["amount"], json!(mm(1.0)));
     assert_eq!(side["track"], json!(v_track));
     assert!(list.iter().all(|s| s["net"] != "U" && s["pair"] != "B" && s["net"] != "W"), "{r}");
     assert_eq!(r, f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap(), "deterministic");
@@ -190,6 +191,27 @@ fn a_net_with_no_room_returns_an_actionable_reason_and_still_reports_others() {
     assert_eq!(f.s.project, before);
 }
 
+#[test]
+fn a_pair_with_no_room_for_its_target_returns_a_reason() {
+    const NAMES: [&str; 3] = ["A_P", "A_N", "REF"];
+    let mut f = Fixture::new(&NAMES, &[("A", 0, 1)]);
+    f.track(0, 0.0, 22.0);
+    f.track(1, 0.6, 22.0);
+    f.track(2, 6.0, 30.0);
+    f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('A_P') or InNet('A_N') or InNet('REF')", "0.1mm", false));
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let a = find(list, "pair", "A");
+    assert_eq!(a["rule"], json!("Bus"));
+    assert_eq!(a["current"], json!(mm(22.0)));
+    assert_eq!(a["target"], json!(mm(30.0)));
+    assert_eq!(a["amount"], json!(mm(8.0)));
+    let reason = a["reason"].as_str().unwrap_or_else(|| panic!("{a}"));
+    assert!(reason.contains("no room"), "{a}");
+    assert!(a["track"].is_null() && a["layer"].is_null() && a["range"].is_null() && a["room"].is_null() && a["distance"].is_null(), "{a}");
+}
+
 fn own_limit_board(missing_tolerance: bool) -> Fixture {
     const NAMES: [&str; 5] = ["A_P", "A_N", "B_P", "B_N", "S"];
     let mut f = Fixture::new(&NAMES, &[("A", 0, 1), ("B", 2, 3)]);
@@ -198,10 +220,10 @@ fn own_limit_board(missing_tolerance: bool) -> Fixture {
         b.classes = vec![NetClass { name: "Bus".into(), nets: NAMES.iter().map(|n| (*n).into()).collect() }];
     }
     f.track(0, 0.0, 20.0);
-    f.track(1, 0.6, 19.9);
+    f.track(1, 0.4, 19.9);
     f.track(2, 6.0, 22.0);
-    f.track(3, 6.6, 22.0);
-    f.track(4, 12.0, 30.0);
+    f.track(3, 6.4, 22.0);
+    f.track(4, 12.0, 23.0);
     let b = &mut f.s.project.boards[0];
     b.rules.push(matched("Bus", 30, "InNetClass('Bus')", "0.1mm", false));
     if missing_tolerance {
@@ -225,8 +247,8 @@ fn an_own_limit_blocks_a_pair_and_names_the_shorter_net_before_inter_growth() {
     assert_eq!(a["net"], json!("A_P"));
     assert_eq!(a["partner"], json!("A_N"));
     assert_eq!(a["current"], json!(mm(20.0)));
-    assert_eq!(a["target"], json!(mm(30.0)));
-    assert_eq!(a["amount"], json!(mm(10.0)));
+    assert_eq!(a["target"], json!(mm(23.0)));
+    assert_eq!(a["amount"], json!(mm(3.0)));
     let reason = a["reason"].as_str().unwrap_or_else(|| panic!("{a}"));
     assert!(reason.contains("own MatchedLengths limit") && reason.contains("A_N"), "{a}");
     assert_eq!(a["shorter_net"], json!("A_N"));
@@ -235,8 +257,12 @@ fn an_own_limit_blocks_a_pair_and_names_the_shorter_net_before_inter_growth() {
 
     let b = find(list, "pair", "B");
     assert_eq!(b["rule"], json!("Bus"));
-    assert_eq!(b["amount"], json!(mm(8.0)));
+    assert_eq!(b["current"], json!(mm(22.0)));
+    assert_eq!(b["target"], json!(mm(23.0)));
+    assert_eq!(b["amount"], json!(mm(1.0)));
     assert_eq!(b["track"], json!(b_pos_track));
+    assert_eq!(b["range"], json!([[0, mm(6.0)], [mm(22.0), mm(6.0)]]));
+    assert!(b["room"].as_i64().unwrap() >= mm(1.0), "{b}");
     assert!(b["reason"].is_null(), "{b}");
 }
 
@@ -252,7 +278,9 @@ fn an_unresolved_own_rule_blocks_a_pair_with_its_rule_and_net_named() {
     assert!(a["track"].is_null() && a["room"].is_null(), "{a}");
     assert!(a["shorter_net"].is_null(), "{a}");
     let b = find(list, "pair", "B");
+    assert_eq!(b["amount"], json!(mm(1.0)));
     assert!(b["reason"].is_null() && b["track"].is_number(), "{b}");
+    assert!(b["room"].as_i64().unwrap() >= mm(1.0), "{b}");
 }
 
 #[test]
@@ -324,11 +352,15 @@ fn only_members_in_scope_are_suggested_and_split_pairs_report_each_rule() {
     let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
     let list = r["suggestions"].as_array().unwrap();
     assert_eq!(list.len(), 1, "{r}");
-    assert_eq!(list[0]["kind"], json!("net"));
-    assert_eq!(list[0]["net"], json!("A_P"));
-    assert_eq!(list[0]["current"], json!(mm(20.0)));
-    assert_eq!(list[0]["target"], json!(mm(25.0)));
-    assert_eq!(list[0]["amount"], json!(mm(5.0)));
+    let ap = &list[0];
+    assert_eq!(ap["kind"], json!("net"));
+    assert_eq!(ap["net"], json!("A_P"));
+    assert_eq!(ap["current"], json!(mm(20.0)));
+    assert_eq!(ap["target"], json!(mm(25.0)));
+    assert_eq!(ap["amount"], json!(mm(5.0)));
+    let reason = ap["reason"].as_str().unwrap_or_else(|| panic!("{ap}"));
+    assert!(reason.contains("pair A") && reason.contains("A_N") && reason.contains("skew") && reason.contains("gap"), "{ap}");
+    assert!(ap["track"].is_null() && ap["layer"].is_null() && ap["range"].is_null() && ap["room"].is_null() && ap["distance"].is_null(), "{ap}");
 
     const SPLIT: [&str; 4] = ["A_P", "A_N", "REF1", "REF2"];
     let mut f = Fixture::new(&SPLIT, &[("A", 0, 1)]);
@@ -345,11 +377,21 @@ fn only_members_in_scope_are_suggested_and_split_pairs_report_each_rule() {
     let ap = find(list, "net", "A_P");
     assert_eq!(ap["rule"], json!("Bus"));
     assert_eq!(ap["kind"], json!("net"));
+    assert_eq!(ap["current"], json!(mm(20.0)));
+    assert_eq!(ap["target"], json!(mm(25.0)));
     assert_eq!(ap["amount"], json!(mm(5.0)));
+    let reason = ap["reason"].as_str().unwrap_or_else(|| panic!("{ap}"));
+    assert!(reason.contains("pair A") && reason.contains("A_N") && reason.contains("skew") && reason.contains("gap"), "{ap}");
+    assert!(ap["track"].is_null() && ap["room"].is_null(), "{ap}");
     let an = find(list, "net", "A_N");
     assert_eq!(an["rule"], json!("Side"));
     assert_eq!(an["kind"], json!("net"));
+    assert_eq!(an["current"], json!(mm(21.0)));
+    assert_eq!(an["target"], json!(mm(22.0)));
     assert_eq!(an["amount"], json!(mm(1.0)));
+    let reason = an["reason"].as_str().unwrap_or_else(|| panic!("{an}"));
+    assert!(reason.contains("pair A") && reason.contains("A_P") && reason.contains("skew") && reason.contains("gap"), "{an}");
+    assert!(an["track"].is_null() && an["room"].is_null(), "{an}");
 }
 
 #[test]
@@ -381,8 +423,8 @@ fn pair_growth_is_checked_against_both_members_intervals() {
     let board = |neg: i64| {
         let mut f = Fixture::new(&NAMES, &[("A", 0, 1)]);
         f.track_nm(0, 0.0, mm(20.0));
-        f.track_nm(1, 3.0, neg);
-        f.track_nm(2, 6.0, mm(30.0));
+        f.track_nm(1, 0.4, neg);
+        f.track_nm(2, 6.0, mm(21.0));
         f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('A_P') or InNet('A_N') or InNet('REF')", "0.1mm", false));
         f
     };
@@ -391,8 +433,8 @@ fn pair_growth_is_checked_against_both_members_intervals() {
     let list = r["suggestions"].as_array().unwrap();
     assert_eq!(list.len(), 1, "{r}");
     assert_eq!(list[0]["kind"], json!("pair"));
-    assert_eq!(list[0]["target"], json!(mm(30.0)));
-    assert_eq!(list[0]["amount"], json!(mm(10.0)));
+    assert_eq!(list[0]["target"], json!(mm(21.0)));
+    assert_eq!(list[0]["amount"], json!(mm(1.0)));
     let mut conflict = board(mm(19.8));
     let r = conflict.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
     let list = r["suggestions"].as_array().unwrap();

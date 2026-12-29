@@ -1,5 +1,8 @@
 //! Read-only length tuning suggestions for MatchedLengths group targets: single nets and
-//! inter-pair growth. Intra-pair (skew) suggestions are not part of this command.
+//! inter-pair growth. Intra-pair (skew) suggestions are not part of this command. A pair member
+//! whose partner is outside the rule's group is refused with a reason naming the pair: growing
+//! one member alone can break the pair's skew and gap, and symmetric growth cannot be proved from
+//! a one-member group target.
 
 use super::nettools::{board_ref, layer_label};
 use crate::{Command, Error, params};
@@ -103,7 +106,18 @@ fn single_suggestion(b: &Board, board: usize, rule: &str, entry: &GroupNet, pair
     }
     out["target"] = json!(target);
     out["amount"] = json!(short);
-    if let Some(p) = pair && pair_block(&mut out, b, p) {
+    if let Some(p) = pair {
+        if pair_block(&mut out, b, p) {
+            return Some(out);
+        }
+        let other = if net == p.pair.pos { p.pair.neg } else { p.pair.pos };
+        let other_name = name(b, other);
+        out["reason"] = json!(format!(
+            "pair {}: {net_name} (net {}) is in rule {rule} without its partner {other_name} (net {}), so symmetric growth cannot safely be proved: growing {net_name} alone could break the pair's skew and gap; put both pair nets in one MatchedLengths group or tune the pair together",
+            p.pair.name,
+            net.0,
+            other.0
+        ));
         return Some(out);
     }
     let run = select_run_directed(b, net, None, None, target, &TuneOptions::default(), None);
@@ -197,7 +211,7 @@ fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits, pos_e
     Some(with_run(out, b, run))
 }
 
-cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report where to add length to meet a MatchedLengths group target, without changing the board. `mode` is \"inter\" (the default; this first version reports inter-pair and single-net growth, not within-pair skew). Each suggestion gives its `rule`, `pair` name and `net`/`partner` names and ids, the `current` length, `target` and `amount` to add, then the `track` id, `layer`, `range` (two points), `room` and `distance` of the best legal straight run from pcb.tuning.suggest's run selector. A run with no room, a rule target that cannot be resolved, or a pair over its own limit comes back with `reason` instead (and `shorter_net`/`shorter_net_id` when an own limit blocks it). Only nets and pairs in resolved MatchedLengths group rules are listed; give `group` or `rule` to report one group rule, and `board` to pick a board. Nothing is tuned: use pcb.route.tune_length or pcb.tuning.set with the suggested track and target.", edits: false, effect: Reads,
+cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report where to add length to meet a MatchedLengths group target, without changing the board. `mode` is \"inter\" (the default; this first version reports inter-pair and single-net growth, not within-pair skew). Each suggestion gives its `rule`, `pair` name and `net`/`partner` names and ids, the `current` length, `target` and `amount` to add, then the `track` id, `layer`, `range` (two points), `room` and `distance` of the best legal straight run from pcb.tuning.suggest's run selector. A run with no room, a rule target that cannot be resolved, a pair over its own limit, or a single net whose pair partner is outside the rule's group comes back with `reason` instead (and `shorter_net`/`shorter_net_id` when an own limit blocks it). A one-member pair suggestion names the pair and adds no run, because growing one member alone could break the pair's skew and gap and symmetric growth cannot safely be proved from that group alone. Only nets and pairs in resolved MatchedLengths group rules are listed; give `group` or `rule` to report one group rule, and `board` to pick a board. Nothing is tuned: use pcb.route.tune_length or pcb.tuning.set with the suggested track and target.", edits: false, effect: Reads,
     example: json!({"board": 0, "mode": "inter"}),
     run: |s, v| {
         let a: Args = params("pcb.tuning.suggest", v)?;

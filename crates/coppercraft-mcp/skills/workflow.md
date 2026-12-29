@@ -421,8 +421,10 @@ A project imported by an older version keeps the pin's own name: import it again
    Only nets outside their rule's length or delay tolerance are listed, and a net is a pair only with its
    partner in the same group. Each suggestion names the `rule`, `pair` and `net`/`partner` names and ids,
    `current`, `target`, `amount`, and the `track`, `layer`, `range`, `room` and `distance` of the best legal
-   straight run, or a `reason` instead (no room, unresolved target, a pair blocked by its own limit, or a pair
-   whose skew equal growth cannot fix, with `shorter_net`/`shorter_net_id` naming the net to tune alone).
+   straight run, or a `reason` instead (no room, unresolved target, a pair blocked by its own limit, a pair
+   whose skew equal growth cannot fix, with `shorter_net`/`shorter_net_id` naming the net to tune alone, or a
+   single net whose pair partner is outside the group, whose reason names the pair with no run because one
+   member alone could break the pair's skew and gap and symmetric growth cannot safely be proved).
    Give `group` or `rule` to report one group rule; nothing is tuned or changed.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
