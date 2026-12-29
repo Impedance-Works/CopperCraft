@@ -352,9 +352,11 @@ pub(super) fn beside(dir: &Path, path: &Path, end: &str) -> PathBuf {
     at.with_file_name(format!("{}{end}", at.file_stem().unwrap_or_default().to_string_lossy()))
 }
 
-/// Where the picture of `path` is kept: FNV-1a of the path, the same in every version.
+/// Where the picture of `path` is kept: FNV-1a of the path, the same in every version. The first
+/// number is not FNV's own, so pictures from the old studio get new names and Job::Keep clears
+/// them.
 pub(super) fn file(dir: &Path, path: &Path) -> PathBuf {
-    let hash = path.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+    let hash = path.as_os_str().as_encoded_bytes().iter().fold(0x9e37_79b9_7f4a_7c15_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
     dir.join(format!("{hash:016x}.png"))
 }
 
