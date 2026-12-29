@@ -2,7 +2,7 @@
 //! Save and the autosave write CopperCraft's files and nothing else.
 
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_kicad::save::{Extra, Saved, grouped, save_over, settings_of};
+use coppercraft_kicad::save::{Extra, Saved, grouped, native_rules, save_over, settings_of};
 use coppercraft_model::KicadLink;
 use coppercraft_model::altium_link::{KICAD_BACKUPS, fingerprint};
 use serde::Deserialize;
@@ -45,7 +45,9 @@ fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Opt
     }
     let mut extra = Extra::read(&path).map_err(Error::Refused)?;
     let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let held = s.project.boards.first().map_or_else(Vec::new, |b| extra.take(b, &board));
+    let native = native_rules(source).map_err(|e| Error::Refused(format!("nothing was written: the KiCad files could not be read to keep unused settings in {name} ({e}); import the project again (project.import_kicad) and save")))?;
+    let native = native.first().map(Vec::as_slice).unwrap_or(&[]);
+    let held = s.project.boards.first().map_or_else(Vec::new, |b| extra.take_with_native(b, &board, native));
     Ok((name, extra.text(), held))
 }
 

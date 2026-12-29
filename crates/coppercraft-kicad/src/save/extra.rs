@@ -23,6 +23,13 @@ pub fn settings_of(source: &Path) -> std::path::PathBuf {
     source.with_extension(EXT)
 }
 
+/// The rules of each board in the KiCad project at `source`, before any `.ccset` rules are put
+/// back into it.
+pub fn native_rules(source: &Path) -> Result<Vec<Vec<Rule>>, String> {
+    let imported = crate::project::import_project(source)?;
+    Ok(imported.project.boards.into_iter().map(|b| b.rules).collect())
+}
+
 /// One setting of the design that the KiCad files cannot hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -121,6 +128,17 @@ impl Extra {
     /// its impedance profiles and the rules newly authored here that KiCad cannot express. Returns
     /// what went in. Other entries stay as they are.
     pub fn take(&mut self, board: &Board, file: &str) -> Vec<String> {
+        self.take_against(board, file, None)
+    }
+
+    /// [`Extra::take`], with `native` the rules each board of the KiCad project held before the
+    /// `.ccset` rules were put back into it. A `.ccset` rule of the same name as a native rule
+    /// with another definition was never used; deleting the native rule must not take it away.
+    pub fn take_with_native(&mut self, board: &Board, file: &str, native: &[Rule]) -> Vec<String> {
+        self.take_against(board, file, Some(native))
+    }
+
+    fn take_against(&mut self, board: &Board, file: &str, native: Option<&[Rule]>) -> Vec<String> {
         let mut held = vec![];
         if board.impedance.is_empty() {
             let key = (file.to_string(), ON_BOARD.to_string(), IMPEDANCE.to_string());
@@ -158,7 +176,18 @@ impl Extra {
             let mut conflicts: Vec<(usize, Rule)> = vec![];
             for entry in &stored {
                 let matches: Vec<usize> = board.rules.iter().enumerate().filter(|(_, r)| same_rule(r, &entry.rule)).map(|(i, _)| i).collect();
+                let native_conflict = native.is_some_and(|was| was.iter().any(|r| same_rule(r, &entry.rule) && *r != entry.rule));
+                let origin = self.origins.borrow().get(&(file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule_key(&entry.rule))).copied();
                 if matches.is_empty() {
+                    if origin == Some(Origin::Native) || native_conflict {
+                        // The native rule this unused entry conflicted with was deleted here. Its
+                        // .ccset definition was never put into the board, so keep it.
+                        let name = rule_name(&entry.rule);
+                        held.push(format!("{file}: rule {name} ({}) is kept in the .ccset file: the KiCad rule of that name was deleted here, and its .ccset definition was not put into the board", entry.rule.kind()));
+                        kept.push((entry.at, entry.item()));
+                        origins_after.push((rule_key(&entry.rule), Origin::Native));
+                        continue;
+                    }
                     // A rule that is no longer in the board was taken away here.
                     dropped = true;
                     continue;
@@ -174,9 +203,10 @@ impl Extra {
                     origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
                     continue;
                 }
-                let origin = self.origins.borrow().get(&(file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule_key(&entry.rule))).copied();
                 let local = match origin {
                     Some(origin) => origin == Origin::Sidecar,
+                    None if native_conflict => false,
+                    None if native.is_some() => true,
                     // A rule KiCad can express is the KiCad files' own; one it cannot only came from here.
                     None => matches.iter().all(|&i| rules.iter().any(|(at, _)| *at == i)),
                 };
@@ -788,6 +818,94 @@ mod tests {
         assert_eq!(rules.len(), 2, "{rules:?}");
         assert!(rules.contains(&old_item), "the conflicting item was changed: {rules:?}");
         assert!(rules.iter().any(|i| i.to_string().contains("Capped")), "{rules:?}");
+    }
+
+    #[test]
+    fn deleting_a_conflicting_native_rule_keeps_the_unused_sidecar_rule() {
+        let d = dir("conflict-delete");
+        let on_disk = d.0.join("Demo.ccset");
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.set("gone-uuid", file, "mystery", json!({"keep": true}));
+        e.take(&b, file);
+        let mut old = e.get("board", file, "rules").unwrap().clone();
+        old.as_array_mut().unwrap()[0].as_object_mut().unwrap().insert("future".into(), json!({"keep": true}));
+        e.set("board", file, "rules", old.clone());
+        save(&e, &on_disk);
+
+        let mut q = Board::new(Id(2), "Main");
+        let mut native = Rule::new(RuleKind::Height, "Tall", 1);
+        native.set("MAXHEIGHT", "9mm");
+        q.rules.push(native.clone());
+        let warned = e.put_into(&mut q, file);
+        assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
+        assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&native));
+
+        q.rules.clear();
+        let held = e.take(&q, file);
+        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
+        assert_eq!(e.get("board", file, "rules"), Some(&old), "the unused sidecar rule was dropped");
+        assert_eq!(e.get("gone-uuid", file, "mystery"), Some(&json!({"keep": true})));
+
+        let mut fresh = Extra::read(&on_disk).unwrap();
+        let held = fresh.take_with_native(&q, file, &[native]);
+        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
+        assert_eq!(fresh.get("board", file, "rules"), Some(&old), "a fresh read lost the provenance");
+        assert_eq!(fresh.get("gone-uuid", file, "mystery"), Some(&json!({"keep": true})));
+        save(&fresh, &on_disk);
+        let first = std::fs::read_to_string(&on_disk).unwrap();
+        assert!(first.contains("\"future\"") && first.contains("\"mystery\""), "{first}");
+
+        let mut reopened = Extra::read(&on_disk).unwrap();
+        let mut r = Board::new(Id(3), "Main");
+        let warned = reopened.put_into(&mut r, file);
+        assert!(warned.iter().all(|w| !w.contains("Tall")), "the kept rule should come back without a conflict: {warned:?}");
+        assert_eq!(r.rules.iter().find(|r| r.name() == "Tall"), Some(&unsupported()));
+        let held = reopened.take_with_native(&r, file, &[]);
+        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
+        assert_eq!(reopened.get("board", file, "rules"), Some(&old), "the unknown keys of the rule item changed");
+        save(&reopened, &on_disk);
+        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), first, "saving again changes the .ccset");
+    }
+
+    #[test]
+    fn deleting_an_imported_sidecar_rule_removes_it_but_keeps_unknown_data() {
+        let d = dir("sidecar-delete");
+        let on_disk = d.0.join("Demo.ccset");
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.set("gone-uuid", file, "mystery", json!({"keep": true}));
+        e.take(&b, file);
+        save(&e, &on_disk);
+
+        let mut q = Board::new(Id(2), "Main");
+        let loaded = Extra::read(&on_disk).unwrap();
+        let warned = loaded.put_into(&mut q, file);
+        assert!(warned.iter().any(|w| w.contains("mystery")), "{warned:?}");
+        assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&unsupported()));
+        q.rules.clear();
+
+        let mut fresh = Extra::read(&on_disk).unwrap();
+        let held = fresh.take_with_native(&q, file, &[]);
+        assert!(!held.iter().any(|h| h.contains("Tall")), "{held:?}");
+        assert_eq!(fresh.get("board", file, "rules"), None, "the deleted sidecar rule stayed");
+        assert_eq!(fresh.get("gone-uuid", file, "mystery"), Some(&json!({"keep": true})));
+        save(&fresh, &on_disk);
+        let first = std::fs::read_to_string(&on_disk).unwrap();
+
+        let mut again = Extra::read(&on_disk).unwrap();
+        let mut r = Board::new(Id(3), "Main");
+        let warned = again.put_into(&mut r, file);
+        assert!(r.rules.iter().all(|r| r.name() != "Tall"));
+        assert!(warned.iter().any(|w| w.contains("mystery")), "{warned:?}");
+        assert!(again.take_with_native(&r, file, &[]).is_empty());
+        save(&again, &on_disk);
+        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), first, "saving again changes the .ccset");
+        assert_eq!(again.get("gone-uuid", file, "mystery"), Some(&json!({"keep": true})));
     }
 
     #[test]
