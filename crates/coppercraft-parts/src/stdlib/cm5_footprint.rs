@@ -480,7 +480,8 @@ mod tests {
         let facts = &src["facts"];
         assert_eq!(src["kind"], "datasheet_module_footprint");
         assert!(src["document"].as_str().unwrap().contains("RP-008180-DS-9"));
-        assert!(src["docs"]["cm5io"]["url"].as_str().unwrap().contains("RP-008099-DD-1"));
+        assert_eq!(src["docs"]["cm5io"]["url"], json!("https://pip.raspberrypi.com/categories/1098-cm5"));
+        assert!(src["docs"]["cm5io"]["revision"].as_str().unwrap().contains("RP-008099-DD-1"));
         assert_eq!(facts["mounting_holes"]["count"], json!(4));
         assert_eq!(facts["mounting_holes"]["diameter_mm"], json!(2.7));
         assert_eq!(facts["mounting_holes"]["x_mm"], json!([0.0, 33.0]));
