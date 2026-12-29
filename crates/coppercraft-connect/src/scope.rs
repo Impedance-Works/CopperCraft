@@ -67,7 +67,7 @@ pub fn child_sheet(project: &Project, ss: &SheetSymbol) -> Option<usize> {
 
 /// Resolve Automatic (see [`NetScope::Automatic`]). With no sheet symbols ports and labels both join
 /// by name, where Altium would choose Flat, so existing designs keep their connectivity.
-pub(super) fn effective_scope(project: &Project) -> NetScope {
+pub fn effective_scope(project: &Project) -> NetScope {
     let explicit = net_scope(project);
     if explicit != NetScope::Automatic {
         return explicit;

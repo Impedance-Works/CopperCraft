@@ -7,7 +7,7 @@ use crate::labels::{self, UnderPorts, Written};
 use crate::symbols::{SymLib, justify_str, power_points_down, shape_nodes, text_node};
 use crate::util::*;
 use coppercraft_connect::channels::{Design, LeftOff, Repeat, expand, left_off, port_name, repeat_port, symbol_name};
-use coppercraft_connect::{NetScope, Netlist, child_sheet, entry_point, hierarchical, net_scope, port_ends, repeat_net};
+use coppercraft_connect::{NetScope, Netlist, child_sheet, effective_scope, entry_point, hierarchical, port_ends, repeat_net};
 use coppercraft_model::contact::{CONTACT_REACH, ROUNDING};
 use coppercraft_model::geom::{Coord, Placement, Point, distance_to_segment, mm as to_nm};
 use coppercraft_model::sch::{Component, Kind, LabelPlace, LabelRoom, PortIo, PowerPort, Shape, Sheet, SheetEntry, SheetSymbol, Side, junction_points, masked};
@@ -905,7 +905,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
     let mut body = node("_body");
     // Net Identifier Scope, as the netlist compiler reads it.
     let local_labels = hierarchical(ctx.project);
-    let scope = net_scope(ctx.project);
+    let scope = effective_scope(ctx.project);
     let global_ports = !local_labels || scope == NetScope::Flat;
     let (own, named): (_, Vec<_>) = (components(drawn), uses.iter().map(|u| components(&d.project.sheets[u.compiled])).collect());
     let room = LabelRoom::new(drawn);

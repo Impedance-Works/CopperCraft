@@ -165,6 +165,18 @@ fn spelled() -> Project {
     p
 }
 
+/// A sheet symbol with no entries under which ports of one name still join: Automatic scope
+/// reads this project as Flat.
+fn automatic_flat_ports() -> Project {
+    let mut top = Draw::new(1, "Top");
+    let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(110.0)), size: pt(mm(30.0), mm(20.0)), name: "Child".into(), file: "Child.SchDoc".into(), ..Default::default() };
+    top.add(item(1, Kind::SheetSymbol(symbol)));
+    top.r("R1", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, "SIG");
+    let mut child = Draw::new(2, "Child");
+    child.r("R2", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, "SIG");
+    project(vec![top, child])
+}
+
 /// Two children that both have a port SIG and a label LOC, each a net of its own.
 fn children() -> Project {
     let mut top = Draw::new(1, "Top");
@@ -190,9 +202,28 @@ fn kicad_reads_the_same_netlist() {
         ("spelled", spelled()),
         ("children", children()),
         ("children-global", scoped(children(), "Global")),
+        ("automatic-flat-ports", automatic_flat_ports()),
     ];
     let wrong: String = designs.iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn automatic_scope_with_ports_and_empty_sheet_symbols_writes_global_labels() {
+    let p = automatic_flat_ports();
+    let nl = coppercraft_connect::netlist(&p);
+    assert_eq!(nl.net_of("R1", "1"), nl.net_of("R2", "1"), "{:?}", nl.nets);
+    assert_eq!(nl.net_of("R1", "1"), Some("SIG"));
+    let dir = temp_dir("automatic-flat-ports");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let top = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
+    let child = std::fs::read_to_string(dir.join("Child.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+    for text in [&top, &child] {
+        assert!(text.contains("(global_label \"SIG\""), "{text}");
+        assert!(!text.contains("(hierarchical_label \"SIG\""), "{text}");
+    }
 }
 
 #[test]

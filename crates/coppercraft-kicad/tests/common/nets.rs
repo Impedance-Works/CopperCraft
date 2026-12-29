@@ -507,7 +507,7 @@ pub fn split_causes(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BT
             }
         }
     });
-    let global_ports = !coppercraft_connect::hierarchical(&*design.project) || coppercraft_connect::net_scope(&*design.project) == coppercraft_connect::NetScope::Flat;
+    let global_ports = !coppercraft_connect::hierarchical(&*design.project) || coppercraft_connect::effective_scope(&*design.project) == coppercraft_connect::NetScope::Flat;
     let without_names = recompiled(&design, |sheet| {
         sheet.items.retain(|i| match &i.kind {
             Kind::NetLabel(_) | Kind::PowerPort(_) => false,
@@ -941,6 +941,31 @@ mod gap_tests {
         let s = split_causes(&p, &our_nets(&p), &kicad);
         assert_eq!((s.groups, s.wire_port, s.endpoint_mismatch, s.other), (1, 0, 1, 0), "{s}");
         assert_eq!(s.to_string(), "split singletons: 1 groups (endpoint mismatch 1, wire/port 0, name merge 0, bus 0, no-connect 0, other 0)");
+    }
+
+    #[test]
+    fn split_causes_reads_automatic_flat_ports_as_a_name_merge() {
+        let port = |id: u64, at: Point, name: &str| (id, Kind::Port(coppercraft_model::sch::Port { at, name: name.into(), io: PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false, ..Default::default() }));
+        let mut top = split_sheet(vec![
+            split_part(1, "QZ1", vec![split_pin("1", pt(0, 0), false)]),
+            port(2, pt(mm(20.0), 0), "PZ"),
+            (3, Kind::SheetSymbol(SheetSymbol { at: pt(mm(60.0), mm(20.0)), size: pt(mm(20.0), mm(20.0)), name: "Child".into(), file: "C.SchDoc".into(), ..Default::default() })),
+            (6, Kind::Wire { points: vec![pt(0, 0), pt(mm(20.0), 0)], style: Default::default() }),
+        ]);
+        top.name = "Top".into();
+        let mut child = split_sheet(vec![
+            split_part(4, "QZ2", vec![split_pin("1", pt(0, 0), false)]),
+            port(5, pt(mm(20.0), 0), "PZ"),
+            (7, Kind::Wire { points: vec![pt(0, 0), pt(mm(20.0), 0)], style: Default::default() }),
+        ]);
+        child.name = "Child".into();
+        child.file = "C.SchDoc".into();
+        let mut p = Project::new("demo");
+        p.sheets.push(top);
+        p.sheets.push(child);
+        let kicad = singleton_kicad(&[("QZ1", "1"), ("QZ2", "1")]);
+        let s = split_causes(&p, &our_nets(&p), &kicad);
+        assert_eq!((s.groups, s.name_merge, s.wire_port, s.other), (1, 1, 0, 0), "{s}");
     }
 
     #[test]

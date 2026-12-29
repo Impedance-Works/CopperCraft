@@ -2,7 +2,7 @@
 //! (signal harnesses, hidden pins) and nets it joins because their names are the same.
 
 use coppercraft_connect::channels::{Design, expand};
-use coppercraft_connect::{NetScope, Netlist, PinRef, hierarchical, net_scope, netlist_of};
+use coppercraft_connect::{NetScope, Netlist, PinRef, effective_scope, netlist_of};
 use crate::harness::pin_nets;
 use crate::labels::escaped;
 use coppercraft_model::Project;
@@ -90,10 +90,11 @@ type Use<'a> = (usize, bool, bool, &'a str);
 /// a name on one sheet whatever kind of object carries it, and global names on every sheet.
 fn same_names(design: &Design, ours: &Netlist, kicad: &dyn Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
     let project = &*design.project;
-    let global_labels = !hierarchical(project);
-    let global_ports = global_labels || net_scope(project) == NetScope::Flat;
+    let scope = effective_scope(project);
+    let global_labels = scope == NetScope::Global;
+    let global_ports = matches!(scope, NetScope::Global | NetScope::Flat);
     // Under Strict Hierarchical scope a power port is written as a net label of its sheet.
-    let global_powers = net_scope(project) != NetScope::StrictHierarchical;
+    let global_powers = scope != NetScope::StrictHierarchical;
     let nets = pin_nets(ours);
     let mut uses: BTreeMap<&str, BTreeSet<Use>> = BTreeMap::new();
     for (si, sheet) in project.sheets.iter().enumerate() {
