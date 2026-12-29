@@ -521,6 +521,63 @@ fn inner_layers_that_move_take_their_rules_along() {
     assert!(told.len() == 1 && told[0].starts_with("rule spare: it names In2.Cu"), "{told:?}");
     assert!(saved.warnings.iter().any(|w| w.starts_with("rule inner: ") && w.contains("'Mid-Layer 3'")), "{:?}", saved.warnings);
     let o = save(&on_top);
-    assert!(o.pcb.1.iter().any(|l| l.starts_with("(8 \"In3.Cu\"")), "{:?}", o.pcb);
+    // It had no name of its own, and gets none where it is now.
+    assert!(o.pcb.1.iter().any(|l| l == "(8 \"In3.Cu\" signal)"), "{:?}", o.pcb);
     assert_eq!(o.unwritten(), "");
+}
+
+/// A rule or a class that gets another name is written anew: what does not come along is named.
+#[test]
+fn what_a_new_name_leaves_behind_is_named() {
+    let dru = DRU.replace("\t(severity warning)\n", "\t(severity warning)\n\t# keep me\n");
+    let (text, saved) = dru_after(&dru, &|b| {
+        let r = rule(b, "apart");
+        r.set_name("other");
+        r.set_scope2("IsVia");
+    });
+    let told: Vec<String> = saved.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect();
+    assert!(told.iter().any(|t| t.starts_with("rule apart: ") && t.contains("# keep me") && t.contains("(severity warning)")), "{told:?}\n{text}");
+}
+
+/// Other rows of the stackup keep the colour and the lock of those like them, or they are named.
+#[test]
+fn new_stackup_rows_keep_what_the_old_ones_had() {
+    let pcb = four().replacen("(thickness 1.24)", "(thickness 1.24 locked)", 1).replacen("(type \"core\")", "(type \"core\")\n\t\t\t\t(color \"#112233FF\")", 1);
+    let texts = [Some(PRO), Some(DRU), Some(&*pcb)];
+    let lost = |o: &Out| o.pcb.0.iter().any(|l| l.contains("locked") || l.contains("#112233FF"));
+    let named = |o: &Out| o.saved.warnings.iter().any(|w| w.contains("the colour #112233FF of a dielectric") && w.contains("the locked thickness"));
+    let o = save_from(texts, &on_top).unwrap();
+    assert!(!lost(&o) && !named(&o), "{:?} {:?}", o.pcb, o.saved.warnings);
+    let o = save_from(texts, &|b| {
+        on_top(b);
+        b.stack.layers.iter_mut().filter(|l| l.thickness == 1_240_000).for_each(|l| l.thickness = 1_000_000);
+    }).unwrap();
+    assert!(named(&o), "{:?}", o.saved.warnings);
+}
+
+/// A class that gets another name and another net is still the same one; where that cannot be told,
+/// what goes with the old one is named.
+#[test]
+fn a_class_renamed_with_other_nets() {
+    let pro = PRO.replace("rgba(0, 0, 0, 0.000)", "rgba(255, 0, 0, 1.000)").replace("\"pattern\": \"GND\"", "\"pattern\": \"GN*\"");
+    let texts = [Some(&*pro), Some(DRU), Some(&*four())];
+    let grown = |b: &mut Board| {
+        renamed(b, "Supply");
+        b.classes.iter_mut().find(|c| c.name == "Supply").unwrap().nets.push("/A".into());
+    };
+    let o = save_from(texts, &grown).unwrap();
+    assert!(!o.pro.0.iter().any(|l| l.contains("rgba(255") || l.contains("GN*")), "{:?}", o.pro);
+    let o = save_from(texts, &|b| {
+        renamed(b, "Supply");
+        b.classes.iter_mut().find(|c| c.name == "Supply").unwrap().nets = vec!["/A".into()];
+    }).unwrap();
+    assert!(o.unwritten().contains("net class Power: ") && o.unwritten().contains("pcb color"), "{}", o.unwritten());
+    assert!(o.saved.warnings.iter().any(|w| w.starts_with("net class Power: its pattern GN*")), "{:?}", o.saved.warnings);
+}
+
+/// Names of layers that KiCad has no place for are told of.
+#[test]
+fn a_name_for_a_printed_layer_is_named() {
+    let o = save(&|b| b.stack.layers.iter_mut().find(|l| l.layer == Some(Layer::TopOverlay)).expect("a top overlay").name = "Legend".into());
+    assert!(o.unwritten().contains("layer Legend: the KiCad file has another name"), "{}", o.unwritten());
 }

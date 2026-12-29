@@ -195,6 +195,28 @@ pub(super) fn settings(old: &Files, new: &Files, r: &mut Report) -> Result<(), S
         }).collect()
     };
     let (x, y) = (classes(&a), classes(&b));
+    let added: Vec<&Value> = y.iter().filter(|(k, _)| !x.contains_key(*k)).map(|(_, v)| v).collect();
+    // A class that another one takes the place of takes along what it said that a new one does not.
+    for (name, class) in x.iter().filter(|(k, _)| !added.is_empty() && !y.contains_key(*k)) {
+        let usual = x.get("Default");
+        let lost: Vec<String> = class.as_object().into_iter().flatten().filter(|(k, v)| {
+            let plain = *k == "priority" || v.as_str() == Some("rgba(0, 0, 0, 0.000)") || usual.and_then(|d| d.get(k.as_str())) == Some(*v);
+            !plain && !added.iter().any(|w| w.get(k.as_str()) == Some(*v))
+        }).map(|(k, _)| k.replace('_', " ")).collect();
+        if !lost.is_empty() {
+            r.say(format!("net class {name}"), format!("it is not in the KiCad file any more, and what it said there went with it ({}): if you gave it another name, set these for the new class in KiCad (Board Setup > Net Classes)", lost.join(", ")));
+        }
+    }
+    let patterns = |v: &Value| -> Vec<(String, String)> {
+        v["net_settings"]["netclass_patterns"].as_array().into_iter().flatten().filter_map(|p| Some((p["netclass"].as_str()?.to_string(), p["pattern"].as_str()?.to_string()))).collect()
+    };
+    let now = patterns(&b);
+    for (class, pattern) in patterns(&a) {
+        let many = pattern.contains(['*', '?']) || pattern.starts_with('^');
+        if many && (y.contains_key(&class) || !added.is_empty()) && !now.iter().any(|(_, p)| *p == pattern) {
+            r.warnings.push(format!("net class {class}: its pattern {pattern} is not in the KiCad file any more, where nets are now put into classes by name: nets added later do not join by it, so add it again in KiCad (Board Setup > Net Classes) if they should"));
+        }
+    }
     // Of a check a rule here says only whether it is off.
     let level = |v: &Value, k: &str| v["board"]["design_settings"]["rule_severities"][k].as_str().map(str::to_string);
     let checks = &super::settings::written()[1].1;
@@ -288,10 +310,34 @@ pub(super) fn custom(old: &Files, new: &Files, was: &Board, renamed: &[(String, 
         out.extend(comments(&between));
         Ok(out)
     };
+    renamed_rules(a, b, was, &known, r)?;
     let mut there = said(b)?;
     let lost: Vec<String> = said(a)?.into_iter().filter(|x| there.iter().position(|y| y == x).map(|i| there.swap_remove(i)).is_none()).collect();
     if !lost.is_empty() {
         r.say("custom rules", format!("the save took this out, and you did not: {}: put it back in KiCad (Board Setup > Custom Rules), and please report this", lost.iter().take(5).cloned().collect::<Vec<_>>().join("; ")));
+    }
+    Ok(())
+}
+
+/// A rule of another name can be one that was renamed, which is written anew: name what the old one
+/// said that no new one of its kind does.
+fn renamed_rules(a: &str, b: &str, was: &Board, known: &BTreeSet<&str>, r: &mut Report) -> Result<(), String> {
+    let (a, b) = (Doc::parse_many(a)?, Doc::parse_many(b)?);
+    let rules = |d: &'_ Doc| d.roots().filter(|l| l.head() == "rule").map(|l| (l.word(0).into_owned(), l.raw().to_string(), l.find_all("constraint").map(|c| c.word(0).into_owned()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let (old, new) = (rules(&a), rules(&b));
+    let fresh: Vec<_> = new.iter().filter(|n| !old.iter().any(|o| o.0 == n.0)).collect();
+    for l in a.roots().filter(|l| l.head() == "rule") {
+        let name = l.word(0).into_owned();
+        if new.iter().any(|n| n.0 == name) || !was.rules.iter().any(|r| r.name().to_lowercase().starts_with(&name.to_lowercase())) {
+            continue;
+        }
+        let kinds: Vec<String> = l.find_all("constraint").map(|c| c.word(0).into_owned()).collect();
+        let heirs: Vec<_> = fresh.iter().filter(|n| n.2.iter().any(|k| kinds.contains(k))).collect();
+        let said = l.find_all("severity").map(|s| s.raw().to_string()).chain(l.find_all("constraint").filter(|c| !known.contains(&*c.word(0))).map(|c| c.raw().to_string())).chain(comments(l.raw()));
+        let lost: Vec<String> = said.filter(|x| !heirs.iter().any(|n| n.1.contains(x.as_str()))).collect();
+        if !heirs.is_empty() && !lost.is_empty() {
+            r.say(format!("rule {name}"), format!("it is not in the KiCad file any more, and this went with it: {}: if you gave it another name, put that into the new rule in KiCad (Board Setup > Custom Rules)", lost.join("; ")));
+        }
     }
     Ok(())
 }

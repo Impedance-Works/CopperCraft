@@ -139,7 +139,9 @@ impl Plan<'_> {
         let new: Vec<&NetClass> = now.iter().filter(|c| !was.iter().any(|w| w.name == c.name)).collect();
         for c in &gone {
             let alike = |of: &[&NetClass]| of.iter().filter(|n| set(n) == set(c)).count();
-            let to = new.iter().find(|n| set(n) == set(c)).filter(|_| !c.nets.is_empty() && alike(&new) == 1 && alike(&gone) == 1);
+            // The only class that goes and the only one that comes are one that was renamed, if it has all the nets.
+            let grown = new.first().filter(|n| gone.len() == 1 && new.len() == 1 && set(n).is_superset(&set(c)));
+            let to = new.iter().find(|n| set(n) == set(c)).filter(|_| alike(&new) == 1 && alike(&gone) == 1).or(grown).filter(|_| !c.nets.is_empty());
             if let Some(to) = to {
                 self.names.renamed.push((c.name.clone(), to.name.clone()));
                 self.frozen.extend(self.dru.rename(&c.name, &to.name));

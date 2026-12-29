@@ -139,30 +139,73 @@ fn ply(l: &StackLayer) -> Vec<Node> {
     out
 }
 
+/// What the file says of a row that is made anew and that has no place in the stack here.
+struct Spare {
+    copper: bool,
+    thickness: Coord,
+    material: String,
+    constant: Option<f64>,
+    colour: Option<String>,
+    locked: bool,
+}
+
+impl Spare {
+    fn of(row: Ref) -> Vec<Spare> {
+        let copper = row.find("type").is_some_and(|t| t.word(0) == "copper");
+        plies(row).into_iter().filter_map(|p| {
+            let find = |name: &str| p.iter().find(|l| l.head() == name).copied();
+            let thickness = find("thickness");
+            let colour = find("color").map(|c| c.word(0).into_owned());
+            let locked = thickness.is_some_and(|t| t.children().any(|w| w.raw() == "locked"));
+            (colour.is_some() || locked).then(|| Spare {
+                copper,
+                thickness: thickness.and_then(|t| t.nm(0)).unwrap_or(0),
+                material: find("material").map(|m| m.word(0).into_owned()).unwrap_or_default(),
+                constant: find("epsilon_r").and_then(|k| k.num(0)),
+                colour,
+                locked,
+            })
+        }).collect()
+    }
+
+    /// The words of a ply `l`, with what one like it had.
+    fn give(spare: &mut Vec<Spare>, copper: bool, l: &StackLayer, words: Vec<Node>) -> Vec<Node> {
+        let like = |s: &Spare| s.copper == copper && (s.thickness - l.thickness).abs() <= 5 && (copper || s.material == l.material && (s.constant.unwrap_or(0.0) - l.dielectric_constant.unwrap_or(0.0)).abs() < 1e-6);
+        let Some(at) = spare.iter().position(like) else { return words };
+        let had = spare.remove(at);
+        let locked = |w: Node| if had.locked && w.head() == Some("thickness") { w.atom("locked") } else { w };
+        had.colour.iter().map(|c| node("color").str(c)).chain(words.into_iter().map(locked)).collect()
+    }
+}
+
 /// The row of the dielectric between copper `n` and the next.
-fn dielectric(n: usize, plies: &[&StackLayer]) -> Node {
+fn dielectric(n: usize, plies: &[&StackLayer], spare: &mut Vec<Spare>) -> Node {
     let kind = if plies.first().and_then(|l| l.ply) == Some(Ply::Prepreg) { "prepreg" } else { "core" };
     let mut row = node("layer").str(&format!("dielectric {n}")).child(node("type").str(kind));
     for (i, l) in plies.iter().enumerate() {
         if i > 0 {
             row = row.atom(PLY);
         }
-        row = row.children(ply(l));
+        row = row.children(Spare::give(spare, false, l, ply(l)));
     }
     row
 }
 
-fn metal(name: &str, l: &StackLayer) -> Node {
-    node("layer").str(name).child(node("type").str("copper")).child(thick(l.thickness))
+fn metal(name: &str, l: &StackLayer, spare: &mut Vec<Spare>) -> Node {
+    node("layer").str(name).child(node("type").str("copper")).children(Spare::give(spare, true, l, vec![thick(l.thickness)]))
 }
 
 /// The rows from below the top copper to above the bottom one.
-fn between(r: &Rows) -> Vec<Node> {
+fn between(r: &Rows, spare: &mut Vec<Spare>) -> Vec<Node> {
     let n = r.copper.len();
-    r.gaps.iter().enumerate().flat_map(|(i, g)| {
-        let below = (i + 2 < n).then(|| metal(&called(i + 1, n), r.copper[i + 1]));
-        std::iter::once(dielectric(i + 1, g)).chain(below)
-    }).collect()
+    let mut out = vec![];
+    for (i, g) in r.gaps.iter().enumerate() {
+        out.push(dielectric(i + 1, g, spare));
+        if i + 2 < n {
+            out.push(metal(&called(i + 1, n), r.copper[i + 1], spare));
+        }
+    }
+    out
 }
 
 /// A whole stackup, for a file that has none.
@@ -182,7 +225,8 @@ fn whole(now: &Board) -> Node {
     };
     let mut out = node("stackup").children([printed("F"), paste("F"), masked("F", r.mask[0])]);
     if let [top, .., bottom] = &r.copper[..] {
-        out = out.child(metal("F.Cu", top)).children(between(&r)).child(metal("B.Cu", bottom));
+        let none = &mut vec![];
+        out = out.child(metal("F.Cu", top, none)).children(between(&r, none)).child(metal("B.Cu", bottom, none));
     }
     let finish = if finish.is_empty() { "None" } else { &finish };
     out.children([masked("B", r.mask[1]), paste("B"), printed("B"), node("copper_finish").str(finish), node("dielectric_constraints").atom("no")])
@@ -243,16 +287,20 @@ fn stackup<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Board, now: &Board, warnin
         }
     }
     let mut lossy = false;
-    let mut anew = |e: &mut Edits<'a>, after: usize, before: usize, new: Vec<Node>| {
+    let mut left = vec![];
+    let mut anew = |e: &mut Edits<'a>, after: usize, before: usize, new: &dyn Fn(&mut Vec<Spare>) -> Vec<Node>| {
+        let mut spare = vec![];
         for r in &given[after + 1..before] {
             lossy |= r.find("loss_tangent").is_some();
+            spare.extend(Spare::of(*r));
             e.remove(*r);
         }
-        new.iter().for_each(|n| e.insert_after(given[after], n));
+        new(&mut spare).iter().for_each(|n| e.insert_after(given[after], n));
+        left.extend(spare);
     };
     if n != m {
         if let (Some(top), Some(bottom)) = ends && top < bottom {
-            anew(e, top, bottom, between(&b));
+            anew(e, top, bottom, &|s| between(&b, s));
         }
     } else {
         for (i, (x, y)) in a.gaps.iter().zip(&b.gaps).enumerate().filter(|(_, (x, y))| !same_gap(x, y)) {
@@ -264,7 +312,7 @@ fn stackup<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Board, now: &Board, warnin
             let there: Vec<(Ref, Vec<Ref>)> = given[above + 1..below].iter().flat_map(|r| plies(*r).into_iter().map(|p| (*r, p))).collect();
             let kinds = |r: Ref| y.iter().zip(&there).filter(|(_, t)| t.0.range() == r.range()).map(|(l, _)| l.ply).collect::<Vec<_>>();
             if there.len() != y.len() || there.iter().any(|(r, _)| { let k = kinds(*r); k.iter().any(|p| *p != k[0]) }) {
-                anew(e, above, below, vec![dielectric(i + 1, y)]);
+                anew(e, above, below, &|s| vec![dielectric(i + 1, y, s)]);
                 continue;
             }
             for ((x, y), (row, lists)) in x.iter().zip(y).zip(&there) {
@@ -274,6 +322,13 @@ fn stackup<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Board, now: &Board, warnin
                 }
             }
         }
+    }
+    let lost: BTreeSet<String> = left.iter().flat_map(|s| {
+        let of = if s.copper { "a copper layer" } else { "a dielectric" };
+        s.colour.iter().map(move |c| format!("the colour {c} of {of}")).chain(s.locked.then(|| format!("the locked thickness of {of}")))
+    }).collect();
+    if !lost.is_empty() {
+        warnings.push(format!("rows of the KiCad stackup are new, and this of the old ones could not be kept: {}: set it again there (Board Setup > Physical Stackup)", lost.into_iter().collect::<Vec<_>>().join(", ")));
     }
     if lossy {
         warnings.push("the dielectrics between some copper layers are new in the KiCad stackup, which had a loss tangent for the old ones: set it again there (Board Setup > Physical Stackup)".into());
@@ -449,6 +504,13 @@ pub(super) fn compare(now: &Board, again: &Board, r: &mut Report) {
         let mut what = unlike_ply(x, y);
         what.retain(|w| *w != "core or prepreg");
         differs(format!("layer {}", x.name), what);
+    }
+    // The other layers of the stack have names here, and none in KiCad.
+    let printed = |l: &&StackLayer| !is_copper(l) && l.kind != StackKind::Dielectric && l.layer.is_some() && !l.name.is_empty();
+    for x in now.stack.layers.iter().filter(printed) {
+        if again.stack.layers.iter().any(|y| y.layer == x.layer && y.name != x.name) {
+            differs(format!("layer {}", x.name), vec!["name"]);
+        }
     }
     let (x, y) = (looks(now.fab.as_ref()), looks(again.fab.as_ref()));
     for (what, (x, y)) in ["surface finish", "solder mask colour", "silkscreen colour"].into_iter().zip(x.iter().zip(&y)) {
