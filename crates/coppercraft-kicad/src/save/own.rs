@@ -1,9 +1,10 @@
 //! What pads say for themselves, after a save. The import makes pad classes of it, each with a rule,
 //! and names and numbers them anew at each read. So when a part goes or has another name, others stand
-//! for the same: what each pad has is compared, and not what its class is called.
+//! for the same: what each pad has is compared, and not what its class is called. The nets of a net
+//! class are those the file has, and one that nothing is on any more is not in it.
 
 use super::compare::{Report, unlike};
-use coppercraft_model::pcb::{Board, Kind, PadClass, Rule};
+use coppercraft_model::pcb::{Board, Kind, NetClass, PadClass, Rule};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a rule says, without what is given anew at each read.
@@ -27,8 +28,19 @@ fn of_pads(pads: &BTreeSet<String>, classes: &[PadClass], rules: &[Rule]) -> BTr
     out
 }
 
-/// Name what differs in the pad classes and the rules of a board: as it was read, as it is, and in the file.
+/// Name what differs in the net classes of a board.
+fn net_classes(was: &Board, now: &Board, again: &Board, r: &mut Report) {
+    let nets: BTreeSet<&str> = again.nets.iter().map(|n| &*n.name).collect();
+    let had = |c: &NetClass, n: &String| was.classes.iter().any(|w| w.name == c.name && w.nets.contains(n));
+    let ours: Vec<NetClass> = now.classes.iter().map(|c| NetClass { name: c.name.clone(), nets: c.nets.iter().filter(|n| nets.contains(&***n) || !had(c, n)).cloned().collect() }).collect();
+    if ours != again.classes {
+        r.say("board classes", unlike(was.classes != now.classes));
+    }
+}
+
+/// Name what differs in the classes and the rules of a board: as it was read, as it is, and in the file.
 pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut Report) {
+    net_classes(was, now, again, r);
     let made = |c: &PadClass| was.rules.iter().any(|r| class_of(r, std::slice::from_ref(c)).is_some());
     let made: BTreeSet<&str> = was.pad_classes.iter().filter(|c| made(c)).map(|c| &*c.name).collect();
     let others = |b: &Board| b.pad_classes.iter().filter(|c| !made.contains(&*c.name)).cloned().collect::<Vec<_>>();

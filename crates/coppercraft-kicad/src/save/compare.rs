@@ -517,7 +517,7 @@ fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Rep
 
 /// What a board has besides its objects.
 fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
-    const DONE: [&str; 13] = ["pad_classes", "rules", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
+    const DONE: [&str; 14] = ["classes", "pad_classes", "rules", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
     let json = |b: &Board| {
         // The objects are compared already, and are the most of it.
         let bare = Board { items: vec![], components: vec![], ..b.clone() };
