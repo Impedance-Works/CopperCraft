@@ -27,6 +27,17 @@ pub struct GroupLimits {
     pub pairs: Vec<PairLimits>,
 }
 
+/// Why a pair must not take inter-pair growth yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InterBlock {
+    /// The pair is over its own limit; lengthen `net` first.
+    OwnLimit { net: NetId },
+    /// A rule that decides the pair's own limit or its inter-pair target cannot be resolved;
+    /// `reason` names the rule and the missing setting.
+    Unresolved { reason: String },
+}
+
 /// Resolved length tuning limits for one differential pair.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PairLimits {
@@ -43,6 +54,10 @@ pub struct PairLimits {
     /// P/N skew is over the pair's own limit, so an intra-pair suggestion must be done before
     /// inter-pair growth.
     pub over_own_limit: bool,
+    /// Named reasons an own rule could not be resolved: an unknown delay target, or no tolerance
+    /// for the rule's length or delay units. Non-empty makes [`PairLimits::inter_ready`] false
+    /// even when `over_own_limit` is false.
+    pub intra_unresolved: Vec<String>,
     /// The longest target among the inter-pair group rules covering either net of this pair;
     /// `None` when no group rule covers it. Delay rules carry their error when the board does
     /// not say how fast signals travel.
@@ -60,9 +75,25 @@ impl GroupLimits {
 }
 
 impl PairLimits {
-    /// Whether inter-pair growth may be suggested now: the pair is within its own limit.
+    /// Whether inter-pair growth may be suggested now: the pair is within a resolved own limit
+    /// and any inter-pair rule covering it has a resolved target.
     pub fn inter_ready(&self) -> bool {
-        !self.over_own_limit
+        !self.over_own_limit && self.intra_unresolved.is_empty() && !matches!(&self.inter_target, Some(Err(_)))
+    }
+
+    /// What blocks inter-pair growth: an over-limit net first, then the first unresolved own
+    /// rule, then an unknown inter-pair target. `None` exactly when [`inter_ready`](Self::inter_ready).
+    pub fn inter_block(&self) -> Option<InterBlock> {
+        if let Some(net) = self.intra_net {
+            return Some(InterBlock::OwnLimit { net });
+        }
+        if let Some(reason) = self.intra_unresolved.first() {
+            return Some(InterBlock::Unresolved { reason: reason.clone() });
+        }
+        match &self.inter_target {
+            Some(Err(reason)) => Some(InterBlock::Unresolved { reason: reason.clone() }),
+            _ => None,
+        }
     }
 
     /// The inter-pair target when a group rule covers the pair and it is known.
@@ -97,7 +128,7 @@ fn pair_limits(board: &Board, pair: &Pair, groups: &[LengthGroup], inter: &[Leng
         })
         .cloned()
         .collect();
-    let intra_net = intra.iter().find_map(|g| own_limit_short(g, pair));
+    let (intra_net, intra_unresolved) = own_limits(board, &intra, pair);
     PairLimits {
         pair: pair.clone(),
         pos_length: net_length(board, pair.pos),
@@ -105,28 +136,53 @@ fn pair_limits(board: &Board, pair: &Pair, groups: &[LengthGroup], inter: &[Leng
         intra,
         intra_net,
         over_own_limit: intra_net.is_some(),
-        inter_target: inter_target(inter, pair),
+        intra_unresolved,
+        inter_target: inter_target(board, inter, pair),
         max_uncoupled: uncoupled_limit(board, pair),
     }
 }
 
-/// The shorter net under `g`, when its own limit is exceeded (with the tuning rounding tolerance).
-fn own_limit_short(g: &LengthGroup, pair: &Pair) -> Option<NetId> {
+/// The shorter net that is over its own limit (with the tuning rounding tolerance), and the named
+/// reasons any own rule could not be resolved.
+fn own_limits(board: &Board, intra: &[LengthGroup], pair: &Pair) -> (Option<NetId>, Vec<String>) {
     let mut worst: Option<(Coord, NetId)> = None;
-    for net in [pair.pos, pair.neg] {
-        let Some(entry) = g.net(net) else { continue };
-        let Ok(target) = &entry.target else { continue };
-        let Some(tolerance) = entry.tolerance else { continue };
-        let short = (*target - entry.length).max(0);
-        if short > tolerance.saturating_add(NEAR) && worst.is_none_or(|(most, _)| short > most) {
-            worst = Some((short, net));
+    let mut unresolved = vec![];
+    for g in intra {
+        for net in [pair.pos, pair.neg] {
+            let Some(entry) = g.net(net) else { continue };
+            let name = board.net_name(net).unwrap_or("?");
+            match &entry.target {
+                Err(e) => unresolved.push(named_error(&g.rule, name, e)),
+                Ok(target) => {
+                    let Some(tolerance) = entry.tolerance else {
+                        unresolved.push(missing_tolerance(&g.rule, name, g.by_delay));
+                        continue;
+                    };
+                    let short = (*target - entry.length).max(0);
+                    if short > tolerance.saturating_add(NEAR) && worst.is_none_or(|(most, _)| short > most) {
+                        worst = Some((short, net));
+                    }
+                }
+            }
         }
     }
-    worst.map(|(_, net)| net)
+    (worst.map(|(_, net)| net), unresolved)
+}
+
+fn named_error(rule: &str, net: &str, error: &str) -> String {
+    format!("{rule}: {net}: {error}")
+}
+
+fn missing_tolerance(rule: &str, net: &str, by_delay: bool) -> String {
+    if by_delay {
+        format!("{rule}: {net}: the rule has no delay tolerance; set DELAYTOLERANCE in picoseconds for this rule")
+    } else {
+        format!("{rule}: {net}: the rule has no tolerance; set TOLERANCE for this rule")
+    }
 }
 
 /// The longest target among the inter-pair groups covering either net of `pair`.
-fn inter_target(inter: &[LengthGroup], pair: &Pair) -> Option<Result<Coord, String>> {
+fn inter_target(board: &Board, inter: &[LengthGroup], pair: &Pair) -> Option<Result<Coord, String>> {
     let mut best: Option<Coord> = None;
     let mut error: Option<String> = None;
     for g in inter {
@@ -135,7 +191,8 @@ fn inter_target(inter: &[LengthGroup], pair: &Pair) -> Option<Result<Coord, Stri
             match &entry.target {
                 Ok(target) => best = Some(best.map_or(*target, |most| most.max(*target))),
                 Err(e) => {
-                    error.get_or_insert_with(|| e.clone());
+                    let name = board.net_name(net).unwrap_or("?");
+                    error.get_or_insert_with(|| named_error(&g.rule, name, e));
                 }
             }
         }
@@ -168,8 +225,8 @@ mod tests {
     use super::*;
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::Id;
-    use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, Net, NetClass, PairClass, Rule, RuleKind};
-    use coppercraft_model::rules::values::{DiffPairGaps, DiffPairsRouting, MatchedLengths};
+    use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, PairClass, Rule, RuleKind, StackKind, StackLayer};
+    use coppercraft_model::rules::values::MatchedLengths;
     use coppercraft_model::rules::{Length, RuleValues};
 
     const NAMES: [&str; 8] = ["A_P", "A_N", "B_P", "B_N", "C_P", "C_N", "S", "U"];
@@ -193,19 +250,32 @@ mod tests {
     }
 
     fn matched(name: &str, priority: i64, scope: &str, tolerance: f64, within: bool) -> Rule {
+        let values = MatchedLengths { tolerance: Some(Length(mm(tolerance))), within_pair: Some(within), ..Default::default() };
+        matched_with(name, priority, scope, values)
+    }
+
+    fn matched_with(name: &str, priority: i64, scope: &str, values: MatchedLengths) -> Rule {
         let mut r = Rule::new(RuleKind::MatchedLengths, name, priority);
         r.set_scope1(scope);
-        let values = MatchedLengths { tolerance: Some(Length(mm(tolerance))), within_pair: Some(within), ..Default::default() };
         r.set_values(&RuleValues::MatchedLengths(values));
         r
+    }
+
+    fn delay_rule(name: &str, priority: i64, scope: &str, delay_ps: Option<f64>, within: bool) -> Rule {
+        matched_with(name, priority, scope, MatchedLengths { tolerance: Some(Length(mm(0.1))), use_delay: Some(true), delay_tolerance: delay_ps, within_pair: Some(within) })
     }
 
     fn pair_routing(name: &str, priority: i64, scope: &str, uncoupled: f64) -> Rule {
         let mut r = Rule::new(RuleKind::DiffPairsRouting, name, priority);
         r.set_scope1(scope);
-        let gaps = DiffPairGaps { max_uncoupled_length: Some(Length(mm(uncoupled))), ..Default::default() };
-        r.set_values(&RuleValues::DiffPairsRouting(DiffPairsRouting { gaps, layers: vec![] }));
+        r.set("MAXUNCOUPLEDLENGTH", format!("{uncoupled}mm"));
         r
+    }
+
+    fn delay_stack(dk: Option<f64>) -> LayerStack {
+        let copper = |n, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        let core = StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: dk, ply: None, altium: None };
+        LayerStack { layers: vec![copper(0, StackKind::Signal), core, copper(1, StackKind::Signal)] }
     }
 
     fn find_pair<'a>(limits: &'a GroupLimits, name: &str) -> &'a PairLimits {
@@ -299,5 +369,82 @@ mod tests {
         assert_eq!(limits.pairs[0].pair.name, "A");
         assert!(limits.pairs[0].intra.iter().all(|g| g.pair.as_deref() == Some("A")));
         assert_eq!(coppercraft_drc::length_groups(&b).iter().filter(|g| g.pair.as_deref() == Some("USB")).count(), 0);
+    }
+
+    #[test]
+    fn group_limits_missing_own_tolerance_blocks_inter_growth_by_name() {
+        let mut b = board([20.0, 20.0, 20.0, 20.0, 21.0, 21.0, 30.0, 50.0]);
+        b.rules = vec![
+            matched("Bus", 30, "InNetClass('Bus')", 1.0, false),
+            matched_with("No tolerance", 10, "InDifferentialPair('A')", MatchedLengths { within_pair: Some(true), ..Default::default() }),
+        ];
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(!a.over_own_limit, "{a:?}");
+        assert_eq!(a.intra_net, None);
+        assert!(!a.inter_ready(), "{a:?}");
+        assert!(!a.intra_unresolved.is_empty(), "{a:?}");
+        let reason = a.intra_unresolved.iter().find(|r| r.contains("A_P")).unwrap_or_else(|| panic!("{a:?}"));
+        assert!(reason.contains("No tolerance") && reason.contains("TOLERANCE"), "{reason}");
+        assert_eq!(a.inter_block(), Some(InterBlock::Unresolved { reason: a.intra_unresolved[0].clone() }));
+        assert_eq!(a.inter_target_length(), Some(mm(30.0)));
+        assert!(find_pair(&limits, "B").inter_ready());
+    }
+
+    #[test]
+    fn group_limits_unknown_delay_blocks_own_limit_by_name() {
+        let mut b = board([20.0, 19.0, 20.0, 20.0, 21.0, 21.0, 30.0, 50.0]);
+        b.stack = delay_stack(None);
+        b.rules = vec![delay_rule("A delay", 10, "InDifferentialPair('A')", Some(1.0), true)];
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(!a.over_own_limit, "{a:?}");
+        assert!(!a.inter_ready(), "{a:?}");
+        let reason = a.intra_unresolved.iter().find(|r| r.contains("A_P")).unwrap_or_else(|| panic!("{a:?}"));
+        assert!(reason.contains("A delay") && reason.contains("has no Dk") && reason.contains("pcb.stackup.layer"), "{reason}");
+        assert!(matches!(a.inter_block(), Some(InterBlock::Unresolved { .. })));
+    }
+
+    #[test]
+    fn group_limits_missing_delay_tolerance_blocks_inter_growth() {
+        let mut b = board([20.0, 19.0, 20.0, 20.0, 21.0, 21.0, 30.0, 50.0]);
+        b.stack = delay_stack(Some(4.2));
+        b.rules = vec![delay_rule("A delay", 10, "InDifferentialPair('A')", None, true)];
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(!a.over_own_limit, "{a:?}");
+        assert!(!a.inter_ready(), "{a:?}");
+        assert!(a.intra_unresolved.iter().any(|r| r.contains("A delay") && r.contains("A_P") && r.contains("DELAYTOLERANCE")), "{:?}", a.intra_unresolved);
+        assert!(matches!(a.inter_block(), Some(InterBlock::Unresolved { .. })));
+    }
+
+    #[test]
+    fn group_limits_unknown_inter_delay_is_not_ready() {
+        let mut b = board([20.0, 20.0, 21.0, 21.0, 22.0, 22.0, 30.0, 50.0]);
+        b.stack = delay_stack(None);
+        b.rules = vec![delay_rule("Bus delay", 10, "InNetClass('Bus')", Some(1.0), false)];
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(a.intra.is_empty());
+        assert!(!a.inter_ready(), "{a:?}");
+        let reason = a.inter_target.as_ref().and_then(|t| t.as_ref().err()).unwrap_or_else(|| panic!("{a:?}"));
+        assert!(reason.contains("Bus delay") && reason.contains("A_P") && reason.contains("has no Dk"), "{reason}");
+        assert_eq!(a.inter_block(), Some(InterBlock::Unresolved { reason: reason.clone() }));
+    }
+
+    #[test]
+    fn group_limits_own_limit_precedes_unresolved_own_rules() {
+        let mut b = board([20.0, 19.9, 20.0, 20.0, 21.0, 21.0, 30.0, 50.0]);
+        b.rules = vec![
+            matched("A skew", 10, "InDifferentialPair('A')", 0.05, true),
+            matched_with("A unresolved", 5, "InDifferentialPair('A')", MatchedLengths { tolerance: None, within_pair: Some(false), ..Default::default() }),
+        ];
+        let limits = group_limits(&b);
+        let a = find_pair(&limits, "A");
+        assert!(a.over_own_limit, "{a:?}");
+        assert_eq!(a.intra_net, Some(NetId(1)));
+        assert!(!a.inter_ready(), "{a:?}");
+        assert_eq!(a.inter_block(), Some(InterBlock::OwnLimit { net: NetId(1) }));
+        assert!(a.intra_unresolved.iter().any(|r| r.contains("A unresolved") && r.contains("TOLERANCE")), "{:?}", a.intra_unresolved);
     }
 }
