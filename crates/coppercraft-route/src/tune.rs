@@ -552,18 +552,36 @@ fn spread(board: &Board, ix: &Index, net: NetId, parts: &[Seg], opts: &TuneOptio
     if many && !single && slots[last].k == 1 && opts.style != Style::Trombone {
         return Err(have);
     }
-    let part = even(&slots);
-    // Lower and fewer bumps sit elsewhere, so check the final ones against each other again.
-    planned.clear();
-    let mut out = vec![];
-    for slot in &slots {
-        let b = slot.bumps(bend, slot.k, (slot.pattern.amp * part).round().max(1.0));
-        // In the middle, else where there was room for the full number.
-        let first = (slot.s.a.distance(slot.s.b) - slot.bumps(bend, slot.room, 0.0).run) / 2.0;
-        let spare = (slot.room - slot.k) as f64 * 2.0 * slot.pattern.u;
-        let path = [None, Some(first), Some(first + spare)].into_iter().find_map(|x0| slot.path(b, x0).filter(|p| fits(slot.s, p, &planned))).ok_or(have)?;
-        planned.extend(bumps_of(slot.s, &path));
-        out.push((slot.part, path, slot.k));
+    let mut build = |part: f64| -> Option<(Vec<(usize, Path, usize)>, f64)> {
+        planned.clear();
+        let mut out = vec![];
+        let mut added = 0.0;
+        for slot in &slots {
+            let b = slot.bumps(bend, slot.k, (slot.pattern.amp * part).round().max(1.0));
+            // In the middle, else where there was room for the full number.
+            let first = (slot.s.a.distance(slot.s.b) - slot.bumps(bend, slot.room, 0.0).run) / 2.0;
+            let spare = (slot.room - slot.k) as f64 * 2.0 * slot.pattern.u;
+            let path = [None, Some(first), Some(first + spare)].into_iter().find_map(|x0| slot.path(b, x0).filter(|p| fits(slot.s, p, &planned)))?;
+            added += length(&path) - slot.s.a.distance(slot.s.b);
+            planned.extend(bumps_of(slot.s, &path));
+            out.push((slot.part, path, slot.k));
+        }
+        Some((out, added))
+    };
+    let mut part = even(&slots);
+    let (mut out, mut added) = build(part).ok_or(have)?;
+    for _ in 0..8 {
+        if added + 0.5 >= need || part >= 1.0 {
+            break;
+        }
+        let next = solve(need + (need - added), 1e6, |p| gain(&slots, p / 1e6)) / 1e6;
+        if next <= part {
+            break;
+        }
+        match build(next) {
+            Some((o, a)) => (part, out, added) = (next, o, a),
+            None => break,
+        }
     }
     Ok(out)
 }
