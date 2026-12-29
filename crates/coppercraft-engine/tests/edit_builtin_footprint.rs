@@ -176,6 +176,28 @@ fn a_renamed_copy_is_still_offered_to_the_parts_it_was_opened_for() {
 }
 
 #[test]
+fn an_unambiguous_pad_rename_keeps_the_pad_net() {
+    let dir = dir("pad-rename-net");
+    let mut s = design(&dir);
+    s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["IN", "OUT"], "pads": {"R1.1": "IN", "R1.2": "OUT"}})).unwrap();
+    let id = s.run("part.open", json!({"part": "RES-0603"})).unwrap()["part"].as_str().unwrap().to_string();
+    s.run("part.pad.set", json!({"part": id, "pad": "1", "name": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("part.close", json!({"part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    let b = &s.project.boards[0];
+    let c = b.components.iter().find(|c| c.designator == "R1").unwrap();
+    let net = |name: &str| {
+        c.footprint.items.iter().find_map(|i| match &i.kind {
+            Kind::Pad(p) if p.name == name => Some(p.net.and_then(|n| b.net_name(n)).map(str::to_string)),
+            _ => None,
+        }).unwrap_or_else(|| panic!("no pad {name}"))
+    };
+    assert_eq!((net("A"), net("2")), (Some("IN".to_string()), Some("OUT".to_string())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn board_updates_never_pass_over_an_edited_copy_in_silence() {
     let dir = dir("silent");
     let mut s = design(&dir);
