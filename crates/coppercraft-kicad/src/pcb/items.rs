@@ -108,7 +108,15 @@ impl<'a> BoardItems<'a> {
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
                         out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
                     }
-                    RegionKind::Cutout | RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &bridged(polygon), lm.kept_out(it.id, *kind), s)),
+                    RegionKind::Cutout | RegionKind::KeepOut => {
+                        let kept = lm.kept_out(it.id, *kind);
+                        let area = if *kind == RegionKind::KeepOut && !kept.is_empty() {
+                            nets.id(it.net).map(|(_, name)| name).filter(|name| keepout_rule_net_ok(name)).map(|_| keepout_area_name(it.id))
+                        } else {
+                            None
+                        };
+                        out.push(keepout_zone(lm, *layer, false, &bridged(polygon), kept, area.as_deref(), s));
+                    }
                     RegionKind::BoardCutout => {
                         let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                         out.push(poly_node("gr_poly", &p, "Edge.Cuts", false, 50_000, s));

@@ -128,10 +128,12 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], names: &HashMap<
         }
         if bi == 0 {
             (files.rules, files.unmapped_rules) = (rules, d.unmapped);
+            files.warnings.extend(d.warnings);
             continue;
         }
         let who = if b.name.is_empty() { format!("board {}", bi + 1) } else { format!("board {}", b.name) };
         files.unmapped_rules.extend(d.unmapped.iter().map(|r| format!("{who}: {r}")));
+        files.warnings.extend(d.warnings.iter().map(|w| format!("{who}: {w}")));
         let p = dir.join(format!("{bstem}.kicad_pro"));
         write(&p, &(serde_json::to_string_pretty(&pro::project_json(project, bi, &format!("{bstem}.kicad_pro"), names))? + "\n"))?;
         files.board_projects.push(p);

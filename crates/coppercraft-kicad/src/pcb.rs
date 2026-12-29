@@ -331,7 +331,7 @@ pub fn footprint_items(
                 // board coordinates, unlike the footprint's graphics and pads.
                 RegionKind::Cutout | RegionKind::KeepOut => {
                     let o: Vec<Point> = bridged(polygon).iter().map(|&p| frame.place.apply(p)).collect();
-                    out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), &s));
+                    out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), None, &s));
                 }
                 RegionKind::Copper | RegionKind::Teardrop => {
                     let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
@@ -626,13 +626,37 @@ fn frame_pt(p: Point) -> (f64, f64) {
     (mm(p.x), -mm(p.y))
 }
 
+/// The prefix of the deterministic name of a rule area written for a net-specific keepout.
+pub(crate) const KEEPOUT_AREA_PREFIX: &str = "CopperCraft_Keepout_";
+
+/// The deterministic KiCad area name of the board keepout `id`.
+pub(crate) fn keepout_area_name(id: Id) -> String {
+    format!("{KEEPOUT_AREA_PREFIX}{}", id.0)
+}
+
+/// The name of the custom rule that writes the net exception of the keepout `id`.
+pub(crate) fn keepout_rule_name(id: Id) -> String {
+    format!("CopperCraft keepout {}", id.0)
+}
+
+/// Whether a net's exported name can be compared in a KiCad custom rule without wildcards or escapes.
+pub(crate) fn keepout_rule_net_ok(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['\'', '"', '*', '?', '\\']) && !name.contains("${")
+}
+
 /// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`, that
 /// keeps out the kinds of copper in `kept`. In a new file parts may sit over it, as they may here.
-fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], kept: &[KeptOut], seed: &str) -> Node {
+/// When `exception` is some area name, the zone allows all copper so KiCad's own keepout does not
+/// forbid every net; a named custom rule carries the restricted kinds and the allowed net instead.
+fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], kept: &[KeptOut], exception: Option<&str>, seed: &str) -> Node {
     let o: Vec<_> = outline.iter().map(|&p| frame_pt(p)).collect();
     let (l, layers_all) = (lm.name(layer, flip), !layer.is_copper() || layer == Layer::MultiLayer);
+    let exceptional = exception.is_some();
     // KiCad has one setting for both kinds of pad.
-    let allow = |a: &str, of: &[KeptOut]| node(a).atom(if of.iter().any(|k| kept.contains(k)) { "not_allowed" } else { "allowed" });
+    let allow = |a: &str, of: &[KeptOut]| {
+        let governed_here = !exceptional || !matches!(a, "tracks" | "vias" | "pads" | "copperpour");
+        node(a).atom(if governed_here && of.iter().any(|k| kept.contains(k)) { "not_allowed" } else { "allowed" })
+    };
     let mut z = node("zone").child(node("net").int(0)).child(node("net_name").str(""));
     z = if layers_all {
         let mut ln = node("layers");
@@ -644,7 +668,7 @@ fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], kept
         z.child(node("layer").str(&l))
     };
     z.child(node("uuid").str(&uuid(seed)))
-        .child(node("name").str("keepout"))
+        .child(node("name").str(exception.unwrap_or("keepout")))
         .child(node("hatch").atom("edge").num(0.5))
         .child(node("connect_pads").child(node("clearance").num(0.0)))
         .child(node("min_thickness").num(0.2))

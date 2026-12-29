@@ -57,6 +57,7 @@ pub(super) struct Cx<'a> {
     pub items: Vec<Item>,
     pub pours: Pours,
     pub keepouts: Vec<KeepOutKinds>,
+    pub keepout_rules: crate::dru::KeepoutRules,
     pub unused: Vec<Unused>,
     origins: Origins,
 }
@@ -287,7 +288,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
         tented: routing::tented(root), closure: routing::closure(root), edge_clearance: mm(default_edge), locked: 0,
-        items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], origins: Origins::new(src.file),
+        items: vec![], pours: Pours::default(), keepouts: vec![], keepout_rules: crate::dru::keepout_rules(src.rules), unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
     if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
@@ -309,6 +310,11 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         cx.notes.note(&format!("{} more outlines are beside the biggest one or in an opening of it, as on a panel", shape.apart), "");
     }
     let (rules, classes, pad_classes) = cx.rules(root, src.settings, src.rules)?;
+    let mut unused_rules: Vec<String> = cx.keepout_rules.rules.values().filter(|r| !cx.keepout_rules.used.contains(&r.index)).map(|r| format!("a custom keepout rule for area {} is not checked here: no CopperCraft keepout of the board has that area and shape", r.area)).collect();
+    unused_rules.sort();
+    for why in unused_rules {
+        cx.notes.note(&why, "");
+    }
     for (name, other) in std::mem::take(&mut cx.nets.renamed) {
         cx.notes.note("a net's name differs from another's only in capitals, which are one net here, so it is renamed", &format!("{name} to {other}"));
     }
