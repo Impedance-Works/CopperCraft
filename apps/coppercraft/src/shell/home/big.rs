@@ -134,3 +134,25 @@ fn write(dir: &Path, path: &Path, picture: &RgbImage, lit: GrayImage, chip: (f32
     put(&lit_file(dir, path), |f| lit.write_with_encoder(image::codecs::png::PngEncoder::new(f))).ok()?;
     put(&stage_file(dir, path), |f| picture.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90))).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The backdrop blends its nine colours between them.
+    #[test]
+    fn the_backdrop_blends_its_nine_colours() {
+        let colours = [[10, 20, 30], [40, 50, 60], [70, 80, 90]];
+        assert_eq!(tint(colours, [1.0, 0.0, 0.0]), Rgb([10, 20, 30]));
+        assert_eq!(tint(colours, [0.0, 0.5, 0.5]), Rgb([55, 65, 75]));
+    }
+
+    /// The tracks land where the board lies on the picture.
+    #[test]
+    fn the_tracks_land_where_the_board_lies() {
+        let bare = Bare { width: 2, height: 1, rgba: vec![0; 8], tracks: vec![200, 0] };
+        let lit = tracks(&bare, (3, 2), 8, 5);
+        assert_eq!(lit.get_pixel(3, 2).0[0], 200);
+        assert_eq!(lit.get_pixel(4, 2).0[0], 0);
+    }
+}

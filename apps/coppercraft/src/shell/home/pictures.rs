@@ -90,7 +90,7 @@ enum Job {
     Draw(PathBuf, Box<Project>),
     /// Draw the project as it is on the disk.
     Make(PathBuf),
-    /// Take the studio pictures of a project on the disk.
+    /// Take the big picture of a project on the disk.
     Stage(Staging),
     Remove(PathBuf),
     /// Delete every picture but these projects'.
@@ -662,6 +662,38 @@ mod tests {
             std::fs::rename(dir.join("noted"), tries_file(&to)).unwrap();
         }
         assert!(!old_tries_file(&to).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A board with no fab settings gets a black mask and white silkscreen; one that asked for blue
+    /// gets blue.
+    #[test]
+    fn colours_follow_the_fab_or_go_black() {
+        let mut board = coppercraft_model::pcb::Board::default();
+        let none = colours(&board);
+        assert_eq!(none.mask, [28, 30, 30]);
+        assert_eq!(none.silk, [246, 246, 242]);
+        board.fab = Some(coppercraft_model::pcb::FabSpec { finish: "HASL lead-free".into(), mask: "Blue".into(), silk: "White".into(), rules: None });
+        assert_eq!(colours(&board).mask, [20, 60, 150]);
+    }
+
+    /// Old studio pictures have different names, so Job::Keep clears them.
+    #[test]
+    fn old_studio_pictures_are_cleared_by_keep() {
+        let dir = std::env::temp_dir().join(format!("cc-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pictures = dir.join("pictures");
+        std::fs::create_dir_all(&pictures).unwrap();
+        let old = ["0123456789abcdef.png", "0123456789abcdef.jpg", "0123456789abcdef-lit.png"];
+        for name in old {
+            std::fs::write(pictures.join(name), "x").unwrap();
+        }
+        std::fs::write(pictures.join("holiday.png"), "x").unwrap();
+        let mut app = Pictures::new(Some(&dir));
+        app.keep(&[]);
+        app.settle();
+        assert!(old.iter().all(|name| !pictures.join(name).exists()), "an old picture stayed");
+        assert!(pictures.join("holiday.png").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
