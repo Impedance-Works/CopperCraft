@@ -986,7 +986,16 @@ fn with_board(mut p: Project) -> Project {
     for (k, n) in nl.nets.iter().enumerate() {
         n.pins.iter().for_each(|x| parts.entry(x.designator.clone()).or_default().push((x.pin.clone(), k)));
     }
-    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: Some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: (net != usize::MAX).then_some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    // Every part has both pads, as one symbol of a repeated sheet names one footprint for all of them.
+    for pins in parts.values_mut() {
+        for n in ["1", "2"] {
+            if !pins.iter().any(|p| p.0 == n) {
+                pins.push((n.to_string(), usize::MAX));
+            }
+        }
+        pins.sort();
+    }
     let comps = parts.iter().enumerate().map(|(i, (d, pins))| pcb::Component {
         part: Default::default(), id: Id(1000 + i as u64), origin: None, designator: d.clone(),
         placement: coppercraft_model::geom::BoardPlacement::from_xf(Placement { at: pt(0, mm(5.0 * i as f64)), rotation: 0.0, mirror: false }),
