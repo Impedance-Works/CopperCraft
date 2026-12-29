@@ -338,6 +338,67 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("body", Kind::Whole, false, "Body number from 1 that places the model; default the part's own model."),
             p("copy", Kind::Yes, false, "Copy a model outside the library folder into the library; default true."),
         ] }),
+        "part.create" => Some(const { &[
+            p("symbol", Kind::Text, true, "KiCad symbol as \"/path/Device.kicad_sym:R\" or a library part id."),
+            p("footprint", Kind::Text, true, "A .kicad_mod file or a library part id."),
+            p("id", Kind::Text, false, "New part id; default from the symbol."),
+            p("mpn", Kind::Text, false, "Manufacturer part number; default from the imported part."),
+            p("manufacturer", Kind::Text, false, "Manufacturer name; default from the imported part."),
+            p("description", Kind::Text, false, "Description; default from the imported part."),
+            p("out", Kind::Text, false, "Path of the .cclib file to add it to; default the project's library."),
+        ] }),
+        "footprint.list" => Some(const { &[
+            p("query", Kind::Text, false, "Keep names that contain this text; default all."),
+            p("library", Kind::Text, false, "Only this library; default all libraries."),
+            p("limit", Kind::Whole, false, "Most footprints to list; default 50."),
+        ] }),
+        "footprint.new" => Some(const { &[
+            p("name", Kind::Text, true, "New footprint name."),
+            p("description", Kind::Text, false, "Short description; default empty."),
+            p("library", Kind::Text, false, "Library to put it in; default the project's own library."),
+        ] }),
+        "footprint.open" => Some(const { &[
+            p("footprint", Kind::Text, true, "Library footprint name to open."),
+            p("library", Kind::Text, false, "Library that holds the footprint; default any library."),
+            p("part", Kind::Text, false, "Part that links to the footprint, to choose among libraries; default none."),
+            p("as", Kind::Text, false, "New name to open a copy under; default NAME-EDIT for a built-in footprint."),
+        ] }),
+        "footprint.save" => Some(const { &[
+            p("footprint", Kind::Text, true, "Open footprint name to save."),
+            p("replace", Kind::Yes, false, "Save over a library copy that changed since it was opened; default false."),
+        ] }),
+        "footprint.rename" => Some(const { &[
+            p("footprint", Kind::Text, true, "Library footprint name to rename."),
+            p("library", Kind::Text, false, "Library that holds the footprint; default any library."),
+            p("part", Kind::Text, false, "Part that links to the footprint, to choose among libraries; default none."),
+            p("to", Kind::Text, true, "New footprint name."),
+        ] }),
+        "footprint.delete" => Some(const { &[
+            p("footprint", Kind::Text, true, "Library footprint name to delete."),
+            p("library", Kind::Text, false, "Library that holds the footprint; default any library."),
+            p("part", Kind::Text, false, "Part that links to the footprint, to choose among libraries; default none."),
+        ] }),
+        "part.footprint.copy" => Some(const { &[
+            p("part", Kind::Text, true, "Part id to give its own copy of the footprint."),
+            p("name", Kind::Text, false, "Name for the copy; default the footprint's name with the part's id after it."),
+            p("edits", Kind::Yes, false, "Take the unsaved edits of the footprint open on its own; default false."),
+        ] }),
+        "part.item.copy" => Some(const { &[
+            p("part", Kind::Text, true, "Open part id to copy from."),
+            p("cut", Kind::Yes, false, "Mark the copied items as cut so part.item.remove can take them; default false."),
+            p("unit", Kind::Whole, false, "Unit number from 1 of a multi-unit part; default 1."),
+            p("pins", Kind::Any, false, "List of pin numbers, or objects {pin, index} for one row; default none."),
+            p("shapes", Kind::Any, false, "List of symbol shape indexes; default none."),
+            p("pads", Kind::Any, false, "List of pad names; default none."),
+            p("ids", Kind::Any, false, "List of footprint item ids; default none."),
+        ] }),
+        "part.item.paste" => Some(const { &[
+            p("part", Kind::Text, true, "Open part id to paste into."),
+            p("clipboard", Kind::Any, true, "Clipboard object returned by part.item.copy."),
+            p("at", Kind::Point, false, "Where its middle lands [x, y]; give at or offset."),
+            p("offset", Kind::Point, false, "Move [dx, dy] from where it was copied; give at or offset."),
+            p("unit", Kind::Whole, false, "Unit number from 1 on the symbol; default 1."),
+        ] }),
         _ => None,
     }
 }
