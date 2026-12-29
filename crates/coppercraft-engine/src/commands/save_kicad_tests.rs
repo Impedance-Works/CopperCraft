@@ -222,6 +222,29 @@ fn the_settings_file_keeps_what_it_does_not_know_and_stops_when_changed() {
 }
 
 #[test]
+fn saving_into_the_kicad_files_clears_unsaved_changes() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.dirty = true;
+    assert_eq!(save_kicad(&mut s).unwrap()["written"], json!([]));
+    assert!(!s.dirty, "nothing to write: the KiCad files already hold the design");
+    edit(&mut s);
+    assert!(s.dirty);
+    assert_eq!(save_kicad(&mut s).unwrap()["written"], json!(["small.kicad_pcb"]));
+    assert!(!s.dirty, "the KiCad files now hold the design");
+}
+
+#[test]
+fn what_kicad_cannot_hold_leaves_unsaved_changes() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.run("sch.sheet.set", json!({"sheet": 0, "size": "A3"})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert!(!r["unwritten"].as_array().unwrap().is_empty(), "{r}");
+    assert!(s.dirty, "some of the work is not in the files");
+}
+
+#[test]
 fn a_design_that_did_not_come_from_kicad_is_refused() {
     let mut s = crate::session();
     let e = save_kicad(&mut s).unwrap_err().to_string();
