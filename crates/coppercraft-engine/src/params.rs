@@ -12,6 +12,7 @@ pub struct Param {
 }
 
 /// The shape of a parameter's value.
+#[derive(Clone, Copy)]
 pub enum Kind {
     Length,
     Angle,
@@ -44,6 +45,64 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("mode", Kind::Choice(&["walkaround", "shove", "stop", "ignore"]), false, "How to get past other copper; default walkaround."),
             p("corner", Kind::Choice(&["45", "arc45", "90", "arc90", "any"]), false, "Corner style; default \"45\"."),
             p("remove_loops", Kind::Yes, false, "Remove the old way between the same places; default true."),
+        ]),
+        "pcb.place.line" => Some(&[
+            p("board", Kind::Whole, true, "Board index."),
+            p("layer", Kind::Layer, true, "Copper layer by number (0 = top) or name."),
+            p("points", Kind::Points, true, "Track corners [x, y]; at least two."),
+            p("width", Kind::Length, true, "Track width."),
+            p("net", Kind::Net, false, "Net name; default no net."),
+        ]),
+        "pcb.place.via" => Some(&[
+            p("board", Kind::Whole, true, "Board index."),
+            p("at", Kind::Point, true, "Via position [x, y]."),
+            p("diameter", Kind::Length, true, "Via pad diameter."),
+            p("hole", Kind::Length, true, "Drill hole diameter, smaller than the diameter."),
+            p("net", Kind::Net, false, "Net name; default the net of the copper it lands on, or \"\" for no net."),
+        ]),
+        "edit.move" => Some(&[
+            p("items", Kind::Any, false, "Items to move as [{in: \"sheet\"|\"board\"|\"part\", ...}]; default the selection."),
+            p("dx", Kind::Length, true, "How far to move along X."),
+            p("dy", Kind::Length, true, "How far to move along Y."),
+            p("inline", Kind::Yes, false, "Split a wire at a two-pin part that lands on it; default false."),
+        ]),
+        "sch.place.wire" => Some(&[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("points", Kind::Points, true, "Wire corners [x, y]; at least two."),
+            p("width", Kind::Text, false, "Smallest, Small, Medium or Large, or \"default\"; default Small."),
+            p("color", Kind::Text, false, "Wire color as #RRGGBB; default the sheet's wire color."),
+            p("inline", Kind::Yes, false, "Stop at each pin of a two-pin part the wire crosses; default false."),
+        ]),
+        "sch.place.part" => Some(&[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("part", Kind::Text, true, "Library part id, such as \"RES-0603\"."),
+            p("at", Kind::Point, true, "Part origin [x, y]."),
+            p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
+            p("mirror", Kind::Yes, false, "Mirror the part; default false."),
+            p("designator", Kind::Text, false, "Designator such as \"R1\"; default the part's prefix with \"?\"."),
+            p("value", Kind::Text, false, "Value parameter; default the library part's."),
+            p("params", Kind::Any, false, "[{name, value}] parameter overrides; default none."),
+            p("mpn", Kind::Text, false, "Manufacturer part number; default the library part's."),
+            p("manufacturer", Kind::Text, false, "Manufacturer name; default the library part's."),
+            p("unit", Kind::Whole, false, "Unit number of a multi-unit part; default the next unit not yet placed."),
+            p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
+        ]),
+        "sch.place.power_port" => Some(&[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Connection point [x, y]."),
+            p("net", Kind::Net, true, "Net name, such as \"GND\"."),
+            p("style", Kind::Choice(&["circle", "arrow", "bar", "wave", "power_ground", "signal_ground", "earth", "gost_arrow", "gost_power_ground", "gost_earth", "gost_bar"]), false, "Symbol style; default \"bar\"."),
+            p("angle", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
+        ]),
+        "sch.place.net_label" => Some(&[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Point on the wire or pin end [x, y]."),
+            p("text", Kind::Text, true, "Net name."),
+            p("angle", Kind::Angle, false, "Direction in degrees counter-clockwise (0, 90, 180 or 270); default 0."),
+            p("font", Kind::Text, false, "\"stroke\" or a bundled family such as Inter, JetBrains Mono or Liberation Sans; default \"stroke\"."),
+            p("bold", Kind::Yes, false, "Bold TrueType text; default false."),
+            p("italic", Kind::Yes, false, "Italic TrueType text; default false."),
+            p("justify", Kind::Choice(&["bottom_left", "bottom_centre", "bottom_right", "middle_left", "middle_centre", "middle_right", "top_left", "top_centre", "top_right"]), false, "Which point of the text sits on at; default \"bottom_left\"."),
         ]),
         _ => None,
     }
@@ -109,11 +168,10 @@ pub fn check(id: &str, params: &Value) -> Result<(), String> {
 }
 
 fn nearest<'a>(wrong: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let len = wrong.chars().count();
-    let limit = 2.max(len / 4).min(3);
+    let limit = (wrong.chars().count() / 4).clamp(2, 3);
     names.filter_map(|name| {
         let d = edits(wrong, name);
-        (d <= limit.max(name.chars().count() / 4).min(3)).then_some((d, name))
+        (d <= limit).then_some((d, name))
     }).min_by_key(|(d, _)| *d).map(|(_, name)| name)
 }
 
@@ -169,5 +227,40 @@ mod tests {
                 check(c.id, &(c.example)()).unwrap_or_else(|e| panic!("{}: {e}", c.id));
             }
         }
+    }
+
+    #[test]
+    fn the_worked_examples_pass() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = vec![];
+        for dir in ["examples", "bench/specs"] {
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                let folder = entry.unwrap().path();
+                for name in ["design.json", "reference.json", "golden.json"] {
+                    let file = folder.join(name);
+                    if file.is_file() {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+        assert!(files.iter().any(|f| f.ends_with("design.json")), "no worked examples under {}", root.display());
+        for file in files {
+            let value: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            for (i, step) in value.as_array().into_iter().flatten().enumerate() {
+                let id = step["command"].as_str().unwrap_or_default();
+                let params = step.get("params").cloned().unwrap_or(json!({}));
+                if let Err(e) = check(id, &params) {
+                    panic!("{} step {} ({id}): {e}", file.display(), i + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn commands_without_a_list() {
+        let s = crate::session();
+        let without = s.commands().iter().filter(|c| stated(c.id).is_none()).count();
+        assert_eq!(without, 485, "state the parameters of new commands in params.rs; this number may only go down");
     }
 }
