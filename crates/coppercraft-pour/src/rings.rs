@@ -87,7 +87,7 @@ impl Near<'_> {
             }
             let far = gap(&o.geo, c.at, c.at);
             let poured = o.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_)));
-            far <= half && if poured { !lands } else { far + SURE > hole }
+            far + SURE <= half && if poured { !lands } else { far + SURE > hole }
         })
     }
 }
@@ -124,8 +124,9 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             let (a, b, pour, net) = edges[i];
             if c.net.is_none() || net != c.net {
                 let far = gap(&c.geo, a, b);
-                touches |= far == 0.0;
-                close |= far == 0.0 || far + ROUGH < gaps[&pour].to(c) as f64;
+                // A ring as wide as the antipad touches its flattened edge.
+                touches |= far <= ROUGH;
+                close |= far <= ROUGH || far + ROUGH < gaps[&pour].to(c) as f64;
             }
             touches
         });

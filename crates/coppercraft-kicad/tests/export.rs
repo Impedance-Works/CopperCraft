@@ -374,11 +374,12 @@ fn copper_regions_keep_their_holes() {
     let dir = temp_dir("holes");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
-    // Four outline corners, four hole corners and the two ends of the slit that joins them.
-    assert_eq!(points(&board, "gr_poly"), [10], "board region");
-    assert_eq!(points(&board, "fp_poly"), [10], "footprint region");
+    // Four outline corners, the hole walked round from and back to its right end, and the two
+    // ends of the slit, on the outline.
+    assert_eq!(points(&board, "gr_poly"), [11], "board region");
+    assert_eq!(points(&board, "fp_poly"), [11], "footprint region");
     let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(fp_poly")).expect("a library footprint with the region");
-    assert_eq!(points(&lib, "fp_poly"), [10], "library footprint");
+    assert_eq!(points(&lib, "fp_poly"), [11], "library footprint");
 }
 
 #[test]
