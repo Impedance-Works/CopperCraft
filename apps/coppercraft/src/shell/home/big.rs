@@ -27,7 +27,7 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize) -> Option<Ended> {
         let lit = tracks(&bare, at, width, height);
         let (fx, fy) = chip(board);
         let chip = ((left as f32 + fx * bare.width as f32) / width as f32, (top as f32 + fy * bare.height as f32) / height as f32);
-        if write(dir, path, &picture, lit, chip).is_none() {
+        if write(dir, path, &picture, &lit, chip).is_none() {
             return Some(Ended::Unsaved);
         }
         Some(Ended::Done)
@@ -126,10 +126,10 @@ fn chip(board: &pcb::Board) -> (f32, f32) {
 }
 
 /// Write a big picture and its tracks, the picture last: it being there says the tracks are.
-fn write(dir: &Path, path: &Path, picture: &RgbImage, lit: GrayImage, chip: (f32, f32)) -> Option<()> {
+fn write(dir: &Path, path: &Path, picture: &RgbImage, lit: &GrayImage, chip: (f32, f32)) -> Option<()> {
     let (w, h) = picture.dimensions();
     let small = w.min(super::stage::GLOW);
-    let mut lit = resize(&lit, small, (h * small / w).max(1), FilterType::Triangle);
+    let mut lit = resize(lit, small, (h * small / w).max(1), FilterType::Triangle);
     super::stage::note_chip(&mut lit, chip);
     put(&lit_file(dir, path), |f| lit.write_with_encoder(image::codecs::png::PngEncoder::new(f))).ok()?;
     put(&stage_file(dir, path), |f| picture.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90))).ok()
