@@ -292,7 +292,7 @@ fn mixed_groups_with_equal_and_distinct_shapes_move_together() {
             let expected: Vec<Kind> = targets.iter().map(|&at| {
                 let mut it = p.boards[0].items[at].clone();
                 shift(&mut it);
-                it.kind
+                it.kind.clone()
             }).collect();
             *want.borrow_mut() = Some(expected);
             for at in targets {
