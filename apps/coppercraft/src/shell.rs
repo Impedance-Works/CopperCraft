@@ -98,6 +98,7 @@ mod layer_tabs;
 mod flat;
 mod pointer;
 mod tune_tool;
+mod tune_suggest;
 mod checks;
 mod smart_pdf;
 mod page_setup;
@@ -424,6 +425,8 @@ pub struct Shell {
     dock_requests: Vec<docking::Request>,
     tool: tools::Tool,
     opts: tools::Opts,
+    /// Opt-in suggestions preview for the tuning tool (shell/tune_suggest.rs).
+    tune_suggest: tune_suggest::State,
     /// The S box that finds and runs a tool, while it is open.
     tool_search: Option<tool_search::Search>,
     /// Where a select-tool drag began (nm).
@@ -584,6 +587,7 @@ impl Shell {
             dock_requests: vec![],
             tool: tools::Tool::Select,
             opts: tools::Opts::default(),
+            tune_suggest: Default::default(),
             tool_search: None,
             drag: None,
             drag_view: None,

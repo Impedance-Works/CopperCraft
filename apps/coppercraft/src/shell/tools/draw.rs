@@ -162,6 +162,7 @@ impl Shell {
             }
             Tool::Tune(_) => {
                 self.tune_draw(p, xf, at);
+                self.tune_suggest_draw(p, xf, at);
             }
             Tool::Plan(_) => {
                 self.plan_draw(p, xf, at);
@@ -225,7 +226,11 @@ impl Shell {
         if self.edit_tool_props(ui) {
             return;
         }
-        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+            return;
+        }
+        if self.tune_props(ui) {
+            self.tune_suggest_properties(ui);
             return;
         }
         if self.tool == Tool::Select {
