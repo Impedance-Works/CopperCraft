@@ -281,7 +281,7 @@ mod tests {
         for from_kicad in [false, true] {
             for has_project_file in [false, true] {
                 for answered in [None, Some(true), Some(false)] {
-                    assert_eq!(must_ask(from_kicad, has_project_file, answered), from_kicad && !has_project_file && answered.is_none(), "{(from_kicad, has_project_file, answered):?}");
+                    assert_eq!(must_ask(from_kicad, has_project_file, answered), from_kicad && !has_project_file && answered.is_none(), "{:?}", (from_kicad, has_project_file, answered));
                 }
             }
         }
