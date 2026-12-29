@@ -443,6 +443,7 @@ pub(crate) fn component_node(
         attr = attr.atom("exclude_from_bom");
     }
     n.child(attr)
+        .children(crate::ties::all_tied(c))
         .children(items)
         .children(models.nodes(&c.footprint))
         .child(node("embedded_fonts").atom("no"))
