@@ -61,10 +61,10 @@ fn checked(p: &Project, tag: &str) -> (String, Vec<String>) {
     }
     let found = cli.map(|cli| {
         let report = dir.join("drc.json");
-        let o = run(&cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+        let o = run(&cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
         let json = std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{}", out_text(&o)));
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-        ["violations", "unconnected_items"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
+        ["violations", "unconnected_items", "schematic_parity"].iter().flat_map(|list| json[list].as_array().unwrap()).map(|v| v["type"].as_str().unwrap().to_string()).collect()
     });
     std::fs::remove_dir_all(&dir).ok();
     (text, found.unwrap_or_default())
@@ -180,4 +180,95 @@ fn an_arcs_ends_are_the_very_points_its_neighbours_end_on() {
     }
     // The two outer tracks' far ends are the only loose ones.
     assert!(!found.iter().any(|t| t == "unconnected_items") && found.iter().filter(|t| *t == "track_dangling").count() <= 2, "{found:?}");
+}
+
+/// Copper drawn in a footprint has no net in KiCad, which calls it a short where it meets a pad.
+#[test]
+fn copper_drawn_onto_a_pad_is_part_of_that_pad() {
+    let netted = |it: pcb::Item, net| pcb::Item { net, ..it };
+    let fill = |a: Point, b: Point| item(0, pcb::Kind::Fill { layer: Layer::Copper(0), a, b, angle: 0.0 });
+    let one = netted(item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0))), Some(NetId(0)));
+    let two = netted(item(0, pcb::Kind::Pad(Pad { name: "2".into(), at: pt(mm(4.0), 0), ..pad(Layer::Copper(0), 1.0) })), Some(NetId(1)));
+    // A patch beside pad 1 with a track on to it, a patch from pad 1 to pad 2 on the other side,
+    // and a mark that meets neither.
+    let patch = fill(pt(mm(0.4), mm(-0.3)), pt(mm(1.2), mm(0.3)));
+    let tail = line(Layer::Copper(0), pt(mm(1.2), 0), pt(mm(2.0), 0));
+    let mark = fill(pt(mm(-3.0), mm(2.0)), pt(mm(-2.0), mm(3.0)));
+    let items = vec![one.clone(), two.clone(), patch, tail, mark];
+    let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), items)], vec![]);
+    p.boards[0].nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+    let (text, found) = checked(&p, "padcopper");
+    assert_eq!(text.matches("smd custom").count(), 2, "{text}");
+    assert_eq!(text.matches("(fp_poly").count(), 1, "{text}");
+    assert!(!found.iter().any(|t| t == "clearance" || t == "shorting_items" || t == "solder_mask_bridge"), "{found:?}");
+
+    // Copper between pads of two numbers is left as drawn.
+    let bridge = fill(pt(0, mm(-0.1)), pt(mm(4.0), mm(0.1)));
+    let p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![one, two, bridge])], vec![]);
+    let (text, _) = checked(&p, "padbridge");
+    assert!(!text.contains("smd custom"), "{text}");
+}
+
+#[test]
+fn a_copper_shape_on_the_board_keeps_its_net() {
+    let netted = |it: pcb::Item| pcb::Item { net: Some(NetId(0)), ..it };
+    let square = square(pt(mm(10.0), mm(10.0)), 2.0);
+    let region = netted(item(2, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: square.to_vec(), holes: vec![] }, kind: RegionKind::Copper }));
+    let fill = netted(item(3, pcb::Kind::Fill { layer: Layer::Copper(0), a: pt(mm(20.0), mm(10.0)), b: pt(mm(22.0), mm(12.0)), angle: 0.0 }));
+    let mark = item(4, pcb::Kind::Fill { layer: Layer::TopOverlay, a: pt(mm(30.0), mm(10.0)), b: pt(mm(32.0), mm(12.0)), angle: 0.0 });
+    let mut p = project(vec![], vec![region, fill, netted(mark)]);
+    p.boards[0].nets = vec![Net { name: "GND".into() }];
+    let (text, _) = checked(&p, "shapenet");
+    assert_eq!(text.matches("(net 1)").count(), 2, "{text}");
+    let dir = temp_dir("shapenet-back");
+    coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pcb")).unwrap();
+    assert_eq!(back.project.boards[0].items.iter().filter(|i| i.net.is_some()).count(), 2);
+}
+
+/// KiCad names a net without a label after one of its pins, and calls any other name on the board
+/// a difference from the schematic.
+#[test]
+fn a_net_without_a_label_has_kicads_name_on_the_board() {
+    let netted = |it: pcb::Item| pcb::Item { net: Some(NetId(0)), ..it };
+    let wired = netted(item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0))));
+    let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![wired])], vec![]);
+    // The board's own spelling of the name, in other capitals.
+    p.boards[0].nets = vec![Net { name: "NETR1_2".into() }];
+    let parts = [resistor("R1", "1k", pt(mm(20.0), mm(20.0)), "uid-R1"), resistor("R2", "1k", pt(mm(50.0), mm(20.0)), "uid-R2")];
+    let mut items: Vec<sch::Item> = parts.into_iter().enumerate().map(|(i, c)| sch_item(10 + i as u64, c)).collect();
+    items.push(wire(20, pt(mm(25.08), mm(20.0)), pt(mm(44.92), mm(20.0))));
+    p.sheets = vec![Sheet { name: "demo".into(), items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into()];
+    let (text, _) = checked(&p, "autonets");
+    assert!(text.contains("Net-(R1-Pad2)") && !text.contains("NETR1_2"), "{text}");
+}
+
+/// KiCad's design check compares a footprint's fields with its symbol's.
+#[test]
+fn a_footprint_has_the_fields_of_its_symbol() {
+    let mut symbol = resistor("R1", "1k", pt(mm(20.0), mm(20.0)), "uid-R1");
+    symbol.params.push(coppercraft_model::Param { name: "Datasheet".into(), value: "r.pdf".into() });
+    let mut p = project(vec![part("R1", pt(mm(20.0), mm(20.0)), vec![item(0, pcb::Kind::Pad(pad(Layer::Copper(0), 1.0)))])], vec![]);
+    p.sheets = vec![Sheet { name: "demo".into(), items: vec![sch_item(10, symbol).into()], ..Default::default() }.into()];
+    // The board's part says another value than the schematic's.
+    p.boards[0].components[0].params = vec![coppercraft_model::Param { name: "Comment".into(), value: "R1".into() }];
+    let (text, found) = checked(&p, "symbolfields");
+    assert!(!found.iter().any(|t| t == "footprint_symbol_mismatch"), "{found:?}");
+    for field in ["(property \"Value\" \"1k\"", "(property \"Tolerance\" \"1%\"", "(property \"Datasheet\" \"r.pdf\"", "(property \"Description\" \"Resistor\""] {
+        assert_eq!(text.matches(field).count(), 1, "{field} in {text}");
+    }
+    assert!(!found.iter().any(|t| t == "footprint_symbol_field_mismatch"), "{found:?}");
+}
+
+/// KiCad's own limits for holes, text, thermals and rings are none of the board's.
+#[test]
+fn kicad_is_given_no_limit_the_board_does_not_have() {
+    let via = |at: Point, diameter: i64| pcb::Item { net: Some(NetId(0)), ..item(0, pcb::Kind::Via(pcb::Via { at, diameter, hole: mm(0.2), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })) };
+    let text = item(0, pcb::Kind::Text(pcb::Text { at: pt(mm(30.0), mm(30.0)), text: "C1".into(), height: mm(0.5), stroke: mm(0.05), angle: 0.0, layer: Layer::TopOverlay, mirror: false, font: Default::default(), text_box: Default::default() }));
+    // A ring a nanometre under KiCad's least, as sizes from mils come out.
+    let under = via(pt(mm(10.0), mm(10.0)), mm(0.4) - 2);
+    let mut p = project(vec![], vec![under, text]);
+    p.boards[0].nets = vec![Net { name: "A".into() }];
+    let (_, found) = checked(&p, "kicadlimits");
+    assert!(!found.iter().any(|t| t == "text_height" || t == "text_thickness" || t == "annular_width"), "{found:?}");
 }
