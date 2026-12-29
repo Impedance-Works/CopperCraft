@@ -70,7 +70,7 @@ pub(super) fn duplicate_uuids(root: Ref) -> HashSet<String> {
 }
 
 /// The list heads that hold an id, net or setting rather than where or what shape a thing is.
-const NOT_SHAPE: &[&str] = &["uuid", "tstamp", "net", "net_name", "locked", "tenting", "pintype", "render_cache", "teardrops", "fill", "priority", "property", "fp_text", "fp_text_box", "model", "attr", "tags", "descr", "path", "sheetfile", "sheetname"];
+const NOT_SHAPE: &[&str] = &["uuid", "tstamp", "net", "net_name", "locked", "tenting", "pintype", "render_cache", "teardrops", "fill", "priority", "property", "fp_text", "fp_text_box", "model", "attr", "tags", "descr", "path", "sheetfile", "sheetname", "type"];
 
 /// What a node says of its place and shape, without its id, net or other settings.
 pub(super) fn shape_key(n: &Node) -> String {
@@ -96,7 +96,8 @@ pub(super) fn shape_key(n: &Node) -> String {
 }
 
 /// Whether two KiCad nodes say the same shape. Fields that the raw node has and our writer does
-/// not are unknown to us and are left out; fields our writer adds by default may be missing there.
+/// not are unknown to us and are left out. Known fields must be there, except defaults our writer
+/// always adds and KiCad may leave out.
 fn shape_matches(model: &Node, raw: &Node) -> bool {
     match (model, raw) {
         (Node::Atom(_), Node::Atom(_)) | (Node::Str(_), Node::Str(_)) => shape_key(model) == shape_key(raw),
@@ -116,7 +117,11 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 let model_children: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 let raw_children: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 if raw_children.is_empty() {
-                    continue;
+                    let default = h == "filled_areas_thickness" && model_children.iter().all(|c| c.arg(0) == Some("no"));
+                    if default {
+                        continue;
+                    }
+                    return false;
                 }
                 if model_children.len() != raw_children.len() || model_children.iter().zip(&raw_children).any(|(a, b)| !shape_matches(*a, *b)) {
                     return false;
@@ -128,28 +133,31 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
     }
 }
 
-/// Whether each model shape finds a raw shape of its own.
+/// Whether each model shape finds a raw shape of its own, with the same count of each shape.
+/// Identical model shapes are grouped and matched by count, so many equal shapes do not branch.
 fn shapes_match(model: &[Node], raw: &[Node]) -> bool {
     if model.len() != raw.len() {
         return false;
     }
-    fn fits(model: &[Node], at: usize, raw: &[Node], used: &mut [bool]) -> bool {
-        if at == model.len() {
-            return true;
+    let mut groups: Vec<(String, Vec<usize>)> = vec![];
+    for (at, shape) in model.iter().enumerate() {
+        let key = shape_key(shape);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, group)) => group.push(at),
+            None => groups.push((key, vec![at])),
         }
-        for i in 0..raw.len() {
-            if !used[i] && shape_matches(&model[at], &raw[i]) {
-                used[i] = true;
-                if fits(model, at + 1, raw, used) {
-                    return true;
-                }
-                used[i] = false;
-            }
-        }
-        false
     }
     let mut used = vec![false; raw.len()];
-    fits(model, 0, raw, &mut used)
+    for (_, group) in groups {
+        let candidates: Vec<usize> = (0..raw.len()).filter(|&i| !used[i] && shape_matches(&model[group[0]], &raw[i])).collect();
+        if candidates.len() != group.len() {
+            return false;
+        }
+        for &i in &candidates {
+            used[i] = true;
+        }
+    }
+    used.iter().all(|u| *u)
 }
 
 /// Whether two items are the same object, but for the ids and origins that tell them apart.
@@ -195,7 +203,8 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
     let now_list: Vec<&'a Item> = now.filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == uuid)).collect();
     let mut now_keys: HashMap<Key, &'a Item> = HashMap::new();
     for &i in &now_list {
-        if now_keys.insert(key(&i.origin)?, i).is_some() {
+        let k = key(&i.origin)?;
+        if !old_keys.contains(&k) || now_keys.insert(k, i).is_some() {
             return None;
         }
     }
@@ -240,7 +249,7 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
             let new_item = key(&old_item.origin).and_then(|k| now_keys.get(&k).copied())?;
             pairs.push((old_item, new_item));
         }
-        if pairs.iter().any(|p| !same_item_besides_id(p.1, pairs[0].1)) || now_list.len() != pairs.len() {
+        if pairs.iter().any(|p| !same_item_besides_id(p.1, pairs[0].1)) {
             return None;
         }
         pairs.sort_by_key(|p| key(&p.0.origin).unwrap_or_default());
@@ -358,7 +367,8 @@ pub(super) fn duplicate_parts<'a, 'd>(s: &Sides<'a>, nodes: &[Ref<'d>], uuid: &s
     let now_list: Vec<&'a Component> = now.components.iter().map(|c| &**c).filter(|c| c.origin.as_ref().is_some_and(|o| o.stream.as_str() == uuid)).collect();
     let mut now_keys: HashMap<Key, &'a Component> = HashMap::new();
     for &c in &now_list {
-        if now_keys.insert(key(&c.origin)?, c).is_some() {
+        let k = key(&c.origin)?;
+        if !old_keys.contains(&k) || now_keys.insert(k, c).is_some() {
             return None;
         }
     }
@@ -402,7 +412,7 @@ pub(super) fn duplicate_parts<'a, 'd>(s: &Sides<'a>, nodes: &[Ref<'d>], uuid: &s
             let new_part = key(&old_part.origin).and_then(|k| now_keys.get(&k).copied())?;
             pairs.push((old_part, new_part));
         }
-        if pairs.iter().any(|p| !same_component_besides_id(p.1, pairs[0].1)) || now_list.len() != pairs.len() {
+        if pairs.iter().any(|p| !same_component_besides_id(p.1, pairs[0].1)) {
             return None;
         }
         pairs.sort_by_key(|p| key(&p.0.origin).unwrap_or_default());

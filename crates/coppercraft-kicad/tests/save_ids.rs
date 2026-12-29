@@ -94,6 +94,46 @@ fn duplicate_source(id: u32, first: &str, second: &str) -> String {
     small::board().replacen("\t(embedded_fonts no)\n", &format!("{}{}\t(embedded_fonts no)\n", raw(first), raw(second)), 1)
 }
 
+/// A footprint line of our synthetic parts, with an id of its own.
+fn line_node(k: u32, y: &str) -> String {
+    format!("\t\t(fp_line\n\t\t\t(start -0.25 {y})\n\t\t\t(end 0.25 {y})\n\t\t\t(stroke\n\t\t\t\t(width 0.12)\n\t\t\t\t(type solid)\n\t\t\t)\n\t\t\t(layer \"F.SilkS\")\n\t\t\t(uuid \"{}\")\n\t\t)\n", uid(k))
+}
+
+/// A part of the small board given another KiCad id, and other ids for its own items when asked.
+fn part_for(foot: u32, base: u32, offset: u32) -> String {
+    let mut p = object(&small::board(), base).replace(&uid(base), &uid(foot));
+    if offset != 0 {
+        for k in base + 1..=base + 8 {
+            p = p.replace(&uid(k), &uid(k + offset));
+        }
+    }
+    p
+}
+
+/// The small board with two equal objects of one KiCad id and shape and a third of another shape,
+/// each with its own unknown field.
+fn mixed_source(id: u32) -> String {
+    let raw = |which: u32, extra: &str| match id {
+        DUP_TRACK => {
+            let y = if which < 2 { "105" } else { "106" };
+            format!(
+                "\t(segment\n\t\t(start 110.9125 {y})\n\t\t(end 114 {y})\n\t\t(width 0.25)\n\t\t(layer \"F.Cu\")\n\t\t(net \"/A\")\n\t\t{extra}\n\t\t(uuid \"{}\")\n\t)\n",
+                uid(id)
+            )
+        }
+        DUP_REGION => {
+            let (a, b) = if which < 2 { ("108", "110") } else { ("112", "114") };
+            format!(
+                "\t(gr_poly\n\t\t(pts\n\t\t\t(xy 120 {a}) (xy 122 {a}) (xy 122 {b}) (xy 120 {b})\n\t\t)\n\t\t(stroke\n\t\t\t(width 0)\n\t\t\t(type solid)\n\t\t)\n\t\t(fill yes)\n\t\t(layer \"F.Cu\")\n\t\t(net \"/A\")\n\t\t{extra}\n\t\t(uuid \"{}\")\n\t)\n",
+                uid(id)
+            )
+        }
+        _ => panic!("no mixed shape {id}"),
+    };
+    let nodes = [raw(0, "(mystery \"one\")"), raw(1, "(mystery \"two\")"), raw(2, "(mystery \"three\")")].concat();
+    small::board().replacen("\t(embedded_fonts no)\n", &format!("{nodes}\t(embedded_fonts no)\n"), 1)
+}
+
 /// Import, edit, save and open the result again, then save that too.
 fn save_again(read: &str, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
     let dir = temp_dir("ids-again");
@@ -186,6 +226,125 @@ fn partial_edits_to_coincident_duplicates_are_refused() {
             assert_eq!(object(&text, id), object(&read, id), "{name} {what}");
         }
     }
+}
+
+/// A group with two equal objects and one of another shape moves together, each keeping its own
+/// unknown fields, and opens again as the same design.
+#[test]
+fn mixed_groups_with_equal_and_distinct_shapes_move_together() {
+    for id in [DUP_TRACK, DUP_REGION] {
+        let read = mixed_source(id);
+        let want = std::cell::RefCell::new(None);
+        let edit = |p: &mut Project| {
+            let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+            assert_eq!(targets.len(), 3, "two equal and one distinct {id}");
+            let expected: Vec<Kind> = targets.iter().map(|&at| {
+                let mut it = p.boards[0].items[at].clone();
+                shift(&mut it);
+                it.kind
+            }).collect();
+            *want.borrow_mut() = Some(expected);
+            for at in targets {
+                shift(&mut p.boards[0].items[at]);
+            }
+        };
+        let (s, text, again, s2, stable) = save_again(&read, &edit);
+        let want = want.borrow_mut().take().expect("the expected shapes");
+        assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+        assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+        assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+        assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+        assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+        let before = object(&read, id);
+        let after = object(&text, id);
+        assert_eq!((before.len(), after.len()), (3, 3), "{id}");
+        for (at, name) in ["one", "two", "three"].iter().enumerate() {
+            assert!(after[at].contains(&format!("(mystery \"{name}\")")), "{id}: {}", after[at]);
+            for other in ["one", "two", "three"].iter().filter(|other| *other != name) {
+                assert!(!after[at].contains(&format!("(mystery \"{other}\")")), "{id}: {}", after[at]);
+            }
+            assert_ne!(after[at], before[at], "{id}");
+        }
+        let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+        assert_eq!(kinds, want, "{id}: all three have their new shapes");
+    }
+}
+
+/// A group with two equal parts and one of another place moves together and reopens as the same
+/// design.
+#[test]
+fn mixed_part_groups_move_together() {
+    let foot = 400;
+    let a = part_for(foot, 100, 0);
+    let b = part_for(foot, 100, 500);
+    let c = part_for(foot, 200, 700);
+    let read = small::board();
+    let read = read.replacen(&object(&read, 100), &format!("{a}\n\t{b}"), 1);
+    let read = read.replacen(&object(&read, 200), &c, 1);
+    let edit = |p: &mut Project| {
+        let targets: Vec<usize> = p.boards[0].components.iter().enumerate()
+            .filter(|(_, part)| part.origin.as_ref().is_some_and(|o| o.stream == uid(foot)))
+            .map(|(at, _)| at).collect();
+        assert_eq!(targets.len(), 3, "two equal and one distinct part");
+        for at in targets {
+            p.boards[0].components[at].placement.at.y += 1_000_000;
+        }
+    };
+    let (s, text, again, s2, stable) = save_again(&read, &edit);
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(stable, text, "a second save writes the same bytes");
+    let before = object(&read, foot);
+    let after = object(&text, foot);
+    assert_eq!((before.len(), after.len()), (3, 3));
+    for at in 0..2 {
+        assert!(after[at].contains("(at 110 104)"), "{at}: {}", after[at]);
+    }
+    assert!(after[2].contains("(at 120 109 90)"), "{}", after[2]);
+    let moved = again.boards[0].components.iter().filter(|part| part.origin.as_ref().is_some_and(|o| o.stream == uid(foot))).count();
+    assert_eq!(moved, 3, "all three parts reopen");
+}
+
+/// Many equal shapes in a part, with a last one that differs, are matched without trying every
+/// ordering, and the part edited is the one that has its shape.
+#[test]
+fn many_equal_shapes_with_a_last_mismatch_are_matched() {
+    const MANY: u32 = 14;
+    let foot = 400;
+    let lines = |first: u32, last: &str| {
+        let mut s = String::new();
+        for i in 0..MANY {
+            s.push_str(&line_node(first + i, "0.735"));
+        }
+        s.push_str(&line_node(first + MANY, last));
+        s
+    };
+    let a = part_for(foot, 100, 0).replacen("\t\t(pad \"1\"", &format!("{}\t\t(pad \"1\"", lines(1000, "1.5")), 1);
+    let b = part_for(foot, 100, 500).replacen("\t\t(pad \"1\"", &format!("{}\t\t(pad \"1\"", lines(2000, "2.5")), 1);
+    let read = small::board();
+    let read = read.replacen(&object(&read, 100), &format!("{a}\n\t{b}"), 1);
+    let edit = |p: &mut Project| {
+        let second = p.boards[0].components.iter().enumerate()
+            .filter(|(_, part)| part.origin.as_ref().is_some_and(|o| o.stream == uid(foot)))
+            .nth(1).unwrap().0;
+        p.boards[0].components[second].placement.at.y += 1_000_000;
+    };
+    let (s, text, again, s2, stable) = save_again(&read, &edit);
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(stable, text, "a second save writes the same bytes");
+    let before = object(&read, foot);
+    let after = object(&text, foot);
+    assert_eq!((before.len(), after.len()), (2, 2));
+    assert!(after[0].contains("(at 110 105)") && after[0].contains("(start -0.25 1.5)"), "{}", after[0]);
+    assert!(after[1].contains("(at 110 104)") && after[1].contains("(start -0.25 2.5)"), "{}", after[1]);
+    assert_eq!(object(&text, 200), object(&read, 200), "the other part keeps its text");
+    let parts = again.boards[0].components.iter().filter(|part| part.origin.as_ref().is_some_and(|o| o.stream == uid(foot))).count();
+    assert_eq!(parts, 2, "both parts reopen");
 }
 
 /// The items of a part from our own library have the ids they have there, which other things on the
