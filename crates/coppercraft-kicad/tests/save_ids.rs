@@ -11,7 +11,7 @@ use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::{Saved, save_into};
 use coppercraft_kicad::sexpr::Doc;
 use coppercraft_model::Project;
-use coppercraft_model::pcb::{Item, Kind};
+use coppercraft_model::pcb::{Item, Kind, RegionKind};
 use small::uid;
 use std::path::Path;
 
@@ -138,6 +138,45 @@ fn objects_that_share_an_id() {
     });
     assert!(told(&s).contains("R1"), "{}", told(&s));
     assert_eq!(text, two);
+}
+
+/// KiCad writes files with one id for more than one object, and a part can have an opening of its own
+/// in the board. Moving the part, or the opening inside it, leaves every other object where it was.
+#[test]
+fn shared_ids_and_moved_openings_keep_unaffected_items() {
+    let opening = format!(
+        "\t\t(fp_poly\n\t\t\t(pts (xy -0.5 2) (xy 0.5 2) (xy 0.5 3) (xy -0.5 3))\n\t\t\t(stroke (width 0.05) (type solid))\n\t\t\t(fill no)\n\t\t\t(layer \"Edge.Cuts\")\n\t\t\t(uuid \"{}\")\n\t\t)\n",
+        uid(141)
+    );
+    let read = small::board().replacen("\t\t(pad \"1\" smd roundrect", &format!("{opening}\t\t(pad \"1\" smd roundrect"), 1);
+    assert_eq!(read.matches("(fp_poly").count(), 1);
+    // Every object except R1, which carries the opening.
+    let unaffected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 200];
+
+    // The opening moves with its part.
+    let (_, text) = save(&read, &|p| {
+        p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().placement.at.x += 5_000_000;
+    });
+    assert!(text.contains("(at 115 105)"), "{text}");
+    for n in unaffected {
+        assert_eq!(object(&text, n), object(&read, n), "object {n} survives the moved part");
+    }
+    assert_eq!(text.matches(&uid(11)).count(), 2, "both objects with one id survive");
+    assert_eq!(text.matches("(fp_poly").count(), 1, "the opening survives with its part");
+
+    // Moving the opening inside its part leaves the rest of the board alone too. What the save says
+    // of the opening is looked at elsewhere; no other object is taken or changed.
+    let (_, text) = save(&read, &|p| {
+        let item = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().footprint.items.iter_mut()
+            .find(|i| matches!(&i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. })).expect("opening in R1");
+        let Kind::Region { polygon, .. } = &mut item.kind else { unreachable!() };
+        polygon.outline.iter_mut().for_each(|p| p.x += 2_000_000);
+    });
+    assert!(text.contains("(xy 2.5"), "moved opening is written: {text}");
+    for n in unaffected {
+        assert_eq!(object(&text, n), object(&read, n), "object {n} survives the moved opening");
+    }
+    assert_eq!(text.matches(&uid(11)).count(), 2, "both objects with one id survive");
 }
 
 /// KiCad's tuning patterns name the tracks they made.
