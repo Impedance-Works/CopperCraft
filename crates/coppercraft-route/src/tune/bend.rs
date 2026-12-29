@@ -10,10 +10,14 @@ use coppercraft_drc::{ItemRef, net_length};
 use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{Board, Kind, NetId};
-use coppercraft_model::tuning::{Lane, Straight, TargetFrom, Tuning, TuningSettings, TuningSize, ends};
+use coppercraft_model::tuning::{Lane, Straight, TargetFrom, Tuning, TuningSettings, TuningSize};
+use std::collections::HashMap;
 
 /// Points this close are one joint.
 const JOIN: f64 = 10.0;
+/// A cell of the endpoint index: wider than twice `JOIN` (10nm), so points that meet are in the
+/// same or a neighbouring cell.
+const CELL: i64 = 21;
 /// How far off a track a given point may be.
 const ON: f64 = 1_000.0;
 
@@ -61,58 +65,99 @@ fn shared(a: &Seg, b: &Seg) -> Result<Option<(Point, Point)>, String> {
     }
 }
 
-/// The unique path of track indices from `start` to `end` in the net's tracks.
+fn cell(p: Point) -> (i64, i64) {
+    (p.x.div_euclid(CELL), p.y.div_euclid(CELL))
+}
+
+fn endpoint(s: &Seg, slot: u8) -> Point {
+    if slot == 0 { s.a } else { s.b }
+}
+
+/// The unique path of track indices from `start` to `end` in the net's tracks, walked through
+/// local endpoints on one layer. A branch, a cycle or a disconnect is refused before any change.
 fn path_between(segs: &[Seg], start: usize, end: usize) -> Result<Vec<usize>, String> {
-    let mut adj: Vec<Vec<usize>> = vec![vec![]; segs.len()];
-    for i in 0..segs.len() {
-        for j in i + 1..segs.len() {
-            match shared(&segs[i], &segs[j]) {
-                Ok(Some(_)) => {
-                    adj[i].push(j);
-                    adj[j].push(i);
-                }
-                Ok(None) => {}
-                Err(e) => return Err(e),
-            }
+    if segs[start].layer != segs[end].layer {
+        return Err(format!("the tuning run changes layer at track {}: tracks {} and {} are on different layers (a pattern stays on one layer: tune each layer separately)", segs[end].id.0, segs[start].id.0, segs[end].id.0));
+    }
+    let layer = segs[start].layer;
+    let mut index: HashMap<(usize, i64, i64), Vec<(usize, u8)>> = HashMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        for (slot, p) in [(0u8, s.a), (1u8, s.b)] {
+            let (cx, cy) = cell(p);
+            index.entry((s.layer, cx, cy)).or_default().push((i, slot));
         }
     }
-    let mut found: Vec<Vec<usize>> = vec![];
-    let mut seen = vec![false; segs.len()];
-    let mut path = vec![start];
-    seen[start] = true;
-    fn walk(cur: usize, end: usize, adj: &[Vec<usize>], seen: &mut [bool], path: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
-        if found.len() >= 2 {
-            return;
-        }
-        if cur == end {
-            found.push(path.clone());
-            return;
-        }
-        for &next in &adj[cur] {
-            if seen[next] {
-                continue;
+    let near = |layer: usize, p: Point| -> Vec<usize> {
+        let (cx, cy) = cell(p);
+        let mut out: Vec<usize> = vec![];
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(v) = index.get(&(layer, cx + dx, cy + dy)) else { continue };
+                for &(i, _) in v {
+                    if out.contains(&i) {
+                        continue;
+                    }
+                    let s = &segs[i];
+                    if s.a.distance(p) <= JOIN || s.b.distance(p) <= JOIN {
+                        out.push(i);
+                    }
+                }
             }
+        }
+        out
+    };
+    let no_run = || format!("no unbranched track run joins tracks {} and {} on this net", segs[start].id.0, segs[end].id.0);
+    let walk = |slot: u8| -> Result<Option<Vec<usize>>, String> {
+        let mut path = vec![start];
+        let mut seen = vec![false; segs.len()];
+        seen[start] = true;
+        let mut cur = start;
+        let mut exit = slot;
+        loop {
+            let p = endpoint(&segs[cur], exit);
+            let mut hits: Vec<usize> = vec![];
+            for i in near(layer, p) {
+                if i == cur {
+                    continue;
+                }
+                match shared(&segs[cur], &segs[i]) {
+                    Err(e) => return Err(e),
+                    Ok(None) => {}
+                    Ok(Some(_)) => hits.push(i),
+                }
+            }
+            if hits.is_empty() {
+                return Ok(None);
+            }
+            if hits.len() > 1 {
+                let others: Vec<String> = hits.iter().map(|&i| segs[i].id.0.to_string()).collect();
+                return Err(format!("ambiguous tuning run: track {} at {} meets tracks {} (a branch: no unbranched track run joins tracks {} and {}; tune one track at a time, or remove the branch)", segs[cur].id.0, at(p), others.join(", "), segs[start].id.0, segs[end].id.0));
+            }
+            let next = hits[0];
+            if next == end {
+                path.push(next);
+                return Ok(Some(path));
+            }
+            if seen[next] {
+                return Err(format!("ambiguous tuning run: tracks {} and {} close a cycle (no unbranched track run joins tracks {} and {}; tune one track at a time, or break the loop)", segs[cur].id.0, segs[next].id.0, segs[start].id.0, segs[end].id.0));
+            }
+            let Some((_, q)) = shared(&segs[cur], &segs[next])? else { return Ok(None) };
+            exit = if segs[next].a.distance(q) <= JOIN { 1 } else { 0 };
             seen[next] = true;
             path.push(next);
-            walk(next, end, adj, seen, path, found);
-            path.pop();
-            seen[next] = false;
-            if found.len() >= 2 {
-                return;
-            }
+            cur = next;
         }
-    }
-    walk(start, end, &adj, &mut seen, &mut path, &mut found);
-    match found.len() {
-        0 => Err(format!("no unbranched track run joins tracks {} and {} on this net", segs[start].id.0, segs[end].id.0)),
-        1 => Ok(found.remove(0)),
-        _ => Err(format!("ambiguous tuning run: more than one way joins tracks {} and {} (the run must be unbranched)", segs[start].id.0, segs[end].id.0)),
+    };
+    match (walk(0), walk(1)) {
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(Some(_)), Ok(Some(_))) => Err(format!("ambiguous tuning run: more than one way joins tracks {} and {} (the run must be unbranched)", segs[start].id.0, segs[end].id.0)),
+        (Ok(Some(p)), Ok(None)) | (Ok(None), Ok(Some(p))) => Ok(p),
+        (Ok(None), Ok(None)) => Err(no_run()),
     }
 }
 
 /// Refuse anything but the two tracks at a joint: a pad, via, branch or other copper there is
-/// ambiguous for one pattern across a bend, and a track of this net on another layer is a layering
-/// change.
+/// ambiguous for one pattern across a bend. Tracks on other layers are unrelated to this run.
 fn check_joint(board: &Board, ix: &Index, net: NetId, layer: usize, p: Point, a: &Seg, b: &Seg) -> Result<(), String> {
     let where_ = format!("the joint {} between tracks {} and {}", at(p), a.id.0, b.id.0);
     let probe = Shape::capsule(p, p, 0);
@@ -142,20 +187,6 @@ fn check_joint(board: &Board, ix: &Index, net: NetId, layer: usize, p: Point, a:
             return Err(format!("ambiguous tuning run at {where_}: {name} also meets there (the run must be unbranched: tune one track at a time, or remove it)"));
         }
         return Err(format!("ambiguous tuning run at {where_}: {name} touches the joint (the run must be clear: move it or tune one track at a time)"));
-    }
-    for it in &board.items {
-        if it.net != Some(net) || it.id == a.id || it.id == b.id {
-            continue;
-        }
-        let Some((p0, p1)) = ends(&it.kind) else { continue };
-        if p0.distance(p) > JOIN && p1.distance(p) > JOIN {
-            continue;
-        }
-        if let Kind::Track { layer: l, .. } | Kind::Arc { layer: l, .. } = &it.kind
-            && ix.world.layer_pos(*l) != Some(layer)
-        {
-            return Err(format!("the tuning run changes layer at {where_}: tracks of one pattern stay on one layer (tune each layer separately)"));
-        }
     }
     Ok(())
 }
@@ -187,7 +218,11 @@ pub fn tune_run(board: &mut Board, net: NetId, opts: &TuneOptions, form: &Patter
             }
         }
     };
-    let (start, end) = (pick(&froms, "from", al.from)?, pick(&tos, "to", al.to)?);
+    let start = pick(&froms, "from", al.from)?;
+    if start == clicked && tos.contains(&clicked) {
+        return Ok(None);
+    }
+    let end = pick(&tos, "to", al.to)?;
     if start == end {
         return Ok(None);
     }

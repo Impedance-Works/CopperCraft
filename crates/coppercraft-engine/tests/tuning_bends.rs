@@ -509,3 +509,54 @@ fn a_run_across_a_bend_refuses_ambiguity_layers_pads_and_collisions_without_chan
     assert!(e.contains("room"), "{e}");
     assert_eq!(*board(&s), before);
 }
+
+#[test]
+fn a_straight_selection_ending_at_a_simple_joint_keeps_straight_tuning() {
+    let (mut s, first) = bend_tracks();
+    let r = s.run("pcb.route.tune_length", json!({
+        "board": 0, "item": first, "from": ["2mm", 0], "to": ["10mm", 0], "target": "27mm",
+        "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth", "corners": "mitered_lines",
+        "miter": 30.0, "single_side": true, "side": "right",
+    })).unwrap_or_else(|e| panic!("straight selection ending at a joint: {e}"));
+    assert_eq!(r["tuned"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(r["tuned"][0]["changed"], json!([first]), "{r}");
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let l = listed(&mut s);
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(l[0]["bends"], json!([]), "{l:?}");
+    assert_eq!(board(&s).tunings[0].lanes[0].base.len(), 1, "straight, not across the bend");
+    joined(board(&s), id);
+    clean(&mut s);
+}
+
+#[test]
+fn a_run_between_disconnected_or_branched_tracks_is_refused_without_changes() {
+    let ask = |first: u64, to: &str| json!({
+        "item": first, "from": ["2mm", 0], "to": to, "target": "60mm",
+        "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth",
+    });
+    // A branch at the clicked track's joint, and a separate track of the same net it cannot reach.
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 40.0, 0.0);
+    let first = line(&mut s, "A", (0.0, 0.0), (10.0, 0.0));
+    line(&mut s, "A", (10.0, 0.0), (20.0, 0.0));
+    line(&mut s, "A", (10.0, 0.0), (10.0, 10.0));
+    line(&mut s, "A", (30.0, 0.0), (40.0, 0.0));
+    let before = board(&s).clone();
+    let e = s.run("pcb.route.tune_length", ask(first, "35mm")).unwrap_err().to_string();
+    assert!(e.contains("ambiguous") && e.contains("branch") && e.contains("no unbranched"), "{e}");
+    assert_eq!(*board(&s), before);
+    assert!(listed(&mut s).is_empty());
+    // Disconnected, with a branch on the far component: refused cleanly before any change.
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    let first = line(&mut s, "A", (0.0, 0.0), (10.0, 0.0));
+    line(&mut s, "A", (30.0, 0.0), (40.0, 0.0));
+    line(&mut s, "A", (30.0, 0.0), (30.0, 10.0));
+    let before = board(&s).clone();
+    let e = s.run("pcb.route.tune_length", ask(first, "35mm")).unwrap_err().to_string();
+    assert!(e.contains("no unbranched"), "{e}");
+    assert_eq!(*board(&s), before);
+    assert!(listed(&mut s).is_empty());
+}
