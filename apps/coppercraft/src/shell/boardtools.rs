@@ -370,6 +370,7 @@ impl Shell {
     pub(super) fn redo_drag_preview(&mut self) {
         let at = self.drag.zip(self.drag_view.take()).map(|(start, preview)| start + preview.0);
         self.opts.drag_refused = None;
+        self.opts.drag_feedback = None;
         if let Some(at) = at {
             // Canvas painting precedes the next pointer frame.
             self.drag_preview(at);

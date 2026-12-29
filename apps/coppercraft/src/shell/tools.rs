@@ -172,6 +172,10 @@ pub struct Opts {
     pub preview_plain: bool,
     /// A drag offset whose push was refused: the preview keeps the last offset that worked.
     pub drag_refused: Option<Point>,
+    /// Net length changes or why a linked bump drag is blocked, while one is held.
+    pub drag_feedback: Option<drag::LengthFeedback>,
+    /// The same after the drop, with when it was made, until it fades.
+    pub drag_drop_feedback: Option<(drag::LengthFeedback, std::time::Instant)>,
     /// Shift is held over the canvas.
     pub shift: bool,
     /// Where a box selection on the board started (a drag that began on nothing).
@@ -184,7 +188,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false, pick_list: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None }
     }
 }
 
@@ -373,6 +377,7 @@ impl Shell {
             self.opts.carry = 0;
             self.opts.plain_move = false;
             (self.drag, self.drag_view) = (None, None);
+            self.clear_drag_feedback();
             return;
         }
         match self.tool.clone() {
@@ -650,6 +655,7 @@ impl Shell {
                 self.draw_lines_up(p, &xf, &self.drag_line(start, now).1);
             }
         }
+        self.drag_feedback_draw(p, &xf, raw);
         if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
             self.box_frame(p, &xf, cur);
         }
