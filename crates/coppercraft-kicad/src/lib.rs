@@ -25,12 +25,13 @@ mod pro;
 mod sch;
 mod slit;
 mod symbols;
+mod ties;
 mod tidy;
 mod util;
 pub mod wks;
 
 use coppercraft_model::Project;
-use coppercraft_model::pcb::{Footprint, Kind, Layer, Pad};
+use coppercraft_model::pcb::{Component, Kind, Layer, Pad};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
@@ -89,7 +90,9 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
     std::fs::write(path, text).map_err(|source| Error::Io { path: path.to_path_buf(), source })
 }
 
-fn fp_key(fp: &Footprint, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
+/// What tells the library footprint of a part from another.
+fn fp_key(c: &Component, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
+    let fp = &c.footprint;
     let items: Vec<Kind> = fp
         .items
         .iter()
@@ -103,7 +106,7 @@ fn fp_key(fp: &Footprint, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
         .collect();
     let models: Vec<_> = fp.bodies.iter().filter(|b| b.has_model()).map(|b| (b.model, &b.file, b.model_place())).collect();
     let bare: Vec<bool> = fp.items.iter().map(|i| matches!(&i.kind, Kind::Pad(p) if !removed(p).is_empty())).collect();
-    format!("{}|{}|{:?}|{:?}|{:?}", fp.name, fp.description, items, models, bare)
+    format!("{}|{}|{:?}|{:?}|{:?}|{}", fp.name, fp.description, items, models, bare, c.is_net_tie())
 }
 
 /// The pictures on each sheet, which the schematic export does not write.
@@ -274,7 +277,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let lm = layers::LayerMap::new(b);
         for c in &b.components {
             let removed = |p: &Pad| pcb::no_pad(b, rings, c.id, p.at, Some(&p.name));
-            let key = fp_key(&c.footprint, &removed);
+            let key = fp_key(c, &removed);
             let mut used = |unique: &String| {
                 for part in [&c.unique_id, &c.designator].into_iter().filter(|p| !p.is_empty()) {
                     fp_by_part.entry((part.clone(), c.footprint.name.to_lowercase())).or_insert_with(|| unique.clone());
@@ -287,7 +290,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
             let base = if c.footprint.name.is_empty() { "Footprint" } else { &c.footprint.name };
             let unique = fp_names.take(&sanitize(base));
             let path = pretty.join(format!("{unique}.kicad_mod"));
-            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique, &models, &removed).to_text())?;
+            write(&path, &pcb::footprint_file(&lm, &c.footprint, &unique, &models, &removed).children(ties::all_tied(c)).to_text())?;
             files.footprints.push(path);
             fp_by_name.entry(c.footprint.name.clone()).or_insert_with(|| unique.clone());
             used(&unique);
@@ -319,7 +322,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     for (bi, b) in project.boards.iter().enumerate() {
         let file = format!("{}.kicad_pcb", board_stems[bi]);
         let lib_name = |c: &coppercraft_model::pcb::Component| {
-            fp_by_key.get(&fp_key(&c.footprint, &|p| pcb::no_pad(b, &rings[bi], c.id, p.at, Some(&p.name)))).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
+            fp_by_key.get(&fp_key(c, &|p| pcb::no_pad(b, &rings[bi], c.id, p.at, Some(&p.name)))).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
         let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
