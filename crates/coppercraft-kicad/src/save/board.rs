@@ -154,7 +154,7 @@ pub(super) struct DupPart<'a, 'd> {
 
 /// What of a group of objects that share one KiCad id was changed here, when their shapes cannot
 /// tell them apart. None when they are as they were read.
-fn group_change<'a, T: PartialEq>(
+fn group_change<'a, T: PartialEq + 'a>(
     uuid: &str,
     old: impl Iterator<Item = &'a T>,
     new: impl Iterator<Item = &'a T>,

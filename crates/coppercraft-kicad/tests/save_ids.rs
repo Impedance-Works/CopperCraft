@@ -106,6 +106,8 @@ fn objects_that_share_an_id() {
         for edit in edits {
             let (s, text) = save(&two, edit);
             assert!(told(&s).contains("track"), "{k}: {}", told(&s));
+            assert_eq!(s.unwritten.len(), 1, "{k}: one refusal for the group: {:?}", s.unwritten);
+            assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "{k}: {}", s.unwritten[0].kind);
             assert_eq!(text, two);
         }
     }
@@ -172,9 +174,9 @@ fn parts_that_share_an_id_are_told_apart_by_place() {
     }
 }
 
-/// One of two objects that share a UUID and have different shapes is edited by its shape; the bytes
-/// of the other objects stay, and saving the reopened file again writes the same text. Objects of
-/// one shape cannot be told apart and are left as they were.
+/// Either of two objects that share a UUID and have different shapes is edited by its shape; the
+/// bytes of the other objects stay, and saving the reopened file again writes the same text. Objects
+/// of one shape cannot be told apart and are left as they were.
 #[test]
 fn shared_id_with_distinct_shapes_edits_one_and_reopens() {
     let read = small::board();
@@ -182,38 +184,42 @@ fn shared_id_with_distinct_shapes_edits_one_and_reopens() {
     let copy = track.replace("(start 110.9125 105)", "(start 110.9125 115)").replace("(end 114 105)", "(end 114 115)");
     assert_ne!(copy, track);
     let two = read.replacen(&track, &format!("{track}\n\t{copy}"), 1);
-    let dir = temp_dir("shared-shape");
-    let from = small::project(&dir);
-    let pcb = from.with_extension("kicad_pcb");
-    std::fs::write(&pcb, &two).unwrap();
-    let i = import_project(&from).unwrap();
-    let mut p = i.project;
-    let target = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, 6)).nth(1).unwrap().0;
-    if let Kind::Track { width, .. } = &mut p.boards[0].items[target].kind {
-        *width = 400_000;
+    for k in 0..2 {
+        let dir = temp_dir("shared-shape");
+        let from = small::project(&dir);
+        let pcb = from.with_extension("kicad_pcb");
+        std::fs::write(&pcb, &two).unwrap();
+        let i = import_project(&from).unwrap();
+        let mut p = i.project;
+        let target = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, 6)).nth(k).unwrap().0;
+        if let Kind::Track { width, .. } = &mut p.boards[0].items[target].kind {
+            *width = 400_000;
+        }
+        let to = dir.join("out");
+        let s = save_into(&p, &from, &i.read, &to).unwrap();
+        assert_eq!(s.changed, ["small.kicad_pcb"]);
+        assert!(s.unwritten.is_empty(), "{k}: {:?}", s.unwritten);
+        assert_eq!(std::fs::read_to_string(&pcb).unwrap(), two, "the source was written");
+        let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
+        opens(&dir, &to.join("small.kicad_pcb"));
+        let segments = |text: &str| Doc::parse(text).unwrap().root().find_all("segment").filter(|n| n.value("uuid").as_deref() == Some(&*uid(6))).map(|n| n.raw().to_string()).collect::<Vec<_>>();
+        let before = segments(&two);
+        let after = segments(&text);
+        assert_eq!((before.len(), after.len()), (2, 2));
+        let other = 1 - k;
+        let place = if k == 0 { "105" } else { "115" };
+        assert_eq!(after[other], before[other], "{k}: the other object with that id keeps its bytes");
+        assert!(after[k].contains("(width 0.4)"), "{k}: the edited object is written: {}", after[k]);
+        assert!(after[k].contains(place), "{k}: the edited object is the one at {place}: {}", after[k]);
+        assert_eq!(text, two.replacen(&before[k], &after[k], 1), "{k}: only the edited object's bytes changed");
+        let again = import_project(&to.join("small.kicad_pro")).unwrap();
+        let to2 = dir.join("again");
+        let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
+        assert!(s2.changed.is_empty(), "{k}: {:?}", s2.changed);
+        assert!(s2.unwritten.is_empty(), "{k}: {:?}", s2.unwritten);
+        assert_eq!(std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap(), text, "{k}: a second save writes the same bytes");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
-    let to = dir.join("out");
-    let s = save_into(&p, &from, &i.read, &to).unwrap();
-    assert_eq!(s.changed, ["small.kicad_pcb"]);
-    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
-    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), two, "the source was written");
-    let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
-    opens(&dir, &to.join("small.kicad_pcb"));
-    let segments = |text: &str| Doc::parse(text).unwrap().root().find_all("segment").filter(|n| n.value("uuid").as_deref() == Some(&*uid(6))).map(|n| n.raw().to_string()).collect::<Vec<_>>();
-    let before = segments(&two);
-    let after = segments(&text);
-    assert_eq!((before.len(), after.len()), (2, 2));
-    assert_eq!(after[0], before[0], "the other object with that id keeps its bytes");
-    assert!(after[1].contains("(width 0.4)"), "the edited object is written: {}", after[1]);
-    assert!(after[1].contains("115"));
-    assert_eq!(text, two.replacen(&before[1], &after[1], 1), "only the edited object's bytes changed");
-    let again = import_project(&to.join("small.kicad_pro")).unwrap();
-    let to2 = dir.join("again");
-    let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
-    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
-    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
-    assert_eq!(std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap(), text, "a second save writes the same bytes");
-    std::fs::remove_dir_all(&dir).unwrap();
 
     let dir = temp_dir("shared-shape-ambiguous");
     let from = small::project(&dir);
@@ -229,6 +235,8 @@ fn shared_id_with_distinct_shapes_edits_one_and_reopens() {
     let to = dir.join("out");
     let s = save_into(&p, &from, &i.read, &to).unwrap();
     assert!(told(&s).contains("track"), "{}", told(&s));
+    assert_eq!(s.unwritten.len(), 1, "one refusal for the group: {:?}", s.unwritten);
+    assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "{}", s.unwritten[0].kind);
     assert_eq!(std::fs::read_to_string(&pcb).unwrap(), same);
     assert_eq!(std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap(), same, "indistinguishable objects leave the file untouched");
     std::fs::remove_dir_all(&dir).unwrap();
