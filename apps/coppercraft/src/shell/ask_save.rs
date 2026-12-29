@@ -1,0 +1,289 @@
+//! The Save window for a project that came from KiCad files: save into those files, or make a
+//! CopperCraft project. Nothing is written here; the answer goes back to the caller.
+
+use super::dialog::{Part, Popup, Size, button, main_button};
+use super::Shell;
+use coppercraft_ui::panel_rows::lit;
+use egui::{Align, CursorIcon, Label, Layout, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use solidcraft_theme::Tokens;
+use std::path::PathBuf;
+
+/// What the user chose for a project from KiCad files.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Answer {
+    IntoKicad,
+    Convert,
+    Cancel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Choice {
+    IntoKicad,
+    Convert,
+}
+
+impl Choice {
+    fn answer(self) -> Answer {
+        match self {
+            Choice::IntoKicad => Answer::IntoKicad,
+            Choice::Convert => Answer::Convert,
+        }
+    }
+}
+
+/// State kept for the Save window and the answer given in this session.
+#[derive(Default)]
+pub struct State {
+    pub(in crate::shell) open: bool,
+    pub(in crate::shell) answered: Option<bool>,
+    project: String,
+    backup: PathBuf,
+    choice: Option<Choice>,
+}
+
+impl State {
+    #[cfg(test)]
+    fn opened() -> Self {
+        Self { open: true, answered: None, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None }
+    }
+
+    /// Draw the window; what the user chose, if anything.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Answer> {
+        if !self.open {
+            return None;
+        }
+        let mut act = None;
+        if !egui::Popup::is_any_open(ctx) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                self.step(true);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                self.step(false);
+            }
+        }
+        let project = self.project.clone();
+        let popup = Popup { id: "ask_save", title: "Save", subtitle: &project, size: Size::Medium };
+        let shown = popup.show_modal(ctx, |ui, part| match part {
+            Part::Body => self.body(ui),
+            Part::Buttons => self.buttons(ui, &mut act),
+            Part::Status => {}
+        });
+        if act.is_some() {
+            return act;
+        }
+        if shown.enter {
+            return self.choice.map(Choice::answer);
+        }
+        shown.close.then_some(Answer::Cancel)
+    }
+
+    fn step(&mut self, down: bool) {
+        self.choice = Some(match (self.choice, down) {
+            (None, true) => Choice::IntoKicad,
+            (None, false) => Choice::Convert,
+            (Some(Choice::IntoKicad), true) => Choice::Convert,
+            (Some(Choice::Convert), false) => Choice::IntoKicad,
+            (Some(c), _) => c,
+        });
+    }
+
+    fn body(&mut self, ui: &mut Ui) {
+        let t = Tokens::get();
+        let backup = format!("A backup of them is made first, in {}.", self.backup.display());
+        if choice_row(ui, self.choice == Some(Choice::IntoKicad), "Save into the KiCad files", &backup) {
+            self.choice = Some(Choice::IntoKicad);
+        }
+        if choice_row(ui, self.choice == Some(Choice::Convert), "Make a CopperCraft project", "Your KiCad files stay as they are.") {
+            self.choice = Some(Choice::Convert);
+        }
+        ui.add_space(4.0);
+        ui.add(Label::new(RichText::new("Saved with this project. You can change it in Project Options.").color(t.text_dim)).wrap());
+    }
+
+    fn buttons(&self, ui: &mut Ui, act: &mut Option<Answer>) {
+        if main_button(ui, "Continue", self.choice.is_some()).clicked()
+            && let Some(choice) = self.choice
+        {
+            *act = Some(choice.answer());
+        }
+        if button(ui, "Cancel").clicked() {
+            *act = Some(Answer::Cancel);
+        }
+    }
+}
+
+/// A large row with a radio mark, a title and what the choice means. True when clicked.
+fn choice_row(ui: &mut Ui, selected: bool, title: &str, about: &str) -> bool {
+    let t = Tokens::get();
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, title));
+    lit(ui, &r, selected, 8.0);
+    ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, if selected { t.accent } else { t.dialog_rule }), StrokeKind::Inside);
+    let dot = pos2(rect.left() + 18.0, rect.center().y);
+    ui.painter().circle_stroke(dot, 6.0, Stroke::new(1.4, if selected { t.accent } else { t.text_dim }));
+    if selected {
+        ui.painter().circle_filled(dot, 3.0, t.accent);
+    }
+    let words = egui::Rect::from_min_max(pos2(rect.left() + 36.0, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+    ui.scope_builder(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min)), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add_space(9.0);
+        ui.add(Label::new(RichText::new(title).strong().color(t.text)).selectable(false));
+        ui.add(Label::new(RichText::new(about).color(t.text_dim)).selectable(false).wrap());
+    });
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    let clicked = r.clicked();
+    if clicked {
+        r.surrender_focus();
+    }
+    clicked
+}
+
+/// True only for a project from KiCad files, with no `.ccprj`, that has no answer yet.
+pub fn must_ask(from_kicad: bool, has_project_file: bool, answered: Option<bool>) -> bool {
+    from_kicad && !has_project_file && answered.is_none()
+}
+
+impl Shell {
+    /// Open the Save window for a project from KiCad files, unless it has been answered for.
+    #[cfg_attr(not(test), expect(dead_code, reason = "opened once project.save_kicad exists"))]
+    pub(super) fn ask_save_open(&mut self, backup: PathBuf) {
+        let from_kicad = self.session.came_from_kicad();
+        let has_project_file = super::convert::has_project_file(&self.session);
+        if must_ask(from_kicad, has_project_file, self.ask_save.answered) {
+            self.ask_save = State { open: true, answered: self.ask_save.answered, project: self.session.project.name.clone(), backup, choice: None };
+        }
+    }
+
+    pub(super) fn ask_save_window(&mut self, ctx: &egui::Context) {
+        if !self.ask_save.open {
+            return;
+        }
+        if !must_ask(self.session.came_from_kicad(), super::convert::has_project_file(&self.session), self.ask_save.answered) {
+            self.ask_save.open = false;
+            return;
+        }
+        let Some(answer) = self.ask_save.show(ctx) else { return };
+        self.ask_save.open = false;
+        match answer {
+            Answer::IntoKicad => self.ask_save.answered = Some(true),
+            Answer::Convert => self.ask_save.answered = Some(false),
+            Answer::Cancel => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::popout::fake;
+    use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
+
+    fn frame(ctx: &egui::Context, w: &mut State, events: Vec<Event>) -> (Option<Answer>, Vec<(String, Rect)>) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut act = None;
+        let out = ctx.run_ui(input, |ui| act = w.show(ui.ctx()));
+        let mut out = out;
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
+        (act, texts)
+    }
+
+    fn warm(ctx: &egui::Context, w: &mut State) -> Vec<(String, Rect)> {
+        frame(ctx, w, vec![]);
+        frame(ctx, w, vec![]).1
+    }
+
+    fn key(key: Key) -> Vec<Event> {
+        vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
+    }
+
+    fn click(ctx: &egui::Context, w: &mut State, text: &str) -> Option<Answer> {
+        let seen = warm(ctx, w);
+        let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("missing {text:?} in {seen:?}")).1.center();
+        let mut got = None;
+        for events in fake::click(at) {
+            got = frame(ctx, w, events).0.or(got);
+        }
+        got
+    }
+
+    #[test]
+    fn continue_does_nothing_until_a_choice_is_made() {
+        let ctx = egui::Context::default();
+        let mut w = State::opened();
+        assert_eq!(click(&ctx, &mut w, "Continue"), None, "no choice yet");
+        assert_eq!(w.choice, None);
+        assert_eq!(click(&ctx, &mut w, "Make a CopperCraft project"), None);
+        assert_eq!(w.choice, Some(Choice::Convert));
+        assert_eq!(click(&ctx, &mut w, "Continue"), Some(Answer::Convert));
+    }
+
+    #[test]
+    fn each_choice_gives_its_answer() {
+        for (text, want) in [("Save into the KiCad files", Answer::IntoKicad), ("Make a CopperCraft project", Answer::Convert)] {
+            let ctx = egui::Context::default();
+            let mut w = State::opened();
+            assert_eq!(click(&ctx, &mut w, text), None);
+            assert_eq!(click(&ctx, &mut w, "Continue"), Some(want), "{text}");
+        }
+    }
+
+    #[test]
+    fn enter_esc_and_the_arrow_keys_work() {
+        let ctx = egui::Context::default();
+        let mut w = State::opened();
+        warm(&ctx, &mut w);
+        assert_eq!(frame(&ctx, &mut w, key(Key::Enter)).0, None, "no choice yet");
+        frame(&ctx, &mut w, key(Key::ArrowDown));
+        assert_eq!(frame(&ctx, &mut w, key(Key::Enter)).0, Some(Answer::IntoKicad));
+        frame(&ctx, &mut w, key(Key::ArrowDown));
+        assert_eq!(frame(&ctx, &mut w, key(Key::Enter)).0, Some(Answer::Convert));
+        frame(&ctx, &mut w, key(Key::ArrowUp));
+        assert_eq!(frame(&ctx, &mut w, key(Key::Enter)).0, Some(Answer::IntoKicad));
+
+        let mut w = State::opened();
+        warm(&ctx, &mut w);
+        assert_eq!(frame(&ctx, &mut w, key(Key::Escape)).0, Some(Answer::Cancel));
+        assert_eq!(click(&ctx, &mut w, "Cancel"), Some(Answer::Cancel));
+    }
+
+    #[test]
+    fn the_window_shows_both_choices_and_the_note() {
+        let ctx = egui::Context::default();
+        let mut w = State::opened();
+        let texts = warm(&ctx, &mut w);
+        for want in [
+            "Save",
+            "Demo",
+            "Save into the KiCad files",
+            "A backup of them is made first, in /tmp/cc-backups.",
+            "Make a CopperCraft project",
+            "Your KiCad files stay as they are.",
+            "Saved with this project. You can change it in Project Options.",
+            "Continue",
+            "Cancel",
+        ] {
+            assert!(texts.iter().any(|t| t.0 == want), "missing {want:?} in {texts:?}");
+        }
+    }
+
+    #[test]
+    fn opening_asks_nothing_of_a_project_that_did_not_come_from_kicad() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.ask_save_open(PathBuf::from("/tmp/cc-backups"));
+        assert!(!shell.ask_save.open);
+    }
+
+    #[test]
+    fn must_ask_only_for_a_new_project_from_kicad() {
+        for from_kicad in [false, true] {
+            for has_project_file in [false, true] {
+                for answered in [None, Some(true), Some(false)] {
+                    assert_eq!(must_ask(from_kicad, has_project_file, answered), from_kicad && !has_project_file && answered.is_none(), "{(from_kicad, has_project_file, answered):?}");
+                }
+            }
+        }
+    }
+}
