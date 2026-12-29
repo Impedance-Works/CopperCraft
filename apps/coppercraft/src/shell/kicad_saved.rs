@@ -1,7 +1,7 @@
 //! A small card in the bottom right corner after a save into a project's KiCad files: what was
 //! written, what KiCad has no place for, and what could not be written.
 
-use super::dialog;
+use super::{Shell, dialog};
 use egui::{Align, Align2, Context, Id, Key, Layout, Modifiers, Rect, RichText, Ui, vec2};
 use serde_json::Value;
 
@@ -198,4 +198,134 @@ fn row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
         ui.set_width(ui.available_width());
         ui.horizontal(content);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Pos2, Rect, Shape, pos2};
+    use serde_json::json;
+
+    const AREA: Rect = Rect { min: Pos2::ZERO, max: pos2(900.0, 700.0) };
+
+    fn answer() -> Value {
+        json!({
+            "written": ["small.kicad_pcb", "small.kicad_sch", "small.ccset", "other.txt"],
+            "backup": "/tmp/backup",
+            "settings": ["impedance 50R", "grid"],
+            "unwritten_by_kind": [
+                {"kind": "A board that was added here is not in the KiCad files, which hold the one they had", "count": 2, "files": ["small.kicad_pro"], "examples": ["board"]},
+                {"kind": "A net has another name in the KiCad files", "count": 1, "files": ["small.kicad_sch"], "examples": ["A"]}
+            ],
+            "unwritten": [{"file": "small.kicad_pro", "kind": "A board that was added here is not in the KiCad files, which hold the one they had", "object": "board", "what": "said"}]
+        })
+    }
+
+    fn strings(all: &[&str]) -> Vec<String> {
+        all.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn paint(ctx: &egui::Context, shell: &mut Shell, time: f64, events: Vec<Event>) -> Vec<String> {
+        let input = egui::RawInput { time: Some(time), events, screen_rect: Some(AREA), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| shell.kicad_saved_card(ui.ctx(), AREA));
+        fn walk(shape: &Shape, found: &mut Vec<String>) {
+            match shape {
+                Shape::Text(t) => found.push(t.galley.job.text.clone()),
+                Shape::Vec(all) => all.iter().for_each(|s| walk(s, found)),
+                _ => {}
+            }
+        }
+        let mut found = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+        found
+    }
+
+    #[test]
+    fn from_answer_reads_a_full_answer_and_missing_fields() {
+        let card = Card::from_answer("small", &answer());
+        assert_eq!(card.name, "small");
+        assert_eq!(card.written, strings(&["small.kicad_pcb", "small.kicad_sch", "small.ccset", "other.txt"]));
+        assert_eq!(card.settings, strings(&["impedance 50R", "grid"]));
+        assert_eq!(card.unwritten, vec![
+            ("A board that was added here is not in the KiCad files, which hold the one they had".to_string(), 2),
+            ("A net has another name in the KiCad files".to_string(), 1),
+        ]);
+        assert_eq!(card.backup.as_deref(), Some("/tmp/backup"));
+
+        let card = Card::from_answer("small", &json!({}));
+        assert_eq!(card.name, "small");
+        assert!(card.written.is_empty() && card.settings.is_empty() && card.unwritten.is_empty() && card.backup.is_none());
+    }
+
+    #[test]
+    fn the_card_paints_the_files_settings_kinds_and_backup() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.kicad_saved = Some(Card::from_answer("small", &answer()));
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        for wanted in [
+            "Saved to KiCad files",
+            "Board (.kicad_pcb)",
+            "Schematic (.kicad_sch)",
+            "CopperCraft settings (.ccset)",
+            "File",
+            "In small.ccset",
+            "Settings KiCad has no place for: impedance 50R, grid",
+            "Not in the KiCad files",
+            "A board that was added here is not in the KiCad files, which hold the one they had",
+            "A net has another name in the KiCad files",
+            "The files as they were: ",
+            "Show Backup",
+        ] {
+            assert!(seen.iter().any(|t| t.contains(wanted)), "{wanted} in {seen:?}");
+        }
+        assert!(seen.iter().any(|t| t == "small"), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "2") && seen.iter().any(|t| t == "1"), "{seen:?}");
+    }
+
+    #[test]
+    fn nothing_written_says_so_without_a_list() {
+        for answer in [json!({"written": [], "settings": [], "unwritten_by_kind": [], "backup": null}), json!({})] {
+            let ctx = egui::Context::default();
+            let mut shell = Shell::new(&ctx, None);
+            shell.kicad_saved = Some(Card::from_answer("small", &answer));
+            let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+            assert!(seen.iter().any(|t| t == "No file needed a change."), "{seen:?}");
+            assert!(!seen.iter().any(|t| t.contains(".kicad_pcb") || t == "Not in the KiCad files" || t == "Show Backup"), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn it_goes_by_itself_only_without_unwritten_kinds_and_not_while_hovered() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.kicad_saved = Some(Card::from_answer("small", &answer()));
+        paint(&ctx, &mut shell, 1.0, vec![]);
+        paint(&ctx, &mut shell, 100.0, vec![]);
+        assert!(shell.kicad_saved.is_some(), "with unwritten kinds it stays");
+
+        let answer = json!({"written": ["small.kicad_pcb"]});
+        shell.kicad_saved = Some(Card::from_answer("small", &answer));
+        paint(&ctx, &mut shell, 1.0, vec![]);
+        paint(&ctx, &mut shell, 8.9, vec![]);
+        assert!(shell.kicad_saved.is_some(), "it stays until 8 seconds pass");
+        paint(&ctx, &mut shell, 9.1, vec![]);
+        assert!(shell.kicad_saved.is_none(), "it goes after 8 seconds");
+
+        let mut card = Card::from_answer("small", &answer);
+        assert!(!card.gone(0.0, true));
+        assert!(!card.gone(7.0, false));
+        assert!(!card.gone(8.0, true));
+        assert!(card.gone(16.0, false), "hovering held its time");
+    }
+
+    #[test]
+    fn esc_closes_it() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.kicad_saved = Some(Card::from_answer("small", &answer()));
+        let key = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        paint(&ctx, &mut shell, 1.0, vec![key]);
+        assert!(shell.kicad_saved.is_none());
+    }
 }
