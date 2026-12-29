@@ -213,6 +213,7 @@ mod tests {
     use super::*;
     use super::super::popout::fake;
     use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
+    use serde_json::json;
 
     fn frame(ctx: &egui::Context, w: &mut State, events: Vec<Event>) -> (Option<Answer>, Vec<(String, Rect)>) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
@@ -320,5 +321,177 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cc-ask-save-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn kicad_project(dir: &std::path::Path, name: &str) -> PathBuf {
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.place.text", json!({"board": 0, "at": ["5mm", "5mm"], "text": "Rev 1"})).unwrap();
+        s.run("export.kicad", json!({"dir": dir, "name": name})).unwrap();
+        dir.join(format!("{name}.kicad_pro"))
+    }
+
+    fn kicad_shell(ctx: &egui::Context, root: &std::path::Path, name: &str) -> Shell {
+        let from = kicad_project(&root.join(name), name);
+        let mut shell = Shell::new(ctx, None);
+        shell.session.run("project.import_kicad", json!({"path": from})).unwrap();
+        shell.session.altium_originals = Some(root.join("store"));
+        shell
+    }
+
+    fn edit(s: &mut coppercraft_engine::Session) {
+        let (id, at) = s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            coppercraft_model::pcb::Kind::Text(t) => Some((i.id.0, t.at)),
+            _ => None,
+        }).expect("the board text");
+        s.run("pcb.text.set", json!({"items": [{"in": "board", "board": 0, "id": id}], "x": at.x + 1_000_000})).unwrap();
+    }
+
+    fn files(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(root: &std::path::Path, at: &std::path::Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(at).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    out.insert(path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    fn shell_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| shell.ask_save_window(ui.ctx()));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    fn shell_click(ctx: &egui::Context, shell: &mut Shell, text: &str) {
+        shell_frame(ctx, shell, vec![]);
+        let seen = shell_frame(ctx, shell, vec![]);
+        let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("missing {text:?} in {seen:?}")).1.center();
+        for events in fake::click(at) {
+            shell_frame(ctx, shell, events);
+        }
+    }
+
+    fn finish(ctx: &egui::Context, shell: &mut Shell) {
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the command never finished");
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn save_into_kicad(ctx: &egui::Context, shell: &mut Shell) -> bool {
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the Save window opens");
+        shell_click(ctx, shell, "Save into the KiCad files");
+        shell_click(ctx, shell, "Continue");
+        finish(ctx, shell);
+        heard.get().expect("the caller heard the result")
+    }
+
+    #[test]
+    fn save_opens_the_window_and_writes_nothing() {
+        let root = temp("open");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "the Save window opened");
+        assert!(!shell.job_running(), "nothing was written");
+        assert_eq!(heard.get(), None, "the caller is still waiting");
+        assert_eq!(files(&root), before, "the KiCad files are untouched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancel_writes_nothing_and_tells_the_caller() {
+        let root = temp("cancel");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        shell_click(&ctx, &mut shell, "Cancel");
+        assert!(!shell.ask_save.open);
+        assert!(!shell.job_running());
+        assert_eq!(heard.get(), Some(false));
+        assert_eq!(files(&root), before, "the KiCad files are untouched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_into_the_kicad_files_writes_them_and_tells_the_caller() {
+        let root = temp("kicad");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        assert!(save_into_kicad(&ctx, &mut shell));
+        assert!(!shell.ask_save.open);
+        assert_ne!(files(&root), before, "the KiCad files were written");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_second_save_does_not_ask_again() {
+        let root = temp("second");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        assert!(save_into_kicad(&ctx, &mut shell));
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(!shell.ask_save.open, "the second Save does not ask");
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true));
+        assert_ne!(files(&root), before, "the second Save wrote the KiCad files");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn another_project_asks_again() {
+        let root = temp("other");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        assert!(save_into_kicad(&ctx, &mut shell));
+        let from = kicad_project(&root.join("B"), "B");
+        shell.session.run("project.import_kicad", json!({"path": from})).unwrap();
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let to = heard.clone();
+        shell.save_design(false, move |_, saved| to.set(Some(saved)));
+        assert!(shell.ask_save.open, "another project asks again");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the answer was for the first project");
+        assert_eq!(heard.get(), None);
+        assert_eq!(files(&root), before, "nothing was written yet");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

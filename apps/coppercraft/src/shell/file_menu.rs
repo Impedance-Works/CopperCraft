@@ -133,6 +133,11 @@ impl Shell {
 
     /// Save the design back into the KiCad files it came from; `then` hears whether it was saved.
     pub(super) fn save_kicad_files(&mut self, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        if self.job_refuses("Save to KiCad Files") {
+            self.not_saved();
+            then(self, false);
+            return;
+        }
         self.engine_job("project.save_kicad", json!({}), move |shell, saved| {
             if saved.is_none() {
                 shell.not_saved();
