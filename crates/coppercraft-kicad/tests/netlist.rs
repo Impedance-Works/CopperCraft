@@ -776,6 +776,71 @@ fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// The groups of two or more joined pins of a project.
+fn groups(p: &Project) -> Groups {
+    let pins = |n: &coppercraft_connect::Net| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>();
+    coppercraft_connect::netlist(p).nets.iter().map(pins).filter(|g| g.len() > 1).collect()
+}
+
+/// The harness designs, and each again with unrelated nets on the top sheet labelled with the very
+/// names that the labels of the harness fill in.
+fn harness_designs() -> Vec<(String, Project)> {
+    let mut out = vec![];
+    for (tag, p, _) in renamed().into_iter().filter(|d| d.0.starts_with("harness")) {
+        let names: Vec<String> = coppercraft_connect::netlist(&p).nets.into_iter().filter(|n| n.pins.len() > 1).map(|n| n.name).collect();
+        let mut clash = p.clone();
+        let mut d = Draw::new(1, "A");
+        for (k, name) in names.iter().enumerate() {
+            let y = -40.0 * k as f64;
+            d.pair(&format!("X{k}"), &format!("Y{k}"), y).label(120.0, y, name);
+        }
+        for (n, mut i) in d.0.items.into_iter().enumerate() {
+            i.id = Id(1000 + n as u64);
+            clash.sheets[0].items.push(i);
+        }
+        out.push((tag.to_string(), p));
+        out.push((format!("{tag}-clash"), clash));
+    }
+    out
+}
+
+/// A harness written with filled-in global labels joins only its own pins, KiCad keeps that when
+/// it loads and saves the sheets, and our import of the sheets reads the same nets.
+#[test]
+fn harness_labels_survive_kicad_and_come_back() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p) in harness_designs() {
+        let dir = temp_dir(&tag);
+        let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        let ours = groups(&p);
+        let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
+        if groups(&back.project) != ours {
+            wrong += &format!("{tag}: imported as {:?}, not {ours:?}\n", groups(&back.project));
+        }
+        if let Some(cli) = &cli {
+            let read = |name: &str| -> Groups {
+                let pins = |pins: &[(String, String)]| pins.iter().filter(|p| !p.0.starts_with('#')).map(|(r, p)| format!("{r}.{p}")).collect::<BTreeSet<_>>();
+                netlist(cli, &files.root_sheet, &dir.join(name)).iter().map(|n| pins(&n.1)).filter(|g| g.len() > 1).collect()
+            };
+            let written = read("written.net");
+            for sheet in &files.schematics {
+                let out = run(cli, &["sch", "upgrade", "--force", sheet.to_str().unwrap()]);
+                assert!(out.status.success(), "{tag}: {}", out_text(&out));
+            }
+            let saved = read("saved.net");
+            if written != ours || saved != ours {
+                wrong += &format!("{tag}: ours {ours:?}\n written {written:?}\n saved {saved:?}\n");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    if cli.is_none() {
+        coppercraft_skips::skip("harness_labels_survive_kicad_and_come_back", "kicad-cli");
+    }
+}
+
 /// Designs whose labels must stay where they are, or stay global, for KiCad to have our nets.
 fn kept_labels() -> Vec<(&'static str, Project)> {
     let two = |a: &dyn Fn(&mut Draw), b: &dyn Fn(&mut Draw)| {

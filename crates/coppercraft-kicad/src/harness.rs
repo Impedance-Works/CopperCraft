@@ -132,6 +132,21 @@ fn place(fields: &mut HashMap<Symbol, Vec<(String, String)>>, above: &[Vec<Symbo
     Some(())
 }
 
+/// The names typed as labels that are not on the net of that name, though a net has it: an
+/// automatic name that someone has also typed. A global label of it would join the two.
+fn taken<'a>(design: &'a Design, ours: &Netlist) -> BTreeSet<&'a str> {
+    let mut typed: BTreeMap<&str, bool> = BTreeMap::new();
+    for (k, sheet) in design.project.sheets.iter().enumerate() {
+        for i in &sheet.items {
+            if let Kind::NetLabel(l) = &i.kind {
+                *typed.entry(&l.text).or_default() |= ours.items.get(&(k, i.id)).is_some_and(|net| *net == l.text);
+            }
+        }
+    }
+    let nets = |name: &str| ours.nets.iter().filter(|n| n.name == name).count();
+    typed.into_iter().filter(|&(name, own)| nets(name) > usize::from(own)).map(|t| t.0).collect()
+}
+
 /// The labels that join in KiCad what only harnesses join here.
 pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
     let mut out = Bridges::default();
@@ -139,6 +154,8 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
         return out;
     }
     out.nets = split(design, ours);
+    let taken = taken(design, ours);
+    let free = |n: &str| if taken.contains(n) { format!("{n}_harness") } else { n.to_string() };
     let (pins, above) = (pin_nets(ours), above(design));
     // The variable of each list of names, so entries with the same nets share one.
     let mut variables: HashMap<Vec<(usize, String)>, String> = HashMap::new();
@@ -158,12 +175,13 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
                 if !found.iter().flatten().any(|n| out.nets.contains(*n)) {
                     continue;
                 }
-                let names: Vec<(&str, &str)> = uses.iter().zip(&found).filter_map(|(&k, n)| Some(((*n)?, design.instances[k].suffix.as_str()))).collect();
+                let written: Vec<Option<String>> = found.iter().map(|n| n.map(free)).collect();
+                let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, design.instances[k].suffix.as_str()))).collect();
                 let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, design.instances[k].suffix.clone())).collect();
                 let by_ending = shared_text(&names).filter(|t| names.len() == uses.len() && (!t.contains("${") || place(&mut out.fields, &above, CHANNEL, &endings).is_some()));
                 let text = by_ending.or_else(|| {
                     // A use with nothing there gets a name of its own.
-                    let values: Vec<(usize, String)> = uses.iter().zip(&found).map(|(&k, n)| (k, n.map_or_else(|| format!("unused-{si}-{}-{k}", e.name), str::to_string))).collect();
+                    let values: Vec<(usize, String)> = uses.iter().zip(&written).map(|(&k, n)| (k, n.clone().unwrap_or_else(|| format!("unused-{si}-{}-{k}", e.name)))).collect();
                     let next = format!("Net{}", variables.len() + 1);
                     let name = variables.entry(values.clone()).or_insert(next).clone();
                     place(&mut out.fields, &above, &name, &values).map(|()| format!("${{{name}}}"))
