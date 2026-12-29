@@ -429,6 +429,53 @@ fn by(s: &mut Session, ids: &[u64], d: [i64; 2], mode: Option<&str>) -> Value {
     r
 }
 
+/// Both halves of a pair with length matching bumps: P's go up at x = -6..-5 and 1..2, N's down
+/// at x = -2..-1 and 3..4, with slanted ends.
+fn paired_bumps() -> (Session, Vec<u64>, Vec<u64>) {
+    let mut s = empty();
+    let p = line(&mut s, NETS[0], &[(-12.0, -3.0), (-9.0, 0.0), (-6.0, 0.0), (-6.0, 0.6), (-5.0, 0.6), (-5.0, 0.0), (1.0, 0.0), (1.0, 0.6), (2.0, 0.6), (2.0, 0.0), (9.0, 0.0), (12.0, -3.0)]);
+    let n = line(&mut s, NETS[1], &[(-11.646, -3.353), (-8.793, -0.5), (-2.0, -0.5), (-2.0, -1.2), (-1.0, -1.2), (-1.0, -0.5), (3.0, -0.5), (3.0, -1.2), (4.0, -1.2), (4.0, -0.5), (8.793, -0.5), (11.646, -3.353)]);
+    (s, p, n)
+}
+
+/// A drag of paired bumps previews the board it commits, never narrows the gap, and either moves
+/// the tuned bumps with one undo to put them back or refuses with a clear reason (#1197).
+#[test]
+fn a_drag_of_paired_bumps_matches_its_preview_keeps_the_gap_and_undoes() {
+    let (mut moved, mut refused) = (0, 0);
+    for mode in [None, Some("stop"), Some("shove")] {
+        for (dx, dy) in [(0.0, 0.6), (0.0, -0.6), (1.0, 0.0)] {
+            for pick in 0..3 {
+                let (mut s, p, n) = paired_bumps();
+                let ids = match pick {
+                    0 => vec![p[1]],
+                    1 => vec![n[1]],
+                    _ => vec![n[9]],
+                };
+                let was = s.project.boards.clone();
+                let (old_gap, undo) = (gap(&was[0]), s.undo.len());
+                let r = by(&mut s, &ids, [nm(dx), nm(dy)], mode);
+                let now = &s.project.boards[0];
+                let what = format!("{pick} {dx} {dy} {mode:?}: {r}");
+                assert!(gap(now) >= old_gap - 10.0, "gap {} was {old_gap}, {what}", gap(now));
+                assert_eq!(zero_length(now), 0, "{what}");
+                if r["moved"] == 0 {
+                    assert_eq!(s.project.boards, was, "{what}");
+                    assert_eq!(s.undo.len(), undo, "{what}");
+                    assert!(r["note"].as_str().is_some_and(|n| n.len() > 20), "a refusal says why: {what}");
+                    refused += 1;
+                } else {
+                    assert_ne!(drawn(now), drawn(&was[0]), "the drag says it moved, so the board changed: {what}");
+                    s.undo();
+                    assert_eq!(s.project.boards, was, "one undo puts the paired bumps back: {what}");
+                    moved += 1;
+                }
+            }
+        }
+    }
+    assert!(moved > 0 && refused > 0, "{moved} moved, {refused} refused");
+}
+
 #[test]
 fn a_drag_with_no_room_changes_nothing_at_all() {
     let mut boards = 0;
