@@ -11,7 +11,7 @@ use coppercraft_kicad::project::{Fingerprints, import_project};
 use coppercraft_kicad::save::{Saved, Unwritten, save_into};
 use coppercraft_kicad::sexpr::Doc;
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, NetClass, PadShape, Rule, RuleKind, StackKind};
+use coppercraft_model::pcb::{Board, Item, Kind, NetClass, PadShape, RegionKind, Rule, RuleKind, StackKind};
 use coppercraft_model::Project;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -196,17 +196,82 @@ struct Tally {
     /// Edits that are to be written in full and were not.
     broken: Vec<String>,
     log: String,
+    /// What was not written, by its known cause: how many.
+    causes: BTreeMap<&'static str, usize>,
+    /// What was not written and has no known cause.
+    unexpected: Vec<String>,
 }
 
 /// What was not written, by kind: how many, and one of them.
 fn kinds(s: &Saved) -> BTreeMap<String, (usize, String)> {
     let mut kinds: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for u in &s.unwritten {
-        let kind = u.object.rsplit_once(": ").map_or(&*u.object, |o| o.1).split(' ').next().unwrap_or("").to_string();
+        const THINGS: [&str; 14] = ["track", "arc", "via", "pad", "fill", "region", "text", "polygon", "polygons", "dimension", "board", "unions", "keepouts", "unused"];
+        let (inside, thing) = u.object.rsplit_once(": ").map_or((false, &*u.object), |o| (true, o.1));
+        let first = thing.split(' ').next().unwrap_or("");
+        let kind = if THINGS.contains(&first) { format!("{first}{}", if inside { " in a part" } else { "" }) } else { "part".into() };
         let e = kinds.entry(format!("{kind}: {}", u.what)).or_default();
         *e = (e.0 + 1, u.object.clone());
     }
     kinds
+}
+
+/// Why something may be left unwritten: the edits, the things and what is said of them (`another ..`
+/// by its words), when it is that, and the cause.
+type Cause = (&'static [&'static str], &'static [&'static str], &'static [&'static str], When, &'static str);
+
+#[derive(Clone, Copy, PartialEq)]
+enum When {
+    Always,
+    /// The file uses an id for more than one object.
+    IdTwice,
+    /// A part has an opening in the board.
+    Opening,
+}
+
+const PADS: [&str; 2] = ["pad", "pad in a part"];
+const REGIONS: [&str; 2] = ["region", "region in a part"];
+const STILL: &str = "was taken out here and is still in the KiCad file";
+const MISSING: &str = "is not in the KiCad file";
+const CLASSES: &str = "it was not changed here and is another one in the KiCad file: check it there";
+const CAUSES: [Cause; 16] = [
+    (&["pad sizes"], &PADS, &["size", "expansion", "angle"], When::Always, "a pad with a shape of its own in KiCad keeps its size"),
+    (&["pads"], &PADS, &["angle", "shape"], When::Always, "a pad with a shape of its own in KiCad keeps it and its angle"),
+    (&["pad sizes", "pads"], &REGIONS, &["shape"], When::Always, "KiCad works out the openings of a pad from the pad"),
+    (&["every other part object deleted"], &["pad", "pad in a part", "region", "region in a part"], &[STILL], When::Always, "a part of a pad is not taken out by itself"),
+    (&["pads", "every other part object deleted"], &["board"], &[CLASSES], When::Always, "a pad class does not go along with another name of the pad"),
+    (&["parts copied"], &["region in a part"], &["no net"], When::Always, "copper drawn in a part has no net in KiCad"),
+    (&["parts copied"], &["part"], &["type"], When::Always, "the copy of a net tie is a plain part"),
+    (&["every other part deleted", "part fields"], &["part"], &["kind", "not fitted"], When::Always, "only the footprint said it, and it is gone or renamed"),
+    (&["every other object deleted", "one end", "the first of each kind deleted"], &["unions"], &["which objects are in a union is not the same in KiCad's groups"], When::Always, "a zone drawn anew leaves its group"),
+    (&["parts to the other side"], &["text in a part"], &["place"], When::Always, "KiCad turns a text of several lines as one"),
+    (&["parts copied"], &["board"], &["the outline or a cutout is another one in the KiCad file"], When::Opening, "an opening of a part"),
+    (&["parts copied", "parts turned", "parts to the other side", "part objects moved"], &["region in a part"], &[MISSING, STILL], When::Opening, "an opening of a part"),
+    (&["objects moved"], &["region"], &["shape"], When::IdTwice, "an id is used twice in the file"),
+    (&["every other object deleted", "the first of each kind deleted"], &["region", "keepouts"], &[STILL, "what a keepout keeps out is not the same in the KiCad file"], When::IdTwice, "an id is used twice in the file"),
+    (&["part objects moved"], &["pad in a part", "region in a part"], &["place", "shape"], When::IdTwice, "an id is used twice in the file"),
+    (&["pads"], &["pad in a part"], &["angle", "name", "shape"], When::IdTwice, "an id is used twice in the file"),
+];
+
+/// The known cause of what is said in `kind` after `edit`.
+fn cause(edit: &str, kind: &str, now: &[When]) -> Option<&'static str> {
+    let (thing, what) = kind.split_once(": ")?;
+    let words: Vec<&str> = match what.strip_prefix("the KiCad file has another ") {
+        Some(w) => w.split(", ").collect(),
+        None if what.contains("KiCad gives copper that is drawn in a part no net") => vec!["no net"],
+        None if what.starts_with("it is not fitted here") => vec!["not fitted"],
+        None => vec![what],
+    };
+    CAUSES.iter().find(|c| c.0.contains(&edit) && c.1.contains(&thing) && words.iter().all(|w| c.2.contains(w)) && now.contains(&c.3)).map(|c| c.4)
+}
+
+/// What the board has that keeps edits out of the file.
+fn when(board: &Path, p: &Project) -> Vec<When> {
+    let text = std::fs::read_to_string(board).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    let twice = text.split("(uuid \"").skip(1).filter_map(|t| t.split('"').next()).any(|u| !ids.insert(u));
+    let opening = p.boards[0].components.iter().flat_map(|c| &c.footprint.items).any(|i| matches!(i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. }));
+    [(When::Always, true), (When::IdTwice, twice), (When::Opening, opening)].into_iter().filter(|w| w.1).map(|w| w.0).collect()
 }
 
 /// Make each edit on the board `b`, save it, and look at what the file has then.
@@ -225,6 +290,7 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
         assert!(o.status.success(), "{}", out_text(&o));
         was = import_project(&from).unwrap();
     }
+    let now = when(&from.with_extension("kicad_pcb"), &was.project);
     let cut_text = was.warnings.iter().any(|w| w.contains("text on Edge.Cuts is left out"));
     for (what, change) in CHANGES.iter().filter(|c| c.0.contains(only)) {
         let mut p = was.project.clone();
@@ -252,6 +318,12 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
         }
         t.unwritten += s.unwritten.len();
         writeln!(t.log, "{name}: {what}: {} not written of {}, {} warnings", s.unwritten.len(), p.boards[0].items.len() + p.boards[0].components.len(), s.warnings.len()).unwrap();
+        for (k, (n, one)) in kinds(&s) {
+            match cause(what, &k, &now) {
+                Some(c) => *t.causes.entry(c).or_default() += n,
+                None => t.unexpected.push(format!("{name}: {what}: {n} {k} ({one})")),
+            }
+        }
         kinds(&s).iter().take(12).for_each(|(k, (n, e))| writeln!(t.log, "    {n} {k} ({e})").unwrap());
         if PLOTTED.contains(what) {
             let plots = temp_dir("plots");
@@ -291,6 +363,15 @@ fn edits_of_the_corpus_are_written() {
     let all = all.into_inner().unwrap();
     let sum = |f: fn(&Tally) -> usize| all.iter().flatten().map(f).sum::<usize>();
     eprintln!("{} boards, {} skipped as undrawn; {} saves, {} refused, {} things not written; {} saves plotted, {} layers unlike, and {} profiles with a text on Edge.Cuts", all.len(), all.iter().filter(|t| t.is_none()).count(), sum(|t| t.saves), sum(|t| t.refused), sum(|t| t.unwritten), sum(|t| t.plotted), sum(|t| t.unlike), sum(|t| t.known));
+    let mut told: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (c, n) in all.iter().flatten().flat_map(|t| &t.causes) {
+        let e = told.entry(c).or_default();
+        *e = (e.0 + n, e.1 + 1);
+    }
+    told.iter().for_each(|(c, (n, boards))| eprintln!("EXPECTED {n} on {boards} boards: {c}"));
+    let unexpected: Vec<&String> = all.iter().flatten().flat_map(|t| &t.unexpected).collect();
+    unexpected.iter().for_each(|u| eprintln!("UNEXPECTED {u}"));
     let broken: Vec<&String> = all.iter().flatten().flat_map(|t| &t.broken).collect();
     assert!(broken.is_empty(), "not written in full: {broken:?}");
+    assert!(unexpected.is_empty(), "{} kinds of things not written have no known cause", unexpected.len());
 }

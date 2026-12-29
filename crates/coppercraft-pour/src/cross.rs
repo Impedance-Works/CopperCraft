@@ -660,6 +660,10 @@ mod tests {
         geo::combine(got, &good, OverlayRule::Xor, FillRule::NonZero).iter().map(|s| geo::area(s).abs()).sum()
     }
 
+    fn poly(p: &[(i64, i64)]) -> Contour {
+        p.iter().map(|(x, y)| Ip::new(*x, *y)).collect()
+    }
+
     /// Rings of `corners` corners with the copper on their left, all over a square millimetre. Many
     /// share corners and edges, as those of real copper do.
     fn rings(seed: u64, count: usize, corners: usize) -> Vec<Contour> {
@@ -745,22 +749,60 @@ mod tests {
 
     #[test]
     fn a_hole_that_touches_its_outline_is_kept() {
-        let ring = |p: &[(i64, i64)]| -> Contour { p.iter().map(|(x, y)| Ip::new(*x, *y)).collect() };
-        let far = ring(&[(5000, 0), (6000, 0), (6000, 1000), (5000, 1000)]);
+        let far = poly(&[(5000, 0), (6000, 0), (6000, 1000), (5000, 1000)]);
         // The hole's furthest corner to the left is on a corner of the outline, or on an edge of it.
         for left in [&[(0, 1000), (400, 500), (0, 0)][..], &[(0, 1000), (0, 0)], &[(400, 1000), (400, 500), (0, 0)], &[(0, 1000), (400, 500), (400, 0)]] {
             let mut plate = vec![(1000, 0), (1000, 1000)];
             plate.extend(left);
             // Rounding can put it a nanometre outside, too.
             for off in [0, 1] {
-                let hole = ring(&[(if left.len() == 2 { 0 } else { 400 } - off, 500), (700, 700), (700, 300)]);
-                for rings in [vec![ring(&plate), hole.clone(), far.clone()], vec![far.clone(), ring(&plate), hole.clone()]] {
+                let hole = poly(&[(if left.len() == 2 { 0 } else { 400 } - off, 500), (700, 700), (700, 300)]);
+                for rings in [vec![poly(&plate), hole.clone(), far.clone()], vec![far.clone(), poly(&plate), hole.clone()]] {
                     let all: f64 = rings.iter().map(|c| geo::signed_area(c)).sum();
                     let got = shapes(rings);
                     assert!((got.iter().map(geo::area).sum::<f64>() - all).abs() < 1000.0, "{left:?} {off}: {got:?}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_hole_touching_a_corner_needs_the_touching_guard() {
+        let a = poly(&[(0, 0), (100, 0), (100, 100), (0, 100)]);
+        let b = poly(&[(-100, 0), (-50, 0), (-50, 150), (-100, 150)]);
+        let hole = poly(&[(0, 100), (20, 100), (20, 20)]);
+        // Signed areas: 100 * 100 - 20 * 80 / 2 = 9200 and 50 * 150 = 7500.
+        let sh = shapes(vec![a, hole, b]);
+        let mut areas: Vec<f64> = sh.iter().map(geo::area).collect();
+        areas.sort_by(|a, b| a.total_cmp(b));
+        assert_eq!(areas.len(), 2);
+        assert!((areas[0] - 7500.0).abs() < 1.0 && (areas[1] - 9200.0).abs() < 1.0, "{sh:?}");
+    }
+
+    #[test]
+    fn a_hole_touching_a_level_edge_needs_the_home_fallback() {
+        let a = poly(&[(0, 0), (100, 0), (100, 100), (0, 100)]);
+        let hole = poly(&[(50, 100), (90, 60), (90, 20)]);
+        let far = poly(&[(5000, 0), (6000, 0), (6000, 1000), (5000, 1000)]);
+        // Signed areas: 100 * 100 - 40 * 40 / 2 + 1000 * 1000 = 1_009_200.
+        let sh = shapes(vec![a, hole, far]);
+        assert!((sh.iter().map(geo::area).sum::<f64>() - 1_009_200.0).abs() < 1.0, "{sh:?}");
+    }
+
+    #[test]
+    fn a_second_try_finds_what_the_first_cannot() {
+        // The first six corners belong to a ring far away, so the second ring's first and last
+        // corners get offsets 6 and 14. Relative to (0, 0) they become (-33, 264) and (19, -152):
+        // (-33) * (-152) - 264 * 19 = 0, and the signs differ, so (0, 0) lies on that edge.
+        // The cut's fixed corner at (0, 0) is therefore on it, where side() gives None.
+        let pad = poly(&[(0, 20_000), (4_000, 20_000), (6_000, 22_000), (4_000, 24_000), (0, 24_000), (-2_000, 22_000)]);
+        let main = poly(&[(-1, 4), (-10_097, 1_392), (-15_827, 9_088), (-25_398, 8_418), (-30_000, 0), (-25_398, -8_418), (-15_827, -9_088), (-10_097, -1_392), (0, -2)]);
+        let cut = poly(&[(0, 0), (-100, -100), (-100, 100)]);
+        let near = Bounds { lo: Ip::new(-40_000, -30_000), hi: Ip::new(30_000, 30_000) };
+        let (a, b) = ([pad, main], [cut]);
+        let refs: Vec<&Contour> = a.iter().collect();
+        assert!(shaken(&refs, &b, Keep::Less, true, &near, Shake(0x9e37_79b9_7f4a_7c15)).is_none());
+        assert!(outlines(&a, &b, Keep::Less, true, &near).is_some());
     }
 
     #[test]
