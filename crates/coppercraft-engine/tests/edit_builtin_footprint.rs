@@ -182,8 +182,10 @@ fn an_unambiguous_pad_rename_keeps_the_pad_net() {
     s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["IN", "OUT"], "pads": {"R1.1": "IN", "R1.2": "OUT"}})).unwrap();
     let id = s.run("part.open", json!({"part": "RES-0603"})).unwrap()["part"].as_str().unwrap().to_string();
     s.run("part.pad.set", json!({"part": id, "pad": "1", "name": "A"})).unwrap();
+    s.run("part.pin.set", json!({"part": id, "pin": "1", "number": "A"})).unwrap();
     s.run("part.save", json!({"part": id})).unwrap();
     s.run("part.close", json!({"part": id})).unwrap();
+    s.run("sch.component.replace", json!({"designators": ["R1"], "part": id, "pins": {"1": "A"}})).unwrap();
     s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
     let b = &s.project.boards[0];
     let c = b.components.iter().find(|c| c.designator == "R1").unwrap();
