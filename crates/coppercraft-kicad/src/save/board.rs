@@ -95,6 +95,40 @@ pub(super) fn shape_key(n: &Node) -> String {
     }
 }
 
+/// The layer field of a zone: whether it is `layers`, and the layer names it gives.
+/// None when it has no single well-formed `layer` or `layers` field.
+fn zone_layers(n: &Node) -> Option<(bool, Vec<String>)> {
+    let Node::List(v) = n else { return None };
+    let mut specs = v.iter().filter(|c| matches!(c.head(), Some("layer") | Some("layers")));
+    let spec = specs.next()?;
+    if specs.next().is_some() {
+        return None;
+    }
+    let plural = spec.head() == Some("layers");
+    let Node::List(parts) = spec else { return None };
+    let names: Option<Vec<String>> = parts.iter().skip(1).map(|c| c.text().map(str::to_string)).collect();
+    let names = names?;
+    if names.is_empty() || (!plural && names.len() != 1) {
+        return None;
+    }
+    Some((plural, names))
+}
+
+/// Whether two zones name the same layers, allowing `(layer "F.Cu")` and `(layers "F.Cu")` for one
+/// plain layer and any order of a `layers` list. Wildcards and a stack are only equal to the same
+/// kind of `layers` list.
+fn same_zone_layers(model: &Node, raw: &Node) -> bool {
+    let (Some((m_plural, m)), Some((r_plural, r))) = (zone_layers(model), zone_layers(raw)) else { return false };
+    if m_plural != r_plural {
+        let (plural, single) = if m_plural { (m, r) } else { (r, m) };
+        return plural.len() == 1 && single.len() == 1 && plural[0] == single[0] && !plural[0].contains('*') && !plural[0].contains('&');
+    }
+    let (mut m, mut r) = (m, r);
+    m.sort();
+    r.sort();
+    m == r
+}
+
 fn zone_name_default(zone: &Node, name: &Node) -> bool {
     zone.head() == Some("zone")
         && name.head() == Some("name")
@@ -117,6 +151,10 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
             if model_words.len() != raw_words.len() || model_words.iter().zip(&raw_words).any(|(a, b)| !shape_matches(*a, *b)) {
                 return false;
             }
+            let zone = model.head() == Some("zone") && raw.head() == Some("zone");
+            if zone && !same_zone_layers(model, raw) {
+                return false;
+            }
             let mut heads: Vec<String> = vec![];
             for h in m.iter().filter_map(|c| c.head()).filter(|h| !NOT_SHAPE.contains(h)) {
                 if !heads.iter().any(|k| k == h) {
@@ -125,6 +163,9 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
             }
             let stroke = model.head() == Some("stroke");
             for h in heads {
+                if zone && matches!(h.as_str(), "layer" | "layers") {
+                    continue;
+                }
                 let model_children: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 let raw_children: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 if raw_children.is_empty() {
@@ -986,5 +1027,59 @@ mod tests {
             }
         }
         assert!(far > 0, "no centre moved, so this shows nothing");
+    }
+
+    /// Zones match by their layers, with one layer written either way and a layer list in any
+    /// order; wildcards, stacks and other objects are not equated across the two forms.
+    #[test]
+    fn zone_layers_are_matched_safely() {
+        let same = |a: &str, b: &str| shape_matches(&crate::sexpr::parse(a).unwrap(), &crate::sexpr::parse(b).unwrap());
+        for (a, b) in [
+            ("(zone (layer \"F.Cu\"))", "(zone (layers \"F.Cu\"))"),
+            ("(zone (layers \"F.Cu\"))", "(zone (layer \"F.Cu\"))"),
+            ("(zone (layers \"F.Cu\" \"B.Cu\"))", "(zone (layers \"B.Cu\" \"F.Cu\"))"),
+        ] {
+            assert!(same(a, b), "{a} matches {b}");
+        }
+        for (a, b) in [
+            ("(zone (layer \"F.Cu\"))", "(zone (layers \"B.Cu\"))"),
+            ("(zone (layer \"F.Cu\"))", "(zone (layers \"F.Cu\" \"B.Cu\"))"),
+            ("(zone (layer \"In1.Cu\"))", "(zone (layers \"In2.Cu\"))"),
+            ("(zone (layer \"*.Cu\"))", "(zone (layers \"*.Cu\"))"),
+            ("(zone (layer \"F.Cu\"))", "(zone (layers \"*.Cu\"))"),
+            ("(zone (layer \"F&B.Cu\"))", "(zone (layers \"F&B.Cu\"))"),
+            ("(zone (layer \"F.Cu\"))", "(zone (layers \"F.Cu\" \"F.Cu\"))"),
+            ("(zone (layer \"F.Cu\") (layers \"F.Cu\"))", "(zone (layer \"F.Cu\"))"),
+            ("(gr_poly (layer \"F.Cu\"))", "(gr_poly (layers \"F.Cu\"))"),
+        ] {
+            assert!(!same(a, b), "{a} does not match {b}");
+        }
+    }
+
+    /// A keepout zone whose generated name and single layer are written another way still matches
+    /// its raw counterpart, while a non-zone keeps its own name guard.
+    #[test]
+    fn keepout_zones_match_named_raw_zone() {
+        let same = |a: &str, b: &str| shape_matches(&crate::sexpr::parse(a).unwrap(), &crate::sexpr::parse(b).unwrap());
+        assert!(same(
+            "(zone (layer \"F.Cu\") (name \"keepout\") (keepout (tracks not_allowed)))",
+            "(zone (layers \"F.Cu\") (name \"Zone one\") (keepout (tracks not_allowed)))"
+        ));
+        assert!(!same(
+            "(zone (layer \"F.Cu\") (name \"keepout\") (keepout (tracks not_allowed)))",
+            "(zone (layers \"F.Cu\") (name \"Zone one\"))"
+        ));
+        assert!(same(
+            "(zone (layer \"F.Cu\") (name \"keepout\") (keepout (tracks not_allowed)))",
+            "(zone (layers \"F.Cu\") (name \"keepout\") (keepout (tracks not_allowed)))"
+        ));
+        assert!(!same(
+            "(zone (layer \"F.Cu\") (name \"keepout\"))",
+            "(zone (layer \"F.Cu\") (name \"Zone one\"))"
+        ));
+        assert!(!same(
+            "(gr_poly (layer \"F.Cu\") (name \"keepout\"))",
+            "(gr_poly (layer \"F.Cu\") (name \"Zone one\"))"
+        ));
     }
 }
