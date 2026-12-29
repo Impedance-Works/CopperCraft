@@ -410,6 +410,64 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("order", Kind::Whole, false, "Place in the pour order, lower pours first; default 0."),
             p("settings", Kind::Any, false, "Object of settings such as clearance, connect and remove_islands; default the board's pour settings."),
         ] }),
+        "pcb.pour.repour" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("id", Kind::Whole, false, "Id of one pour to repour; give this, ids or neither for every pour."),
+            p("ids", Kind::Any, false, "List of pour ids to repour; default every pour."),
+        ] }),
+        "pcb.pour.set" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("id", Kind::Whole, false, "Id of one pour to change; give this or ids."),
+            p("ids", Kind::Any, false, "List of pour ids to change; give this or id."),
+            p("name", Kind::Text, false, "New name; default keep it."),
+            p("net", Kind::Net, false, "New net name; default keep it."),
+            p("layer", Kind::Layer, false, "New copper layer by number (0 = top) or name; default keep it."),
+            p("points", Kind::Points, false, "New outline corners [x, y]; default keep them."),
+            p("order", Kind::Whole, false, "Place in the pour order, lower pours first; default keep it."),
+            p("remove_islands", Kind::Yes, false, "Remove copper islands; default keep it."),
+            p("settings", Kind::Any, false, "Object of settings such as clearance, connect and remove_islands; default keep them."),
+        ] }),
+        "pcb.pour.remove" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("id", Kind::Whole, true, "Id of the pour to remove."),
+        ] }),
+        "pcb.pour.list" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+        ] }),
+        "pcb.pour.reorder" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("ids", Kind::Any, true, "List of pour ids in pour order, first poured first, every pour once."),
+        ] }),
+        "pcb.pour.smallest_first" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+        ] }),
+        "pcb.pour.unblock" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("id", Kind::Whole, true, "Id of the pour to move before the pours that cover it."),
+        ] }),
+        "pcb.stackup" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("preset", Kind::Text, false, "Stackup preset name or id to apply first; default none."),
+            p("layers", Kind::Any, false, "Number of copper layers, or a list of layer names and {name, kind} objects top to bottom; default keep the stack."),
+            p("thickness", Kind::Length, false, "Finished board thickness; default keep it."),
+            p("copper", Kind::Any, false, "Outer copper weight as \"1oz\", \"2oz\" or a length such as \"35um\"; default keep it."),
+            p("inner_copper", Kind::Any, false, "Inner copper weight as \"1oz\", \"0.5oz\" or a length such as \"17.5um\"; default keep it."),
+            p("finish", Kind::Text, false, "Surface finish such as HASL, HASL lead-free, ENIG or OSP; default keep it."),
+            p("mask", Kind::Text, false, "Solder mask color, such as green; default keep it."),
+            p("silk", Kind::Text, false, "Silkscreen color, such as white; default keep it."),
+        ] }),
+        "pcb.stackup.presets" => Some(const { &[
+            p("fab", Kind::Text, false, "Fab name such as JLCPCB or PCBWay, or \"any\" for portable stackups; default any when no other filter is given."),
+            p("layers", Kind::Whole, false, "Number of copper layers; default any."),
+            p("thickness", Kind::Length, false, "Finished thickness, such as \"1.6mm\"; default any."),
+            p("outer_copper", Kind::Any, false, "Outer copper weight such as \"1oz\" or a length such as \"35um\"; default any."),
+            p("search", Kind::Text, false, "Words from the name, purpose or glass style to search for; default empty."),
+            p("limit", Kind::Whole, false, "Most stackups to list; default 20."),
+        ] }),
+        "pcb.stackup.preview" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("stackup", Kind::Text, true, "Stackup name or id from pcb.stackup.presets."),
+        ] }),
         _ => None,
     }
 }
