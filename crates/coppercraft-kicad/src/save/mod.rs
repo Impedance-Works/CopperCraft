@@ -8,6 +8,7 @@ pub mod extra;
 mod files;
 mod gone;
 mod item;
+pub mod keep;
 mod kept;
 mod merge;
 mod own;
