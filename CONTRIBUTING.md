@@ -19,6 +19,7 @@ Use the [issue forms](../../issues/new/choose).
 - **Ask for a feature.** Say what you are trying to do, and how you do it today.
 - **Do not post private designs.** Issues here are public. Describe the problem, or make a small file that shows it.
 - **Security problems** go in a private report: see [SECURITY.md](SECURITY.md).
+- **Nothing to run.** Do not post commands, scripts or links to programs for other people to run, in an issue or a pull request.
 
 ## Design a board, no code needed
 
