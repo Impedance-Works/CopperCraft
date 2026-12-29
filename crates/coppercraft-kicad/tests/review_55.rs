@@ -190,7 +190,7 @@ fn review_no_rule_is_looser_in_kicad() {
         assert!(here, "{tag}: the case has no fault here");
     };
     // Mains 0.5 mm from a signal, with a 3 mm rule, in the ways its other side is commonly said.
-    for (k, (one, two)) in [("InNetClass('HV')", "All"), ("InNetClass('HV')", "not InNetClass('HV')"), ("InNetClass('HV')", "InNetClass('LV')"), ("InNetClass('HV')", "IsTrack"), ("InNetClass('HV')", "(InNetClass('LV') or InNetClass('X'))"), ("InNetClass('HV') and OnLayer('Top Layer')", "All"), ("InNetClass('HV')", "InNet('SIG')")].into_iter().enumerate() {
+    for (k, (one, two)) in [("InNetClass('HV')", "All"), ("InNetClass('HV')", "not InNetClass('HV')"), ("InNetClass('HV')", "InNetClass('LV')"), ("InNetClass('HV')", "IsTrack"), ("InNetClass('HV')", "(InNetClass('LV') or InNetClass('X'))"), ("InNetClass('HV') and OnLayer('Top Layer')", "All"), ("InNetClass('HV')", "InNet('SIG')"), ("(InNetClass('HV')) and (iswire)", "(InNetClass('LV') or InNetClass('X'))")].into_iter().enumerate() {
         let mut p = board(vec![], vec![line(0, 20.0), line(1, 20.7)], &["MAINS", "SIG"]);
         p.boards[0].classes = vec![NetClass { name: "HV".into(), nets: vec!["MAINS".into()] }, NetClass { name: "LV".into(), nets: vec!["SIG".into()] }];
         p.boards[0].rules = vec![rule(RuleKind::Clearance, "HV", 1, &[("SCOPE1EXPRESSION", one), ("SCOPE2EXPRESSION", two), ("GAP", "3mm")]), wide("0.2mm")];
@@ -236,8 +236,8 @@ fn review_an_unedited_save_of_merged_copper_keeps_its_bytes() {
     let p = board(vec![part("U1", 20.0, 20.0, 37.0, true, items)], vec![], &["A"]);
     let (from, to) = (temp_dir("unedited-a"), temp_dir("unedited-b"));
     let files = coppercraft_kicad::write_project(&p, &from, "demo").unwrap();
-    let read = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap().project;
-    let s = coppercraft_kicad::save::save_into(&read, &files.boards[0], &to).unwrap();
+    let i = coppercraft_kicad::project::import_project(&files.boards[0]).unwrap();
+    let s = coppercraft_kicad::save::save_into(&i.project, &files.boards[0], &i.read, &to).unwrap();
     assert!(s.changed.is_empty() && s.unwritten.is_empty(), "changed {:?}, unwritten {:?}", s.changed, s.unwritten);
     let name = files.boards[0].file_name().unwrap();
     assert!(std::fs::read(&files.boards[0]).unwrap() == std::fs::read(to.join(name)).unwrap());
