@@ -160,6 +160,7 @@ fn property(param: &Param) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Session;
 
     /// What is wrong with calling `id` with `given`, going by its list.
     fn wrong(id: &str, given: &Value) -> Option<String> {
@@ -169,48 +170,68 @@ mod tests {
         unknown.or_else(|| list.iter().find(|p| p.required && !given.contains_key(p.name)).map(|p| format!("{} is not given", p.name)))
     }
 
+    /// Other spellings a command still takes, left out of its list so that agents see one name.
+    const SPELLINGS: &[(&str, &str)] = &[("project.open", "restore_old")];
+
+    /// What `id` answers to `given` with an option it cannot have, and the names its type reads.
+    fn asked(s: &mut Session, id: &str, mut given: Value) -> (String, Vec<&'static str>) {
+        given["no_such_option"] = json!(1);
+        let (refused, read) = crate::fields_read(|| s.run(id, given));
+        (refused.map_or_else(|e| e.to_string(), |_| "it ran".into()), read)
+    }
+
+    fn listed(s: &Session) -> Vec<(&'static str, Value, &'static [Param])> {
+        s.commands().iter().filter_map(|c| Some((c.id, (c.example)(), stated(c.id)?))).collect()
+    }
+
     /// The names in a list are those the command's own type reads, no more and no fewer.
     #[test]
     fn a_list_names_what_the_command_reads() {
-        let mut s = crate::session();
-        let listed: Vec<_> = s.commands().iter().filter(|c| stated(c.id).is_some()).map(|c| (c.id, (c.example)())).collect();
-        for (id, example) in listed {
-            let mut given = example.clone();
-            given["no_such_option"] = json!(1);
-            let (refused, mut read) = crate::fields_read(|| s.run(id, given));
-            assert!(refused.unwrap_err().to_string().contains("no_such_option"), "{id}");
-            let mut names: Vec<_> = stated(id).unwrap().iter().map(|p| p.name).collect();
+        let (mut s, mut wrong) = (crate::session(), vec![]);
+        for (id, example, list) in listed(&s) {
+            let (said, mut read) = asked(&mut s, id, example.clone());
+            if !said.contains("no_such_option") {
+                wrong.push(format!("{id} takes an option it does not know: {said}"));
+                continue;
+            }
+            let mut names: Vec<_> = list.iter().map(|p| p.name).collect();
             names.sort_unstable();
             read.sort_unstable();
-            if read.is_empty() {
-                // A type with a part shared by other commands does not say its names: ask for each.
-                for name in names {
-                    let mut given = example.clone();
-                    given[name] = json!([[[{}]]]);
-                    given["no_such_option"] = json!(1);
-                    let said = s.run(id, given).unwrap_err().to_string();
-                    assert!(!said.contains(&format!("no option \"{name}\"")), "{id}: {said}");
+            if !read.is_empty() {
+                read.retain(|name| !SPELLINGS.contains(&(id, *name)));
+                if names != read {
+                    wrong.push(format!("{id} lists {names:?} and reads {read:?}"));
                 }
                 continue;
             }
-            assert_eq!(names, read, "{id}");
+            // A type with a part shared by other commands does not say its names: ask for each.
+            for name in names {
+                let mut given = example.clone();
+                given[name] = json!([[[{}]]]);
+                let (said, _) = asked(&mut s, id, given);
+                if said.contains(&format!("no option \"{name}\"")) {
+                    wrong.push(format!("{id} does not read {name}: {said}"));
+                }
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A required one is refused by the command when it is left out, and no other is asked for.
     #[test]
     fn a_list_says_which_are_required() {
-        let mut s = crate::session();
-        let listed: Vec<_> = s.commands().iter().filter(|c| stated(c.id).is_some()).map(|c| (c.id, (c.example)())).collect();
-        for (id, example) in listed {
-            for p in stated(id).unwrap() {
+        let (mut s, mut wrong) = (crate::session(), vec![]);
+        for (id, example, list) in listed(&s) {
+            for p in list {
                 let mut given = example.clone();
                 given.as_object_mut().unwrap().remove(p.name);
-                given["no_such_option"] = json!(1);
-                let said = s.run(id, given).unwrap_err().to_string();
-                assert_eq!(said.contains(&format!("missing field `{}`", p.name)), p.required, "{id} {}: {said}", p.name);
+                let (said, _) = asked(&mut s, id, given);
+                if said.contains(&format!("missing field `{}`", p.name)) != p.required {
+                    wrong.push(format!("{id} {} required {}: {said}", p.name, p.required));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
@@ -252,6 +273,6 @@ mod tests {
     fn commands_without_a_list() {
         let s = crate::session();
         let without = s.commands().iter().filter(|c| stated(c.id).is_none()).count();
-        assert_eq!(without, 487, "state the parameters of new commands in params.rs; this number may only go down");
+        assert_eq!(without, 438, "state the parameters of new commands in params.rs; this number may only go down");
     }
 }
