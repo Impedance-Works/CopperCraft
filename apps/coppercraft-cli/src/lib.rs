@@ -159,7 +159,6 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 Some(p) => serde_json::from_str(p).map_err(|e| format!("params: {e}"))?,
                 None => json!({}),
             };
-            coppercraft_engine::params::check(id, &params)?;
             let mut s = session(open)?;
             let out = s.run(id, params).map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&out).unwrap());

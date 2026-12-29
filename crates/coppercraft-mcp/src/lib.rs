@@ -7,7 +7,7 @@
 //! `run_script`, `screenshot` (a PNG of a sheet or board, drawn without a window) and
 //! `skill_reference` (the guides in `skills/`).
 
-use coppercraft_engine::params::{check, schema, stated};
+use coppercraft_engine::params::{schema, stated};
 use coppercraft_engine::{Command, Session};
 use coppercraft_model::pcb;
 use serde_json::{Map, Value, json};
@@ -112,9 +112,6 @@ impl CoppercraftTools {
 
     fn run_command(&mut self, id: &str, params: Value) -> Value {
         let id = self.session.commands().iter().find(|c| c.id == id || tool_name(c.id) == id).map_or(id.to_string(), |c| c.id.to_string());
-        if let Err(e) = check(&id, &params) {
-            return text_result(e, true);
-        }
         let result = match &mut self.attached {
             Some(a) => a.call("command.run", json!({"id": id, "params": params})),
             None => self.session.run(&id, params).map_err(|e| e.to_string()),
