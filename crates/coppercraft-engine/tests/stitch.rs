@@ -216,3 +216,71 @@ fn a_deleted_track_and_its_teardrop_stay_gone_after_save_and_reopen() {
     assert_eq!(teardrops(&again), vec![f.north_tear]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn other_board_with_copper(s: &mut Session) -> (usize, coppercraft_model::Id) {
+    let other = s.run("pcb.board.add", json!({"name": "Other"})).unwrap()["board"].as_u64().unwrap() as usize;
+    let copper = coppercraft_model::Id(s.run("pcb.place.region", json!({"board": other, "kind": "copper", "layer": "top", "points": [["10mm", "10mm"], ["12mm", "10mm"], ["12mm", "12mm"]]})).unwrap()["id"].as_u64().unwrap());
+    (other, copper)
+}
+
+#[test]
+fn removing_teardrops_prunes_selection_keeps_survivors_other_board_and_undo_redo() {
+    let (mut s, f) = teardrop_fixture();
+    let (other, other_copper) = other_board_with_copper(&mut s);
+    s.run("edit.select", json!({"items": [
+        {"in": "board", "board": 0, "id": f.east_tear.0},
+        {"in": "board", "board": 0, "id": f.copper.0},
+        {"in": "board", "board": 0, "id": f.north_tear.0},
+        {"in": "board", "board": other, "id": other_copper.0},
+    ]})).unwrap();
+    let r = s.run("pcb.teardrops", json!({"board": 0, "action": "remove"})).unwrap();
+    assert_eq!(r["removed"].as_u64(), Some(2), "{r:#}");
+    assert!(teardrops(&s).is_empty());
+    assert!(has(&s, f.copper));
+    assert!(s.project.boards[other].items.iter().any(|i| i.id == other_copper));
+    let kept = vec![
+        Sel::Board { board: 0, id: f.copper.0 },
+        Sel::Board { board: other, id: other_copper.0 },
+    ];
+    assert_eq!(s.selection, kept);
+    s.run("edit.undo", json!({})).unwrap();
+    let restored = teardrops(&s);
+    assert_eq!(restored.len(), 2);
+    assert!(restored.contains(&f.east_tear) && restored.contains(&f.north_tear));
+    assert_eq!(s.selection, kept);
+    s.run("edit.redo", json!({})).unwrap();
+    assert!(teardrops(&s).is_empty());
+    assert_eq!(s.selection, kept);
+}
+
+#[test]
+fn replacing_teardrops_prunes_old_selection_keeps_survivors_other_board_and_undo_redo() {
+    let (mut s, f) = teardrop_fixture();
+    let (other, other_copper) = other_board_with_copper(&mut s);
+    s.run("edit.select", json!({"items": [
+        {"in": "board", "board": 0, "id": f.east_tear.0},
+        {"in": "board", "board": 0, "id": f.copper.0},
+        {"in": "board", "board": 0, "id": f.north_tear.0},
+        {"in": "board", "board": other, "id": other_copper.0},
+    ]})).unwrap();
+    let r = s.run("pcb.teardrops", json!({"board": 0, "action": "add"})).unwrap();
+    assert_eq!(r["removed"].as_u64(), Some(2), "{r:#}");
+    assert_eq!(r["added"].as_u64(), Some(2), "{r:#}");
+    let made = teardrops(&s);
+    assert_eq!(made.len(), 2);
+    assert!(!made.contains(&f.east_tear) && !made.contains(&f.north_tear));
+    assert!(s.project.boards[other].items.iter().any(|i| i.id == other_copper));
+    let kept = vec![
+        Sel::Board { board: 0, id: f.copper.0 },
+        Sel::Board { board: other, id: other_copper.0 },
+    ];
+    assert_eq!(s.selection, kept);
+    s.run("edit.undo", json!({})).unwrap();
+    let restored = teardrops(&s);
+    assert_eq!(restored.len(), 2);
+    assert!(restored.contains(&f.east_tear) && restored.contains(&f.north_tear));
+    assert_eq!(s.selection, kept);
+    s.run("edit.redo", json!({})).unwrap();
+    assert_eq!(teardrops(&s), made);
+    assert_eq!(s.selection, kept);
+}
