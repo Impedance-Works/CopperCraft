@@ -477,6 +477,29 @@ fn a_steered_pair_goes_through_corners_and_two_layer_changes_to_the_pads() {
     }
 }
 
+/// A paired via transition at a live corner, taken back while routing, leaves the corner before it
+/// and nothing of the vias; going again lays both nets with no orphan stub.
+#[test]
+fn a_paired_via_transition_and_undo_at_a_live_corner_keep_both_nets_and_no_stub() {
+    let mut s = session();
+    let stops = json!([["10mm", "15mm"], ["14mm", "15mm"], "via:bottom", "back", ["14mm", "15mm"], "via:bottom", ["15mm", "13mm"], ["18mm", "10mm"], "via:top", "U1"]);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": stops})).unwrap();
+    assert_eq!((&r["reached"], &r["finished"], &r["vias"]), (&json!(true), &json!(true), &json!(4)), "{r}");
+    assert_eq!(breaks(&s), Vec::<String>::new());
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    let b = &s.project.boards[0];
+    for n in ["D+", "D-"] {
+        let net = b.net(n).unwrap();
+        let mine: Vec<_> = b.items.iter().filter(|i| i.net == Some(net)).collect();
+        assert_eq!(mine.iter().filter(|i| matches!(&i.kind, Kind::Via(_))).count(), 2, "{n} changes layer twice");
+        for layer in [Layer::Copper(0), Layer::Copper(1)] {
+            assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: l, .. } if *l == layer)), "{n} on {layer:?}");
+        }
+    }
+    let stubs: Vec<_> = coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::NetAntenna).collect();
+    assert!(stubs.is_empty(), "no orphan stub: {stubs:?}");
+}
+
 #[test]
 fn a_steered_pair_stopped_half_way_carries_on_after_saving() {
     let mut s = session();
@@ -510,6 +533,32 @@ fn a_blocked_pair_says_what_is_in_the_way_and_changes_nothing() {
     assert!(!track_widths(&s).is_empty());
     let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["sideways:2"]})).unwrap_err().to_string();
     assert!(!e.is_empty());
+}
+
+#[test]
+fn a_steered_pair_blocked_by_an_immovable_pad_refuses_and_lays_no_copper() {
+    let mut s = session();
+    part(&mut s, "W1", p(15.0, 10.0), (1.0, 19.3), &[("1", p(0.0, 0.0), "GND")]);
+    let before = s.project.clone();
+    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "mode": "shove"})).unwrap_err().to_string();
+    assert!(e.contains("could not reach U1") && e.contains("W1.1") && e.contains("\"via\" stop"), "{e}");
+    assert_eq!(s.project, before);
+    assert!(track_widths(&s).is_empty());
+}
+
+#[test]
+fn a_steered_pair_goes_around_an_immovable_pad_with_rule_gap_and_clearance() {
+    let mut s = session();
+    part(&mut s, "W1", p(15.0, 10.0), (1.0, 4.0), &[("1", p(0.0, 0.0), "GND")]);
+    let pad_at = |s: &Session| s.project.boards[0].components.iter().find(|c| c.designator == "W1").and_then(|c| c.footprint.items.iter().find_map(|i| if let Kind::Pad(pad) = &i.kind { Some(coppercraft_shapes::Place::of(c).p(pad.at)) } else { None })).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "mode": "shove"})).unwrap();
+    assert_eq!((&r["reached"], &r["finished"]), (&json!(true), &json!(true)), "{r}");
+    assert_eq!(r["gap"], mm(0.15), "{r}");
+    assert_eq!(r["width"], mm(0.254), "{r}");
+    assert_eq!(pad_at(&s), p(15.0, 10.0));
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    assert!(track_widths(&s).iter().all(|w| *w == mm(0.254)));
+    assert_eq!(breaks(&s), Vec::<String>::new());
 }
 
 /// The pair as it would be with nothing in the way, sent as finished copper onto a board with a GND
@@ -584,4 +633,62 @@ fn the_stops_of_a_steered_pair_lay_the_same_copper_again() {
     // The typed width is not the rule's, and that is all DRC finds.
     let other: Vec<String> = breaks(&s).into_iter().filter(|m| !m.contains("is 0.200 mm wide")).collect();
     assert_eq!(other, Vec::<String>::new());
+}
+
+/// Preview and commit of a live pair both use the rule's width and gap on each trace, and do not
+/// thin where the rule allows thinner, when the way is clear.
+#[test]
+fn live_pair_preview_and_commit_keep_rule_width_and_gap_without_thinning() {
+    use coppercraft_engine::commands::pcb_pair::Steering;
+    use coppercraft_route::{InteractivePair, PairStart};
+    let mut s = session();
+    let (width, gap) = (mm(0.2), mm(0.3));
+    s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"MINLIMIT": "0.3mm", "MOSTFREQGAP": "0.3mm", "MAXLIMIT": "0.3mm", "TOPLAYER_MINWIDTH": "0.15mm", "TOPLAYER_PREFWIDTH": "0.2mm", "TOPLAYER_MAXWIDTH": "0.25mm"}})).unwrap();
+    let from = p(4.0, 9.75);
+    let r = InteractivePair::start(&s.project.boards[0], &PairStart::At(from), None, Default::default()).unwrap();
+    let mut t = Steering::new(r);
+    t.finish(p(24.0, 9.75)).unwrap();
+    let shown = t.pair().placed();
+    assert!(shown.finished, "{shown:?}");
+    assert_eq!((shown.numbers.width, shown.numbers.gap), (width, gap), "{shown:?}");
+    assert!(!t.stops().iter().any(|s| s.as_str().is_some_and(|s| s.starts_with("width:"))), "{:?}", t.stops());
+    let segs = |tracks: &[coppercraft_route::Seg]| tracks.iter().map(|t| (t.layer, t.a, t.b, t.width)).collect::<Vec<_>>();
+    let gap_of = |side: &[(Layer, Point, Point, i64)], other: &[(Layer, Point, Point, i64)]| {
+        assert!(!side.is_empty(), "no trace on one side of the pair");
+        let (layer, a, b, w) = *side.iter().max_by_key(|t| (t.2 - t.1).dot(t.2 - t.1)).expect("a trace");
+        let mid = pt(i64::midpoint(a.x, b.x), i64::midpoint(a.y, b.y));
+        let d = other.iter().filter(|t| t.0 == layer).map(|t| coppercraft_model::geom::segment_distance(mid, mid, t.1, t.2) - (w + t.3) as f64 / 2.0).reduce(f64::min).expect("a trace on the same layer on the other side");
+        d.round() as i64
+    };
+    for side in [&shown.pos, &shown.neg] {
+        assert!(!side.tracks.is_empty(), "{side:?}");
+        assert!(side.tracks.iter().all(|t| t.width == width) && side.arcs.iter().all(|a| a.width == width), "{side:?}");
+    }
+    let (shown_pos, shown_neg) = (segs(&shown.pos.tracks), segs(&shown.neg.tracks));
+    for (side, other) in [(&shown_pos, &shown_neg), (&shown_neg, &shown_pos)] {
+        let got = gap_of(side, other);
+        assert!((got - gap).abs() <= 1_000, "preview gap {got}, rule gap {gap}");
+    }
+    let out = s.run("pcb.route.diff_pair", json!({"from": [from.x, from.y], "to_points": t.stops(), "partial": true})).unwrap();
+    assert_eq!(out["ends"], json!(shown.ends.map(|e| [e.x, e.y])), "{out}");
+    assert_eq!((out["width"].as_i64(), out["gap"].as_i64()), (Some(width), Some(gap)), "{out}");
+    assert_eq!(out["thin"], json!([]), "{out}");
+    assert_eq!(out["warnings"], json!([]), "{out}");
+    assert_clean(&s);
+    let board = |name: &str| -> Vec<(Layer, Point, Point, i64)> {
+        let id = s.project.boards[0].net(name).unwrap();
+        s.project.boards[0].items.iter().filter_map(|i| match (&i.kind, i.net == Some(id)) {
+            (Kind::Track { layer, a, b, width }, true) => Some((*layer, *a, *b, *width)),
+            _ => None,
+        }).collect()
+    };
+    let (pos, neg) = (board("D+"), board("D-"));
+    for side in [&pos, &neg] {
+        assert!(!side.is_empty(), "{side:?}");
+        assert!(side.iter().all(|t| t.3 == width), "{side:?}");
+    }
+    for (side, other) in [(&pos, &neg), (&neg, &pos)] {
+        let got = gap_of(side, other);
+        assert!((got - gap).abs() <= 1_000, "commit gap {got}, rule gap {gap}");
+    }
 }
