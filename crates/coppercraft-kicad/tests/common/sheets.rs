@@ -94,10 +94,11 @@ pub struct Edited {
 
 /// Import, change and save the project `from`, whose folder is beside `to`.
 pub fn edited(from: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<Edited, String> {
-    let mut now = import_project(from)?.project;
+    let i = import_project(from)?;
+    let mut now = i.project;
     change(&mut now);
     let _ = std::fs::remove_dir_all(to);
-    let saved = save_into(&now, from, to)?;
+    let saved = save_into(&now, from, &i.read, to)?;
     let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     let lines = saved.changed.iter().map(|f| {
         let (a, b) = (read(&from.parent().unwrap().join(f)), read(&to.join(f)));

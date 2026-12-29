@@ -51,9 +51,13 @@ pub(super) struct Copy<'a> {
 /// The files and folders that `texts`, files of the project, name by a path from its folder.
 /// Returns those in it, and those outside it, which a copy cannot hold.
 fn named(texts: &[String], root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    const HERE: &str = "${KIPRJMOD}/";
-    let all = texts.iter().flat_map(|t| t.match_indices(HERE).filter_map(|(i, _)| t[i + HERE.len()..].split(['"', '\n', '|']).next()));
-    let mut all: Vec<PathBuf> = all.map(|p| plain(Path::new(p))).filter(|p| !p.as_os_str().is_empty() && root.join(p).exists()).collect();
+    const HERE: [&str; 2] = ["${KIPRJMOD}/", "$(KIPRJMOD)/"];
+    const MODEL: &str = "(model \"";
+    let after = |t: &'_ str, what: &'static str| t.match_indices(what).filter_map(|(i, _)| t[i + what.len()..].split(['"', '\n', '|']).next()).map(String::from).collect::<Vec<_>>();
+    // A 3D model can be named by a path from the project's folder alone.
+    let whole = |p: &String| p.starts_with(['$', '/', '\\']) || p.contains(':');
+    let all = texts.iter().flat_map(|t| HERE.into_iter().flat_map(|h| after(t, h)).chain(after(t, MODEL).into_iter().filter(|p| !whole(p))).collect::<Vec<_>>());
+    let mut all: Vec<PathBuf> = all.map(|p| plain(Path::new(&p.replace('\\', "/")))).filter(|p| !p.as_os_str().is_empty() && root.join(p).exists()).collect();
     all.sort();
     all.dedup();
     all.into_iter().partition(|p| p.components().all(|c| matches!(c, Component::Normal(_))))

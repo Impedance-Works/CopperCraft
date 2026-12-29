@@ -102,16 +102,15 @@ impl<'a> BoardItems<'a> {
                 out.push(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s));
             }
             Kind::Region { layer, polygon, kind } => {
-                let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                 match kind {
                     RegionKind::Copper | RegionKind::Teardrop => {
                         // Holes are cut out of the fill: filling them in could short nets.
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
                         out.push(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s));
                     }
-                    RegionKind::Cutout => out.push(keepout_zone(lm, *layer, false, &polygon.outline, lm.kept_out(it.id, RegionKind::Cutout), s)),
-                    RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &polygon.outline, lm.kept_out(it.id, RegionKind::KeepOut), s)),
+                    RegionKind::Cutout | RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &bridged(polygon), lm.kept_out(it.id, *kind), s)),
                     RegionKind::BoardCutout => {
+                        let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                         out.push(poly_node("gr_poly", &p, "Edge.Cuts", false, 50_000, s));
                     }
                 }

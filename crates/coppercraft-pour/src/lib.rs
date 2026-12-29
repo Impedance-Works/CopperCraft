@@ -209,6 +209,12 @@ pub fn unslit(ring: &[Point]) -> Vec<Polygon> {
     geo::union(&geo::polygon(&[ring.to_vec()])).into_iter().map(to_polygon).collect()
 }
 
+/// Whether two sets of polygons cover the same area, but for slivers narrower than `by`.
+pub fn cover_the_same(a: &[Polygon], b: &[Polygon], by: Coord) -> bool {
+    let of = |v: &[Polygon]| geo::union(&v.iter().flat_map(|p| geo::polygon(&[std::slice::from_ref(&p.outline), &p.holes].concat())).collect::<Vec<_>>());
+    geo::open(&geo::op(&of(a), &of(b), OverlayRule::Xor), by as f64 / 2.0, 1.0).is_empty()
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
     let via = what == Joins::Via;

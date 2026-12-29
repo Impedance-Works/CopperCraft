@@ -5,13 +5,18 @@
 mod board;
 mod compare;
 mod files;
+mod gone;
 mod item;
+mod kept;
 mod merge;
+mod own;
 mod part;
 mod shift;
 mod sheet;
+#[cfg(test)]
+mod tests;
 
-use crate::project::{Age, BOARD, Format, Given, SCHEMATIC, VARIANT, files as project_files, import_with};
+use crate::project::{Age, BOARD, Fingerprints, Format, Given, SCHEMATIC, VARIANT, files as project_files, import_with};
 use crate::sexpr::Doc;
 use crate::util::read_text;
 use compare::Report;
@@ -20,6 +25,16 @@ use coppercraft_model::pcb::Component;
 use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+/// What a test does to a text.
+#[cfg(test)]
+type Hurt = Box<dyn Fn(&str) -> String>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does to the board's text after it is written and before it is checked.
+    static DAMAGE: std::cell::RefCell<Option<Hurt>> = const { std::cell::RefCell::new(None) };
+}
 
 /// Something of the design that is not in the KiCad files after a save.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,17 +54,32 @@ pub struct Saved {
     pub warnings: Vec<String>,
     /// What of the design the files do not say.
     pub unwritten: Vec<Unwritten>,
+    /// What the original board has and the new one has not, as it was deleted here: show this before
+    /// the originals are replaced.
+    pub taken_out: Vec<String>,
 }
 
 /// Save `project` into a copy of the KiCad project `source`, which it was imported from, in the new
-/// or empty folder `dir`. The originals are only read. What was not changed keeps its bytes.
-pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, String> {
+/// or empty folder `dir`. The originals are only read. What was not changed keeps its bytes. `read` is
+/// what the import gave as [`crate::project::Imported::read`]: files that differ from it are refused, as the
+/// work done in KiCad since would be lost.
+pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Path) -> Result<Saved, String> {
     let (pcb, ..) = project_files(source)?;
     let root = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let dir = files::target(&root, dir)?;
+    let lost: Vec<String> = read.keys().filter(|f| !root.join(f).is_file()).cloned().collect();
+    if !lost.is_empty() {
+        return Err(done_since(&[], &lost, &[]));
+    }
     // Read once: the text that is changed has to be the one the reference is made from.
     let text = if pcb.exists() { Some(read_text(&pcb)?) } else { None };
-    let was = import_with(source, Given { board: text.as_deref(), ..Given::default() })?;
+    let was = import_with(source, Given { board: text.as_deref(), ..Given::default() }).map_err(|e| format!("nothing was written: {e}"))?;
+    if was.read != *read {
+        let only = |a: &Fingerprints, keep: &dyn Fn(&str, &str) -> bool| a.iter().filter(|(f, h)| keep(f, h)).map(|(f, _)| f.clone()).collect::<Vec<_>>();
+        let changed = only(&was.read, &|f, h| read.get(f).is_some_and(|o| o != h));
+        let (new, gone) = (only(&was.read, &|f, _| !read.contains_key(f)), only(read, &|f, _| !was.read.contains_key(f)));
+        return Err(done_since(&changed, &gone, &new));
+    }
     let (mut out, mut log) = (Saved::default(), Log::default());
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -66,6 +96,8 @@ pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, 
         let fitted = |now: bool, c: &Component| !(if now { &now_off } else { &off }).contains(&c.designator);
         let path = |c: &Component| sheets.paths.get(&c.designator).cloned();
         let saved = board::save(text, a, b, &was.net_names, &board::Extra { fitted: &fitted, path: &path }, &mut log)?;
+        #[cfg(test)]
+        let saved = DAMAGE.with(|d| d.borrow().as_ref().map(|f| f(&saved))).unwrap_or(saved);
         if saved != *text {
             may_change(&file, text, &BOARD)?;
             new = Some(saved);
@@ -80,7 +112,11 @@ pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, 
     let again = again.as_ref().unwrap_or(&was);
     let mut r = Report { file: &file, out: vec![], nets: vec![] };
     if let (Some(a), Some(b), Some(c)) = (boards.0, boards.1, again.project.boards.first()) {
-        compare::board(a, b, c, &log.placed, &mut r);
+        compare::board(a, b, c, &log, &mut r);
+        if let (Some(old), Some(new)) = (&text, &new) {
+            kept::board(old, new, &log, &mut r)?;
+        }
+        out.taken_out = gone::from_board(a, b, c);
     }
     sheet::compare::sheets(&was, project, again, &sheets, &mut r);
     compare::project(&was.project, project, &again.project, &mut r);
@@ -96,6 +132,13 @@ pub fn save_into(project: &Project, source: &Path, dir: &Path) -> Result<Saved, 
     let gone: Vec<PathBuf> = was.sheets.iter().map(|s| s.path.clone()).filter(|p| !again.sheets.iter().any(|s| s.path == *p) && !sheets.files.iter().flatten().any(|f| f == p)).collect();
     files::Copy { root: &root, files: &was.files, changed: &changed, gone: &gone }.write(&dir, &mut out)?;
     Ok(out)
+}
+
+/// The refusal of a save when files are not as they were at the import.
+fn done_since(changed: &[String], gone: &[String], new: &[String]) -> String {
+    let all = |names: &[String], what: [&str; 2]| (!names.is_empty()).then(|| format!("{} {}", names.join(", "), what[usize::from(names.len() > 1)]));
+    let said = [all(changed, ["was changed", "were changed"]), all(gone, ["is not used or not there any more", "are not used or not there any more"]), all(new, ["is new", "are new"])];
+    format!("nothing was written: the KiCad project is not as it was when it was imported: {}; the save would lose what was done there, so import the project again and make your changes in that, or put the files back", said.into_iter().flatten().collect::<Vec<_>>().join("; "))
 }
 
 /// Whether a file of this format can be changed: what is written is as KiCad 10 has it.
