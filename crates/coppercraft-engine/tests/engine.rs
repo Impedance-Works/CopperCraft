@@ -107,6 +107,7 @@ mod tuning_group_rounding;
 mod tuning_limits;
 mod tuning_patterns;
 mod tuning_redraw;
+mod tuning_suggest;
 mod turn_symbols;
 mod undo_rounds;
 mod update_links;

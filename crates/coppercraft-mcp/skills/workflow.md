@@ -416,6 +416,12 @@ A project imported by an older version keeps the pin's own name: import it again
    the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
    The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
+   `pcb.tuning.suggest {"board": 0}` only reads the board and reports where inter-pair and single-net tuning
+   should go for resolved MatchedLengths group rules (mode `"inter"`; within-pair skew is not included yet):
+   each suggestion names the `rule`, `pair` and `net`/`partner` names and ids, `current`, `target`, `amount`,
+   and the `track`, `layer`, `range`, `room` and `distance` of the best legal straight run, or a `reason`
+   instead (no room, unresolved target, or a pair blocked by its own limit with `shorter_net`/`shorter_net_id`).
+   Give `group` or `rule` to report one group rule; nothing is tuned or changed.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
    along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again
