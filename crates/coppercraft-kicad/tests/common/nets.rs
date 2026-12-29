@@ -70,29 +70,51 @@ pub struct GapSummary {
     pub kicad_refs: usize,
     pub only_ours_refs: usize,
     pub only_kicad_refs: usize,
+    pub ours_shared_pins: usize,
+    pub kicad_shared_pins: usize,
+    pub ours_max_pin_nets: usize,
+    pub kicad_max_pin_nets: usize,
+    pub joined_singleton_groups: usize,
+    pub joined_overlap_groups: usize,
+    pub joined_shared_pins: usize,
+    pub only_ours_repeated_groups: usize,
+    pub only_ours_repeated_pins: usize,
+    pub only_kicad_repeated_groups: usize,
+    pub only_kicad_repeated_pins: usize,
 }
 
 impl fmt::Display for GapSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "gaps: only ours {} (missing {}: absent component pins {} across {} parts, absent pin pins {}, renamed reference pins {} across {} renamed parts in {} groups; subset {}; joined {}; other {}), only KiCad {}; refs ours {}, KiCad {}, only ours {}, only KiCad {}",
-            self.only_ours,
-            self.missing_groups,
-            self.absent_component_pins,
-            self.absent_components,
-            self.absent_pin_pins,
-            self.renamed_reference_pins,
-            self.renamed_references,
-            self.renamed_reference_groups,
-            self.subset_groups,
-            self.joined_groups,
-            self.other_groups,
-            self.only_kicad,
-            self.ours_refs,
-            self.kicad_refs,
-            self.only_ours_refs,
-            self.only_kicad_refs
+            "gaps: only ours {only_ours} (missing {missing_groups}: absent component pins {absent_component_pins} across {absent_components} parts, absent pin pins {absent_pin_pins}, renamed reference pins {renamed_reference_pins} across {renamed_references} renamed parts in {renamed_reference_groups} groups; subset {subset_groups}; joined {joined_groups} (KiCad singletons {joined_singleton_groups}, connected overlap {joined_overlap_groups}, shared-pin overlap {joined_shared_pins}); other {other_groups}), only KiCad {only_kicad}; refs ours {ours_refs}, KiCad {kicad_refs}, only ours {only_ours_refs}, only KiCad {only_kicad_refs}; pin multiplicity ours {ours_shared_pins} (max {ours_max_pin_nets} nets), KiCad {kicad_shared_pins} (max {kicad_max_pin_nets} nets); repeated sheet only ours {only_ours_repeated_groups} groups/{only_ours_repeated_pins} pins, only KiCad {only_kicad_repeated_groups} groups/{only_kicad_repeated_pins} pins",
+            only_ours = self.only_ours,
+            missing_groups = self.missing_groups,
+            absent_component_pins = self.absent_component_pins,
+            absent_components = self.absent_components,
+            absent_pin_pins = self.absent_pin_pins,
+            renamed_reference_pins = self.renamed_reference_pins,
+            renamed_references = self.renamed_references,
+            renamed_reference_groups = self.renamed_reference_groups,
+            subset_groups = self.subset_groups,
+            joined_groups = self.joined_groups,
+            joined_singleton_groups = self.joined_singleton_groups,
+            joined_overlap_groups = self.joined_overlap_groups,
+            joined_shared_pins = self.joined_shared_pins,
+            other_groups = self.other_groups,
+            only_kicad = self.only_kicad,
+            ours_refs = self.ours_refs,
+            kicad_refs = self.kicad_refs,
+            only_ours_refs = self.only_ours_refs,
+            only_kicad_refs = self.only_kicad_refs,
+            ours_shared_pins = self.ours_shared_pins,
+            ours_max_pin_nets = self.ours_max_pin_nets,
+            kicad_shared_pins = self.kicad_shared_pins,
+            kicad_max_pin_nets = self.kicad_max_pin_nets,
+            only_ours_repeated_groups = self.only_ours_repeated_groups,
+            only_ours_repeated_pins = self.only_ours_repeated_pins,
+            only_kicad_repeated_groups = self.only_kicad_repeated_groups,
+            only_kicad_repeated_pins = self.only_kicad_repeated_pins
         )
     }
 }
@@ -105,17 +127,57 @@ fn ref_pins(map: &BTreeMap<String, Pins>) -> BTreeMap<String, BTreeSet<String>> 
     out
 }
 
+/// How many pins are on more than one net, and the most nets any one pin is on.
+fn pin_multiplicity(map: &BTreeMap<String, Pins>) -> (usize, usize) {
+    let mut on: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    for (name, pins) in map {
+        for (r, p) in pins.iter().filter(|p| !p.0.starts_with('#')) {
+            on.entry((r.as_str(), p.as_str())).or_default().insert(name.as_str());
+        }
+    }
+    let shared = on.values().filter(|names| names.len() > 1).count();
+    let max = on.values().map(BTreeSet::len).max().unwrap_or(0);
+    (shared, max)
+}
+
 /// Classify the connected groups of `ours` that are not exactly in `kicad`, relative to every net
 /// of KiCad (including one-pin nets), and count missing references and pins by kind.
 pub fn gaps(ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> GapSummary {
+    gaps_with_repeated(ours, kicad, &BTreeSet::new())
+}
+
+/// [`gaps`], also counting the differing groups and pins that touch parts on repeated sheets.
+pub fn gaps_with_repeated(ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>, repeated: &BTreeSet<String>) -> GapSummary {
     let ours_groups = connected(ours);
     let kicad_groups = connected(kicad);
+    let (ours_shared_pins, ours_max_pin_nets) = pin_multiplicity(ours);
+    let (kicad_shared_pins, kicad_max_pin_nets) = pin_multiplicity(kicad);
     let mut out = GapSummary {
         only_ours: ours_groups.difference(&kicad_groups).count(),
         only_kicad: kicad_groups.difference(&ours_groups).count(),
+        ours_shared_pins,
+        kicad_shared_pins,
+        ours_max_pin_nets,
+        kicad_max_pin_nets,
         ..Default::default()
     };
+    let count_repeated = |group: &Pins| -> usize { group.iter().filter(|p| repeated.contains(&p.0)).count() };
+    for group in ours_groups.difference(&kicad_groups) {
+        let n = count_repeated(group);
+        if n > 0 {
+            out.only_ours_repeated_groups += 1;
+            out.only_ours_repeated_pins += n;
+        }
+    }
+    for group in kicad_groups.difference(&ours_groups) {
+        let n = count_repeated(group);
+        if n > 0 {
+            out.only_kicad_repeated_groups += 1;
+            out.only_kicad_repeated_pins += n;
+        }
+    }
     let kicad_pins: BTreeSet<(String, String)> = kicad.values().flatten().filter(|p| !p.0.starts_with('#')).cloned().collect();
+    let kicad_sizes: Vec<usize> = kicad.values().map(|pins| pins.iter().filter(|p| !p.0.starts_with('#')).count()).collect();
     let mut kicad_net: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
     for (i, pins) in kicad.values().enumerate() {
         for p in pins.iter().filter(|p| !p.0.starts_with('#')) {
@@ -180,7 +242,16 @@ pub fn gaps(ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> Ga
         let nets: BTreeSet<usize> = group.iter().flat_map(|p| kicad_net.get(p).into_iter().flatten().copied()).collect();
         match nets.len() {
             1 => out.subset_groups += 1,
-            n if n > 1 => out.joined_groups += 1,
+            n if n > 1 => {
+                out.joined_groups += 1;
+                let overlap = nets.iter().any(|&i| kicad_sizes.get(i).is_some_and(|&n| n > 1));
+                if overlap {
+                    out.joined_overlap_groups += 1;
+                } else {
+                    out.joined_singleton_groups += 1;
+                }
+                out.joined_shared_pins += group.iter().filter(|p| kicad_net.get(*p).is_some_and(|s| s.len() > 1)).count();
+            }
             _ => out.other_groups += 1,
         }
     }
@@ -193,6 +264,11 @@ pub struct DesignSignals {
     pub sheets: usize,
     pub sheet_symbols: usize,
     pub repeated_sheet_files: usize,
+    pub repeated_sheet_uses: usize,
+    pub repeated_sheet_parts: usize,
+    pub repeated_sheet_pins: usize,
+    pub shared_reference_parts: usize,
+    pub shared_reference_pins: usize,
     pub net_labels: usize,
     pub duplicate_label_names: usize,
     pub extra_duplicate_labels: usize,
@@ -203,16 +279,39 @@ impl fmt::Display for DesignSignals {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "design: sheets {}, sheet symbols {}, repeated sheet files {}, net labels {}, duplicate label names {} (extra {}, across sheets {})",
-            self.sheets,
-            self.sheet_symbols,
-            self.repeated_sheet_files,
-            self.net_labels,
-            self.duplicate_label_names,
-            self.extra_duplicate_labels,
-            self.cross_sheet_duplicate_names
+            "design: sheets {sheets}, sheet symbols {sheet_symbols}, repeated sheet files {repeated_sheet_files}, repeated uses {repeated_sheet_uses}, repeated parts {repeated_sheet_parts} pins {repeated_sheet_pins}, shared references {shared_reference_parts} parts pins {shared_reference_pins}, net labels {net_labels}, duplicate label names {duplicate_label_names} (extra {extra_duplicate_labels}, across sheets {cross_sheet_duplicate_names})",
+            sheets = self.sheets,
+            sheet_symbols = self.sheet_symbols,
+            repeated_sheet_files = self.repeated_sheet_files,
+            repeated_sheet_uses = self.repeated_sheet_uses,
+            repeated_sheet_parts = self.repeated_sheet_parts,
+            repeated_sheet_pins = self.repeated_sheet_pins,
+            shared_reference_parts = self.shared_reference_parts,
+            shared_reference_pins = self.shared_reference_pins,
+            net_labels = self.net_labels,
+            duplicate_label_names = self.duplicate_label_names,
+            extra_duplicate_labels = self.extra_duplicate_labels,
+            cross_sheet_duplicate_names = self.cross_sheet_duplicate_names
         )
     }
+}
+
+/// Designators of the parts on compiled sheets whose drawn sheet is used more than once.
+pub fn repeated_designators(project: &Project) -> BTreeSet<String> {
+    let design = coppercraft_connect::channels::expand(project);
+    let repeated = |drawn: usize| design.instances.iter().filter(|i| i.sheet == drawn).count() > 1;
+    let mut out = BTreeSet::new();
+    for (sheet, inst) in design.project.sheets.iter().zip(&design.instances) {
+        if !repeated(inst.sheet) {
+            continue;
+        }
+        for item in &sheet.items {
+            if let Kind::Component(c) = &item.kind {
+                out.insert(c.designator.clone());
+            }
+        }
+    }
+    out
 }
 
 pub fn signals(project: &Project) -> DesignSignals {
@@ -240,6 +339,35 @@ pub fn signals(project: &Project) -> DesignSignals {
     out.duplicate_label_names = labels.values().filter(|(n, _)| *n > 1).count();
     out.extra_duplicate_labels = labels.values().filter(|(n, _)| *n > 1).map(|(n, _)| *n - 1).sum();
     out.cross_sheet_duplicate_names = labels.values().filter(|(n, sheets)| *n > 1 && sheets.len() > 1).count();
+    let design = coppercraft_connect::channels::expand(project);
+    let repeated: BTreeSet<usize> = design
+        .instances
+        .iter()
+        .filter(|i| design.instances.iter().filter(|j| j.sheet == i.sheet).count() > 1)
+        .map(|i| i.sheet)
+        .collect();
+    out.repeated_sheet_uses = design.instances.iter().filter(|i| repeated.contains(&i.sheet)).count();
+    let mut owners: BTreeMap<&str, BTreeSet<(usize, u64)>> = BTreeMap::new();
+    let mut pin_owners: BTreeMap<(&str, &str), BTreeSet<(usize, u64)>> = BTreeMap::new();
+    for (si, sheet) in design.project.sheets.iter().enumerate() {
+        let repeated_here = design.instances.get(si).is_some_and(|i| repeated.contains(&i.sheet));
+        for item in &sheet.items {
+            let Kind::Component(c) = &item.kind else { continue };
+            let owner = (si, item.id.0);
+            if repeated_here {
+                out.repeated_sheet_parts += 1;
+            }
+            owners.entry(c.designator.as_str()).or_default().insert(owner);
+            for p in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+                if repeated_here {
+                    out.repeated_sheet_pins += 1;
+                }
+                pin_owners.entry((c.designator.as_str(), p.number.as_str())).or_default().insert(owner);
+            }
+        }
+    }
+    out.shared_reference_parts = owners.values().filter(|o| o.len() > 1).count();
+    out.shared_reference_pins = pin_owners.values().filter(|o| o.len() > 1).count();
     out
 }
 
@@ -247,7 +375,7 @@ pub fn signals(project: &Project) -> DesignSignals {
 mod gap_tests {
     use super::*;
     use coppercraft_model::Id;
-    use coppercraft_model::sch::{Item, Label, Sheet, SheetSymbol};
+    use coppercraft_model::sch::{Component, Item, Label, Pin, PinType, Sheet, SheetSymbol, Symbol};
 
     fn nets(rows: &[(&str, &[&str])]) -> BTreeMap<String, Pins> {
         rows.iter()
@@ -336,6 +464,103 @@ mod gap_tests {
         assert_eq!((s.net_labels, s.duplicate_label_names, s.extra_duplicate_labels, s.cross_sheet_duplicate_names), (4, 1, 2, 1), "{s}");
         let text = s.to_string();
         for name in ["Alpha", "Beta", "Top", "Child", "Again", ".SchDoc", "/"] {
+            assert!(!text.contains(name), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn gaps_distinguishes_kicad_singletons_from_connected_overlap() {
+        let ours = nets(&[("oa", &["R1.1", "R2.1"])]);
+        let kicad = nets(&[("ka", &["R1.1"]), ("kb", &["R2.1"])]);
+        let g = gaps(&ours, &kicad);
+        assert_eq!((g.only_ours, g.only_kicad, g.joined_groups), (1, 0, 1), "{g}");
+        assert_eq!((g.joined_singleton_groups, g.joined_overlap_groups, g.joined_shared_pins), (1, 0, 0), "{g}");
+        assert_eq!((g.ours_shared_pins, g.kicad_shared_pins, g.ours_max_pin_nets, g.kicad_max_pin_nets), (0, 0, 1, 1), "{g}");
+        let ours = nets(&[("oa", &["R1.1", "R2.1"])]);
+        let kicad = nets(&[("ka", &["R1.1", "R1.2"]), ("kb", &["R2.1", "R2.2"])]);
+        let g = gaps(&ours, &kicad);
+        assert_eq!((g.joined_groups, g.joined_singleton_groups, g.joined_overlap_groups), (1, 0, 1), "{g}");
+    }
+
+    #[test]
+    fn gaps_counts_shared_pins_and_their_overlap() {
+        let ours = nets(&[("oa", &["R1.1", "R2.1"]), ("ob", &["R1.1", "R3.1"])]);
+        let kicad = nets(&[("ka", &["R1.1", "R4.1"]), ("kb", &["R1.1", "R5.1"]), ("kc", &["R2.1"]), ("kd", &["R3.1"])]);
+        let g = gaps(&ours, &kicad);
+        assert_eq!((g.ours_shared_pins, g.ours_max_pin_nets, g.kicad_shared_pins, g.kicad_max_pin_nets), (1, 2, 1, 2), "{g}");
+        assert_eq!((g.joined_groups, g.joined_overlap_groups, g.joined_singleton_groups), (2, 2, 0), "{g}");
+        assert_eq!(g.joined_shared_pins, 2, "{g}");
+        let text = g.to_string();
+        for name in ["R1", "R2", "R3", "R4", "R5", "oa", "ka", "/"] {
+            assert!(!text.contains(name), "{name}: {text}");
+        }
+    }
+
+    #[test]
+    fn gaps_with_repeated_counts_groups_and_pins_on_repeated_sheets() {
+        let ours = nets(&[("oa", &["R1.1", "R2.1"])]);
+        let kicad = nets(&[("ka", &["R1.1"]), ("kb", &["R2.1"]), ("kc", &["R1.3", "R1.4"])]);
+        let repeated: BTreeSet<String> = ["R1".to_string()].into_iter().collect();
+        let g = gaps_with_repeated(&ours, &kicad, &repeated);
+        assert_eq!((g.only_ours, g.only_kicad), (1, 1), "{g}");
+        assert_eq!((g.only_ours_repeated_groups, g.only_ours_repeated_pins), (1, 1), "{g}");
+        assert_eq!((g.only_kicad_repeated_groups, g.only_kicad_repeated_pins), (1, 2), "{g}");
+        let plain = gaps(&ours, &kicad);
+        assert_eq!((plain.only_ours_repeated_groups, plain.only_kicad_repeated_groups), (0, 0), "{plain}");
+    }
+
+    #[test]
+    fn signals_counts_repeated_parts_and_shared_references_without_names() {
+        let pin = |number: &str| Pin {
+            number: number.into(),
+            name: "A".into(),
+            at: Default::default(),
+            length: 0,
+            angle: 0.0,
+            electrical: PinType::Passive,
+            hidden: false,
+            hide_number: false,
+            hide_name: false,
+            part: 0,
+            number_size: 0,
+            name_size: 0,
+            hidden_net: None,
+            no_connect: false,
+            own_name: None,
+        };
+        let part = |id: u64, designator: &str, pins: &[&str]| {
+            let symbol = Symbol { pins: pins.iter().map(|p| pin(p)).collect(), ..Default::default() };
+            let c = Component {
+                designator: designator.into(),
+                part: 1,
+                part_count: 1,
+                placement: Default::default(),
+                symbol,
+                lib_ref: "X".into(),
+                description: String::new(),
+                params: vec![],
+                footprints: vec![],
+                unique_id: String::new(),
+                shown: None,
+                attrs: Default::default(),
+            };
+            (id, Kind::Component(c))
+        };
+        let sheet = |name: &str, items: Vec<(u64, Kind)>| -> coppercraft_model::Shared<Sheet> {
+            let items: Vec<coppercraft_model::Shared<Item>> =
+                items.into_iter().map(|(id, kind)| Item { id: Id(id), origin: None, style: Default::default(), kind }.into()).collect();
+            Sheet { name: name.into(), file: format!("{name}.SchDoc"), items, ..Default::default() }.into()
+        };
+        let symbol = |id: u64, name: &str, file: &str| (id, Kind::SheetSymbol(SheetSymbol { name: name.into(), file: file.into(), ..Default::default() }));
+        let mut p = Project::new("demo");
+        p.sheets.push(sheet("Top", vec![symbol(1, "Left", "Ch.SchDoc"), symbol(2, "Right", "Ch.SchDoc"), part(3, "R9", &["1", "2"]), part(4, "R9", &["1"])]));
+        p.sheets.push(sheet("Ch", vec![part(5, "R1", &["1", "2"])]));
+        let s = signals(&p);
+        assert_eq!((s.repeated_sheet_files, s.repeated_sheet_uses, s.repeated_sheet_parts, s.repeated_sheet_pins), (1, 2, 2, 4), "{s}");
+        assert_eq!((s.shared_reference_parts, s.shared_reference_pins), (1, 1), "{s}");
+        assert_eq!(repeated_designators(&p), BTreeSet::from(["R1.1".to_string(), "R1.2".to_string()]));
+        let text = s.to_string();
+        for name in ["R1", "R9", "Top", "Left", "Right", "Ch", ".SchDoc", "/"] {
             assert!(!text.contains(name), "{name}: {text}");
         }
     }

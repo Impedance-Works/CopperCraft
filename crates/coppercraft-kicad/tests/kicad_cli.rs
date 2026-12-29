@@ -287,7 +287,8 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let their = nets::kicad_nets(&cli, &root, &dir.join("board.net"));
     let (ours, theirs) = (nets::connected(&our), nets::connected(&their));
     let (only_ours, only_kicad) = (ours.difference(&theirs).count(), theirs.difference(&ours).count());
-    let gap_summary = nets::gaps(&our, &their);
+    let repeated = nets::repeated_designators(&s.project);
+    let gap_summary = nets::gaps_with_repeated(&our, &their, &repeated);
     let design_signals = nets::signals(&s.project);
     let nets_failed = ours.is_empty() || theirs.is_empty() || only_ours != 0 || only_kicad != 0;
 
