@@ -1004,6 +1004,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     whole::write_all(&[whole::Change::write(path.to_path_buf(), bytes)]).map(drop)
 }
 
+/// Write each of `files`, all of them or none: each is written under a temporary name first, so a
+/// full disk or a folder that is read-only is found before anything is replaced. An unchanged file
+/// is left alone, so its modification time stays put.
+pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), Error> {
+    let changes: Vec<Change> = files.iter().map(|(path, bytes)| Change::write(path.clone(), bytes)).collect();
+    whole::write_all(&changes).map(drop)
+}
+
 fn dir_of(path: &Path) -> PathBuf {
     path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
 }

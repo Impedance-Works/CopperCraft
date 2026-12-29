@@ -11,6 +11,7 @@ mod item;
 mod kept;
 mod merge;
 mod own;
+pub mod over;
 mod part;
 mod shift;
 mod sheet;
@@ -28,6 +29,8 @@ use coppercraft_model::pcb::Component;
 use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+pub use over::{Over, save_over};
 
 /// What a test does to a text.
 #[cfg(test)]
