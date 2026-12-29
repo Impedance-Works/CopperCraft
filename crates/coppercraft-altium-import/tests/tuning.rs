@@ -231,6 +231,9 @@ fn patterns_are_read_and_an_untouched_board_comes_back_byte_for_byte() {
     let (files, report) = render(&p, &f.0).unwrap();
     assert_eq!(files[0].1, std::fs::read(&f.0).unwrap());
     assert_eq!(report.deleted.len(), 0);
+    let mut edited = p.clone();
+    nudge(&mut edited.boards[0]);
+    assert!(render(&edited, &f.0).unwrap().0[0].1 != std::fs::read(&f.0).unwrap(), "a genuine mutation left the original bytes unchanged");
     // The pattern holds on to its tracks; those in another union say so themselves.
     assert_eq!(b.own_settings, []);
     let f = board("union", |d| assert!(d.tracks_mut()[0].set_union_index(8)));
@@ -820,6 +823,68 @@ fn raw_copper(d: &PcbDoc) -> Vec<Vec<u8>> {
     out
 }
 
+/// Counts only, so a failure never prints a private design: whether the bytes differ only in the
+/// container or in streams and records, the before and after lengths, and the report totals.
+fn mismatch_counts(want: &[u8], got: &[u8], report: &Report) -> String {
+    let lengths = format!("before {} bytes, after {} bytes", want.len(), got.len());
+    let changed: usize = report.changed.values().sum();
+    let deleted: usize = report.deleted.values().sum();
+    let counts = format!("report changed {changed}, deleted {deleted}");
+    let (Ok(a), Ok(b)) = (Compound::from_bytes(want), Compound::from_bytes(got)) else {
+        return format!("{lengths}; {counts}; container unreadable");
+    };
+    fn streams(c: &Compound) -> HashMap<&str, &[u8]> {
+        c.streams.iter().map(|s| (s.path.as_str(), s.data.as_slice())).collect()
+    }
+    let (sa, sb) = (streams(&a), streams(&b));
+    let missing = sa.keys().filter(|p| !sb.contains_key(*p)).count();
+    let extra = sb.keys().filter(|p| !sa.contains_key(*p)).count();
+    let (mut streams_changed, mut raw_streams) = (0usize, 0usize);
+    let (mut before_records, mut after_records, mut records_changed, mut tails_changed) = (0usize, 0usize, 0usize, 0usize);
+    for (path, before) in &sa {
+        let Some(after) = sb.get(path) else { continue };
+        if before == after {
+            continue;
+        }
+        streams_changed += 1;
+        let Some(name) = path.strip_prefix('/').and_then(|p| p.strip_suffix("/Data")).filter(|n| !n.contains('/')) else {
+            raw_streams += 1;
+            continue;
+        };
+        let (da, db) = (Data::decode(name, before), Data::decode(name, after));
+        before_records += da.record_count();
+        after_records += db.record_count();
+        macro_rules! records {
+            ($x:expr, $y:expr) => {{
+                records_changed += $x.items.iter().zip(&$y.items).filter(|(l, r)| l.raw() != r.raw()).count() + $x.items.len().abs_diff($y.items.len());
+                tails_changed += usize::from($x.tail != $y.tail);
+            }};
+        }
+        match (&da, &db) {
+            (Data::Tracks(x), Data::Tracks(y)) => records!(x, y),
+            (Data::Arcs(x), Data::Arcs(y)) => records!(x, y),
+            (Data::Vias(x), Data::Vias(y)) => records!(x, y),
+            (Data::Pads(x), Data::Pads(y)) => records!(x, y),
+            (Data::Fills(x), Data::Fills(y)) => records!(x, y),
+            (Data::Texts(x), Data::Texts(y)) => records!(x, y),
+            (Data::Regions(x), Data::Regions(y)) => records!(x, y),
+            (Data::Bodies(x), Data::Bodies(y)) => records!(x, y),
+            (Data::WideStrings(x), Data::WideStrings(y)) => records!(x, y),
+            (Data::Models(x), Data::Models(y)) => records!(x, y),
+            (Data::Rules(x), Data::Rules(y)) => records!(x, y),
+            (Data::Props(x), Data::Props(y)) => records!(x, y),
+            (Data::UnionNames(_), Data::UnionNames(_)) => records_changed += usize::from(da.encode() != db.encode()),
+            _ => raw_streams += 1,
+        }
+    }
+    let storages_same = a.storages.iter().collect::<HashSet<_>>() == b.storages.iter().collect::<HashSet<_>>();
+    let kind = if missing == 0 && extra == 0 && streams_changed == 0 && storages_same { "container-only" } else { "stream/record differences" };
+    let storages = format!("storages {} vs {}", a.storages.len(), b.storages.len());
+    let stream_counts = format!("streams {} vs {} (missing {missing}, extra {extra}, changed {streams_changed}, raw-only {raw_streams})", sa.len(), sb.len());
+    let record_counts = format!("records {before_records} vs {after_records} (changed {records_changed}, tails changed {tails_changed})");
+    format!("{lengths}; {counts}; {kind}; {storages}; {stream_counts}; {record_counts}")
+}
+
 fn oak_patterns(b: &Board, d: &PcbDoc) -> (usize, usize) {
     let items: HashMap<Id, &Item> = b.items.iter().map(|i| (i.id, &**i)).collect();
     let mut seen = HashSet::new();
@@ -1025,7 +1090,8 @@ fn public_oak_tuning() {
     let case_dir = dir.join("case-geometry");
     std::fs::create_dir_all(&case_dir).unwrap();
     let case_file = case_dir.join("BW1098OAK.PcbDoc");
-    std::fs::write(&case_file, d.to_bytes().unwrap()).unwrap();
+    let emitted = d.to_bytes().unwrap();
+    std::fs::write(&case_file, &emitted).unwrap();
     let back = import(&case_file).unwrap();
     assert_eq!(back.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "reimport tuning warnings after bump-height change");
     let again = back.project;
@@ -1051,7 +1117,7 @@ fn public_oak_tuning() {
     }
     let (again_files, again_report) = render(&again, &case_file).unwrap();
     assert_eq!(again_files.len(), 1, "files written for one reimported board");
-    assert!(again_files[0].1 == d.to_bytes().unwrap(), "a reimported bump-height board is not written back byte for byte");
+    assert!(again_files[0].1 == emitted, "a reimported bump-height board is not written back byte for byte: {}", mismatch_counts(&emitted, &again_files[0].1, &again_report));
     assert_eq!(again_report.deleted.len(), 0, "a reimported bump-height board deletes records");
     eprintln!("public OAK-D tuning: {} single and {} pair patterns; untouched write/read copper unchanged; tolerance edits on one each kept copper and all {} patterns; one clip-free single pattern lowered its bump height, kept its record and reimported as a pattern", counts.0, counts.1, counts.0 + counts.1);
 }
