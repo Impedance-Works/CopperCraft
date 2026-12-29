@@ -89,6 +89,10 @@ pub(crate) fn hash(v: &impl Serialize) -> u64 {
     h.finish()
 }
 
+fn different_origins(a: &Obj, b: &Obj) -> bool {
+    a.kind == "tuning" && b.kind == "tuning" && a.key.as_ref().zip(b.key.as_ref()).is_some_and(|(x, y)| x != y)
+}
+
 /// Which of `a` each of `b` is. With `guess`, objects that changed are found by their place: as
 /// many of one kind left over in both lists after the same neighbour are the same ones, in order.
 pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64, u64>) {
@@ -102,9 +106,13 @@ pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64,
             }
         }
         for (j, y) in b.iter().enumerate() {
-            if to[j].is_none() && let Some(i) = by(y).and_then(|k| free.get_mut(&k)?.pop()) {
-                (to[j], used[i]) = (Some(i), true);
+            if to[j].is_some() {
+                continue;
             }
+            let Some(open) = by(y).and_then(|k| free.get_mut(&k)) else { continue };
+            let Some(at) = open.iter().rposition(|&i| !different_origins(&a[i], y)) else { continue };
+            let i = open.remove(at);
+            (to[j], used[i]) = (Some(i), true);
         }
     };
     pass(&|o| Some((o.key.as_deref()?, o.same)));
@@ -122,7 +130,7 @@ pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64,
             if to[j].is_some() { last = to[j] } else { left.entry((last, y.kind)).or_default().1.push(j) }
         }
         for (x, y) in left.into_values().filter(|(x, y)| x.len() == y.len()) {
-            x.into_iter().zip(y).for_each(|(i, j)| to[j] = Some(i));
+            x.into_iter().zip(y).filter(|(i, j)| !different_origins(&a[*i], &b[*j])).for_each(|(i, j)| to[j] = Some(i));
         }
     }
     ids.extend(to.iter().zip(b).filter_map(|(i, y)| Some((y.id.0, a[(*i)?].id.0))));
@@ -952,5 +960,13 @@ mod tests {
         let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(320, 0, &[112, 113]), tuning(321, 1, &[110, 111])]);
         let ids = same_ids(&base, &theirs, false);
         assert_eq!((ids.get(&320), ids.get(&321)), (Some(&21), Some(&20)));
+    }
+
+    #[test]
+    fn replaced_tuning_with_its_own_origin_does_not_take_the_deleted_id() {
+        let base = project(1, &[(10, 0), (11, 1_000_000)], vec![tuning(20, 0, &[10, 11])]);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000)], vec![tuning(220, 2, &[110, 111])]);
+        let ids = same_ids(&base, &theirs, true);
+        assert_eq!((ids.get(&220), ids.get(&110), ids.get(&111)), (None, Some(&10), Some(&11)));
     }
 }
