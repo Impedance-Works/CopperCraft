@@ -936,7 +936,7 @@ mod gap_tests {
         for name in ["R1", "R2", "n", "/"] {
             assert!(!text.contains(name), "{name}: {text}");
         }
-        let p = wire_project(pt(mm(10.0), mm(1.0) - 10_000.0));
+        let p = wire_project(pt(mm(10.0), mm(1.0) - 10_000));
         let s = split_causes(&p, &our_nets(&p), &kicad);
         assert_eq!((s.groups, s.wire_port, s.endpoint_mismatch, s.other), (1, 0, 1, 0), "{s}");
     }
@@ -947,11 +947,11 @@ mod gap_tests {
         let mut named = Project::new("demo");
         named.sheets.push(split_sheet(vec![
             split_part(1, "R1", vec![split_pin("1", pt(0, 0), false)]),
-            split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), 0.0), false)]),
-            (3, Kind::Wire { points: vec![pt(0, 0), pt(mm(1.0), 0.0)], style: Default::default() }),
-            (4, Kind::Wire { points: vec![pt(mm(10.0), 0.0), pt(mm(11.0), 0.0)], style: Default::default() }),
-            label(5, pt(mm(1.0), 0.0), "N"),
-            label(6, pt(mm(11.0), 0.0), "N"),
+            split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), 0), false)]),
+            (3, Kind::Wire { points: vec![pt(0, 0), pt(mm(1.0), 0)], style: Default::default() }),
+            (4, Kind::Wire { points: vec![pt(mm(10.0), 0), pt(mm(11.0), 0)], style: Default::default() }),
+            label(5, pt(mm(1.0), 0), "N"),
+            label(6, pt(mm(11.0), 0), "N"),
         ]));
         let kicad = singleton_kicad(&[("R1", "1"), ("R2", "1")]);
         let s = split_causes(&named, &our_nets(&named), &kicad);
@@ -960,8 +960,8 @@ mod gap_tests {
         let mut marked = Project::new("demo");
         marked.sheets.push(split_sheet(vec![
             split_part(1, "R1", vec![split_pin("1", pt(0, 0), true)]),
-            split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), 0.0), false)]),
-            (3, Kind::Wire { points: vec![pt(0, 0), pt(mm(10.0), 0.0)], style: Default::default() }),
+            split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), 0), false)]),
+            (3, Kind::Wire { points: vec![pt(0, 0), pt(mm(10.0), 0)], style: Default::default() }),
         ]));
         let s = split_causes(&marked, &our_nets(&marked), &kicad);
         assert_eq!((s.groups, s.no_connect, s.other), (1, 1, 0), "{s}");
