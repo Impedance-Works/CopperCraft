@@ -223,11 +223,30 @@ fn an_ambiguous_pad_rename_does_not_guess_the_net() {
     for name in ["A", "B"] {
         s.run("part.pad.add", json!({"part": id, "name": name, "at": [at.x, at.y], "size": [size.x, size.y]})).unwrap();
     }
+    s.run("part.pin.set", json!({"part": id, "pin": "1", "number": "A"})).unwrap();
+    s.run("part.pin.add", json!({"part": id, "at": [0, 0], "side": "right", "number": "B"})).unwrap();
     s.run("part.save", json!({"part": id})).unwrap();
     s.run("part.close", json!({"part": id})).unwrap();
-    s.run("sch.component.replace", json!({"designators": ["R1"], "part": id})).unwrap();
+    s.run("sch.component.replace", json!({"designators": ["R1"], "part": id, "pins": {"1": "A"}})).unwrap();
     s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
     assert_eq!((pad_net(&s, "R1", "A"), pad_net(&s, "R1", "B"), pad_net(&s, "R1", "2")), (None, None, Some("OUT".to_string())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reused_pad_id_with_new_geometry_does_not_carry_the_net() {
+    let dir = dir("pad-rename-geometry");
+    let mut s = design(&dir);
+    s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["IN", "OUT"], "pads": {"R1.1": "IN", "R1.2": "OUT"}})).unwrap();
+    let id = s.run("part.open", json!({"part": "RES-0603"})).unwrap()["part"].as_str().unwrap().to_string();
+    // The same footprint item id, renamed and with another size: the net must not follow by id alone.
+    s.run("part.pad.set", json!({"part": id, "pad": "1", "name": "A", "size": ["1.7mm", "1.2mm"]})).unwrap();
+    s.run("part.pin.set", json!({"part": id, "pin": "1", "number": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("part.close", json!({"part": id})).unwrap();
+    s.run("sch.component.replace", json!({"designators": ["R1"], "part": id, "pins": {"1": "A"}})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    assert_eq!((pad_net(&s, "R1", "A"), pad_net(&s, "R1", "2")), (None, Some("OUT".to_string())));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

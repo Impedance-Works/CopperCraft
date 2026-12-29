@@ -340,103 +340,63 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
     c.footprint = fp;
 }
 
-/// Have two pads the same shape and place, with their names and nets left out?
+/// Have two pads the same geometry and place, with their names and nets left out?
 fn same_pad_geometry(a: &pcb::Pad, b: &pcb::Pad) -> bool {
-    let (mut a, mut b) = (a.clone(), b.clone());
-    a.name.clear();
-    a.net = None;
-    b.name.clear();
-    b.net = None;
-    a == b
+    a.at == b.at
+        && a.angle == b.angle
+        && a.layer == b.layer
+        && a.shape == b.shape
+        && a.size == b.size
+        && a.bottom == b.bottom
+        && a.mid == b.mid
+        && a.expansion == b.expansion
+        && a.hole == b.hole
 }
 
-/// Give each pad of `fp` the net of its old pad in `old`: exact names first, then pads that
-/// match one-to-one by item id or by their exact shape and place. Nothing is guessed by order;
-/// ambiguous matches, swaps, deletions and pads already on another net carry nothing over.
+/// Give each pad of `fp` the net of its old pad in `old`: exact names first, then pads that are
+/// renamed in a reload of the same footprint when one old pad and one new pad share the same
+/// geometry, both ways. Nothing is guessed by item id or order; ambiguous matches, swaps,
+/// deletions, unrelated footprints and pads already on another net carry nothing over.
 fn carry_pad_nets(old: &pcb::Footprint, fp: &mut pcb::Footprint) {
-    let old_pads: Vec<(pcb::Id, Option<pcb::NetId>, pcb::Pad)> = old.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(p) => Some((i.id, p.net.or(i.net), p.clone())),
+    let old_pads: Vec<(&pcb::Pad, Option<pcb::NetId>)> = old.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) => Some((p, p.net.or(i.net))),
         _ => None,
     }).collect();
     let mut carry: Vec<Option<Option<pcb::NetId>>> = vec![None; fp.items.len()];
-    let mut used_old = vec![false; old_pads.len()];
     for (k, item) in fp.items.iter().enumerate() {
         let pcb::Kind::Pad(p) = &item.kind else { continue };
-        if let Some(oi) = old_pads.iter().position(|(_, _, o)| o.name == p.name) {
-            carry[k] = Some(old_pads[oi].1);
-            used_old[oi] = true;
+        if let Some(pair) = old_pads.iter().find(|pair| pair.0.name == p.name) {
+            carry[k] = Some(pair.1);
         }
     }
-    let old_pool: Vec<usize> = (0..old_pads.len()).filter(|oi| !used_old[*oi]).collect();
-    let new_pool: Vec<usize> = fp.items.iter().enumerate().filter_map(|(k, item)| match &item.kind {
-        pcb::Kind::Pad(p) if !old_pads.iter().any(|(_, _, o)| o.name == p.name) => Some(k),
-        _ => None,
-    }).collect();
-    if !old_pool.is_empty() && !new_pool.is_empty() {
-        let acceptable = |oi: usize, k: usize| {
-            let existing = match &fp.items[k].kind {
-                pcb::Kind::Pad(p) => p.net.or(fp.items[k].net),
-                _ => None,
-            };
-            existing.is_none() || existing == old_pads[oi].1
-        };
-        let mut pairs: Vec<(usize, usize)> = vec![];
-        // Stable identity: item ids that pair one old pad with one new pad.
-        let mut old_left = old_pool;
-        let mut new_left = new_pool;
-        let mut taken_old = vec![false; old_left.len()];
-        let mut taken_new = vec![false; new_left.len()];
-        for (a, &oi) in old_left.iter().enumerate() {
-            let new_at: Vec<usize> = new_left.iter().enumerate().filter(|(_, &k)| old_pads[oi].0 == fp.items[k].id).map(|(b, _)| b).collect();
-            if new_at.len() != 1 {
+    if fp.name.eq_ignore_ascii_case(&old.name) {
+        let old_named = |name: &str| old_pads.iter().any(|pair| pair.0.name == name);
+        let new_named = |name: &str| fp.items.iter().any(|item| matches!(&item.kind, pcb::Kind::Pad(p) if p.name == name));
+        let old_pool: Vec<usize> = (0..old_pads.len()).filter(|i| !new_named(&old_pads[*i].0.name)).collect();
+        let new_pool: Vec<usize> = fp.items.iter().enumerate().filter_map(|(k, item)| match &item.kind {
+            pcb::Kind::Pad(p) if !old_named(&p.name) => Some(k),
+            _ => None,
+        }).collect();
+        for oi in old_pool.iter().copied() {
+            let (op, net) = old_pads[oi];
+            let mut candidates = new_pool.iter().copied().filter(|k| match &fp.items[*k].kind {
+                pcb::Kind::Pad(np) => same_pad_geometry(op, np),
+                _ => false,
+            });
+            let Some(k) = candidates.next() else { continue };
+            if candidates.next().is_some() {
                 continue;
             }
-            let b = new_at[0];
-            let old_at = old_left.iter().filter(|&&oj| old_pads[oj].0 == old_pads[oi].0).count();
-            if old_at == 1 && acceptable(oi, new_left[b]) {
-                taken_old[a] = true;
-                taken_new[b] = true;
-                pairs.push((oi, new_left[b]));
+            let pcb::Kind::Pad(np) = &fp.items[k].kind else { continue };
+            let mut olds = old_pool.iter().copied().filter(|j| same_pad_geometry(old_pads[*j].0, np));
+            if olds.next() != Some(oi) || olds.next().is_some() {
+                continue;
             }
-        }
-        old_left = old_left.into_iter().enumerate().filter(|(a, _)| !taken_old[*a]).map(|(_, oi)| oi).collect();
-        new_left = new_left.into_iter().enumerate().filter(|(b, _)| !taken_new[*b]).map(|(_, k)| k).collect();
-        // Otherwise exact shape and place, only where both sides have one such pad.
-        let mut old_links: Vec<Vec<usize>> = vec![vec![]; old_left.len()];
-        let mut new_links: Vec<Vec<usize>> = vec![vec![]; new_left.len()];
-        for (a, &oi) in old_left.iter().enumerate() {
-            for (b, &k) in new_left.iter().enumerate() {
-                let pcb::Kind::Pad(np) = &fp.items[k].kind else { continue };
-                if same_pad_geometry(&old_pads[oi].2, np) {
-                    old_links[a].push(b);
-                    new_links[b].push(a);
-                }
+            let existing = np.net.or(fp.items[k].net);
+            if existing.is_some() && existing != net {
+                continue;
             }
-        }
-        for (b, links) in new_links.iter().enumerate() {
-            if links.len() == 1 && old_links[links[0]].len() == 1 {
-                let (oi, k) = (old_left[links[0]], new_left[b]);
-                if acceptable(oi, k) {
-                    pairs.push((oi, k));
-                }
-            }
-        }
-        let name = |k: usize| match &fp.items[k].kind { pcb::Kind::Pad(p) => p.name.clone(), _ => String::new() };
-        let mut bad: Vec<String> = vec![];
-        for i in 0..pairs.len() {
-            for j in i + 1..pairs.len() {
-                let (oi, k) = pairs[i];
-                let (oj, l) = pairs[j];
-                let n = name(k);
-                if n == name(l) && old_pads[oi].1 != old_pads[oj].1 && !bad.contains(&n) {
-                    bad.push(n);
-                }
-            }
-        }
-        for (oi, k) in pairs {
-            if !bad.contains(&name(k)) {
-                carry[k] = Some(old_pads[oi].1);
-            }
+            carry[k] = Some(net);
         }
     }
     for (k, item) in fp.items.iter_mut().enumerate() {
