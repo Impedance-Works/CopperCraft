@@ -202,6 +202,21 @@ fn held(branch: bool, x0: f64, x1: f64) -> (Session, Vec<u64>, Vec<u64>) {
     (s, p, n)
 }
 
+/// The fixed point of P in `held`: the via's centre or the foot of the branch on the straight track.
+fn fixed_point(b: &Board, branch: bool) -> Option<Point> {
+    let net = b.net(NETS[0]);
+    b.items.iter().find_map(|i| {
+        if i.net != net {
+            return None;
+        }
+        match &i.kind {
+            Kind::Via(v) if !branch => Some(v.at),
+            Kind::Track { a, b: e, .. } if branch && a.x == e.x => Some(if a.y <= e.y { *a } else { *e }),
+            _ => None,
+        }
+    })
+}
+
 #[test]
 fn a_via_or_branch_across_from_a_bump_stops_the_drag() {
     for branch in [true, false] {
@@ -237,6 +252,42 @@ fn nothing_past_a_via_or_branch_moves_on_either_half() {
             }
         }
     }
+}
+
+/// A via or branch at the end of the stretch is fixed: a paired drag either refuses safely or moves
+/// the rest of the pair while the via or branch stays put, DRC does not get worse, and one undo puts
+/// the whole board back (#1197).
+#[test]
+fn a_drag_at_a_fixed_via_or_branch_endpoint_refuses_or_keeps_it_still() {
+    let (mut moved, mut refused) = (0, 0);
+    for branch in [true, false] {
+        for (x0, x1) in [(-1.0, 1.0), (3.0, 4.0)] {
+            for half in 0..2 {
+                for dy in [0.5, -0.5] {
+                    let (mut s, p, n) = held(branch, x0, x1);
+                    let was = s.project.boards.clone();
+                    let undo = s.undo.len();
+                    let end = fixed_point(&was[0], branch);
+                    let what = format!("branch {branch}, bump {x0}..{x1}, half {half}, dy {dy}");
+                    assert_eq!(end.map(|q| (q.x, q.y)), Some((0, 0)), "{what}");
+                    // `safe` also refuses a move that narrows the gap, loosens an end or worsens DRC.
+                    let r = safe(&mut s, &[[p[2], n[4]][half]], dy, None);
+                    let now = &s.project.boards[0];
+                    assert_eq!(fixed_point(now, branch), end, "{what}: {r}");
+                    if r["moved"] == 0 {
+                        assert_eq!(s.project.boards, was, "{what}: {r}");
+                        assert_eq!(s.undo.len(), undo, "{what}: a refusal leaves no undo step: {r}");
+                        refused += 1;
+                    } else {
+                        s.undo();
+                        assert_eq!(s.project.boards, was, "one undo puts the fixed endpoint back: {what}: {r}");
+                        moved += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(moved > 0 && refused > 0, "{moved} moved, {refused} refused");
 }
 
 /// Both halves go 3 mm round a pad of another net and come back; N has a bump farther along.
