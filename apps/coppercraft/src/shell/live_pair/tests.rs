@@ -39,6 +39,18 @@ fn shell() -> Shell {
     s
 }
 
+/// As [`shell`], with U1's pads on `layer`.
+fn shell_with_u1_on(layer: Layer) -> Shell {
+    let mut s = shell();
+    let u1 = s.session.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    for i in &mut u1.footprint.items {
+        if let Kind::Pad(p) = &mut i.kind {
+            p.layer = layer;
+        }
+    }
+    s
+}
+
 fn click(s: &mut Shell, x: f64, y: f64) {
     s.pair_move(p(x, y));
     assert!(s.pair_click(p(x, y), p(x, y), Click::Left, 100_000));
@@ -145,6 +157,48 @@ fn a_layer_change_drops_two_vias_and_takes_the_new_layers_sizes() {
     assert_eq!(want.iter().filter(|l| l.starts_with("via")).count(), 2);
     s.pair_finish();
     assert_eq!(copper(&s), want);
+}
+
+/// Paired vias at a live corner put one via on each net; Undo while routing takes the layer
+/// change back without leaving a stub, and going again finishes both nets cleanly.
+#[test]
+fn paired_vias_at_a_live_corner_and_undo_keep_both_nets_and_no_stub() {
+    let mut s = shell_with_u1_on(Layer::Copper(2));
+    click(&mut s, 5.0, 20.25);
+    click(&mut s, 15.0, 26.0);
+    let corner = shown(&live(&s).placed);
+    s.pair_move(p(20.0, 26.0));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "{:?}", said(&s));
+    assert_eq!((live(&s).placed.pos.vias.len(), live(&s).placed.neg.vias.len()), (1, 1), "one via on each net: {:?}", said(&s));
+    // Undo while the pair is still live takes back the layer change, vias and all, and keeps the corner.
+    s.dispatch("edit.undo");
+    assert_eq!(live(&s).pair().layer(), Layer::Copper(0));
+    assert!(live(&s).placed.pos.vias.is_empty() && live(&s).placed.neg.vias.is_empty());
+    assert_eq!(shown(&live(&s).placed), corner, "the corner is still there and nothing else");
+    assert!(copper(&s).is_empty(), "nothing reached the board yet");
+    // Again, and on to U1 on the inner layer.
+    s.pair_move(p(20.0, 26.0));
+    assert!(s.pair_key("view.switch_layer.next_layer"));
+    assert_eq!(live(&s).pair().layer(), Layer::Copper(2), "{:?}", said(&s));
+    assert_eq!((live(&s).placed.pos.vias.len(), live(&s).placed.neg.vias.len()), (1, 1));
+    click(&mut s, 28.0, 26.0);
+    s.pair_move(p(40.0, 20.0));
+    assert!(live(&s).pair().landing(), "the pair lands on U1 on the inner layer: {:?}", said(&s));
+    let want = shown(&live(&s).prop);
+    click(&mut s, 40.0, 20.0);
+    assert!(s.live_pair.is_none() && s.tool == Tool::Pair, "{:?}", said(&s));
+    assert_eq!(copper(&s), want, "the board gets the copper that was shown");
+    let b = &s.session.project.boards[0];
+    for name in ["D+", "D-"] {
+        let net = b.net(name).unwrap();
+        let mine: Vec<_> = b.items.iter().filter(|i| i.net == Some(net)).collect();
+        assert_eq!(mine.iter().filter(|i| matches!(&i.kind, Kind::Via(_))).count(), 1, "{name} has one paired via");
+        assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: Layer::Copper(0), .. })), "{name} starts on Top");
+        assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: Layer::Copper(2), .. })), "{name} finishes on the inner layer");
+    }
+    let left = coppercraft_drc::check(b);
+    assert!(left.is_empty(), "both nets connected and no orphan stub: {left:?}");
 }
 
 #[test]

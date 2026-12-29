@@ -477,6 +477,29 @@ fn a_steered_pair_goes_through_corners_and_two_layer_changes_to_the_pads() {
     }
 }
 
+/// A paired via transition at a live corner, taken back while routing, leaves the corner before it
+/// and nothing of the vias; going again lays both nets with no orphan stub.
+#[test]
+fn a_paired_via_transition_and_undo_at_a_live_corner_keep_both_nets_and_no_stub() {
+    let mut s = session();
+    let stops = json!([["10mm", "15mm"], ["14mm", "15mm"], "via:bottom", "back", ["14mm", "15mm"], "via:bottom", ["15mm", "13mm"], ["18mm", "10mm"], "via:top", "U1"]);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": stops})).unwrap();
+    assert_eq!((&r["reached"], &r["finished"], &r["vias"]), (&json!(true), &json!(true), &json!(4)), "{r}");
+    assert_eq!(breaks(&s), Vec::<String>::new());
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    let b = &s.project.boards[0];
+    for n in ["D+", "D-"] {
+        let net = b.net(n).unwrap();
+        let mine: Vec<_> = b.items.iter().filter(|i| i.net == Some(net)).collect();
+        assert_eq!(mine.iter().filter(|i| matches!(&i.kind, Kind::Via(_))).count(), 2, "{n} changes layer twice");
+        for layer in [Layer::Copper(0), Layer::Copper(1)] {
+            assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: l, .. } if *l == layer)), "{n} on {layer:?}");
+        }
+    }
+    let stubs: Vec<_> = coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::NetAntenna).collect();
+    assert!(stubs.is_empty(), "no orphan stub: {stubs:?}");
+}
+
 #[test]
 fn a_steered_pair_stopped_half_way_carries_on_after_saving() {
     let mut s = session();
