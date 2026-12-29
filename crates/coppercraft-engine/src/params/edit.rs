@@ -257,6 +257,56 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("scope", Kind::Choice(&["layer", "vias", "all"]), false, "How far to follow the connection: \"layer\", \"vias\" or \"all\"; default the full connection."),
             p("replace", Kind::Yes, false, "Clear the selection first; default false."),
         ] }),
+        "edit.align.align_to_grid" => Some(const { &[
+            p("items", Kind::Any, false, "List of objects as [{in: \"sheet\"|\"board\"|\"part\", ...}]; default the selection."),
+            p("grid", Kind::Length, false, "Grid spacing; default 0.25mm."),
+        ] }),
+        "edit.align.move_all_components_origin_to_grid" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("grid", Kind::Length, false, "Grid spacing; default 0.25mm."),
+        ] }),
+        "edit.align.position_component_text" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("designators", Kind::Any, false, "List of component designators; default the selected parts, or every part."),
+            p("designator", Kind::Text, false, "Where to put the designator: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; give this or comment; default keep it."),
+            p("comment", Kind::Text, false, "Where to put the comment: top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right; give this or designator; default keep it."),
+            p("gap", Kind::Length, false, "Gap from the courtyard; default 0.15mm."),
+        ] }),
+        "edit.move.break_track" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("item", Kind::Whole, true, "Track id on the board."),
+            p("at", Kind::Point, true, "Point on the track nearest the new corner [x, y]."),
+            p("to", Kind::Point, false, "Point the new corner moves to [x, y]; default stays at the nearest point."),
+        ] }),
+        "edit.move.drag_track_end" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("at", Kind::Point, true, "Point near the track end to move [x, y]."),
+            p("to", Kind::Point, true, "New position of the track end [x, y]."),
+            p("tolerance", Kind::Length, false, "How near the track end must be to at; default 0.25mm."),
+        ] }),
+        "edit.slice_tracks" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("a", Kind::Point, true, "Start of the cut line [x, y]."),
+            p("b", Kind::Point, true, "End of the cut line [x, y]."),
+            p("layer", Kind::Layer, false, "Layer to cut tracks on by number or name; default every layer."),
+            p("gap", Kind::Length, false, "Gap left between the cut halves; default 0."),
+        ] }),
+        "edit.paste_special" => Some(const { &[
+            p("clipboard", Kind::Any, true, "Clipboard from edit.copy, or its reply with a clipboard field."),
+            p("at", Kind::Point, true, "Point to land the clipboard at [x, y]."),
+            p("sheet", Kind::Whole, false, "Sheet index; default 0."),
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("keep_nets", Kind::Yes, false, "Keep nets on board copper; default true."),
+            p("keep_designators", Kind::Yes, false, "Keep the copied designators; default false."),
+            p("layer", Kind::Layer, false, "Move pasted objects on one layer onto this layer; default keep their layers."),
+            p("inline", Kind::Yes, false, "Sit a two-pin part in line with a wire it lands on; default false."),
+        ] }),
+        "edit.break_wire" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Point on the wire [x, y]."),
+            p("gap", Kind::Length, false, "Length of wire to take out, centered on at; default 0."),
+            p("segment", Kind::Yes, false, "Take out the whole segment under at; default false."),
+        ] }),
         _ => None,
     }
 }
