@@ -91,22 +91,6 @@ fn feedback_box(p: &egui::Painter, at: egui::Pos2, clip: egui::Rect, feedback: &
 }
 
 impl Shell {
-    /// Run one drag preview and keep its result when the engine gives one.
-    pub(super) fn preview_drag(&mut self, cmd: &str, params: Value) -> Result<(coppercraft_model::Project, Value), coppercraft_engine::Error> {
-        if cmd == "pcb.drag" {
-            // `Session::preview` returns only the project. `run_within` runs the same command with
-            // its JSON result, so hold the project aside as preview does and put it back after.
-            let before = self.session.project.clone();
-            let selection = self.session.selection.clone();
-            let ran = self.session.run_within(cmd, params);
-            let after = std::mem::replace(&mut self.session.project, before);
-            self.session.selection = selection;
-            ran.map(|result| (after, result))
-        } else {
-            self.session.preview(cmd, params).map(|project| (project, Value::Null))
-        }
-    }
-
     /// Forget the drag length readout and any last drop readout.
     pub(in crate::shell) fn clear_drag_feedback(&mut self) {
         (self.opts.drag_feedback, self.opts.drag_drop_feedback) = (None, None);
@@ -114,8 +98,13 @@ impl Shell {
 
     /// Draw the held drag's length readout by the pointer, and a dropped one briefly in a corner.
     pub(super) fn drag_feedback_draw(&mut self, p: &egui::Painter, xf: &view::Xf, at: Option<Point>) {
-        if self.opts.drag_drop_feedback.as_ref().is_some_and(|(_, when)| when.elapsed() > DROP_FEEDBACK_HOLD) {
-            self.opts.drag_drop_feedback = None;
+        if let Some((_, when)) = &self.opts.drag_drop_feedback {
+            let left = DROP_FEEDBACK_HOLD.saturating_sub(when.elapsed());
+            if left.is_zero() {
+                self.opts.drag_drop_feedback = None;
+            } else {
+                p.ctx().request_repaint_after(left);
+            }
         }
         let clip = p.clip_rect();
         if let Some((feedback, _)) = &self.opts.drag_drop_feedback {
@@ -413,6 +402,18 @@ impl Shell {
 mod drag_tests {
     use super::*;
 
+    fn session_state(s: &Shell) -> (coppercraft_model::Project, Vec<Sel>, bool, Vec<String>, Vec<String>, u64) {
+        let (undo, redo) = s.session.history();
+        (
+            s.session.project.clone(),
+            s.session.selection.clone(),
+            s.session.dirty,
+            undo.into_iter().map(str::to_string).collect(),
+            redo.into_iter().map(str::to_string).collect(),
+            s.session.edits,
+        )
+    }
+
     #[test]
     fn drag_length_feedback_parses_populated_result_in_stable_order() {
         let f = LengthFeedback::from_result(&json!({
@@ -492,7 +493,9 @@ mod drag_tests {
         s.opts.ctrl = true;
         let (from, to) = (at(-5.0, 0.9), at(-5.0, 1.4));
         s.drag_begin(from, 100_000);
+        let before = session_state(&s);
         s.drag_preview(to);
+        assert_eq!(session_state(&s), before, "a drag preview changes no project, selection, dirty or history");
         let held = s.opts.drag_feedback.clone().expect("preview shows both net changes");
         assert_eq!(held.pair.as_deref(), Some("USB"));
         assert_eq!(held.changes, vec![("USB_N".to_string(), 1_000_000), ("USB_P".to_string(), 1_000_000)]);
@@ -516,5 +519,51 @@ mod drag_tests {
         s.drag_preview(at + pt(1_000_000, 0));
         assert!(s.drag_view.is_some());
         assert!(s.opts.drag_feedback.is_none(), "an ordinary drag has no net length readout");
+    }
+
+    #[test]
+    fn drag_preview_refusal_keeps_session_state_and_says_why() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let board = s.board_index().unwrap();
+        let at = pt(20_000_000, 20_000_000);
+        let id = s.session.run("pcb.place.footprint", json!({"board": board, "part": "RES-0603", "at": [at.x, at.y], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        s.session.run("pcb.lock", json!({"designators": ["R1"]})).unwrap();
+        s.session.run("edit.select", json!({"items": [Sel::Board { board, id }]})).unwrap();
+        s.session.dirty = false;
+        s.drag_begin(at, 100_000);
+        let before = session_state(&s);
+        let to = at + pt(1_000_000, 0);
+        s.drag_preview(to);
+        let refusal = s.opts.drag_feedback.as_ref().expect("refusal is shown");
+        assert!(refusal.is_refusal() && refusal.lines(true).iter().any(|l| l.contains("R1 is locked")), "{:?}", refusal.lines(true));
+        assert!(s.drag_view.is_none(), "the refused offset is not drawn");
+        assert_eq!(session_state(&s), before, "a refused preview restores project, selection, dirty and history");
+    }
+
+    #[test]
+    fn drop_length_readout_repaints_at_its_deadline_and_clears() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let xf = view::Xf { screen: egui::pos2(100.0, 100.0), centre: egui::pos2(0.0, 0.0), zoom: 1.0 };
+        let mut frame = |s: &mut Shell| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let p = ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(egui::Rect::EVERYTHING);
+                s.drag_feedback_draw(&p, &xf, None);
+            });
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..4 {
+            frame(&mut s);
+        }
+        assert!(frame(&mut s) > DROP_FEEDBACK_HOLD, "an idle canvas waits past the drop readout hold");
+        let feedback = LengthFeedback::from_result(&json!({"pair": "USB", "bumps": 2, "moved": 2, "length_delta": {"USB_N": 1_000_000}})).unwrap();
+        s.opts.drag_drop_feedback = Some((feedback.clone(), Instant::now()));
+        let scheduled = frame(&mut s);
+        assert!(scheduled > Duration::ZERO && scheduled <= DROP_FEEDBACK_HOLD, "the drop readout asks for a frame by its deadline, got {scheduled:?}");
+        s.opts.drag_drop_feedback = Some((feedback, Instant::now().checked_sub(DROP_FEEDBACK_HOLD + Duration::from_millis(1)).unwrap()));
+        frame(&mut s);
+        assert!(s.opts.drag_drop_feedback.is_none(), "the drop readout goes at its deadline");
     }
 }

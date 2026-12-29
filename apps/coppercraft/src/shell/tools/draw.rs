@@ -24,7 +24,7 @@ impl Shell {
             return;
         }
         let (cmd, params) = self.drag_command(d);
-        match self.preview_drag(cmd, params) {
+        match self.session.preview_with_result(cmd, params) {
             Ok((p, result)) => {
                 (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None);
                 self.opts.drag_feedback = (cmd == "pcb.drag").then(|| super::drag::LengthFeedback::from_result(&result)).flatten();
