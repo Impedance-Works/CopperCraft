@@ -6,7 +6,7 @@
 //! together on the clicked track and its partner beside it, keeping the gap; skew tuning brings the
 //! shorter net of a pair up to its partner. A gauge by the cursor and in Properties shows length,
 //! target and difference, green within the tolerance. Keys 1/2 lower/raise the amplitude, 3/4 the
-//! gap, as in Altium.
+//! gap, Space cycles the corner style, comma/full stop the miter and S toggles Single Side.
 
 use super::Shell;
 use super::prop_rows as rows;
@@ -15,6 +15,7 @@ use super::tools::{Click, Tool, len};
 use crate::view::{self, on_board};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::tuning::TuningCorners;
 use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
@@ -23,6 +24,7 @@ use std::cell::RefCell;
 const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
 const SHORT: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x30);
 const MEANDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+const PATTERN_CORNERS: [TuningCorners; 4] = [TuningCorners::Rounded, TuningCorners::MiteredArcs, TuningCorners::MiteredLines, TuningCorners::Square];
 
 /// Which of the three tuning tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -37,11 +39,15 @@ pub enum Mode {
 }
 
 /// The tool's state: its settings (kept while it is active) and the track being tuned.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tune {
     pub mode: Mode,
     pub style: coppercraft_route::Style,
-    pub corners: coppercraft_route::Corners,
+    pub corners: TuningCorners,
+    /// How much of each cut corner is taken off, in percent of the distance between legs.
+    pub miter: f64,
+    /// Keep the bumps on one side of the track; off alternates them where there is room.
+    pub single_side: bool,
     pub start: Option<Start>,
     /// Typed target length; empty takes it from the rules.
     pub target: String,
@@ -51,6 +57,13 @@ pub struct Tune {
     pub gap: String,
     /// The last preview: the cursor it was made for and what it gave.
     pub(super) preview: RefCell<Option<(Point, Preview)>>,
+}
+
+impl Default for Tune {
+    fn default() -> Self {
+        let form = coppercraft_route::PatternOptions::default();
+        Self { mode: Mode::default(), style: Default::default(), corners: form.corners, miter: form.miter, single_side: form.single_side, start: None, target: String::new(), amplitude: String::new(), gap: String::new(), preview: RefCell::new(None) }
+    }
 }
 
 /// The track clicked and what it is tuned to.
@@ -87,7 +100,11 @@ impl Tune {
     }
     /// The same settings with no track clicked (Esc or right-click mid-tune).
     pub fn dropped(&self) -> Self {
-        Self { mode: self.mode, style: self.style, corners: self.corners, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
+        Self { mode: self.mode, style: self.style, corners: self.corners, miter: self.miter, single_side: self.single_side, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
+    }
+    /// The pattern options both the preview and placement use.
+    fn form(&self) -> coppercraft_route::PatternOptions {
+        coppercraft_route::PatternOptions { single_side: self.single_side, corners: self.corners, miter: self.miter }
     }
     pub fn name(&self) -> &'static str {
         match self.mode {
@@ -97,8 +114,41 @@ impl Tune {
         }
     }
     /// Keys 1/2 lower/raise the amplitude and 3/4 the gap, by a track width each (half for the
-    /// gap), from the value shown (typed, else the default). The new value, or None for other keys.
+    /// gap), from the value shown (typed, else the default); Space cycles the corner style,
+    /// comma/full stop lower/raise the miter and S toggles Single Side. The new value, or None
+    /// for other keys.
     pub fn step(&mut self, key: &str, width: Coord) -> Option<String> {
+        let key = key.to_ascii_uppercase();
+        let key = key.as_str();
+        match key {
+            "SPACE" | "C" => {
+                let i = PATTERN_CORNERS.iter().position(|c| *c == self.corners).unwrap_or(0);
+                self.corners = PATTERN_CORNERS[(i + 1) % PATTERN_CORNERS.len()];
+                *self.preview.borrow_mut() = None;
+                return Some(format!("Corners {}", tuning_corners_title(self.corners)));
+            }
+            "," | "COMMA" | "." | "PERIOD" => {
+                let down = matches!(key, "," | "COMMA");
+                let now = self.miter.clamp(0.0, TuningCorners::MOST);
+                let new = if down { (now - 10.0).max(0.0) } else { (now + 10.0).min(TuningCorners::MOST) };
+                self.miter = new;
+                if new > 0.0 {
+                    self.corners = match self.corners {
+                        TuningCorners::Rounded => TuningCorners::MiteredArcs,
+                        TuningCorners::Square => TuningCorners::MiteredLines,
+                        c => c,
+                    };
+                }
+                *self.preview.borrow_mut() = None;
+                return Some(format!("Miter {}%", new.round() as i64));
+            }
+            "S" => {
+                self.single_side = !self.single_side;
+                *self.preview.borrow_mut() = None;
+                return Some(format!("Single Side {}", if self.single_side { "On" } else { "Off" }));
+            }
+            _ => {}
+        }
         let w = width.max(coppercraft_model::geom::mm(0.05));
         let (field, default, by, name) = match key {
             "1" | "2" => (&mut self.amplitude, self.style.default_amplitude(w as f64) as Coord, w, "Amplitude"),
@@ -184,6 +234,34 @@ fn mm(c: Coord) -> String {
     format!("{:.3}", c as f64 / 1e6)
 }
 
+/// The `pcb.route.tune_length` params for a commit, with the same pattern options preview uses.
+fn tune_params(b: &Board, t: &Tune, s: &Start, at: Point, side: Option<i8>) -> serde_json::Value {
+    let mut params = json!({
+        "board": s.board, "net": b.net_name(s.net), "target": s.target, "item": s.track,
+        "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name(),
+        "corners": tuning_corners_name(t.corners), "miter": t.miter, "single_side": t.single_side,
+    });
+    match (&s.pair, t.mode) {
+        (Some((pn, _)), Mode::Pair) => params["pair"] = json!(pn),
+        (Some((_, other)), Mode::Skew) => {
+            params["match_to"] = json!(b.net_name(*other));
+            if let Some(o) = params.as_object_mut() {
+                o.remove("target");
+            }
+        }
+        _ => {}
+    }
+    if let Some(side) = side {
+        params["side"] = json!(if side > 0 { "left" } else { "right" });
+    }
+    for (k, v) in [("amplitude", &t.amplitude), ("spacing", &t.gap)] {
+        if let Some(x) = len(v).filter(|_| !v.trim().is_empty()) {
+            params[k] = json!(x);
+        }
+    }
+    params
+}
+
 impl Shell {
     /// Start a tuning tool from a menu or key. False for any other command.
     pub(super) fn tune_tool(&mut self, command: &str) -> bool {
@@ -249,25 +327,7 @@ impl Shell {
             }
             Some(s) => {
                 let side = self.tune_preview(&t, at).and_then(|p| p.side);
-                let mut params = json!({"board": s.board, "net": b.net_name(s.net), "target": s.target, "item": s.track, "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name(), "corners": t.corners.name()});
-                match (&s.pair, t.mode) {
-                    (Some((pn, _)), Mode::Pair) => params["pair"] = json!(pn),
-                    (Some((_, other)), Mode::Skew) => {
-                        params["match_to"] = json!(b.net_name(*other));
-                        if let Some(o) = params.as_object_mut() {
-                            o.remove("target");
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(side) = side {
-                    params["side"] = json!(if side > 0 { "left" } else { "right" });
-                }
-                for (k, v) in [("amplitude", &t.amplitude), ("spacing", &t.gap)] {
-                    if let Some(x) = len(v).filter(|_| !v.trim().is_empty()) {
-                        params[k] = json!(x);
-                    }
-                }
+                let params = tune_params(b, &t, &s, at, side);
                 let (name, tolerance) = (t.name(), s.tolerance);
                 self.engine_job("pcb.route.tune_length", params, move |shell, r| {
                     let Some(r) = r else { return };
@@ -305,10 +365,11 @@ impl Shell {
         let off = cross / a.distance(e).max(1.0);
         let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
         let opt = |v: &str| len(v).filter(|_| !v.trim().is_empty());
-        let opts = coppercraft_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, corners: t.corners, along: Some(coppercraft_route::Along { track: coppercraft_model::Id(s.track), from: s.at, to: at, side }) };
+        let opts = coppercraft_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, corners: t.corners.into(), along: Some(coppercraft_route::Along { track: coppercraft_model::Id(s.track), from: s.at, to: at, side }) };
+        let form = t.form();
         let path = |r: &coppercraft_route::Tuned| r.replace.first().map(|x| x.1.iter().flat_map(|p| p.chords(1000)).collect::<Vec<_>>()).unwrap_or_default();
         let v = match (&s.pair, t.mode) {
-            (Some((_, other)), Mode::Pair) => match coppercraft_route::tune_pair(b, s.net, *other, &opts) {
+            (Some((_, other)), Mode::Pair) => match coppercraft_route::tune_pair_with(b, s.net, *other, &opts, &form) {
                 Ok(r) => {
                     let (mine, theirs): (Vec<_>, Vec<_>) = r.iter().partition(|x| x.net == s.net);
                     let paths = mine.iter().chain(&theirs).map(|x| path(x)).collect();
@@ -316,10 +377,17 @@ impl Shell {
                 }
                 Err(e) => Preview { width, after: s.before, partner: Some(coppercraft_drc::net_length(b, *other)), side, error: Some(e), ..Default::default() },
             },
-            _ => match coppercraft_route::tune_length(b, s.net, &opts) {
-                Ok(r) => Preview { paths: vec![path(&r)], width, after: r.after, side, ..Default::default() },
-                Err(e) => Preview { width, after: s.before, side, error: Some(e), ..Default::default() },
-            },
+            _ => {
+                let tuned = if opts.amplitude.is_none() && opts.spacing.is_none() {
+                    coppercraft_route::tune_fitted_with(b, s.net, &opts, &form).map(|(r, _)| r)
+                } else {
+                    coppercraft_route::tune_length_with(b, s.net, &opts, &form)
+                };
+                match tuned {
+                    Ok(r) => Preview { paths: vec![path(&r)], width, after: r.after, side, ..Default::default() },
+                    Err(e) => Preview { width, after: s.before, side, error: Some(e), ..Default::default() },
+                }
+            }
         };
         *t.preview.borrow_mut() = Some((at, v.clone()));
         Some(v)
@@ -423,24 +491,31 @@ impl Shell {
                 });
                 t.style = style;
                 let mut corners = t.corners;
-                rows::row(ui, "Corners", "How the bumps turn at their corners", |ui| {
-                    let choices = coppercraft_route::Corners::ALL.map(|c| (c, corners_title(c), match c {
-                        coppercraft_route::Corners::Rounded => "Arcs, with smaller ones where there is little room",
-                        coppercraft_route::Corners::Lines => "45 degree lines",
-                        coppercraft_route::Corners::Square => "Square corners",
+                rows::row(ui, "Corners", "How the bumps turn at their corners. Space cycles the corner style", |ui| {
+                    let choices = PATTERN_CORNERS.map(|c| (c, tuning_corners_title(c), match c {
+                        TuningCorners::Rounded => "Arcs, with smaller ones where there is little room",
+                        TuningCorners::MiteredArcs => "Arcs cut back by the miter",
+                        TuningCorners::MiteredLines => "45 degree lines cut back by the miter",
+                        TuningCorners::Square => "Square corners",
                     }));
                     if let Some(c) = rows::segmented(ui, ui.available_width(), corners, &choices) {
                         corners = c;
                     }
                 });
                 t.corners = corners;
+                rows::row(ui, "Miter", "How much of each cut corner is taken off, in percent. Comma and full stop change it", |ui| {
+                    rows::number(ui, egui::DragValue::new(&mut t.miter).range(0.0..=TuningCorners::MOST).speed(1.0).suffix("%"));
+                });
                 let amp_hint = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
                 tool_rows::length(ui, "Amplitude", "How far a bump stands out. Keys 1 and 2 change it", &mut t.amplitude, amp_hint, mm);
                 tool_rows::length(ui, "Gap", "Space between a bump's legs. Keys 3 and 4 change it", &mut t.gap, "3 x width", mm);
+                if let Some(on) = rows::toggle(ui, "Single Side", "Keep every bump on one side of the track. Off alternates them where there is room. S toggles it", t.single_side) {
+                    t.single_side = on;
+                }
             });
         });
         let Tool::Tune(cur) = &self.tool else { return true };
-        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style, cur.corners) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style, t.corners) {
+        if (cur.target.as_str(), cur.amplitude.as_str(), cur.gap.as_str(), cur.style, cur.corners, cur.miter, cur.single_side) != (t.target.as_str(), t.amplitude.as_str(), t.gap.as_str(), t.style, t.corners, t.miter, t.single_side) {
             *t.preview.borrow_mut() = None;
             if cur.target != t.target {
                 // A new typed target applies to the track already clicked.
@@ -456,7 +531,7 @@ impl Shell {
         true
     }
 
-    /// Keys 1-4 while a tuning tool runs: amplitude and gap. False for other keys or tools.
+    /// Keys while a tuning tool runs: amplitude, gap, corners, miter and Single Side. False for other keys or tools.
     pub(super) fn tune_key(&mut self, key: &str) -> bool {
         let Tool::Tune(t) = &mut self.tool else { return false };
         let width = t.start.as_ref().and_then(|s| self.session.project.boards.get(s.board)?.items.iter().find(|i| i.id.0 == s.track)).and_then(|i| if let pcb::Kind::Track { width, .. } = i.kind { Some(width) } else { None });
@@ -475,11 +550,21 @@ fn title(s: coppercraft_route::Style) -> &'static str {
     }
 }
 
-fn corners_title(c: coppercraft_route::Corners) -> &'static str {
+fn tuning_corners_title(c: TuningCorners) -> &'static str {
     match c {
-        coppercraft_route::Corners::Rounded => "Rounded",
-        coppercraft_route::Corners::Lines => "45 degrees",
-        coppercraft_route::Corners::Square => "Square",
+        TuningCorners::Rounded => "Rounded",
+        TuningCorners::MiteredArcs => "Mitered arcs",
+        TuningCorners::MiteredLines => "45 degrees",
+        TuningCorners::Square => "Square",
+    }
+}
+
+fn tuning_corners_name(c: TuningCorners) -> &'static str {
+    match c {
+        TuningCorners::Rounded => "rounded",
+        TuningCorners::MiteredArcs => "mitered_arcs",
+        TuningCorners::MiteredLines => "mitered_lines",
+        TuningCorners::Square => "square",
     }
 }
 
@@ -496,6 +581,8 @@ mod tests {
         assert!(track_at(&b, pt(nm(5.0), nm(0.5)), nm(0.1), &|_| true).is_none());
         let e = target_for(&b, NetId(0), "", Mode::Single).unwrap_err();
         assert!(e.contains("type a Target"), "{e}");
+        let e = target_for(&b, NetId(0), "12x", Mode::Single).unwrap_err();
+        assert!(e.contains("not a length"), "{e}");
         assert_eq!(target_for(&b, NetId(0), "12mm", Mode::Single).unwrap().length, nm(12.0));
         for m in [Mode::Pair, Mode::Skew] {
             assert!(target_for(&b, NetId(0), "", m).unwrap_err().contains("not in a differential pair"));
@@ -519,5 +606,137 @@ mod tests {
             t.step("1", nm(0.2));
         }
         assert_eq!(t.amplitude, "0.200mm", "never below one step");
+    }
+
+    fn shell_with_track() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb).expect("new project has a board");
+        s.units_mm = true;
+        for (name, x) in [("a", "0mm"), ("b", "40mm")] {
+            s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, "0mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "A"})).unwrap();
+        }
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["40mm", "0mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s
+    }
+
+    fn set_tune(s: &mut Shell, f: impl FnOnce(&mut Tune)) {
+        assert!(s.tune_tool("pcb.route.tune_length"));
+        match &mut s.tool {
+            Tool::Tune(t) => f(t),
+            _ => panic!("the tuning tool did not start"),
+        }
+    }
+
+    fn tool_tune(s: &Shell) -> Tune {
+        match &s.tool {
+            Tool::Tune(t) => (**t).clone(),
+            _ => panic!("the tuning tool is not active"),
+        }
+    }
+
+    #[test]
+    fn tuning_shortcuts_step_corners_miter_and_single_side() {
+        let mut t = Tune::new(Mode::Single);
+        assert_eq!((t.corners, t.miter, t.single_side), (TuningCorners::Rounded, 50.0, true));
+        assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Mitered arcs"));
+        assert_eq!(t.corners, TuningCorners::MiteredArcs);
+        assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners 45 degrees"));
+        assert_eq!(t.corners, TuningCorners::MiteredLines);
+        assert_eq!(t.step("C", nm(0.2)).as_deref(), Some("Corners Square"));
+        assert_eq!(t.corners, TuningCorners::Square);
+        assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Rounded"));
+        assert_eq!(t.step("S", nm(0.2)).as_deref(), Some("Single Side Off"));
+        assert!(!t.single_side);
+        assert_eq!(t.step("s", nm(0.2)).as_deref(), Some("Single Side On"));
+        assert!(t.single_side);
+        assert_eq!(t.step(",", nm(0.2)).as_deref(), Some("Miter 40%"));
+        assert_eq!(t.miter, 40.0);
+        assert_eq!(t.corners, TuningCorners::MiteredArcs);
+        assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Miter 50%"));
+        assert_eq!(t.miter, 50.0);
+        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Amplitude 1.000 mm"));
+        assert_eq!(t.amplitude, "1.000mm");
+        t.step("1", nm(0.2));
+        t.step("1", nm(0.2));
+        assert_eq!(t.amplitude, "0.600mm");
+        t.step("3", nm(0.2));
+        assert_eq!(t.gap, "0.500mm");
+        t.step("4", nm(0.2));
+        assert_eq!(t.gap, "0.600mm");
+
+        let mut s = shell_with_track();
+        set_tune(&mut s, |_| {});
+        assert!(s.press_text("Space").is_none());
+        assert_eq!(tool_tune(&s).corners, TuningCorners::MiteredArcs);
+        assert!(s.press_text("S").is_none());
+        assert!(!tool_tune(&s).single_side);
+    }
+
+    #[test]
+    fn preview_and_placement_use_the_same_pattern_options() {
+        let (from, to) = (pt(nm(2.0), 0), pt(nm(38.0), 0));
+        for (corners, miter, single_side, amplitude, gap) in [
+            (TuningCorners::MiteredLines, 25.0, false, "1.4mm", "0.8mm"),
+            (TuningCorners::MiteredArcs, 35.0, false, "1.4mm", "0.8mm"),
+            (TuningCorners::Rounded, 50.0, true, "", ""),
+        ] {
+            let mut s = shell_with_track();
+            set_tune(&mut s, |t| {
+                t.style = coppercraft_route::Style::Sawtooth;
+                t.corners = corners;
+                t.miter = miter;
+                t.single_side = single_side;
+                t.target = "42mm".into();
+                t.amplitude = amplitude.into();
+                t.gap = gap.into();
+            });
+            assert!(s.tune_click(from, Click::Left, nm(0.5)));
+            let t = tool_tune(&s);
+            assert!(t.start.is_some(), "{corners:?}: {:?}", s.messages.last());
+            let pv = s.tune_preview(&t, to).expect("the preview");
+            assert!(pv.error.is_none(), "{corners:?}: {:?}", pv.error);
+            assert!(!pv.paths.is_empty(), "{corners:?}");
+            let start = t.start.clone().expect("the start");
+            let params = tune_params(&s.session.project.boards[0], &t, &start, to, pv.side);
+            assert_eq!(params["corners"], json!(tuning_corners_name(corners)), "{corners:?}");
+            assert_eq!(params["miter"], json!(miter), "{corners:?}");
+            assert_eq!(params["single_side"], json!(single_side), "{corners:?}");
+            assert_eq!(params["style"], json!("sawtooth"), "{corners:?}");
+            assert!(s.tune_click(to, Click::Left, nm(0.5)));
+            let b = &s.session.project.boards[0];
+            let net = b.net("A").expect("net A");
+            assert_eq!(b.tunings.len(), 1, "{corners:?}: {:?}", s.messages.last());
+            let got = &b.tunings[0].settings;
+            assert_eq!((got.style, got.corners, got.miter, got.single_side), (coppercraft_model::tuning::TuningStyle::Sawtooth, corners, miter, single_side), "{corners:?}");
+            if !amplitude.is_empty() {
+                assert_eq!((got.amplitude, got.space), (len(amplitude).unwrap(), len(gap).unwrap()), "{corners:?}");
+            }
+            let placed = coppercraft_drc::net_length(b, net);
+            assert!((placed - pv.after).abs() <= 1_000, "{corners:?}: preview {} placed {}", pv.after, placed);
+        }
+    }
+
+    #[test]
+    fn preview_and_placement_refuse_an_out_of_range_miter() {
+        let mut s = shell_with_track();
+        set_tune(&mut s, |t| {
+            t.corners = TuningCorners::MiteredLines;
+            t.miter = 60.0;
+            t.target = "42mm".into();
+            t.amplitude = "1.4mm".into();
+            t.gap = "0.8mm".into();
+        });
+        let (from, to) = (pt(nm(2.0), 0), pt(nm(38.0), 0));
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let t = tool_tune(&s);
+        let pv = s.tune_preview(&t, to).expect("a preview with an error");
+        let e = pv.error.as_deref().unwrap_or("");
+        assert!(e.contains("miter") && e.contains("0 to 50"), "{e}");
+        assert!(pv.paths.is_empty(), "{:?}", pv.paths);
+        let before = (*s.session.project.boards[0]).clone();
+        s.messages.items.clear();
+        assert!(s.tune_click(to, Click::Left, nm(0.5)));
+        assert_eq!(*s.session.project.boards[0], before, "a refused placement changes nothing");
+        assert!(s.messages.items.iter().any(|m| m.text.contains("miter") && m.text.contains("0 to 50")), "{:?}", s.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
     }
 }
