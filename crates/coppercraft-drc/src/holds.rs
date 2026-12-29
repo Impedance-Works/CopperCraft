@@ -6,7 +6,11 @@ use rats::{Joined, joined};
 
 /// The copper of `nets` on `board`, its pours left out: they are filled again round what moves.
 fn only(board: &Board, nets: &HashSet<NetId>) -> Board {
-    let on = |i: &Item| !matches!(i.kind, pcb::Kind::Pour(_)) && keepout::net_of(i).is_some_and(|n| nets.contains(&n));
+    let on = |i: &Item| match &i.kind {
+        pcb::Kind::Pour(_) => false,
+        pcb::Kind::Pad(p) => p.net.or(i.net).is_some_and(|n| nets.contains(&n)),
+        _ => i.net.is_some_and(|n| nets.contains(&n)),
+    };
     let mut few = board.bare();
     few.items = board.items.iter().filter(|i| on(i)).cloned().collect();
     few.components = board.components.iter().filter(|c| c.footprint.items.iter().any(on)).cloned().collect();
@@ -89,5 +93,15 @@ mod tests {
         assert!(joins(&b, net, &[at(0.0, 0.0), at(9.0, 5.0)]));
         assert!(!joins(&b, net, &[at(0.0, 0.0), at(9.0, 6.0)]));
         assert!(!joins(&b, net, &[at(0.0, 0.0), (pt(mm(9.0), mm(5.0)), Layer::Copper(1))]));
+    }
+
+    /// The net of a pad may stand on the pad alone.
+    #[test]
+    fn a_pad_with_its_own_net_is_copper_of_it() {
+        let (mut b, net) = board();
+        let pad = pcb::Pad { name: "1".into(), at: pt(mm(9.0), mm(5.0)), angle: 0.0, layer: TOP, shape: pcb::PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(net) };
+        b.items = vec![Item { id: Id(4), origin: None, net: None, kind: pcb::Kind::Pad(pad) }.into()].into();
+        assert!(joins(&b, net, &[(pt(mm(9.0), mm(5.0)), TOP)]));
+        assert!(!joins(&b, NetId(1), &[(pt(mm(9.0), mm(5.0)), TOP)]));
     }
 }
