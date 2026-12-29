@@ -119,8 +119,10 @@ fn objects_that_share_an_id() {
         c.footprint.items.remove(at);
     });
     assert_eq!(text.matches(&uid(105)).count(), 1);
-    assert!(text.contains("(start -0.25 -0.735)"), "{text}");
-    assert!(!text.contains("(start -0.25 0.735)"), "{text}");
+    let r1 = object(&text, 100);
+    assert!(r1.contains("(start -0.25 -0.735)"), "{r1}");
+    assert!(!r1.contains("(start -0.25 0.735)"), "{r1}");
+    assert_eq!(object(&text, 200), object(&two, 200), "R2 is byte identical to before");
 }
 
 /// Parts with one KiCad id but different places are told apart by where they are; editing one leaves
