@@ -16,6 +16,7 @@ use coppercraft_geom::{Coord, Point};
 use coppercraft_model::pcb::Layer;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How often it plans again, and how many obstacles the router may look at in all.
 const ROUNDS: usize = 24;
@@ -74,6 +75,19 @@ struct Search<'a> {
     stuck: HashMap<Point, i64>,
     /// What two vias at a cell cost, once asked. 0 is not asked yet.
     vias: Vec<u32>,
+    /// The flag that tells the search to stop.
+    stop: Option<&'a AtomicBool>,
+}
+
+/// Why the search gave up: no way on, or it was told to stop.
+enum Lost {
+    Nowhere(Point, usize),
+    Stopped,
+}
+
+/// Whether the stop flag, if any, is set.
+fn stopped(flag: Option<&AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
 /// A cell on a layer, and what it cost to get there.
@@ -142,7 +156,7 @@ impl Search<'_> {
 
     /// The cheapest way from the start to the last pads, cell by cell. When there is none: the place
     /// and layer nearest to them.
-    fn way(&mut self) -> Result<Vec<Spot>, (Point, usize)> {
+    fn way(&mut self) -> Result<Vec<Spot>, Lost> {
         let n = self.map.cells();
         let goal = self.map.cell_of(self.ends[1]);
         let layers: Vec<usize> = (0..self.map.both.len()).filter(|&l| self.map.both[l].is_some()).collect();
@@ -162,7 +176,15 @@ impl Search<'_> {
         cost[first] = 0;
         open.push(Reverse((left(self.start.0, self.start.1), first)));
         let mut nearest = (u32::MAX, first);
+        let mut taken = 0;
         while let Some(Reverse((f, i))) = open.pop() {
+            taken += 1;
+            if taken >= 4096 {
+                taken = 0;
+                if stopped(self.stop) {
+                    return Err(Lost::Stopped);
+                }
+            }
             let (l, c, g) = (i / n, i % n, cost[i]);
             nearest = nearest.min((left(l, c), i));
             if f > g + left(l, c) {
@@ -195,7 +217,7 @@ impl Search<'_> {
                 }
             }
         }
-        Err((self.map.at(nearest.1 % n), nearest.1 / n))
+        Err(Lost::Nowhere(self.map.at(nearest.1 % n), nearest.1 / n))
     }
 
     fn back(&self, mut i: usize, cost: &[u32], from: &[u8]) -> Vec<Spot> {
@@ -303,24 +325,36 @@ impl InteractivePair {
         if self.st.done {
             return Err("the pair is finished: start again to route more".into());
         }
+        let stop = self.stop.clone();
+        if stopped(stop.as_deref()) {
+            return Err("stopped".into());
+        }
         let (ends, last) = ends_at(&self.own, to, None, false).map_err(|m| m.say(&self.r, &self.pair))?;
         let now = self.run_ends(&self.st.run).unwrap_or(self.st.run.ends);
         let from = if self.st.run.centre.is_empty() { mid(now) } else { self.st.end };
         let spread = |e: [Point; 2]| e[0].distance(e[1]) / 2.0 + 200_000.0;
         let map = self.map([from, mid(ends)]);
         let start = (self.st.run.layer, map.cell_of(from));
-        let mut s = Search { start, ends: [from, mid(ends)], inside: [spread(now), spread(ends)], last, spacing: self.spacings(), dear: HashMap::new(), dear_vias: HashMap::new(), stuck: HashMap::new(), vias: vec![0; map.cells()], map: &map };
+        let mut s = Search { start, ends: [from, mid(ends)], inside: [spread(now), spread(ends)], last, spacing: self.spacings(), dear: HashMap::new(), dear_vias: HashMap::new(), stuck: HashMap::new(), vias: vec![0; map.cells()], map: &map, stop: stop.as_deref() };
         let first: Stand = self.stand_here();
         // What was done before is not done again when the next plan starts the same.
         let mut done: Vec<(Hop, Vec<Hop>, Stand)> = vec![];
         let (mut nearest, mut why) = (f64::MAX, None);
         let work = self.r.ix.used.get();
-        for _ in 0..ROUNDS {
+        'rounds: for _ in 0..ROUNDS {
+            if stopped(stop.as_deref()) {
+                why = Some("stopped".into());
+                break;
+            }
             let way = match s.way() {
                 Ok(way) => way,
-                Err((at, l)) => {
+                Err(Lost::Nowhere(at, l)) => {
                     let on = layer_title(&self.r, l);
                     why.get_or_insert_with(|| format!("there is no room for it beyond ({:.2}, {:.2}) mm on {on}", at.x as f64 / 1e6, at.y as f64 / 1e6));
+                    break;
+                }
+                Err(Lost::Stopped) => {
+                    why = Some("stopped".into());
                     break;
                 }
             };
@@ -330,6 +364,13 @@ impl InteractivePair {
             self.stand_at(done.last().map_or(&first, |d| &d.2).clone());
             let mut stuck = None;
             for (k, &(hop, spot)) in hops.iter().enumerate().skip(same) {
+                if stopped(stop.as_deref()) {
+                    why = Some("stopped".into());
+                    break 'rounds;
+                }
+                if self.r.ix.used.get() - work > WORK {
+                    break 'rounds;
+                }
                 let went = match hop {
                     Hop::Change(at, to) => self.change(at, to, s.only_small(way[spot].cell)),
                     _ => self.hop(hop, k + 1 == hops.len()).map(|()| vec![hop]),
@@ -344,6 +385,10 @@ impl InteractivePair {
                 if self.st.done {
                     break;
                 }
+            }
+            if stopped(stop.as_deref()) {
+                why = Some("stopped".into());
+                break;
             }
             let Some((k, (at, e))) = stuck else {
                 return Ok(done.into_iter().flat_map(|d| d.1).collect());
