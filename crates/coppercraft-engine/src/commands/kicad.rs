@@ -498,6 +498,63 @@ mod tests {
         std::fs::remove_dir_all(top).ok();
     }
 
+    /// An imported part's models keep their bytes when saved unedited, and only what changed is written.
+    #[test]
+    fn saving_an_imported_project_keeps_its_models() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-model-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join("board");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.step"), "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n").unwrap();
+        let model = |file: &str| format!("(model \"{file}\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))");
+        let board = format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\"))
+                (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"c\")) {} {})",
+            model("${KIPRJMOD}/mine.step"), model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
+        );
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let pro = dir.join("Demo.kicad_pro");
+        let read = coppercraft_kicad::project::import_project(&pro).unwrap().read;
+        let open = || {
+            let mut s = crate::session();
+            s.run("project.import_kicad", json!({"path": pro})).unwrap();
+            assert_eq!(s.project.boards[0].components[0].footprint.bodies.len(), 2);
+            assert_eq!(s.project.models.len(), 1);
+            s
+        };
+        let save = |s: &crate::Session, name: &str| {
+            let out = top.join(name);
+            let saved = coppercraft_kicad::save::save_into(&s.project, &pro, &read, &out).unwrap();
+            assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+            std::fs::read_to_string(out.join("Demo.kicad_pcb")).unwrap()
+        };
+        assert_eq!(save(&open(), "same"), board);
+        for i in 0..2 {
+            let mut s = open();
+            s.project.boards[0].components[0].footprint.bodies.remove(i);
+            let text = save(&s, &format!("gone{i}"));
+            let (keep, lost) = if i == 0 {
+                ("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step", "${KIPRJMOD}/mine.step")
+            } else {
+                ("${KIPRJMOD}/mine.step", "${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
+            };
+            assert_eq!(text.matches("(model \"").count(), 1);
+            assert!(text.contains(keep) && !text.contains(lost), "{i}: {text}");
+        }
+        for i in 0..2 {
+            let mut s = open();
+            s.project.boards[0].components[0].footprint.bodies[i].placement = Some(coppercraft_model::pcb::ModelPlacement { rotation: [90.0, 0.0, 0.0], ..Default::default() });
+            let text = save(&s, &format!("turn{i}"));
+            assert_eq!(text.matches("(model \"").count(), 2);
+            assert_eq!(text.matches("(rotate (xyz -90 0 0))").count(), 1, "{text}");
+            let other = if i == 0 { model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step") } else { model("${KIPRJMOD}/mine.step") };
+            assert!(text.contains(&other), "{i}: {text}");
+        }
+        std::fs::remove_dir_all(top).ok();
+    }
+
     const FONT: &str = "(effects (font (size 1.27 1.27)))";
 
     fn yn(v: bool) -> &'static str {
