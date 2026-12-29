@@ -102,8 +102,10 @@ fn against_all(a: &str, b: &str) -> bool {
     (all(a) && classes(b)) || (all(b) && classes(a))
 }
 
-/// A scoped rule's value for a net class, when its scope names the class.
-fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> {
+/// A scoped rule's value for a net class, when its scope names the class. A clearance that is not
+/// against everything is the class's only where the rules file has no words for the rule: too wide
+/// a clearance is seen in KiCad's check, a missing one is not.
+fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str, nets: &HashMap<String, String>) -> Option<f64> {
     let clean = |s: &str| s.to_lowercase().replace(' ', "");
     let name = format!("('{}')", clean(class));
     let funcs: &[&str] = if kind == RuleKind::DiffPairsRouting { &["innetclass", "indifferentialpairclass"] } else { &["innetclass"] };
@@ -113,12 +115,11 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
     };
     coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter()
         .filter(|r| names(r.scope1()) || names(r.scope2()))
-        .filter(|r| kind != RuleKind::Clearance || against_all(r.scope1(), r.scope2()))
+        .filter(|r| kind != RuleKind::Clearance || against_all(r.scope1(), r.scope2()) || !crate::dru::has_words_for(r, b, nets))
         .find_map(|r| r.length(key)).map(|l| mm(l.0))
 }
 
-/// KiCad's own limits, where a board says nothing of them.
-const HOLE_CLEARANCE_MM: f64 = 0.25;
+/// KiCad's own limit, where a board says nothing of it.
 const ANNULAR_NM: i64 = 100_000;
 
 /// The least ring to ask of KiCad for a limit of `limit` nm: a via or pad a nanometre or two under
@@ -136,10 +137,8 @@ pub(crate) fn ring_limit(b: &Board, limit: i64) -> i64 {
 /// The design rules of KiCad's that the board has no rule for, or has in another form. Left at
 /// KiCad's own values, its check holds the board to limits it was never drawn to.
 fn unruled(b: &Board, clearance: f64, rules: &mut Value) {
-    let enabled = |kind: RuleKind| b.rules.iter().filter(move |r| r.enabled() && r.kind() == kind);
-    // Holes are kept from copper as far as copper is: the least gap any rule asks for.
-    let gap = enabled(RuleKind::Clearance).filter_map(|r| r.length("GAP").map(|l| mm(l.0))).fold(f64::INFINITY, f64::min);
-    rules["min_hole_clearance"] = json!(gap.min(clearance).min(HOLE_CLEARANCE_MM));
+    // Holes are kept from copper as far as copper is; a narrower rule says so in the rules file.
+    rules["min_hole_clearance"] = json!(clearance);
     let ring = coppercraft_model::rules::board_wide(&b.rules, &RuleKind::MinimumAnnularRing).and_then(|r| r.length("MINIMUMRING")).map(|l| l.0);
     let asked = ring.unwrap_or(ANNULAR_NM);
     let limit = ring_limit(b, asked);
@@ -162,10 +161,10 @@ pub fn project_json(project: &Project, bi: usize, filename: &str, names: &HashMa
     let mut patterns = vec![];
     if let Some(b) = b {
         for c in b.classes.iter().filter(|c| !matches!(c.name.as_str(), "Default" | "All Nets")) {
-            let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP").unwrap_or(d.clearance);
-            let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH").unwrap_or(d.track);
-            let pw = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "TOPLAYER_PREFWIDTH").unwrap_or(d.pair_width);
-            let pg = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "MOSTFREQGAP").unwrap_or(d.pair_gap);
+            let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP", names).unwrap_or(d.clearance);
+            let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH", names).unwrap_or(d.track);
+            let pw = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "TOPLAYER_PREFWIDTH", names).unwrap_or(d.pair_width);
+            let pg = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "MOSTFREQGAP", names).unwrap_or(d.pair_gap);
             classes.push(class(&c.name, &d, cl, tw, pw, pg));
             for n in &c.nets {
                 let pattern = names.get(n).cloned().unwrap_or_else(|| n.clone());
