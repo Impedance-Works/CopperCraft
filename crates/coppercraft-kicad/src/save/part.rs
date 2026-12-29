@@ -1,6 +1,6 @@
 //! Edits of a part on the board, written into its KiCad footprint.
 
-use super::board::{Grouped, Sides, grouped, net_of};
+use super::board::{Grouped, Sides, duplicate_items, grouped, net_of, nodes_by_uuid, shape_key};
 use super::item::{Log, Writer, faced, object};
 use super::merge::{identified, merge, place as place_at, points, points_but, ten, with, without};
 use crate::import::model_or_why;
@@ -161,7 +161,7 @@ fn flag<'a>(e: &mut Edits<'a>, old: Ref<'a>, name: &str, on: bool) {
 
 /// Write what was done to a part, but not to its place, into the footprint `old`. `fitted` says
 /// whether it is one to fit, as it was and as it is.
-pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Component, now: &Component, (fitted, twice): ((bool, bool), &HashSet<String>), log: &mut Log) {
+pub(super) fn edit<'a, 'b>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &'b Component, now: &'b Component, fitted: (bool, bool), log: &mut Log) {
     let fab = if was.placement.mirror { "B.Fab" } else { "F.Fab" };
     let own = old.value("uuid").unwrap_or_default().into_owned();
     let edits = [("locked", was.locked != now.locked), ("descr", was.footprint.description != now.footprint.description), ("name", was.footprint.name != now.footprint.name), ("model", was.footprint.bodies != now.footprint.bodies)];
@@ -204,8 +204,26 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
     let w = OnPart { s, parts: [was, now], place: was.placement };
     log.within = Some(now.id);
     let Grouped { of: mut groups, new, .. } = grouped(&w, was.footprint.items.iter(), now.footprint.items.iter());
+    let nodes = nodes_by_uuid(old.lists());
+    let mut plans: HashMap<usize, Option<(&Item, Option<&Item>)>> = HashMap::new();
+    for (uuid, list) in &nodes {
+        if list.len() < 2 {
+            continue;
+        }
+        match duplicate_items(&w, list, uuid, was.footprint.items.iter(), now.footprint.items.iter()) {
+            Some(items) => items.into_iter().for_each(|it| drop(plans.insert(it.node.range().start, Some((it.old, it.new))))),
+            None => list.iter().for_each(|n| drop(plans.insert(n.range().start, None))),
+        }
+    }
     for n in old.lists() {
-        if let Some(p) = n.value("uuid").filter(|u| !twice.contains(&**u)).and_then(|u| groups.remove(&*u)) {
+        if let Some(&plan) = plans.get(&n.range().start) {
+            if let Some((old_item, new_item)) = plan {
+                object(e, &w, n, &[(old_item, new_item)], log);
+            }
+            continue;
+        }
+        let Some(uuid) = n.value("uuid") else { continue };
+        if let Some(p) = groups.remove(&*uuid) {
             object(e, &w, n, &p, log);
         }
     }
@@ -351,24 +369,62 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
     log.named(n, c.id)
 }
 
-/// Move the parts in `moved` to where they are now.
-pub(super) fn place(text: &str, s: &Sides, moved: &HashMap<String, (&Component, &Component)>) -> Result<String, String> {
+/// What a part draws, without its fields and name, for telling two parts of one KiCad id apart.
+pub(super) fn component_shape(s: &Sides, c: &Component) -> Option<String> {
+    let w = OnPart { s, parts: [c, c], place: c.placement };
+    let mut keys = Vec::new();
+    for it in &c.footprint.items {
+        if matches!(it.kind, Kind::Text(_)) {
+            continue;
+        }
+        let nodes = w.nodes(false, it);
+        if nodes.is_empty() {
+            return None;
+        }
+        keys.extend(nodes.iter().map(shape_key));
+    }
+    keys.sort();
+    Some(format!("{}|{}", c.footprint.name, keys.join("\u{1f}")))
+}
+
+/// Move the parts in `moved` to where they are now. Each place is the how manieth footprint with
+/// that KiCad id that is left, so two parts that share one id keep their places apart.
+pub(super) fn place(text: &str, s: &Sides, moved: &HashMap<String, Vec<Option<(BoardPlacement, BoardPlacement)>>>) -> Result<String, String> {
     if moved.is_empty() {
         return Ok(text.into());
     }
-    let of = |n: Ref| n.value("uuid").and_then(|u| moved.get(&*u)).map(|(a, b)| (a.placement, b.placement));
     let doc = Doc::parse(text)?;
     let mut e = Edits::new(&doc);
+    let mut seen: HashMap<String, usize> = HashMap::new();
     for n in doc.root().find_all("footprint") {
-        if let Some((was, now)) = of(n) {
+        let Some(u) = n.value("uuid") else { continue };
+        let at = {
+            let count = seen.entry(u.to_string()).or_default();
+            let at = *count;
+            *count += 1;
+            at
+        };
+        if let Some((was, now)) = moved.get(&*u).and_then(|v| v.get(at)).copied().flatten() {
             move_part(&mut e, s, n, was, now);
         }
     }
     let text = e.apply()?;
     let doc = Doc::parse(&text)?;
     let mut e = Edits::new(&doc);
-    for n in doc.root().find_all("footprint").filter(|n| of(*n).is_some_and(|(a, b)| a.mirror != b.mirror)) {
-        n.find_all("pad").for_each(|p| layers_swapped(&mut e, s, p));
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for n in doc.root().find_all("footprint") {
+        let Some(u) = n.value("uuid") else { continue };
+        let at = {
+            let count = seen.entry(u.to_string()).or_default();
+            let at = *count;
+            *count += 1;
+            at
+        };
+        if let Some((was, now)) = moved.get(&*u).and_then(|v| v.get(at)).copied().flatten()
+            && was.mirror != now.mirror
+        {
+            n.find_all("pad").for_each(|p| layers_swapped(&mut e, s, p));
+        }
     }
     e.apply()
 }

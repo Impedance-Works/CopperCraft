@@ -9,7 +9,7 @@ use crate::project::outline::{ends, near};
 pub(super) use crate::project::outline::same_edge;
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::{mm, sanitize};
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{BoardPlacement, Point};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, Pour, RegionKind};
 use coppercraft_model::{Id, Origin};
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,194 @@ pub(super) type Key = (String, u32);
 
 pub(super) fn key(o: &Option<Origin>) -> Option<Key> {
     o.as_ref().filter(|o| !o.stream.is_empty()).map(|o| (o.stream.clone(), o.index))
+}
+
+/// The lists of a node that have a KiCad id, by that id.
+pub(super) fn nodes_by_uuid<'a>(lists: impl Iterator<Item = Ref<'a>>) -> HashMap<String, Vec<Ref<'a>>> {
+    let mut out: HashMap<String, Vec<Ref<'a>>> = HashMap::new();
+    for n in lists {
+        if let Some(u) = n.value("uuid") {
+            out.entry(u.into_owned()).or_default().push(n);
+        }
+    }
+    out
+}
+
+/// Every KiCad id in a board text, top-level objects and those of its parts.
+pub(super) fn uuids_in(root: Ref) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut note = |n: Ref| {
+        if let Some(u) = n.value("uuid") {
+            out.insert(u.into_owned());
+        }
+    };
+    for n in root.lists() {
+        note(n);
+        if n.head() == "footprint" {
+            n.lists().for_each(&mut note);
+        }
+    }
+    out
+}
+
+/// The KiCad ids that more than one object has, top-level or in a part.
+pub(super) fn duplicate_uuids(root: Ref) -> HashSet<String> {
+    let (mut seen, mut twice) = (HashSet::new(), HashSet::new());
+    let mut note = |n: Ref| {
+        if let Some(u) = n.value("uuid") {
+            let u = u.into_owned();
+            if !seen.insert(u.clone()) {
+                twice.insert(u);
+            }
+        }
+    };
+    for n in root.lists() {
+        note(n);
+        if n.head() == "footprint" {
+            n.lists().for_each(&mut note);
+        }
+    }
+    twice
+}
+
+/// The list heads that hold an id, net or setting rather than where or what shape a thing is.
+const NOT_SHAPE: &[&str] = &["uuid", "tstamp", "net", "net_name", "locked", "tenting", "pintype", "render_cache", "teardrops", "fill", "priority", "property", "fp_text", "fp_text_box", "model", "attr", "tags", "descr", "path", "sheetfile", "sheetname"];
+
+/// What a node says of its place and shape, without its id, net or other settings.
+pub(super) fn shape_key(n: &Node) -> String {
+    match n {
+        Node::Atom(s) => match s.parse::<f64>() {
+            Ok(v) if v.is_finite() => format!("n{}", crate::sexpr::fmt_num(v)),
+            _ => format!("a{s:?}"),
+        },
+        Node::Str(s) => format!("s{s:?}"),
+        Node::List(v) => {
+            let mut out = String::from("(");
+            for c in v {
+                if c.head().is_some_and(|h| NOT_SHAPE.contains(&h)) {
+                    continue;
+                }
+                out.push_str(&shape_key(c));
+                out.push(' ');
+            }
+            out.push(')');
+            out
+        }
+    }
+}
+
+/// The shape of an item of ours written as its KiCad node.
+fn item_shape(w: &dyn Writer, it: &Item, now: bool) -> Option<String> {
+    match w.nodes(now, it).as_slice() {
+        [n] => Some(shape_key(n)),
+        _ => None,
+    }
+}
+
+/// An object that shares its KiCad id with another, and the thing of ours it is.
+pub(super) struct DupItem<'a, 'd> {
+    pub node: Ref<'d>,
+    pub old: &'a Item,
+    pub new: Option<&'a Item>,
+}
+
+/// Match the objects that share `uuid` to the nodes that have it by their shape. None when any of
+/// them has no shape of its own to tell it apart.
+pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &str, was: impl Iterator<Item = &'a Item>, now: impl Iterator<Item = &'a Item>) -> Option<Vec<DupItem<'a, 'd>>> {
+    let old: Vec<&'a Item> = was.filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == uuid)).collect();
+    if old.is_empty() || old.len() != nodes.len() {
+        return None;
+    }
+    let mut old_keys = HashSet::new();
+    for &i in &old {
+        if !old_keys.insert(key(&i.origin)?) {
+            return None;
+        }
+    }
+    let mut now_keys: HashMap<Key, &'a Item> = HashMap::new();
+    for i in now.filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == uuid)) {
+        if now_keys.insert(key(&i.origin)?, i).is_some() {
+            return None;
+        }
+    }
+    let raw: Vec<String> = nodes.iter().map(|n| shape_key(&n.to_node())).collect();
+    let shapes: Vec<String> = old.iter().map(|i| item_shape(w, i, false)).collect::<Option<_>>()?;
+    let mut used = vec![false; nodes.len()];
+    let mut out = Vec::with_capacity(old.len());
+    for (old_item, shape) in old.iter().copied().zip(shapes) {
+        let mut found = raw.iter().enumerate().filter_map(|(i, r)| (r == &shape).then_some(i));
+        let at = found.next()?;
+        if found.next().is_some() || used[at] {
+            return None;
+        }
+        used[at] = true;
+        out.push(DupItem { node: nodes[at], old: old_item, new: key(&old_item.origin).and_then(|k| now_keys.get(&k).copied()) });
+    }
+    used.iter().all(|u| *u).then_some(out)
+}
+
+/// A part that shares its KiCad id with another, and the part of ours it is.
+pub(super) struct DupPart<'a, 'd> {
+    pub node: Ref<'d>,
+    pub old: &'a Component,
+    pub new: Option<&'a Component>,
+}
+
+/// The place a footprint node has in the file.
+fn node_placement(n: Ref) -> Option<BoardPlacement> {
+    let at = n.find("at")?;
+    let point = coppercraft_model::geom::Point { x: at.nm(0)?, y: -at.nm(1)? };
+    Some(BoardPlacement { at: point, rotation: at.num(2).unwrap_or(0.0).rem_euclid(360.0), mirror: n.value("layer").as_deref() == Some("B.Cu") })
+}
+
+/// What a footprint node draws, without its fields, id or model.
+fn raw_part_shape(n: Ref) -> String {
+    let mut keys = Vec::new();
+    for c in n.lists() {
+        let h = c.head();
+        if h.starts_with("fp_") && !matches!(h, "fp_text" | "fp_text_box") || matches!(h, "pad" | "zone" | "table" | "dimension") {
+            keys.push(shape_key(&c.to_node()));
+        }
+    }
+    keys.sort();
+    let name = n.word(0).into_owned();
+    let name = name.rsplit_once(':').map_or(name.as_str(), |(_, n)| n);
+    format!("{name}|{}", keys.join("\u{1f}"))
+}
+
+/// Match the parts that share `uuid` to the footprint nodes that have it by their place and shape.
+/// None when any of them has no place and shape of its own to tell it apart.
+pub(super) fn duplicate_parts<'a, 'd>(s: &Sides<'a>, nodes: &[Ref<'d>], uuid: &str, was: &'a Board, now: &'a Board) -> Option<Vec<DupPart<'a, 'd>>> {
+    let old: Vec<&'a Component> = was.components.iter().filter(|c| c.origin.as_ref().is_some_and(|o| o.stream.as_str() == uuid)).map(|c| &**c).collect();
+    if old.is_empty() || old.len() != nodes.len() {
+        return None;
+    }
+    let mut old_keys = HashSet::new();
+    for &c in &old {
+        if !old_keys.insert(key(&c.origin)?) {
+            return None;
+        }
+    }
+    let mut now_keys: HashMap<Key, &'a Component> = HashMap::new();
+    for c in now.components.iter().map(|c| &**c).filter(|c| c.origin.as_ref().is_some_and(|o| o.stream.as_str() == uuid)) {
+        if now_keys.insert(key(&c.origin)?, c).is_some() {
+            return None;
+        }
+    }
+    let raw: Vec<(BoardPlacement, String)> = nodes.iter().map(|n| Some((node_placement(*n)?, raw_part_shape(*n)))).collect::<Option<_>>()?;
+    let mut used = vec![false; nodes.len()];
+    let mut out = Vec::with_capacity(old.len());
+    for old_part in old {
+        let shape = part::component_shape(s, old_part)?;
+        let mut found = raw.iter().enumerate().filter_map(|(i, (place, key))| (place == &old_part.placement && key == &shape).then_some(i));
+        let at = found.next()?;
+        if found.next().is_some() || used[at] {
+            return None;
+        }
+        used[at] = true;
+        out.push(DupPart { node: nodes[at], old: old_part, new: key(&old_part.origin).and_then(|k| now_keys.get(&k).copied()) });
+    }
+    used.iter().all(|u| *u).then_some(out)
 }
 
 /// A board as it was read and as it is now.
@@ -192,50 +380,85 @@ pub(super) fn grouped<'a>(w: &dyn Writer, was: impl Iterator<Item = &'a Item> + 
     Grouped { of: out, new, gone }
 }
 
-/// The KiCad ids that more than one object has: which of them a thing is cannot be told.
-fn repeated(root: Ref) -> (HashSet<String>, HashSet<String>) {
-    let (mut all, mut twice) = (HashSet::new(), HashSet::new());
-    let mut note = |n: Ref| {
-        if let Some(u) = n.value("uuid").map(|u| u.into_owned())
-            && !all.insert(u.clone())
-        {
-            twice.insert(u);
-        }
-    };
-    for n in root.lists() {
-        note(n);
-        if n.head() == "footprint" {
-            n.lists().for_each(&mut note);
-        }
-    }
-    (all, twice)
-}
-
 /// The text of a KiCad board with what differs between `was`, which it was read as, and `now`.
-pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra: &Extra, log: &mut Log) -> Result<String, String> {
+pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[String], extra: &Extra, log: &mut Log) -> Result<String, String> {
     let s = Sides::new(was, now, names);
     let doc = Doc::parse(text)?;
     let root = doc.root();
-    let (uuids, twice) = repeated(root);
-    log.uuids.extend(uuids);
-    let mut e = Edits::new(&doc);
+    let twice = duplicate_uuids(root);
+    log.uuids.extend(uuids_in(root));
     let removed = [was, now].map(|b| move |id: Id, _: Point, pad: Option<&str>| b.stripped_layers(id, pad).to_vec());
     let w = OnBoard { s: &s, items: [BoardItems::new(s.lm(false), was, &s.none, &removed[0]), BoardItems::new(s.lm(true), now, &s.none, &removed[1])] };
+    let root_nodes = nodes_by_uuid(root.lists());
+    let mut plans: HashMap<usize, RootPlan<'a>> = HashMap::new();
+    for (uuid, nodes) in &root_nodes {
+        if nodes.len() < 2 {
+            continue;
+        }
+        let all_parts = nodes.iter().all(|n| n.head() == "footprint");
+        let all_items = nodes.iter().all(|n| n.head() != "footprint");
+        if all_parts {
+            match duplicate_parts(&s, nodes, uuid, was, now) {
+                Some(parts) => parts.into_iter().for_each(|p| drop(plans.insert(p.node.range().start, RootPlan::Part(p.old, p.new)))),
+                None => nodes.iter().for_each(|n| drop(plans.insert(n.range().start, RootPlan::Refuse))),
+            }
+        } else if all_items {
+            match duplicate_items(&w, nodes, uuid, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i)) {
+                Some(items) => items.into_iter().for_each(|it| drop(plans.insert(it.node.range().start, RootPlan::Item(it.old, it.new)))),
+                None => nodes.iter().for_each(|n| drop(plans.insert(n.range().start, RootPlan::Refuse))),
+            }
+        } else {
+            nodes.iter().for_each(|n| drop(plans.insert(n.range().start, RootPlan::Refuse)));
+        }
+    }
+    let mut e = Edits::new(&doc);
     let Grouped { of: mut groups, new, gone } = grouped(&w, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i));
     let parts: HashMap<String, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?.0, &**c))).collect();
     let (twins, new_parts) = known(was.components.iter().map(|c| &**c), now.components.iter().map(|c| &**c), |c: &Component| &c.origin);
-    let mut moved = HashMap::new();
+    let mut moved: HashMap<String, Vec<Option<(BoardPlacement, BoardPlacement)>>> = HashMap::new();
+    let mut kept: HashMap<String, usize> = HashMap::new();
     for n in root.lists() {
-        let Some(uuid) = n.value("uuid").filter(|u| !twice.contains(&**u)) else { continue };
+        let Some(uuid) = n.value("uuid") else { continue };
+        if let Some(plan) = plans.get(&n.range().start) {
+            match *plan {
+                RootPlan::Refuse => {}
+                RootPlan::Item(old_item, new_item) => object(&mut e, &w, n, &[(old_item, new_item)], log),
+                RootPlan::Part(old_part, new_part) => match new_part {
+                    Some(new_part) => {
+                        let at = {
+                            let count = kept.entry(uuid.to_string()).or_default();
+                            let at = *count;
+                            *count += 1;
+                            at
+                        };
+                        let fitted = ((extra.fitted)(false, old_part), (extra.fitted)(true, new_part));
+                        part::edit(&mut e, &s, n, old_part, new_part, fitted, log);
+                        if new_part.placement != old_part.placement {
+                            log.moved.insert(uuid.to_string());
+                            let spots = moved.entry(uuid.to_string()).or_default();
+                            if spots.len() <= at {
+                                spots.resize(at + 1, None);
+                            }
+                            spots[at] = Some((old_part.placement, new_part.placement));
+                        }
+                    }
+                    None => {
+                        log.gone.insert(uuid.to_string());
+                        e.remove(n);
+                    }
+                },
+            }
+            continue;
+        }
         if n.head() == "footprint" {
             let Some(c) = parts.get(&*uuid).copied() else { continue };
             match key(&c.origin).and_then(|k| twins.get(&k).copied()) {
                 Some(now) => {
                     let fitted = ((extra.fitted)(false, c), (extra.fitted)(true, now));
-                    part::edit(&mut e, &s, n, c, now, (fitted, &twice), log);
+                    part::edit(&mut e, &s, n, c, now, fitted, log);
                     if now.placement != c.placement {
                         log.moved.insert(uuid.to_string());
-                        moved.insert(uuid.to_string(), (c, now));
+                        moved.insert(uuid.to_string(), vec![Some((c.placement, now.placement))]);
                     }
                 }
                 None => {
@@ -264,6 +487,13 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
     let text = part::place(&text, &s, &moved)?;
     let text = groups_kept(&text, log)?;
     if text == doc.text() { Ok(text) } else { layers_listed(&text) }
+}
+
+#[derive(Clone, Copy)]
+enum RootPlan<'a> {
+    Refuse,
+    Item(&'a Item, Option<&'a Item>),
+    Part(&'a Component, Option<&'a Component>),
 }
 
 /// Take out the teardrops that `gone` were, which are found by the corners of their copper.
@@ -297,19 +527,28 @@ fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item
 /// Take what is gone out of KiCad's groups and tuning patterns, and those that are left with nothing.
 fn groups_kept(text: &str, log: &mut Log) -> Result<String, String> {
     let doc = Doc::parse(text)?;
+    let present = uuids_in(doc.root());
     let mut e = Edits::new(&doc);
     let lists: Vec<(Ref, Vec<Ref>)> = doc.root().lists().filter(|g| matches!(g.head(), "group" | "generated")).filter_map(|g| Some((g, g.find("members")?.children().skip(1).collect()))).collect();
-    let has = |m: &Ref, ids: &HashSet<String>| m.text().is_some_and(|t| ids.contains(&*t));
+    // An id that another object still has in the file is not gone.
+    let has = |m: &Ref, gone: &HashSet<String>, removed: &HashSet<String>| m.text().is_some_and(|t| (gone.contains(&*t) && !present.contains(&*t)) || removed.contains(&*t));
     // A group can be in another one.
     let mut empty: HashSet<usize> = HashSet::new();
-    while let Some(i) = (0..lists.len()).find(|i| !empty.contains(i) && !lists[*i].1.is_empty() && lists[*i].1.iter().all(|m| has(m, &log.gone))) {
+    let mut removed: HashSet<String> = HashSet::new();
+    while let Some(i) = (0..lists.len()).find(|i| !empty.contains(i) && !lists[*i].1.is_empty() && lists[*i].1.iter().all(|m| has(m, &log.gone, &removed))) {
         empty.insert(i);
-        log.gone.extend(lists[i].0.value("uuid").map(|u| u.into_owned()));
+        if let Some(u) = lists[i].0.value("uuid") {
+            let u = u.into_owned();
+            log.gone.insert(u.clone());
+            removed.insert(u);
+        }
         e.remove(lists[i].0);
     }
     for (_, (g, members)) in lists.iter().enumerate().filter(|(i, _)| !empty.contains(i)) {
-        members.iter().filter(|m| has(m, &log.gone)).for_each(|m| e.remove(*m));
-        if g.head() == "generated" && members.iter().any(|m| has(m, &log.gone) || has(m, &log.changed)) {
+        let gone = members.iter().any(|m| has(m, &log.gone, &removed));
+        let changed = members.iter().any(|m| m.text().is_some_and(|t| log.changed.contains(&*t)));
+        members.iter().filter(|m| has(m, &log.gone, &removed)).for_each(|m| e.remove(*m));
+        if g.head() == "generated" && (gone || changed) {
             let name = g.value("name").unwrap_or_default();
             log.warnings.push(format!("tracks of the tuning pattern \"{name}\" were changed here, and the pattern itself was not: KiCad draws them again its own way when the pattern is edited there; ungroup it in KiCad to keep them as they are"));
         }

@@ -493,7 +493,16 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
     for c in &now.components {
         let who = if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() };
         let k = log.placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
-        let Some(twin) = k.and_then(|k| there.remove(&k)) else {
+        let twin = if let Some(twin) = k.as_ref().and_then(|key| there.remove(key)) {
+            Some(twin)
+        } else {
+            // A duplicate that is left after another with its id was taken out has the first place now.
+            k.as_ref().and_then(|key| {
+                let at = there.iter().find_map(|(t, twin)| (t.0 == key.0 && twin.placement == c.placement && twin.footprint.name == c.footprint.name).then(|| t.clone()))?;
+                there.remove(&at)
+            })
+        };
+        let Some(twin) = twin else {
             r.say(told::PART.missing, who, "is not in the KiCad file");
             continue;
         };

@@ -83,11 +83,12 @@ fn new_parts_with_the_ids_of_others() {
     assert_eq!(Doc::parse(&text).unwrap().root().find_all("footprint").count(), 4);
 }
 
-/// With one id for two objects it cannot be told which is which: what is done to either is told.
+/// With one id for two objects of one place and shape it cannot be told which is which: what is done
+/// to either is told.
 #[test]
 fn objects_that_share_an_id() {
     let read = small::board();
-    let (track, part) = (object(&read, 6), object(&read, 200));
+    let track = object(&read, 6);
     let twice = |o: &str| read.replacen(o, &format!("{o}\n\t{}", o.replace("105)", "106)").replace("(at 120 110 90)", "(at 125 110 90)")), 1);
     let nth = |p: &Project, n: u32, k: usize| p.boards[0].items.iter().enumerate().filter(|(_, i)| is(i, n)).nth(k).unwrap().0;
     for k in 0..2 {
@@ -107,37 +108,130 @@ fn objects_that_share_an_id() {
             assert!(told(&s).contains("track"), "{k}: {}", told(&s));
             assert_eq!(text, two);
         }
-        let two = twice(&part);
-        let second = |p: &Project| p.boards[0].components.iter().enumerate().filter(|(_, c)| c.designator == "R2").nth(k).unwrap().0;
-        let edits: [&dyn Fn(&mut Project); 3] = [
-            &|p| {
-                let at = second(p);
-                p.boards[0].components.remove(at);
-            },
-            &|p| {
-                let at = second(p);
-                p.boards[0].components[at].placement.at.y += 1_000_000;
-            },
-            &|p| {
-                let at = second(p);
-                p.boards[0].components[at].footprint.items.pop();
-            },
-        ];
-        for edit in edits {
-            let (s, text) = save(&two, edit);
-            assert!(told(&s).contains("R2"), "{k}: {}", told(&s));
-            assert_eq!(text, two);
-        }
     }
-    // Two lines of one part.
+    // Two lines of one part with different places.
     let two = read.replacen(&uid(106), &uid(105), 1);
-    let (s, text) = save(&two, &|p| {
+    let (_, text) = save(&two, &|p| {
         let c = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap();
         let at = c.footprint.items.iter().rposition(|i| is(i, 105)).unwrap();
         c.footprint.items.remove(at);
     });
-    assert!(told(&s).contains("R1"), "{}", told(&s));
-    assert_eq!(text, two);
+    assert_eq!(text.matches(&uid(105)).count(), 1);
+    assert!(text.contains("(start -0.25 -0.735)"), "{text}");
+    assert!(!text.contains("(start -0.25 0.735)"), "{text}");
+}
+
+/// Parts with one KiCad id but different places are told apart by where they are; editing one leaves
+/// the other and every unrelated object as it was.
+#[test]
+fn parts_that_share_an_id_are_told_apart_by_place() {
+    let read = small::board();
+    let part = object(&read, 200);
+    let two = read.replacen(&part, &format!("{part}\n\t{}", part.replace("(at 120 110 90)", "(at 125 110 90)")), 1);
+    let second = |p: &Project, k: usize| p.boards[0].components.iter().enumerate().filter(|(_, c)| c.designator == "R2").nth(k).unwrap().0;
+    for k in 0..2 {
+        let (s, text) = save(&two, &|p| {
+            let at = second(p, k);
+            p.boards[0].components[at].placement.at.y += 1_000_000;
+        });
+        assert!(told(&s).is_empty(), "{k}: {}", told(&s));
+        let ats: Vec<String> = Doc::parse(&text).unwrap().root().find_all("footprint").filter(|f| f.value("uuid").as_deref() == Some(&*uid(200))).map(|f| f.find("at").unwrap().raw().to_string()).collect();
+        let want: Vec<String> = if k == 0 { vec!["(at 120 109 90)".into(), "(at 125 110 90)".into()] } else { vec!["(at 120 110 90)".into(), "(at 125 109 90)".into()] };
+        assert_eq!(ats, want, "{k}: {text}");
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100] {
+            assert_eq!(object(&text, n), object(&two, n), "object {n} survives moving R2 {k}");
+        }
+    }
+    for k in 0..2 {
+        let (s, text) = save(&two, &|p| {
+            let at = second(p, k);
+            p.boards[0].components[at].footprint.items.pop();
+        });
+        assert!(told(&s).is_empty(), "{k}: {}", told(&s));
+        assert_eq!(text.matches(&uid(208)).count(), 1, "only one R2 loses its pad {k}");
+        let footprints: Vec<String> = Doc::parse(&text).unwrap().root().find_all("footprint").filter(|f| f.value("uuid").as_deref() == Some(&*uid(200))).map(|f| f.raw().to_string()).collect();
+        assert_eq!(footprints.len(), 2, "{k}");
+        assert_eq!(footprints.iter().filter(|f| f.contains(&uid(208))).count(), 1, "{k}: both R2 would lose their pad");
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100] {
+            assert_eq!(object(&text, n), object(&two, n), "object {n} survives editing R2 {k}");
+        }
+    }
+    for k in 0..2 {
+        let (s, text) = save(&two, &|p| {
+            let at = second(p, k);
+            p.boards[0].components.remove(at);
+        });
+        assert!(told(&s).is_empty(), "{k}: {}", told(&s));
+        let footprints: Vec<String> = Doc::parse(&text).unwrap().root().find_all("footprint").filter(|f| f.value("uuid").as_deref() == Some(&*uid(200))).map(|f| f.raw().to_string()).collect();
+        assert_eq!(footprints.len(), 1, "{k}");
+        let left = if k == 0 { "(at 125 110 90)" } else { "(at 120 110 90)" };
+        assert!(footprints[0].contains(left), "{k}: {left}");
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100] {
+            assert_eq!(object(&text, n), object(&two, n), "object {n} survives deleting R2 {k}");
+        }
+    }
+}
+
+/// One of two objects that share a UUID and have different shapes is edited by its shape; the bytes
+/// of the other objects stay, and saving the reopened file again writes the same text. Objects of
+/// one shape cannot be told apart and are left as they were.
+#[test]
+fn shared_id_with_distinct_shapes_edits_one_and_reopens() {
+    let read = small::board();
+    let track = object(&read, 6);
+    let copy = track.replace("(start 110.9125 105)", "(start 110.9125 115)").replace("(end 114 105)", "(end 114 115)");
+    assert_ne!(copy, track);
+    let two = read.replacen(&track, &format!("{track}\n\t{copy}"), 1);
+    let dir = temp_dir("shared-shape");
+    let from = small::project(&dir);
+    let pcb = from.with_extension("kicad_pcb");
+    std::fs::write(&pcb, &two).unwrap();
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
+    let target = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, 6)).nth(1).unwrap().0;
+    if let Kind::Track { width, .. } = &mut p.boards[0].items[target].kind {
+        *width = 400_000;
+    }
+    let to = dir.join("out");
+    let s = save_into(&p, &from, &i.read, &to).unwrap();
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), two, "the source was written");
+    let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
+    opens(&dir, &to.join("small.kicad_pcb"));
+    let segments = |text: &str| Doc::parse(text).unwrap().root().find_all("segment").filter(|n| n.value("uuid").as_deref() == Some(&*uid(6))).map(|n| n.raw().to_string()).collect::<Vec<_>>();
+    let before = segments(&two);
+    let after = segments(&text);
+    assert_eq!((before.len(), after.len()), (2, 2));
+    assert_eq!(after[0], before[0], "the other object with that id keeps its bytes");
+    assert!(after[1].contains("(width 0.4)"), "the edited object is written: {}", after[1]);
+    assert!(after[1].contains("115"));
+    assert_eq!(text, two.replacen(&before[1], &after[1], 1), "only the edited object's bytes changed");
+    let again = import_project(&to.join("small.kicad_pro")).unwrap();
+    let to2 = dir.join("again");
+    let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap(), text, "a second save writes the same bytes");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let dir = temp_dir("shared-shape-ambiguous");
+    let from = small::project(&dir);
+    let pcb = from.with_extension("kicad_pcb");
+    let same = read.replacen(&track, &format!("{track}\n\t{track}"), 1);
+    std::fs::write(&pcb, &same).unwrap();
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
+    let target = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, 6)).nth(1).unwrap().0;
+    if let Kind::Track { width, .. } = &mut p.boards[0].items[target].kind {
+        *width = 400_000;
+    }
+    let to = dir.join("out");
+    let s = save_into(&p, &from, &i.read, &to).unwrap();
+    assert!(told(&s).contains("track"), "{}", told(&s));
+    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), same);
+    assert_eq!(std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap(), same, "indistinguishable objects leave the file untouched");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// KiCad writes files with one id for more than one object, and a part can have an opening of its own
