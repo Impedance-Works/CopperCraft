@@ -480,9 +480,9 @@ fn a_tolerance_that_was_set_is_read() {
     assert_eq!(got, [127_000, 0]);
 }
 
-/// A target and tolerance changed here are metadata only: a single and a paired pattern keep
-/// their record, tracks and editable origin, the other pattern stays byte for byte, and no warning
-/// is raised.
+/// A tolerance and the steps changed here are metadata only: a single and a paired pattern keep
+/// their record, target, tracks and editable origin, the other pattern stays byte for byte, and no
+/// warning is raised.
 #[test]
 fn metadata_settings_changes_write_back_in_place_for_single_and_pair() {
     let setting_keys = ["MODE", "STYLE", "AMPLITUDE", "GAP", "MITTERRADIUSRATIO", "SINGLESIDE", "CLIPTOTARGETLENGTH", "TARGETLENGTH", "TARGETLENGTHMODE", "TOLERANCE", "AMPLITUDEINCREMENT", "GAPINCREMENT"];
@@ -496,10 +496,15 @@ fn metadata_settings_changes_write_back_in_place_for_single_and_pair() {
         let mut e = coppercraft_engine::session();
         e.project = p;
         let id = was.tunings[which].id.0;
-        let r = e.run("pcb.tuning.set", json!({"id": id, "target": "90mil", "tolerance": "5mil"})).unwrap();
+        let old = &was.tunings[which].settings;
+        let r = e.run("pcb.tuning.set", json!({"id": id, "tolerance": "5mil", "amplitude_step": "2mil", "space_step": "3mil"})).unwrap();
         assert_eq!(r["redrawn"], json!(false), "{name}: {r}");
         let want = e.project.boards[0].tunings[which].settings.clone();
-        assert_eq!((want.target, want.tolerance), (Some(90 * 25_400), 127_000), "{name}");
+        assert_eq!(want.target, old.target, "{name}");
+        assert_eq!((want.tolerance, want.amplitude_step, want.space_step), (127_000, 50_800, 76_200), "{name}");
+        assert_ne!(want.tolerance, old.tolerance, "{name}");
+        assert_ne!(want.amplitude_step, old.amplitude_step, "{name}");
+        assert_ne!(want.space_step, old.space_step, "{name}");
         let (d, report) = write(&e.project, &f);
         assert_eq!(left(&d), (s(["7", "8", "9"]), vec![8, SIG, PAIR], [3, 6]), "{name}");
         assert_eq!(report.changed.len(), 1, "{name}: {report:?}");
@@ -518,8 +523,10 @@ fn metadata_settings_changes_write_back_in_place_for_single_and_pair() {
         let (before, after) = (record_of(&source, union), record_of(&d, union));
         let unrelated = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| !setting_keys.contains(&k.as_str())).collect::<Vec<_>>();
         assert_eq!(unrelated(&after), unrelated(&before), "{name}");
-        assert_ne!(after.get("TARGETLENGTH"), before.get("TARGETLENGTH"), "{name}");
+        assert_eq!(after.get("TARGETLENGTH"), before.get("TARGETLENGTH"), "{name}");
         assert_ne!(after.get("TOLERANCE"), before.get("TOLERANCE"), "{name}");
+        assert_ne!(after.get("AMPLITUDEINCREMENT"), before.get("AMPLITUDEINCREMENT"), "{name}");
+        assert_ne!(after.get("GAPINCREMENT"), before.get("GAPINCREMENT"), "{name}");
         // Read back: both patterns are editable, with the same origin and copper as here.
         std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
         let (again, said) = read(&f);
@@ -534,9 +541,12 @@ fn metadata_settings_changes_write_back_in_place_for_single_and_pair() {
         let next = b.tunings[which].id.0;
         let mut e2 = coppercraft_engine::session();
         e2.project = again;
+        let before_copper = copper(&e2.project.boards[0]);
         let r = e2.run("pcb.tuning.set", json!({"id": next, "tolerance": "6mil"})).unwrap();
         assert_eq!(r["redrawn"], json!(false), "{name}: {r}");
-        assert_eq!(e2.project.boards[0].tunings[which].settings.tolerance, 152_400, "{name}");
+        let changed = &e2.project.boards[0].tunings[which].settings;
+        assert_eq!((changed.tolerance, changed.target), (152_400, want.target), "{name}");
+        assert_eq!(copper(&e2.project.boards[0]), before_copper, "{name}");
     }
 }
 

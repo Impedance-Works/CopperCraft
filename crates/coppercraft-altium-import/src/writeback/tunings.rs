@@ -225,6 +225,7 @@ fn put_settings(r: &mut PropRecord, s: &TuningSettings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_altium::pcb::Record;
 
     const SETTING_KEYS: [&str; 12] = ["MODE", "STYLE", "AMPLITUDE", "GAP", "MITTERRADIUSRATIO", "SINGLESIDE", "CLIPTOTARGETLENGTH", "TARGETLENGTH", "TARGETLENGTHMODE", "TOLERANCE", "AMPLITUDEINCREMENT", "GAPINCREMENT"];
 
