@@ -389,8 +389,9 @@ impl Shell {
     /// Keys the suggestion preview owns: Tab cycles viable runs, Enter applies the selected
     /// intra-pair suggestion, Esc dismisses the preview.
     pub(super) fn tune_suggest_key(&mut self, key: &str) -> bool {
-        match key {
-            "Tab" => {
+        let key = key.trim().to_ascii_uppercase();
+        match key.as_str() {
+            "TAB" => {
                 if self.tune_suggest_takes_tab() {
                     self.tune_suggest_cycle();
                     true
@@ -398,8 +399,8 @@ impl Shell {
                     false
                 }
             }
-            "Enter" => self.tune_suggest_apply_selected(),
-            "Esc" | "Escape" => self.tune_suggest_dismiss(),
+            "ENTER" => self.tune_suggest_apply_selected(),
+            "ESC" | "ESCAPE" => self.tune_suggest_dismiss(),
             _ => false,
         }
     }
@@ -989,15 +990,15 @@ mod tests {
 
         press(&ctx, &mut s, UiKey::Enter);
 
-        assert_eq!(s.session.edits, edits + 1, "Enter applies through Session::run");
-        assert_eq!(s.session.undo.len(), undo + 1, "applying is one undo step");
+        assert_eq!(s.session.edits, edits + 1, "Enter applies through Session::run: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), undo + 1, "applying is one undo step: {:?}", s.messages.last());
         let b = &s.session.project.boards[0];
-        assert_eq!(b.tunings.len(), 1, "Enter made an editable tuning pattern");
+        assert_eq!(b.tunings.len(), 1, "Enter made an editable tuning pattern: {:?}", s.messages.last());
         let after_len = coppercraft_drc::net_length(b, selected.net_id);
         let target = selected.target.expect("an intra suggestion has a target");
-        assert!(after_len > before_len, "the applied pattern adds length");
-        assert!((after_len - target).abs() <= mm(0.05), "the applied pattern reaches the suggestion target");
-        assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion");
+        assert!(after_len > before_len, "the applied pattern adds length: {after_len} vs {before_len}: {:?}", s.messages.last());
+        assert!((after_len - target).abs() <= mm(0.05), "the applied pattern reaches the suggestion target: {after_len} vs {target}: {:?}", s.messages.last());
+        assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion: {:?}", s.messages.last());
         assert!(s.messages.last().is_some_and(|m| m.contains("applied the suggestion")), "{:?}", s.messages.last());
         s.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.session.project, before, "one undo restores the board");
