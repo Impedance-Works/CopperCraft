@@ -4,7 +4,8 @@ use super::tuning_patterns::{MM, board, faults, joined, line, listed, pad, sessi
 use super::tuning_redraw::{At, bent, import, lane, near, set};
 use coppercraft_engine::Session;
 use coppercraft_model::Id;
-use coppercraft_model::pcb::Kind;
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb::{Board, Kind};
 use coppercraft_model::tuning::{Lane, ends};
 use serde_json::json;
 
@@ -180,5 +181,81 @@ fn a_tight_place_on_the_track_before_it_refuses_nothing() {
         let (len, _) = set(&mut s, id, json!({"target": "42mm"}));
         assert!(near(len, 42 * MM), "{bend}: {len}");
         assert_eq!(faults(&mut s).len(), was, "{bend}");
+    }
+}
+
+/// The side of each straight part of `lane` that its copper off the run is on.
+fn bump_sides(b: &Board, lane: &Lane) -> Vec<Vec<i8>> {
+    let part = |a: Point, e: Point, p: Point| {
+        let (dx, dy) = ((e.x - a.x) as f64, (e.y - a.y) as f64);
+        let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
+        let t = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
+        ((px - t * dx).hypot(py - t * dy), dx * py - dy * px)
+    };
+    let mut sides: Vec<Vec<i8>> = vec![vec![]; lane.base.len()];
+    for item in b.lane_items(lane) {
+        let points: Vec<Point> = match &item.kind {
+            Kind::Track { a, b, .. } => vec![*a, *b],
+            Kind::Arc { arc, .. } => arc.flatten(500),
+            _ => vec![],
+        };
+        for p in points {
+            let (k, (away, side)) = lane.base.iter().map(|s| part(s.a, s.b, p)).enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).unwrap();
+            if away > 50_000.0 {
+                sides[k].push(if side > 0.0 { 1 } else { -1 });
+            }
+        }
+    }
+    for s in &mut sides {
+        s.sort_unstable();
+        s.dedup();
+    }
+    sides
+}
+
+#[test]
+fn a_single_side_sawtooth_round_a_45_degree_bend_keeps_its_length_and_undoes() {
+    for (corners, has_arcs) in [("mitered_arcs", true), ("mitered_lines", false)] {
+        let mut s = session();
+        let run = [(0.0, 0.0), (10.0, 0.0), (20.0, 10.0)];
+        let l = lane(&mut s, "A", &run, &run);
+        let id = import(&mut s, vec![l], 29 * MM, 400_000);
+        let before = board(&s).clone();
+        let r = s.run("pcb.tuning.set", json!({
+            "id": id, "target": "29mm", "style": "sawtooth", "corners": corners, "miter": 40.0,
+            "single_side": true, "amplitude": "1.4mm", "space": "0.8mm",
+        })).unwrap_or_else(|e| panic!("{corners}: {e}"));
+        assert_eq!(r["redrawn"], json!(true), "{corners}: {r}");
+        let p = &r["pattern"];
+        assert_eq!((&p["style"], &p["corners"], &p["single_side"], &p["bends"]), (&json!("sawtooth"), &json!(corners), &json!(true), &json!([[10 * MM, 0]])), "{corners}: {r}");
+        let first = p["length"].as_i64().unwrap();
+        assert!(near(first, 29 * MM) && r["short"].as_i64().unwrap() < 1000, "{corners}: {r}");
+        joined(board(&s), id);
+        clean(&mut s);
+        let b = board(&s);
+        let t = &b.tunings[0];
+        assert_eq!(t.lanes[0].base.len(), 2, "{corners}");
+        assert_eq!(b.lane_items(&t.lanes[0]).any(|i| matches!(i.kind, Kind::Arc { .. })), has_arcs, "{corners}");
+        let sides = bump_sides(b, &t.lanes[0]);
+        assert!(sides.iter().all(|x| x.len() == 1), "{corners}: {sides:?}");
+
+        let drawn = board(&s).clone();
+        let items = drawn.items.clone();
+        let r = s.run("pcb.tuning.set", json!({"id": id, "miter": 10.0})).unwrap_or_else(|e| panic!("{corners} miter: {e}"));
+        assert_eq!(r["redrawn"], json!(true), "{corners}: {r}");
+        let second = r["pattern"]["length"].as_i64().unwrap();
+        assert!(near(second, first) && near(second, 29 * MM), "{corners}: {first} to {second}");
+        assert_eq!(board(&s).tunings[0].settings.miter, 10.0, "{corners}");
+        assert!(board(&s).items != items, "{corners}: cut corners did not change");
+        joined(board(&s), id);
+        clean(&mut s);
+        let b = board(&s);
+        let sides = bump_sides(b, &b.tunings[0].lanes[0]);
+        assert!(sides.iter().all(|x| x.len() == 1), "{corners}: {sides:?}");
+
+        assert!(s.undo().is_some(), "{corners}");
+        assert_eq!(*board(&s), drawn, "{corners}");
+        assert!(s.undo().is_some(), "{corners}");
+        assert_eq!(*board(&s), before, "{corners}");
     }
 }
