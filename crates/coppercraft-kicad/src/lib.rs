@@ -65,6 +65,8 @@ pub struct Files {
     /// For each board after the first, a project file of its own (KiCad has one board to a
     /// project, and keeps the net classes there) and its rules file when it needs one.
     pub board_projects: Vec<PathBuf>,
+    /// The `.ccset` files beside the boards' projects, holding settings KiCad has no place for.
+    pub settings: Vec<PathBuf>,
     /// Design rules with no KiCad equivalent, each with the reason. Not exported.
     pub unmapped_rules: Vec<String>,
     /// The `.kicad_wks` drawing sheet made from the first sheet's template.
@@ -79,6 +81,7 @@ impl Files {
         v.extend(self.rules.as_deref());
         v.extend(self.worksheet.as_deref());
         v.extend(self.board_projects.iter().map(PathBuf::as_path));
+        v.extend(self.settings.iter().map(PathBuf::as_path));
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
@@ -360,6 +363,18 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     board_rules(project, dir, &board_stems, &kicad_names, &mut files)?;
+
+    // What KiCad has no place for, such as a board's impedance profiles, goes in a `.ccset` beside each board's project.
+    for (bi, b) in project.boards.iter().enumerate() {
+        let source = dir.join(format!("{}.kicad_pro", board_stems[bi]));
+        let mut extra = save::Extra::default();
+        let _ = extra.take(b, &format!("{}.kicad_pcb", board_stems[bi]));
+        if let Some(text) = extra.text() {
+            let p = save::settings_of(&source);
+            write(&p, &text)?;
+            files.settings.push(p);
+        }
+    }
 
     // The sheet template as KiCad's drawing sheet (one per project: the first sheet's).
     let wks_name = format!("{stem}.kicad_wks");
