@@ -512,6 +512,32 @@ fn a_blocked_pair_says_what_is_in_the_way_and_changes_nothing() {
     assert!(!e.is_empty());
 }
 
+#[test]
+fn a_steered_pair_blocked_by_an_immovable_pad_refuses_and_lays_no_copper() {
+    let mut s = session();
+    part(&mut s, "W1", p(15.0, 10.0), (1.0, 19.3), &[("1", p(0.0, 0.0), "GND")]);
+    let before = s.project.clone();
+    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "mode": "shove"})).unwrap_err().to_string();
+    assert!(e.contains("could not reach U1") && e.contains("W1.1") && e.contains("\"via\" stop"), "{e}");
+    assert_eq!(s.project, before);
+    assert!(track_widths(&s).is_empty());
+}
+
+#[test]
+fn a_steered_pair_goes_around_an_immovable_pad_with_rule_gap_and_clearance() {
+    let mut s = session();
+    part(&mut s, "W1", p(15.0, 10.0), (1.0, 4.0), &[("1", p(0.0, 0.0), "GND")]);
+    let pad_at = |s: &Session| s.project.boards[0].components.iter().find(|c| c.designator == "W1").and_then(|c| c.footprint.items.iter().find_map(|i| if let Kind::Pad(pad) = &i.kind { Some(pad.at) } else { None })).unwrap();
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "mode": "shove"})).unwrap();
+    assert_eq!((&r["reached"], &r["finished"]), (&json!(true), &json!(true)), "{r}");
+    assert_eq!(r["gap"], mm(0.15), "{r}");
+    assert_eq!(r["width"], mm(0.254), "{r}");
+    assert_eq!(pad_at(&s), p(15.0, 10.0));
+    assert!(routed(&s, "D+") && routed(&s, "D-"));
+    assert!(track_widths(&s).iter().all(|w| *w == mm(0.254)));
+    assert_eq!(breaks(&s), Vec::<String>::new());
+}
+
 /// The pair as it would be with nothing in the way, sent as finished copper onto a board with a GND
 /// track across it. The command takes the way, not the copper: it routes by the rules or refuses.
 #[test]
