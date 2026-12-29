@@ -74,3 +74,129 @@ fn stitching_and_shielding_vias_keep_drc_clean_and_come_out_again() {
     assert!(e.contains("no net NOPE"), "{e}");
 }
 
+
+#[derive(Clone, Copy)]
+struct TeardropFixture {
+    east: coppercraft_model::Id,
+    north: coppercraft_model::Id,
+    via: coppercraft_model::Id,
+    copper: coppercraft_model::Id,
+    east_tear: coppercraft_model::Id,
+    north_tear: coppercraft_model::Id,
+}
+
+fn has(s: &Session, id: coppercraft_model::Id) -> bool {
+    s.project.boards[0].items.iter().any(|i| i.id == id)
+}
+
+fn teardrops(s: &Session) -> Vec<coppercraft_model::Id> {
+    s.project.boards[0].items.iter().filter_map(|i| match &i.kind {
+        coppercraft_model::pcb::Kind::Region { kind: coppercraft_model::pcb::RegionKind::Teardrop, .. } => Some(i.id),
+        _ => None,
+    }).collect()
+}
+
+fn tear_at(s: &Session, horizontal: bool) -> coppercraft_model::Id {
+    s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+        coppercraft_model::pcb::Kind::Region { kind: coppercraft_model::pcb::RegionKind::Teardrop, polygon, .. } => {
+            let b = polygon.bbox();
+            ((b.width() > b.height()) == horizontal).then_some(i.id)
+        }
+        _ => None,
+    }).unwrap_or_else(|| panic!("no {} teardrop", if horizontal { "horizontal" } else { "vertical" }))
+}
+
+fn track(s: &mut Session, to: &str) -> coppercraft_model::Id {
+    let points = if to == "east" { json!([["20mm", "20mm"], ["28mm", "20mm"]]) } else { json!([["20mm", "20mm"], ["20mm", "28mm"]]) };
+    let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": points, "width": "0.2mm", "net": "A"})).unwrap();
+    coppercraft_model::Id(r["ids"][0].as_u64().unwrap())
+}
+
+/// A via with an east track and a north track, each with its teardrop, and a plain copper region
+/// elsewhere on the same net.
+fn teardrop_fixture() -> (Session, TeardropFixture) {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let via = coppercraft_model::Id(s.run("pcb.place.via", json!({"board": 0, "at": ["20mm", "20mm"], "diameter": "1mm", "hole": "0.4mm", "net": "A"})).unwrap()["id"].as_u64().unwrap());
+    let east = track(&mut s, "east");
+    let north = track(&mut s, "north");
+    let copper = coppercraft_model::Id(s.run("pcb.place.region", json!({"board": 0, "kind": "copper", "layer": "top", "net": "A", "points": [["40mm", "40mm"], ["42mm", "40mm"], ["42mm", "42mm"]]})).unwrap()["id"].as_u64().unwrap());
+    let r = s.run("pcb.teardrops", json!({"board": 0})).unwrap();
+    assert_eq!(r["added"].as_u64(), Some(2), "{r:#}");
+    let (east_tear, north_tear) = (tear_at(&s, true), tear_at(&s, false));
+    assert_eq!(teardrops(&s).len(), 2);
+    (s, TeardropFixture { east, north, via, copper, east_tear, north_tear })
+}
+
+#[test]
+fn deleting_a_track_takes_only_its_teardrop_and_undo_redo_restores_it() {
+    let (mut s, f) = teardrop_fixture();
+    let all = teardrops(&s);
+    let r = s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": f.east.0}]})).unwrap();
+    assert_eq!(r["deleted"].as_u64(), Some(2), "{r:#}");
+    assert!(!has(&s, f.east) && !has(&s, f.east_tear));
+    assert!(has(&s, f.north) && has(&s, f.north_tear) && has(&s, f.via) && has(&s, f.copper));
+    assert_eq!(teardrops(&s), vec![f.north_tear]);
+    s.run("edit.undo", json!({})).unwrap();
+    assert!(has(&s, f.east) && has(&s, f.east_tear) && has(&s, f.north_tear));
+    assert_eq!(teardrops(&s), all);
+    s.run("edit.redo", json!({})).unwrap();
+    assert!(!has(&s, f.east) && !has(&s, f.east_tear));
+    assert!(has(&s, f.north) && has(&s, f.north_tear) && has(&s, f.copper));
+}
+
+#[test]
+fn bulk_deleting_tracks_removes_each_teardrop_and_deleting_the_via_removes_its_teardrops() {
+    let (mut s, f) = teardrop_fixture();
+    let r = s.run("edit.delete", json!({"items": [
+        {"in": "board", "board": 0, "id": f.east.0},
+        {"in": "board", "board": 0, "id": f.north.0},
+    ]})).unwrap();
+    assert_eq!(r["deleted"].as_u64(), Some(4), "{r:#}");
+    assert!(teardrops(&s).is_empty());
+    assert!(has(&s, f.via) && has(&s, f.copper));
+
+    let (mut s, f) = teardrop_fixture();
+    let r = s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": f.via.0}]})).unwrap();
+    assert_eq!(r["deleted"].as_u64(), Some(3), "{r:#}");
+    assert!(!has(&s, f.via) && teardrops(&s).is_empty());
+    assert!(has(&s, f.east) && has(&s, f.north) && has(&s, f.copper));
+}
+
+#[test]
+fn a_refused_delete_leaves_tracks_and_teardrops_untouched() {
+    let (mut s, f) = teardrop_fixture();
+    let before = s.project.clone();
+    let e = s.run("edit.delete", json!({"items": []})).unwrap_err().to_string();
+    assert!(e.contains("nothing selected"), "{e}");
+    assert_eq!(s.project, before);
+    let e = s.run("edit.delete", json!({"items": [
+        {"in": "board", "board": 0, "id": f.east.0},
+        {"in": "board", "board": 9, "id": 1},
+    ]})).unwrap_err().to_string();
+    assert!(e.contains("no board 9"), "{e}");
+    assert_eq!(s.project, before);
+    assert!(has(&s, f.east) && has(&s, f.east_tear) && has(&s, f.north_tear));
+}
+
+#[test]
+fn a_deleted_track_and_its_teardrop_stay_gone_after_save_and_reopen() {
+    let (mut s, f) = teardrop_fixture();
+    let dir = std::env::temp_dir().join(format!("coppercraft-teardrop-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tears.ccprj");
+    s.run("project.save", json!({"path": &file})).unwrap();
+    let mut open = coppercraft_engine::session();
+    open.run("project.open", json!({"path": &file})).unwrap();
+    assert_eq!(teardrops(&open).len(), 2);
+    open.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": f.east.0}]})).unwrap();
+    assert!(!has(&open, f.east) && !has(&open, f.east_tear));
+    assert!(has(&open, f.north) && has(&open, f.north_tear) && has(&open, f.copper));
+    open.run("project.save", json!({"path": &file, "overwrite": true})).unwrap();
+    let mut again = coppercraft_engine::session();
+    again.run("project.open", json!({"path": &file})).unwrap();
+    assert!(!has(&again, f.east) && !has(&again, f.east_tear));
+    assert!(has(&again, f.north) && has(&again, f.north_tear) && has(&again, f.copper));
+    assert_eq!(teardrops(&again), vec![f.north_tear]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

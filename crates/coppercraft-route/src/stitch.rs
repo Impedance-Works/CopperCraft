@@ -435,6 +435,73 @@ pub fn shield(board: &Board, net: NetId, nets: &[NetId], pitch: Coord, via: ViaS
     place_vias(board, net, via, None, pts.into_iter(), (pitch as f64 * 0.6) as Coord)
 }
 
+/// How far a teardrop's tail may be off the track's line or length, in nanometres.
+const TAIL_OFF: f64 = 8.0;
+
+/// The tracks, and the pads or vias under their ends, that `t` is a teardrop for.
+fn tear_owners(t: &pcb::Item, board: &Board, spots: &[Spot], w: &World) -> Vec<(Id, Id)> {
+    let (pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Teardrop }, Some(net)) = (&t.kind, t.net) else { return vec![] };
+    let Some(l) = w.layer_pos(*layer) else { return vec![] };
+    let mut out = vec![];
+    for i in &board.items {
+        let (pcb::Kind::Track { layer: tl, a, b, width }, Some(n)) = (&i.kind, i.net) else { continue };
+        if n != net || w.layer_pos(*tl) != Some(l) {
+            continue;
+        }
+        for (e, q) in [(*a, *b), (*b, *a)] {
+            let Some(s) = spots.iter().find(|s| s.net == net && s.layers.contains(&l) && s.contains(e)) else { continue };
+            if at_tail(polygon, e, q, *width) {
+                out.push((i.id, s.owner));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `polygon` has the tail `drop_shape` makes for a track of `width` leaving `e` towards `q`:
+/// the farthest hull edge is `width` across, square to the track and centred on its line, no
+/// further along it than `q`.
+fn at_tail(polygon: &Polygon, e: Point, q: Point, width: Coord) -> bool {
+    let (dx, dy) = ((q.x - e.x) as f64, (q.y - e.y) as f64);
+    let len = dx.hypot(dy);
+    if len < 1.0 || width <= 0 {
+        return false;
+    }
+    let u = (dx / len, dy / len);
+    let ring = &polygon.outline;
+    if ring.len() < 3 {
+        return false;
+    }
+    let local: Vec<(f64, f64)> = ring.iter().map(|&p| {
+        let (x, y) = ((p.x - e.x) as f64, (p.y - e.y) as f64);
+        (x * u.0 + y * u.1, x * u.1 - y * u.0)
+    }).collect();
+    let far = local.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    if far > len + TAIL_OFF {
+        return false;
+    }
+    let half = width as f64 / 2.0;
+    let tail = |p: (f64, f64), side: f64| (p.0 - far).abs() <= TAIL_OFF && (p.1 - side).abs() <= TAIL_OFF;
+    local.iter().zip(local.iter().cycle().skip(1)).any(|(a, b)| tail(*a, half) && tail(*b, -half) || tail(*a, -half) && tail(*b, half))
+}
+
+/// The teardrops in `board` whose track end or pad/via `gone` removes. A teardrop goes only when
+/// every track and pad or via it sits on is in `gone`: one a surviving track still owns stays.
+pub fn teardrops_gone(board: &Board, gone: &HashSet<Id>) -> Vec<Id> {
+    let any = board.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Region { kind: pcb::RegionKind::Teardrop, .. }));
+    let affects = board.items.iter().any(|i| gone.contains(&i.id) && matches!(&i.kind, pcb::Kind::Track { .. } | pcb::Kind::Via(_) | pcb::Kind::Pad(_)))
+        || board.components.iter().any(|c| gone.contains(&c.id));
+    if !any || !affects {
+        return vec![];
+    }
+    let w = World::new(board);
+    let spots = spots(board, &w);
+    board.items.iter().filter(|t| matches!(&t.kind, pcb::Kind::Region { kind: pcb::RegionKind::Teardrop, .. }) && {
+        let owners = tear_owners(t, board, &spots, &w);
+        !owners.is_empty() && owners.iter().all(|(track, anchor)| gone.contains(track) || gone.contains(anchor))
+    }).map(|t| t.id).collect()
+}
+
 /// Vias of `net` (or any net) that only join pours: the ones stitching and shielding place. A via
 /// that a track or arc ends on or passes over on its own net, or that sits in a pad of its net
 /// (thermal vias), is not one.

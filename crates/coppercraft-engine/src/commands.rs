@@ -570,6 +570,7 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
     run: |s, v| {
         let items = targets(s, params("edit.delete", v)?)?;
         let mut n = 0;
+        let mut boards: std::collections::BTreeMap<usize, Vec<u64>> = std::collections::BTreeMap::new();
         for sel in &items {
             match *sel {
                 Sel::Sheet { sheet, id } => {
@@ -578,19 +579,22 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
                     sh.items.retain(|i| i.id != Id(id));
                     n += before - sh.items.len();
                 }
-                Sel::Board { board, id } => {
-                    let b = board_mut(s, board)?;
-                    let before = b.items.len() + b.components.len() + b.arrays.len();
-                    b.items.retain(|i| i.id != Id(id));
-                    b.components.retain(|c| c.id != Id(id));
-                    b.arrays.retain(|a| a.id != Id(id));
-                    n += before - b.items.len() - b.components.len() - b.arrays.len();
-                }
+                Sel::Board { board, id } => boards.entry(board).or_default().push(id),
                 Sel::Part { board, id, item } => {
                     let (c, i) = part_item(s, board, id, item)?;
                     return Err(owned(c, &i.kind));
                 }
             }
+        }
+        for (board, ids) in boards {
+            let b = board_mut(s, board)?;
+            let gone: std::collections::HashSet<Id> = ids.into_iter().map(Id).collect();
+            let drops: std::collections::HashSet<Id> = coppercraft_route::teardrops_gone(b, &gone).into_iter().collect();
+            let before = b.items.len() + b.components.len() + b.arrays.len();
+            b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
+            b.components.retain(|c| !gone.contains(&c.id));
+            b.arrays.retain(|a| !gone.contains(&a.id));
+            n += before - b.items.len() - b.components.len() - b.arrays.len();
         }
         s.selection.retain(|x| !items.contains(x));
         Ok(json!({"deleted": n}))
