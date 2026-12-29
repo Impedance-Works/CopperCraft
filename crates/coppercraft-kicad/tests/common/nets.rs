@@ -6,7 +6,7 @@ use coppercraft_connect::channels;
 use coppercraft_model::Project;
 use coppercraft_model::contact::{CONTACT_REACH, ROUNDING, entry_point, port_ends};
 use coppercraft_model::geom::{Point, distance_to_segment};
-use coppercraft_model::sch::{Kind, PortIo, Sheet};
+use coppercraft_model::sch::{Kind, PinType, PortIo, Sheet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -283,6 +283,80 @@ impl fmt::Display for SplitCauses {
     }
 }
 
+/// Counts of the source labels and exporter mappings in split singleton groups, with no names.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SplitLabels {
+    pub groups: usize,
+    pub net_label: usize,
+    pub port: usize,
+    pub off_sheet_port: usize,
+    pub power_port: usize,
+    pub sheet_entry: usize,
+    pub same_sheet: usize,
+    pub cross_sheet: usize,
+    pub hidden_pins: usize,
+    pub power: usize,
+    pub mapped_local_label: usize,
+    pub mapped_global_label: usize,
+    pub mapped_hierarchical_label: usize,
+    pub mapped_power_symbol: usize,
+    pub mapped_local_power: usize,
+    pub mapped_sheet_pin: usize,
+    pub mapped_hidden_pin: usize,
+    pub unmapped: usize,
+}
+
+impl fmt::Display for SplitLabels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "split labels: {} groups (source net label {}, port {}, off-sheet port {}, power port {}, sheet entry {}; same sheet {}, cross sheet {}; hidden pins {}, power {}; mapping local label {}, global label {}, hierarchical label {}, power symbol {}, local power {}, sheet pin {}, hidden pin {}, none {})",
+            self.groups,
+            self.net_label,
+            self.port,
+            self.off_sheet_port,
+            self.power_port,
+            self.sheet_entry,
+            self.same_sheet,
+            self.cross_sheet,
+            self.hidden_pins,
+            self.power,
+            self.mapped_local_label,
+            self.mapped_global_label,
+            self.mapped_hierarchical_label,
+            self.mapped_power_symbol,
+            self.mapped_local_power,
+            self.mapped_sheet_pin,
+            self.mapped_hidden_pin,
+            self.unmapped
+        )
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct NetSource {
+    net_label: bool,
+    port: bool,
+    off_sheet_port: bool,
+    power_port: bool,
+    sheet_entry: bool,
+    hidden_pin: bool,
+    hidden_power: bool,
+    label_sheets: BTreeSet<usize>,
+    sheets: BTreeSet<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SplitMapping {
+    LocalLabel,
+    GlobalLabel,
+    HierarchicalLabel,
+    PowerSymbol,
+    LocalPower,
+    SheetPin,
+    HiddenPin,
+}
+
 fn pin_nets(map: &BTreeMap<String, Pins>) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for (name, pins) in map {
@@ -463,9 +537,7 @@ fn near_contact(geometry: &NetGeometry) -> bool {
     false
 }
 
-/// Classify the connected groups of `ours` that are absent from `kicad` and split into singletons
-/// there, with no missing pins, by what joins them here.
-pub fn split_causes(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> SplitCauses {
+fn split_singletons(ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> Vec<Pins> {
     let ours_groups = connected(ours);
     let kicad_groups = connected(kicad);
     let kicad_pins: BTreeSet<(String, String)> = kicad.values().flatten().filter(|p| !p.0.starts_with('#')).cloned().collect();
@@ -476,7 +548,7 @@ pub fn split_causes(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BT
             kicad_net.entry(p.clone()).or_default().insert(i);
         }
     }
-    let split: Vec<Pins> = ours_groups
+    ours_groups
         .difference(&kicad_groups)
         .filter(|group| {
             group.iter().all(|p| kicad_pins.contains(p)) && {
@@ -485,7 +557,166 @@ pub fn split_causes(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BT
             }
         })
         .cloned()
-        .collect();
+        .collect()
+}
+
+/// Classify the split singleton groups by their source label types, sheet span, hidden pins,
+/// power and the KiCad exporter mapping, with counts only.
+pub fn split_labels(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> SplitLabels {
+    let split = split_singletons(ours, kicad);
+    let mut out = SplitLabels { groups: split.len(), ..Default::default() };
+    if split.is_empty() {
+        return out;
+    }
+    let design = channels::expand(project);
+    let base = coppercraft_connect::netlist_of(&design);
+    let our_pins = pin_nets(ours);
+    let base_pins = netlist_pins(&base);
+    let scope = coppercraft_connect::effective_scope(&*design.project);
+    let mut sources: BTreeMap<String, NetSource> = BTreeMap::new();
+    let mut pin_sheets: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+    for (si, sheet) in design.project.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            match &item.kind {
+                Kind::NetLabel(_) => {
+                    if let Some(net) = base.items.get(&(si, item.id)) {
+                        let source = sources.entry(net.clone()).or_default();
+                        source.net_label = true;
+                        source.label_sheets.insert(si);
+                        source.sheets.insert(si);
+                    }
+                }
+                Kind::Port(p) => {
+                    if let Some(net) = base.items.get(&(si, item.id)) {
+                        let source = sources.entry(net.clone()).or_default();
+                        if p.io == PortIo::OffSheet {
+                            source.off_sheet_port = true;
+                        } else {
+                            source.port = true;
+                        }
+                        source.sheets.insert(si);
+                    }
+                }
+                Kind::PowerPort(_) => {
+                    if let Some(net) = base.items.get(&(si, item.id)) {
+                        let source = sources.entry(net.clone()).or_default();
+                        source.power_port = true;
+                        source.sheets.insert(si);
+                    }
+                }
+                Kind::SheetSymbol(ss) => {
+                    for (k, _) in ss.entries.iter().enumerate() {
+                        if let Some((_, Some(net))) = base.entries.get(&(si, item.id, k)) {
+                            let source = sources.entry(net.clone()).or_default();
+                            source.sheet_entry = true;
+                            source.sheets.insert(si);
+                        }
+                    }
+                }
+                Kind::Component(c) => {
+                    for pin in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+                        let key = (c.designator.clone(), pin.number.clone());
+                        let Some(net) = base_pins.get(&key) else { continue };
+                        pin_sheets.entry(key).or_default().insert(si);
+                        if pin.hidden {
+                            let source = sources.entry(net.clone()).or_default();
+                            source.hidden_pin = true;
+                            if pin.electrical == PinType::Power || pin.hidden_net.is_some() {
+                                source.hidden_power = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for group in &split {
+        let Some(net) = group.iter().find_map(|p| our_pins.get(p)).cloned() else {
+            out.unmapped += 1;
+            continue;
+        };
+        let source = sources.get(&net).cloned().unwrap_or_default();
+        let mut sheets = source.sheets.clone();
+        for p in group {
+            if let Some(on) = pin_sheets.get(p) {
+                sheets.extend(on);
+            }
+        }
+        if sheets.len() > 1 {
+            out.cross_sheet += 1;
+        } else {
+            out.same_sheet += 1;
+        }
+        if source.net_label {
+            out.net_label += 1;
+        }
+        if source.port {
+            out.port += 1;
+        }
+        if source.off_sheet_port {
+            out.off_sheet_port += 1;
+        }
+        if source.power_port {
+            out.power_port += 1;
+        }
+        if source.sheet_entry {
+            out.sheet_entry += 1;
+        }
+        if source.hidden_pin {
+            out.hidden_pins += 1;
+        }
+        if source.power_port || source.hidden_power {
+            out.power += 1;
+        }
+        let mut mappings = BTreeSet::new();
+        if source.net_label {
+            let global = scope == coppercraft_connect::NetScope::Global;
+            let one_sheet = source.label_sheets.len() == 1;
+            let once = source.label_sheets.iter().next().is_some_and(|&si| {
+                let drawn = design.instances.get(si).map_or(si, |i| i.sheet);
+                design.uses(drawn).count() == 1
+            });
+            mappings.insert(if global && !(one_sheet && once) { SplitMapping::GlobalLabel } else { SplitMapping::LocalLabel });
+        }
+        if source.port {
+            let global = matches!(scope, coppercraft_connect::NetScope::Global | coppercraft_connect::NetScope::Flat);
+            mappings.insert(if global { SplitMapping::GlobalLabel } else { SplitMapping::HierarchicalLabel });
+        }
+        if source.off_sheet_port {
+            mappings.insert(SplitMapping::GlobalLabel);
+        }
+        if source.power_port {
+            mappings.insert(if scope == coppercraft_connect::NetScope::StrictHierarchical { SplitMapping::LocalPower } else { SplitMapping::PowerSymbol });
+        }
+        if source.sheet_entry {
+            mappings.insert(SplitMapping::SheetPin);
+        }
+        if source.hidden_pin {
+            mappings.insert(SplitMapping::HiddenPin);
+        }
+        if mappings.is_empty() {
+            out.unmapped += 1;
+        }
+        for mapping in mappings {
+            match mapping {
+                SplitMapping::LocalLabel => out.mapped_local_label += 1,
+                SplitMapping::GlobalLabel => out.mapped_global_label += 1,
+                SplitMapping::HierarchicalLabel => out.mapped_hierarchical_label += 1,
+                SplitMapping::PowerSymbol => out.mapped_power_symbol += 1,
+                SplitMapping::LocalPower => out.mapped_local_power += 1,
+                SplitMapping::SheetPin => out.mapped_sheet_pin += 1,
+                SplitMapping::HiddenPin => out.mapped_hidden_pin += 1,
+            }
+        }
+    }
+    out
+}
+
+/// Classify the connected groups of `ours` that are absent from `kicad` and split into singletons
+/// there, with no missing pins, by what joins them here.
+pub fn split_causes(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> SplitCauses {
+    let split = split_singletons(ours, kicad);
     let mut out = SplitCauses { groups: split.len(), ..Default::default() };
     if split.is_empty() {
         return out;
@@ -677,7 +908,7 @@ pub fn signals(project: &Project) -> DesignSignals {
 #[cfg(test)]
 mod gap_tests {
     use super::*;
-    use coppercraft_model::Id;
+    use coppercraft_model::{Id, Param};
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::sch::{Component, Item, Label, Pin, PinType, Sheet, SheetSymbol, Symbol};
 
@@ -992,5 +1223,107 @@ mod gap_tests {
         ]));
         let s = split_causes(&marked, &our_nets(&marked), &kicad);
         assert_eq!((s.groups, s.no_connect, s.other), (1, 1, 0), "{s}");
+    }
+
+    #[test]
+    fn split_labels_classifies_source_kinds_sheets_hidden_power_and_mapping() {
+        let port = |id: u64, at: Point, name: &str, io: PortIo| {
+            (id, Kind::Port(coppercraft_model::sch::Port { at, name: name.into(), io, width: mm(10.0), height: mm(2.0), vertical: false, ..Default::default() }))
+        };
+        let label = |id: u64, at: Point, text: &str| {
+            (id, Kind::NetLabel(Label { at, text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }))
+        };
+        let power = |id: u64, at: Point, net: &str| {
+            (id, Kind::PowerPort(coppercraft_model::sch::PowerPort { at, net: net.into(), style: coppercraft_model::sch::PowerStyle::Bar, angle: 90.0, show_net: true, ..Default::default() }))
+        };
+        let hidden = |number: &str, name: &str, at: Point, electrical: PinType| Pin { name: name.into(), hidden: true, electrical, ..split_pin(number, at, false) };
+        let wire = |id: u64, a: Point, b: Point| (id, Kind::Wire { points: vec![a, b], style: Default::default() });
+
+        let mut top_a = split_sheet(vec![
+            (1, Kind::SheetSymbol(SheetSymbol { at: pt(mm(150.0), mm(110.0)), size: pt(mm(30.0), mm(20.0)), name: "ChildQ".into(), file: "ChildQ.SchDoc".into(), ..Default::default() })),
+            split_part(2, "QZ1", vec![split_pin("1", pt(0, 0), false)]),
+            port(3, pt(mm(20.0), 0), "PAQ", PortIo::Bidirectional),
+            wire(4, pt(0, 0), pt(mm(20.0), 0)),
+            split_part(5, "QZ2", vec![split_pin("1", pt(0, mm(10.0)), false)]),
+            port(6, pt(mm(20.0), mm(10.0)), "OBQ", PortIo::OffSheet),
+            wire(7, pt(0, mm(10.0)), pt(mm(20.0), mm(10.0))),
+            split_part(8, "QZ3", vec![split_pin("1", pt(0, mm(20.0)), false)]),
+            wire(9, pt(0, mm(20.0)), pt(mm(20.0), mm(20.0))),
+            power(10, pt(mm(20.0), mm(20.0)), "PCQ"),
+            split_part(11, "QZ4", vec![split_pin("1", pt(0, mm(30.0)), false)]),
+            wire(12, pt(0, mm(30.0)), pt(mm(20.0), mm(30.0))),
+            label(13, pt(mm(20.0), mm(30.0)), "PDQ"),
+            split_part(14, "QZ5", vec![split_pin("1", pt(0, mm(40.0)), false)]),
+            wire(15, pt(0, mm(40.0)), pt(mm(20.0), mm(40.0))),
+            label(16, pt(mm(20.0), mm(40.0)), "PDQ"),
+            split_part(17, "QZ6", vec![hidden("1", "PEQ", pt(0, mm(50.0)), PinType::Passive)]),
+        ]);
+        top_a.name = "TopQ".into();
+        top_a.file = "TopQ.SchDoc".into();
+        let mut child_a = split_sheet(vec![
+            split_part(21, "QZ8", vec![split_pin("1", pt(0, 0), false)]),
+            port(22, pt(mm(20.0), 0), "PAQ", PortIo::Bidirectional),
+            wire(23, pt(0, 0), pt(mm(20.0), 0)),
+            split_part(24, "QZ9", vec![split_pin("1", pt(0, mm(10.0)), false)]),
+            port(25, pt(mm(20.0), mm(10.0)), "OBQ", PortIo::OffSheet),
+            wire(26, pt(0, mm(10.0)), pt(mm(20.0), mm(10.0))),
+            split_part(27, "QZ10", vec![split_pin("1", pt(0, mm(20.0)), false)]),
+            wire(28, pt(0, mm(20.0)), pt(mm(20.0), mm(20.0))),
+            power(29, pt(mm(20.0), mm(20.0)), "PCQ"),
+            split_part(30, "QZ7", vec![hidden("1", "PEQ", pt(0, mm(50.0)), PinType::Passive)]),
+        ]);
+        child_a.name = "ChildQ".into();
+        child_a.file = "ChildQ.SchDoc".into();
+        let mut a = Project::new("fixture");
+        a.sheets.push(top_a);
+        a.sheets.push(child_a);
+        let kicad_a = singleton_kicad(&[
+            ("QZ1", "1"), ("QZ8", "1"),
+            ("QZ2", "1"), ("QZ9", "1"),
+            ("QZ3", "1"), ("QZ10", "1"),
+            ("QZ4", "1"), ("QZ5", "1"),
+            ("QZ6", "1"), ("QZ7", "1"),
+        ]);
+        let labels_a = split_labels(&a, &our_nets(&a), &kicad_a);
+        assert_eq!(labels_a.groups, 5, "{labels_a}");
+        assert_eq!(
+            labels_a.to_string(),
+            "split labels: 5 groups (source net label 1, port 1, off-sheet port 1, power port 1, sheet entry 0; same sheet 1, cross sheet 4; hidden pins 1, power 1; mapping local label 1, global label 2, hierarchical label 0, power symbol 1, local power 0, sheet pin 0, hidden pin 1, none 0)"
+        );
+
+        let mut top_b = split_sheet(vec![
+            (1, Kind::SheetSymbol(SheetSymbol { at: pt(mm(150.0), mm(110.0)), size: pt(mm(30.0), mm(20.0)), name: "ChildR".into(), file: "ChildR.SchDoc".into(), entries: vec![coppercraft_model::sch::SheetEntry { name: "SIGQ".into(), side: coppercraft_model::sch::Side::Left, offset: mm(10.0), io: PortIo::Bidirectional, ..Default::default() }], ..Default::default() })),
+            split_part(2, "TQ1", vec![split_pin("1", pt(mm(105.08), mm(100.0)), false)]),
+            wire(3, pt(mm(105.08), mm(100.0)), pt(mm(160.0), mm(100.0))),
+            split_part(4, "TQ2", vec![split_pin("1", pt(0, mm(40.0)), false)]),
+            split_part(5, "TQ3", vec![split_pin("1", pt(mm(10.0), mm(40.0)), false)]),
+            wire(6, pt(0, mm(40.0)), pt(mm(10.0), mm(40.0))),
+            power(7, pt(mm(5.0), mm(40.0)), "PWRQ"),
+        ]);
+        top_b.name = "TopR".into();
+        top_b.file = "TopR.SchDoc".into();
+        let mut child_b = split_sheet(vec![
+            split_part(21, "CQ1", vec![split_pin("1", pt(mm(80.0), mm(100.0)), false)]),
+            port(22, pt(mm(60.0), mm(100.0)), "SIGQ", PortIo::Bidirectional),
+            wire(23, pt(mm(70.0), mm(100.0)), pt(mm(80.0), mm(100.0))),
+        ]);
+        child_b.name = "ChildR".into();
+        child_b.file = "ChildR.SchDoc".into();
+        let mut b = Project::new("fixture");
+        b.sheets.push(top_b);
+        b.sheets.push(child_b);
+        b.params.push(Param { name: coppercraft_connect::SCOPE_PARAM.into(), value: "Strict Hierarchical".into() });
+        let kicad_b = singleton_kicad(&[("TQ1", "1"), ("CQ1", "1"), ("TQ2", "1"), ("TQ3", "1")]);
+        let labels_b = split_labels(&b, &our_nets(&b), &kicad_b);
+        assert_eq!(labels_b.groups, 2, "{labels_b}");
+        assert_eq!(
+            labels_b.to_string(),
+            "split labels: 2 groups (source net label 0, port 1, off-sheet port 0, power port 1, sheet entry 1; same sheet 1, cross sheet 1; hidden pins 0, power 1; mapping local label 0, global label 0, hierarchical label 1, power symbol 0, local power 1, sheet pin 1, hidden pin 0, none 0)"
+        );
+        for text in [&labels_a.to_string(), &labels_b.to_string()] {
+            for name in ["QZ", "TQ", "CQ", "PAQ", "OBQ", "PCQ", "PDQ", "PEQ", "SIGQ", "PWRQ", "TopQ", "ChildQ", "TopR", "ChildR"] {
+                assert!(!text.contains(name), "{name} leaked in {text}");
+            }
+        }
     }
 }
