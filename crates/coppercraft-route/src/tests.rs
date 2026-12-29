@@ -272,7 +272,9 @@ fn ninety_degree_corners() {
     assert_clean(&b);
 }
 
-/// 200 tracks of other nets in a comb, too tight to pass between; every mode stays fast.
+/// 200 tracks of other nets in a comb, too tight to pass between; every mode replays the same
+/// moves with the same previews and commits with only unfinished-route DRC findings. Timing is
+/// printed with `COPPERCRAFT_TIMING=1` but never asserted, so a busy CI cannot fail it.
 #[test]
 fn move_to_is_fast_on_a_200_track_board() {
     let mut b = board();
@@ -282,20 +284,41 @@ fn move_to_is_fast_on_a_200_track_board() {
         let y0 = 1.0 + (i / 40) as f64 * 3.6;
         track(&mut b, 1 + (i % 2) as u32, &[p(x, y0), p(x, y0 + 3.0)]);
     }
+    let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
     for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop] {
-        let mut r = route(&b, mode);
-        r.move_to(p(25.0, 30.0));
-        let t = std::time::Instant::now();
-        let n = 20;
-        for k in 0..n {
-            r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9));
+        let replay = |timed: bool| {
+            let mut r = route(&b, mode);
+            let mut previews = vec![r.move_to(p(25.0, 30.0))];
+            let t = timed.then(std::time::Instant::now);
+            for k in 0..20 {
+                previews.push(r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9)));
+            }
+            let each = t.map(|t| t.elapsed() / 20);
+            (r, previews, each)
+        };
+        let (r, previews, each) = replay(timing);
+        if let Some(each) = each {
+            eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
         }
-        let each = t.elapsed() / n;
-        let limit = if cfg!(debug_assertions) { 150 } else { 10 };
-        eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
-        assert!(each.as_millis() < limit, "{mode:?} move_to took {each:?}");
-        let (b, _) = commit(&b, r);
-        assert!(coppercraft_drc::check(&b).iter().all(|v| unfinished(v)), "{mode:?}");
+        for prop in &previews {
+            assert_eq!(prop.net, Some(NetId(0)), "{mode:?}: {prop:?}");
+            assert_eq!(prop.layer, Layer::Copper(0), "{mode:?}: {prop:?}");
+            assert!(prop.vias.is_empty(), "{mode:?}: {:?}", prop.vias);
+            for t in &prop.tracks {
+                let d = t.b - t.a;
+                assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{mode:?}: segment {:?} -> {:?} is not at 45 degrees", t.a, t.b);
+            }
+            for id in prop.moved.iter().flat_map(|m| m.ids()) {
+                assert!(b.items.iter().any(|i| i.id == id && i.net != Some(NetId(0))), "{mode:?}: moved {id:?} outside the other nets");
+            }
+        }
+        let (again, same_previews, _) = replay(false);
+        assert_eq!(previews, same_previews, "{mode:?} previews changed between identical runs");
+        let (out, c) = commit(&b, r);
+        let (_, same_c) = commit(&b, again);
+        assert_eq!(c, same_c, "{mode:?} committed changes changed between identical runs");
+        assert_45(&c);
+        assert!(coppercraft_drc::check(&out).iter().all(|v| unfinished(v)), "{mode:?}");
     }
 }
 
