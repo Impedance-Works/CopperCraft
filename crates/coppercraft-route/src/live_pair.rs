@@ -232,6 +232,8 @@ pub struct InteractivePair {
     pub(crate) grace: Cell<(u8, usize)>,
     /// What is left of [`crate::pair_steer::PRESS`] for this layer change.
     pub(crate) press: usize,
+    /// The flag that tells finding its own way to stop.
+    pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl InteractivePair {
@@ -277,6 +279,11 @@ impl InteractivePair {
         Ok(p)
     }
 
+    /// Have finding its own way stop when `flag` is set.
+    pub fn stop_when(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.stop = Some(flag);
+    }
+
     fn on(board: &Board, mut r: InteractiveRoute, pair: Pair, ends: [Point; 2], layer: usize, opts: SteerOptions) -> InteractivePair {
         let n = r.ix.world.layers.len();
         let infos = |net: NetId| -> Vec<Info> { (0..n).map(|l| r.ix.world.info(board, ObjectKind::Track, Some(net), Some(l), None)).collect() };
@@ -289,7 +296,7 @@ impl InteractivePair {
         let own_items = board.items.iter().enumerate().filter(|(_, it)| mine(it)).map(|(i, _)| i).collect();
         let before = [pair.pos, pair.neg].map(|net| only_net(board, net));
         let mid = mid(ends);
-        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0 };
+        let mut p = InteractivePair { r, pair, opts, neg_infos, asks: vec![OnceCell::new(); n], via_infos, via, own, own_items, before, st: State { end: mid, ..Default::default() }, undo: vec![], head: Head::default(), cursor: None, cache: RefCell::default(), placed: RefCell::default(), work: Cell::default(), grace: Cell::default(), press: 0, stop: None };
         p.open(layer, ends);
         p
     }
