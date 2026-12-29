@@ -584,8 +584,9 @@ mod tests {
         let first = Spot { at: pt(0, 0), net, layers: vec![0], angle: 0.0, half: (500_000.0, 500_000.0), round: true, kind: Anchor::Via, owner: Id(1) };
         let polygon = Polygon::new(drop_shape(&first, pt(0, 0), pt(2_000_000, 0), 200_000, &TeardropOptions::default()).unwrap());
         board.items = vec![
-            via(1, 0), track(2, 0, 2_000_000), via(3, 10_000_000), track(4, 10_000_000, 12_000_000),
-            pcb::Item { id: Id(5), origin: None, net: Some(net), kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon, kind: pcb::RegionKind::Teardrop } },
+            via(1, 0).into(), track(2, 0, 2_000_000).into(), via(3, 10_000_000).into(), track(4, 10_000_000, 12_000_000).into(),
+            pcb::Item { id: Id(5), origin: None, net: Some(net), kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon, kind: pcb::RegionKind::Teardrop } }.into(),
+            pcb::Item { id: Id(6), origin: None, net: Some(net), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(10_000_000, 0), b: pt(10_000_000, 2_000_000), width: 200_000 } }.into(),
         ];
         let gone: HashSet<Id> = [Id(1), Id(2)].into_iter().collect();
         assert_eq!(teardrops_gone(&board, &gone), vec![Id(5)]);
