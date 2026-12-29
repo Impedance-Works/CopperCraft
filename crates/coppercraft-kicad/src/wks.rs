@@ -251,7 +251,10 @@ pub fn title_block(f: &Fields) -> Node {
 
 /// The KiCad variables KiCad fills itself, from the title block, page and file.
 fn built_in_var(name: &str) -> bool {
-    matches!(name, "TITLE" | "REVISION" | "ISSUE_DATE" | "COMPANY" | "#" | "##" | "FILENAME" | "PROJECTNAME") || name.starts_with("COMMENT")
+    // KiCad fills COMMENT1 to COMMENT9 itself. A field of your own that only starts the same
+    // way, such as COMMENTS, is a project text variable.
+    let comment = name.strip_prefix("COMMENT").is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"));
+    matches!(name, "TITLE" | "REVISION" | "ISSUE_DATE" | "COMPANY" | "#" | "##" | "FILENAME" | "PROJECTNAME") || comment
 }
 
 /// Project text variables for the fields KiCad has no title block slot for (revision history
@@ -314,6 +317,24 @@ mod tests {
         assert_eq!(vars["REV1"], "A");
         assert_eq!(vars["REV3BY"], "");
         assert!(!vars.contains_key("TITLE") && !vars.contains_key("COMMENT1"));
+    }
+
+    #[test]
+    fn a_field_called_comments_is_written() {
+        for n in 1..=9 {
+            assert!(built_in_var(&format!("COMMENT{n}")), "COMMENT{n}");
+        }
+        for name in ["COMMENTS", "COMMENTARY", "COMMENT", "COMMENT0", "COMMENT10"] {
+            assert!(!built_in_var(name), "{name}");
+        }
+        let t = frame::built_in().into_iter().find(|t| t.name == "CopperCraft").unwrap();
+        let mut p = Project::default();
+        p.params.push(coppercraft_model::Param { name: "Comments".into(), value: "Rev B notes".into() });
+        p.params.push(coppercraft_model::Param { name: "Commentary".into(), value: "For review".into() });
+        let vars = text_variables(&p, &t, &Fields::default());
+        assert_eq!(vars["COMMENTS"], "Rev B notes");
+        assert_eq!(vars["COMMENTARY"], "For review");
+        assert!(!vars.contains_key("COMMENT1"));
     }
 
     #[test]
