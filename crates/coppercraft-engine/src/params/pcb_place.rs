@@ -57,7 +57,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("text", Kind::Text, true, "Text to place."),
             p("layer", Kind::Layer, false, "Layer by name or number; default \"top_silk\"."),
             p("height", Kind::Length, false, "Text height, at least 0.5mm; default 1mm."),
-            p("stroke", Kind::Length, false, "Stroke width; default 15% of the height."),
+            p("stroke", Kind::Length, false, "Stroke width; default 15% of the height, at least 0.15mm."),
             p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
             p("mirror", Kind::Yes, false, "Mirror the text; default true on bottom layers."),
             p("font", Kind::Text, false, "\"stroke\" or a bundled TrueType family; default the board's text font."),
