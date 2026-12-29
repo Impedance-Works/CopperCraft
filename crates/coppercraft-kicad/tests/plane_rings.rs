@@ -147,13 +147,22 @@ fn a_ring_its_net_needs_stays_and_is_warned_of() {
 /// Copper that is too near but does not touch is left out: until a refill, rings are.
 fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path, refill: bool) -> Vec<(String, String)> {
     let out = dir.join("drc.json");
+    let _ = std::fs::remove_file(&out);
+    let before = refill.then(|| std::fs::read(board).unwrap());
     let mut args = vec!["pcb", "drc", "--format", "json", "-o", out.to_str().unwrap()];
     if refill {
         args.extend(["--refill-zones", "--save-board"]);
     }
     args.push(board.to_str().unwrap());
     let o = run(cli, &args);
-    let text = std::fs::read_to_string(&out).unwrap_or_else(|_| panic!("{}", out_text(&o)));
+    let output = out_text(&o);
+    assert!(o.status.success(), "kicad-cli pcb drc failed: {output}");
+    assert!(!output.contains("Failed to load"), "kicad-cli pcb drc could not load the board: {output}");
+    if let Some(before) = before {
+        let after = std::fs::read(board).unwrap();
+        assert_ne!(before, after, "KiCad did not save the refilled board {}", board.display());
+    }
+    let text = std::fs::read_to_string(&out).unwrap_or_else(|_| panic!("{output}"));
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     let all = ["violations", "unconnected_items"].into_iter().flat_map(|k| report[k].as_array().unwrap());
     let between = |v: &serde_json::Value| v["items"].as_array().unwrap().iter().map(|i| i["description"].as_str().unwrap()).collect::<Vec<_>>().join(" / ");
