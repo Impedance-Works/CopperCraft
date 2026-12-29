@@ -259,7 +259,7 @@ mod tests {
             params: vec![],
             unique_id: String::new(),
             locked: false,
-        });
+        }.into());
         b
     }
 
@@ -269,7 +269,7 @@ mod tests {
             origin: None,
             net: None,
             kind: Kind::Track { layer: Layer::Copper(0), a: pt(mm(cx - 1.0), mm(cy + y)), b: pt(mm(cx + 1.0), mm(cy + y)), width: mm(0.2) },
-        });
+        }.into());
     }
 
     fn all_pads(fp: &Footprint) -> Vec<&Pad> {
@@ -637,7 +637,7 @@ mod tests {
                 fill: Default::default(),
                 poured: 0,
             }),
-        });
+        }.into());
         coppercraft_pour::repour_all(&mut b).unwrap();
         let fill = match &b.items.iter().find(|i| i.id == pour).unwrap().kind {
             Kind::Pour(p) => &p.fill,
