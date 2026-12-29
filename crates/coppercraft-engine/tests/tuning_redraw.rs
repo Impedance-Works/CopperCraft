@@ -96,6 +96,34 @@ fn a_pattern_short_of_its_target_keeps_its_length() {
 }
 
 #[test]
+fn a_rounded_corner_change_keeps_its_length_and_undo_redo_restore_it() {
+    let (mut s, id) = bent(60 * MM);
+    let was = board(&s).clone();
+    let measured = |s: &Session| {
+        let b = board(s);
+        let t = b.tuning(Id(id)).unwrap();
+        coppercraft_drc::net_length(b, b.lane_on(&t.lanes[0]).unwrap().0.unwrap())
+    };
+    let arcs = |s: &Session| board(s).items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Arc { .. })).count();
+    assert!(near(measured(&s), 22 * MM));
+    assert_eq!(arcs(&s), 0);
+    let (len, _) = set(&mut s, id, json!({"corners": "rounded"}));
+    let rounded = board(&s).clone();
+    assert!(near(len, 22 * MM) && near(measured(&s), 22 * MM), "{len}, {}", measured(&s));
+    assert_eq!(board(&s).tunings[0].settings.corners, TuningCorners::Rounded);
+    assert!(arcs(&s) > 0);
+    assert!(faults(&mut s).is_empty(), "{:?}", faults(&mut s));
+    assert!(s.undo().is_some());
+    assert_eq!(*board(&s), was);
+    assert!(near(measured(&s), 22 * MM));
+    assert_eq!(arcs(&s), 0);
+    assert!(s.redo().is_some());
+    assert_eq!(*board(&s), rounded);
+    assert!(near(measured(&s), 22 * MM));
+    assert!(arcs(&s) > 0);
+}
+
+#[test]
 fn a_pattern_that_fills_its_run_keeps_its_length() {
     let (mut s, id) = bent(60 * MM);
     s.project.boards[0].tunings[0].settings.clip = false;
