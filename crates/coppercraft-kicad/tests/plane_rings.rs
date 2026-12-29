@@ -24,6 +24,10 @@ fn square(x: f64, y: f64, w: f64, h: f64) -> Vec<Point> {
     [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(x, y)| pt(mm(x), mm(y))).to_vec()
 }
 
+fn diamond(x: f64, y: f64, r: f64) -> Vec<Point> {
+    [(0.0, -r), (r, 0.0), (0.0, r), (-r, 0.0)].map(|(dx, dy)| pt(mm(x + dx), mm(y + dy))).to_vec()
+}
+
 fn pad(id: u64, name: &str, net: Option<NetId>, x: f64, y: f64, ring: f64) -> pcb::Item {
     let hole = Some(Hole { diameter: mm(1.0), slot: None, plated: true });
     let size = mm(1.0 + 2.0 * ring);
@@ -331,24 +335,35 @@ fn check_ring_edges(ring: &[Point], what: &str) {
     assert!(bad.is_none(), "{what} lets a slit run along or across another edge: {bad:?}");
 }
 
+/// `fills` is a plane with `cuts` removed: one fill, the right copper, and no slit running along or
+/// across another edge. `holes` are points inside the cutouts the fill must leave out, `copper`
+/// points it must keep. `slack` is twice the allowed area difference in square nanometres, zero for
+/// the exact fill we write and a little for KiCad's refill.
+fn check_cutout_fill(fills: &[Vec<Point>], cuts: &[Vec<Point>], holes: &[Point], copper: &[Point], what: &str, slack: i128) {
+    assert_eq!(fills.len(), 1, "{what} should remain one connected fill");
+    let ring = &fills[0];
+    let inside = mm(38.0) as i128 * mm(28.0) as i128;
+    let removed: i128 = cuts.iter().map(|c| ring_double_area(c).abs()).sum();
+    let area = ring_double_area(ring).abs();
+    let want = 2 * inside - removed;
+    assert!((area - want).abs() <= slack, "{what} must keep its copper and its holes: double area {area}, wanted {want}");
+    for &hole in holes {
+        assert!(!ring_contains(ring, hole), "{what} fills a cutout at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
+    }
+    for &copper in copper {
+        assert!(ring_contains(ring, copper), "{what} is missing the copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
+    }
+    check_ring_edges(ring, what);
+}
+
 /// `fills` is the plane with its two aligned rectangular cutouts: one fill, the right copper, and
 /// no slit running along or across another edge. `slack` is twice the allowed area difference in
 /// square nanometres, zero for the exact fill we write and a little for KiCad's refill.
 fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
-    assert_eq!(fills.len(), 1, "{what} should remain one connected fill");
-    let ring = &fills[0];
-    let inside = mm(38.0) as i128 * mm(28.0) as i128;
-    let cutout = mm(6.0) as i128 * mm(4.0) as i128;
-    let area = ring_double_area(ring).abs();
-    let want = 2 * (inside - 2 * cutout);
-    assert!((area - want).abs() <= slack, "{what} must keep its copper and both holes: double area {area}, wanted {want}");
-    for hole in [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))] {
-        assert!(!ring_contains(ring, hole), "{what} fills the cutout at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
-    }
-    for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))] {
-        assert!(ring_contains(ring, copper), "{what} is missing the copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
-    }
-    check_ring_edges(ring, what);
+    let cuts = [square(4.0, 8.0, 6.0, 4.0), square(14.0, 8.0, 6.0, 4.0)];
+    let holes = [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))];
+    let copper = [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))];
+    check_cutout_fill(fills, &cuts, &holes, &copper, what, slack);
 }
 
 #[test]
@@ -394,6 +409,54 @@ fn exported_plane_with_a_duplicate_cutout_vertex_has_no_zero_length_edge() {
     let fills = plane_fills(&files.boards[0]);
     std::fs::remove_dir_all(dir).ok();
     check_aligned_cutout_fill(&fills, "the exported plane with a duplicate cutout vertex", 0);
+}
+
+fn angled_cutouts() -> Vec<Vec<Point>> {
+    vec![diamond(8.0, 10.0, 3.0), diamond(20.0, 12.0, 3.0)]
+}
+
+/// The plane with two angled cutouts keeps its copper and both holes, with no slit running along
+/// or across another edge.
+#[test]
+fn exported_plane_with_angled_holes_keeps_its_copper_and_has_no_slit() {
+    let cuts = angled_cutouts();
+    let (dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled");
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    let holes = [pt(mm(8.0), mm(11.0)), pt(mm(20.0), mm(13.0))];
+    let copper = [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(18.0), mm(9.0))];
+    check_cutout_fill(&fills, &cuts, &holes, &copper, "the exported plane with angled holes", 0);
+}
+
+/// Two angled cutouts that touch at a corner leave both holes and all the copper around them, with
+/// no zero-length edge and no slit running along or across another edge.
+#[test]
+fn exported_plane_with_touching_angled_holes_keeps_its_copper_and_has_no_slit() {
+    let cuts = vec![diamond(8.0, 10.0, 3.0), diamond(14.0, 10.0, 3.0)];
+    let (dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled-touching");
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    let holes = [pt(mm(8.0), mm(11.0)), pt(mm(14.0), mm(11.0))];
+    let copper = [pt(mm(3.0), mm(20.0)), pt(mm(11.0), mm(11.0)), pt(mm(25.0), mm(20.0))];
+    check_cutout_fill(&fills, &cuts, &holes, &copper, "the exported plane with touching angled holes", 0);
+}
+
+/// KiCad finds nothing wrong with the exported angled cutouts before or after its own refill, and
+/// the refill keeps one connected fill with both holes and no slit.
+#[test]
+fn kicad_refills_plane_with_angled_cutouts_without_a_slit() {
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_refills_plane_with_angled_cutouts_without_a_slit", "kicad-cli") };
+    let cuts = angled_cutouts();
+    let (dir, files) = write(plane_with_cutouts(cuts.clone()), "rings-angled-drc");
+    let before = faults(&cli, &dir, &files.boards[0], false);
+    let after = faults(&cli, &dir, &files.boards[0], true);
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    let holes = [pt(mm(8.0), mm(11.0)), pt(mm(20.0), mm(13.0))];
+    let copper = [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(18.0), mm(9.0))];
+    assert!(before.is_empty(), "KiCad finds a fault in the angled plane before a refill: {before:#?}");
+    assert!(after.is_empty(), "KiCad finds a fault in the angled plane after a refill: {after:#?}");
+    check_cutout_fill(&fills, &cuts, &holes, &copper, "KiCad's refilled angled plane", 2 * mm(0.1) as i128 * mm(0.1) as i128);
 }
 
 /// KiCad finds nothing wrong with the exported plane before or after its own refill, and the refill
