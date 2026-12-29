@@ -22,7 +22,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("angle", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 90."),
             p("about", Kind::Point, false, "Point to rotate about [x, y]; default the middle of the items."),
         ] }),
-        "edit.history" => Some(const { &[] }),
+        "edit.history" => Some(&[]),
         "edit.change" => Some(const { &[
             p("sheet", Kind::Whole, false, "Schematic sheet index; default the selection's sheet, else 0."),
             p("board", Kind::Whole, false, "Board index; default the selection's board, else 0."),
@@ -33,7 +33,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "edit.copy_as_text" => Some(const { &[
             p("items", Kind::Any, false, "List of objects as [{in: \"sheet\"|\"board\"|\"part\", ...}]; default the selection."),
         ] }),
-        "edit.select.selected_net_labels" => Some(const { &[] }),
+        "edit.select.selected_net_labels" => Some(&[]),
         "edit.deselect.all_on_current_document" => Some(const { &[
             p("sheets", Kind::Any, false, "List of schematic sheet indexes to clear; default none."),
             p("boards", Kind::Any, false, "List of board indexes to clear; default none."),
