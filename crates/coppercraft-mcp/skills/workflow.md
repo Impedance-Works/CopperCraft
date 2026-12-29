@@ -413,15 +413,22 @@ A project imported by an older version keeps the pin's own name: import it again
    when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair
    (skew tuning), give a track of the shorter net and `"match_to"` its partner. This is what the app's Route >
    Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew Tuning do with
-   the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
+   the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap, Space cycles the corner style, comma and full stop
+   change the miter and S toggles Single Side).
    The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
-   `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`
-   (`"accordion"`, `"trombone"` or `"sawtooth"`), `corners` (`"rounded"`, `"mitered_arcs"`, `"mitered_lines"`, `"45"` or
-   `"square"`), `miter` (0 to 50 percent of the distance between legs, the cut of mitered corners), `target`, `match_to`
-   or `target_from: "rules"`, `tolerance`, `single_side` (true puts bumps on one side only; false alternates their sides
-   for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` stays one wide U), `side` (`"left"` or
-   `"right"`), `clip`, `from`/`to` (move or resize it along its track, up to the track's ends or the next joint).
+   To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
+   placed pattern: keys 1/2 change its amplitude and 3/4 its space, comma and full stop its miter, Space its
+   corners and S Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
+   `pcb.route.tune_length` creates patterns; `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}`
+   edits one in place by its `id` or any track it owns. It keeps the pattern's run, bends and target unless you
+   change them; without `from`/`to` it redraws the same run, and with them it moves or resizes it along its
+   track, up to the track's ends or the next joint. It also takes `style` (`"accordion"`, `"trombone"` or
+   `"sawtooth"`), `corners` (`"rounded"`, `"mitered_arcs"`, `"mitered_lines"`, `"45"` or `"square"`), `miter` (0 to
+   50 percent of the distance between legs, the cut of mitered corners), `target`, `match_to` or
+   `target_from: "rules"`, `tolerance`, `single_side` (true puts bumps on one side only; false alternates their
+   sides for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` stays one wide U), `side`
+   (`"left"` or `"right"`), `clip`, `from`/`to`, `amplitude_step` and `space_step`.
    `match_to` takes the other net's length once: give it again
    when that net changes; only a target from the rules is read again. With `clip` false the bumps fill the run and `message` says how far
    from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
