@@ -10,7 +10,7 @@ mod redraw;
 mod search;
 mod shape;
 
-pub use fit::tune_fitted;
+pub use fit::{tune_fitted, tune_fitted_with};
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Index, Ob};
