@@ -707,7 +707,7 @@ fn an_unsupported_rule_survives_the_ccset_and_a_save_again() {
     std::fs::write(&set, &first).unwrap();
 
     let mut reopened = import_project(&to.join(file)).unwrap();
-    let on_disk = Extra::read(&set).unwrap();
+    let mut on_disk = Extra::read(&set).unwrap();
     let warned = on_disk.put_into(&mut reopened.project.boards[0], file);
     assert!(warned.iter().any(|w| w.contains("mystery") && w.contains("matches nothing")), "{warned:?}");
     assert_eq!(reopened.project.boards[0].rules, wanted, "the rule and the board's other rules come back as they were");
@@ -721,6 +721,131 @@ fn an_unsupported_rule_survives_the_ccset_and_a_save_again() {
     let to_again = c.dir.join("out-again");
     let saved = save_into(&reopened.project, &to.join(file), &reopened.read, &to_again).unwrap();
     assert!(saved.changed.is_empty(), "saving again changes no KiCad text: {:?}", saved.changed);
+    for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
+        let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
+        assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
+    }
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
+/// A conflicting same-name KiCad rule keeps its definition, the old .ccset rule stays unused beside it,
+/// and a newly authored unsupported rule goes in without losing either or changing the KiCad text.
+#[test]
+fn a_conflicting_native_rule_and_a_new_rule_survive_a_second_save() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+    tall.set("MAXHEIGHT", "5mm");
+    c.board().rules.insert(0, tall.clone());
+    let file = "small.kicad_pcb";
+
+    let mut extra = Extra::default();
+    extra.set("gone-uuid", file, "mystery", serde_json::json!({"keep": true}));
+    extra.take(c.board(), file);
+    let mut rules = extra.get("board", file, "rules").unwrap().clone();
+    for item in rules.as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().insert("future".into(), serde_json::json!({"keep": true}));
+    }
+    extra.set("board", file, "rules", rules.clone());
+    let item = rules.as_array().unwrap()[0].clone();
+    let first = extra.text().unwrap();
+    assert!(first.contains("\"future\"") && first.contains("\"mystery\""), "{first}");
+
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    let set = to.join("small.ccset");
+    std::fs::write(&set, &first).unwrap();
+
+    let mut reopened = import_project(&to.join(file)).unwrap();
+    let mut native = Rule::new(RuleKind::Height, "Tall", 1);
+    native.set("MAXHEIGHT", "9mm");
+    reopened.project.boards[0].rules.insert(0, native.clone());
+    let mut capped = Rule::new(RuleKind::Height, "Capped", 2);
+    capped.set("MAXHEIGHT", "3mm");
+    reopened.project.boards[0].rules.push(capped.clone());
+    let mut on_disk = Extra::read(&set).unwrap();
+    let warned = on_disk.put_into(&mut reopened.project.boards[0], file);
+    assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
+    assert_eq!(reopened.project.boards[0].rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+    assert_eq!(reopened.project.boards[0].rules.iter().find(|r| r.name() == "Tall"), Some(&native));
+
+    let held = on_disk.take(&reopened.project.boards[0], file);
+    assert!(held.iter().any(|h| h.contains("Tall") && h.contains("another definition")), "{held:?}");
+    assert!(held.iter().any(|h| h.contains("Capped") && h.contains("kept")), "{held:?}");
+    let kept = on_disk.get("board", file, "rules").unwrap().as_array().unwrap();
+    assert!(kept.contains(&item), "the conflicting rule item was changed: {kept:?}");
+    assert!(kept.iter().any(|i| i.to_string().contains("Capped")), "{kept:?}");
+    assert_eq!(on_disk.get("gone-uuid", file, "mystery"), Some(&serde_json::json!({"keep": true})));
+    std::fs::write(&set, on_disk.text().unwrap()).unwrap();
+    let second = std::fs::read_to_string(&set).unwrap();
+    assert!(second.contains("\"future\"") && second.contains("\"mystery\""), "{second}");
+
+    let to_again = c.dir.join("out-again");
+    let saved = save_into(&reopened.project, &to.join(file), &reopened.read, &to_again).unwrap();
+    assert!(saved.changed.is_empty(), "the second save changes KiCad text: {:?}", saved.changed);
+    for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
+        let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
+        assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
+    }
+
+    let mut again = import_project(&to_again.join(file)).unwrap();
+    let mut native_again = Rule::new(RuleKind::Height, "Tall", 1);
+    native_again.set("MAXHEIGHT", "9mm");
+    again.project.boards[0].rules.insert(0, native_again.clone());
+    let read = Extra::read(&set).unwrap();
+    let warned = read.put_into(&mut again.project.boards[0], file);
+    assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
+    assert_eq!(again.project.boards[0].rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+    assert_eq!(again.project.boards[0].rules.iter().find(|r| r.name() == "Tall"), Some(&native_again));
+    assert_eq!(again.project.boards[0].rules.iter().filter(|r| r.name() == "Capped").count(), 1);
+    assert_eq!(again.project.boards[0].rules.iter().find(|r| r.name() == "Capped"), Some(&capped));
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
+/// Unreadable rules are kept exactly when an unsupported rule is saved again; the new rule is reported
+/// not saved and the KiCad text does not change.
+#[test]
+fn unreadable_rules_stay_unchanged_and_a_new_rule_is_reported_not_saved() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let file = "small.kicad_pcb";
+    let mut extra = Extra::default();
+    extra.set("gone-uuid", file, "mystery", serde_json::json!({"keep": true}));
+    let old = serde_json::json!([{"at": 0, "rule": ["bad"], "future": {"keep": true}}]);
+    extra.set("board", file, "rules", old.clone());
+    let first = extra.text().unwrap();
+
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    let set = to.join("small.ccset");
+    std::fs::write(&set, &first).unwrap();
+
+    let mut reopened = import_project(&to.join(file)).unwrap();
+    let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+    tall.set("MAXHEIGHT", "5mm");
+    reopened.project.boards[0].rules.insert(0, tall);
+    let mut on_disk = Extra::read(&set).unwrap();
+    let held = on_disk.take(&reopened.project.boards[0], file);
+    assert!(held.iter().any(|h| h.contains("Tall") && h.contains("not saved")), "{held:?}");
+    assert!(!held.iter().any(|h| h.contains("Tall") && h.contains("is kept in the .ccset file")), "{held:?}");
+    assert_eq!(on_disk.get("board", file, "rules"), Some(&old));
+    assert_eq!(on_disk.get("gone-uuid", file, "mystery"), Some(&serde_json::json!({"keep": true})));
+    let again = on_disk.take(&reopened.project.boards[0], file);
+    assert!(again.iter().any(|h| h.contains("Tall") && h.contains("not saved")), "{again:?}");
+    assert_eq!(on_disk.get("board", file, "rules"), Some(&old));
+    std::fs::write(&set, on_disk.text().unwrap()).unwrap();
+    let second = std::fs::read_to_string(&set).unwrap();
+    assert!(second.contains("\"mystery\"") && second.contains("\"future\""), "{second}");
+    let read = Extra::read(&set).unwrap();
+    assert_eq!(read.get("board", file, "rules"), Some(&old));
+    let mut board = reopened.project.boards[0].clone();
+    let warned = read.put_into(&mut board, file);
+    assert!(warned.iter().any(|w| w.contains("`rules`") && w.contains("cannot be read")), "{warned:?}");
+    assert_eq!(board.rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+
+    let to_again = c.dir.join("out-again");
+    let saved = save_into(&reopened.project, &to.join(file), &reopened.read, &to_again).unwrap();
+    assert!(saved.changed.is_empty(), "the second save changes KiCad text: {:?}", saved.changed);
     for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
         let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
         assert_eq!(a, b, "the KiCad {ext} text changed on the second save");

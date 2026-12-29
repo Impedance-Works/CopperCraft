@@ -117,16 +117,82 @@ impl Extra {
         }
         let rules = unsupported(board);
         let key = (file.to_string(), ON_BOARD.to_string(), RULES.to_string());
-        if rules.is_empty() {
-            // One that could not be read is not one that was taken away here.
-            if self.entries.get(&key).is_some_and(|e| stored_rules(&e.value).is_ok()) {
-                self.entries.remove(&key);
+        let prior = self.entries.get(&key).map(|e| e.value.clone());
+        let stored = match &prior {
+            Some(value) => match stored_items(value) {
+                Ok(stored) => Some(stored),
+                Err(()) => {
+                    for (_, r) in &rules {
+                        let name = rule_name(r);
+                        held.push(format!("{file}: rule {name} ({}) was not saved in the .ccset file: the rules already there cannot be read, so they are left as they are", r.kind()));
+                    }
+                    None
+                }
+            },
+            None => Some(vec![]),
+        };
+        if let Some(stored) = stored {
+            let mut board_taken = vec![false; board.rules.len()];
+            let mut kept: Vec<(usize, Value)> = vec![];
+            let mut dropped = false;
+            let mut conflicts: Vec<(usize, Rule)> = vec![];
+            for entry in &stored {
+                let matches: Vec<usize> = board.rules.iter().enumerate().filter(|(_, r)| same_rule(r, &entry.rule)).map(|(i, _)| i).collect();
+                if matches.is_empty() {
+                    // A rule that is no longer in the board was taken away here.
+                    dropped = true;
+                    continue;
+                }
+                matches.iter().for_each(|&i| board_taken[i] = true);
+                if matches.iter().any(|&i| board.rules[i] == entry.rule) {
+                    // It is in the board as it was saved. Keep it only while KiCad cannot express it.
+                    if !matches.iter().any(|&i| board.rules[i] == entry.rule && rules.iter().any(|(at, _)| *at == i)) {
+                        dropped = true;
+                        continue;
+                    }
+                } else {
+                    // The KiCad files have another definition of this name: the saved one stays unused.
+                    conflicts.extend(matches.iter().map(|&i| (i, entry.rule.clone())));
+                }
+                kept.push((entry.at, entry.item()));
             }
-        } else if let Some(value) = rules_value(&rules) {
-            self.set(ON_BOARD, file, RULES, value);
-            for (_, r) in &rules {
-                let name = if r.name().is_empty() { r.kind().to_string() } else { r.name().to_string() };
-                held.push(format!("{file}: rule {name} ({}) is kept in the .ccset file, as KiCad cannot express it", r.kind()));
+            let mut added = false;
+            for (at, rule) in &rules {
+                if board_taken[*at] {
+                    continue;
+                }
+                match serde_json::to_value(rule) {
+                    Ok(rule_value) => {
+                        kept.push((*at, serde_json::json!({"at": at, "rule": rule_value})));
+                        added = true;
+                    }
+                    Err(_) => {
+                        let name = rule_name(rule);
+                        held.push(format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", rule.kind()));
+                    }
+                }
+            }
+            for (at, rule) in &rules {
+                if conflicts.iter().any(|(i, _)| i == at) {
+                    continue;
+                }
+                let name = rule_name(rule);
+                held.push(format!("{file}: rule {name} ({}) is kept in the .ccset file, as KiCad cannot express it", rule.kind()));
+            }
+            for (_, stored_rule) in &conflicts {
+                let name = rule_name(stored_rule);
+                let line = format!("{file}: rule {name} ({}) is also in the KiCad files with another definition; the KiCad one is kept and the one in the .ccset file stays as it is", stored_rule.kind());
+                if !held.contains(&line) {
+                    held.push(line);
+                }
+            }
+            if kept.is_empty() {
+                if prior.is_some() {
+                    self.entries.remove(&key);
+                }
+            } else if added || dropped {
+                kept.sort_by_key(|(at, _)| *at);
+                self.set(ON_BOARD, file, RULES, Value::Array(kept.into_iter().map(|(_, value)| value).collect()));
             }
         }
         held
@@ -227,29 +293,53 @@ fn kicad_can_say(r: &Rule, board: &Board, names: &form::Names) -> bool {
     custom::written(&entries, names, &|n| n.to_string(), None).is_ok()
 }
 
-/// The value the rules entry holds: each rule with the place it had among the board's rules.
-fn rules_value(rules: &[(usize, Rule)]) -> Option<Value> {
-    let mut out = Vec::with_capacity(rules.len());
-    for (at, r) in rules {
-        out.push(serde_json::json!({"at": at, "rule": serde_json::to_value(r).ok()?}));
-    }
-    Some(Value::Array(out))
+/// One rule as the rules entry holds it, with the value to write back as it was.
+struct StoredItem {
+    at: usize,
+    rule: Rule,
+    shape: Shape,
 }
 
-/// The rules an entry holds, or why it cannot be read. A plain list of rules from an older file is
-/// read too.
-fn stored_rules(v: &Value) -> Result<Vec<(usize, Rule)>, ()> {
-    if let Ok(rules) = serde_json::from_value::<Vec<Rule>>(v.clone()) {
-        return Ok(rules.into_iter().enumerate().collect());
+enum Shape {
+    /// A rule from a plain list written by an older file.
+    Plain(Value),
+    /// The item as it was in the file, with any keys this version does not know.
+    Item(Value),
+}
+
+impl StoredItem {
+    fn item(&self) -> Value {
+        match &self.shape {
+            Shape::Plain(rule) => serde_json::json!({"at": self.at, "rule": rule}),
+            Shape::Item(item) => item.clone(),
+        }
     }
+}
+
+/// The items an entry holds, or why it cannot be read. A plain list of rules from an older file is
+/// read too.
+fn stored_items(v: &Value) -> Result<Vec<StoredItem>, ()> {
     let list = v.as_array().ok_or(())?;
+    if let Ok(rules) = list.iter().map(|item| serde_json::from_value::<Rule>(item.clone())).collect::<Result<Vec<Rule>, _>>() {
+        return Ok(list.iter().zip(rules).enumerate().map(|(at, (raw, rule))| StoredItem { at, rule, shape: Shape::Plain(raw.clone()) }).collect());
+    }
     let mut out = Vec::with_capacity(list.len());
     for item in list {
         let at = item.get("at").and_then(Value::as_u64).ok_or(())? as usize;
         let rule = serde_json::from_value::<Rule>(item.get("rule").cloned().ok_or(())?).map_err(|_| ())?;
-        out.push((at, rule));
+        out.push(StoredItem { at, rule, shape: Shape::Item(item.clone()) });
     }
     Ok(out)
+}
+
+/// The rules an entry holds, or why it cannot be read.
+fn stored_rules(v: &Value) -> Result<Vec<(usize, Rule)>, ()> {
+    Ok(stored_items(v)?.into_iter().map(|s| (s.at, s.rule)).collect())
+}
+
+/// A rule's name for a message: its own, or its kind when it has none.
+fn rule_name(r: &Rule) -> String {
+    if r.name().is_empty() { r.kind().to_string() } else { r.name().to_string() }
 }
 
 /// Whether a rule the KiCad files hold is the one `r`: by its name, or its id when it has no name.
@@ -562,5 +652,108 @@ mod tests {
         assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
         assert_eq!(q.rules.iter().filter(|r| r.name() == "Tall").count(), 1);
         assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&native));
+    }
+
+    #[test]
+    fn a_conflicting_rule_stays_while_a_new_rule_is_added() {
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.take(&b, file);
+        let old = e.get("board", file, "rules").unwrap().clone();
+        let old_item = old.as_array().unwrap()[0].clone();
+
+        let mut q = Board::new(Id(2), "Main");
+        let mut native = Rule::new(RuleKind::Clearance, "Tall", 1);
+        native.set_gap("0.9mm");
+        q.rules.push(native.clone());
+        let warned = e.put_into(&mut q, file);
+        assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
+        assert_eq!(q.rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+        assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&native));
+        let held = e.take(&q, file);
+        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("another definition")), "{held:?}");
+        assert_eq!(e.get("board", file, "rules"), Some(&old), "the conflicting rule stays as it was");
+
+        let mut capped = Rule::new(RuleKind::Height, "Capped", 2);
+        capped.set("MAXHEIGHT", "3mm");
+        q.rules.push(capped);
+        let held = e.take(&q, file);
+        assert!(held.iter().any(|h| h.contains("Capped") && h.contains("kept")), "{held:?}");
+        let rules = e.get("board", file, "rules").unwrap().as_array().unwrap();
+        assert_eq!(rules.len(), 2, "{rules:?}");
+        assert!(rules.contains(&old_item), "the conflicting item was changed: {rules:?}");
+        assert!(rules.iter().any(|i| i.to_string().contains("Capped")), "{rules:?}");
+    }
+
+    #[test]
+    fn unknown_keys_in_a_rule_item_survive_merging_another_rule() {
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.take(&b, file);
+        let mut value = e.get("board", file, "rules").unwrap().clone();
+        value.as_array_mut().unwrap()[0].as_object_mut().unwrap().insert("future".into(), json!({"keep": true}));
+        e.set("board", file, "rules", value.clone());
+        let item = value.as_array().unwrap()[0].clone();
+
+        let mut capped = Rule::new(RuleKind::Height, "Capped", 2);
+        capped.set("MAXHEIGHT", "3mm");
+        b.rules.push(capped);
+        e.take(&b, file);
+        let rules = e.get("board", file, "rules").unwrap().as_array().unwrap();
+        assert_eq!(rules.len(), 2, "{rules:?}");
+        assert!(rules.contains(&item), "the item with an unknown key changed: {rules:?}");
+        assert!(rules.iter().any(|i| i.get("future") == Some(&json!({"keep": true}))), "{rules:?}");
+    }
+
+    #[test]
+    fn unreadable_rules_are_retained_and_new_rules_are_not_saved() {
+        let d = dir("unreadable-rules");
+        let file = d.0.join("Demo.ccset");
+        let old = json!([{"at": 0, "rule": ["bad"], "future": {"keep": true}}]);
+        let mut e = Extra::default();
+        e.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!({"keep": true}));
+        e.set("board", "Demo.kicad_pcb", "rules", old.clone());
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let said = e.take(&b, "Demo.kicad_pcb");
+        assert!(said.iter().any(|l| l.contains("Tall") && l.contains("not saved")), "{said:?}");
+        assert!(!said.iter().any(|l| l.contains("is kept in the .ccset file")), "{said:?}");
+        assert_eq!(e.get("board", "Demo.kicad_pcb", "rules"), Some(&old));
+        assert_eq!(e.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+        save(&e, &file);
+        let mut reopened = Extra::read(&file).unwrap();
+        assert_eq!(reopened.get("board", "Demo.kicad_pcb", "rules"), Some(&old));
+        let said = reopened.take(&b, "Demo.kicad_pcb");
+        assert!(said.iter().any(|l| l.contains("Tall") && l.contains("not saved")), "{said:?}");
+        assert_eq!(reopened.get("board", "Demo.kicad_pcb", "rules"), Some(&old));
+        let mut q = Board::new(Id(2), "Main");
+        let warned = reopened.put_into(&mut q, "Demo.kicad_pcb");
+        assert!(warned.iter().any(|w| w.contains("`rules`") && w.contains("cannot be read")), "{warned:?}");
+        assert!(warned.iter().any(|w| w.contains("mystery") && w.contains("matches nothing")), "{warned:?}");
+    }
+
+    #[test]
+    fn removed_rules_are_deleted() {
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut capped = Rule::new(RuleKind::Height, "Capped", 2);
+        capped.set("MAXHEIGHT", "3mm");
+        b.rules.push(capped);
+        let mut e = Extra::default();
+        e.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!(0));
+        e.take(&b, "Demo.kicad_pcb");
+        b.rules.retain(|r| r.name() != "Tall");
+        let said = e.take(&b, "Demo.kicad_pcb");
+        assert!(said.iter().any(|l| l.contains("Capped")), "{said:?}");
+        let rules = e.get("board", "Demo.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert!(rules.len() == 1 && rules[0].to_string().contains("Capped"), "{rules:?}");
+        b.rules.retain(|r| r.name() != "Capped");
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(e.get("board", "Demo.kicad_pcb", "rules"), None);
+        assert_eq!(e.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!(0)));
     }
 }
