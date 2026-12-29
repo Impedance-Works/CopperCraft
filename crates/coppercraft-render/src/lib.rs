@@ -2,6 +2,7 @@
 //! vector PDF page ([`pdf`]). Colours follow Altium's defaults, as the app's own view does. Text
 //! uses the stroke font the Gerber writer plots silk with, turned so it never reads upside down.
 
+pub mod bare;
 pub mod frame;
 pub mod gerber;
 pub mod pdf;
