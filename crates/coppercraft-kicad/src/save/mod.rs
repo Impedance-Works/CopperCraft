@@ -11,6 +11,7 @@ mod form;
 mod gone;
 mod item;
 mod json;
+pub mod keep;
 mod kept;
 mod merge;
 mod own;
@@ -37,6 +38,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub use extra::{Entry, Extra, settings_of};
+pub use keep::{pack, unpack};
 pub use over::{Over, save_over};
 pub use told::{Group, Unwritten, grouped};
 

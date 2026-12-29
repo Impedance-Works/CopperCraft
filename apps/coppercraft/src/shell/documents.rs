@@ -52,6 +52,7 @@ impl Shell {
         self.param_manager = None;
         // An open export window would write this project's files into the old one's folder.
         self.export = None;
+        self.convert = Default::default();
         // Its OK would write the old project's rules into this one.
         self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).
@@ -121,6 +122,7 @@ impl Shell {
             // Compare and its chooser are about the old project's documents.
             (self.cmp, self.store) = Default::default();
             self.variants = Default::default();
+            self.convert = Default::default();
             self.pn.forget_tree();
             self.bom = Default::default();
             self.docs.clear();

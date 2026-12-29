@@ -94,6 +94,18 @@ impl Shell {
         if self.job_refuses("Save Project") {
             return self.not_saved();
         }
+        if !ask && self.session.path.is_none() && self.session.came_from_kicad() {
+            match self.ask_save.answer_for(&self.session) {
+                Some(true) => return self.save_kicad_files(then),
+                None => {
+                    if let Some(backup) = self.session.altium_originals.as_ref().map(|p| p.join(coppercraft_model::altium_link::KICAD_BACKUPS)) {
+                        self.ask_save_open(backup, Some(Box::new(then)));
+                        return;
+                    }
+                }
+                Some(false) => {}
+            }
+        }
         let path = if ask || self.session.path.is_none() {
             super::dialog::FileDialog::new()
                 .add_filter("CopperCraft project", &["ccprj"])
@@ -114,6 +126,22 @@ impl Shell {
                 shell.home_keep(&path);
             } else {
                 shell.not_saved();
+            }
+            then(shell, saved.is_some());
+        });
+    }
+
+    /// Save the design back into the KiCad files it came from; `then` hears whether it was saved.
+    pub(super) fn save_kicad_files(&mut self, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        if self.job_refuses("Save to KiCad Files") {
+            self.not_saved();
+            then(self, false);
+            return;
+        }
+        self.engine_job("project.save_kicad", json!({}), move |shell, saved| {
+            match &saved {
+                Some(v) => shell.kicad_saved(v),
+                None => shell.not_saved(),
             }
             then(shell, saved.is_some());
         });
@@ -194,6 +222,7 @@ impl Shell {
                     self.save_as(path);
                 }
             }
+            "project.save_kicad" => self.save_kicad_files(|_, _| {}),
             "app.close" | "app.close_project" => self.guard(After::Close),
             "app.recent_projects.clear_recent_projects" => {
                 self.home.clear_recent();

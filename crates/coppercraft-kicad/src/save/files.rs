@@ -50,7 +50,7 @@ pub(super) struct Copy<'a> {
 
 /// The files and folders that `texts`, files of the project, name by a path from its folder.
 /// Returns those in it, and those outside it, which a copy cannot hold.
-fn named(texts: &[String], root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(super) fn named(texts: &[String], root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     const HERE: [&str; 2] = ["${KIPRJMOD}/", "$(KIPRJMOD)/"];
     const MODEL: &str = "(model \"";
     let after = |t: &'_ str, what: &'static str| t.match_indices(what).filter_map(|(i, _)| t[i + what.len()..].split(['"', '\n', '|']).next()).map(String::from).collect::<Vec<_>>();
@@ -119,23 +119,30 @@ impl Copy<'_> {
     /// first, so that a write that fails leaves nothing.
     pub fn write(&self, dir: &Path, out: &mut Saved) -> Result<(), String> {
         let files = self.contents(out)?;
-        let above = dir.parent().unwrap_or(dir);
-        std::fs::create_dir_all(above).map_err(|e| failed(above, &e))?;
-        let part = part_folder(above, dir)?;
-        let done = fill(&part, &files).and_then(|()| {
-            match std::fs::remove_dir(dir) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(dir, &e)),
-                _ => {}
-            }
-            std::fs::rename(&part, dir).map_err(|e| failed(dir, &e))
-        });
-        if done.is_err() {
-            // The first error is the one to tell of.
-            let _ = std::fs::remove_dir_all(&part);
-        }
+        let done = write_files(dir, &files);
         out.files = files.into_iter().map(|(p, _)| dir.join(p)).collect();
         done
     }
+}
+
+/// Write `files` into the new or empty folder `dir`, through a folder beside it, so that a failure
+/// leaves nothing.
+pub(super) fn write_files(dir: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    let above = dir.parent().unwrap_or(dir);
+    std::fs::create_dir_all(above).map_err(|e| failed(above, &e))?;
+    let part = part_folder(above, dir)?;
+    let done = fill(&part, files).and_then(|()| {
+        match std::fs::remove_dir(dir) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(failed(dir, &e)),
+            _ => {}
+        }
+        std::fs::rename(&part, dir).map_err(|e| failed(dir, &e))
+    });
+    if done.is_err() {
+        // The first error is the one to tell of.
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    done
 }
 
 /// Read the file `p` of the project in `root`, or what is in that folder.

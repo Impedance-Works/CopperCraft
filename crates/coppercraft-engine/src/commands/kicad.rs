@@ -162,7 +162,7 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         Ok(super::imported::show(s, imp.project, &imp.warnings, &imp.info))
     });
 
-cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of a board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: start from the original Altium project, or give `export_anyway: true` to write them as they are, with those in `warnings`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, and every 3D model at its own offset, rotation and scale: the STEP files go in `<name>.3dshapes`, and standard chip footprints with none use KiCad's own), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). Refused when the Altium import could not hold a pad, via or hole of a board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: start from the original Altium project, or give `export_anyway: true` to write them as they are, with those in `warnings`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made. A project imported from KiCad exports from its original files when they are unchanged or kept beside its `.ccprj`, keeping every file that was not edited byte for byte: then `kept_original` is true and `unwritten` lists what of the design they do not say.", edits: false, effect: Files,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -182,28 +182,73 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
         let not_held: Vec<String> = s.project.boards.iter().flat_map(|b| b.not_held.iter().cloned()).collect();
         super::bom_checks::stop_copper(&not_held, a.export_anyway)?;
         let project = coppercraft_model::panel::with_text(&s.project, true);
-        let (mut f, list) = super::staged::export(&dir, &["sym-lib-table", "fp-lib-table"], a.preview, |out| {
-            coppercraft_kicad::write_project(&project, out, &name).map_err(|e| format!("could not write the KiCad project to {}: {e}", dir.display()))
-        })?;
-        // KiCad has no embedded boards: a panel is written with its outline and rails alone.
-        for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
-            let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();
-            boards.sort();
-            boards.dedup();
-            f.warnings.push(format!("panel `{}` is written without the boards on it ({}): order the panel from export.gerbers or outjob.run instead", b.name, boards.join(", ")));
+        let mut extra = vec![];
+        let originals = match super::kicad_keep::originals(s, &dir) {
+            Ok(o) => o,
+            Err(e) => {
+                extra.push(e);
+                None
+            }
+        };
+        enum Made {
+            New(coppercraft_kicad::Files),
+            Kept(coppercraft_kicad::save::Saved),
         }
-        f.warnings.extend(super::padvia::kicad_pads_warning(&s.project));
+        let (made, list) = super::staged::export(&dir, &["sym-lib-table", "fp-lib-table"], a.preview, |out| {
+            if let Some(o) = &originals {
+                match coppercraft_kicad::save::save_into(&project, &o.source, &o.read, out) {
+                    Ok(saved) => return Ok(Made::Kept(saved)),
+                    Err(e) => extra.push(e),
+                }
+            }
+            coppercraft_kicad::write_project(&project, out, &name).map(Made::New).map_err(|e| format!("could not write the KiCad project to {}: {e}", dir.display()))
+        })?;
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut out = json!({
-            "dir": dir,
-            "project": base(&f.project),
-            "boards": f.boards.iter().map(|p| base(p)).collect::<Vec<_>>(),
-            "schematics": f.schematics.iter().map(|p| base(p)).collect::<Vec<_>>(),
-            "rules": f.rules.as_deref().map(base),
-            "unmapped_rules": f.unmapped_rules,
-            "warnings": f.warnings,
-            "list": list,
-        });
+        let mut out = match made {
+            Made::New(mut f) => {
+                // KiCad has no embedded boards: a panel is written with its outline and rails alone.
+                for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
+                    let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();
+                    boards.sort();
+                    boards.dedup();
+                    f.warnings.push(format!("panel `{}` is written without the boards on it ({}): order the panel from export.gerbers or outjob.run instead", b.name, boards.join(", ")));
+                }
+                f.warnings.extend(super::padvia::kicad_pads_warning(&s.project));
+                f.warnings.extend(extra);
+                json!({
+                    "dir": dir,
+                    "project": base(&f.project),
+                    "boards": f.boards.iter().map(|p| base(p)).collect::<Vec<_>>(),
+                    "schematics": f.schematics.iter().map(|p| base(p)).collect::<Vec<_>>(),
+                    "rules": f.rules.as_deref().map(base),
+                    "unmapped_rules": f.unmapped_rules,
+                    "warnings": f.warnings,
+                    "list": list,
+                })
+            }
+            Made::Kept(saved) => {
+                let names = |ext: &str| -> Vec<String> {
+                    let mut v: Vec<String> = saved.files.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))).map(|p| base(p)).collect();
+                    v.sort();
+                    v
+                };
+                let unwritten: Vec<serde_json::Value> = saved.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect();
+                let mut warnings = saved.warnings;
+                warnings.extend(extra);
+                json!({
+                    "dir": dir,
+                    "project": names("kicad_pro").into_iter().next().unwrap_or_default(),
+                    "boards": names("kicad_pcb"),
+                    "schematics": names("kicad_sch"),
+                    "rules": names("kicad_dru").into_iter().next(),
+                    "unmapped_rules": Vec::<String>::new(),
+                    "warnings": warnings,
+                    "list": list,
+                    "kept_original": true,
+                    "unwritten": unwritten,
+                })
+            }
+        };
         if a.preview {
             out["preview"] = json!(true);
         }
