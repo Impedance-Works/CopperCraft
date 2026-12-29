@@ -31,6 +31,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      # `runner` cannot be used in the env of a job.
+      - name: Say where skipped tests are noted
+        shell: bash
+        run: echo "COPPERCRAFT_SKIP_LOG=$RUNNER_TEMP/skips.log" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -66,6 +71,14 @@ jobs:
         env:
           NO_KICAD: '1'
         run: scripts/ci/full-tests.sh -- --show-output 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 scripts/ci/skips.py "$COPPERCRAFT_SKIP_LOG"
+          python3 scripts/ci/skips.py --markdown "$COPPERCRAFT_SKIP_LOG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Tests that skipped something
         if: ${{ !cancelled() }}
