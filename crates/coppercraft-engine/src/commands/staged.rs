@@ -66,10 +66,12 @@ pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl
         return Err(Error::Refused(format!("{} is a file, not a folder", target.display())));
     }
     let temp = make_temp(target)?;
+    let mut kept = vec![];
     for name in keep {
         let from = target.join(name);
         if from.is_file() {
             std::fs::copy(&from, temp.0.join(name)).map_err(|e| Error::Refused(format!("could not read {}: {e}", from.display())))?;
+            kept.push((*name).to_string());
         }
     }
     let (temp_text, target_text) = (temp.0.to_string_lossy().into_owned(), target.to_string_lossy().into_owned());
@@ -81,8 +83,11 @@ pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl
     gather(&temp.0, &temp.0, target, &mut written)?;
     written.sort_by(|a, b| a.0.cmp(&b.0));
     let list: Vec<Value> = written.iter().map(|(name, rel, bytes)| json!({"name": name, "bytes": bytes, "replaces": target.join(rel).is_file()})).collect();
+    let mut gone: Vec<String> = kept.into_iter().filter(|name| !temp.0.join(name).exists()).collect();
+    gone.sort();
+    gone.dedup();
     if !preview {
-        install(target, &temp.0, &written)?;
+        install(target, &temp.0, &written, &gone)?;
     }
     Ok((made, list))
 }
@@ -90,7 +95,7 @@ pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl
 struct Swap {
     name: String,
     to: PathBuf,
-    new: PathBuf,
+    new: Option<PathBuf>,
     old: PathBuf,
     had_old: bool,
     moved_old: bool,
@@ -104,17 +109,17 @@ fn hidden(path: &Path, tag: &str) -> PathBuf {
 
 /// Remove the new files copied so far, and the one that failed.
 fn forget(swaps: &[Swap], failed: &Path) {
-    for new in swaps.iter().map(|s| s.new.as_path()).chain([failed]) {
+    for new in swaps.iter().filter_map(|s| s.new.as_deref()).chain([failed]) {
         let _ = std::fs::remove_file(new);
     }
 }
 
 /// Copy every new file beside its target, then rename them into place. If any step fails, remove
-/// what this run made and put the old files back.
-fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Result<()> {
+/// what this run made and put the old files back. Files named in `gone` are taken away.
+fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone: &[String]) -> Result<()> {
     std::fs::create_dir_all(target).map_err(|e| Error::Refused(format!("could not make {}: {e}", target.display())))?;
     check_writable(target)?;
-    let mut swaps: Vec<Swap> = Vec::with_capacity(written.len());
+    let mut swaps: Vec<Swap> = Vec::with_capacity(written.len() + gone.len());
     for (name, rel, _) in written {
         let to = target.join(rel);
         let new = hidden(&to, "new");
@@ -129,7 +134,13 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Re
             return Err(Error::Refused(format!("could not write {name} into {}: {e}", target.display())));
         }
         let had_old = to.is_file();
-        swaps.push(Swap { name: name.as_str().to_string(), old: hidden(&to, "old"), had_old, moved_old: false, installed: false, to, new });
+        swaps.push(Swap { name: name.as_str().to_string(), old: hidden(&to, "old"), had_old, moved_old: false, installed: false, to, new: Some(new) });
+    }
+    for name in gone {
+        let to = target.join(name);
+        if to.is_file() {
+            swaps.push(Swap { name: name.clone(), old: hidden(&to, "old"), had_old: true, moved_old: false, installed: false, to, new: None });
+        }
     }
     let mut failure: Option<String> = None;
     for s in &mut swaps {
@@ -140,11 +151,13 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Re
             }
             s.moved_old = true;
         }
-        if let Err(e) = std::fs::rename(&s.new, &s.to) {
-            failure = Some(format!("could not write {} into {}: {e}", s.name, target.display()));
-            break;
+        if let Some(new) = &s.new {
+            if let Err(e) = std::fs::rename(new, &s.to) {
+                failure = Some(format!("could not write {} into {}: {e}", s.name, target.display()));
+                break;
+            }
+            s.installed = true;
         }
-        s.installed = true;
     }
     if let Some(message) = failure {
         let mut stuck = vec![];
@@ -161,7 +174,8 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Re
             if s.moved_old && std::fs::rename(&s.old, &s.to).is_err() {
                 stuck.push(s.name.clone());
             }
-            if let Err(e) = std::fs::remove_file(&s.new)
+            if let Some(new) = &s.new
+                && let Err(e) = std::fs::remove_file(new)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 stuck.push(s.name.clone());
@@ -385,6 +399,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target.join("a.txt")).unwrap(), "old a");
         assert!(target.join("b.txt").is_dir());
         assert!(!target.join("c.txt").exists());
+        let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!names.iter().any(|n| n.starts_with('.')), "{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_removed_kept_file_leaves_unrelated_files_and_link_targets_alone() {
+        let root = scratch("kept-removed");
+        let target = root.join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("old.txt"), "old kept").unwrap();
+        std::fs::write(target.join("notes.txt"), "keep me").unwrap();
+        #[cfg(unix)]
+        let keep = {
+            std::os::unix::fs::symlink(target.join("notes.txt"), target.join("linked.txt")).unwrap();
+            vec!["old.txt", "linked.txt"]
+        };
+        #[cfg(not(unix))]
+        let keep = vec!["old.txt"];
+        super::export(&target, &keep, false, |out| {
+            std::fs::remove_file(out.join("old.txt")).unwrap();
+            #[cfg(unix)]
+            std::fs::remove_file(out.join("linked.txt")).unwrap();
+            std::fs::write(out.join("new.txt"), "new").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(!target.join("old.txt").exists(), "the kept file the writer dropped stayed");
+        assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "keep me", "an unrelated file changed");
+        assert_eq!(std::fs::read_to_string(target.join("new.txt")).unwrap(), "new");
+        #[cfg(unix)]
+        assert!(!target.join("linked.txt").exists(), "the linked kept file stayed");
         let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(!names.iter().any(|n| n.starts_with('.')), "{names:?}");
         let _ = std::fs::remove_dir_all(&root);

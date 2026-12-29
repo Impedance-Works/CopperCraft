@@ -36,6 +36,18 @@ pub struct Extra {
 }
 
 impl Extra {
+    /// The settings in the file at `path`, refusing a link and a file this version cannot read,
+    /// before anything is written.
+    pub fn read_checked(path: &Path) -> Result<Extra, String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_symlink() => return Err(format!("nothing was written: {} is a link to a file elsewhere; put the file itself there, or write a copy with export.kicad", path.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("nothing was written: {}: {e}", path.display())),
+        }
+        Extra::read(path).map_err(|e| format!("nothing was written: {e}"))
+    }
+
     /// The settings in the file at `path`: none when there is no file.
     pub fn read(path: &Path) -> Result<Extra, String> {
         let bytes = match std::fs::read(path) {

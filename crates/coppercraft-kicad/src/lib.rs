@@ -43,6 +43,8 @@ pub enum Error {
     Io { path: PathBuf, source: std::io::Error },
     #[error("encoding the project file: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// The files `write_project` produced.
@@ -260,16 +262,45 @@ impl<'a> Sheets<'a> {
     }
 }
 
+/// The file stems of the boards an export of `project` as `name` writes.
+fn board_stems(project: &Project, stem: &str) -> Vec<String> {
+    let mut stems = Unique::default();
+    project.boards.iter().enumerate().map(|(bi, b)| match &b.name {
+        _ if bi == 0 => stems.take(stem),
+        n if n.is_empty() => stems.take(&format!("{stem}_board{}", bi + 1)),
+        n => stems.take(&format!("{stem}_{}", sanitize(n))),
+    }).collect()
+}
+
+/// The `.ccset` file names an export of `project` as `name` keeps beside its boards.
+pub fn settings_names(project: &Project, name: &str) -> Vec<String> {
+    let name = if name.is_empty() { "project" } else { name };
+    let stem = sanitize(name);
+    board_stems(project, &stem).into_iter().map(|s| format!("{s}.{}", save::extra::EXT)).collect()
+}
+
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
 pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files, Error> {
     let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
     // KiCad tells clk from CLK, which are one net here.
     let project = &*coppercraft_connect::spelling::one_way(project);
-    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = if name.is_empty() { "project" } else { name };
     let stem = sanitize(name);
     let nick = stem.clone();
     let fp_nick = stem.clone();
+    let board_stems = board_stems(project, &stem);
+    // Read every sidecar before the first write, so a link or a file this version cannot read
+    // leaves the folder as it was.
+    let settings: Vec<(PathBuf, save::Extra)> = board_stems.iter().map(|s| {
+        let p = save::settings_of(&dir.join(format!("{s}.kicad_pro")));
+        let extra = if dir.exists() && !dir.is_dir() {
+            save::Extra::default()
+        } else {
+            save::Extra::read_checked(&p).map_err(Error::Refused)?
+        };
+        Ok((p, extra))
+    }).collect::<Result<_, Error>>()?;
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let mut files = Files::default();
     // KiCad takes every sheet in its hierarchy to be part of the design.
     let left = coppercraft_connect::top::left_out_names(project);
@@ -326,12 +357,6 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.warnings.extend(models.missing(project));
 
     // Boards.
-    let mut stems = Unique::default();
-    let board_stems: Vec<String> = project.boards.iter().enumerate().map(|(bi, b)| match &b.name {
-        _ if bi == 0 => stems.take(&stem),
-        n if n.is_empty() => stems.take(&format!("{stem}_board{}", bi + 1)),
-        n => stems.take(&format!("{stem}_{}", sanitize(n))),
-    }).collect();
     for (bi, b) in project.boards.iter().enumerate() {
         let file = format!("{}.kicad_pcb", board_stems[bi]);
         let lib_name = |c: &coppercraft_model::pcb::Component| {
@@ -365,14 +390,18 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     board_rules(project, dir, &board_stems, &kicad_names, &mut files)?;
 
     // What KiCad has no place for, such as a board's impedance profiles, goes in a `.ccset` beside each board's project.
-    for (bi, b) in project.boards.iter().enumerate() {
-        let source = dir.join(format!("{}.kicad_pro", board_stems[bi]));
-        let mut extra = save::Extra::default();
+    for ((bi, b), (p, mut extra)) in project.boards.iter().enumerate().zip(settings) {
         let _ = extra.take(b, &format!("{}.kicad_pcb", board_stems[bi]));
-        if let Some(text) = extra.text() {
-            let p = save::settings_of(&source);
-            write(&p, &text)?;
-            files.settings.push(p);
+        match extra.text() {
+            Some(text) => {
+                write(&p, &text)?;
+                files.settings.push(p);
+            }
+            None => match std::fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(Error::Io { path: p, source }),
+            },
         }
     }
 

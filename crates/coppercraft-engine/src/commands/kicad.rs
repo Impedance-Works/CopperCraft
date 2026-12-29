@@ -194,7 +194,15 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             New(coppercraft_kicad::Files),
             Kept(coppercraft_kicad::save::Saved),
         }
-        let (made, list) = super::staged::export(&dir, &["sym-lib-table", "fp-lib-table"], a.preview, |out| {
+        let sidecars = coppercraft_kicad::settings_names(&project, &name);
+        if dir.is_dir() {
+            for sidecar in &sidecars {
+                coppercraft_kicad::save::Extra::read_checked(&dir.join(sidecar)).map_err(Error::Refused)?;
+            }
+        }
+        let mut keep = vec!["sym-lib-table", "fp-lib-table"];
+        keep.extend(sidecars.iter().map(String::as_str));
+        let (made, list) = super::staged::export(&dir, &keep, a.preview, |out| {
             if let Some(o) = &originals {
                 match coppercraft_kicad::save::save_into(&project, &o.source, &o.read, out) {
                     Ok(saved) => return Ok(Made::Kept(saved)),
