@@ -181,9 +181,8 @@ fn paired_vias_at_a_live_corner_and_undo_keep_both_nets_clean() {
         let mine: Vec<_> = laid.items.iter().filter(|i| i.net == Some(NetId(net))).collect();
         assert_eq!(mine.iter().filter(|i| matches!(&i.kind, Kind::Via(_))).count(), 1, "net {net} has one via");
         assert!(laid.items.iter().any(|i| i.net == Some(NetId(net)) && matches!(&i.kind, Kind::Via(v) if v.at == at)), "net {net} via at its own spot");
-        for layer in [Layer::Copper(0), Layer::Copper(1)] {
-            assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: l, .. } if *l == layer)), "net {net} reaches {layer:?}");
-        }
+        assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: Layer::Copper(0), .. })), "net {net} keeps its approach");
+        assert!(mine.iter().all(|i| !matches!(&i.kind, Kind::Track { layer: Layer::Copper(1), .. })), "net {net} has no new-layer track before the next leg is clicked");
     }
     assert_eq!(breaks(&laid), Vec::<String>::new());
     assert!(r.back(), "the layer change is taken back");
@@ -198,6 +197,21 @@ fn paired_vias_at_a_live_corner_and_undo_keep_both_nets_clean() {
         assert!(mine.iter().all(|i| !matches!(&i.kind, Kind::Via(_) | Kind::Track { layer: Layer::Copper(1), .. })), "net {net} leaves nothing on the layer it came back from");
     }
     assert_eq!(breaks(&after), Vec::<String>::new());
+    r.move_to(p(18.0, 14.0));
+    let vias = r.switch_to(Layer::Copper(1)).expect("vias again");
+    assert!(r.move_to(p(20.0, 14.0)).reached);
+    assert!(r.fix(), "a second-layer leg is a click of its own");
+    let done = r.placed();
+    let committed = applied(&b, &done);
+    for (net, at) in [(0, vias[0].at), (1, vias[1].at)] {
+        let mine: Vec<_> = committed.items.iter().filter(|i| i.net == Some(NetId(net))).collect();
+        assert_eq!(mine.iter().filter(|i| matches!(&i.kind, Kind::Via(_))).count(), 1, "net {net} has one via");
+        assert!(committed.items.iter().any(|i| i.net == Some(NetId(net)) && matches!(&i.kind, Kind::Via(v) if v.at == at)), "net {net} via at its own spot");
+        for layer in [Layer::Copper(0), Layer::Copper(1)] {
+            assert!(mine.iter().any(|i| matches!(&i.kind, Kind::Track { layer: l, .. } if *l == layer)), "net {net} reaches {layer:?}");
+        }
+    }
+    assert_eq!(breaks(&committed), Vec::<String>::new());
 }
 
 /// The hole of a via counts against every other hole, as DRC measures it: what is in the way is named.
