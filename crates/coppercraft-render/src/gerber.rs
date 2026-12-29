@@ -88,8 +88,9 @@ fn path(pts: &[Point], px: &Px, close: bool) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-/// One layer alone, opaque, on a clear `w` by `h` picture.
-fn layer_alone(w: u32, h: u32, l: &Layer, px: &Px, rgb: u32) -> Option<Pixmap> {
+/// One layer alone, opaque, on a clear `w` by `h` picture. `min_w` is the least diameter in
+/// pixels any object is drawn at; 0 keeps tiny holes faint rather than enlarging them.
+pub(crate) fn layer_alone(w: u32, h: u32, l: &Layer, px: &Px, rgb: u32, min_w: f32) -> Option<Pixmap> {
     let mut pm = Pixmap::new(w, h)?;
     let mut dark = Paint::default();
     dark.set_color_rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255);
@@ -102,13 +103,13 @@ fn layer_alone(w: u32, h: u32, l: &Layer, px: &Px, rgb: u32) -> Option<Pixmap> {
         match &o.geom {
             Geom::Disc { at, d } => {
                 let (x, y) = px.xy(*at);
-                if let Some(c) = PathBuilder::from_circle(x, y, ((*d as f64 * px.scale / 2.0) as f32).max(0.5)) {
+                if let Some(c) = PathBuilder::from_circle(x, y, ((*d as f64 * px.scale / 2.0) as f32).max(min_w / 2.0)) {
                     pm.fill_path(&c, paint, FillRule::Winding, id, None);
                 }
             }
             Geom::Stroke { width, pts } => {
                 if let Some(p) = path(pts, px, false) {
-                    let s = Stroke { width: ((*width as f64 * px.scale) as f32).max(0.75), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+                    let s = Stroke { width: ((*width as f64 * px.scale) as f32).max(min_w * 0.75), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
                     pm.stroke_path(&p, paint, &s, id, None);
                 }
             }
@@ -126,7 +127,7 @@ fn layer_alone(w: u32, h: u32, l: &Layer, px: &Px, rgb: u32) -> Option<Pixmap> {
 
 /// Lay `l` over `pm` in `rgb` at `alpha`.
 pub fn draw_layer(pm: &mut Pixmap, l: &Layer, px: &Px, rgb: u32, alpha: u8) {
-    if let Some(one) = layer_alone(pm.width(), pm.height(), l, px, rgb) {
+    if let Some(one) = layer_alone(pm.width(), pm.height(), l, px, rgb, 1.0) {
         let paint = PixmapPaint { opacity: f32::from(alpha) / 255.0, ..PixmapPaint::default() };
         pm.draw_pixmap(0, 0, one.as_ref(), &paint, Transform::identity(), None);
     }
@@ -148,7 +149,7 @@ pub fn area_mm2(l: &Layer, extent: Rect, px_per_mm: f64) -> f64 {
     let scale = px_per_mm / 1e6;
     let (w, h) = ((extent.width() as f64 * scale).ceil() as u32 + 4, (extent.height() as f64 * scale).ceil() as u32 + 4);
     let px = Px::centred(extent.centre(), scale, w, h, false);
-    layer_alone(w, h, l, &px, 0xFFFFFF).map_or(0.0, |pm| covered(&pm) as f64 / (px_per_mm * px_per_mm))
+    layer_alone(w, h, l, &px, 0xFFFFFF, 1.0).map_or(0.0, |pm| covered(&pm) as f64 / (px_per_mm * px_per_mm))
 }
 
 /// A clear `w` by `h` picture, for drawing on with [`crate::View`].
