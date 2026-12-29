@@ -278,7 +278,14 @@ pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, written: 
         if let (1, Some(name)) = (all.len(), all.first())
             && found[name].len() == 1
         {
-            if *name == net { names.remove(net) } else { names.insert(net.into(), (*name).into()) };
+            // A name KiCad makes of a pin has the escapes of a label's.
+            let auto = name.starts_with("Net-(") || name.starts_with("unconnected-(");
+            // A label such as `{x}` our reader does not take as a name: KiCad does.
+            if auto && net.contains('{') {
+                continue;
+            }
+            let name = if auto { escaped(name) } else { name.to_string() };
+            if name == net { names.remove(net) } else { names.insert(net.into(), name) };
         }
     }
 }
