@@ -171,7 +171,16 @@ mod tests {
     }
 
     /// Other spellings a command still takes, left out of its list so that agents see one name.
-    const SPELLINGS: &[(&str, &str)] = &[("project.open", "restore_old"), ("sch.component.replace", "designator"), ("sch.sheet.template.apply", "sheet_colour"), ("sch.sheet.template.apply", "show_reference_zones")];
+    const SPELLINGS: &[(&str, &str)] = &[
+        ("project.open", "restore_old"),
+        ("sch.component.replace", "designator"),
+        ("sch.sheet.template.apply", "sheet_colour"),
+        ("sch.sheet.template.apply", "show_reference_zones"),
+        ("pcb.place.dimension.datum_dimension", "base"),
+        ("pcb.place.dimension.datum_dimension", "origin"),
+        ("pcb.place.dimension.ordinate_dimension", "base"),
+        ("pcb.place.dimension.ordinate_dimension", "datum"),
+    ];
 
     /// What `id` answers to `given` with an option it cannot have, and the names its type reads.
     fn asked(s: &mut Session, id: &str, mut given: Value) -> (String, Vec<&'static str>) {
@@ -273,6 +282,6 @@ mod tests {
     fn commands_without_a_list() {
         let s = crate::session();
         let without = s.commands().iter().filter(|c| stated(c.id).is_none()).count();
-        assert_eq!(without, 132, "state the parameters of new commands in params.rs; this number may only go down");
+        assert_eq!(without, 50, "state the parameters of new commands in params.rs; this number may only go down");
     }
 }

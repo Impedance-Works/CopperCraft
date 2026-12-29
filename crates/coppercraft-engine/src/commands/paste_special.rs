@@ -36,7 +36,6 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
     example: json!({"clipboard": {"kind": "board", "at": [0, 0], "board_items": []}, "at": ["10mm", "10mm"], "board": 0, "keep_nets": false, "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default = "yes")] keep_nets: bool, #[serde(default)] keep_designators: bool, layer: Option<LayerArg>, #[serde(default)] inline: bool }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_special", v)?;

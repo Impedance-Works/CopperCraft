@@ -205,9 +205,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "pcb.place.dimension.datum_dimension" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("base", Kind::Point, false, "Reference point [x, y]; default the board origin (0, 0)."),
-            p("datum", Kind::Point, false, "Another name for base."),
-            p("origin", Kind::Point, false, "Another name for base."),
+            p("datum", Kind::Point, false, "Reference point [x, y]; default the board origin (0, 0)."),
             p("points", Kind::Points, true, "Points to measure from the datum [x, y]; at least one."),
             p("direction", Kind::Choice(&["horizontal", "vertical"]), false, "Measure along x or along y; default horizontal."),
             p("offset", Kind::Length, false, "Distance of the dimension line from the datum, negative for the other side; default 3mm."),
@@ -223,9 +221,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "pcb.place.dimension.ordinate_dimension" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("base", Kind::Point, false, "Reference point [x, y]; default the board origin (0, 0)."),
-            p("datum", Kind::Point, false, "Another name for base."),
-            p("origin", Kind::Point, false, "Another name for base."),
+            p("origin", Kind::Point, false, "Reference point [x, y]; default the board origin (0, 0)."),
             p("points", Kind::Points, true, "Points to mark [x, y]; at least one."),
             p("direction", Kind::Choice(&["horizontal", "vertical"]), false, "Measure along x or along y; default horizontal."),
             p("offset", Kind::Length, false, "Distance of the common line past the origin or furthest point; default 3mm past the furthest point."),

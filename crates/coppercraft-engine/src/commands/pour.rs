@@ -320,7 +320,6 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
         let refill = s.refill_pours && a.order.is_none();

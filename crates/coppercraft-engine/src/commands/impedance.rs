@@ -152,7 +152,6 @@ cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's imp
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, profile: Option<String> }
         let a: A = params("pcb.impedance", v)?;
         let b = board(s, a.board)?;
@@ -167,7 +166,6 @@ cmd!(PCB_IMPEDANCE_PROFILE, "pcb.impedance.profile", "Impedance Profile", "Make 
     example: json!({"board": 0, "name": "90R USB", "target": "90R", "differential": true}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A {
             #[serde(default)] board: usize,
             name: String,
@@ -288,7 +286,6 @@ cmd!(PCB_IMPEDANCE_DELETE, "pcb.impedance.delete", "Delete Impedance Profile", "
     example: json!({"board": 0, "name": "50R"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, name: String }
         let a: A = params("pcb.impedance.delete", v)?;
         let i = find(board(s, a.board)?, &a.name)?;

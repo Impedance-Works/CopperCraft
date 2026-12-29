@@ -100,7 +100,6 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
     example: json!({"board": 0, "action": "add", "objects": ["vias", "tht", "smd"], "scope": "all", "length": 1.0, "width": 1.0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, action: Option<String>, objects: Option<Vec<String>>, scope: Option<String>, nets: Option<Vec<String>>, length: Option<f64>, width: Option<f64> }
         let a: A = params("pcb.teardrops", v)?;
         let add = match a.action.as_deref().unwrap_or("add").to_ascii_lowercase().as_str() {
@@ -177,7 +176,6 @@ cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pou
     example: json!({"board": 0, "net": "GND", "grid": "2.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: String, grid: Option<Len>, diameter: Option<Len>, hole: Option<Len>, area: Option<[P; 2]>, pour: Option<u64> }
         let a: A = params("pcb.via_stitch", v)?;
         let b = board_mut(s, a.board)?;
@@ -199,7 +197,6 @@ cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `ne
     example: json!({"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: String, nets: Vec<String>, pitch: Option<Len>, diameter: Option<Len>, hole: Option<Len>, distance: Option<Len> }
         let a: A = params("pcb.via_shield", v)?;
         let b = board_mut(s, a.board)?;
@@ -221,7 +218,6 @@ cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "R
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: Option<String> }
         let a: A = params("pcb.via_stitch.remove", v)?;
         let refill = s.refill_pours;
