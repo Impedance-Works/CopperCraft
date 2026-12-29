@@ -903,3 +903,44 @@ pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
     parts.retain(|r| seen.insert(r.clone()));
     (changes, parts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::tuning::{Lane, Tuning};
+
+    fn track(id: u64, y: i64) -> pcb::Item {
+        pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, y), b: pt(1_000_000, y), width: 100_000 } }
+    }
+
+    fn tuning(id: u64, index: u32, members: &[u64]) -> Tuning {
+        Tuning {
+            id: Id(id),
+            origin: Some(Origin { file: "Board.PcbDoc".into(), stream: "SmartUnions".into(), index }),
+            settings: Default::default(),
+            lanes: vec![Lane { base: vec![], members: members.iter().map(|m| Id(*m)).collect() }],
+        }
+    }
+
+    fn project(id: u64, items: &[(u64, i64)], tunings: Vec<Tuning>) -> Project {
+        let board = Board { id: Id(id), name: "Board".into(), file: "Board.PcbDoc".into(), items: items.iter().map(|&(id, y)| track(id, y).into()).collect(), tunings, ..Default::default() };
+        Project { boards: vec![board.into()], ..Default::default() }
+    }
+
+    #[test]
+    fn tuning_ids_follow_their_origins_when_members_change() {
+        let base = project(1, &[(10, 0), (11, 1_000_000), (12, 2_000_000), (13, 3_000_000)], vec![tuning(20, 0, &[10, 11]), tuning(21, 1, &[12, 13])]);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(220, 1, &[112]), tuning(221, 0, &[110, 111, 112])]);
+        let ids = same_ids(&base, &theirs, false);
+        assert_eq!((ids.get(&220), ids.get(&221)), (Some(&21), Some(&20)));
+    }
+
+    #[test]
+    fn tunings_of_distinct_origins_are_not_paired_by_their_members() {
+        let base = project(1, &[(10, 0), (11, 1_000_000), (12, 2_000_000), (13, 3_000_000)], vec![tuning(20, 0, &[10, 11]), tuning(21, 1, &[12, 13])]);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(320, 0, &[112, 113]), tuning(321, 1, &[110, 111])]);
+        let ids = same_ids(&base, &theirs, false);
+        assert_eq!((ids.get(&320), ids.get(&321)), (Some(&20), Some(&21)));
+    }
+}
