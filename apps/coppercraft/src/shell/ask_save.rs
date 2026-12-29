@@ -106,7 +106,7 @@ impl State {
             self.choice = Some(Choice::Convert);
         }
         ui.add_space(4.0);
-        ui.add(Label::new(RichText::new("Saved with this project. You can change it in Project Options.").color(t.text_dim)).wrap());
+        ui.add(Label::new(RichText::new("Asked once for each project while it is open.").color(t.text_dim)).wrap());
     }
 
     fn buttons(&self, ui: &mut Ui, act: &mut Option<Answer>) {
@@ -295,7 +295,7 @@ mod tests {
             "A backup of them is made first, in /tmp/cc-backups.",
             "Make a CopperCraft project",
             "Your KiCad files stay as they are.",
-            "Saved with this project. You can change it in Project Options.",
+            "Asked once for each project while it is open.",
             "Continue",
             "Cancel",
         ] {
