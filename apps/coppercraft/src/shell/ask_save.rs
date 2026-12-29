@@ -38,6 +38,8 @@ pub struct State {
     pub(in crate::shell) open: bool,
     pub(in crate::shell) answered: Option<bool>,
     answer_path: Option<PathBuf>,
+    answer_project: Option<u64>,
+    epoch: u64,
     project: String,
     backup: PathBuf,
     choice: Option<Choice>,
@@ -47,13 +49,43 @@ pub struct State {
 impl State {
     #[cfg(test)]
     fn opened() -> Self {
-        Self { open: true, answered: None, answer_path: None, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
+        Self { open: true, answered: None, answer_path: None, answer_project: None, epoch: 0, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
     }
 
     /// The answer, when it was given for this project's KiCad files.
     pub(in crate::shell) fn answer_for(&self, s: &Session) -> Option<bool> {
         let path = s.project.kicad.as_ref().map(|k| k.path.as_path());
-        if self.answered.is_some() && self.answer_path.as_deref() == path { self.answered } else { None }
+        if self.answered.is_some() && self.answer_path.as_deref() == path && self.answer_project == Some(s.project_replacement()) { self.answered } else { None }
+    }
+
+    /// Open a new question, so an older save finishing later cannot answer for it.
+    fn begin(&mut self, backup: PathBuf, project: String, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.open = true;
+        self.answered = None;
+        self.answer_path = None;
+        self.answer_project = None;
+        self.project = project;
+        self.backup = backup;
+        self.choice = None;
+        self.then = then;
+    }
+
+    /// A project was loaded fresh: forget the old answer and any save still finishing for it.
+    pub(in crate::shell) fn forget(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.answered = None;
+        self.answer_path = None;
+        self.answer_project = None;
+    }
+
+    /// Remember consent only when the save succeeded for the same KiCad project that was asked about.
+    fn confirm(&mut self, current_path: Option<&Path>, current_project: u64, asked_path: &Path, asked_project: u64, epoch: u64) {
+        if self.epoch == epoch && current_project == asked_project && current_path == Some(asked_path) {
+            self.answered = Some(true);
+            self.answer_path = Some(asked_path.to_path_buf());
+            self.answer_project = Some(asked_project);
+        }
     }
 
     /// Draw the window; what the user chose, if anything.
@@ -173,7 +205,8 @@ impl Shell {
         let has_project_file = super::convert::has_project_file(&self.session);
         if must_ask(from_kicad, has_project_file, self.ask_save.answer_for(&self.session)) {
             let prev = self.ask_save.then.take();
-            self.ask_save = State { open: true, answered: None, answer_path: None, project: self.session.project.name.clone(), backup, choice: None, then };
+            let project = self.session.project.name.clone();
+            self.ask_save.begin(backup, project, then);
             if let Some(prev) = prev {
                 prev(self, false);
             }
@@ -198,9 +231,15 @@ impl Shell {
         let then = self.ask_save.then.take();
         match answer {
             Answer::IntoKicad => {
-                self.ask_save.answered = Some(true);
-                self.ask_save.answer_path = self.session.project.kicad.as_ref().map(|k| k.path.clone());
+                let target = self.session.project.kicad.as_ref().map(|k| k.path.clone());
+                let project = self.session.project_replacement();
+                let epoch = self.ask_save.epoch;
                 self.save_kicad_files(move |shell, saved| {
+                    if saved && let Some(path) = target.as_deref() {
+                        let current = shell.session.project.kicad.as_ref().map(|k| k.path.clone());
+                        let replacement = shell.session.project_replacement();
+                        shell.ask_save.confirm(current.as_deref(), replacement, path, project, epoch);
+                    }
                     if let Some(then) = then {
                         then(shell, saved);
                     }
@@ -514,13 +553,22 @@ mod tests {
         }
     }
 
-    fn save_into_kicad(ctx: &egui::Context, shell: &mut Shell) -> bool {
+    fn hear_save(shell: &mut Shell) -> std::rc::Rc<std::cell::Cell<Option<bool>>> {
         let heard = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
         let to = heard.clone();
         shell.save_design(false, move |_, saved| to.set(Some(saved)));
-        assert!(shell.ask_save.open, "the Save window opens");
+        heard
+    }
+
+    fn continue_into_kicad(ctx: &egui::Context, shell: &mut Shell) {
         shell_click(ctx, shell, "Save into the KiCad files");
         shell_click(ctx, shell, "Continue");
+    }
+
+    fn save_into_kicad(ctx: &egui::Context, shell: &mut Shell) -> bool {
+        let heard = hear_save(shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        continue_into_kicad(ctx, shell);
         finish(ctx, shell);
         assert!(heard.get() != Some(false), "not saved: {} {:?}", shell.notice, shell.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
         heard.get().expect("the caller heard the result")
@@ -620,6 +668,154 @@ mod tests {
         finish(&ctx, &mut shell);
         assert_eq!(heard.get(), Some(true));
         assert_ne!(files(&root), before, "the second Save wrote the KiCad files");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_changed_file_refusal_asks_again_and_a_confirmed_save_is_remembered() {
+        let root = temp("changed-refusal");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        assert_eq!(heard.get(), None);
+        assert_eq!(files(&root), before, "nothing is written before consent");
+        let board = root.join("A/A.kicad_pcb");
+        let original = std::fs::read(&board).unwrap();
+        let mut changed = original.clone();
+        changed.extend_from_slice(b"\n");
+        std::fs::write(&board, &changed).unwrap();
+        let on_disk = files(&root);
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(false), "the changed file refuses the save");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "a refusal records no consent");
+        assert_eq!(files(&root), on_disk, "the changed file is not written over");
+        std::fs::write(&board, &original).unwrap();
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "Save asks again after the refusal");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the refusal left no answer");
+        assert_eq!(heard.get(), None, "the new caller waits for the answer");
+        assert_eq!(files(&root), before, "asking again writes nothing");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "the confirmed save succeeds");
+        assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true), "consent is for this project");
+        assert_ne!(files(&root), before, "the KiCad files were written");
+        edit(&mut shell.session);
+        let heard = hear_save(&mut shell);
+        assert!(!shell.ask_save.open, "a confirmed session does not ask again");
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "the next Save writes the KiCad files");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_busy_refusal_asks_again_and_writes_nothing() {
+        let root = temp("busy-refusal");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        assert!(shell.start_job("Checking Design Rules", false, move |_| wait.recv().is_ok(), |_, _| {}));
+        continue_into_kicad(&ctx, &mut shell);
+        assert!(shell.job_running(), "the other task is still running");
+        assert_eq!(heard.get(), Some(false), "the busy save tells its caller");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "a busy refusal records no consent");
+        assert_eq!(files(&root), before, "nothing was written");
+        assert!(shell.messages.last().is_some_and(|m| m.contains("still running")), "{:?}", shell.messages.last());
+        release.send(()).unwrap();
+        finish(&ctx, &mut shell);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "Save asks again after the busy refusal");
+        assert_eq!(heard.get(), None);
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the busy refusal left no answer");
+        assert_eq!(files(&root), before, "asking again writes nothing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_backup_failure_asks_again_and_writes_nothing() {
+        let root = temp("backup-refusal");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        std::fs::write(root.join("store"), "not a folder").unwrap();
+        let blocked = files(&root);
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(false), "the backup failure refuses the save");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "a backup refusal records no consent");
+        assert_eq!(files(&root), blocked, "no original was written");
+        std::fs::remove_file(root.join("store")).unwrap();
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "Save asks again after the backup failure");
+        assert_eq!(heard.get(), None);
+        assert_eq!(files(&root), before, "asking again writes nothing");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "the retry succeeds");
+        assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_delayed_success_does_not_carry_consent_to_another_project() {
+        let root = temp("delayed-switch");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        shell.jobs.wait_not_at_all();
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        continue_into_kicad(&ctx, &mut shell);
+        assert!(shell.job_running(), "the save is still running in the background");
+        let from = kicad_project(&root.join("B"), "B");
+        let before_b = files(&root.join("B"));
+        shell.session.run("project.import_kicad", json!({"path": from})).unwrap();
+        edit(&mut shell.session);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "the first save finished");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the first project's consent does not transfer to B");
+        let heard_b = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "B asks for itself");
+        assert_eq!(heard_b.get(), None);
+        assert_eq!(files(&root.join("B")), before_b, "B's files are untouched before consent");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_explicit_fresh_load_asks_again_for_the_same_kicad_project() {
+        let root = temp("fresh-load");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        assert!(save_into_kicad(&ctx, &mut shell), "the first save confirms the KiCad files");
+        assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true));
+        let from = root.join("A/A.kicad_pro");
+        shell.open_reporting(&from);
+        finish(&ctx, &mut shell);
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "a fresh load forgets the old answer");
+        edit(&mut shell.session);
+        let before = files(&root);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the fresh load asks before writing the originals");
+        assert_eq!(heard.get(), None);
+        assert_eq!(files(&root), before, "nothing is written before consent");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "the confirmed save writes");
+        assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true), "consent is remembered for the fresh load");
+        shell.session.run("project.import_kicad", json!({"path": &from})).unwrap();
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "another import of the same path asks again");
         let _ = std::fs::remove_dir_all(&root);
     }
 
