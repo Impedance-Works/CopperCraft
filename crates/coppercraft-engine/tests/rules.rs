@@ -517,11 +517,11 @@ fn a_pad_class_rule_survives_a_renamed_pad_and_its_undo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A net class scoped clearance on the top layer wins over a lower-priority top layer rule; after
-/// the class is renamed the old scope matches nothing and the lower-priority rule decides. A
+/// A net class scoped clearance on the top layer wins over a lower-priority top layer rule; a
+/// class rename follows the scope so the same rule still wins, and undo puts the old name back. A
 /// bottom-layer pair does not see either top-layer rule.
 #[test]
-fn a_class_rename_leaves_layer_clearance_rules_to_priority() {
+fn a_class_rename_moves_rule_scopes_and_undo_puts_them_back() {
     let mut s = session();
     let ids: Vec<_> = (0..2).map(|_| s.project.new_id()).collect();
     {
@@ -543,6 +543,16 @@ fn a_class_rename_leaves_layer_clearance_rules_to_priority() {
     let renamed = s.run("pcb.class.set", json!({"board": 0, "name": "Power", "rename": "Supplies"})).unwrap();
     assert_eq!(renamed["name"], "Supplies");
     let after = clearances(&mut s);
-    assert_eq!(after.len(), 3, "{after:?}");
-    assert!(after.iter().all(|m| m.starts_with("Clearance (TopAll) 0.9mm: ")), "{after:?}");
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().all(|m| m.starts_with("Clearance (TopPower) 0.4mm: ")), "{after:?}");
+    let scope = s.project.boards[0].rules.iter().find(|r| r.name() == "TopPower").unwrap().scope1().to_string();
+    assert_eq!(scope, "InNetClass('Supplies') and OnLayer('Top Layer')");
+
+    s.undo();
+    let back = clearances(&mut s);
+    assert_eq!(back.len(), 2, "{back:?}");
+    assert!(back.iter().all(|m| m.starts_with("Clearance (TopPower) 0.4mm: ")), "{back:?}");
+    let scope = s.project.boards[0].rules.iter().find(|r| r.name() == "TopPower").unwrap().scope1().to_string();
+    assert_eq!(scope, "InNetClass('Power') and OnLayer('Top Layer')");
+    assert_eq!(s.project.boards[0].classes[0].name, "Power");
 }
