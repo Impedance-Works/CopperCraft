@@ -8,7 +8,7 @@ A KiCad file says its version in its first lines, and each kind of file counts o
 
 | Written by | Board | Schematic | Open | Save back |
 |---|---|---|---|---|
-| KiCad 10 | 2026... | 2026... | yes | yes |
+| KiCad 10 | 20260206 | 20260306 | yes | yes |
 | KiCad 9 | 20241229 | 20250114 | yes | no |
 | KiCad 8 | 20240108 | 20231120 | yes | no |
 | Older | below those | below those | refused | no |
@@ -16,6 +16,7 @@ A KiCad file says its version in its first lines, and each kind of file counts o
 
 - One project often mixes them, as KiCad rewrites a sheet only when that sheet is saved. The table goes by file: a project can be saved back only when every file that would change is a KiCad 10 file.
 - "No" is a refusal with the fix: open the project in KiCad 10, save each sheet and the board there, and import again. A KiCad 9 file is not patched because the spelling of nets, via tenting and more differs, and we can check our files only against the KiCad we have.
+- `export.kicad` writes KiCad 10 files at these versions too, so a project it writes opens in KiCad 10 and can be saved back into here without KiCad saving it first.
 
 ## Keeping the original text
 

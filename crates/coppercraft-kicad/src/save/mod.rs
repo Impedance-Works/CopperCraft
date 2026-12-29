@@ -13,7 +13,7 @@ mod item;
 mod json;
 pub mod keep;
 mod kept;
-mod merge;
+pub(crate) mod merge;
 mod own;
 pub mod over;
 mod part;

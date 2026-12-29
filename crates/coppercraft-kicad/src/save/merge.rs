@@ -147,18 +147,52 @@ pub(super) fn point<'a>(e: &mut Edits<'a>, c: Ref<'a>, to: &dyn Fn((i64, i64)) -
 }
 
 /// A node of our KiCad 9 writer as KiCad 10 writes it: nets by KiCad's names for them (`names`, by our
-/// number less one), and none for net 0.
-pub(super) fn ten(n: Node, names: &[String]) -> Option<Node> {
+/// number less one), and none for net 0. A net whose KiCad name is not known keeps the name it has
+/// (or its number), never silently loses its net.
+pub(crate) fn ten(n: Node, names: &[String]) -> Option<Node> {
     let Node::List(v) = n else { return Some(n) };
-    match v.first() {
-        Some(Node::Atom(h)) if h == "net_name" => return None,
-        Some(Node::Atom(h)) if h == "net" => {
-            let number: usize = v.get(1).and_then(Node::text).and_then(|t| t.parse().ok()).unwrap_or(0);
-            return names.get(number.checked_sub(1)?).map(|name| node("net").str(name));
-        }
-        _ => {}
+    let net_name = v.first().is_some_and(|c| c.head() == Some("net_name"));
+    if net_name {
+        return None;
     }
-    Some(Node::List(v.into_iter().filter_map(|c| ten(c, names)).collect()))
+    let is_net = v.first().and_then(Node::text) == Some("net");
+    if is_net {
+        return ten_net(Node::List(v), names, None);
+    }
+    let old = v.iter().find_map(|c| (c.head() == Some("net_name")).then(|| c.arg(0)).flatten()).map(String::from);
+    let mut out = Vec::with_capacity(v.len());
+    for c in v {
+        if c.head() == Some("net_name") {
+            continue;
+        }
+        let converted = if c.head() == Some("net") { ten_net(c, names, old.as_deref()) } else { ten(c, names) };
+        if let Some(c) = converted {
+            out.push(c);
+        }
+    }
+    Some(Node::List(out))
+}
+
+/// One `net` list as KiCad 10 writes it, from its number or its old name, with `old` its zone's
+/// `net_name` when it has one.
+fn ten_net(n: Node, names: &[String], old: Option<&str>) -> Option<Node> {
+    let Node::List(v) = n else { return Some(n) };
+    if let Some(Node::Str(name)) = v.get(1) {
+        return Some(node("net").str(name));
+    }
+    let parsed = v.get(1).and_then(Node::text).and_then(|t| t.parse::<usize>().ok());
+    let Some(number) = parsed else { return Some(Node::List(v)) };
+    if number == 0 {
+        return None;
+    }
+    let own = v.get(2).and_then(Node::text).or(old);
+    Some(match names.get(number - 1) {
+        Some(name) => node("net").str(name),
+        None => match own {
+            Some(name) => node("net").str(name),
+            None => Node::List(v),
+        },
+    })
 }
 
 /// `n`, with the KiCad id `uuid`.
@@ -201,5 +235,15 @@ mod tests {
         let of = |t: &str| ten(parse(t).unwrap(), &names).unwrap();
         assert_eq!(of("(zone (net 1) (net_name \"/A/B\") (layer \"F.Cu\"))"), parse("(zone (net \"/A{slash}B\") (layer \"F.Cu\"))").unwrap());
         assert_eq!(of("(segment (net 0) (width 1))"), parse("(segment (width 1))").unwrap());
+    }
+
+    #[test]
+    fn a_net_without_a_known_name_is_not_dropped() {
+        let names = ["GND".to_string()];
+        let of = |t: &str| ten(parse(t).unwrap(), &names).unwrap();
+        assert_eq!(of("(segment (net 2 \"AUX\") (width 1))"), parse("(segment (net \"AUX\") (width 1))").unwrap());
+        assert_eq!(of("(zone (net 2) (net_name \"AUX\") (layer \"F.Cu\"))"), parse("(zone (net \"AUX\") (layer \"F.Cu\"))").unwrap());
+        assert_eq!(of("(segment (net 2) (width 1))"), parse("(segment (net 2) (width 1))").unwrap());
+        assert_eq!(of("(segment (net \"AUX\") (width 1))"), parse("(segment (net \"AUX\") (width 1))").unwrap());
     }
 }

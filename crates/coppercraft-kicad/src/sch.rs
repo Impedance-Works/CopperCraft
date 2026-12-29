@@ -237,13 +237,17 @@ pub fn plan<'a>(project: &'a Project, name: &str) -> Plan<'a> {
 }
 
 fn prop(name: &str, value: &str, x: f64, y: f64, hide: bool) -> Node {
-    node("property").str(name).str(value).child(at_angle(x, y, 0.0)).child(effects(TEXT_MM, None, hide))
+    let n = node("property").str(name).str(value).child(at_angle(x, y, 0.0));
+    let n = if hide { n.child(node("hide").atom("yes")) } else { n };
+    n.child(effects(TEXT_MM, None, false))
 }
 
 /// A property shown where `f` says.
 fn prop_at(name: &str, value: &str, pg: &Page, f: &Field, hide: bool) -> Node {
     let (x, y) = pg.p(f.at);
-    node("property").str(name).str(value).child(at_angle(x, y, f.angle)).child(effects(f.size, Some(&f.justify), hide))
+    let n = node("property").str(name).str(value).child(at_angle(x, y, f.angle));
+    let n = if hide { n.child(node("hide").atom("yes")) } else { n };
+    n.child(effects(f.size, Some(&f.justify), false))
 }
 
 pub(crate) fn stroke0() -> Node {
@@ -482,7 +486,7 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
         .child(place("Reference", refs.first().map_or(&c.designator, |r| r.1)))
         .child(place("Value", &value))
         .child(prop("Footprint", &fp, x, y, true))
-        .child(prop("Datasheet", param(&c.params, "Datasheet").unwrap_or("~"), x, y, true))
+        .child(prop("Datasheet", param(&c.params, "Datasheet").filter(|v| !v.is_empty() && *v != "~").unwrap_or(""), x, y, true))
         .child(prop("Description", &c.description, x, y, true));
     let mut seen: HashSet<String> = OWN_FIELDS.map(String::from).into();
     for p in &c.params {
@@ -757,7 +761,7 @@ pub struct Rendered {
 
 fn header(uuid_s: &str, pg: &Page) -> Node {
     node("kicad_sch")
-        .child(node("version").int(20250114))
+        .child(node("version").int(20_260_306))
         .child(node("generator").str(GENERATOR))
         .child(node("generator_version").str(GENERATOR_VERSION))
         .child(node("uuid").str(uuid_s))
@@ -829,11 +833,7 @@ fn port_nodes(sheet: &Sheet, ii: usize, p: &coppercraft_model::sch::Port, pg: &P
                     .child(node("fields_autoplaced").atom("yes"))
                     .child(node("uuid").str(&uuid(&seed)))
                     .child(
-                        node("property")
-                            .str("Intersheetrefs")
-                            .str("${INTERSHEET_REFS}")
-                            .child(at_angle(x, y, 0.0))
-                            .child(effects(1.27, None, true)),
+                        prop("Intersheetrefs", "${INTERSHEET_REFS}", x, y, true),
                     ),
             );
         }

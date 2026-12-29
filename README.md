@@ -76,7 +76,7 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 | | |
 |---|---|
 | **Import** | KiCad 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards and libraries |
-| **Export** | A KiCad project, or edits back into the KiCad 10 files it came from. An Altium project, or supported edits back into an imported one |
+| **Export** | A KiCad 10 project, or edits back into the KiCad 10 files it came from. An Altium project, or supported edits back into an imported one |
 | **Fab files** | Gerber X2, Excellon drill, IPC-2581 |
 | **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable export set |
 

@@ -39,7 +39,7 @@ and run `sch.erc` and `pcb.drc` before `export.gerbers`. The rules are KiCad's: 
 zone connection are rules for a pad class (`PadClearance_…`, `PadConnect_…`), and a custom rule is read whole or named in `warnings`, so check those by hand (a rules file without `(version 1)` is not used at all, as in KiCad). The smallest hole is in the `HoleSize` rule alone, not in `RoutingVias`. Nothing but `project.save_kicad` changes the KiCad files (not `project.save` or the autosave); `export.kicad` writes a new KiCad project. To keep the edits in the original KiCad 10 project, run `project.save_kicad {}` and ask the user first, as it writes their files: only changed files are written, all or none, after a copy of the old ones goes to the folder in `backup`. It is refused if a file there changed since it was read (import again, then redo the edits, or `export.kicad` to keep this design as new files) or if a net would change. Read `unwritten`: it names what of your edits the KiCad files do not hold. What KiCad has no place for (impedance profiles) goes into the `.ccset` file beside the .kicad_pro, read at the next import; keep it with the project. If the .ccprj is not in the KiCad project's folder, give `source` (the .kicad_pro).
 `project.save_kicad {}` writes an imported design back into its own KiCad 10 files: only what changed, all files or none, with the old ones copied to the folder in `backup`. `project.save` never touches them.
 Read `unwritten` afterwards and tell the user: those edits are only in the `.ccprj`, so run `project.save` as well. It is refused when the KiCad files changed since the import (import again) or are from KiCad 8 or 9
-(save the board and every sheet in KiCad 10 first). A project made by `export.kicad` counts as KiCad 9 until KiCad 10 has saved it.
+(save the board and every sheet in KiCad 10 first). A project made by `export.kicad` is KiCad 10 files, so it can be saved back into as it is.
 `project.compare_kicad {"a": "design", "b": "kicad"}` lists every object and field that differs between two KiCad projects (`same: true` when none does), with nothing written: use it to show what an export or an edit in KiCad changed.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
@@ -739,7 +739,7 @@ A project imported by an older version keeps the pin's own name: import it again
     copies are not built.
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists the rules KiCad has no equivalent for, and `warnings`
-    lists what it could not write (panels, which go without the boards on them; an open via's own mask expansion (KiCad 9 cannot open a board with open vias at all: use KiCad 10); vias, pours, cutouts and keepouts inside a footprint; sheet
+    lists what it could not write (panels, which go without the boards on them; an open via's own mask expansion, which KiCad opens at the board's expansion for every open via; vias, pours, cutouts and keepouts inside a footprint; sheet
     pictures; a part not fitted in only some channels of a repeated sheet), naming the parts to fix in KiCad. A sheet
     used more than once, or by a Repeat symbol, is one KiCad sheet file with an instance and references (R1.1, R1.2) for
     each channel. Parts not fitted in the active variant are Do Not Populate; parts under a compile mask are drawn but

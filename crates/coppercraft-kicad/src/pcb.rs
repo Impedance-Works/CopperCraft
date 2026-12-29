@@ -4,6 +4,7 @@ use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
 use crate::slit::bridged;
 use crate::netcopper;
+use crate::save::merge::ten;
 use crate::tidy;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
@@ -422,7 +423,7 @@ pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Writte
     let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), removed);
     node("footprint")
         .str(name)
-        .child(node("version").int(20241229))
+        .child(node("version").int(20_260_206))
         .child(node("generator").str(GENERATOR))
         .child(node("generator_version").str(GENERATOR_VERSION))
         .child(node("layer").str("F.Cu"))
@@ -717,7 +718,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         layers = layers.child(strip_head(node("").int(37 + 2 * k).str(&format!("User.{k}")).atom("user")));
     }
     let mut n = node("kicad_pcb")
-        .child(node("version").int(20241229))
+        .child(node("version").int(20_260_206))
         .child(node("generator").str(GENERATOR))
         .child(node("generator_version").str(GENERATOR_VERSION))
         .child(node("general").child(node("thickness").num(1.6)).child(node("legacy_teardrops").atom("no")))
@@ -727,12 +728,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
             node("setup")
                 .child(node("pad_to_mask_clearance").num(mm(wide.0)))
                 .child(node("pad_to_paste_clearance").num(mm(wide.1))),
-        )
-        .child(node("net").int(0).str(""));
-    for (i, net) in b.nets.iter().enumerate() {
-        let name = names.get(&net.name).cloned().unwrap_or_else(|| net.name.clone());
-        n = n.child(node("net").int(i as i64 + 1).str(&name));
-    }
+        );
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
@@ -751,7 +747,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
     for (i, it) in drawn(&lm, &b.items).iter().enumerate() {
         n = n.children(writer.nodes(it, i, &format!("pcb/{bi}/i/{i}")));
     }
-    n.child(node("embedded_fonts").atom("no"))
+    let kicad_names: Vec<String> = b.nets.iter().map(|net| names.get(&net.name).cloned().unwrap_or_else(|| net.name.clone())).collect();
+    ten(n.child(node("embedded_fonts").atom("no")), &kicad_names).expect("a board is not a net")
 }
 
 /// The board-wide solder mask and paste expansions (KiCad's pad to mask and paste clearance), from

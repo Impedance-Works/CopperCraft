@@ -81,7 +81,8 @@ fn one_sheet_labels_are_plain_and_the_board_carries_the_sheet_path() {
     std::fs::remove_dir_all(&dir).ok();
     assert!(sch.contains("(label \"SDA\""), "{sch}");
     assert!(!sch.contains("(global_label \"SDA\""), "{sch}");
-    assert_eq!(pcb.matches("(net 1 \"/SDA\")").count(), 2, "the net table and the pad: {pcb}");
+    assert_eq!(pcb.matches("(net \"/SDA\")").count(), 1, "the pad: {pcb}");
+    assert!(!pcb.contains("(net 1 ") && !pcb.contains("(net_name"), "{pcb}");
     assert!(!files.warnings.iter().any(|w| w.contains("more than one net")), "{:?}", files.warnings);
 }
 
@@ -99,7 +100,7 @@ fn a_name_on_two_flat_sheets_keeps_a_global_label_on_each() {
     for text in [&a, &b] {
         assert_eq!(text.matches("(global_label \"NET_A\"").count(), 1, "{text}");
     }
-    assert!(pcb.contains("(net 1 \"NET_A\")"), "{pcb}");
+    assert!(pcb.contains("(net \"NET_A\")"), "{pcb}");
 }
 
 #[test]
@@ -140,7 +141,7 @@ fn a_slash_inside_a_name_is_escaped_but_the_path_slash_is_not() {
     let dru = read(&dir, "demo.kicad_dru");
     std::fs::remove_dir_all(&dir).ok();
     assert!(sch.contains("(label \"A{slash}B\""), "{sch}");
-    assert!(pcb.contains("(net 1 \"/A{slash}B\")"), "{pcb}");
+    assert!(pcb.contains("(net \"/A{slash}B\")"), "{pcb}");
     assert!(pro["net_settings"]["netclass_patterns"].as_array().unwrap().iter().any(|q| q["pattern"] == "/A{slash}B"));
     assert!(dru.contains("A.NetName == '/A{slash}B'"), "{dru}");
     assert_eq!(files.boards.len(), 1);
@@ -155,7 +156,7 @@ fn a_board_alone_keeps_our_names() {
     coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let pcb = read(&dir, "demo.kicad_pcb");
     std::fs::remove_dir_all(&dir).ok();
-    assert!(pcb.contains("(net 1 \"A/B\")"), "{pcb}");
+    assert!(pcb.contains("(net \"A/B\")"), "{pcb}");
 }
 
 #[test]
