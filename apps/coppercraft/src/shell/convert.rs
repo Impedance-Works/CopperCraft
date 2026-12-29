@@ -455,6 +455,16 @@ mod tests {
         s
     }
 
+    /// Frames until no command runs.
+    fn finish(ctx: &egui::Context, shell: &mut Shell) {
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the command never finished");
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     fn frame(ctx: &egui::Context, w: &Window, events: Vec<Event>) -> (Option<Act>, Vec<(String, Rect)>) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
         let mut act = None;
@@ -465,10 +475,9 @@ mod tests {
         (act, texts)
     }
 
-    fn warm(ctx: &egui::Context, w: &Window) -> Vec<String> {
+    fn warm(ctx: &egui::Context, w: &Window) -> Vec<(String, Rect)> {
         frame(ctx, w, vec![]);
-        let (_, texts) = frame(ctx, w, vec![]);
-        texts.into_iter().map(|t| t.0).collect()
+        frame(ctx, w, vec![]).1
     }
 
     #[test]
@@ -502,14 +511,14 @@ mod tests {
         std::fs::write(src.join("Demo.kicad_pro"), "x").unwrap();
         let target = temp("occup-target");
         let s = small("Demo");
-        let mut w = Window::open(&s, From::KiCad, &src, target.clone());
+        let w = Window::open(&s, From::KiCad, &src, target.clone());
         assert!(w.can_convert());
         std::fs::write(target.join("old.txt"), "x").unwrap();
         assert!(!w.can_convert());
         let ctx = egui::Context::default();
         let texts = warm(&ctx, &w);
-        assert!(texts.iter().any(|t| t.contains("folder already has files")), "{texts:?}");
-        let at = texts.iter().find(|t| t == "Convert").expect("the Convert button").1.center();
+        assert!(texts.iter().any(|t| t.0.contains("folder already has files")), "{texts:?}");
+        let at = texts.iter().find(|t| t.0 == "Convert").expect("the Convert button").1.center();
         let mut got = None;
         for events in fake::click(at) {
             let (act, _) = frame(&ctx, &w, events);
@@ -546,9 +555,9 @@ mod tests {
             "Its parts stay with the design.",
             "You can still export to KiCad.",
         ] {
-            assert!(texts.iter().any(|t| t == want), "missing {want:?} in {texts:?}");
+            assert!(texts.iter().any(|t| t.0 == want), "missing {want:?} in {texts:?}");
         }
-        let at = texts.iter().find(|t| t == "Convert").expect("the Convert button").1.center();
+        let at = texts.iter().find(|t| t.0 == "Convert").expect("the Convert button").1.center();
         let mut got = None;
         for events in fake::click(at) {
             let (act, _) = frame(&ctx, &w, events);
@@ -571,12 +580,14 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
         s.project.altium = Some(coppercraft_model::AltiumLink { path: src.join("Demo.PrjPcb"), ..Default::default() });
         shell.replace_project_session(s);
         shell.rebuild_docs();
         shell.convert_open();
         assert!(shell.convert.window.is_some(), "the window opened");
         shell.convert_act(Act::Convert);
+        finish(&ctx, &mut shell);
         assert!(shell.convert.window.is_none(), "the window closed: {:?}", shell.convert.window.as_ref().map(|w| w.error.clone()));
         let new = root.join("Demo-coppercraft");
         let expected = new.join("Demo.ccprj");
@@ -597,6 +608,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
         s.project.altium = Some(coppercraft_model::AltiumLink { path: src.join("Demo.PrjPcb"), ..Default::default() });
         shell.replace_project_session(s);
         shell.convert_open();
@@ -605,6 +617,7 @@ mod tests {
             win.folder = src.join("Demo.PrjPcb/inner");
         }
         shell.convert_act(Act::Convert);
+        finish(&ctx, &mut shell);
         let win = shell.convert.window.as_ref().expect("the window stays open");
         assert!(win.error.is_some(), "the failure is in the window");
         std::fs::remove_dir_all(&root).ok();
