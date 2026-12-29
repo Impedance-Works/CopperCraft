@@ -171,7 +171,7 @@ mod tests {
     }
 
     /// Other spellings a command still takes, left out of its list so that agents see one name.
-    const SPELLINGS: &[(&str, &str)] = &[("project.open", "restore_old")];
+    const SPELLINGS: &[(&str, &str)] = &[("project.open", "restore_old"), ("sch.component.replace", "designator"), ("sch.sheet.template.apply", "sheet_colour"), ("sch.sheet.template.apply", "show_reference_zones")];
 
     /// What `id` answers to `given` with an option it cannot have, and the names its type reads.
     fn asked(s: &mut Session, id: &str, mut given: Value) -> (String, Vec<&'static str>) {
