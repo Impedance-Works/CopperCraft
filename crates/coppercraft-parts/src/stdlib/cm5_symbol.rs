@@ -8,11 +8,15 @@
 //! Pins 57, 61-64, 67-70, 72-73 and 75 are the SD bus, present only on CM5Lite; the SD group is
 //! labelled CM5Lite only.
 //!
-//! Electrical types are set only where the role is clear: CM5_3.3V and CM5_1.8V are rail
-//! outputs (power output), 5V, GPIO_VREF and VBAT are supply inputs (power), GND is power,
-//! Fan_PWM is open collector and Fan_Tacho is an input. Everything else stays passive pending
-//! verification against the datasheet: Ethernet, GPIO, ID/EEPROM/LED, SD bus, I2C0, wireless
-//! disable, system control and CC pins, USB, PCIe, VBUS_EN, MIPI0/1, USB3-0/1 and HDMI0/1.
+//! Electrical types are module-side roles from RP-008180-DS-9 Table 4 and sections 2.1-2.12 and
+//! 3.4. CM5_3.3V and CM5_1.8V are rail outputs (power output); 5V, GPIO_VREF, VBAT and GND are
+//! supply pins (power); Fan_PWM is open drain (open collector). Pins described as GPIO or
+//! explicitly bidirectional are IO; descriptions saying Input or Output get those types,
+//! including transceiver/clocks and LED/control outputs. Roles stay passive where the
+//! description gives no direction: Ethernet pairs (transformer/MagJack), SD clock/command/data
+//! (CM5Lite), CC1/CC2 PD negotiation, PCIE_nWAKE and PCIE_PWR_EN sideband, USB 2.0 D+/D- and
+//! USB3 DP/DM data pairs, and MIPI0/1 lanes (which may be DSI outputs or CSI inputs). The part
+//! stays unverified until the remaining fit checks are done.
 
 use crate::generate::label;
 use crate::{LINE, mils, pin};
@@ -295,7 +299,9 @@ fn name_of(number: u16) -> &'static str {
 fn electrical(number: u16) -> PinType {
     match number {
         84 | 86 | 88 | 90 => PinType::PowerOutput,
-        16 => PinType::Input,
+        16 | 20 | 73 | 92 | 93 | 99 | 101 | 102 | 116 | 118 | 128 | 130 | 143 | 149 | 151 | 153 | 157 | 159 => PinType::Input,
+        15 | 17 | 21 | 75 | 95 | 109 | 110 | 111 | 112 | 122 | 124 | 140 | 142 | 146 | 148 | 152 | 154 | 158 | 160 | 164 | 166 | 169 | 170 | 171 | 172 | 176 | 178 | 182 | 184 | 188 | 190 => PinType::Output,
+        18 | 24..=31 | 34..=41 | 44..=51 | 54..=56 | 58 | 80 | 82 | 89 | 91 | 97 | 100 | 145 | 147 | 199 | 200 => PinType::Io,
         19 => PinType::OpenCollector,
         76 | 77 | 78 | 79 | 81 | 83 | 85 | 87 => PinType::Power,
         _ if name_of(number) == "GND" => PinType::Power,
@@ -506,34 +512,50 @@ mod tests {
     }
 
     #[test]
-    fn only_known_electrical_roles_are_set() {
+    fn electrical_roles_follow_pin_descriptions() {
+        use PinType::*;
         let s = symbol();
         let pin = |n: u16| s.pins.iter().find(|p| p.number == n.to_string()).unwrap();
-        for n in [84, 86, 88, 90] {
-            assert_eq!(pin(n).electrical, PinType::PowerOutput, "pin {n}");
+        let expect = |numbers: &[u16], kind: PinType, what: &str| {
+            for &n in numbers {
+                assert_eq!(pin(n).electrical, kind, "{what}: pin {n}");
+            }
+        };
+        expect(&[84, 86, 88, 90], PowerOutput, "rail outputs");
+        expect(&[76, 77, 78, 79, 81, 83, 85, 87], Power, "supply inputs");
+        for p in &s.pins {
+            if p.name == "GND" {
+                assert_eq!(p.electrical, Power, "GND pin {}", p.number);
+            }
         }
-        for n in [76, 77, 78, 79, 81, 83, 85, 87] {
-            assert_eq!(pin(n).electrical, PinType::Power, "pin {n}");
+        expect(&[19], OpenCollector, "open drain output");
+        let inputs = [16, 20, 73, 92, 93, 99, 101, 102, 116, 118, 128, 130, 143, 149, 151, 153, 157, 159];
+        expect(&inputs, Input, "documented inputs");
+        let outputs = [15, 17, 21, 75, 95, 109, 110, 111, 112, 122, 124, 140, 142, 146, 148, 152, 154, 158, 160, 164, 166, 169, 170, 171, 172, 176, 178, 182, 184, 188, 190];
+        expect(&outputs, Output, "documented outputs");
+        let io = [18, 24, 25, 26, 27, 28, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 44, 45, 46, 47, 48, 49, 50, 51, 54, 55, 56, 58, 80, 82, 89, 91, 97, 100, 145, 147, 199, 200];
+        expect(&io, Io, "GPIO and bidirectional pins");
+        let passive = [3, 4, 5, 6, 9, 10, 11, 12, 57, 61, 62, 63, 64, 67, 68, 69, 70, 72, 94, 96, 103, 104, 105, 106, 115, 117, 121, 123, 127, 129, 133, 134, 135, 136, 139, 141, 163, 165, 175, 177, 181, 183, 187, 189, 193, 194, 195, 196];
+        expect(&passive, Passive, "ambiguous direction");
+        let mut seen = std::collections::BTreeSet::new();
+        for list in [&inputs[..], &outputs[..], &io[..], &passive[..]] {
+            for &n in list {
+                assert!(seen.insert(n), "pin {n} has more than one role");
+            }
+        }
+        for n in [84, 86, 88, 90, 76, 77, 78, 79, 81, 83, 85, 87, 19] {
+            assert!(seen.insert(n), "pin {n} has more than one role");
         }
         for p in &s.pins {
             if p.name == "GND" {
-                assert_eq!(p.electrical, PinType::Power, "pin {}", p.number);
+                assert!(seen.insert(p.number.parse().unwrap()), "GND pin {} has more than one role", p.number);
             }
         }
-        assert_eq!(pin(16).electrical, PinType::Input);
-        assert_eq!(pin(19).electrical, PinType::OpenCollector);
-        let known = |n: u16| {
-            [84, 86, 88, 90].contains(&n)
-                || [76, 77, 78, 79, 81, 83, 85, 87].contains(&n)
-                || n == 16
-                || n == 19
-                || name_of(n) == "GND"
-        };
-        for n in 1..=200u16 {
-            if !known(n) {
-                assert_eq!(pin(n).electrical, PinType::Passive, "pin {n} must stay unverified");
-            }
-        }
+        assert_eq!(seen.len(), 200, "every pin has exactly one documented role");
+        assert_eq!(inputs.len(), 18);
+        assert_eq!(outputs.len(), 31);
+        assert_eq!(io.len(), 39);
+        assert_eq!(passive.len(), 48);
     }
 
     #[test]

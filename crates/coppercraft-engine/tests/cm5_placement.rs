@@ -93,20 +93,20 @@ fn check_erc(s: &mut Session) {
     let erc = run(s, "sch.erc", json!({}));
     let violations = erc["violations"].as_array().unwrap_or_else(|| panic!("sch.erc returned no violations array: {erc:#}"));
     assert_eq!(erc["errors"], 0, "open pins are warnings, not errors: {erc:#}");
-    assert_eq!(violations.len(), 60, "the default matrix reports the 59 supply pins and input pin 16: {erc:#}");
+    assert_eq!(violations.len(), 77, "the default matrix reports the 59 supply pins and 18 input pins: {erc:#}");
     assert!(violations.iter().all(|v| v["kind"] == "unconnected_pin"), "only deliberately open pins are reported: {erc:#}");
     assert!(violations.iter().all(|v| v["severity"] == "warning"), "{erc:#}");
     let pin_id = |n: &str| format!("U1.{n}");
     let reported: BTreeSet<String> = violations.iter().filter_map(|v| v["items"][0]["pin"].as_str().map(String::from)).collect();
     assert!(reported.iter().all(|p| p.starts_with("U1.")), "reported pin identities are qualified by U1: {erc:#}");
     let expected: BTreeSet<String> = sheet_part(s, "U1").symbol.pins.iter().filter(|p| matches!(p.electrical, sch::PinType::Power | sch::PinType::Input)).map(|p| pin_id(&p.number)).collect();
-    assert_eq!(expected.len(), 60, "59 Power pins and one Input pin");
+    assert_eq!(expected.len(), 77, "59 Power pins and 18 Input pins");
     assert_eq!(reported, expected, "every supply and input pin is open; no other pin is reported by the default matrix");
     for quiet_pin in ["19", "24", "84"] {
         assert!(!reported.contains(&pin_id(quiet_pin)), "pin {quiet_pin} is open on purpose and its type is quiet by default");
     }
 
-    // All 200 pins are intentionally open: the default matrix reports 60 and keeps 140 quiet.
+    // All 200 pins are intentionally open: the default matrix reports 77 and keeps 123 quiet.
     let all = run(s, "sch.erc", json!({"show_not_reported": true}));
     let pins_of = |list: &Value| -> BTreeSet<String> {
         list.as_array().into_iter().flatten().filter(|v| v["kind"] == "unconnected_pin").filter_map(|v| v["items"][0]["pin"].as_str().map(String::from)).collect()
@@ -114,7 +114,7 @@ fn check_erc(s: &mut Session) {
     let loud = pins_of(&all["violations"]);
     let quiet = pins_of(&all["not_reported"]);
     assert_eq!(loud, expected);
-    assert_eq!(quiet.len(), 140, "passive, open-collector and power-output pins are open and quiet by default");
+    assert_eq!(quiet.len(), 123, "passive, IO, output, open-collector and power-output pins are open and quiet by default");
     assert!(loud.is_disjoint(&quiet));
     let every: BTreeSet<String> = loud.union(&quiet).cloned().collect();
     assert_eq!(every, (1..=200u16).map(|n| pin_id(&n.to_string())).collect(), "all 200 pins are deliberately unconnected");

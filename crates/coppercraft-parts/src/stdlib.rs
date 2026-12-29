@@ -356,12 +356,32 @@ pub fn raspberry_pi() -> Vec<Part> {
         "groups": "pins 1-100 and 101-200 grouped by connector and function; pins 57, 61-64, 67-70, 72-73 and 75 are the SD bus, present only on CM5Lite",
         "pin_types": {
             "verified": false,
-            "policy": "set only where the role is clear; everything else stays passive pending verification",
+            "policy": "module-side roles from RP-008180-DS-9 Table 4 and sections 2.1-2.12 and 3.4; descriptions with no stated direction stay passive with the reason recorded here",
             "power_output": [84, 86, 88, 90],
             "power": [76, 77, 78, 79, 81, 83, 85, 87, "GND pins"],
-            "input": [16],
+            "input": [16, 20, 73, 92, 93, 99, 101, 102, 116, 118, 128, 130, 143, 149, 151, 153, 157, 159],
+            "output": [15, 17, 21, 75, 95, 109, 110, 111, 112, 122, 124, 140, 142, 146, 148, 152, 154, 158, 160, 164, 166, 169, 170, 171, 172, 176, 178, 182, 184, 188, 190],
+            "io": [18, 24, 25, 26, 27, 28, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 44, 45, 46, 47, 48, 49, 50, 51, 54, 55, 56, 58, 80, 82, 89, 91, 97, 100, 145, 147, 199, 200],
             "open_collector": [19],
-            "limitation": "Ethernet, GPIO, ID/EEPROM/LED, SD bus, I2C0, wireless disable, system control and CC pins, USB, PCIe, VBUS_EN, MIPI0/1, USB3-0/1 and HDMI0/1 stay passive pending verification against the datasheet"
+            "passive": {
+                "pins": [3, 4, 5, 6, 9, 10, 11, 12, 57, 61, 62, 63, 64, 67, 68, 69, 70, 72, 94, 96, 103, 104, 105, 106, 115, 117, 121, 123, 127, 129, 133, 134, 135, 136, 139, 141, 163, 165, 175, 177, 181, 183, 187, 189, 193, 194, 195, 196],
+                "reasons": {
+                    "ethernet_pairs": {"pins": [3, 4, 5, 6, 9, 10, 11, 12], "reason": "Table 4 says connect to transformer or MagJack; no module-side direction is stated"},
+                    "sd_bus": {"pins": [57, 61, 62, 63, 64, 67, 68, 69, 70, 72], "reason": "Table 4 names SD clock, command and data signals (CM5Lite only) without stating a direction"},
+                    "usb_c_pd": {"pins": [94, 96], "reason": "CC1 and CC2 are USB PD negotiation signals; Table 4 states no input, output or bidirectional role"},
+                    "usb_data_pairs": {"pins": [103, 105, 134, 136, 163, 165], "reason": "USB 2.0 D+/D- and USB3 DP/DM data pairs; Table 4 gives no direction or bidirectional label"},
+                    "pcie_sideband": {"pins": [104, 106], "reason": "PCIE_nWAKE and PCIE_PWR_EN descriptions give the function or active level but no direction"},
+                    "mipi": {"pins": [115, 117, 121, 123, 127, 129, 133, 135, 139, 141, 175, 177, 181, 183, 187, 189, 193, 194, 195, 196], "reason": "MIPI0/1 lanes are listed without direction; the interface can be DSI output or CSI input"}
+                }
+            },
+            "limitation": "ambiguous directions stay passive with reasons under passive.reasons; the part remains unverified pending the remaining fit checks",
+            "remaining_fit_checks": [
+                "confirm the exact CM5 or CM5Lite variant, module revision and order code against RP-008180-DS-9 before marking the part verified",
+                "check every passive pin (listed under passive.reasons) against the chosen carrier circuit and exact module variant",
+                "confirm the mating connector choice: Amphenol 10164227-1001A1RLF (4.94 mm mounted height, no clearance below) or 10164227-1004A1RLF (7.44 mm mounted height, 2.5 mm clearance below)",
+                "confirm 10 mm antenna clearance, no metal beneath the antenna and the 6.5 x 11 mm minimum ground plane cutout; the antenna location is not dimensioned and is not guessed",
+                "confirm each internal plane pour cutout clears every mounting hole by at least 3.05 mm after repour and measure the fill or Gerber"
+            ]
         },
         "note": "generated in loops from the datasheet pin table, no hand-drawn pins; unverified"
     });
@@ -400,8 +420,8 @@ pub fn raspberry_pi() -> Vec<Part> {
     src["limitations"] = json!([
         "unverified: all 200 pin numbers and names and all 200 pad positions and sizes were checked against RP-008180-DS-9 sections 4.1-4.2 and CM5IO rev 2, but the part is not marked verified",
         "ordinary-copper clearance is represented by native all-copper 3.05 mm radius footprint keepouts; internal plane clearance is not represented and requires the layer-specific pour_cutout commands and measured fill geometry in clearance.internal_planes",
-        "pin electrical types are unverified and set only for the roles the symbol documents; the rest remain passive pending verification",
-        "assembly caveats cover the mating connector choice, wireless antenna clearance and CM5Lite-only SD bus pins"
+        "pin electrical types were checked against RP-008180-DS-9 Table 4 and sections 2.1-2.12 and 3.4, are still unverified, and ambiguous directions stay passive with reasons in pin_types.passive",
+        "remaining fit checks are listed in pin_types.remaining_fit_checks; assembly caveats cover the mating connector choice, wireless antenna clearance and CM5Lite-only SD bus pins"
     ]);
     src["verified"] = json!(false);
     let note = src["note"].as_str().unwrap_or("unverified").to_string();
@@ -709,9 +729,14 @@ mod tests {
         assert_eq!(planes["verification"]["required"], json!(true));
         assert!(planes["verification"]["not_sufficient"].as_array().is_some_and(|a| a.iter().any(|v| v == "pcb.drc keep_out alone")));
         assert_eq!(src["symbol"]["pin_types"]["verified"], json!(false));
-        assert_eq!(src["pin_types"]["input"], json!([16]));
+        assert_eq!(src["pin_types"]["input"], json!([16, 20, 73, 92, 93, 99, 101, 102, 116, 118, 128, 130, 143, 149, 151, 153, 157, 159]));
+        assert_eq!(src["pin_types"]["output"].as_array().map(|a| a.len()), Some(31));
+        assert_eq!(src["pin_types"]["io"].as_array().map(|a| a.len()), Some(39));
         assert_eq!(src["pin_types"]["open_collector"], json!([19]));
         assert_eq!(src["pin_types"]["power_output"], json!([84, 86, 88, 90]));
+        assert_eq!(src["pin_types"]["passive"]["pins"].as_array().map(|a| a.len()), Some(48));
+        assert_eq!(src["pin_types"]["passive"]["reasons"]["mipi"]["pins"].as_array().map(|a| a.len()), Some(20));
+        assert_eq!(src["pin_types"]["remaining_fit_checks"].as_array().map(|a| a.len()), Some(5));
         assert_eq!(src["assembly"]["mating_connectors"][0]["mpn"], json!("10164227-1001A1RLF"));
         assert_eq!(src["assembly"]["wireless_antenna"]["antenna_location_guessed"], json!(false));
         let text = src.to_string();
@@ -739,7 +764,9 @@ mod tests {
             "pcb.pour.repour",
             "pcb.drc keep_out",
             "keep unverified",
-            "stays passive pending verification",
+            "ambiguous directions stay passive",
+            "remaining_fit_checks",
+            "confirm the exact CM5 or CM5Lite variant",
             "10164227-1001A1RLF",
             "4.94",
             "10164227-1004A1RLF",
