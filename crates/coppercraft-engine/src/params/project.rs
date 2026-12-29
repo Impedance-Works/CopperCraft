@@ -41,6 +41,41 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("keep", Kind::Yes, false, "Keep the changes made here; needed when something was changed here."),
             p("from_export", Kind::Yes, false, "Whether Altium's files come from the last export.altium; only needed when project.altium_changes asks."),
         ] }),
+        "inspect.pins" => Some(const { &[
+            p("designator", Kind::Text, true, "Component designator, such as \"R1\"."),
+        ] }),
+        "design.netlist" => Some(&[]),
+        "project.discard_changes" => Some(const { &[
+            p("documents", Kind::Any, false, "List of sheet and board names or ids to put back; default none."),
+            p("remove_unsaved", Kind::Yes, false, "Take out a document that was never saved; default false."),
+            p("symbols", Kind::Any, false, "List of open part ids to put their symbols back; default none."),
+            p("footprints", Kind::Any, false, "List of open part ids to put their footprints back; default none."),
+        ] }),
+        "design.check" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("variant", Kind::Text, false, "Variant name to check; default the active variant."),
+            p("limit", Kind::Whole, false, "Most problems to list per check, 0 for all; default 50."),
+        ] }),
+        "project.add_template" => Some(const { &[
+            p("kind", Kind::Text, true, "Template kind: \"outjob\" or \"rules\"."),
+            p("name", Kind::Text, true, "Template name, such as \"JLCPCB 2-layer\"."),
+            p("board", Kind::Whole, false, "Board index for a rules template; default 0."),
+        ] }),
+        "template.outjob.custom" => Some(const { &[
+            p("name", Kind::Text, false, "Export set name; default \"Custom\"."),
+        ] }),
+        "project.navigator" => Some(const { &[
+            p("view", Kind::Choice(&["hierarchy", "flattened", "sheets"]), false, "How the hierarchy is shown; default \"hierarchy\"."),
+            p("sheet", Kind::Whole, false, "Limit components and nets to one sheet; default all sheets."),
+        ] }),
+        "project.import_kicad" => Some(const { &[
+            p("path", Kind::Text, true, "Path to a .kicad_pro, .kicad_pcb, .kicad_sch file or its folder."),
+        ] }),
+        "project.compare_kicad" => Some(const { &[
+            p("a", Kind::Text, true, "Folder or file of the first KiCad project."),
+            p("b", Kind::Text, true, "Folder or file of the second KiCad project."),
+        ] }),
+        "project.variant.list" => Some(&[]),
         _ => None,
     }
 }
