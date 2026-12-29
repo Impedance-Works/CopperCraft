@@ -71,7 +71,7 @@ fn tools(places: &Places, server: &[String]) -> Vec<Tool> {
         Tool { id: "claude-code", title: "Claude Code", how: own("claude", "mcp remove --scope user coppercraft", "mcp add --scope user coppercraft --", server) },
         Tool { id: "claude-desktop", title: "Claude Desktop", how: file(places.config.join("Claude/claude_desktop_config.json"), &["mcpServers"], entry.clone()) },
         Tool { id: "codex", title: "Codex", how: own("codex", "mcp remove coppercraft", "mcp add coppercraft --", &short) },
-        Tool { id: "cursor", title: "Cursor", how: file(places.home.join(".cursor/mcp.json"), &["mcpServers"], entry.clone()) },
+        Tool { id: "cursor", title: "Cursor", how: file(places.home.join(".cursor/mcp.json"), &["mcpServers"], entry) },
         Tool { id: "vscode", title: "VS Code", how: file(places.config.join("Code/User/mcp.json"), &["servers"], json!({"type": "stdio", "command": short[0], "args": short[1..]})) },
         Tool { id: "gemini", title: "Gemini CLI", how: own("gemini", "mcp remove --scope user coppercraft", "mcp add --scope user coppercraft", &short) },
         Tool { id: "opencode", title: "opencode", how: file(opencode, if deeper { &["mcp", "servers"] } else { &["mcp"] }, json!({"type": "local", "command": short})) },
@@ -174,12 +174,21 @@ fn run(step: &Step) -> Result<(), String> {
             let write = || {
                 // A link stays a link, and a stop halfway leaves the old file.
                 let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                // A tool asked for by name may not have made its folder yet.
+                path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
                 let new = path.with_extension(format!("coppercraft-{}", std::process::id()));
-                std::fs::write(&new, text)?;
-                if let Ok(old) = std::fs::metadata(&path) {
-                    std::fs::set_permissions(&new, old.permissions())?;
-                }
-                std::fs::rename(&new, &path).inspect_err(|_| drop(std::fs::remove_file(&new)))
+                let fill = || {
+                    let mut file = std::fs::File::create(&new)?;
+                    // Before the text goes in: these files can hold the keys of other servers.
+                    if let Ok(old) = std::fs::metadata(&path) {
+                        file.set_permissions(old.permissions())?;
+                    }
+                    file.write_all(text.as_bytes())?;
+                    file.sync_all()?;
+                    drop(file);
+                    std::fs::rename(&new, &path)
+                };
+                fill().inspect_err(|_| drop(std::fs::remove_file(&new)))
             };
             write().map_err(|e: std::io::Error| format!("{} could not be written: {e}", path.display()))
         }

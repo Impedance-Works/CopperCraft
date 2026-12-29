@@ -1,5 +1,5 @@
 //! `mcp setup` in a home folder of the test's own, with tools that only write down how they were called.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -101,6 +101,23 @@ fn a_new_file_keeps_to_its_link() {
     assert!(home.setup(&["--yes"]).0);
     assert!(std::fs::symlink_metadata(home.0.join(".cursor/mcp.json")).unwrap().is_symlink());
     assert!(home.read("dotfiles/mcp.json").contains(CLI));
+}
+
+#[test]
+fn a_tool_named_before_its_first_start_gets_its_folder() {
+    let home = Home::new("first");
+    let (ok, said) = home.setup(&["--yes", "--tool", "cursor"]);
+    assert!(ok && home.read(".cursor/mcp.json").contains(CLI), "{said}");
+}
+
+#[test]
+fn a_private_file_stays_private() {
+    let home = Home::new("private");
+    home.write(".cursor/mcp.json", "{}");
+    let path = home.0.join(".cursor/mcp.json");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(home.setup(&["--yes"]).0);
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[test]
