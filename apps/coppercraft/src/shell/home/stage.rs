@@ -162,19 +162,22 @@ impl Stage {
                 mesh.vertices.push(egui::epaint::Vertex { pos: rect.min + rect.size() * part, uv: part.to_pos2(), color: Color32::from_white_alpha((light.clamp(0.0, 1.0) * 255.0) as u8) });
             }
         }
-        grid(&mut mesh, GRID);
-        p.add(mesh);
+        grid(p, mesh, GRID);
     }
 }
 
-/// The two triangles of each cell between `cols` + 1 by `rows` + 1 points; none where all are clear.
-fn grid(mesh: &mut Mesh, [cols, rows]: [u32; 2]) {
+/// Draw the two triangles of each cell between `cols` + 1 by `rows` + 1 points; none where all are
+/// clear. A mesh with points and no triangles stops the app, so where all of it is clear nothing is drawn.
+fn grid(p: &egui::Painter, mut mesh: Mesh, [cols, rows]: [u32; 2]) {
     for i in (0..rows).flat_map(|y| (0..cols).map(move |x| y * (cols + 1) + x)) {
         let cell = [i, i + 1, i + cols + 1, i + cols + 2];
         if cell.iter().any(|&v| mesh.vertices[v as usize].color.a() > 0) {
             mesh.add_triangle(cell[0], cell[1], cell[2]);
             mesh.add_triangle(cell[1], cell[2], cell[3]);
         }
+    }
+    if !mesh.indices.is_empty() {
+        p.add(mesh);
     }
 }
 
@@ -185,8 +188,7 @@ pub(super) fn wash(p: &egui::Painter, rect: Rect, xs: &[f32], ys: &[f32], points
     for (i, color) in points.iter().enumerate() {
         mesh.colored_vertex(rect.min + rect.size() * vec2(xs[i % xs.len()], ys[i / xs.len()]), *color);
     }
-    grid(&mut mesh, [xs.len() as u32 - 1, ys.len() as u32 - 1]);
-    p.add(mesh);
+    grid(p, mesh, [xs.len() as u32 - 1, ys.len() as u32 - 1]);
 }
 
 /// The colours of the empty studio, three across and three down.
@@ -215,6 +217,25 @@ mod tests {
         assert!((chip - vec2(0.6, 0.2)).length() < 0.01, "{chip:?}");
         let alpha = |x: usize, y: usize| glow.pixels[y * 300 + x].a();
         assert!(alpha(150, 100) == 255 && (1..255).contains(&alpha(150, 106)) && alpha(150, 150) == 0 && alpha(0, 0) == 0);
+    }
+
+    /// The light is all clear when it begins and when it has run out: a mesh of no triangles then stopped the app.
+    #[test]
+    fn a_light_that_is_all_clear_draws_nothing() {
+        let ctx = egui::Context::default();
+        let mut drawn = vec![];
+        for i in 0..=200 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let texture = |name| ui.ctx().load_texture(name, ColorImage::filled([4, 4], Color32::WHITE), TextureOptions::LINEAR);
+                let stage = Stage { glow: Some((texture("glow"), vec2(0.6, 0.4))), picture: texture("picture") };
+                stage.pulse(ui.painter(), Rect::from_min_size(Pos2::ZERO, vec2(800.0, 500.0)), i as f32 / 200.0 * LIT);
+            });
+            out.textures_delta.clear();
+            let meshes = out.shapes.iter().filter_map(|s| if let egui::Shape::Mesh(m) = &s.shape { Some(m.indices.len()) } else { None });
+            drawn.push(meshes.collect::<Vec<_>>());
+        }
+        assert!(drawn[0].is_empty() && drawn.iter().flatten().all(|n| *n > 0));
+        assert!(drawn.iter().filter(|d| d.len() == 1).count() > 100);
     }
 
     /// A picture fills whatever window it is behind.
