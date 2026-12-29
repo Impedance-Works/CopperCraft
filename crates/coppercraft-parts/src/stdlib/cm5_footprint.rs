@@ -12,9 +12,14 @@
 //! front-side rectangular SMD pads 0.7 mm wide (X) by 0.2 mm high (Y), with paste and mask. Each
 //! mounting hole has a 2.7 mm pad and drill, a 1.7 mm radial solder mask margin (its own native
 //! per-pad mask expansion), and a 1.7 mm copper clearance in the official reference. CopperCraft's
-//! Pad has no copper clearance field, so the 1.7 mm clearance is recorded as metadata only and
-//! is not applied by DRC or pours; add a board clearance rule for the holes when needed. Pad size
-//! equals the drill, so the NPTH hole leaves no copper annulus. The rounded outline's corner arcs
+//! Pad has no copper clearance field, so each hole has a native all-copper footprint keepout at
+//! 3.05 mm radius (1.35 mm hole radius plus 1.7 mm clearance), represented by a 64-sided polygon
+//! circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm). DRC keeps
+//! tracks, vias, pads of other parts and free copper out of it; a footprint's own keepout does not
+//! apply to its own copper, though all 200 signal pads lie outside it. Normal copper pours clear
+//! the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing
+//! engine and may need a plane cutout. Pad size equals the drill, so the NPTH hole leaves no
+//! copper annulus. The rounded outline's corner arcs
 //! are centred on the holes at radius 3.5 mm, so the 3.05 mm mask opening radius stays 0.375 mm
 //! from the silk line edge, clear of the 0.152 mm silk-to-mask clearance. For pin `i` from 1 to
 //! 200, `row = ((i - 1) % 100) / 2`, `y = 31.3 - row * 0.4`, and `x = -2.04` for odd `i` or
@@ -45,6 +50,8 @@ const CM5IO: &str = "https://pip.raspberrypi.com/categories/1098-cm5";
 const HOLE_DIAMETER: f64 = 2.7;
 const HOLE_MASK_MARGIN: f64 = 1.7;
 const HOLE_CLEARANCE: f64 = 1.7;
+const HOLE_KEEPOUT_RADIUS: f64 = 3.05;
+const HOLE_KEEPOUT_SIDES: usize = 64;
 const HOLE_X: [f64; 2] = [0.0, 33.0];
 const HOLE_Y: [f64; 2] = [0.0, 48.0];
 
@@ -71,6 +78,15 @@ fn silk_dot(it: &mut Items, x: f64, y: f64, radius: f64) {
     let r = mm(radius);
     let outline = (0..32).map(|k| Point::polar(centre, r, k as f64 * 360.0 / 32.0)).collect();
     it.add(pcb::Kind::Region { layer: Layer::TopOverlay, polygon: Polygon::new(outline), kind: RegionKind::Copper });
+}
+
+/// A native all-copper footprint keepout around a mounting hole: a regular polygon circumscribed
+/// about the 3.05 mm clearance circle so its edges are tangent to that radius.
+fn hole_keepout(it: &mut Items, x: f64, y: f64) {
+    let centre = pt(mm(x), mm(y));
+    let radius = mm(HOLE_KEEPOUT_RADIUS / (std::f64::consts::PI / HOLE_KEEPOUT_SIDES as f64).cos());
+    let outline = (0..HOLE_KEEPOUT_SIDES).map(|k| Point::polar(centre, radius, k as f64 * 360.0 / HOLE_KEEPOUT_SIDES as f64)).collect();
+    it.add(pcb::Kind::Region { layer: Layer::KeepOut, polygon: Polygon::new(outline), kind: RegionKind::KeepOut });
 }
 
 /// The rounded module outline on silk: four straight sides and four 90-degree arcs.
@@ -109,8 +125,9 @@ fn source() -> Value {
                 "solder_mask_margin_mm": HOLE_MASK_MARGIN,
                 "solder_mask_margin_represented": true,
                 "clearance_mm": HOLE_CLEARANCE,
-                "clearance_represented": false,
-                "note": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion. CopperCraft's Pad has no per-pad copper clearance, so the 1.7 mm clearance is metadata only and is not applied by DRC or pours; add a board clearance rule for the holes if needed. Pad size equals the drill, so the NPTH hole leaves no copper annulus"
+                "clearance_represented": true,
+                "clearance_keepout_radius_mm": HOLE_KEEPOUT_RADIUS,
+                "note": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion, preserved unchanged. CopperCraft's Pad has no per-pad copper clearance, so each hole has a native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm). DRC enforces it for tracks, vias, pads of other parts and free copper, except that a footprint's own keepout does not apply to its own copper; all 200 signal pads lie outside it. Normal copper pours clear the keepout plus the board clearance rule; internal plane pours ignore keepouts in the existing engine, so a plane layer can need a plane cutout around the holes. Pad size equals the drill, so the NPTH hole leaves no copper annulus"
             },
             "outline": {
                 "layer": "top_overlay",
@@ -204,6 +221,11 @@ pub(super) fn footprint() -> (Footprint, Value) {
             }));
         }
     }
+    for x in HOLE_X {
+        for y in HOLE_Y {
+            hole_keepout(&mut it, x, y);
+        }
+    }
     rounded_outline(&mut it);
     for x in [PAD_COLUMNS_X[0], PAD_COLUMNS_X[0] + SECOND_GROUP_OFFSET_X] {
         silk_dot(&mut it, x, FIRST_ROW_Y + MARKER_OFFSET_Y, MARKER_RADIUS);
@@ -218,10 +240,37 @@ pub(super) fn footprint() -> (Footprint, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_model::geom::{Coord, Rect, distance_to_segment};
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{BoardPlacement, Coord, Rect, distance_to_segment};
     use coppercraft_model::pcb::Kind;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    fn cm5_board() -> pcb::Board {
+        let (fp, _) = footprint();
+        let mut b = pcb::Board::default();
+        b.components.push(pcb::Component {
+            part: Default::default(),
+            id: Id(1),
+            origin: None,
+            designator: "U1".into(),
+            placement: BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false },
+            footprint: fp,
+            params: vec![],
+            unique_id: String::new(),
+            locked: false,
+        });
+        b
+    }
+
+    fn cm5_add_track(b: &mut pcb::Board, id: u64, cx: f64, cy: f64, y: f64) {
+        b.items.push(pcb::Item {
+            id: Id(id),
+            origin: None,
+            net: None,
+            kind: Kind::Track { layer: Layer::Copper(0), a: pt(mm(cx - 1.0), mm(cy + y)), b: pt(mm(cx + 1.0), mm(cy + y)), width: mm(0.2) },
+        });
+    }
 
     fn all_pads(fp: &Footprint) -> Vec<&Pad> {
         fp.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect()
@@ -489,8 +538,12 @@ mod tests {
         assert_eq!(facts["mounting_holes"]["solder_mask_margin_mm"], json!(1.7));
         assert_eq!(facts["mounting_holes"]["solder_mask_margin_represented"], json!(true));
         assert_eq!(facts["mounting_holes"]["clearance_mm"], json!(1.7));
-        assert_eq!(facts["mounting_holes"]["clearance_represented"], json!(false));
-        assert!(facts["mounting_holes"]["note"].as_str().unwrap().contains("no per-pad copper clearance"));
+        assert_eq!(facts["mounting_holes"]["clearance_represented"], json!(true));
+        assert_eq!(facts["mounting_holes"]["clearance_keepout_radius_mm"], json!(3.05));
+        let hole_note = facts["mounting_holes"]["note"].as_str().unwrap();
+        for needle in ["no per-pad copper clearance", "native all-copper", "3.05 mm", "preserved unchanged", "own keepout does not apply", "internal plane pours ignore keepouts"] {
+            assert!(hole_note.contains(needle), "mounting_holes note lacks {needle}");
+        }
         assert_eq!(facts["outline"]["x_mm"], json!([-3.5, 36.5]));
         assert_eq!(facts["outline"]["y_mm"], json!([-3.5, 51.5]));
         assert_eq!(facts["outline"]["corner_radius_mm"], json!(3.5));
@@ -507,5 +560,95 @@ mod tests {
         for needle in ["17 Dec 2026", "4.1-4.2", "6 Oct 2025", "270-degree", "10164227-1001A1RLF", "4.94", "10164227-1004A1RLF", "7.44", "2.5", "no metal beneath", "unverified"] {
             assert!(text.contains(needle), "footprint_source lacks {needle}");
         }
+    }
+
+    #[test]
+    fn cm5_mounting_hole_keepouts_match_clearance_and_leave_pads_alone() {
+        let (fp, _) = footprint();
+        assert!((HOLE_KEEPOUT_RADIUS - (HOLE_DIAMETER / 2.0 + HOLE_CLEARANCE)).abs() < 1e-9);
+        assert_eq!(HOLE_KEEPOUT_RADIUS, 3.05);
+        let keeps: Vec<&Polygon> = fp
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Region { layer: Layer::KeepOut, polygon, kind: RegionKind::KeepOut } => Some(polygon),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keeps.len(), 4, "all four mounting holes have an all-copper keepout");
+        let holes: Vec<Point> = HOLE_X.iter().flat_map(|&x| HOLE_Y.iter().map(move |&y| mms(x, y))).collect();
+        for p in &keeps {
+            assert_eq!(p.outline.len(), HOLE_KEEPOUT_SIDES);
+            let r: Rect = p.outline.iter().copied().collect();
+            let c = r.centre();
+            assert!(holes.contains(&c), "unexpected keepout centre {c:?}");
+            for (i, &a) in p.outline.iter().enumerate() {
+                let b = p.outline[(i + 1) % p.outline.len()];
+                let gap = distance_to_segment(c, a, b);
+                assert!(gap >= mm(HOLE_KEEPOUT_RADIUS) as f64 - 10.0, "keepout edge is {:.6} mm from the hole centre", gap / 1e6);
+            }
+        }
+        for p in all_pads(&fp).into_iter().filter(|p| !p.name.is_empty()) {
+            let pad = crate::tidy::pad_rect(p);
+            for c in &holes {
+                let dx = (pad.min.x - c.x).max(c.x - pad.max.x).max(0) as f64;
+                let dy = (pad.min.y - c.y).max(c.y - pad.max.y).max(0) as f64;
+                assert!(dx.hypot(dy) >= mm(HOLE_KEEPOUT_RADIUS) as f64, "pad {} is inside a mounting hole keepout", p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn cm5_mounting_hole_keepouts_stop_tracks_inside_and_allow_them_outside() {
+        let mut inside = cm5_board();
+        let mut outside = cm5_board();
+        let mut id = 10;
+        for &x in &HOLE_X {
+            for &y in &HOLE_Y {
+                // A 0.2 mm track: its near edge is 3.04 mm from the hole centre inside, 3.06 mm outside.
+                cm5_add_track(&mut inside, id, x, y, 3.14);
+                cm5_add_track(&mut outside, id, x, y, 3.16);
+                id += 1;
+            }
+        }
+        let found = |b: &pcb::Board| coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::KeepOut).collect::<Vec<_>>();
+        let hit = found(&inside);
+        assert_eq!(hit.len(), 4, "{:?}", hit.iter().map(|v| &v.message).collect::<Vec<_>>());
+        let clear = found(&outside);
+        assert!(clear.is_empty(), "{:?}", clear.iter().map(|v| &v.message).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn cm5_mounting_hole_keepouts_clear_copper_pour() {
+        let mut b = cm5_board();
+        let pour = Id(20);
+        b.items.push(pcb::Item {
+            id: pour,
+            origin: None,
+            net: None,
+            kind: Kind::Pour(pcb::Pour {
+                name: "GND".into(),
+                layer: Layer::Copper(0),
+                outline: vec![mms(-8.0, -8.0), mms(8.0, -8.0), mms(8.0, 8.0), mms(-8.0, 8.0)],
+                net: None,
+                order: 0,
+                remove_islands: false,
+                settings: Default::default(),
+                fill: Default::default(),
+                poured: 0,
+            }),
+        });
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        let fill = match &b.items.iter().find(|i| i.id == pour).unwrap().kind {
+            Kind::Pour(p) => &p.fill,
+            _ => unreachable!(),
+        };
+        assert!(!fill.is_empty(), "pour fills around the keepout");
+        assert!(fill.iter().any(|g| g.contains(mms(5.0, 0.0))), "pour fills away from the hole");
+        for x in [0.0, 2.0, 3.0] {
+            assert!(!fill.iter().any(|g| g.contains(mms(x, 0.0))), "pour enters the keepout at x = {x} mm");
+        }
+        let bad: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::KeepOut).collect();
+        assert!(bad.is_empty(), "{:?}", bad.iter().map(|v| &v.message).collect::<Vec<_>>());
     }
 }

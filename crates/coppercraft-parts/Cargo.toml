@@ -17,6 +17,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-pour = { path = "../coppercraft-pour" }
 
 [lints]
 workspace = true
