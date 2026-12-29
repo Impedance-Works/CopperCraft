@@ -1,6 +1,9 @@
 //! coppercraft-cli: the same commands as the app, without a window. The installed app is also this program when
 //! started by this name, so the packages carry the engine once.
 
+mod settings;
+mod setup;
+
 use coppercraft_engine::Session;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -39,6 +42,11 @@ const HELP: &str = concat!("coppercraft-cli <command>
         serve MCP over stdio for agents (--core lists only the five core tools). Without a
         window by default; --attach drives the open CopperCraft window instead, so you watch
         each command land and can undo it there (--port picks the window, default the last one)
+  mcp setup [--print] [--remove] [--yes] [--tool <name>]...
+        add that server to the AI tools on this computer (Claude Code, Claude Desktop, Codex,
+        Cursor, VS Code, Gemini CLI, opencode): shows each change and asks first. --print only
+        shows the settings to copy, --remove takes them out again, --yes does not ask
+  --version                  the version of CopperCraft
 
 A <project> is a .ccprj (its .ccsch/.ccpcb documents sit beside it); --save also takes a
 folder. --open also reads a lone .ccsch/.ccpcb. --save and convert replace an existing
@@ -319,6 +327,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let fix = if marked { " Unless it says how, edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save." } else { "" };
             Err(format!("{} conflict(s): {}.{fix}", conflicts.len(), conflicts.join("; ")))
         }
+        "mcp" if args.get(1).is_some_and(|a| a == "setup") => setup::main(args.split_off(2)),
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);
             let core = args.iter().any(|a| a == "--core");
@@ -333,6 +342,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 return coppercraft_mcp::serve_stdio_attached(port, core);
             }
             coppercraft_mcp::serve_stdio(project.as_deref(), core)
+        }
+        "version" | "--version" | "-V" => {
+            println!("coppercraft-cli {}", option_env!("COPPERCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+            Ok(())
         }
         "help" | "--help" | "-h" => {
             print!("{HELP}");
