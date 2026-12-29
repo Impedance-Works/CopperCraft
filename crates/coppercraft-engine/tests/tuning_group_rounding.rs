@@ -57,7 +57,7 @@ fn a_lane_on_the_group_target_within_rounding_is_unchanged() {
     let before = f.s.project.boards[0].clone();
     let report = f.s.run("pcb.route.tune_length", json!({"board": 0, "net": "D+"})).unwrap();
     assert_eq!(report["tuned"].as_array().unwrap().len(), 0, "{report}");
-    assert_eq!(&*f.s.project.boards[0], &before);
+    assert_eq!(&*f.s.project.boards[0], &*before);
 }
 
 #[test]
