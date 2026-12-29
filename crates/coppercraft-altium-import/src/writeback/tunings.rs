@@ -21,7 +21,6 @@ type Look<'a> = (&'a TuningSettings, Shape<'a>);
 struct Pending {
     id: Id,
     union: u32,
-    was: TuningSettings,
 }
 
 /// Patterns whose records [`drop_changed`] left in the file to be rebuilt by [`finish`].
@@ -196,36 +195,6 @@ fn put_list(out: &mut PropRecord, list: &str, entries: &[Vec<(&'static str, Fiel
                 return Err(format!("its {list} entry {index} has no {field}"));
             }
         }
-    }
-    Ok(())
-}
-
-/// Write only the settings that changed into `out`, using the exact form [`put_settings`] proves.
-fn put_changed_settings(out: &mut PropRecord, was: &TuningSettings, now: &TuningSettings) -> Result<(), String> {
-    let mut probe = out.clone();
-    put_settings(&mut probe, now)?;
-    let changed: [(&str, bool); 12] = [
-        ("MODE", was.style != now.style),
-        ("STYLE", was.corners != now.corners),
-        ("AMPLITUDE", was.amplitude != now.amplitude),
-        ("GAP", was.space != now.space),
-        ("MITTERRADIUSRATIO", was.miter != now.miter),
-        ("SINGLESIDE", was.single_side != now.single_side),
-        ("CLIPTOTARGETLENGTH", was.clip != now.clip),
-        ("TARGETLENGTH", was.target != now.target),
-        ("TARGETLENGTHMODE", was.target_from != now.target_from),
-        ("TOLERANCE", was.tolerance != now.tolerance),
-        ("AMPLITUDEINCREMENT", was.amplitude_step != now.amplitude_step),
-        ("GAPINCREMENT", was.space_step != now.space_step),
-    ];
-    for (key, changed) in changed {
-        if changed {
-            let value = probe.get(key).ok_or_else(|| format!("its {key} cannot be held by an Altium tuning record"))?;
-            out.set(key, &value);
-        }
-    }
-    if crate::tuning::settings(out).as_ref() != Ok(now) {
-        return Err("these settings cannot be written to an Altium tuning record without losing a value".into());
     }
     Ok(())
 }
@@ -424,7 +393,7 @@ pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (
             if put_settings(&mut probe, &t.settings).is_err() || crate::tuning::settings(&probe).as_ref() != Ok(&t.settings) {
                 continue;
             }
-            pending.push(Pending { id: t.id, union, was: was.settings.clone() });
+            pending.push(Pending { id: t.id, union });
             pending_unions.insert(union);
             pending_origins.insert((o.file.clone(), o.stream.clone(), o.index));
         }
@@ -551,7 +520,7 @@ fn retain_one(board: &Board, doc: &mut PcbDoc, p: &Pending, added_records: &BTre
         entries.push((lines, copper));
     }
     let mut out = rec.clone();
-    put_changed_settings(&mut out, &p.was, &t.settings)?;
+    put_settings(&mut out, &t.settings)?;
     for (k, (lines, copper)) in entries.iter().enumerate() {
         let (line_list, acc_list) = LANES[k];
         put_list(&mut out, line_list, lines)?;
@@ -702,28 +671,14 @@ fn fallback(doc: &mut PcbDoc, p: &Pending, file: &str, report: &mut Report, why:
 /// Altium's default tolerance (500 mil), which [`crate::tuning::settings`] reads as `0`.
 const DEFAULT_TOLERANCE: Coord = 12_700_000;
 
-/// Write `s`'s settings into an existing tuning record, leaving every other field alone. Returns
-/// what is wrong when Altium has no exact form for a value.
+/// Write `s`'s changed settings into an existing tuning record, leaving every other field alone:
+/// unchanged settings keep their raw values, spellings and omissions, and unknown fields stay.
+/// Returns what is wrong when Altium has no exact form for a changed value.
 fn put_settings(r: &mut PropRecord, s: &TuningSettings) -> Result<(), String> {
+    let was = crate::tuning::settings(r)?;
     if s.size != TuningSize::Manual {
         return Err("its size is automatic, which an Altium tuning record does not hold".into());
     }
-    let corners = match s.corners {
-        TuningCorners::MiteredLines => "0",
-        TuningCorners::MiteredArcs => "1",
-        TuningCorners::Rounded => "2",
-        TuningCorners::Square => return Err("its corners are square, which an Altium tuning record does not hold".into()),
-    };
-    let style = match s.style {
-        TuningStyle::Accordion => "0",
-        TuningStyle::Trombone => "1",
-        TuningStyle::Sawtooth => "2",
-    };
-    let target_from = match s.target_from {
-        TargetFrom::Manual => "0",
-        TargetFrom::Net => "1",
-        TargetFrom::Rules => "2",
-    };
     let length = |v: Coord, name: &str| -> Result<String, String> {
         let u = nm_to_units(v);
         (units_to_nm(u) == v).then(|| fmt_mil(u)).ok_or_else(|| format!("its {name} ({v} nm) is not a length an Altium tuning record can hold"))
@@ -734,57 +689,90 @@ fn put_settings(r: &mut PropRecord, s: &TuningSettings) -> Result<(), String> {
         }
         length(v, name)
     };
-    let amplitude = positive(s.amplitude, "amplitude")?;
-    let space = positive(s.space, "gap")?;
-    let amplitude_step = positive(s.amplitude_step, "amplitude step")?;
-    let space_step = positive(s.space_step, "gap step")?;
-    let tolerance = if s.tolerance == 0 {
-        fmt_mil(nm_to_units(DEFAULT_TOLERANCE))
-    } else {
-        if s.tolerance == DEFAULT_TOLERANCE {
-            return Err(format!("its tolerance ({DEFAULT_TOLERANCE} nm) is Altium's default, which reads back as 0"));
+    let mut out = r.clone();
+    if s.style != was.style {
+        let style = match s.style {
+            TuningStyle::Accordion => "0",
+            TuningStyle::Trombone => "1",
+            TuningStyle::Sawtooth => "2",
+        };
+        out.set("MODE", style);
+    }
+    if s.corners != was.corners {
+        let corners = match s.corners {
+            TuningCorners::MiteredLines => "0",
+            TuningCorners::MiteredArcs => "1",
+            TuningCorners::Rounded => "2",
+            TuningCorners::Square => return Err("its corners are square, which an Altium tuning record does not hold".into()),
+        };
+        out.set("STYLE", corners);
+    }
+    if s.amplitude != was.amplitude {
+        out.set("AMPLITUDE", &positive(s.amplitude, "amplitude")?);
+    }
+    if s.space != was.space {
+        out.set("GAP", &positive(s.space, "gap")?);
+    }
+    if s.miter != was.miter {
+        if !s.miter.is_finite() {
+            return Err(format!("its corner size ({}) is not a finite number", s.miter));
         }
-        length(s.tolerance, "tolerance")?
-    };
-    let miter = if !s.miter.is_finite() {
-        return Err(format!("its corner size ({}) is not a finite number", s.miter));
-    } else {
         let ratio = s.miter / 100.0;
         let like = r.get("MITTERRADIUSRATIO").unwrap_or_default();
         let text = if like.contains(['E', 'e']) { fmt_float(ratio, &like) } else { ratio.to_string() };
         let read = text.trim().parse::<f64>().ok().map(|v| (v * 1e8).round() / 1e6);
-        if ratio.is_finite() && read == Some(s.miter) {
-            text
-        } else {
+        if !ratio.is_finite() || read != Some(s.miter) {
             return Err(format!("its corner size ({}%) cannot be written to an Altium tuning record", s.miter));
         }
-    };
-    let target = match s.target {
-        Some(v) => {
-            if v <= 0 {
-                return Err(format!("its target length ({v} nm) is not above 0"));
+        out.set("MITTERRADIUSRATIO", &text);
+    }
+    if s.single_side != was.single_side {
+        set_bool(&mut out, "SINGLESIDE", s.single_side);
+    }
+    if s.clip != was.clip {
+        set_bool(&mut out, "CLIPTOTARGETLENGTH", s.clip);
+    }
+    if s.target != was.target {
+        let target = match s.target {
+            Some(v) => {
+                if v <= 0 {
+                    return Err(format!("its target length ({v} nm) is not above 0"));
+                }
+                let u = nm_to_units(v);
+                if units_to_nm(u) != v {
+                    return Err(format!("its target length ({v} nm) is not a length an Altium tuning record can hold"));
+                }
+                u.to_string()
             }
-            let u = nm_to_units(v);
-            if units_to_nm(u) != v {
-                return Err(format!("its target length ({v} nm) is not a length an Altium tuning record can hold"));
+            None => "0".into(),
+        };
+        out.set("TARGETLENGTH", &target);
+    }
+    if s.target_from != was.target_from {
+        let target_from = match s.target_from {
+            TargetFrom::Manual => "0",
+            TargetFrom::Net => "1",
+            TargetFrom::Rules => "2",
+        };
+        out.set("TARGETLENGTHMODE", target_from);
+    }
+    if s.tolerance != was.tolerance {
+        let tolerance = if s.tolerance == 0 {
+            fmt_mil(nm_to_units(DEFAULT_TOLERANCE))
+        } else {
+            if s.tolerance == DEFAULT_TOLERANCE {
+                return Err(format!("its tolerance ({DEFAULT_TOLERANCE} nm) is Altium's default, which reads back as 0"));
             }
-            u.to_string()
-        }
-        None => "0".into(),
-    };
-    let mut out = r.clone();
-    out.set("MODE", style);
-    out.set("STYLE", corners);
-    out.set("AMPLITUDE", &amplitude);
-    out.set("GAP", &space);
-    out.set("MITTERRADIUSRATIO", &miter);
-    set_bool(&mut out, "SINGLESIDE", s.single_side);
-    set_bool(&mut out, "CLIPTOTARGETLENGTH", s.clip);
-    out.set("TARGETLENGTH", &target);
-    out.set("TARGETLENGTHMODE", target_from);
-    out.set("TOLERANCE", &tolerance);
-    out.set("AMPLITUDEINCREMENT", &amplitude_step);
-    out.set("GAPINCREMENT", &space_step);
+            length(s.tolerance, "tolerance")?
+        };
+        out.set("TOLERANCE", &tolerance);
+    }
+    if s.amplitude_step != was.amplitude_step {
+        out.set("AMPLITUDEINCREMENT", &positive(s.amplitude_step, "amplitude step")?);
+    }
+    if s.space_step != was.space_step {
+        out.set("GAPINCREMENT", &positive(s.space_step, "gap step")?);
+    }
     if crate::tuning::settings(&out).as_ref() != Ok(s) {
         return Err("these settings cannot be written to an Altium tuning record without losing a value".into());
     }
@@ -872,6 +860,49 @@ mod tests {
                 s.amplitude_step = 762_000;
                 s.space_step = 1_016_000;
             });
+        }
+    }
+
+    #[test]
+    fn changing_one_setting_preserves_omitted_defaults_and_odd_spellings() {
+        let mut r = PropRecord::from_pairs(&[
+            ("UNIONTYPE", "4"),
+            ("UNIONINDEX", "9"),
+            ("TUNEDOBJECT", "SIG"),
+            ("LINE0", "1"),
+            ("MODE", " 0"),
+            ("STYLE", " 2 "),
+            ("AMPLITUDE", "0.005in"),
+            ("GAP", "5"),
+            ("MITTERRADIUSRATIO", " 4.00000000000000E-0001"),
+            ("SINGLESIDE", "False"),
+            ("KEEP", "me"),
+        ]);
+        let before = r.pairs();
+        let old = crate::tuning::settings(&r).unwrap();
+        assert_eq!(
+            (old.style, old.corners, old.amplitude, old.space, old.miter, old.single_side, old.clip),
+            (TuningStyle::Accordion, TuningCorners::Rounded, 127_000, 127_000, 40.0, false, true)
+        );
+        assert_eq!((old.target, old.target_from, old.tolerance, old.amplitude_step, old.space_step), (None, TargetFrom::Manual, 0, 25_400, 25_400));
+        let mut want = old.clone();
+        want.tolerance = 127_000;
+        put_settings(&mut r, &want).unwrap();
+        assert_eq!(crate::tuning::settings(&r).unwrap(), want);
+        let untouched = |pairs: &[(String, String)]| pairs.iter().filter(|(k, _)| k != "TOLERANCE").cloned().collect::<Vec<_>>();
+        assert_eq!(untouched(&r.pairs()), untouched(&before));
+        assert_eq!(r.get("TOLERANCE").as_deref(), Some("5mil"));
+        for key in ["AMPLITUDEINCREMENT", "GAPINCREMENT", "TARGETLENGTH", "TARGETLENGTHMODE"] {
+            assert!(!r.contains(key), "{key}");
+        }
+        want.amplitude_step = 50_800;
+        put_settings(&mut r, &want).unwrap();
+        assert_eq!(crate::tuning::settings(&r).unwrap(), want);
+        let still = |pairs: &[(String, String)]| pairs.iter().filter(|(k, _)| !["TOLERANCE", "AMPLITUDEINCREMENT"].contains(&k.as_str())).cloned().collect::<Vec<_>>();
+        assert_eq!(still(&r.pairs()), still(&before));
+        assert_eq!((r.get("TOLERANCE").as_deref(), r.get("AMPLITUDEINCREMENT").as_deref()), (Some("5mil"), Some("2mil")));
+        for key in ["GAPINCREMENT", "TARGETLENGTH", "TARGETLENGTHMODE"] {
+            assert!(!r.contains(key), "{key}");
         }
     }
 

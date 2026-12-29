@@ -1,5 +1,6 @@
 //! Length tuning patterns of an Altium board: read with the copper left alone, and gone from the
-//! file when they were changed here. Hand-made files only.
+//! file when they were changed here. Hand-made files only, and the public OAK-D board when it is
+//! in the bench cache.
 
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{Data, PcbDoc, Primitive, PropRecord, Record, UnionNames, build};
@@ -10,6 +11,7 @@ use coppercraft_model::pcb::{Board, Item, Kind, Layer, Net, NetId};
 use coppercraft_model::tuning::{TargetFrom, TuningCorners, TuningStyle};
 use coppercraft_model::{Id, Project};
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 const MIL: i32 = 10_000;
@@ -22,6 +24,20 @@ struct Files(PathBuf);
 impl Drop for Files {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+/// A fresh scratch folder, unique even when another run left one with this process id.
+fn scratch(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("coppercraft-tuning-{}-{name}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot make scratch folder {}: {e}", dir.display()),
+        }
     }
 }
 
@@ -120,8 +136,7 @@ fn board(name: &str, change: impl FnOnce(&mut PcbDoc)) -> Files {
         c.storages.push("/UnionNames".into());
         c.streams.push(coppercraft_altium::ole::Stream { path: "/UnionNames/Data".into(), data: UnionNames(doc.union_names().to_vec()).encode() });
     }
-    let dir = std::env::temp_dir().join(format!("coppercraft-tuning-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch(name);
     let src = dir.join("Board.PcbDoc");
     c.write(&src).unwrap();
     Files(src)
@@ -156,6 +171,25 @@ fn shaped(b: &Board) -> Vec<(Option<String>, String)> {
     let mut out: Vec<_> = b.items.iter().map(|i| (i.net.and_then(|n| b.net_name(n)).map(str::to_owned), serde_json::to_string(&i.kind).unwrap())).collect();
     out.sort();
     out
+}
+
+/// Whether two item shapes are the same to Altium's stored unit.
+fn same_shape(a: &Kind, b: &Kind) -> bool {
+    let near = |x: i64, y: i64| (x - y).abs() <= 3;
+    let at = |p: coppercraft_model::geom::Point, q: coppercraft_model::geom::Point| near(p.x, q.x) && near(p.y, q.y);
+    let angle = |x: f64, y: f64| {
+        let d = (x - y).rem_euclid(360.0);
+        d.min(360.0 - d) < 1e-4
+    };
+    match (a, b) {
+        (Kind::Track { layer: la, a: aa, b: ab, width: wa }, Kind::Track { layer: lb, a: ba, b: bb, width: wb }) => {
+            la == lb && near(*wa, *wb) && (at(*aa, *ba) && at(*ab, *bb) || at(*aa, *bb) && at(*ab, *ba))
+        }
+        (Kind::Arc { layer: la, arc: aa, width: wa }, Kind::Arc { layer: lb, arc: ab, width: wb }) => {
+            la == lb && near(*wa, *wb) && at(aa.centre, ab.centre) && near(aa.radius, ab.radius) && (angle(aa.start, ab.start) && angle(aa.start + aa.sweep, ab.start + ab.sweep) || angle(aa.start, ab.start + ab.sweep) && angle(aa.start + aa.sweep, ab.start))
+        }
+        _ => a == b,
+    }
 }
 
 fn persisted(b: &Board) -> serde_json::Value {
@@ -550,6 +584,80 @@ fn metadata_settings_changes_write_back_in_place_for_single_and_pair() {
     }
 }
 
+/// Omitted defaults and noncanonical unchanged spellings stay absent or untouched: only the
+/// settings that changed are written, and the other records and copper are byte for byte the same.
+#[test]
+fn metadata_settings_changes_preserve_omitted_defaults_spellings_and_sibling_records() {
+    let rewritten = |d: &mut PcbDoc| {
+        let omitted = ["TARGETLENGTHMODE", "TOLERANCE", "AMPLITUDEINCREMENT", "GAPINCREMENT", "CLIPTOTARGETLENGTH"];
+        let pairs: Vec<(String, String)> = d.smart_unions()[0]
+            .pairs()
+            .into_iter()
+            .filter_map(|(k, v)| {
+                if omitted.contains(&k.as_str()) {
+                    return None;
+                }
+                let v = match k.as_str() {
+                    "MODE" => " 0".into(),
+                    "STYLE" => " 2 ".into(),
+                    "AMPLITUDE" => "0.005in".into(),
+                    "GAP" => "0.008in".into(),
+                    "MITTERRADIUSRATIO" => " 4.00000000000000E-0001".into(),
+                    "SINGLESIDE" => "True".into(),
+                    "TARGETLENGTH" => "000700000".into(),
+                    _ => v,
+                };
+                Some((k, v))
+            })
+            .collect();
+        let mut rec = PropRecord::from_pairs(&pairs);
+        rec.set("UNKNOWN", " keep me ");
+        d.smart_unions_mut()[0] = rec;
+    };
+    let f = board("omitted", rewritten);
+    let source = PcbDoc::from_bytes(&std::fs::read(&f.0).unwrap()).unwrap();
+    let (p, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    let was = p.boards[0].clone();
+    let target = was.tunings.iter().find(|t| t.lanes.len() == 1).expect("the single pattern");
+    let old = target.settings.clone();
+    assert_eq!((old.target, old.target_from, old.tolerance, old.amplitude_step, old.space_step), (Some(1_778_000), TargetFrom::Manual, 0, 25_400, 25_400));
+    let mut e = coppercraft_engine::session();
+    e.project = p;
+    let r = e.run("pcb.tuning.set", json!({"id": target.id.0, "tolerance": "5mil", "amplitude_step": "2mil", "space_step": "2mil"})).unwrap();
+    assert_eq!(r["redrawn"], json!(false), "{r}");
+    let mut want = old;
+    want.tolerance = 127_000;
+    want.amplitude_step = 50_800;
+    want.space_step = 50_800;
+    let (d, report) = write(&e.project, &f);
+    assert_eq!(report.changed.get("SmartUnions"), Some(&1), "{report:?}");
+    assert_eq!(report.deleted.get("SmartUnions"), None, "{report:?}");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(raw_copper(&d), raw_copper(&source));
+    assert_eq!(d.union_names(), source.union_names());
+    let (before, after) = (source.smart_unions()[0].clone(), d.smart_unions()[0].clone());
+    let changed_keys = ["TOLERANCE", "AMPLITUDEINCREMENT", "GAPINCREMENT"];
+    let rest = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| !changed_keys.contains(&k.as_str())).collect::<Vec<_>>();
+    assert_eq!(rest(&after), rest(&before));
+    assert_eq!((after.get("TARGETLENGTH").as_deref(), after.get("UNKNOWN").as_deref()), (Some("000700000"), Some(" keep me ")));
+    assert_eq!((after.get("TOLERANCE").as_deref(), after.get("AMPLITUDEINCREMENT").as_deref(), after.get("GAPINCREMENT").as_deref()), (Some("5mil"), Some("2mil"), Some("2mil")));
+    for key in ["TARGETLENGTHMODE", "CLIPTOTARGETLENGTH"] {
+        assert!(!after.contains(key), "{key}");
+    }
+    assert_eq!(d.smart_unions()[1].raw(), source.smart_unions()[1].raw());
+    assert_eq!(d.smart_unions()[2].raw(), source.smart_unions()[2].raw());
+    std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+    let (again, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    let again_b = &again.boards[0];
+    assert_eq!(again_b.tunings.len(), 2);
+    let now = again_b.tunings.iter().find(|t| t.lanes.len() == 1).expect("the reimported single pattern");
+    assert_eq!(now.settings, want);
+    assert_eq!(now.settings, e.project.boards[0].tunings.iter().find(|t| t.lanes.len() == 1).unwrap().settings);
+    assert_eq!(copper(again_b), copper(&e.project.boards[0]));
+}
+
 /// The same through the commands: one pattern changed, or deleted, and the other left alone.
 #[test]
 fn patterns_changed_by_command_are_written_as_their_copper() {
@@ -678,4 +786,272 @@ fn an_unsupported_record_falls_back_to_plain_tracks() {
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(again.boards[0].tunings.len(), 1);
     assert_eq!(shaped(&again.boards[0]), shaped(&e.project.boards[0]));
+}
+
+fn public_fixture() -> Option<PathBuf> {
+    let cache = std::env::var_os("COPPERCRAFT_BENCH").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/coppercraft-bench")))?;
+    let path = cache.join("oak-d/BW1098OAK.PcbDoc");
+    path.is_file().then_some(path)
+}
+
+/// A pattern's source record after reimporting from another folder: its stream and index must
+/// match and its file keeps the same base name, even if the path before it changed.
+fn same_origin(a: &Option<coppercraft_model::Origin>, b: &Option<coppercraft_model::Origin>) -> bool {
+    let base = |o: &coppercraft_model::Origin| coppercraft_model::altium_link::base_name(&o.file).to_string();
+    match (a, b) {
+        (Some(a), Some(b)) => a.stream == b.stream && a.index == b.index && base(a) == base(b),
+        _ => false,
+    }
+}
+
+fn raw_records<T: Record>(v: &[T]) -> Vec<Vec<u8>> {
+    v.iter().map(|r| r.raw().to_vec()).collect()
+}
+
+fn raw_copper(d: &PcbDoc) -> Vec<Vec<u8>> {
+    let mut out = raw_records(d.tracks());
+    out.extend(raw_records(d.arcs()));
+    out.extend(raw_records(d.vias()));
+    out.extend(raw_records(d.pads()));
+    out.extend(raw_records(d.fills()));
+    out.extend(raw_records(d.regions()));
+    out.extend(raw_records(d.shape_regions()));
+    out.extend(raw_records(d.board_regions()));
+    out
+}
+
+fn oak_patterns(b: &Board, d: &PcbDoc) -> (usize, usize) {
+    let items: HashMap<Id, &Item> = b.items.iter().map(|i| (i.id, &**i)).collect();
+    let mut seen = HashSet::new();
+    let mut origins = HashSet::new();
+    let mut counts = [0usize; 2];
+    for t in &b.tunings {
+        let o = t.origin.as_ref().expect("a pattern has no origin");
+        assert_eq!(o.stream, "SmartUnions", "a pattern is not from SmartUnions");
+        assert!(origins.insert((o.file.clone(), o.index)), "a pattern origin is repeated");
+        let rec = d.smart_unions().get(o.index as usize).expect("a pattern has no union record");
+        let union: u32 = rec.get("UNIONINDEX").and_then(|v| v.trim().parse().ok()).expect("a pattern record has no union");
+        let lanes = match rec.get_i64("UNIONTYPE") {
+            Some(4) => 1,
+            Some(8) => 2,
+            _ => panic!("a pattern record is not single or pair"),
+        };
+        assert_eq!(t.lanes.len(), lanes, "a pattern's lane count");
+        counts[lanes - 1] += 1;
+        assert!(t.lanes.iter().all(|l| !l.base.is_empty() && !l.members.is_empty()), "a pattern lane is empty");
+        assert!(t.fits(&items), "a pattern does not fit its copper");
+        let mut got = vec![];
+        for m in t.members() {
+            assert!(seen.insert(m), "a pattern member is in more than one place");
+            let mo = items.get(&m).copied().and_then(|i| i.origin.as_ref()).expect("a pattern member has no origin");
+            got.push((mo.stream.clone(), mo.index));
+        }
+        got.sort();
+        let mut want: Vec<(String, u32)> = d.tracks().iter().enumerate().filter_map(|(i, r)| (r.component().is_none() && r.union_index() == union).then(|| ("Tracks6".to_string(), i as u32))).chain(d.arcs().iter().enumerate().filter_map(|(i, r)| (r.component().is_none() && r.union_index() == union).then(|| ("Arcs6".to_string(), i as u32)))).collect();
+        want.sort();
+        assert!(got == want, "a pattern has missing or extra members");
+    }
+    (counts[0], counts[1])
+}
+
+#[test]
+fn public_oak_tuning() {
+    let Some(src) = public_fixture() else {
+        coppercraft_skips::skip("public_oak_tuning", "the public OAK-D board (oak-d/BW1098OAK.PcbDoc in COPPERCRAFT_BENCH or ~/.cache/coppercraft-bench)");
+        return;
+    };
+    let original = std::fs::read(&src).unwrap();
+    let source = PcbDoc::from_bytes(&original).unwrap();
+    let dir = scratch("oak");
+    let scratch_file = dir.join("BW1098OAK.PcbDoc");
+    std::fs::write(&scratch_file, &original).unwrap();
+    let f = Files(scratch_file);
+    let got = import(&f.0).unwrap();
+    let said = got.warnings.iter().filter(|w| w.contains("length tuning")).count();
+    assert_eq!(said, 0, "length tuning import warnings");
+    let p = got.project;
+    let b = &p.boards[0];
+    let counts = oak_patterns(b, &source);
+    assert_eq!(counts, (22, 8), "imported single and pair patterns");
+    let raw_counts = |d: &PcbDoc| {
+        let one = d.smart_unions().iter().filter(|r| r.get_i64("UNIONTYPE") == Some(4)).count();
+        let two = d.smart_unions().iter().filter(|r| r.get_i64("UNIONTYPE") == Some(8)).count();
+        (one, two)
+    };
+    assert_eq!(raw_counts(&source), counts, "pattern records");
+    let (files, _) = render(&p, &f.0).unwrap();
+    assert_eq!(files.len(), 1, "files written for one board");
+    let untouched = &files[0].1;
+    assert!(untouched == &original, "an untouched board is not written back byte for byte");
+    let back_doc = PcbDoc::from_bytes(untouched).unwrap();
+    assert!(raw_copper(&back_doc) == raw_copper(&source), "untouched raw copper changed");
+    let u_dir = dir.join("untouched");
+    std::fs::create_dir_all(&u_dir).unwrap();
+    let u_file = u_dir.join("BW1098OAK.PcbDoc");
+    std::fs::write(&u_file, untouched).unwrap();
+    let u = import(&u_file).unwrap();
+    assert_eq!(u.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "untouched reimport tuning warnings");
+    let ub = &u.project.boards[0];
+    assert_eq!(oak_patterns(ub, &back_doc), counts, "untouched reimported patterns");
+    assert!(copper(ub) == copper(b), "untouched reimport copper changed");
+    for lanes in [1usize, 2usize] {
+        let mut e = coppercraft_engine::session();
+        e.project = p.clone();
+        let was = e.project.boards[0].clone();
+        let target = was.tunings.iter().find(|t| t.lanes.len() == lanes).expect("a pattern of each kind");
+        let target_id = target.id;
+        let target_origin = target.origin.clone();
+        let old_tol = target.settings.tolerance;
+        let new_tol = if old_tol == 127_000 { 152_400 } else { 127_000 };
+        let ask = if new_tol == 127_000 { "5mil" } else { "6mil" };
+        let r = e.run("pcb.tuning.set", json!({"id": target_id.0, "tolerance": ask})).unwrap();
+        assert_eq!(r["redrawn"], json!(false), "a tolerance-only edit redrew");
+        let mut want = target.settings.clone();
+        want.tolerance = new_tol;
+        let now = e.project.boards[0].tuning(target_id).expect("the edited pattern");
+        assert!(now.settings == want, "a tolerance-only edit changed more settings");
+        assert!(now.origin == target_origin && now.lanes == target.lanes, "a tolerance-only edit changed pattern links");
+        let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target_id).cloned().collect::<Vec<_>>();
+        assert!(others(&e.project.boards[0]) == others(&was), "a tolerance-only edit changed other patterns");
+        assert!(e.project.boards[0].items.iter().map(|i| &**i).collect::<Vec<_>>() == was.items.iter().map(|i| &**i).collect::<Vec<_>>(), "a tolerance-only edit changed copper");
+        let (d, report) = write(&e.project, &f);
+        assert_eq!(report.changed.get("SmartUnions"), Some(&1), "changed tuning records");
+        assert_eq!(report.deleted.get("SmartUnions"), None, "deleted tuning records");
+        assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "writeback tuning warnings");
+        assert!(raw_copper(&d) == raw_copper(&source), "writeback changed original copper");
+        assert_eq!(d.smart_unions().len(), source.smart_unions().len(), "union record count");
+        assert!(d.union_names() == source.union_names(), "union names changed");
+        let target_index = target_origin.as_ref().expect("the target origin").index as usize;
+        for (i, (before, after)) in source.smart_unions().iter().zip(d.smart_unions()).enumerate() {
+            if i == target_index {
+                let rest = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| k != "TOLERANCE").collect::<Vec<_>>();
+                assert!(rest(after) == rest(before), "the changed record differs outside its tolerance");
+                assert!(after.get("TOLERANCE") != before.get("TOLERANCE"), "the tolerance was not written");
+            } else {
+                assert!(after.raw() == before.raw(), "another union record changed");
+            }
+        }
+        let case_dir = dir.join(format!("case-{lanes}"));
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let case_file = case_dir.join("BW1098OAK.PcbDoc");
+        std::fs::write(&case_file, d.to_bytes().unwrap()).unwrap();
+        let back = import(&case_file).unwrap();
+        assert_eq!(back.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "reimport tuning warnings");
+        let again = back.project;
+        let again_b = &again.boards[0];
+        assert_eq!(oak_patterns(again_b, &d), counts, "reimported patterns");
+        assert!(copper(again_b) == copper(&was), "reimport copper changed");
+        for t in &was.tunings {
+            let now = again_b.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("a pattern after reimport");
+            let mut want = t.settings.clone();
+            if t.id == target_id {
+                want.tolerance = new_tol;
+            }
+            assert!(now.settings == want, "reimported settings");
+            assert!(now.lanes.len() == t.lanes.len() && now.lanes.iter().zip(&t.lanes).all(|(a, b)| a.base == b.base && a.members.len() == b.members.len()), "reimported pattern lanes");
+        }
+        let mut e2 = coppercraft_engine::session();
+        e2.project = again;
+        let before = e2.project.boards[0].clone();
+        let t2 = before.tunings.iter().find(|t| same_origin(&t.origin, &target_origin)).expect("the reimported target");
+        let target2 = t2.id;
+        let next = if new_tol == 127_000 { 152_400 } else { 127_000 };
+        let ask2 = if next == 127_000 { "5mil" } else { "6mil" };
+        let r = e2.run("pcb.tuning.set", json!({"id": target2.0, "tolerance": ask2})).unwrap();
+        assert_eq!(r["redrawn"], json!(false), "a reimported tolerance-only edit redrew");
+        let mut want = t2.settings.clone();
+        want.tolerance = next;
+        let now = e2.project.boards[0].tuning(target2).expect("the reimported edited pattern");
+        assert!(now.settings == want, "a reimported tolerance-only edit changed more settings");
+        assert!(same_origin(&now.origin, &target_origin) && now.lanes == t2.lanes, "a reimported tolerance-only edit changed pattern links");
+        let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target2).cloned().collect::<Vec<_>>();
+        assert!(others(&e2.project.boards[0]) == others(&before), "a reimported tolerance-only edit changed other patterns");
+        assert!(e2.project.boards[0].items.iter().map(|i| &**i).collect::<Vec<_>>() == before.items.iter().map(|i| &**i).collect::<Vec<_>>(), "a reimported tolerance-only edit changed copper");
+        assert_eq!(oak_patterns(&e2.project.boards[0], &d), counts, "reimported edited patterns");
+    }
+    // A clip-free single pattern has no target to miss and its old bumps show the room there is.
+    // Lowering its bump height redraws the copper (the old bumps stay only when it rises), and
+    // its record lists have the shape this writer rebuilds, so the record stays editable.
+    let mut e = coppercraft_engine::session();
+    e.project = p.clone();
+    let was = e.project.boards[0].clone();
+    let target = was.tunings.iter().find(|t| t.lanes.len() == 1 && !t.settings.clip && t.settings.amplitude > 25_400).expect("a clip-free single pattern with a bump height above 1 mil");
+    let target_id = target.id;
+    let target_origin = target.origin.clone().expect("the target origin");
+    let old = target.settings.clone();
+    let new_amplitude = old.amplitude - 25_400;
+    let r = e.run("pcb.tuning.set", json!({"id": target_id.0, "amplitude": format!("{new_amplitude}nm")})).unwrap();
+    assert_eq!(r["redrawn"], json!(true), "a bump-height change did not redraw: {r}");
+    assert!(r["bumps"].as_u64().unwrap() > 0, "a bump-height change drew no bumps: {r}");
+    let mut want = old.clone();
+    want.amplitude = new_amplitude;
+    let now = e.project.boards[0].tuning(target_id).expect("the redrawn pattern");
+    assert!(now.settings == want, "a bump-height change changed more settings");
+    assert!(now.origin == target_origin && now.lanes.len() == target.lanes.len(), "a bump-height change changed pattern links");
+    let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target_id).cloned().collect::<Vec<_>>();
+    assert!(others(&e.project.boards[0]) == others(&was), "a bump-height change changed other patterns");
+    let lane_kinds = |b: &Board, t: &coppercraft_model::tuning::Tuning| t.lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| i.kind.clone()).collect::<Vec<Kind>>();
+    assert!(lane_kinds(&e.project.boards[0], now) != lane_kinds(&was, target), "a bump-height change left the copper geometry the same");
+    let (d, report) = write(&e.project, &f);
+    assert_eq!(report.changed.get("SmartUnions"), Some(&1), "changed tuning records after bump-height change");
+    assert_eq!(report.deleted.get("SmartUnions"), None, "deleted tuning records after bump-height change");
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "writeback tuning warnings after bump-height change");
+    let target_index = target_origin.index as usize;
+    let target_union: u32 = source.smart_unions()[target_index].get("UNIONINDEX").and_then(|v| v.trim().parse().ok()).expect("the target union");
+    let without = |d: &PcbDoc, union: u32| -> Vec<Vec<u8>> {
+        let mut out: Vec<Vec<u8>> = d.tracks().iter().filter(|t| t.union_index() != union).map(|r| r.raw().to_vec()).collect();
+        out.extend(d.arcs().iter().filter(|a| a.union_index() != union).map(|r| r.raw().to_vec()));
+        out.extend(raw_records(d.vias()));
+        out.extend(raw_records(d.pads()));
+        out.extend(raw_records(d.fills()));
+        out.extend(raw_records(d.regions()));
+        out.extend(raw_records(d.shape_regions()));
+        out.extend(raw_records(d.board_regions()));
+        out
+    };
+    assert!(without(&d, target_union) == without(&source, target_union), "writeback changed copper outside the edited pattern");
+    assert_eq!(d.smart_unions().len(), source.smart_unions().len(), "union record count after bump-height change");
+    assert!(d.union_names() == source.union_names(), "union names changed after bump-height change");
+    for (i, (before, after)) in source.smart_unions().iter().zip(d.smart_unions()).enumerate() {
+        if i == target_index {
+            let geometry = |k: &str| k.starts_with("LINE") || k.starts_with("ACCLIST");
+            let rest = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| k != "AMPLITUDE" && !geometry(k)).collect::<Vec<_>>();
+            assert!(rest(after) == rest(before), "the redrawn record differs outside its amplitude and geometry");
+            assert!(after.get("AMPLITUDE") != before.get("AMPLITUDE"), "the amplitude was not written");
+        } else {
+            assert!(after.raw() == before.raw(), "another union record changed after bump-height change");
+        }
+    }
+    let case_dir = dir.join("case-geometry");
+    std::fs::create_dir_all(&case_dir).unwrap();
+    let case_file = case_dir.join("BW1098OAK.PcbDoc");
+    std::fs::write(&case_file, d.to_bytes().unwrap()).unwrap();
+    let back = import(&case_file).unwrap();
+    assert_eq!(back.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "reimport tuning warnings after bump-height change");
+    let again = back.project;
+    let again_b = &again.boards[0];
+    assert_eq!(oak_patterns(again_b, &d), counts, "reimported patterns after bump-height change");
+    let edited = &e.project.boards[0];
+    let edited_target = edited.tuning(target_id).expect("the edited target");
+    let back_target = again_b.tunings.iter().find(|x| same_origin(&x.origin, &target_origin)).expect("the reimported target");
+    let copper_of = |b: &Board, t: &coppercraft_model::tuning::Tuning| t.lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| (i.net, i.kind.clone())).collect::<Vec<_>>();
+    let mut want_copper = copper_of(edited, edited_target);
+    let got_copper = copper_of(again_b, back_target);
+    assert_eq!(want_copper.len(), got_copper.len(), "reimported bump-height copper count");
+    for (net, kind) in got_copper {
+        let at = want_copper.iter().position(|(n, k)| *n == net && same_shape(k, &kind)).expect("reimported bump-height copper differs");
+        want_copper.remove(at);
+    }
+    assert!(want_copper.is_empty(), "reimported bump-height copper differs");
+    for t in &was.tunings {
+        let was_now = edited.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("the edited pattern");
+        let now = again_b.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("a pattern after reimport of a bump-height change");
+        assert!(now.settings == was_now.settings, "reimported settings after bump-height change");
+        assert!(now.lanes.len() == was_now.lanes.len() && now.lanes.iter().zip(&was_now.lanes).all(|(a, b)| a.members.len() == b.members.len()), "reimported pattern lanes after bump-height change");
+    }
+    let (again_files, again_report) = render(&again, &case_file).unwrap();
+    assert_eq!(again_files.len(), 1, "files written for one reimported board");
+    assert!(again_files[0].1 == d.to_bytes().unwrap(), "a reimported bump-height board is not written back byte for byte");
+    assert_eq!(again_report.deleted.len(), 0, "a reimported bump-height board deletes records");
+    eprintln!("public OAK-D tuning: {} single and {} pair patterns; untouched write/read copper unchanged; tolerance edits on one each kept copper and all {} patterns; one clip-free single pattern lowered its bump height, kept its record and reimported as a pattern", counts.0, counts.1, counts.0 + counts.1);
 }
