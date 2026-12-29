@@ -44,12 +44,16 @@ pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut
     }
     // The other rules are looked at one by one.
     let own = |b: &Board| {
-        let mut all: Vec<_> = b.rules.iter().filter(|r| is_own(r, &[was, now])).map(|r| says(r, &["UNIQUEID", "PRIORITY"])).collect();
-        all.sort();
+        let mut all: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for r in b.rules.iter().filter(|r| is_own(r, &[was, now])) {
+            all.entry(r.name().to_string()).or_default().push(says(r, &["UNIQUEID", "PRIORITY"]));
+        }
+        all.values_mut().for_each(|v| v.sort());
         all
     };
-    if own(was) != own(now) {
-        r.say("board rules", unlike(true));
+    let (a, b) = (own(was), own(now));
+    for name in a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter(|n| a.get(*n) != b.get(*n)) {
+        r.say(format!("rule {name}"), "it is made of what the pads of parts say in the KiCad files, and they still say the same: change those pads in KiCad too");
     }
 }
 

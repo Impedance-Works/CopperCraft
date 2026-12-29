@@ -347,7 +347,7 @@ fn what_pads_say_stays_theirs() {
         format!("{}(clearance {gap})\n\t\t(zone_connect {way})\n\t\t{}", &t[..at], &t[at..])
     };
     let src = says(R2, "0.3", 2)(&says(R1, "0.4", 0)(&small::board()));
-    let named = |s: Vec<String>| s.into_iter().filter(|s| s.starts_with("board ")).collect::<Vec<_>>();
+    let named = |s: Vec<String>| s.into_iter().filter(|s| s.starts_with("board ") || s.contains("what the pads of parts say")).collect::<Vec<_>>();
     let after = |edit: &dyn Fn(&mut Project)| named(said_after(&src, &|p| {
         let before = p.boards[0].clone();
         assert_eq!((before.components.len(), before.pad_classes.len()), (2, 4));
@@ -365,8 +365,13 @@ fn what_pads_say_stays_theirs() {
     assert_eq!(after(&|p| drop(p.boards[0].pad_classes[0].pads.remove(0))), classes);
     assert_eq!(after(&|p| { p.boards[0].components.remove(1); p.boards[0].pad_classes[0].pads.remove(0); }), classes);
     assert_eq!(after(&|p| { let mut new = p.boards[0].pad_classes[0].clone(); new.name = "Mine".into(); p.boards[0].pad_classes.push(new) }), classes);
-    let rules = vec![format!("board rules: {change}")];
-    assert_eq!(after(&|p| { let r = p.boards[0].rules.iter_mut().find(|r| r.name().starts_with("PadClearance")).unwrap(); r.set("GAP", "1mm") }), rules);
+    // Each rule by its name, changed or deleted.
+    let pad_rule = |r: &coppercraft_model::pcb::Rule| r.name().starts_with("PadClearance");
+    let edits: [&dyn Fn(&mut Project); 2] = [&|p| p.boards[0].rules.iter_mut().find(|r| pad_rule(r)).unwrap().set("GAP", "1mm"), &|p| { let i = p.boards[0].rules.iter().position(pad_rule).unwrap(); p.boards[0].rules.remove(i); }];
+    for edit in edits {
+        let told = after(edit);
+        assert!(told.len() == 1 && told[0].starts_with("rule PadClearance") && told[0].contains("change those pads in KiCad too"), "{told:?}");
+    }
     // The others are looked at one by one.
     assert_eq!(after(&|p| { p.boards[0].components.remove(0); p.boards[0].rules.pop(); }), none);
     // And so is damage to what a pad says that nobody edited.
