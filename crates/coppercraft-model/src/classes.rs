@@ -1,6 +1,6 @@
 //! The classes a part, pad or pour is in, and keeping their members right across an edit.
 
-use crate::Id;
+use crate::{Id, Shared};
 use crate::pcb::{Board, Component, Kind};
 use std::collections::{HashMap, HashSet};
 
@@ -76,12 +76,12 @@ impl Board {
         }
         let mut pairs: Vec<(String, String)> = vec![];
         {
-            let parts: HashMap<Id, &Component> = self.components.iter().map(|c| (c.id, &**c)).collect();
+            let parts: HashMap<Id, &Shared<Component>> = self.components.iter().map(|c| (c.id, c)).collect();
             let pads = |c: &Component| -> Vec<(Id, String)> {
                 c.footprint.items.iter().filter_map(|i| match &i.kind { Kind::Pad(p) => Some((i.id, p.name.clone())), _ => None }).collect()
             };
             for old in &before.components {
-                let Some(new) = parts.get(&old.id) else { continue };
+                let Some(new) = parts.get(&old.id).filter(|new| !Shared::same(old, new)) else { continue };
                 let (old_pads, new_pads) = (pads(old), pads(new));
                 if old.designator == new.designator && !old_pads.iter().any(|(id, name)| new_pads.iter().any(|(nid, new_name)| nid == id && new_name != name)) {
                     continue;
