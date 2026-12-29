@@ -94,6 +94,17 @@ impl Shell {
         if self.job_refuses("Save Project") {
             return self.not_saved();
         }
+        if !ask && self.session.path.is_none() && self.session.came_from_kicad() {
+            if self.ask_save.answered == Some(true) {
+                return self.save_kicad_files(then);
+            }
+            if self.ask_save.answered.is_none()
+                && let Some(backup) = self.session.altium_originals.as_ref().map(|p| p.join(coppercraft_model::altium_link::KICAD_BACKUPS))
+            {
+                self.ask_save_open(backup, Some(Box::new(then)));
+                return;
+            }
+        }
         let path = if ask || self.session.path.is_none() {
             super::dialog::FileDialog::new()
                 .add_filter("CopperCraft project", &["ccprj"])
@@ -113,6 +124,16 @@ impl Shell {
             if saved.is_some() {
                 shell.home_keep(&path);
             } else {
+                shell.not_saved();
+            }
+            then(shell, saved.is_some());
+        });
+    }
+
+    /// Save the design back into the KiCad files it came from; `then` hears whether it was saved.
+    pub(super) fn save_kicad_files(&mut self, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        self.engine_job("project.save_kicad", json!({}), move |shell, saved| {
+            if saved.is_none() {
                 shell.not_saved();
             }
             then(shell, saved.is_some());

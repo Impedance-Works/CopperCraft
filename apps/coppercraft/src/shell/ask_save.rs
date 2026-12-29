@@ -39,12 +39,13 @@ pub struct State {
     project: String,
     backup: PathBuf,
     choice: Option<Choice>,
+    pub(in crate::shell) then: Option<Box<dyn FnOnce(&mut Shell, bool)>>,
 }
 
 impl State {
     #[cfg(test)]
     fn opened() -> Self {
-        Self { open: true, answered: None, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None }
+        Self { open: true, answered: None, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
     }
 
     /// Draw the window; what the user chose, if anything.
@@ -146,12 +147,18 @@ pub fn must_ask(from_kicad: bool, has_project_file: bool, answered: Option<bool>
 
 impl Shell {
     /// Open the Save window for a project from KiCad files, unless it has been answered for.
-    #[cfg_attr(not(test), expect(dead_code, reason = "opened once project.save_kicad exists"))]
-    pub(super) fn ask_save_open(&mut self, backup: PathBuf) {
+    pub(super) fn ask_save_open(&mut self, backup: PathBuf, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
         let from_kicad = self.session.came_from_kicad();
         let has_project_file = super::convert::has_project_file(&self.session);
         if must_ask(from_kicad, has_project_file, self.ask_save.answered) {
-            self.ask_save = State { open: true, answered: self.ask_save.answered, project: self.session.project.name.clone(), backup, choice: None };
+            let answered = self.ask_save.answered;
+            let prev = self.ask_save.then.take();
+            self.ask_save = State { open: true, answered, project: self.session.project.name.clone(), backup, choice: None, then };
+            if let Some(prev) = prev {
+                prev(self, false);
+            }
+        } else if let Some(then) = then {
+            then(self, false);
         }
     }
 
@@ -272,7 +279,7 @@ mod tests {
     fn opening_asks_nothing_of_a_project_that_did_not_come_from_kicad() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.ask_save_open(PathBuf::from("/tmp/cc-backups"));
+        shell.ask_save_open(PathBuf::from("/tmp/cc-backups"), None);
         assert!(!shell.ask_save.open);
     }
 
