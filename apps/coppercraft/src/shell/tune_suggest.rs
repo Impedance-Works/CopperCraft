@@ -994,8 +994,9 @@ mod tests {
         let b = &s.session.project.boards[0];
         assert_eq!(b.tunings.len(), 1, "Enter made an editable tuning pattern");
         let after_len = coppercraft_drc::net_length(b, selected.net_id);
+        let target = selected.target.expect("an intra suggestion has a target");
         assert!(after_len > before_len, "the applied pattern adds length");
-        assert!((after_len - selected.target).abs() <= mm(0.05), "the applied pattern reaches the suggestion target");
+        assert!((after_len - target).abs() <= mm(0.05), "the applied pattern reaches the suggestion target");
         assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion");
         assert!(s.messages.last().is_some_and(|m| m.contains("applied the suggestion")), "{:?}", s.messages.last());
         s.session.run("edit.undo", json!({})).unwrap();
