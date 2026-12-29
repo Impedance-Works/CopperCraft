@@ -47,7 +47,7 @@ impl Shell {
         // The project on screen is left: what is autosaved of it is no longer open in a window.
         coppercraft_engine::autosave::let_go(&self.session);
         self.session = session;
-        self.ask_save.forget();
+        self.ask_save_forget();
         self.v3_reset();
         self.windows = Default::default();
         self.param_manager = None;
