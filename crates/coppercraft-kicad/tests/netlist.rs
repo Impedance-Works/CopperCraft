@@ -914,6 +914,61 @@ fn pin_names(a: &str, b: &str) -> Project {
     project(vec![d])
 }
 
+/// One child used twice, its port `port` under the labels `above` on the sheet that holds the two
+/// uses, in Global scope; `deep` puts that sheet below the top one.
+fn under_labels(port: &str, above: [&str; 2], deep: bool) -> Project {
+    let mut child = Draw::new(3, "Ch");
+    child.r("R10", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, port);
+    let mut holds = Draw::new(if deep { 2 } else { 1 }, if deep { "Mid" } else { "Top" });
+    for (k, label) in above.iter().enumerate() {
+        let y = 100.0 - 60.0 * k as f64;
+        holds.r(&format!("R{}", k + 1), 100.0, y).wire(&[(105.08, y), (150.0, y)]).label(120.0, y, label);
+        symbol(&mut holds, &format!("Ch{k}"), "Ch", y, &[port]);
+    }
+    let mut sheets = vec![holds, child];
+    if deep {
+        let mut top = Draw::new(1, "Top");
+        symbol(&mut top, "Mid", "Mid", 100.0, &[]);
+        sheets.insert(0, top);
+    }
+    scoped(project(sheets), "Global")
+}
+
+/// The names KiCad gives a net that a sheet calls one thing and its parent another, and a net with
+/// no name where a power port has KiCad's name for it, as experiments with kicad-cli found them.
+#[test]
+fn nets_named_twice_have_kicads_name() {
+    let mut power = Draw::new(1, "A");
+    power.pair("R1", "R2", 100.0).pair("R3", "R4", 60.0).power(120.0, 60.0, "Net-(R1-Pad2)");
+    let mut designs = vec![("power".to_string(), project(vec![power]), "Net-(R1-Pad2)_1", "R1")];
+    for (port, above, deep, want) in [("SIG", ["ZIG1", "ZIG2"], false, "SIG"), ("ZZZ", ["ZIG", "ZIG"], false, "ZZZ"), ("ZZZ", ["ZIG", "ZIG"], true, "ZIG"), ("SIG", ["AIG1", "AIG2"], true, "AIG1"), ("AAA", ["ZIG1", "ZIG2"], true, "AAA")] {
+        designs.push((format!("under-{port}-{}-{deep}", above[0]), under_labels(port, above, deep), want, "R1"));
+    }
+    for (tag, p, want, part) in [("repeated", scoped(repeated(), "Global"), "SIG", "R1"), ("nested", scoped(nested(), "Global"), "SIG", "R6.1")] {
+        designs.push((tag.to_string(), p, want, part));
+    }
+    let mut wrong = String::new();
+    for (tag, p, want, part) in &designs {
+        let nl = coppercraft_connect::netlist(p);
+        let net = nl.net_of(part, "2").unwrap();
+        let name = coppercraft_kicad::kicad_net_names(p).get(net).cloned().unwrap_or_else(|| net.to_string());
+        if name != *want {
+            wrong += &format!("{tag}: {net} is {name}, not {want}\n");
+        }
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        if !files.warnings.is_empty() {
+            wrong += &format!("{tag}: {:?}\n", files.warnings);
+        }
+        wrong += &kicad_cli().and_then(|c| differences(&c, p, tag)).unwrap_or_default();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    if kicad_cli().is_none() {
+        coppercraft_skips::skip("nets_named_twice_have_kicads_name", "kicad-cli");
+    }
+}
+
 fn odd_designs() -> Vec<(String, Project)> {
     let mut out: Vec<(String, Project)> = vec![];
     for (k, n) in ["A/B", "~{RST}", "D+", "Q'", "\"q\"", "a b", "{x}", "<5V>", "µA", "", "~", "A\\B", "a:b", "R\\S\\T\\", "${X}", "*", "a|b", "(x)", "1/2"].into_iter().enumerate() {
@@ -938,6 +993,11 @@ fn odd_designs() -> Vec<(String, Project)> {
     for (t, p) in [("flat", flat()), ("spelled", spelled()), ("children", children()), ("twice", twice()), ("repeated", repeated()), ("nested", nested()), ("two-tops", two_tops())] {
         for s in ["", "Global", "Flat", "Hierarchical", "Strict Hierarchical"] {
             out.push((format!("{t}-{s}"), if s.is_empty() { p.clone() } else { scoped(p.clone(), s) }));
+        }
+    }
+    for (port, above) in [("SIG", ["AIG1", "AIG2"]), ("SIG", ["ZIG1", "ZIG2"]), ("ZZZ", ["ZIG", "ZIG"]), ("AAA", ["ZIG1", "ZIG2"])] {
+        for deep in [false, true] {
+            out.push((format!("under-{port}-{}-{deep}", above[0]), under_labels(port, above, deep)));
         }
     }
     out.extend(kept_labels().into_iter().map(|(t, p)| (t.to_string(), p)));
