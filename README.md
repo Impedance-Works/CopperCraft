@@ -19,9 +19,31 @@
   <a href="CONTRIBUTING.md">Help out</a>
 </p>
 
+## Download
+
+Free, with no account and no licence key. Opens KiCad and Altium projects.
+
+| System | Download 0.2.2 |
+|---|---|
+| **Windows**, 64-bit | **[Installer (.exe)](https://github.com/Impedance-Works/CopperCraft/releases/download/v0.2.2/CopperCraft-0.2.2-windows-x64-Setup.exe)** |
+| **Mac**, Apple silicon and Intel | **[App (.zip)](https://github.com/Impedance-Works/CopperCraft/releases/download/v0.2.2/CopperCraft-0.2.2-macos-universal.zip)** |
+| **Linux**, 64-bit Debian and Ubuntu | **[Package (.deb)](https://github.com/Impedance-Works/CopperCraft/releases/download/v0.2.2/CopperCraft-0.2.2-linux-amd64.deb)** |
+
+<details>
+<summary>If Windows or your Mac shows a warning</summary>
+
+The alpha is not signed with Microsoft or Apple yet.
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **Mac:** unzip it and move the app to Applications. If it is blocked, open **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+Only download it from this page. The [release](../../releases/latest) has checksums.
+
+</details>
+
 > [!NOTE]
-> **CopperCraft is an open alpha.** Installers for Windows, Mac and Linux go on the [Releases page](../../releases), or you can [build it](#quick-start).
-> To hear about new versions, watch this repository: **Watch > Custom > Releases**.
+> **CopperCraft is an open alpha, so expect bugs.** Work on a copy of your project, and check the fab files before you order a board.
+> To hear about new versions: **Watch > Custom > Releases**.
 
 ## Built for big boards
 
@@ -60,19 +82,7 @@ Exports go to a new folder, so your originals stay as they were.
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
-
-- **Mac:** first run `xcode-select --install`.
-- **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
-- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
-
-```sh
-git clone https://github.com/Impedance-Works/CopperCraft
-cd CopperCraft
-cargo run --release -p coppercraft
-```
-
-Open an example from the Home page, or start a project. Press the keys one after another:
+[Download it](#download), then open an example from the Home page, or start a project. Press the keys one after another:
 
 | Step | Menu | Keys |
 |---|---|---|
@@ -104,15 +114,31 @@ cargo build --release
 
 A script is a list of commands such as `{"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}}`. `coppercraft-cli commands --json` lists all of them, each with an example.
 
-To design with an agent, add the MCP server to Claude Code, using the full path to your build, and describe the board you want:
+To design with an agent, add the MCP server to Claude Code and describe the board you want. It comes with the app. On Linux:
 
 ```sh
-claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
+claude mcp add coppercraft -s project -- coppercraft-cli mcp
 ```
+
+On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to.
 
 The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
 
 You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
+
+- **Mac:** first run `xcode-select --install`.
+- **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
+- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
+
+```sh
+git clone https://github.com/Impedance-Works/CopperCraft
+cd CopperCraft
+cargo run --release -p coppercraft
+```
 
 ## Files made for git
 
@@ -129,15 +155,13 @@ Design files are plain text with one object per line, so moving a part changes o
 
 ## Good to know
 
-This is alpha software. Check the fab files before you order a board.
-
 - Some edits to imported Altium projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
 - STEP export uses simple bodies for parts.
 
 ## Help build it
 
 - **Design a board.** Pick a [starter project](../../issues?q=is%3Aopen+label%3Astarter-project), and report every bug you meet. No code needed.
-- **Try a finished board** when the alpha opens, and tell us what broke.
+- **Try a finished board** of your own, and tell us what broke.
 - **Tell us what you need** in an [issue](../../issues/new/choose).
 - **Write some Rust.** Pick a [`help-wanted`](../../issues?q=is%3Aopen+label%3Ahelp-wanted) issue and claim it.
 
