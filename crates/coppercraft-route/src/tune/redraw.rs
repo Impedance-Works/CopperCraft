@@ -333,7 +333,7 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     };
     // An imported pattern can have tighter corners than ours.
     let tight = if t.origin.is_some() { radius(board, t) } else { f64::MAX };
-    let ask = Ask { ways: ways(set), both: !set.single_side && set.style == TuningStyle::Accordion, grow: want.run.is_none() && set.clip, uneven: false, all: false };
+    let ask = Ask { ways: ways(set), both: !set.single_side && set.style != TuningStyle::Trombone, grow: want.run.is_none() && set.clip, uneven: false, all: false };
     let sized = sizes.iter().map(|&(amplitude, space)| {
         let opts = TuneOptions { amplitude: Some(amplitude), spacing: Some(space), style: set.style.into(), ..Default::default() };
         let patterns = plans.iter().map(|p| Pattern::new(&opts, p.pattern.w, p.pattern.d)).map(|new| Pattern { least: new.least.min(tight), ..new }).collect();

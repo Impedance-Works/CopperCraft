@@ -213,7 +213,7 @@ pub(super) struct Pattern {
     pub w: f64,
     /// Centre to centre of a pair; 0 for a single track.
     pub d: f64,
-    /// Accordion bumps go to both sides in turn.
+    /// Bumps go to both sides in turn.
     pub both: bool,
     /// The smallest radius an arc may have on the inner track.
     pub least: f64,
@@ -265,7 +265,13 @@ impl Pattern {
             }
             Style::Accordion => (0..b.k).flat_map(|i| bump(2.0 * i as f64 * u, (2 * i + 1) as f64 * u, b.height(i))).collect(),
             Style::Trombone => bump(0.0, b.run, b.height(0)),
-            Style::Sawtooth => std::iter::once((0.0, 0.0)).chain((0..b.k).filter(|&i| b.height(i) > 0.0).flat_map(|i| [(2.0 * i as f64 * u, 0.0), ((2 * i + 1) as f64 * u, b.height(i)), ((2 * i + 2) as f64 * u, 0.0)])).collect(),
+            Style::Sawtooth => {
+                let alternate = self.both;
+                std::iter::once((0.0, 0.0)).chain((0..b.k).filter(|&i| b.height(i) > 0.0).flat_map(move |i| {
+                    let h = if alternate && i % 2 == 1 { -b.height(i) } else { b.height(i) };
+                    [(2.0 * i as f64 * u, 0.0), ((2 * i + 1) as f64 * u, h), ((2 * i + 2) as f64 * u, 0.0)]
+                })).collect()
+            }
         }
     }
 
@@ -301,12 +307,22 @@ impl Pattern {
 
     /// How much track `k` bumps take of `span`.
     pub fn run(&self, k: usize, span: f64) -> f64 {
-        if self.both { k as f64 * self.u } else { self.style.run(k, self.u, span) }
+        if self.both && self.style == Style::Accordion { k as f64 * self.u } else { self.style.run(k, self.u, span) }
     }
 
     /// How many bumps fit in `span`.
     pub fn fit(&self, span: f64) -> usize {
-        if span < self.u { 0 } else if self.both { (span / self.u).floor() as usize } else { self.style.fit(span, self.u) }
+        if span < self.u {
+            0
+        } else if self.both && self.style == Style::Accordion {
+            (span / self.u).floor() as usize
+        } else {
+            self.style.fit(span, self.u)
+        }
+    }
+
+    pub fn step(&self) -> f64 {
+        if self.both && self.style == Style::Accordion { self.u } else { 2.0 * self.u }
     }
 
     /// How far before its first leg a pattern leaves the straight track.

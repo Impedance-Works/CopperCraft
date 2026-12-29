@@ -116,13 +116,14 @@ impl<'a> Row<'a> {
 
     /// Bump `j` of a row from `x0`: its first leg and its side.
     fn slot(&self, x0: f64, j: usize) -> (f64, f64) {
-        if self.way.both { (x0 + j as f64 * self.p.u, if j % 2 == 1 { -self.way.side } else { self.way.side }) } else { (x0 + 2.0 * j as f64 * self.p.u, self.way.side) }
+        let side = if self.way.both && j % 2 == 1 { -self.way.side } else { self.way.side };
+        (x0 + j as f64 * self.p.step(), side)
     }
 
     /// Whether `k` bumps of the full height have one where `b` is.
     fn has(&self, k: usize, b: &Block) -> bool {
         let x0 = self.from(self.p.inset(self.way.bend, self.p.amp), self.even(k, self.p.amp).run);
-        let step = if self.way.both { self.p.u } else { 2.0 * self.p.u };
+        let step = self.p.step();
         let j = ((b.x - x0) / step).round();
         j >= 0.0 && j < k as f64 && { let (x, side) = self.slot(x0, j as usize); (x - b.x).abs() < 1_000.0 && side == b.side }
     }
@@ -152,7 +153,7 @@ impl<'a> Row<'a> {
     /// A bump of a row of `k` from `x0` that is not clear. Where other rows had one is looked at
     /// first, as most rows meet the same copper.
     fn blocked(&self, k: usize, h: f64, x0: f64) -> Option<(f64, f64)> {
-        let step = if self.way.both { self.p.u } else { 2.0 * self.p.u };
+        let step = self.p.step();
         let near = |&(x, side): &(f64, f64)| {
             let j = ((x - x0) / step).round();
             [j, j - 1.0, j + 1.0].into_iter().filter(|j| *j >= 0.0 && *j < k as f64).map(|j| self.slot(x0, j as usize)).find(|s| s.1 == side && !self.clear(h, s.0, s.1))
@@ -314,7 +315,7 @@ impl Plan<'_> {
             return None;
         }
         let k = p.fit(span);
-        let step = if way.both { p.u } else { 2.0 * p.u };
+        let step = p.step();
         let low = self.low.min(p.amp / 2.0);
         let caps: Vec<f64> = (0..k).map(|i| {
             let side = if way.both && i % 2 == 1 { -way.side } else { way.side };

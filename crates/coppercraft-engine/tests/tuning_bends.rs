@@ -184,15 +184,18 @@ fn a_tight_place_on_the_track_before_it_refuses_nothing() {
     }
 }
 
-/// The side of each straight part of `lane` that its copper off the run is on.
+/// The sides of the bumps of `lane` on each straight part of its run, in order along it: one
+/// run of +1 or -1 for each stretch of copper off the run, alternating when bumps alternate sides.
 fn bump_sides(b: &Board, lane: &Lane) -> Vec<Vec<i8>> {
     let part = |a: Point, e: Point, p: Point| {
         let (dx, dy) = ((e.x - a.x) as f64, (e.y - a.y) as f64);
         let (px, py) = ((p.x - a.x) as f64, (p.y - a.y) as f64);
-        let t = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
-        ((px - t * dx).hypot(py - t * dy), dx * py - dy * px)
+        let len2 = (dx * dx + dy * dy).max(1.0);
+        let along = (px * dx + py * dy) / len2.sqrt();
+        let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+        (along, (px - t * dx).hypot(py - t * dy), dx * py - dy * px)
     };
-    let mut sides: Vec<Vec<i8>> = vec![vec![]; lane.base.len()];
+    let mut by_part: Vec<Vec<(f64, i8)>> = vec![vec![]; lane.base.len()];
     for item in b.lane_items(lane) {
         let points: Vec<Point> = match &item.kind {
             Kind::Track { a, b, .. } => vec![*a, *b],
@@ -200,17 +203,22 @@ fn bump_sides(b: &Board, lane: &Lane) -> Vec<Vec<i8>> {
             _ => vec![],
         };
         for p in points {
-            let (k, (away, side)) = lane.base.iter().map(|s| part(s.a, s.b, p)).enumerate().min_by(|a, b| a.1.0.total_cmp(&b.1.0)).unwrap();
+            let (k, (along, away, side)) = lane.base.iter().map(|s| part(s.a, s.b, p)).enumerate().min_by(|a, b| a.1.1.total_cmp(&b.1.1)).unwrap();
             if away > 50_000.0 {
-                sides[k].push(if side > 0.0 { 1 } else { -1 });
+                by_part[k].push((along, if side > 0.0 { 1 } else { -1 }));
             }
         }
     }
-    for s in &mut sides {
-        s.sort_unstable();
-        s.dedup();
-    }
-    sides
+    by_part.into_iter().map(|mut v| {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut sides: Vec<i8> = vec![];
+        for (_, side) in v {
+            if sides.last() != Some(&side) {
+                sides.push(side);
+            }
+        }
+        sides
+    }).collect()
 }
 
 #[test]
@@ -257,5 +265,57 @@ fn a_single_side_sawtooth_round_a_45_degree_bend_keeps_its_length_and_undoes() {
         assert_eq!(*board(&s), drawn, "{corners}");
         assert!(s.undo().is_some(), "{corners}");
         assert_eq!(*board(&s), before, "{corners}");
+    }
+}
+
+#[test]
+fn sawtooth_single_side_switches_between_one_side_and_alternating() {
+    for corners in ["rounded", "square"] {
+        let mut s = session();
+        pad(&mut s, "a", "A", 0.0, 0.0);
+        pad(&mut s, "b", "A", 40.0, 0.0);
+        line(&mut s, "A", (0.0, 0.0), (40.0, 0.0));
+        let r = s.run("pcb.route.tune_length", json!({
+            "net": "A", "target": "50mm", "amplitude": "1.4mm", "spacing": "0.8mm",
+            "style": "sawtooth", "corners": corners,
+        })).unwrap_or_else(|e| panic!("{corners}: {e}"));
+        let id = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{corners}: {r}"));
+        assert!(near(r["tuned"][0]["after"].as_i64().unwrap(), 50 * MM) && r["tuned"][0]["short"].as_i64().unwrap() < 1000, "{corners}: {r}");
+        let l = listed(&mut s);
+        assert_eq!((&l[0]["style"], &l[0]["single_side"]), (&json!("sawtooth"), &json!(true)), "{corners}: {l:?}");
+        let fresh = board(&s).clone();
+        joined(&fresh, id);
+        clean(&mut s);
+        let sides = bump_sides(&fresh, &fresh.tunings[0].lanes[0]);
+        assert!(sides.iter().all(|x| x.len() == 1), "{corners}: {sides:?}");
+
+        let r = s.run("pcb.tuning.set", json!({"id": id, "single_side": false})).unwrap_or_else(|e| panic!("{corners} alternating: {e}"));
+        assert_eq!(r["redrawn"], json!(true), "{corners}: {r}");
+        let p = &r["pattern"];
+        assert_eq!((&p["style"], &p["single_side"]), (&json!("sawtooth"), &json!(false)), "{corners}: {r}");
+        let len = p["length"].as_i64().unwrap();
+        assert!(near(len, 50 * MM) && r["short"].as_i64().unwrap() < 1000, "{corners}: {r}");
+        joined(board(&s), id);
+        clean(&mut s);
+        let alt = board(&s).clone();
+        let sides = bump_sides(&alt, &alt.tunings[0].lanes[0]);
+        assert!(sides.iter().all(|x| x.len() >= 4 && x.windows(2).all(|w| w[0] != w[1])), "{corners}: {sides:?}");
+
+        let r = s.run("pcb.tuning.set", json!({"id": id, "single_side": true})).unwrap_or_else(|e| panic!("{corners} single: {e}"));
+        assert_eq!(r["redrawn"], json!(true), "{corners}: {r}");
+        let p = &r["pattern"];
+        assert_eq!((&p["style"], &p["single_side"]), (&json!("sawtooth"), &json!(true)), "{corners}: {r}");
+        let len = p["length"].as_i64().unwrap();
+        assert!(near(len, 50 * MM) && r["short"].as_i64().unwrap() < 1000, "{corners}: {r}");
+        joined(board(&s), id);
+        clean(&mut s);
+        let single = board(&s).clone();
+        let sides = bump_sides(&single, &single.tunings[0].lanes[0]);
+        assert!(sides.iter().all(|x| x.len() == 1), "{corners}: {sides:?}");
+
+        assert!(s.undo().is_some(), "{corners}");
+        assert_eq!(*board(&s), alt, "{corners}");
+        assert!(s.undo().is_some(), "{corners}");
+        assert_eq!(*board(&s), fresh, "{corners}");
     }
 }

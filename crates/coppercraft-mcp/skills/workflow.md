@@ -407,7 +407,7 @@ A project imported by an older version keeps the pin's own name: import it again
    42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
    `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
    `"style"` picks the pattern: `"accordion"` (bumps side by side, the default), `"trombone"` (one wide U, as high as needed) or
-   `"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"` or `"square"`. To lengthen both nets of a pair together (an interface that must reach a longer
+   `"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"` or `"square"`; `pcb.tuning.set` also takes `"mitered_arcs"` and `"mitered_lines"`. To lengthen both nets of a pair together (an interface that must reach a longer
    MatchedLengths target), give a track and the pair: `{"item": 42, "pair": "D", "target": "30mm"}` puts the bumps on
    track 42 and the partner track running beside it, keeping the gap, and leaves their skew as it was; it refuses
    when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair
@@ -416,9 +416,13 @@ A project imported by an older version keeps the pin's own name: import it again
    the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
    The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
-   `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
-   `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
-   along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again
+   `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`
+   (`"accordion"`, `"trombone"` or `"sawtooth"`), `corners` (`"rounded"`, `"mitered_arcs"`, `"mitered_lines"`, `"45"` or
+   `"square"`), `miter` (0 to 50 percent of the distance between legs, the cut of mitered corners), `target`, `match_to`
+   or `target_from: "rules"`, `tolerance`, `single_side` (true puts bumps on one side only; false alternates their sides
+   for `"accordion"` and `"sawtooth"` when there is room, while `"trombone"` stays one wide U), `side` (`"left"` or
+   `"right"`), `clip`, `from`/`to` (move or resize it along its track, up to the track's ends or the next joint).
+   `match_to` takes the other net's length once: give it again
    when that net changes; only a target from the rules is read again. With `clip` false the bumps fill the run and `message` says how far
    from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
    again at each `pcb.tuning.set`. Giving either makes the pattern `"manual"` (it keeps that size); `"size": "auto"` goes
