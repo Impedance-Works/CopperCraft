@@ -1,6 +1,6 @@
-//! The picture behind Home: a board in a studio, taken by coppercraft_3d::studio (pictures.rs) or
-//! the CopperCraft board somebody new sees, and the light that runs out of its chip along the
-//! tracks. Read and prepared on a thread, as that takes a moment.
+//! The picture behind Home: a bare board over a studio backdrop, made by big.rs (pictures.rs), or
+//! the bundled CopperCraft board somebody new sees, and the light that runs out of its chip along
+//! the tracks. Read and prepared on a thread, as that takes a moment.
 
 use super::pictures::Big;
 use egui::{Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -27,7 +27,7 @@ pub(super) const LIT: f32 = 0.78;
 #[derive(Clone, PartialEq)]
 pub(super) enum Of {
     New,
-    /// A project's: a rough one and the sharp one after it are of one time, but not of one width.
+    /// A project's: its picture on disk, when it was made and how wide it is.
     Project(PathBuf, Big),
 }
 
@@ -182,10 +182,12 @@ pub(super) fn wash(p: &egui::Painter, rect: Rect, xs: &[f32], ys: &[f32], points
     p.add(mesh);
 }
 
+/// The colours of the empty studio, three across and three down.
+pub(super) const STUDIO: [[u8; 3]; 9] = [[62, 62, 64], [47, 51, 58], [38, 47, 60], [104, 103, 102], [52, 54, 60], [35, 43, 55], [80, 79, 78], [44, 47, 54], [32, 38, 48]];
+
 /// The empty studio: until there is a big picture of a board.
 pub(super) fn studio(p: &egui::Painter, rect: Rect) {
-    let c = Color32::from_rgb;
-    let colors = [c(62, 62, 64), c(47, 51, 58), c(38, 47, 60), c(104, 103, 102), c(52, 54, 60), c(35, 43, 55), c(80, 79, 78), c(44, 47, 54), c(32, 38, 48)];
+    let colors = STUDIO.map(|[r, g, b]| Color32::from_rgb(r, g, b));
     wash(p, rect, &[0.0, 0.5, 1.0], &[0.0, 0.5, 1.0], &colors);
 }
 
