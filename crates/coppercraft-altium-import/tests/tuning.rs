@@ -152,6 +152,22 @@ fn copper(b: &Board) -> Vec<(Option<NetId>, Kind)> {
     b.items.iter().map(|i| (i.net, i.kind.clone())).collect()
 }
 
+fn shaped(b: &Board) -> Vec<(Option<String>, String)> {
+    let mut out: Vec<_> = b.items.iter().map(|i| (i.net.and_then(|n| b.net_name(n)).map(str::to_owned), serde_json::to_string(&i.kind).unwrap())).collect();
+    out.sort();
+    out
+}
+
+fn persisted(b: &Board) -> serde_json::Value {
+    let mut v = serde_json::to_value(b).unwrap();
+    for key in ["items", "shelved"] {
+        if let Some(items) = v.get_mut(key).and_then(|x| x.as_array_mut()) {
+            items.sort_by_key(|i| i["id"].as_u64().unwrap());
+        }
+    }
+    v
+}
+
 /// Move the first track of the pattern on SIG up by 1 mil.
 fn nudge(b: &mut Board) {
     let first = b.items.iter_mut().find(|i| i.net == Some(NetId(0))).unwrap();
@@ -263,6 +279,104 @@ fn imported_single_and_paired_patterns_keep_their_ids_and_origins_across_a_nativ
     assert_eq!(again.boards[0].tunings.len(), 1);
     assert_eq!(again.boards[0].tunings[0].lanes[0].base, e.project.boards[0].tunings[0].lanes[0].base);
     assert_eq!(copper(&again.boards[0]), copper(&e.project.boards[0]));
+}
+
+#[test]
+fn imported_paired_pattern_redraws_undoes_reopens_and_writes_back() {
+    let f = board("redraw-pair", |d| {
+        let mut t = build::track();
+        t.set_layer_id(1);
+        t.set_net(Some(0));
+        t.set_x1(0);
+        t.set_y1(200 * MIL);
+        t.set_x2(30 * MIL);
+        t.set_y2(200 * MIL);
+        t.set_width(4 * MIL);
+        assert!(t.set_union_index(0));
+        d.tracks_mut().push(t);
+    });
+    let (p, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(p.boards[0].tunings.len(), 2);
+    let mut e = coppercraft_engine::session();
+    e.project = p;
+    let before = e.project.boards[0].clone();
+    let pair = before.tunings[1].id.0;
+    let before_origin = before.tunings[1].origin.clone();
+    let spare = before
+        .items
+        .iter()
+        .map(|i| &**i)
+        .find(|i| i.net == Some(NetId(0)) && matches!(&i.kind, Kind::Track { a, b, .. } if a.y == 200 * 25_400 && b.y == 200 * 25_400))
+        .expect("the untouched track")
+        .clone();
+    let pair_items = |b: &Board| -> Vec<Kind> { b.tunings[1].lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| i.kind.clone()).collect() };
+    let old_pair = pair_items(&before);
+    let r = e.run("pcb.tuning.set", json!({"id": pair, "amplitude": "24mil", "corners": "square", "clip": false})).unwrap();
+    assert_eq!(r["redrawn"], json!(true), "{r}");
+    assert!(r["bumps"].as_u64().unwrap() > 0, "{r}");
+    let redrawn = e.project.boards[0].clone();
+    assert_ne!(redrawn, before);
+    let t = &redrawn.tunings[1];
+    assert_eq!((t.id.0, t.origin.clone()), (pair, before_origin));
+    assert_eq!((t.settings.amplitude, t.settings.corners, t.settings.clip), (609_600, TuningCorners::Square, false));
+    assert_eq!(t.lanes.len(), 2);
+    assert_eq!(t.lanes.iter().map(|l| redrawn.lane_on(l).unwrap().0.unwrap().0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(redrawn.tunings[0], before.tunings[0]);
+    let new_pair = pair_items(&redrawn);
+    assert!(old_pair.iter().any(|k| matches!(k, Kind::Arc { .. })), "{old_pair:?}");
+    assert!(new_pair.iter().all(|k| matches!(k, Kind::Track { .. })), "{new_pair:?}");
+    assert_ne!(new_pair, old_pair);
+    let kept = redrawn.items.iter().map(|i| &**i).find(|i| i.id == spare.id).expect("the untouched track stays");
+    assert_eq!(kept, &spare);
+    assert_eq!(e.undo().as_deref(), Some("Length Tuning Properties"));
+    assert_eq!(e.project.boards[0], before);
+    assert_eq!(e.redo().as_deref(), Some("Length Tuning Properties"));
+    assert_eq!(e.project.boards[0], redrawn);
+    let dir = f.0.parent().unwrap().join("native-redraw");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = coppercraft_model::file::save(&e.project, &dir.join("Main.ccprj")).unwrap();
+    let back = coppercraft_model::file::open(&path).unwrap();
+    assert_eq!(persisted(&back.boards[0]), persisted(&redrawn));
+    assert_eq!(back.boards[0].tunings, redrawn.tunings);
+    assert_eq!(back.boards[0].items.iter().map(|i| &**i).find(|i| i.id == spare.id), Some(&spare));
+    let saved = |dir: &std::path::Path| -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    };
+    let bytes = saved(path.parent().unwrap());
+    coppercraft_model::file::save(&back, &path).unwrap();
+    assert_eq!(saved(path.parent().unwrap()), bytes);
+    let (d, report) = write(&back, &f);
+    assert_eq!(left(&d), (s(["7", "8"]), vec![8, SIG], [3, 0]));
+    assert_eq!(report.deleted.get("SmartUnions"), Some(&1));
+    assert_eq!(report.deleted.get("Tracks6"), Some(&4));
+    assert_eq!(report.deleted.get("Arcs6"), Some(&2));
+    assert!(!report.added.contains_key("Arcs6"));
+    assert_eq!(report.added.get("Tracks6").copied().unwrap_or(0), new_pair.len());
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning")).count(), 1, "{:?}", report.warnings);
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning") && w.contains("P")).count(), 1, "{:?}", report.warnings);
+    assert!(d.tracks().iter().all(|p| matches!(p.union_index(), 0 | SIG)));
+    assert!(d.arcs().iter().all(|p| matches!(p.union_index(), 0 | SIG)));
+    assert_eq!(d.arcs().len(), 1);
+    assert_eq!(d.tracks().len(), 3 + new_pair.len());
+    std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+    let (again, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    let again_b = &again.boards[0];
+    assert_eq!(again_b.tunings.len(), 1);
+    assert_eq!(again_b.tunings[0].origin, back.boards[0].tunings[0].origin);
+    assert_eq!(again_b.tunings[0].settings, back.boards[0].tunings[0].settings);
+    assert_eq!(again_b.tunings[0].lanes[0].base, back.boards[0].tunings[0].lanes[0].base);
+    assert_eq!(again_b.items.iter().filter(|i| matches!(i.kind, Kind::Arc { .. })).count(), 1);
+    assert_eq!(again_b.items.iter().map(|i| &**i).filter(|i| i.net == spare.net && i.kind == spare.kind).count(), 1);
+    assert_eq!(shaped(again_b), shaped(&back.boards[0]));
 }
 
 /// A track that is not where the record has it, one too many, and one too few.
