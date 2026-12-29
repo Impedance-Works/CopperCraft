@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod cm5_footprint;
+
 /// The manifest's format line, and its file name in the library folder.
 pub const MANIFEST_FORMAT: &str = "coppercraft-library 1";
 pub const MANIFEST: &str = "library.json";
