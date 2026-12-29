@@ -141,6 +141,56 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("a", Kind::Point, true, "One corner [x, y]."),
             p("b", Kind::Point, true, "Opposite corner [x, y]."),
         ] }),
+        "sch.place.off_sheet_connector" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Connection point at the left end [x, y]."),
+            p("name", Kind::Text, true, "Connector name; connectors with the same name join."),
+            p("width", Kind::Length, false, "Connector width; default fits the name, at least 600mil."),
+            p("vertical", Kind::Yes, false, "Stand the connector up; default false."),
+        ] }),
+        "sch.place.drawing_tools.elliptical_arc" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("centre", Kind::Point, true, "Center of the ellipse [x, y]."),
+            p("radius", Kind::Point, true, "Radii [rx, ry]."),
+            p("start", Kind::Angle, false, "Start angle in degrees counter-clockwise; default 0."),
+            p("end", Kind::Angle, false, "End angle in degrees counter-clockwise; default 90 degrees past `start`."),
+            p("width", Kind::Length, false, "Line width; default 10mil."),
+        ] }),
+        "sch.place.directives.differential_pair" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Tip position on a wire [x, y]."),
+            p("name", Kind::Text, true, "Pair name shared by both nets."),
+            p("polarity", Kind::Any, true, "\"positive\" (also \"p\" or \"+\") or \"negative\" (also \"n\" or \"-\")."),
+        ] }),
+        "sch.place.directives.blanket" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("a", Kind::Point, false, "One corner [x, y]; give with `b`, or give `points` instead."),
+            p("b", Kind::Point, false, "Opposite corner [x, y]; give with `a`."),
+            p("points", Kind::Points, false, "Polygon corners [x, y]; at least three, or give `a` and `b`."),
+            p("name", Kind::Text, false, "Name of the blanket; default empty."),
+            p("class", Kind::Text, false, "PCB net class to put the nets in; default none."),
+            p("differential_pairs", Kind::Yes, false, "Pair nets named like X_P/X_N inside it; default none."),
+            p("impedance", Kind::Text, false, "Impedance target such as \"90R diff\" or \"50R\"; default none."),
+            p("params", Kind::Any, false, "Object of other parameter names and values; default none."),
+        ] }),
+        "sch.tools.component_management" => Some(const { &[
+            p("state", Kind::Choice(&["current", "out of date", "not in a library"]), false, "Keep only rows in this state; default all."),
+        ] }),
+        "sch.tools.generate_footprint_report" => Some(&[]),
+        "sch.tools.find_component" => Some(const { &[
+            p("query", Kind::Text, true, "Text to match in designator, library part, value, MPN or description; `*` is a wildcard."),
+            p("select", Kind::Yes, false, "Select the matches; default true."),
+        ] }),
+        "sch.tools.annotation.number_schematic_sheets" => Some(const { &[
+            p("order", Kind::Choice(&["project", "name"]), false, "Order sheets by project tab order or by name; default \"project\"."),
+            p("start", Kind::Whole, false, "First sheet number; default 1."),
+        ] }),
+        "sch.tools.footprint_manager" => Some(&[]),
+        "sch.tools.footprint_manager.set" => Some(const { &[
+            p("designators", Kind::Any, true, "List of component designators such as [\"R1\"]."),
+            p("footprint", Kind::Text, true, "Library part id or footprint name."),
+            p("library", Kind::Text, false, "Library name to pick the footprint from; default any library with the name."),
+        ] }),
         _ => None,
     }
 }
