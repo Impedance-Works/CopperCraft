@@ -179,6 +179,31 @@ fn shared_ids_and_moved_openings_keep_unaffected_items() {
     assert_eq!(text.matches(&uid(11)).count(), 2, "both objects with one id survive");
 }
 
+/// Moving an opening inside a part keeps the opening's own id, leaves one opening in its place, and
+/// changes no other object on the board.
+#[test]
+fn a_moved_opening_in_a_part_keeps_its_id_and_other_ids() {
+    let opening = format!(
+        "\t\t(fp_poly\n\t\t\t(pts (xy -0.5 2) (xy 0.5 2) (xy 0.5 3) (xy -0.5 3))\n\t\t\t(stroke (width 0.05) (type solid))\n\t\t\t(fill no)\n\t\t\t(layer \"Edge.Cuts\")\n\t\t\t(uuid \"{}\")\n\t\t)\n",
+        uid(141)
+    );
+    let read = small::board().replacen("\t\t(pad \"1\" smd roundrect", &format!("{opening}\t\t(pad \"1\" smd roundrect"), 1);
+    let (_, text) = save(&read, &|p| {
+        let item = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().footprint.items.iter_mut()
+            .find(|i| matches!(&i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. })).expect("opening in R1");
+        let Kind::Region { polygon, .. } = &mut item.kind else { unreachable!() };
+        polygon.outline.iter_mut().for_each(|p| p.x += 2_000_000);
+    });
+    let doc = Doc::parse(&text).unwrap();
+    let openings: Vec<_> = doc.root().find_all("footprint").flat_map(|f| f.find_all("fp_poly")).collect();
+    assert_eq!(openings.len(), 1, "the moved opening replaces the old one");
+    assert_eq!(openings[0].value("uuid").as_deref(), Some(&*uid(141)), "the opening keeps its id");
+    assert!(openings[0].raw().contains("(xy 2.5"), "the opening is where it was moved: {}", openings[0].raw());
+    for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 200] {
+        assert_eq!(object(&text, n), object(&read, n), "object {n} keeps its id and text");
+    }
+}
+
 /// KiCad's tuning patterns name the tracks they made.
 #[test]
 fn tuning_patterns() {

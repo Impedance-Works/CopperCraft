@@ -4,7 +4,7 @@ use super::board::Cx;
 use super::graphic::{Frame, edges};
 use super::layers::names;
 use super::nets::unescaped;
-use super::outline::ring;
+use super::outline::{ring, same_edge};
 use super::pad::{margins, more_of_a_pad};
 use super::text::hidden;
 use super::unused::point;
@@ -13,13 +13,13 @@ use crate::sexpr::Node;
 use coppercraft_model::geom::{BoardPlacement, Polygon};
 use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, Item, Kind, Layer, RegionKind};
 use coppercraft_model::sch::PartType;
-use coppercraft_model::{Id, Param};
+use coppercraft_model::{Id, Origin, Param};
 
 /// A part and what of it the board needs.
 pub(super) struct Part {
     pub component: Component,
-    /// What it draws on Edge.Cuts, on the board.
-    pub edges: Vec<Edge>,
+    /// What it draws on Edge.Cuts, on the board, each shape with where it came from.
+    pub edges: Vec<(Origin, Vec<Edge>)>,
     pub not_fitted: bool,
 }
 
@@ -97,7 +97,7 @@ impl Cx<'_> {
     }
 
     /// What is drawn in a part, what of it is the board's edge, and its 3D models.
-    fn part_items<'n>(&mut self, n: &'n Node, frame: &Frame, who: &str) -> (Vec<Item>, Vec<Edge>, Vec<(&'n Node, String)>) {
+    fn part_items<'n>(&mut self, n: &'n Node, frame: &Frame, who: &str) -> (Vec<Item>, Vec<(Origin, Vec<Edge>)>, Vec<(&'n Node, String)>) {
         let around = margins(n, self.margins);
         let (mut items, mut cut, mut models) = (vec![], vec![], vec![]);
         let Node::List(children) = n else { return (items, cut, models) };
@@ -116,7 +116,10 @@ impl Cx<'_> {
                 "dimension" => dimensions = true,
                 _ if head.starts_with("fp_") => {
                     if names(c).contains(&"Edge.Cuts") {
-                        cut.extend(edges(c, &|p| frame.place.apply(frame.local(p))));
+                        let drawn = edges(c, &|p| frame.place.apply(frame.local(p)));
+                        if !drawn.is_empty() {
+                            cut.push((self.origin(&uuid), drawn));
+                        }
                     } else {
                         items.extend(self.shape(c, frame, &uuid, who));
                     }
@@ -158,8 +161,10 @@ impl Cx<'_> {
     }
 }
 
-/// A loop of a part that cuts the board, as the part's own.
-pub(super) fn cutout(c: &Component, edges: &[Edge], id: Id) -> Item {
+/// A loop of a part that cuts the board, as the part's own. A loop one shape draws keeps that shape's
+/// place as its origin.
+pub(super) fn cutout(c: &Component, edges: &[Edge], id: Id, shapes: &[(Origin, Vec<Edge>)]) -> Item {
     let polygon = Polygon::new(ring(edges).into_iter().map(|p| c.placement.unapply(p)).collect());
-    Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon, kind: RegionKind::BoardCutout } }
+    let origin = shapes.iter().find(|(_, drawn)| drawn.len() == edges.len() && edges.iter().all(|e| drawn.iter().any(|o| same_edge(e, o)))).map(|(origin, _)| origin.clone());
+    Item { id, origin, net: None, kind: Kind::Region { layer: Layer::MultiLayer, polygon, kind: RegionKind::BoardCutout } }
 }

@@ -14,6 +14,28 @@ pub(crate) fn ends(e: &Edge) -> (Point, Point) {
     }
 }
 
+/// Two ends within KiCad's rounding of each other.
+pub(crate) fn near(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() <= 10 && (a.y - b.y).abs() <= 10
+}
+
+/// Whether two edges are one, in either direction.
+pub(crate) fn same_edge(a: &Edge, b: &Edge) -> bool {
+    match (a, b) {
+        (Edge::Line { a, b }, Edge::Line { a: c, b: d }) => near(*a, *c) && near(*b, *d) || near(*a, *d) && near(*b, *c),
+        (Edge::Arc { arc: a }, Edge::Arc { arc: b }) => {
+            let ends = near(a.start_point(), b.start_point()) && near(a.end_point(), b.end_point()) || near(a.start_point(), b.end_point()) && near(a.end_point(), b.start_point());
+            // Three points are an arc. The centre worked out from them is far off for a shallow one.
+            match (a.is_circle(), b.is_circle()) {
+                (true, true) => near(a.centre, b.centre) && (a.radius - b.radius).abs() <= 10,
+                (false, false) => ends && near(a.mid_point(), b.mid_point()),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn turned(e: &Edge) -> Edge {
     match *e {
         Edge::Line { a, b } => Edge::Line { a: b, b: a },

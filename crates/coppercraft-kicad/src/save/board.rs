@@ -5,7 +5,8 @@ use super::merge::{ten, with, without};
 use super::part;
 use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::pcb::{BoardItems, drawn};
-use crate::project::outline::ends;
+use crate::project::outline::{ends, near};
+pub(super) use crate::project::outline::same_edge;
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::{mm, sanitize};
 use coppercraft_model::geom::Point;
@@ -383,27 +384,6 @@ fn priorities(text: &str, s: &Sides, twice: &HashSet<String>, log: &Log) -> Resu
         }
     }
     e.apply()
-}
-
-fn near(a: Point, b: Point) -> bool {
-    (a.x - b.x).abs() <= 10 && (a.y - b.y).abs() <= 10
-}
-
-/// Whether two edges are one, in either direction.
-pub(super) fn same_edge(a: &Edge, b: &Edge) -> bool {
-    match (a, b) {
-        (Edge::Line { a, b }, Edge::Line { a: c, b: d }) => near(*a, *c) && near(*b, *d) || near(*a, *d) && near(*b, *c),
-        (Edge::Arc { arc: a }, Edge::Arc { arc: b }) => {
-            let ends = near(a.start_point(), b.start_point()) && near(a.end_point(), b.end_point()) || near(a.start_point(), b.end_point()) && near(a.end_point(), b.start_point());
-            // Three points are an arc. The centre worked out from them is far off for a shallow one.
-            match (a.is_circle(), b.is_circle()) {
-                (true, true) => near(a.centre, b.centre) && (a.radius - b.radius).abs() <= 10,
-                (false, false) => ends && near(a.mid_point(), b.mid_point()),
-                _ => false,
-            }
-        }
-        _ => false,
-    }
 }
 
 /// The board's own shape: the objects on Edge.Cuts whose edges are all still there stay.
