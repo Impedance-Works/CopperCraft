@@ -30,6 +30,8 @@ jobs:
     name: All tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    env:
+      COPPERCRAFT_SKIP_LOG: ${{ runner.temp }}/skips.log
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +68,14 @@ jobs:
         env:
           NO_KICAD: '1'
         run: scripts/ci/full-tests.sh -- --show-output 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 scripts/ci/skips.py "$COPPERCRAFT_SKIP_LOG"
+          python3 scripts/ci/skips.py --markdown "$COPPERCRAFT_SKIP_LOG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Tests that skipped something
         if: ${{ !cancelled() }}
