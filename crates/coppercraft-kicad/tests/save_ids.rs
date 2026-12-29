@@ -53,6 +53,16 @@ fn is(i: &Item, n: u32) -> bool {
     i.origin.as_ref().is_some_and(|o| o.stream == uid(n))
 }
 
+fn opening(p: &mut Project) -> &mut Item {
+    p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().footprint.items.iter_mut()
+        .find(|i| matches!(&i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. })).expect("opening in R1")
+}
+
+fn move_opening(p: &mut Project, dx: i64) {
+    let Kind::Region { polygon, .. } = &mut opening(p).kind else { unreachable!() };
+    polygon.outline.iter_mut().for_each(|p| p.x += dx);
+}
+
 fn shift(i: &mut Item) {
     match &mut i.kind {
         Kind::Track { a, b, .. } => (a.y, b.y) = (a.y + 1_000_000, b.y + 1_000_000),
@@ -166,12 +176,7 @@ fn shared_ids_and_moved_openings_keep_unaffected_items() {
 
     // Moving the opening inside its part leaves the rest of the board alone too. What the save says
     // of the opening is looked at elsewhere; no other object is taken or changed.
-    let (_, text) = save(&read, &|p| {
-        let item = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().footprint.items.iter_mut()
-            .find(|i| matches!(&i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. })).expect("opening in R1");
-        let Kind::Region { polygon, .. } = &mut item.kind else { unreachable!() };
-        polygon.outline.iter_mut().for_each(|p| p.x += 2_000_000);
-    });
+    let (_, text) = save(&read, &|p| move_opening(p, 2_000_000));
     assert!(text.contains("(xy 2.5"), "moved opening is written: {text}");
     for n in unaffected {
         assert_eq!(object(&text, n), object(&read, n), "object {n} survives the moved opening");
@@ -188,12 +193,7 @@ fn a_moved_opening_in_a_part_keeps_its_id_and_other_ids() {
         uid(141)
     );
     let read = small::board().replacen("\t\t(pad \"1\" smd roundrect", &format!("{opening}\t\t(pad \"1\" smd roundrect"), 1);
-    let (_, text) = save(&read, &|p| {
-        let item = p.boards[0].components.iter_mut().find(|c| c.designator == "R1").unwrap().footprint.items.iter_mut()
-            .find(|i| matches!(&i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. })).expect("opening in R1");
-        let Kind::Region { polygon, .. } = &mut item.kind else { unreachable!() };
-        polygon.outline.iter_mut().for_each(|p| p.x += 2_000_000);
-    });
+    let (_, text) = save(&read, &|p| move_opening(p, 2_000_000));
     let doc = Doc::parse(&text).unwrap();
     let openings: Vec<_> = doc.root().find_all("footprint").flat_map(|f| f.find_all("fp_poly")).collect();
     assert_eq!(openings.len(), 1, "the moved opening replaces the old one");
@@ -202,6 +202,50 @@ fn a_moved_opening_in_a_part_keeps_its_id_and_other_ids() {
     for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 200] {
         assert_eq!(object(&text, n), object(&read, n), "object {n} keeps its id and text");
     }
+}
+
+/// Moving an opening twice, through a save and a new import, keeps its id and every other object's
+/// id, and leaves one opening and one of every other object.
+#[test]
+fn moving_an_opening_twice_across_a_save_keeps_its_identity() {
+    let opening = format!(
+        "\t\t(fp_poly\n\t\t\t(pts (xy -0.5 2) (xy 0.5 2) (xy 0.5 3) (xy -0.5 3))\n\t\t\t(stroke (width 0.05) (type solid))\n\t\t\t(fill no)\n\t\t\t(layer \"Edge.Cuts\")\n\t\t\t(uuid \"{}\")\n\t\t)\n",
+        uid(141)
+    );
+    let read = small::board().replacen("\t\t(pad \"1\" smd roundrect", &format!("{opening}\t\t(pad \"1\" smd roundrect"), 1);
+    let dir = temp_dir("ids");
+    let from = small::project(&dir);
+    std::fs::write(from.with_extension("kicad_pcb"), &read).unwrap();
+
+    let check = |text: &str, x: &str| {
+        let doc = Doc::parse(text).unwrap();
+        let openings: Vec<_> = doc.root().find_all("footprint").flat_map(|f| f.find_all("fp_poly")).collect();
+        assert_eq!(openings.len(), 1, "one opening after the save: {text}");
+        assert_eq!(openings[0].value("uuid").as_deref(), Some(&*uid(141)), "the opening keeps its id");
+        assert!(openings[0].raw().contains(&format!("(xy {x}")), "the opening is where it was moved: {}", openings[0].raw());
+        assert_eq!(doc.root().find_all("footprint").count(), 2, "no part is duplicated: {text}");
+        assert_eq!(text.matches("(uuid \"").count(), read.matches("(uuid \"").count(), "no object is added or duplicated");
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 100, 101, 102, 103, 104, 105, 106, 107, 108, 141, 200] {
+            assert_eq!(text.matches(&uid(n)).count(), read.matches(&uid(n)).count(), "object {n} keeps its id");
+        }
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 200] {
+            assert_eq!(object(text, n), object(&read, n), "object {n} keeps its id and text");
+        }
+    };
+
+    let mut first = import_project(&from).unwrap();
+    move_opening(&mut first.project, 2_000_000);
+    let one = dir.join("one");
+    save_into(&first.project, &from, &first.read, &one).unwrap();
+    check(&std::fs::read_to_string(one.join("small.kicad_pcb")).unwrap(), "2.5");
+
+    let from = one.join("small.kicad_pro");
+    let mut second = import_project(&from).unwrap();
+    move_opening(&mut second.project, 2_000_000);
+    let two = dir.join("two");
+    save_into(&second.project, &from, &second.read, &two).unwrap();
+    check(&std::fs::read_to_string(two.join("small.kicad_pcb")).unwrap(), "4.5");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// KiCad's tuning patterns name the tracks they made.
