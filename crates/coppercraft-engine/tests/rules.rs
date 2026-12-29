@@ -472,7 +472,8 @@ fn impedance_rules_with_one_altium_id_are_told_apart() {
 }
 
 /// A rule scoped to a pad class still checks the pad after the pad is renamed and its footprint
-/// updated, and after undo puts the old pad name and class member back.
+/// updated, after undo puts the old pad name and class member back, and deleting the pad takes it
+/// out of both the class and the rule until undo brings it back.
 #[test]
 fn a_pad_class_rule_survives_a_renamed_pad_and_its_undo() {
     let dir = std::env::temp_dir().join(format!("cc-pad-rule-{}", std::process::id()));
@@ -514,5 +515,16 @@ fn a_pad_class_rule_survives_a_renamed_pad_and_its_undo() {
     let back = hot(&mut s);
     assert_eq!(back.len(), 1, "{back:?}");
     assert!(back[0].contains("Pad R1-1"), "{back:?}");
+
+    s.redo();
+    s.run("part.pad.remove", json!({"part": id, "pad": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    assert!(s.project.boards[0].pad_classes[0].pads.is_empty(), "{:?}", s.project.boards[0].pad_classes[0].pads);
+    assert!(hot(&mut s).is_empty());
+    s.undo();
+    let back = hot(&mut s);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].contains("Pad R1-A"), "{back:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

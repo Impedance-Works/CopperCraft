@@ -376,6 +376,19 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// The same geometry and place, with the name and net left out.
+    pub fn same_geometry(&self, other: &Pad) -> bool {
+        self.at == other.at
+            && self.angle == other.angle
+            && self.layer == other.layer
+            && self.shape == other.shape
+            && self.size == other.size
+            && self.bottom == other.bottom
+            && self.mid == other.mid
+            && self.expansion == other.expansion
+            && self.hole == other.hole
+    }
+
     /// Swap the top and bottom sides, as when the board's sides become a bottom part's own. The
     /// inner layers keep their copper.
     pub fn swap_sides(&mut self) {

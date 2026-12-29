@@ -143,6 +143,52 @@ fn a_renamed_pad_stays_in_its_class_and_undo_puts_it_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Deleting a pad and adding a new one that reuses its item id in another place must not move a
+/// pad class or a stale net to the new pad; undo brings the old pad and both back.
+#[test]
+fn a_reused_pad_id_does_not_take_a_class_or_net() {
+    use coppercraft_model::pcb::{Kind, PadClass};
+    let dir = std::env::temp_dir().join(format!("cc-pad-reuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+    s.run("part.new", json!({"id": "TWO", "prefix": "J"})).unwrap();
+    s.run("part.pin.add", json!({"part": "TWO", "at": ["-200mil", 0], "side": "left", "number": "1", "name": "1"})).unwrap();
+    s.run("part.pin.add", json!({"part": "TWO", "at": ["200mil", 0], "side": "right", "number": "2", "name": "2"})).unwrap();
+    let p1 = s.run("part.pad.add", json!({"part": "TWO", "at": ["-1mm", 0], "size": ["1mm", "1mm"], "name": "1"})).unwrap();
+    let p2 = s.run("part.pad.add", json!({"part": "TWO", "at": ["1mm", 0], "size": ["1mm", "1mm"], "name": "2"})).unwrap();
+    assert_eq!((p1["id"].as_u64(), p2["id"].as_u64()), (Some(1), Some(2)));
+    s.run("part.save", json!({"part": "TWO"})).unwrap();
+    s.run("part.close", json!({"part": "TWO"})).unwrap();
+    s.run("pcb.place.footprint", json!({"board": 0, "part": "TWO", "at": ["10mm", "10mm"], "designator": "J1"})).unwrap();
+    s.run("pcb.design.netlist.edit_nets", json!({"board": 0, "add": ["IN", "OUT"], "pads": {"J1.1": "IN", "J1.2": "OUT"}})).unwrap();
+    s.project.boards[0].pad_classes = vec![PadClass { name: "Hot".into(), pads: vec!["J1-2".into()] }];
+    s.run("part.open", json!({"part": "TWO"})).unwrap();
+    s.run("part.pad.remove", json!({"part": "TWO", "pad": "2"})).unwrap();
+    let added = s.run("part.pad.add", json!({"part": "TWO", "at": ["3mm", "2mm"], "size": ["1.5mm", "1.5mm"], "name": "A"})).unwrap();
+    assert_eq!(added["id"], 2, "the new pad reuses the removed pad's item id");
+    s.run("part.save", json!({"part": "TWO"})).unwrap();
+    s.run("part.close", json!({"part": "TWO"})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["J1"], "part": "TWO"})).unwrap();
+    let pad_net = |s: &Session, pad: &str| -> Option<Option<String>> {
+        let b = &s.project.boards[0];
+        let c = b.components.iter().find(|c| c.designator == "J1").unwrap();
+        c.footprint.items.iter().find_map(|i| match &i.kind {
+            Kind::Pad(p) if p.name == pad => Some(p.net.and_then(|n| b.net_name(n)).map(str::to_string)),
+            _ => None,
+        })
+    };
+    assert!(s.project.boards[0].pad_classes[0].pads.is_empty(), "{:?}", s.project.boards[0].pad_classes[0].pads);
+    assert!(s.project.boards[0].pad_classes_of("J1", "A").is_empty());
+    assert_eq!((pad_net(&s, "A"), pad_net(&s, "1"), pad_net(&s, "2")), (Some(None), Some(Some("IN".to_string())), None));
+    s.undo();
+    assert_eq!(s.project.boards[0].pad_classes[0].pads, ["J1-2"]);
+    assert_eq!((pad_net(&s, "A"), pad_net(&s, "2")), (None, Some(Some("OUT".to_string()))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A renamed part, and two parts whose designators swap in one update, keep their pad classes;
 /// undo puts both back.
 #[test]
