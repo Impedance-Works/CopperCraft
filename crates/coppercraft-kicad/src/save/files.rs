@@ -48,6 +48,40 @@ pub(super) struct Copy<'a> {
     pub gone: &'a [PathBuf],
 }
 
+fn has_extension(path: &Path, want: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some(want)
+}
+
+/// Whether `path` is a KiCad symbol or footprint library file.
+pub(super) fn library_file(path: &Path) -> bool {
+    has_extension(path, "kicad_mod") || has_extension(path, "kicad_sym")
+}
+
+/// Whether `path` names a KiCad design block folder, `<name>.kicad_block`.
+pub(super) fn kicad_block_dir(path: &Path) -> bool {
+    has_extension(path, "kicad_block")
+}
+
+/// Whether `path` names a KiCad design block library folder, `<name>.kicad_blocks`.
+pub(super) fn kicad_blocks_library(path: &Path) -> bool {
+    has_extension(path, "kicad_blocks")
+}
+
+/// Whether `file` is a member directly in the design block folder `block`: its schematic, its
+/// optional board or its metadata, all named after the block.
+pub(super) fn design_block_member(block: &Path, file: &Path) -> bool {
+    let Some(stem) = block.file_stem() else { return false; };
+    kicad_block_dir(block)
+        && file.parent() == Some(block)
+        && file.file_stem() == Some(stem)
+        && ["kicad_sch", "kicad_pcb", "json"].iter().any(|e| has_extension(file, e))
+}
+
+/// Whether `path` is a file within a design block folder and a member of that block.
+pub(super) fn design_block_file(path: &Path) -> bool {
+    path.parent().filter(|p| kicad_block_dir(p)).is_some_and(|block| design_block_member(block, path))
+}
+
 /// The files and folders that `texts`, files of the project, name by a path from its folder.
 /// Returns those in it, and those outside it, which a copy cannot hold.
 pub(super) fn named(texts: &[String], root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -101,12 +135,29 @@ impl Copy<'_> {
                 Err(e) => return Err(failed(&root.join(table), &e)),
             }
         }
-        let texts: Vec<String> = read.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
+        let table = |name: &str| read.iter().find(|(p, _)| p == Path::new(name)).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
+        let (sym, fp, blocks) = (table("sym-lib-table"), table("fp-lib-table"), table("design-block-lib-table"));
+        let is_table = |p: &Path| ["sym-lib-table", "fp-lib-table", "design-block-lib-table"].iter().any(|t| p == Path::new(t));
+        let texts: Vec<String> = read.iter().filter(|(p, _)| !is_table(p)).map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
         let (inside, outside) = named(&texts, &root);
         for p in inside {
             gather(&root, &p, &mut read, out)?;
         }
         away.extend(outside);
+        for text in [sym, fp].into_iter().flatten() {
+            let (inside, outside) = named(&[text], &root);
+            for p in inside {
+                library_copy(&root, &p, &mut read, out)?;
+            }
+            away.extend(outside);
+        }
+        if let Some(text) = blocks {
+            let (inside, outside) = named(&[text], &root);
+            for p in inside {
+                design_blocks_copy(&root, &p, &mut read, out)?;
+            }
+            away.extend(outside);
+        }
         if !away.is_empty() {
             let some: Vec<String> = away.iter().take(3).map(|p| p.display().to_string()).collect();
             let more = if away.len() > 3 { format!(" and {} more", away.len() - 3) } else { String::new() };
@@ -145,24 +196,137 @@ pub(super) fn write_files(dir: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<()
     done
 }
 
+/// Whether a part of `p` under `root` is a link.
+fn linked(root: &Path, p: &Path) -> bool {
+    let mut at = root.to_path_buf();
+    for part in p.components() {
+        at.push(part.as_os_str());
+        match std::fs::symlink_metadata(&at) {
+            Ok(kind) if kind.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Read the file `p` of the project in `root`, unless it is there already.
+fn add_file(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
+    if !read.iter().any(|(q, _)| q == p) {
+        let from = root.join(p);
+        read.push((p.to_path_buf(), std::fs::read(&from).map_err(|e| failed(&from, &e))?));
+    }
+    Ok(())
+}
+
+fn link_warning(inner: &Path, out: &mut Saved) {
+    out.warnings.push(format!("{} is a link to a folder, so it is not in the copy; copy it too if the project needs it", inner.display()));
+}
+
+/// Add the files under `root/p` that `keep` accepts, skipping links.
+fn collect_dir(root: &Path, p: &Path, keep: &dyn Fn(&Path) -> bool, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
+    let from = root.join(p);
+    let mut held: Vec<_> = std::fs::read_dir(&from).and_then(Iterator::collect::<Result<_, _>>).map_err(|e| failed(&from, &e))?;
+    held.sort_by_key(std::fs::DirEntry::file_name);
+    for f in held {
+        let inner = p.join(f.file_name());
+        let kind = f.file_type().map_err(|e| failed(&f.path(), &e))?;
+        if kind.is_symlink() {
+            // A link to a folder can lead back to where it is.
+            if f.path().is_dir() {
+                link_warning(&inner, out);
+            }
+        } else if kind.is_dir() {
+            collect_dir(root, &inner, keep, read, out)?;
+        } else if kind.is_file() && keep(&inner) {
+            add_file(root, &inner, read)?;
+        }
+    }
+    Ok(())
+}
+
 /// Read the file `p` of the project in `root`, or what is in that folder.
 fn gather(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
+    if linked(root, p) {
+        return Ok(());
+    }
     let from = root.join(p);
-    if !from.is_dir() {
-        if !read.iter().any(|(q, _)| q == p) {
-            read.push((p.to_path_buf(), std::fs::read(&from).map_err(|e| failed(&from, &e))?));
+    let kind = std::fs::symlink_metadata(&from).map_err(|e| failed(&from, &e))?.file_type();
+    if kind.is_file() {
+        add_file(root, p, read)?;
+    } else if kind.is_dir() {
+        collect_dir(root, p, &|_| true, read, out)?;
+    }
+    Ok(())
+}
+
+/// Read the library files that a symbol or footprint table names at `p`.
+fn library_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
+    if linked(root, p) {
+        return Ok(());
+    }
+    let from = root.join(p);
+    let kind = std::fs::symlink_metadata(&from).map_err(|e| failed(&from, &e))?.file_type();
+    if kind.is_file() && library_file(p) {
+        add_file(root, p, read)?;
+    } else if kind.is_dir() {
+        collect_dir(root, p, &|q| library_file(q), read, out)?;
+    }
+    Ok(())
+}
+
+/// Read the design block files directly in the block folder `p`.
+fn design_block_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
+    let from = root.join(p);
+    let mut held: Vec<_> = std::fs::read_dir(&from).and_then(Iterator::collect::<Result<_, _>>).map_err(|e| failed(&from, &e))?;
+    held.sort_by_key(std::fs::DirEntry::file_name);
+    for f in held {
+        let inner = p.join(f.file_name());
+        let kind = f.file_type().map_err(|e| failed(&f.path(), &e))?;
+        if kind.is_symlink() {
+            if f.path().is_dir() {
+                link_warning(&inner, out);
+            }
+        } else if kind.is_file() && design_block_member(p, &inner) {
+            add_file(root, &inner, read)?;
         }
+    }
+    Ok(())
+}
+
+/// Read the design block files at `p`: a block library folder, a block folder, or a member file.
+fn design_blocks_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
+    if linked(root, p) {
+        return Ok(());
+    }
+    let from = root.join(p);
+    let kind = std::fs::symlink_metadata(&from).map_err(|e| failed(&from, &e))?.file_type();
+    if kind.is_file() {
+        if design_block_file(p) {
+            add_file(root, p, read)?;
+        }
+        return Ok(());
+    }
+    if !kind.is_dir() {
+        return Ok(());
+    }
+    if kicad_block_dir(p) {
+        return design_block_copy(root, p, read, out);
+    }
+    if !kicad_blocks_library(p) {
         return Ok(());
     }
     let mut held: Vec<_> = std::fs::read_dir(&from).and_then(Iterator::collect::<Result<_, _>>).map_err(|e| failed(&from, &e))?;
     held.sort_by_key(std::fs::DirEntry::file_name);
     for f in held {
         let inner = p.join(f.file_name());
-        // A link to a folder can lead back to where it is.
-        if f.file_type().is_ok_and(|t| t.is_symlink()) && f.path().is_dir() {
-            out.warnings.push(format!("{} is a link to a folder, so it is not in the copy; copy it too if the project needs it", inner.display()));
-        } else {
-            gather(root, &inner, read, out)?;
+        let kind = f.file_type().map_err(|e| failed(&f.path(), &e))?;
+        if kind.is_symlink() {
+            if f.path().is_dir() {
+                link_warning(&inner, out);
+            }
+        } else if kind.is_dir() && kicad_block_dir(&inner) {
+            design_block_copy(root, &inner, read, out)?;
         }
     }
     Ok(())
@@ -197,6 +361,20 @@ fn fill(part: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn design_block_members_are_named_after_their_block() {
+        let block = Path::new("amp.kicad_block");
+        assert!(design_block_member(block, Path::new("amp.kicad_block/amp.kicad_sch")));
+        assert!(design_block_member(block, Path::new("amp.kicad_block/amp.kicad_pcb")));
+        assert!(design_block_member(block, Path::new("amp.kicad_block/amp.json")));
+        assert!(!design_block_member(block, Path::new("amp.kicad_block/notes.json")));
+        assert!(!design_block_member(block, Path::new("amp.kicad_block/amp.private.json")));
+        assert!(!design_block_member(block, Path::new("amp.kicad_block/other.kicad_sch")));
+        assert!(!design_block_member(block, Path::new("amp.kicad_block/sub/amp.kicad_sch")));
+        assert!(design_block_file(Path::new("libs/b.kicad_blocks/amp.kicad_block/amp.json")));
+        assert!(!design_block_file(Path::new("libs/b.kicad_blocks/amp.json")));
+    }
 
     #[test]
     fn no_file_is_written_over_another() {

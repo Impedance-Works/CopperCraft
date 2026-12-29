@@ -200,7 +200,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
                 coppercraft_kicad::save::Extra::read_checked(&dir.join(sidecar)).map_err(Error::Refused)?;
             }
         }
-        let mut keep = vec!["sym-lib-table", "fp-lib-table"];
+        let mut keep = vec!["sym-lib-table", "fp-lib-table", "design-block-lib-table"];
         keep.extend(sidecars.iter().map(String::as_str));
         let (made, list, removed) = super::staged::export(&dir, &keep, a.preview, |out| {
             if let Some(o) = &originals {
@@ -282,6 +282,21 @@ mod tests {
         std::fs::remove_file(dir.join("b/sym-lib-table")).unwrap();
         let r = s.run("project.compare_kicad", both).unwrap();
         assert_eq!((r["count"].as_u64(), r["changes"][0]["change"].as_str()), (Some(1), Some("removed")));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn keeps_a_project_design_block_library_table_in_the_export_list() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-blocks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let table = "(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n)\n";
+        std::fs::write(dir.join("design-block-lib-table"), table).unwrap();
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let r = s.run("export.kicad", json!({"dir": &dir, "name": "Demo"})).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("design-block-lib-table")).unwrap(), table);
+        assert!(r["list"].as_array().unwrap().iter().any(|f| f["name"] == "design-block-lib-table" && f["replaces"] == json!(true)), "{r}");
         std::fs::remove_dir_all(dir).ok();
     }
 

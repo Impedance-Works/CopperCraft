@@ -2,8 +2,10 @@
 
 use crate::Session;
 use coppercraft_kicad::project::Fingerprints;
+use coppercraft_kicad::save::settings_of;
+use coppercraft_model::KicadLink;
+use coppercraft_model::altium_link::fingerprint;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -46,6 +48,58 @@ impl Drop for Originals {
     }
 }
 
+/// The name of the settings sidecar beside the project file of `link`.
+fn sidecar(link: &KicadLink) -> Result<String, String> {
+    settings_of(&link.path).file_name().and_then(|n| n.to_str()).map(str::to_string)
+        .ok_or_else(|| format!("{} has no file name, so its settings file cannot be found", link.path.display()))
+}
+
+/// The fingerprints of the linked files and the settings sidecar as they were when the project
+/// was read; the sidecar is there only when it was.
+fn expected(link: &KicadLink) -> Result<Fingerprints, String> {
+    let mut files = link.files.clone();
+    if let Some(print) = &link.settings {
+        files.insert(sidecar(link)?, print.clone());
+    }
+    Ok(files)
+}
+
+/// The fingerprints of the linked files and the settings sidecar as they are now, refused when
+/// any linked file or the sidecar is not what the project was read with.
+fn actual(link: &KicadLink) -> Result<Fingerprints, String> {
+    let changed = link.differs(&link.path);
+    let mut problems = Vec::new();
+    if !changed.changed.is_empty() {
+        problems.push(format!("{} changed", changed.changed.join(", ")));
+    }
+    if !changed.missing.is_empty() {
+        problems.push(format!("{} not there", changed.missing.join(", ")));
+    }
+    let path = settings_of(&link.path);
+    let name = sidecar(link)?;
+    let now = match std::fs::read(&path) {
+        Ok(bytes) => Some(fingerprint(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("the KiCad settings file {name} could not be read ({e}): check that you can read it, or import the project again (project.import_kicad)")),
+    };
+    if now != link.settings {
+        let what = match (&link.settings, &now) {
+            (Some(_), None) => "is gone",
+            (None, Some(_)) => "is new",
+            _ => "was changed",
+        };
+        problems.push(format!("{name} {what}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!("the KiCad files are not as they were when the project was read: {}; import the project again (project.import_kicad), or export.kicad will write new KiCad files", problems.join(", ")));
+    }
+    let mut files = link.files.clone();
+    if let Some(print) = now {
+        files.insert(name, print);
+    }
+    Ok(files)
+}
+
 /// The original files for an export into `dir`: unchanged originals, else the kept ones, when
 /// `dir` is new or empty.
 pub(crate) fn originals(s: &Session, dir: &Path) -> Result<Option<Originals>, String> {
@@ -55,12 +109,16 @@ pub(crate) fn originals(s: &Session, dir: &Path) -> Result<Option<Originals>, St
     let Some(link) = s.project.kicad.as_ref() else {
         return Ok(None);
     };
-    if link.differs(&link.path).is_empty() {
-        return Ok(Some(Originals { source: link.path.clone(), read: link.files.clone(), temp: None }));
-    }
-    let Some(kept) = kept_path(s).filter(|p| p.is_file()) else {
-        return Ok(None);
+    let why = match actual(link) {
+        Ok(_) => return Ok(Some(Originals { source: link.path.clone(), read: link.files.clone(), temp: None })),
+        Err(why) => why,
     };
+    let Some(kept) = kept_path(s).filter(|p| p.is_file()) else {
+        return Err(format!("{why}; no kept KiCad files are beside the project to fall back on"));
+    };
+    if !holds(&kept, link) {
+        return Err(format!("{why}; the kept KiCad files beside this project are out of date or damaged, so an export to KiCad will be written new"));
+    }
     let temp = temp_dir().ok_or_else(|| "the kept KiCad files could not be unpacked: no temporary folder could be made".to_string())?;
     match coppercraft_kicad::save::unpack(&kept, &temp) {
         Ok(source) => Ok(Some(Originals { source, read: link.files.clone(), temp: Some(temp) })),
@@ -71,33 +129,26 @@ pub(crate) fn originals(s: &Session, dir: &Path) -> Result<Option<Originals>, St
     }
 }
 
-/// The fingerprints kept in `path`, by file, or None when it is not a kept file.
-fn kept_prints(path: &Path) -> Option<BTreeMap<String, String>> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut out = BTreeMap::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let line: Value = serde_json::from_str(line).ok()?;
-        if let (Some(path), Some(print)) = (line.get("path").and_then(Value::as_str), line.get("fingerprint").and_then(Value::as_str)) {
-            out.insert(path.to_string(), print.to_string());
-        }
-    }
-    Some(out)
-}
-
-fn holds(path: &Path, files: &BTreeMap<String, String>) -> bool {
-    kept_prints(path).is_some_and(|held| files.iter().all(|(file, print)| held.get(file) == Some(print)))
+fn holds(path: &Path, link: &KicadLink) -> bool {
+    let Some(held) = coppercraft_kicad::save::kept_fingerprints(path) else { return false; };
+    let Ok(files) = expected(link) else { return false; };
+    let Ok(name) = sidecar(link) else { return false; };
+    files.iter().all(|(file, print)| held.get(file) == Some(print)) && (link.settings.is_some() || !held.contains_key(&name))
 }
 
 /// Keep the KiCad files beside the project's `.ccprj`, and say what was not kept when none could be.
 pub(crate) fn keep(s: &Session) -> Option<String> {
     let to = kept_path(s)?;
     let link = s.project.kicad.as_ref()?;
-    if holds(&to, &link.files) {
+    if holds(&to, link) {
         return None;
     }
-    match coppercraft_kicad::save::pack(&link.path, &link.files, &to) {
+    let refreshed = actual(link).and_then(|files| coppercraft_kicad::save::pack(&link.path, &files, &to));
+    match refreshed {
         Ok(()) => None,
-        Err(_) if to.is_file() => None,
+        Err(e) if to.is_file() => Some(format!(
+            "the kept KiCad files beside this project are out of date and could not be refreshed ({e}): the old copy is kept, and an export to KiCad will be written new; save again once the KiCad files can be read, or import the project again (project.import_kicad)"
+        )),
         Err(e) => Some(format!("the KiCad files were not kept with this project ({e}): an export to KiCad will be written new")),
     }
 }
@@ -129,6 +180,8 @@ mod small;
 #[cfg(test)]
 mod tests {
     use super::small;
+    use coppercraft_model::KicadLink;
+    use coppercraft_model::altium_link::fingerprint;
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -202,6 +255,96 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_originals_keep_nested_libraries_and_original_fields_without_machine_paths() {
+        let dir = scratch("nested");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        std::fs::create_dir_all(root.join("libs/nested.pretty/parts")).unwrap();
+        std::fs::write(
+            root.join("fp-lib-table"),
+            "(fp_lib_table\n  (version 7)\n  (lib (name \"own\")(type \"KiCad\")(uri \"${KIPRJMOD}/own.pretty\")(options \"\")(descr \"\"))\n  (lib (name \"nested\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/nested.pretty\")(options \"\")(descr \"\"))\n  (lib (name \"linked\")(type \"KiCad\")(uri \"${KIPRJMOD}/linked/linked.pretty\")(options \"\")(descr \"\"))\n)\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("libs/nested.pretty/parts/part.kicad_mod"), b"(footprint \"part\" (layer \"F.Cu\"))\n").unwrap();
+        std::fs::write(root.join("libs/nested.pretty/parts/notes.txt"), b"not kept\n").unwrap();
+        let private = dir.0.join("private");
+        std::fs::create_dir_all(private.join("linked.pretty/parts")).unwrap();
+        std::fs::write(private.join("linked.pretty/parts/secret.kicad_mod"), b"(footprint \"secret\" (layer \"F.Cu\"))\n").unwrap();
+        std::fs::write(private.join("secret.kicad_mod"), b"(footprint \"secret\" (layer \"F.Cu\"))\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&private, root.join("linked")).unwrap();
+            symlink(private.join("secret.kicad_mod"), root.join("libs/nested.pretty/parts/secret.kicad_mod")).unwrap();
+        }
+        let pro = std::fs::read_to_string(root.join("small.kicad_pro")).unwrap();
+        std::fs::write(root.join("small.kicad_pro"), pro.replace("\"unknown\":   [1, 2.50]", "\"unknown\": [1, 2.50],\n  \"original_field\": {\"kept\": true}")).unwrap();
+        let files = ["small.kicad_pcb", "small.kicad_sch", "sub/below.kicad_sch", "small.kicad_pro", "small.kicad_dru", "fp-lib-table", "own.pretty/one.kicad_mod", "libs/nested.pretty/parts/part.kicad_mod"];
+        let was: BTreeMap<String, Vec<u8>> = files.iter().map(|f| (f.to_string(), std::fs::read(root.join(f)).unwrap())).collect();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        assert!(kept.is_file(), "the KiCad files are kept beside the .ccprj");
+        let root_text = root.to_string_lossy().replace('\\', "/");
+        let ccprj = std::fs::read_to_string(&ours).unwrap();
+        assert!(!ccprj.contains(&root_text), "the project file names the original folder: {ccprj}");
+        assert!(!std::fs::read_to_string(&kept).unwrap().contains(&root_text), "the kept file names the original folder");
+        std::fs::remove_dir_all(root).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let out = dir.0.join("exported");
+        let r = s.run("export.kicad", json!({"dir": &out})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        assert_eq!(r["unwritten"], json!([]), "{r}");
+        for (f, bytes) in &was {
+            assert_eq!(&std::fs::read(out.join(f)).unwrap(), bytes, "{f}");
+        }
+        assert!(std::fs::read_to_string(out.join("small.kicad_pro")).unwrap().contains("\"original_field\": {\"kept\": true}"));
+        for f in files {
+            if let Ok(text) = std::fs::read_to_string(out.join(f)) {
+                assert!(!text.contains(&root_text), "{f} names the original folder: {text}");
+                assert!(!text.contains("coppercraft-kicad-originals"), "{f} names the temporary folder: {text}");
+            }
+        }
+        for f in ["libs/nested.pretty/parts/notes.txt", "libs/nested.pretty/parts/secret.kicad_mod", "linked/linked.pretty/parts/secret.kicad_mod"] {
+            assert!(!out.join(f).exists(), "unrelated or linked files in the library are not kept: {f}");
+        }
+    }
+
+    #[test]
+    fn unknown_project_settings_and_unmatched_sidecar_settings_survive_offline_kept_export() {
+        let dir = scratch("sidecar-offline");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let pro = std::fs::read_to_string(&from).unwrap();
+        let pro = pro.replace("\"unknown\":   [1, 2.50]", "\"unknown\": [1, 2.50],\n  \"original_field\": {\"kept\": true}");
+        std::fs::write(&from, &pro).unwrap();
+        let setting = r#"{"on":"gone-uuid","file":"small.kicad_pcb","what":"mystery","value":{"x":1}}"#;
+        let set = format!("{{\"format\":\"ccset 1\"}}\n{setting}\n");
+        let sidecar = root.join("small.ccset");
+        std::fs::write(&sidecar, &set).unwrap();
+        let mut s = crate::session();
+        let imp = s.run("project.import_kicad", json!({"path": &from})).unwrap();
+        assert!(imp["warnings"].to_string().contains("matches nothing"), "{imp}");
+        let ours = save_project(&mut s, &dir.0);
+        assert!(ours.with_extension("cckicad").is_file(), "the KiCad files are kept beside the .ccprj");
+        let moved = dir.0.join("moved-originals");
+        std::fs::rename(root, &moved).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let out = dir.0.join("exported");
+        let r = s.run("export.kicad", json!({"dir": &out})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        assert_eq!(r["unwritten"], json!([]), "{r}");
+        assert_eq!(std::fs::read_to_string(out.join("small.kicad_pro")).unwrap(), pro, "an unknown project setting was lost");
+        assert_eq!(std::fs::read_to_string(out.join("small.ccset")).unwrap_or_default(), set, "an unmatched sidecar setting was lost");
+        let mut back = crate::session();
+        let imp = back.run("project.import_kicad", json!({"path": out.join("small.kicad_pro")})).unwrap();
+        assert!(imp["warnings"].to_string().contains("matches nothing"), "{imp}");
+        assert_eq!(std::fs::read_to_string(out.join("small.ccset")).unwrap(), set);
+    }
+
+    #[test]
     fn a_moved_part_exports_its_new_place_and_keeps_every_other_line() {
         let dir = scratch("moved");
         let from = small::project(&dir.0);
@@ -265,6 +408,262 @@ mod tests {
         for (f, bytes) in &was {
             assert_eq!(&std::fs::read(out.join(f)).unwrap(), bytes, "{f}");
         }
+    }
+
+    #[test]
+    fn changed_sheet_fingerprints_and_outside_paths_make_an_archive_stale() {
+        let dir = scratch("stale-archive");
+        let root = dir.0.join("project");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let (pro, sheet): (&[u8], &[u8]) = (b"{}\n", b"(kicad_sch)\n");
+        std::fs::write(root.join("p.kicad_pro"), pro).unwrap();
+        std::fs::write(root.join("sub/sheet.kicad_sch"), sheet).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("p.kicad_pro".to_string(), fingerprint(pro));
+        files.insert("sub/sheet.kicad_sch".to_string(), fingerprint(sheet));
+        let kept = dir.0.join("kept");
+        coppercraft_kicad::save::pack(&root.join("p.kicad_pro"), &files, &kept).unwrap();
+        let link = KicadLink::now(&root.join("p.kicad_pro"), files.clone());
+        assert!(super::holds(&kept, &link));
+
+        let mut changed = files.clone();
+        changed.insert("sub/sheet.kicad_sch".to_string(), fingerprint(b"(kicad_sch changed)\n"));
+        assert!(!super::holds(&kept, &KicadLink::now(&root.join("p.kicad_pro"), changed)), "an old archive is stale once a sheet fingerprint changes");
+
+        let mut outside = files.clone();
+        outside.remove("sub/sheet.kicad_sch");
+        let external = dir.0.join("shared/other.kicad_sch");
+        outside.insert(external.to_string_lossy().into_owned(), fingerprint(sheet));
+        assert!(!super::holds(&kept, &KicadLink::now(&root.join("p.kicad_pro"), outside)), "an old archive is stale for an outside-root path");
+    }
+
+    #[test]
+    fn stale_bytes_with_the_same_names_are_not_current() {
+        let dir = scratch("stale-bytes");
+        let root = dir.0.join("project");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let (pro, sheet): (&[u8], &[u8]) = (b"{}\n", b"(kicad_sch)\n");
+        std::fs::write(root.join("p.kicad_pro"), pro).unwrap();
+        std::fs::write(root.join("sub/sheet.kicad_sch"), sheet).unwrap();
+        let files: BTreeMap<String, String> = [
+            ("p.kicad_pro".to_string(), fingerprint(pro)),
+            ("sub/sheet.kicad_sch".to_string(), fingerprint(sheet)),
+        ]
+        .into_iter()
+        .collect();
+        let kept = dir.0.join("kept");
+        coppercraft_kicad::save::pack(&root.join("p.kicad_pro"), &files, &kept).unwrap();
+        let link = KicadLink::now(&root.join("p.kicad_pro"), files.clone());
+        assert!(super::holds(&kept, &link));
+
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let stale: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+                if value.get("path").and_then(serde_json::Value::as_str) == Some("sub/sheet.kicad_sch") {
+                    value["text"] = json!("(kicad_sch stale)\n");
+                }
+                value.to_string()
+            })
+            .collect();
+        std::fs::write(&kept, format!("{}\n", stale.join("\n"))).unwrap();
+        assert!(!super::holds(&kept, &link), "same names with changed contents are stale even when the fingerprint field is unchanged");
+    }
+
+    #[test]
+    fn a_failed_refresh_reports_the_old_archive_and_keeps_its_bytes() {
+        let dir = scratch("failed-refresh");
+        let root = dir.0.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let (old, new): (&[u8], &[u8]) = (b"{}\n", b"{\"changed\":true}\n");
+        std::fs::write(root.join("p.kicad_pro"), old).unwrap();
+        let before: BTreeMap<String, String> = [("p.kicad_pro".to_string(), fingerprint(old))].into_iter().collect();
+        let ours = dir.0.join("ours.ccprj");
+        let kept = ours.with_extension("cckicad");
+        coppercraft_kicad::save::pack(&root.join("p.kicad_pro"), &before, &kept).unwrap();
+        let was = std::fs::read(&kept).unwrap();
+        let mut s = crate::session();
+        s.path = Some(ours);
+        let now: BTreeMap<String, String> = [("p.kicad_pro".to_string(), fingerprint(new))].into_iter().collect();
+        let link = KicadLink::now(&root.join("p.kicad_pro"), now.clone());
+        s.project.kicad = Some(link);
+        assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()));
+
+        let warning = super::keep(&s).expect("the stale kept archive is reported");
+        assert!(warning.contains("out of date") && warning.contains("p.kicad_pro") && warning.contains("export to KiCad"), "{warning}");
+        assert_eq!(std::fs::read(&kept).unwrap(), was, "the old archive bytes are kept");
+        assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()), "the old archive is still not current after the failed refresh");
+    }
+
+    #[test]
+    fn changed_settings_are_not_packed_or_refreshed_silently() {
+        let one = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":1}\n";
+        let two = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":2}\n";
+        let three = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":3}\n";
+
+        let dir = scratch("settings-first-pack");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let sidecar = root.join("small.ccset");
+        std::fs::write(&sidecar, one).unwrap();
+        let mut s = import(&from);
+        std::fs::write(&sidecar, two).unwrap();
+        let file = dir.0.join("ours/Copper.ccprj");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let r = s.run("project.save", json!({"path": &file})).unwrap();
+        let kept = file.with_extension("cckicad");
+        let warning = r["warnings"].to_string();
+        assert!(!kept.exists(), "a changed settings file was packed: {warning}");
+        assert!(warning.contains("small.ccset") && warning.contains("import the project again"), "{warning}");
+
+        let dir = scratch("settings-refresh");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let sidecar = root.join("small.ccset");
+        std::fs::write(&sidecar, one).unwrap();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        let was = std::fs::read(&kept).unwrap();
+        assert!(super::holds(&kept, s.project.kicad.as_ref().unwrap()));
+        std::fs::write(&sidecar, two).unwrap();
+        s.project.kicad.as_mut().unwrap().settings = Some(fingerprint(two.as_bytes()));
+        std::fs::write(&sidecar, three).unwrap();
+        let r = s.run("project.save", json!({})).unwrap();
+        let warning = r["warnings"].to_string();
+        assert!(warning.contains("out of date") && warning.contains("small.ccset") && warning.contains("export to KiCad"), "{warning}");
+        assert_eq!(std::fs::read(&kept).unwrap(), was, "the old archive bytes are kept");
+        assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn a_stale_sidecar_in_the_kept_copy_is_not_used_without_the_originals() {
+        fn set_archived(kept: &Path, name: &str, body: &str) {
+            let text = std::fs::read_to_string(kept).unwrap();
+            let lines: Vec<String> = text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|line| {
+                    let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+                    if value.get("path").and_then(serde_json::Value::as_str) == Some(name) {
+                        value["text"] = serde_json::json!(body);
+                        value["fingerprint"] = serde_json::json!(fingerprint(body.as_bytes()));
+                    }
+                    value.to_string()
+                })
+                .collect();
+            std::fs::write(kept, format!("{}\n", lines.join("\n"))).unwrap();
+        }
+
+        let dir = scratch("stale-sidecar-offline");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let one = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":1}\n";
+        let two = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":2}\n";
+        std::fs::write(root.join("small.ccset"), one).unwrap();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        set_archived(&kept, "small.ccset", two);
+        std::fs::rename(root, dir.0.join("moved-originals")).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let out = dir.0.join("exported");
+        let r = s.run("export.kicad", json!({"dir": &out})).unwrap();
+        let warning = r["warnings"].to_string();
+        assert!(r.get("kept_original").is_none(), "a stale kept sidecar was used: {r}");
+        assert!(warning.contains("out of date") && warning.contains("small.ccset") && warning.contains("export to KiCad"), "{warning}");
+        let got = std::fs::read_to_string(out.join("small.ccset")).unwrap_or_default();
+        assert_ne!(got, two, "the new export must not use the stale sidecar");
+    }
+
+    #[test]
+    fn an_unchanged_sidecar_exports_from_the_kept_files_offline() {
+        let dir = scratch("unchanged-sidecar-offline");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let set = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":1}\n";
+        std::fs::write(root.join("small.ccset"), set).unwrap();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        assert!(ours.with_extension("cckicad").is_file());
+        std::fs::rename(root, dir.0.join("moved-originals")).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let out = dir.0.join("exported");
+        let r = s.run("export.kicad", json!({"dir": &out})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        assert_eq!(std::fs::read_to_string(out.join("small.ccset")).unwrap(), set);
+    }
+
+    #[test]
+    fn offline_export_keeps_tables_blocks_settings_and_unknowns_together() {
+        let dir = scratch("tables-offline");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let pro = std::fs::read_to_string(&from).unwrap();
+        let pro = pro.replace("\"unknown\":   [1, 2.50]", "\"unknown\": [1, 2.50],\n  \"original_field\": {\"kept\": true}");
+        std::fs::write(&from, &pro).unwrap();
+        let sym_table = "(sym_lib_table\n  (version 7)\n  (lib (name \"own\")(type \"KiCad\")(uri \"${KIPRJMOD}/own.kicad_sym\")(options \"\")(descr \"\")))\n";
+        std::fs::write(root.join("sym-lib-table"), sym_table).unwrap();
+        let symbol = "(kicad_symbol_lib\n  (version 20241209)\n  (generator \"kicad_symbol_editor\")\n  (symbol \"own:R\"\n    (property \"Reference\" \"R\")\n  )\n)\n";
+        std::fs::write(root.join("own.kicad_sym"), symbol).unwrap();
+        let blocks_table = "(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\")))\n";
+        std::fs::write(root.join("design-block-lib-table"), blocks_table).unwrap();
+        let put = |name: &str, body: &str| {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        put("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch", "(kicad_sch (version 20260306) (uuid \"block-sch\"))\n");
+        put("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_pcb", "(kicad_pcb (version 20260206) (uuid \"block-pcb\"))\n");
+        put("libs/blocks.kicad_blocks/amp.kicad_block/amp.json", "{\"description\":\"amp\"}\n");
+        put("libs/blocks.kicad_blocks/amp.kicad_block/notes.txt", "not kept\n");
+        let setting = r#"{"on":"gone-uuid","file":"small.kicad_pcb","what":"mystery","value":{"x":1}}"#;
+        let set = format!("{{\"format\":\"ccset 1\"}}\n{setting}\n");
+        std::fs::write(root.join("small.ccset"), &set).unwrap();
+
+        let preserved = [
+            "small.kicad_pcb",
+            "small.kicad_sch",
+            "sub/below.kicad_sch",
+            "small.kicad_pro",
+            "small.kicad_dru",
+            "sym-lib-table",
+            "own.kicad_sym",
+            "fp-lib-table",
+            "own.pretty/one.kicad_mod",
+            "design-block-lib-table",
+            "libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch",
+            "libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_pcb",
+            "libs/blocks.kicad_blocks/amp.kicad_block/amp.json",
+            "small.ccset",
+        ];
+
+        let mut s = crate::session();
+        let imp = s.run("project.import_kicad", json!({"path": &from})).unwrap();
+        assert!(imp["warnings"].to_string().contains("matches nothing"), "{imp}");
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        assert!(kept.is_file(), "the KiCad files are kept beside the .ccprj");
+        let reference = dir.0.join("moved-originals");
+        std::fs::rename(root, &reference).unwrap();
+
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let out = dir.0.join("exported");
+        let r = s.run("export.kicad", json!({"dir": &out})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        assert_eq!(r["unwritten"], json!([]), "{r}");
+        assert_eq!(r["warnings"], json!([]), "unexplained export warnings: {r}");
+        let same = s.run("project.compare_kicad", json!({"a": &reference, "b": &out})).unwrap();
+        assert_eq!(same, json!({"same": true, "count": 0, "changes": []}), "exported KiCad objects differ from the renamed reference");
+        for f in preserved {
+            assert_eq!(std::fs::read(out.join(f)).unwrap(), std::fs::read(reference.join(f)).unwrap(), "{f} differs from the renamed reference");
+        }
+        assert!(!out.join("libs/blocks.kicad_blocks/amp.kicad_block/notes.txt").exists(), "unrelated file in a block folder was kept");
+        assert!(!out.join("notes.txt").exists(), "unrelated project file was kept");
     }
 
     #[test]

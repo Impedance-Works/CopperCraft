@@ -2,7 +2,8 @@
 //! the originals when the KiCad files are gone.
 
 use super::done_since;
-use super::files::{named, write_files};
+use super::extra;
+use super::files::{design_block_file, design_block_member, kicad_block_dir, kicad_blocks_library, library_file, named, write_files};
 use crate::project::Fingerprints;
 use coppercraft_model::altium_link::fingerprint;
 use coppercraft_model::file::write_atomic;
@@ -13,9 +14,13 @@ use std::path::{Path, PathBuf};
 
 const FORMAT: &str = "cckicad 1";
 
-/// `path` as kept in the file: relative, with `/` between folders, and no way out of the folder.
-fn relative(path: &str) -> Result<String, String> {
-    let shown = path;
+/// `path` as kept in the file: relative, with `/` between folders, no way out of the folder, and
+/// UTF-8 text that names the same file.
+fn relative(path: &Path) -> Result<String, String> {
+    let shown = path.display();
+    let Some(path) = path.to_str() else {
+        return Err(format!("nothing was written: `{shown}` has a name that is not UTF-8 text; rename it to UTF-8 so the kept KiCad project can tell its files apart"));
+    };
     let path = path.replace('\\', "/");
     let bytes = path.as_bytes();
     let drive = bytes.len() > 1 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
@@ -26,10 +31,10 @@ fn relative(path: &str) -> Result<String, String> {
     Ok(path)
 }
 
-/// The folder of the KiCad project `source`.
-fn root_of(source: &Path) -> Result<PathBuf, String> {
-    let (pcb, ..) = crate::project::files(source)?;
-    Ok(std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default())
+/// The folder of the KiCad project `source`, and its project file.
+fn root_of(source: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let (pcb, pro, ..) = crate::project::files(source)?;
+    Ok((std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default(), pro))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -46,39 +51,146 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 /// Add the project's own files that are directly in `root`.
 fn beside(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
     const EXTENSIONS: [&str; 4] = ["kicad_pro", "kicad_dru", "kicad_wks", "kicad_prl"];
-    const NAMES: [&str; 2] = ["sym-lib-table", "fp-lib-table"];
+    const NAMES: [&str; 3] = ["sym-lib-table", "fp-lib-table", "design-block-lib-table"];
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("nothing was written: {}: {e}", root.display())),
     };
-    let mut entries: Vec<_> = entries.flatten().collect();
+    let mut entries: Vec<_> = entries.collect::<Result<_, _>>().map_err(|e| format!("nothing was written: {}: {e}", root.display()))?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.file_name();
+        let name = Path::new(&name);
         let kind = entry.file_type().map_err(|e| format!("nothing was written: {}: {e}", entry.path().display()))?;
-        if !(kind.is_file() || (kind.is_symlink() && entry.path().is_file())) {
+        if !kind.is_file() {
             continue;
         }
-        let extension = Path::new(&name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)));
-        if extension || NAMES.iter().any(|k| name.as_str() == *k) {
-            held.insert(relative(&name)?);
+        let extension = name.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)));
+        if extension || NAMES.iter().any(|k| name == Path::new(*k)) {
+            held.insert(relative(name)?);
         }
     }
     Ok(())
 }
 
-/// Add the symbol and footprint libraries within `root` that the project's library tables name.
-fn libraries(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
-    let tables: Vec<String> = ["sym-lib-table", "fp-lib-table"].iter().filter_map(|t| std::fs::read(root.join(t)).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
-    for lib in named(&tables, root).0 {
-        let mut files = vec![lib.clone()];
-        if root.join(&lib).is_dir() {
-            let entries = std::fs::read_dir(root.join(&lib)).map_err(|e| format!("nothing was written: {}: {e}", root.join(&lib).display()))?;
-            files = entries.flatten().map(|f| lib.join(f.file_name())).collect();
+/// The path of `at` under `root` and what is there, or None when a part of it is a link or it is not within the folder.
+fn no_links(root: &Path, at: &Path) -> Result<Option<(PathBuf, std::fs::FileType)>, String> {
+    if !at.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return Ok(None);
+    }
+    let mut from = root.to_path_buf();
+    let mut last = None;
+    for part in at.components() {
+        from.push(part.as_os_str());
+        let kind = std::fs::symlink_metadata(&from).map_err(|e| format!("nothing was written: {}: {e}", from.display()))?.file_type();
+        if kind.is_symlink() {
+            return Ok(None);
         }
-        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "kicad_mod" || e == "kicad_sym") && root.join(f).is_file()) {
-            held.insert(relative(&f.to_string_lossy())?);
+        last = Some(kind);
+    }
+    Ok(last.map(|kind| (from, kind)))
+}
+
+/// Add the symbol and footprint files at `at`, or under it when it is a folder, to `held`.
+fn library_files(root: &Path, at: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
+    let Some((from, kind)) = no_links(root, at)? else {
+        return Ok(());
+    };
+    if !kind.is_dir() {
+        if kind.is_file() && library_file(at) {
+            held.insert(relative(at)?);
+        }
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&from).map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
+    let mut entries: Vec<_> = entries.collect::<Result<_, _>>().map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let path = at.join(entry.file_name());
+        let kind = entry.file_type().map_err(|e| format!("nothing was written: {}: {e}", entry.path().display()))?;
+        if kind.is_symlink() {
+            continue;
+        } else if kind.is_dir() {
+            library_files(root, &path, held)?;
+        } else if kind.is_file() && library_file(&path) {
+            held.insert(relative(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// Add the design block files directly in the block folder `at`.
+fn design_block(root: &Path, at: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
+    let Some((from, kind)) = no_links(root, at)? else {
+        return Ok(());
+    };
+    if !kind.is_dir() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&from).map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
+    let mut entries: Vec<_> = entries.collect::<Result<_, _>>().map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let path = at.join(entry.file_name());
+        let kind = entry.file_type().map_err(|e| format!("nothing was written: {}: {e}", entry.path().display()))?;
+        if kind.is_file() && design_block_member(at, &path) {
+            held.insert(relative(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// Add the design blocks at `at`, which is a KiCad block library folder, a block folder, or a
+/// file within a block folder.
+fn design_blocks(root: &Path, at: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
+    let Some((from, kind)) = no_links(root, at)? else {
+        return Ok(());
+    };
+    if kind.is_file() {
+        if design_block_file(at) {
+            held.insert(relative(at)?);
+        }
+        return Ok(());
+    }
+    if !kind.is_dir() {
+        return Ok(());
+    }
+    if kicad_block_dir(at) {
+        return design_block(root, at, held);
+    }
+    if !kicad_blocks_library(at) {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&from).map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
+    let mut entries: Vec<_> = entries.collect::<Result<_, _>>().map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let path = at.join(entry.file_name());
+        let kind = entry.file_type().map_err(|e| format!("nothing was written: {}: {e}", entry.path().display()))?;
+        if kind.is_dir() && kicad_block_dir(&path) {
+            design_block(root, &path, held)?;
+        }
+    }
+    Ok(())
+}
+
+/// Add the libraries within `root` that the project's library tables name.
+fn libraries(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
+    let table = |name: &str| {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(kind) if !kind.file_type().is_symlink() => std::fs::read(&path).ok(),
+            _ => None,
+        }
+    }.map(|b| String::from_utf8_lossy(&b).into_owned());
+    let tables: Vec<String> = ["sym-lib-table", "fp-lib-table"].iter().filter_map(|t| table(t)).collect();
+    for lib in named(&tables, root).0 {
+        library_files(root, &lib, held)?;
+    }
+    if let Some(blocks) = table("design-block-lib-table") {
+        for lib in named(&[blocks], root).0 {
+            design_blocks(root, &lib, held)?;
         }
     }
     Ok(())
@@ -86,20 +198,26 @@ fn libraries(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
 
 /// Keep the files of the KiCad project `source`, as `read` has them, in the one file `to`.
 pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String> {
-    let root = root_of(source)?;
+    let (root, pro) = root_of(source)?;
     let mut expected: BTreeMap<String, String> = BTreeMap::new();
     for (path, hash) in read {
-        let name = relative(path)?;
+        let name = relative(Path::new(path))?;
         if expected.insert(name, hash.clone()).is_some() {
             return Err(format!("nothing was written: `{path}` names a file twice"));
         }
     }
     let mut paths: BTreeSet<String> = expected.keys().cloned().collect();
     beside(&root, &mut paths)?;
+    let sidecar = extra::settings_of(&pro).file_name().map(|n| relative(Path::new(n))).transpose()?;
+    if let Some(name) = &sidecar
+        && std::fs::symlink_metadata(root.join(name)).is_ok_and(|m| m.is_file())
+    {
+        paths.insert(name.clone());
+    }
     libraries(&root, &mut paths)?;
     let to_abs = std::path::absolute(to).ok();
     let mut files: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
-    let (mut changed, mut gone) = (vec![], vec![]);
+    let (mut changed, mut gone, mut new) = (vec![], vec![], vec![]);
     for path in paths {
         let from = root.join(&path);
         if to_abs.as_ref().is_some_and(|t| std::path::absolute(&from).ok().as_ref() == Some(t)) {
@@ -116,14 +234,18 @@ pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String>
             Err(e) => return Err(format!("nothing was written: {}: {e}", from.display())),
         };
         let hash = fingerprint(&bytes);
+        if sidecar.as_ref() == Some(&path) && !expected.contains_key(&path) {
+            new.push(path);
+            continue;
+        }
         if let Some(want) = expected.get(&path) && want != &hash {
             changed.push(path);
             continue;
         }
         files.insert(path, (hash, bytes));
     }
-    if !changed.is_empty() || !gone.is_empty() {
-        return Err(done_since(&changed, &gone, &[]));
+    if !changed.is_empty() || !gone.is_empty() || !new.is_empty() {
+        return Err(done_since(&changed, &gone, &new));
     }
     let mut text = format!("{{\"format\":\"{FORMAT}\"}}\n");
     for (path, (hash, bytes)) in &files {
@@ -137,9 +259,9 @@ pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String>
     write_atomic(to, text.as_bytes()).map_err(|e| format!("nothing was written: {}: {e}", to.display()))
 }
 
-/// Write the files kept in `from` into the new or empty folder `dir`, and give the path of its
-/// `.kicad_pro`, or its board when it has no project file.
-pub fn unpack(from: &Path, dir: &Path) -> Result<PathBuf, String> {
+/// The files kept in `from`, when it is a kept KiCad project and every file is what its
+/// fingerprint says.
+fn read_files(from: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let text = std::fs::read_to_string(from).map_err(|e| format!("nothing was written: {}: {e}", from.display()))?;
     let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
     let (_, first) = lines.next().ok_or_else(|| format!("{} is empty; not a kept KiCad project", from.display()))?;
@@ -157,7 +279,7 @@ pub fn unpack(from: &Path, dir: &Path) -> Result<PathBuf, String> {
         let at = |what: &str| format!("nothing was written: {}:{}: not a kept KiCad project (no {what})", from.display(), n + 1);
         let line: Value = serde_json::from_str(line).map_err(|e| format!("nothing was written: {}:{}: {e}", from.display(), n + 1))?;
         let path = line.get("path").and_then(Value::as_str).ok_or_else(|| at("path"))?;
-        let path = relative(path)?;
+        let path = relative(Path::new(path))?;
         let want = line.get("fingerprint").and_then(Value::as_str).ok_or_else(|| at("fingerprint"))?;
         let body = line.get("text").and_then(Value::as_str).ok_or_else(|| at("text"))?;
         let bytes = if line.get("hex").and_then(Value::as_bool).unwrap_or(false) {
@@ -172,6 +294,20 @@ pub fn unpack(from: &Path, dir: &Path) -> Result<PathBuf, String> {
             return Err(format!("nothing was written: {path} is kept twice"));
         }
     }
+    Ok(files)
+}
+
+/// The fingerprints of the files kept in `from`, by file, when it is a kept KiCad project whose
+/// files are what their fingerprints say; None when it is not one or its files are damaged.
+pub fn kept_fingerprints(from: &Path) -> Option<Fingerprints> {
+    let files = read_files(from).ok()?;
+    Some(files.into_iter().map(|(path, bytes)| (path, fingerprint(&bytes))).collect())
+}
+
+/// Write the files kept in `from` into the new or empty folder `dir`, and give the path of its
+/// `.kicad_pro`, or its board when it has no project file.
+pub fn unpack(from: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let files = read_files(from)?;
     let main = files.keys().find(|p| Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("kicad_pro")))
         .or_else(|| files.keys().find(|p| Path::new(p).extension().is_some_and(|e| e.eq_ignore_ascii_case("kicad_pcb"))))
         .ok_or_else(|| format!("nothing was written: {} holds no .kicad_pro or .kicad_pcb file", from.display()))?
@@ -282,6 +418,86 @@ mod tests {
     }
 
     #[test]
+    fn changed_sheet_fingerprints_update_the_archive_and_outside_paths_are_refused() {
+        let dir = temp("sheet-fingerprints");
+        let src = dir.join("project");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        let (pro, sheet): (&[u8], &[u8]) = (b"{\"meta\":{}}\n", b"(kicad_sch)\n");
+        std::fs::write(src.join("p.kicad_pro"), pro).unwrap();
+        std::fs::write(src.join("sub/sheet.kicad_sch"), sheet).unwrap();
+        let mut read = BTreeMap::new();
+        read.insert("p.kicad_pro".into(), fingerprint(pro));
+        read.insert("sub/sheet.kicad_sch".into(), fingerprint(sheet));
+        let from = src.join("p.kicad_pro");
+        let kept = dir.join("kept");
+        pack(&from, &read, &kept).unwrap();
+        let first = std::fs::read(&kept).unwrap();
+        let first_text = String::from_utf8(first.clone()).unwrap();
+        assert!(first_text.contains("sub/sheet.kicad_sch") && first_text.contains(&fingerprint(sheet)), "{first_text}");
+
+        let changed: &[u8] = b"(kicad_sch changed)\n";
+        std::fs::write(src.join("sub/sheet.kicad_sch"), changed).unwrap();
+        let mut now = read.clone();
+        now.insert("sub/sheet.kicad_sch".into(), fingerprint(changed));
+        pack(&from, &now, &kept).unwrap();
+        let second = std::fs::read(&kept).unwrap();
+        let second_text = String::from_utf8(second.clone()).unwrap();
+        assert_ne!(first, second);
+        assert!(second_text.contains(&fingerprint(changed)) && !second_text.contains(&fingerprint(sheet)), "{second_text}");
+        let out = dir.join("out");
+        unpack(&kept, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("sub/sheet.kicad_sch")).unwrap(), changed);
+
+        let e = pack(&from, &read, &kept).unwrap_err();
+        assert!(e.contains("sub/sheet.kicad_sch") && e.contains("nothing was written"), "{e}");
+        assert_eq!(std::fs::read(&kept).unwrap(), second, "a refused pack keeps the old archive");
+
+        let external = dir.join("shared/other.kicad_sch");
+        std::fs::create_dir_all(external.parent().unwrap()).unwrap();
+        let outside: &[u8] = b"(kicad_sch outside)\n";
+        std::fs::write(&external, outside).unwrap();
+        let mut with_outside = now.clone();
+        with_outside.remove("sub/sheet.kicad_sch");
+        with_outside.insert(external.to_string_lossy().into_owned(), fingerprint(outside));
+        let e = pack(&from, &with_outside, &kept).unwrap_err();
+        assert!(e.contains("not a path within the project's folder"), "{e}");
+        assert_eq!(std::fs::read(&kept).unwrap(), second, "an outside path keeps the old archive");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_or_added_settings_file_is_refused() {
+        let dir = temp("settings");
+        let src = dir.join("project");
+        std::fs::create_dir_all(&src).unwrap();
+        let pro = src.join("p.kicad_pro");
+        let set = src.join("p.ccset");
+        let pro_bytes = b"{}\n";
+        let one = b"{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"p.kicad_pcb\",\"what\":\"mystery\",\"value\":1}\n";
+        let two = b"{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"p.kicad_pcb\",\"what\":\"mystery\",\"value\":2}\n";
+        std::fs::write(&pro, pro_bytes).unwrap();
+        std::fs::write(&set, one).unwrap();
+        let mut read = BTreeMap::new();
+        read.insert("p.kicad_pro".to_string(), fingerprint(pro_bytes));
+        read.insert("p.ccset".to_string(), fingerprint(one));
+        let kept = dir.join("kept");
+        std::fs::write(&set, two).unwrap();
+        let e = pack(&pro, &read, &kept).unwrap_err();
+        assert!(e.contains("p.ccset") && !kept.exists(), "{e}");
+        std::fs::remove_file(&set).unwrap();
+        let e = pack(&pro, &read, &kept).unwrap_err();
+        assert!(e.contains("p.ccset") && !kept.exists(), "{e}");
+        std::fs::write(&set, one).unwrap();
+        pack(&pro, &read, &kept).unwrap();
+        let mut bare = BTreeMap::new();
+        bare.insert("p.kicad_pro".to_string(), fingerprint(pro_bytes));
+        let added = dir.join("added");
+        let e = pack(&pro, &bare, &added).unwrap_err();
+        assert!(e.contains("p.ccset") && !added.exists(), "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn paths_outside_the_folder_are_refused() {
         let dir = temp("paths");
         let src = dir.join("project");
@@ -342,6 +558,292 @@ mod tests {
         let again = dir.join("again");
         pack(&from, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nested_local_libraries_are_kept() {
+        let dir = temp("nested-libs");
+        let src = dir.join("project");
+        std::fs::create_dir_all(src.join("libs/nested.pretty/parts")).unwrap();
+        std::fs::create_dir_all(src.join("libs/symbols")).unwrap();
+        let texts: [(&str, &[u8]); 5] = [
+            ("p.kicad_pro", b"{}\n"),
+            ("fp-lib-table", b"(fp_lib_table\n  (version 7)\n  (lib (name \"nested\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/nested.pretty\")(options \"\")(descr \"\"))\n  (lib (name \"linked\")(type \"KiCad\")(uri \"${KIPRJMOD}/linked/linked.pretty\")(options \"\")(descr \"\"))\n)\n"),
+            ("sym-lib-table", b"(sym_lib_table\n  (version 7)\n  (lib (name \"nested\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/symbols/nested.kicad_sym\")(options \"\")(descr \"\"))\n)\n"),
+            ("libs/nested.pretty/parts/part.kicad_mod", b"(footprint \"part\" (layer \"F.Cu\"))\n"),
+            ("libs/symbols/nested.kicad_sym", b"(kicad_symbol_lib)\n"),
+        ];
+        let mut read = BTreeMap::new();
+        for (name, bytes) in texts {
+            std::fs::write(src.join(name), bytes).unwrap();
+            if matches!(name, "p.kicad_pro" | "fp-lib-table" | "sym-lib-table") {
+                read.insert(name.to_string(), fingerprint(bytes));
+            }
+        }
+        std::fs::write(src.join("libs/nested.pretty/parts/notes.txt"), "not a part\n").unwrap();
+        std::fs::write(src.join("libs/symbols/notes.txt"), "not a symbol\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside");
+            std::fs::create_dir_all(outside.join("linked.pretty/parts")).unwrap();
+            std::fs::write(outside.join("hidden.kicad_mod"), "private\n").unwrap();
+            std::fs::write(outside.join("linked.pretty/parts/other.kicad_mod"), "private\n").unwrap();
+            symlink(&outside, src.join("linked")).unwrap();
+            symlink(outside.join("hidden.kicad_mod"), src.join("libs/nested.pretty/parts/link.kicad_mod")).unwrap();
+            symlink(outside.join("linked.pretty/parts"), src.join("libs/nested.pretty/parts/linked")).unwrap();
+        }
+        let from = src.join("p.kicad_pro");
+        let kept = dir.join("kept");
+        pack(&from, &read, &kept).unwrap();
+        let out = dir.join("out");
+        unpack(&kept, &out).unwrap();
+        let got = read_all(&out);
+        let names: BTreeSet<&str> = got.keys().map(String::as_str).collect();
+        let want: BTreeSet<&str> = texts.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, want);
+        for (name, bytes) in texts {
+            assert_eq!(got.get(name).map(Vec::as_slice), Some(bytes), "{name}");
+        }
+        let again = dir.join("again");
+        pack(&from, &read, &again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn local_design_blocks_are_kept() {
+        let dir = temp("design-blocks");
+        let src = dir.join("project");
+        std::fs::create_dir_all(src.join("libs/blocks.kicad_blocks/amp.kicad_block")).unwrap();
+        std::fs::create_dir_all(src.join("libs/blocks.kicad_blocks/sym.kicad_block")).unwrap();
+        std::fs::create_dir_all(src.join("libs/other.kicad_blocks/other.kicad_block")).unwrap();
+        std::fs::create_dir_all(dir.join("outside.kicad_blocks/far.kicad_block")).unwrap();
+        let texts: [(&str, &[u8]); 6] = [
+            ("p.kicad_pro", b"{}\n"),
+            ("design-block-lib-table", b"(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n  (lib (name \"linked\")(type \"KiCad\")(uri \"${KIPRJMOD}/linked/linked.kicad_blocks\")(options \"\")(descr \"\"))\n  (lib (name \"outside\")(type \"KiCad\")(uri \"${KIPRJMOD}/../outside.kicad_blocks\")(options \"\")(descr \"\"))\n)\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch", b"(kicad_sch)\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_pcb", b"(kicad_pcb)\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.json", b"{}\n"),
+            ("libs/blocks.kicad_blocks/sym.kicad_block/sym.kicad_sch", b"(kicad_sch sym)\n"),
+        ];
+        let mut read = BTreeMap::new();
+        for (name, bytes) in texts {
+            std::fs::write(src.join(name), bytes).unwrap();
+            if matches!(name, "p.kicad_pro" | "design-block-lib-table") {
+                read.insert(name.to_string(), fingerprint(bytes));
+            }
+        }
+        std::fs::write(src.join("libs/blocks.kicad_blocks/notes.txt"), "not a block\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/adjacent.json"), "unrelated\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/adjacent.kicad_sch"), "unrelated\n").unwrap();
+        std::fs::create_dir_all(src.join("libs/blocks.kicad_blocks/sibling")).unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/sibling/notes.json"), "unrelated\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/amp.kicad_block/notes.txt"), "not a block\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/amp.kicad_block/notes.json"), "private notes\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/amp.kicad_block/amp.private.json"), "private notes\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/amp.kicad_block/other.kicad_sch"), "unrelated\n").unwrap();
+        std::fs::write(src.join("libs/blocks.kicad_blocks/amp.kicad_block/other.kicad_pcb"), "unrelated\n").unwrap();
+        std::fs::write(src.join("libs/other.kicad_blocks/other.kicad_block/other.kicad_sch"), "unreferenced\n").unwrap();
+        std::fs::write(dir.join("outside.kicad_blocks/far.kicad_block/far.kicad_sch"), "outside\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let hidden = dir.join("hidden");
+            std::fs::create_dir_all(hidden.join("linked.kicad_blocks/linked.kicad_block")).unwrap();
+            std::fs::write(hidden.join("linked.kicad_blocks/linked.kicad_block/linked.kicad_sch"), "private\n").unwrap();
+            std::fs::write(hidden.join("private.json"), "private\n").unwrap();
+            std::fs::write(hidden.join("private.kicad_pcb"), "private\n").unwrap();
+            symlink(hidden.join("private.json"), src.join("libs/blocks.kicad_blocks/sym.kicad_block/sym.json")).unwrap();
+            symlink(hidden.join("private.kicad_pcb"), src.join("libs/blocks.kicad_blocks/sym.kicad_block/sym.kicad_pcb")).unwrap();
+            symlink(&hidden, src.join("linked")).unwrap();
+            symlink(hidden.join("linked.kicad_blocks/linked.kicad_block"), src.join("libs/blocks.kicad_blocks/alias.kicad_block")).unwrap();
+            symlink(hidden.join("linked.kicad_blocks/linked.kicad_block/linked.kicad_sch"), src.join("libs/blocks.kicad_blocks/amp.kicad_block/link.kicad_sch")).unwrap();
+            symlink(hidden.join("missing.kicad_sch"), src.join("libs/blocks.kicad_blocks/amp.kicad_block/broken.kicad_sch")).unwrap();
+            symlink(hidden.join("missing.kicad_block"), src.join("libs/blocks.kicad_blocks/broken.kicad_block")).unwrap();
+        }
+        let from = src.join("p.kicad_pro");
+        let kept = dir.join("kept");
+        pack(&from, &read, &kept).unwrap();
+        let out = dir.join("out");
+        unpack(&kept, &out).unwrap();
+        let got = read_all(&out);
+        let names: BTreeSet<&str> = got.keys().map(String::as_str).collect();
+        let want: BTreeSet<&str> = texts.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, want);
+        for (name, bytes) in texts {
+            assert_eq!(got.get(name).map(Vec::as_slice), Some(bytes), "{name}");
+        }
+        let again = dir.join("again");
+        pack(&from, &read, &again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn design_block_copy_and_pack_roundtrip_skip_unrelated_files() {
+        let dir = temp("design-block-roundtrip");
+        let from = super::small::project(&dir);
+        let root = from.parent().unwrap();
+        let table = b"(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n  (lib (name \"sub\")(type \"KiCad\")(uri \"${KIPRJMOD}/private\")(options \"\")(descr \"\"))\n)\n";
+        std::fs::write(root.join("design-block-lib-table"), table).unwrap();
+        let put = |name: &str, bytes: &[u8]| {
+            let at = root.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        };
+        let texts: [(&str, &[u8]); 4] = [
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch", b"(kicad_sch)\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_pcb", b"(kicad_pcb)\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.json", b"{\"description\":\"amp\"}\n"),
+            ("libs/blocks.kicad_blocks/sym.kicad_block/sym.kicad_sch", b"(kicad_sch sym)\n"),
+        ];
+        for (name, bytes) in texts {
+            put(name, bytes);
+        }
+        let unrelated: [(&str, &[u8]); 8] = [
+            ("libs/blocks.kicad_blocks/notes.txt", b"not a block\n"),
+            ("libs/blocks.kicad_blocks/adjacent.json", b"{}\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/notes.json", b"private notes\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.private.json", b"private notes\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/other.kicad_sch", b"(kicad_sch other)\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/other.kicad_pcb", b"(kicad_pcb other)\n"),
+            ("private/notes.json", b"private\n"),
+            ("private/amp.kicad_block/amp.kicad_sch", b"not in a block library\n"),
+        ];
+        for (name, bytes) in unrelated {
+            put(name, bytes);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.join("outside");
+            std::fs::create_dir_all(outside.join("linked.kicad_block")).unwrap();
+            std::fs::write(outside.join("private.json"), "private\n").unwrap();
+            std::fs::write(outside.join("private.kicad_pcb"), "private\n").unwrap();
+            std::fs::write(outside.join("linked.kicad_block/linked.kicad_sch"), "private\n").unwrap();
+            symlink(outside.join("private.json"), root.join("libs/blocks.kicad_blocks/sym.kicad_block/sym.json")).unwrap();
+            symlink(outside.join("private.kicad_pcb"), root.join("libs/blocks.kicad_blocks/sym.kicad_block/sym.kicad_pcb")).unwrap();
+            symlink(outside.join("linked.kicad_block"), root.join("libs/blocks.kicad_blocks/alias.kicad_block")).unwrap();
+            symlink(outside.join("linked.kicad_block/linked.kicad_sch"), root.join("libs/blocks.kicad_blocks/amp.kicad_block/link.kicad_sch")).unwrap();
+        }
+        let expected: BTreeSet<&str> = [
+            "fp-lib-table",
+            "own.pretty/one.kicad_mod",
+            "small.kicad_dru",
+            "small.kicad_pcb",
+            "small.kicad_pro",
+            "small.kicad_sch",
+            "sub/below.kicad_sch",
+            "design-block-lib-table",
+            "libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch",
+            "libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_pcb",
+            "libs/blocks.kicad_blocks/amp.kicad_block/amp.json",
+            "libs/blocks.kicad_blocks/sym.kicad_block/sym.kicad_sch",
+        ]
+        .into_iter()
+        .collect();
+        let bytes: BTreeMap<&str, Vec<u8>> = expected.iter().map(|name| (*name, std::fs::read(root.join(*name)).unwrap())).collect();
+        let i = import_project(&from).unwrap();
+        let one = dir.join("one");
+        save_into(&i.project, &from, &i.read, &one).unwrap();
+        let copied = read_all(&one);
+        assert_eq!(copied.keys().map(String::as_str).collect::<BTreeSet<_>>(), expected);
+        for (name, want) in &bytes {
+            assert_eq!(copied.get(*name), Some(want), "{name}");
+        }
+        let kept = dir.join("kept");
+        pack(&from, &i.read, &kept).unwrap();
+        let unpacked = dir.join("unpacked");
+        let source = unpack(&kept, &unpacked).unwrap();
+        let got = read_all(&unpacked);
+        assert_eq!(got.keys().map(String::as_str).collect::<BTreeSet<_>>(), expected);
+        for (name, want) in &bytes {
+            assert_eq!(got.get(*name), Some(want), "{name}");
+        }
+        let two = dir.join("two");
+        save_into(&i.project, &source, &i.read, &two).unwrap();
+        assert_eq!(read_all(&two), copied);
+        let again = dir.join("again.cckicad");
+        pack(&source, &i.read, &again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unrelated_files_and_project_folder_uris_are_not_design_blocks() {
+        let dir = temp("design-block-unrelated");
+        let src = dir.join("project");
+        std::fs::create_dir_all(src.join("root.kicad_block")).unwrap();
+        std::fs::create_dir_all(src.join("sub/amp.kicad_block")).unwrap();
+        let texts: [(&str, &[u8]); 2] = [
+            ("p.kicad_pro", b"{}\n"),
+            ("design-block-lib-table", b"(design_block_lib_table\n  (version 7)\n  (lib (name \"project\")(type \"KiCad\")(uri \"${KIPRJMOD}\")(options \"\")(descr \"\"))\n  (lib (name \"sub\")(type \"KiCad\")(uri \"${KIPRJMOD}/sub\")(options \"\")(descr \"\"))\n)\n"),
+        ];
+        let mut read = BTreeMap::new();
+        for (name, bytes) in texts {
+            std::fs::write(src.join(name), bytes).unwrap();
+            read.insert(name.to_string(), fingerprint(bytes));
+        }
+        std::fs::write(src.join("unrelated.json"), "{}\n").unwrap();
+        std::fs::write(src.join("unrelated.kicad_sch"), "(kicad_sch)\n").unwrap();
+        std::fs::write(src.join("unrelated.kicad_pcb"), "(kicad_pcb)\n").unwrap();
+        std::fs::write(src.join("root.kicad_block/root.kicad_sch"), "unrelated\n").unwrap();
+        std::fs::write(src.join("sub/notes.json"), "{}\n").unwrap();
+        std::fs::write(src.join("sub/notes.kicad_sch"), "(kicad_sch)\n").unwrap();
+        std::fs::write(src.join("sub/amp.kicad_block/amp.kicad_sch"), "unrelated\n").unwrap();
+        let from = src.join("p.kicad_pro");
+        let kept = dir.join("kept");
+        pack(&from, &read, &kept).unwrap();
+        let out = dir.join("out");
+        unpack(&kept, &out).unwrap();
+        let got = read_all(&out);
+        let names: BTreeSet<&str> = got.keys().map(String::as_str).collect();
+        let want: BTreeSet<&str> = texts.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, want);
+        for (name, bytes) in texts {
+            assert_eq!(got.get(name).map(Vec::as_slice), Some(bytes), "{name}");
+        }
+        let again = dir.join("again");
+        pack(&from, &read, &again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = temp("lossy-design-block");
+        let from = super::small::project(&dir);
+        let src = from.parent().unwrap();
+        let table = b"(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n)\n";
+        std::fs::write(src.join("design-block-lib-table"), table).unwrap();
+        let lib = src.join("libs/blocks.kicad_blocks");
+        let mut made = BTreeMap::new();
+        for (slug, body) in [(b"part\xff".to_vec(), &b"(kicad_sch first)\n"[..]), (b"part\xfe".to_vec(), &b"(kicad_sch second)\n"[..])] {
+            let slug = OsString::from_vec(slug);
+            let block = lib.join(Path::new(&slug).with_extension("kicad_block"));
+            std::fs::create_dir_all(&block).unwrap();
+            let file = block.join(Path::new(&slug).with_extension("kicad_sch"));
+            std::fs::write(&file, body).unwrap();
+            made.insert(file, body.to_vec());
+        }
+        let i = import_project(&from).unwrap();
+        let out = dir.join("out");
+        save_into(&i.project, &from, &i.read, &out).unwrap();
+        for (file, body) in &made {
+            let rel = file.strip_prefix(src).unwrap();
+            assert_eq!(std::fs::read(out.join(rel)).unwrap(), body.as_slice());
+        }
+        let kept = dir.join("kept");
+        std::fs::write(&kept, b"old\n").unwrap();
+        let e = pack(&from, &i.read, &kept).unwrap_err();
+        assert!(e.starts_with("nothing was written") && e.contains("not UTF-8"), "{e}");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

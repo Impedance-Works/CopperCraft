@@ -38,7 +38,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub use extra::{Entry, Extra, Taken, native_rules, settings_of};
-pub use keep::{pack, unpack};
+pub use keep::{kept_fingerprints, pack, unpack};
 pub use over::{Over, save_over};
 pub use told::{Group, Unwritten, grouped};
 
@@ -168,7 +168,15 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
     let changed: Vec<(PathBuf, String)> = new.into_iter().map(|text| (root.join(&file), text)).chain(set.changed(&root, &pro, &dru)).chain(sheets.texts).chain(sheets.more).collect();
     // A sheet that nothing opens any more is not in the copy.
     let gone: Vec<PathBuf> = was.sheets.iter().map(|s| s.path.clone()).filter(|p| !again.sheets.iter().any(|s| s.path == *p) && !sheets.files.iter().flatten().any(|f| f == p)).collect();
-    files::Copy { root: &root, files: &was.files, changed: &changed, gone: &gone }.write(&dir, &mut out)?;
+    // The project's own settings sidecar is copied as it is: it may hold settings this version does not know.
+    let mut files = was.files.clone();
+    if let Some(sidecar) = pro.file_name().map(|name| settings_of(&root.join(name)))
+        && !files.iter().any(|p| p == &sidecar)
+        && std::fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_file())
+    {
+        files.push(sidecar);
+    }
+    files::Copy { root: &root, files: &files, changed: &changed, gone: &gone }.write(&dir, &mut out)?;
     Ok(out)
 }
 

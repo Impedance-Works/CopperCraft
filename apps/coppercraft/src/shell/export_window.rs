@@ -160,7 +160,7 @@ fn kicad_file(name: &str, i: usize) -> (String, String, &'static str, bool) {
     if base.ends_with(".kicad_wks") {
         return (format!("#{i}"), bottom(name).to_string(), "Drawing sheet", false);
     }
-    if base == "fp-lib-table" || base == "sym-lib-table" {
+    if matches!(base.as_str(), "fp-lib-table" | "sym-lib-table" | "design-block-lib-table") {
         return ("library lists".to_string(), bottom(name).to_string(), "Library lists", true);
     }
     (format!("#{i}"), name.to_string(), "", false)
@@ -722,6 +722,16 @@ mod tests {
         let got = rows(&KINDS[1], &list);
         assert_eq!(got.iter().map(|r| (r.name.as_str(), r.count)).collect::<Vec<_>>(), [("Hub-B_Mask.gbr, F_Mask.gbr", 2), ("Hub-NPTH.drl and 2 more", 3)]);
         assert_eq!(rows(&KINDS[0], &files(&["fp-lib-table", "sym-lib-table"]))[0].name, "fp-lib-table, sym-lib-table");
+    }
+
+    #[test]
+    fn design_block_library_table_is_a_library_list() {
+        let one = rows(&KINDS[0], &files(&["design-block-lib-table"]));
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].name.as_str(), one[0].what, one[0].count), ("design-block-lib-table", "Library lists", 1));
+        let all = rows(&KINDS[0], &files(&["fp-lib-table", "sym-lib-table", "design-block-lib-table"]));
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].what, all[0].count, all[0].name.as_str()), ("Library lists", 3, "fp-lib-table and 2 more"));
     }
 
     #[test]
