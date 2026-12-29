@@ -2,7 +2,7 @@
 //! that names a user or their folders: one of files elsewhere is kept beside the copies of the
 //! originals. Which files are meant is never guessed: other files of the same name may differ.
 
-use super::{AltiumLink, hash, plain_path, real, slashed};
+use super::{AltiumLink, hash, name, plain_path, real, slashed};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -44,7 +44,7 @@ pub struct Lost {
 }
 
 /// Whether `file` is a full path, on any system.
-fn full(file: &str) -> bool {
+pub(crate) fn full(file: &str) -> bool {
     let b = file.as_bytes();
     file.starts_with(['/', '\\']) || b.first().is_some_and(u8::is_ascii_alphabetic) && b.get(1) == Some(&b':') && matches!(b.get(2), Some(b'/' | b'\\'))
 }
@@ -130,6 +130,33 @@ fn way(dir: &Path, path: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The file's name alone.
+pub(crate) fn name(file: &Path) -> String {
+    file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// `path` as a `.ccprj` in `dir` holds it: relative to `dir` when inside, else only its name.
+pub(crate) fn shared(path: &Path, elsewhere: bool, dir: &Path) -> (PathBuf, bool) {
+    let inside = real(path).strip_prefix(real(dir)).ok().filter(|_| !elsewhere).map(slashed);
+    let elsewhere = inside.is_none();
+    (inside.map(PathBuf::from).unwrap_or_else(|| name(path).into()), elsewhere)
+}
+
+/// `path` as an autosave in `dir` holds it, which stays on this computer.
+pub(crate) fn local(path: &Path, elsewhere: bool, dir: &Path) -> PathBuf {
+    let path = real(path);
+    if elsewhere { name(&path).into() } else { way(&real(dir), &path).unwrap_or(path) }
+}
+
+/// `path` as a `.ccprj` in `dir` holds it, in full. A full path of another system is no place here:
+/// that flag says so.
+pub(crate) fn read(path: &Path, dir: &Path) -> (PathBuf, bool) {
+    let text = path.to_string_lossy();
+    let foreign = full(&text) && !path.is_absolute();
+    let path = if foreign { dir.join(last(&text)) } else { dir.join(path) };
+    (real(&path), foreign)
+}
+
 impl AltiumLink {
     /// Where the document `file` of [`AltiumLink::files`] is, from the folder of the imported file.
     pub fn place<'a>(&'a self, file: &'a str) -> &'a str {
@@ -143,24 +170,20 @@ impl AltiumLink {
 
     /// As the `.ccprj` in `dir` holds it: only the file's name when it is outside that folder.
     pub fn shared_from(&self, dir: &Path) -> AltiumLink {
-        let inside = real(&self.path).strip_prefix(real(dir)).ok().filter(|_| !self.elsewhere).map(slashed);
-        AltiumLink { elsewhere: inside.is_none(), path: inside.unwrap_or_else(|| Self::name(&self.path)).into(), files: self.files.clone(), ..Default::default() }
+        let (path, elsewhere) = shared(&self.path, self.elsewhere, dir);
+        AltiumLink { path, elsewhere, files: self.files.clone(), ..Default::default() }
     }
 
     /// As an autosave in `dir` holds it, which stays on this computer.
     pub(crate) fn local_from(&self, dir: &Path) -> AltiumLink {
-        let path = real(&self.path);
-        let path = if self.elsewhere { Self::name(&path).into() } else { way(&real(dir), &path).unwrap_or(path) };
-        AltiumLink { path, lost: None, ..self.clone() }
+        AltiumLink { path: local(&self.path, self.elsewhere, dir), lost: None, ..self.clone() }
     }
 
     /// The link a `.ccprj` in `dir` holds, with its path in full. A full path of another system is
     /// no place here: of that one only the name counts.
     pub(crate) fn read_in(self, dir: &Path) -> AltiumLink {
-        let text = self.path.to_string_lossy();
-        let foreign = full(&text) && !self.path.is_absolute();
-        let path = if foreign { dir.join(last(&text)) } else { dir.join(&self.path) };
-        AltiumLink { path: real(&path), elsewhere: self.elsewhere || foreign, ..self }
+        let (path, foreign) = read(&self.path, dir);
+        AltiumLink { path, elsewhere: self.elsewhere || foreign, ..self }
     }
 
     /// This link with the originals at `source`, and what it lists outside its folder found from there.
@@ -190,7 +213,7 @@ impl AltiumLink {
         });
         let was = &self.files;
         take(&mut unknown, &mut self.away, &|name, f, _, _| hash(&dir.join(f)).as_ref() == was.get(name));
-        if hash(&self.path).as_ref() == was.get(&Self::name(&self.path)) {
+        if hash(&self.path).as_ref() == was.get(&name(&self.path)) {
             take(&mut unknown, &mut self.away, &|name, _, called, _| called == name);
         }
         let one = |f: &str| unknown.iter().filter(|n| may_be(n, f)).count() == 1;
@@ -231,14 +254,14 @@ impl AltiumLink {
     /// somebody who knows says: they may have changed since. Refused when the files there are not
     /// called as those that were imported.
     pub fn given(&self, source: &Path) -> Result<AltiumLink, String> {
-        let name = Self::name(&self.path);
-        let file = if source.is_dir() { source.join(&name) } else { source.to_path_buf() };
-        if Self::name(&file) != name || !file.is_file() {
-            return Err(format!("{} is not the Altium original: this design was imported from {name}, so choose that file, or the folder it is in", source.display()));
+        let wanted = name(&self.path);
+        let file = if source.is_dir() { source.join(&wanted) } else { source.to_path_buf() };
+        if name(&file) != wanted || !file.is_file() {
+            return Err(format!("{} is not the Altium original: this design was imported from {wanted}, so choose that file, or the folder it is in", source.display()));
         }
         let link = self.at(&file);
         let dir = file.parent().unwrap_or(Path::new(""));
-        let documents: Vec<&str> = link.files.keys().filter(|f| **f != name).map(|f| link.place(f)).collect();
+        let documents: Vec<&str> = link.files.keys().filter(|f| **f != wanted).map(|f| link.place(f)).collect();
         if !documents.is_empty() && !documents.iter().any(|f| dir.join(f).is_file()) {
             let named = documents.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
             let more = documents.len().saturating_sub(NAMED);
@@ -310,7 +333,7 @@ impl AltiumLink {
         }
         let as_imported = |path: &Path, away: &BTreeMap<String, String>| Some(AltiumLink { away: away.clone(), ..self.clone() }.at(path)).filter(|l| l.differs(&l.path).is_empty());
         let dir = project.as_deref().and_then(Path::parent);
-        let beside = dir.map(|d| d.join(Self::name(&self.path))).filter(|p| p.exists());
+        let beside = dir.map(|d| d.join(name(&self.path))).filter(|p| p.exists());
         if let Some(l) = beside.as_ref().and_then(|p| as_imported(p, &self.away)) {
             return (l, true);
         }
@@ -331,7 +354,7 @@ impl AltiumLink {
             return (l, true);
         }
         if self.elsewhere {
-            self.path = dir.map_or_else(|| Self::name(&self.path).into(), |d| d.join(Self::name(&self.path)));
+            self.path = dir.map_or_else(|| name(&self.path).into(), |d| d.join(name(&self.path)));
             self.lost = Some(self.lost(&all, dir, beside));
         }
         (self, false)
@@ -339,7 +362,7 @@ impl AltiumLink {
 
     /// What is known of originals that were not found.
     fn lost(&self, all: &[Place], dir: Option<&Path>, beside: Option<PathBuf>) -> Lost {
-        let name = Self::name(&self.path);
+        let name = name(&self.path);
         let mut why = format!("CopperCraft can't find {name} on this computer");
         if beside.is_some() {
             why += &format!(" (the {name} beside the project does not hold what this design was imported from)");

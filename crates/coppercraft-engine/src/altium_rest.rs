@@ -339,6 +339,7 @@ mod tests {
             left: Default::default(),
             next_id: 9,
             altium: Some(Default::default()),
+            kicad: Some(Default::default()),
             font: pcb::TextFont::StrokeAltium,
         };
         assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium"], |p| p), [""; 0]);

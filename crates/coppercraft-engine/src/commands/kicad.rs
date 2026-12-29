@@ -114,6 +114,9 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_kicad", v)?;
         let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
+        let source = ["kicad_pro", "kicad_pcb", "kicad_sch"].into_iter().map(|ext| imp.dir.join(format!("{}.{ext}", imp.project.name))).find(|p| p.is_file()).unwrap_or_else(|| imp.dir.join(format!("{}.kicad_pro", imp.project.name)));
+        let read = std::mem::take(&mut imp.read);
+        imp.project.kicad = Some(coppercraft_model::KicadLink::now(&source, read));
         // KiCad's own models are found by their variable; the others go with the design. One that is
         // not there keeps its file name alone, as its folder tells of the computer it was on.
         let dir = std::mem::take(&mut imp.dir);
@@ -248,7 +251,9 @@ mod tests {
         assert!(said.len() == 1 && said[0].starts_with("1 3D models") && said[0].contains("gone.step"), "{said:?}");
         assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pcb")).unwrap(), board);
 
-        let text = serde_json::to_string(&s.project).unwrap();
+        let mut bare = s.project.clone();
+        bare.kicad = None;
+        let text = serde_json::to_string(&bare).unwrap();
         assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "the design holds the folder it came from");
         s.run("project.save_as", json!({"path": dir.join("ours")})).unwrap();
         let mut again = crate::session();
@@ -263,6 +268,37 @@ mod tests {
             assert!(s.project == before, "{file}");
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_kicad_import_remembers_its_originals_and_their_fingerprints() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut made = crate::session();
+        made.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let kicad = dir.join("kicad");
+        made.run("export.kicad", json!({"dir": &kicad, "name": "Demo"})).unwrap();
+        let pro = kicad.join("Demo.kicad_pro").canonicalize().unwrap();
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": &pro})).unwrap();
+        let link = s.project.kicad.clone().expect("the import remembers its KiCad project");
+        assert_eq!(link.path, pro);
+        assert!(link.files.contains_key("Demo.kicad_pro") && link.files.contains_key("Demo.kicad_pcb"), "{:?}", link.files.keys().collect::<Vec<_>>());
+        assert!(link.differs(&pro).is_empty());
+        // The link's files are those save_into compares with: saving back into the originals finds them as imported.
+        let saved = coppercraft_kicad::save::save_into(&s.project, &link.path, &link.files, &dir.join("saved")).unwrap();
+        assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+        let file = kicad.join("Copper.ccprj");
+        s.run("project.save", json!({"path": &file})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": &file})).unwrap();
+        assert_eq!(again.project.kicad.as_ref(), Some(&link), "a relative link opens as it was");
+        // Save As keeps the link, by its path rules for the new folder.
+        s.run("project.save_as", json!({"path": dir.join("copy/Copy.ccprj")})).unwrap();
+        let copy = std::fs::read_to_string(dir.join("copy/Copy.ccprj")).unwrap();
+        assert!(copy.contains(r#""kicad":{"path":"Demo.kicad_pro","elsewhere":true,"files":{"#), "{copy}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A model that is read goes with the design; of one that is not, only the file name does.

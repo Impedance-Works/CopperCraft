@@ -18,6 +18,7 @@ pub mod file;
 pub mod flip;
 pub mod frame;
 pub mod impedance;
+pub mod kicad_link;
 pub mod layer_name;
 pub mod order;
 pub mod outline;
@@ -36,6 +37,7 @@ pub mod stroke_font;
 pub mod variant;
 
 pub use altium_link::AltiumLink;
+pub use kicad_link::KicadLink;
 pub use order::ORDER_FIELDS;
 pub use shared::Shared;
 pub use variant::{PartRef, StoredVariant};
@@ -283,6 +285,9 @@ pub struct Project {
     /// The Altium files it was imported from, which export.altium starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub altium: Option<AltiumLink>,
+    /// The KiCad project it was imported from, with the fingerprints of the files that were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad: Option<KicadLink>,
     /// The font its sheets and new board text start with (project.font).
     #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
     pub font: pcb::TextFont,

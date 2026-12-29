@@ -89,6 +89,8 @@ struct ProjectHeader {
     /// In the header, where a build that does not know it still opens the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     altium: Option<crate::AltiumLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kicad: Option<crate::KicadLink>,
     #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
     font: pcb::TextFont,
 }
@@ -561,7 +563,7 @@ struct Rendered {
 /// `local`: the files stay on this computer, so they may name its folders.
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
+    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), kicad: project.kicad.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -772,7 +774,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
-    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
+    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), kicad: head.kicad.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
     let (mut found, mut missing) = (0, vec![]);

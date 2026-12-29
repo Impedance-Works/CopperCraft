@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 mod place;
 pub use place::{Lost, document, document_names, free_name, outside, plain_symbols};
+pub(crate) use place::{full, local, name, read, shared};
 
 /// Where the originals are, and what they held at the import: export.altium patches them record by
 /// record, so a file that has changed since must not be patched.
@@ -52,7 +53,7 @@ impl Differs {
 }
 
 /// The hash of a file's contents.
-fn hash(file: &Path) -> Option<String> {
+pub(crate) fn hash(file: &Path) -> Option<String> {
     Some(fingerprint(&std::fs::read(file).ok()?))
 }
 
@@ -113,7 +114,7 @@ fn slashed(p: &Path) -> String {
 }
 
 /// `p` in full, links followed as far as its folders exist.
-fn real(p: &Path) -> PathBuf {
+pub(crate) fn real(p: &Path) -> PathBuf {
     let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let mut rest: Vec<OsString> = vec![];
     let mut at = full.as_path();
@@ -174,10 +175,6 @@ impl AltiumLink {
             }
         }
         link
-    }
-
-    fn name(file: &Path) -> String {
-        file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// The same files, now at `source`.
@@ -274,9 +271,9 @@ impl AltiumLink {
     /// The document of the import that `source` is, when it is one rather than the imported file:
     /// the one of its name, and of its folders where two have that name.
     fn document(&self, source: &Path) -> Option<&String> {
-        let (name, main) = (Self::name(source), Self::name(&self.path));
+        let (file_name, main) = (name(source), name(&self.path));
         let alike = |f: &str| Path::new(f).components().rev().zip(source.components().rev()).take_while(|(a, b)| a == b).count();
-        self.files.keys().filter(|f| name != main && Self::name(Path::new(self.place(f))) == name).max_by_key(|f| alike(self.place(f)))
+        self.files.keys().filter(|f| file_name != main && name(Path::new(self.place(f))) == file_name).max_by_key(|f| alike(self.place(f)))
     }
 
     /// How the originals at `source` differ from what was imported: the imported file itself, here
@@ -292,8 +289,8 @@ impl AltiumLink {
             look(source, document.clone(), self.files.get(document));
             return out;
         }
-        let (name, main) = (Self::name(source), Self::name(&self.path));
-        look(source, name, self.files.get(&main));
+        let (file_name, main) = (name(source), name(&self.path));
+        look(source, file_name, self.files.get(&main));
         let dir = source.parent().unwrap_or(Path::new(""));
         for (f, was) in self.files.iter().filter(|(f, _)| **f != main) {
             look(&dir.join(self.place(f)), f.clone(), Some(was));
