@@ -419,7 +419,8 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
    along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again
-   when that net changes; only a target from the rules is read again. A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
+   when that net changes; only a target from the rules is read again. With `clip` false the bumps fill the run and `message` says how far
+   from the target that is; giving a target ends them there again. A new pattern has `size` `"auto"`: leave `amplitude` and `space` out and they are worked out to reach the target,
    again at each `pcb.tuning.set`. Giving either makes the pattern `"manual"` (it keeps that size); `"size": "auto"` goes
    back. With an `item`, new bumps get the ordinary size and may be `short`: `pcb.tuning.match_target` then fits them.
    Rerouting the rest of the net never changes a pattern: `difference` in the list shows how far off it is, and

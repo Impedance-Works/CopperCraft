@@ -18,16 +18,17 @@ pub(super) fn near_enough(set: &TuningSettings) -> Coord {
 
 /// Give pattern `t` its new settings and leave its copper, when that is what they ask for: the
 /// same length (or as much as fits), and bumps of the same kind that may be higher than they are.
+/// Told to end at the target, bumps that do stay too.
 pub(super) fn stay(board: &mut Board, t: &Tuning, want: &Redraw) -> Option<Redrawn> {
     let (new, old) = (&want.settings, &t.settings);
-    let alike = |s: &TuningSettings| (s.style, s.corners, s.miter, s.single_side, s.space, s.size, s.clip);
-    if want.run.is_some() || want.side.is_some() || want.reach || new.size == TuningSize::Auto || alike(new) != alike(old) || new.amplitude < old.amplitude {
+    let alike = |s: &TuningSettings| (s.style, s.corners, s.miter, s.single_side, s.space, s.size);
+    if want.run.is_some() || want.side.is_some() || !new.clip && old.clip || new.size == TuningSize::Auto || alike(new) != alike(old) || new.amplitude < old.amplitude {
         return None;
     }
     let nets: Vec<_> = t.lanes.iter().filter_map(|l| board.lane_on(l)?.0).map(|n| (n, net_length(board, n), net_length(board, n))).collect();
     let length = nets.iter().map(|n| n.1).max()?;
     // Without `clip` the target does not count.
-    let same = !new.clip || t.origin.is_some() && new.target == old.target;
+    let same = !new.clip || !want.reach && t.origin.is_some() && (new.target, new.clip) == (old.target, old.clip);
     if !same && new.target.is_none_or(|x| (x - length).abs() > near_enough(new)) {
         return None;
     }

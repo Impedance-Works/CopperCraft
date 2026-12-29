@@ -103,8 +103,31 @@ fn a_pattern_that_fills_its_run_keeps_its_length() {
         let (len, _) = set(&mut s, id, ask.clone());
         assert!(near(len, 22 * MM), "{ask}: {len}");
     }
-    let (len, _) = set(&mut s, id, json!({"amplitude": "0.8mm"}));
-    assert!(len > 24 * MM, "a new size fills the run: {len}");
+    let r = s.run("pcb.tuning.set", json!({"id": id, "amplitude": "0.8mm"})).unwrap();
+    let (len, off) = (r["pattern"]["length"].as_i64().unwrap(), r["pattern"]["difference"].as_i64().unwrap());
+    assert!(len > 24 * MM && off == len - 60 * MM, "a new size fills the run: {len}, {off}");
+    let m = r["message"].as_str().unwrap();
+    assert!(m.contains(&format!("{:.3}mm long now", len as f64 / 1e6)) && m.contains(&format!("{:.3}mm shorter than its 60.000mm target", -off as f64 / 1e6)), "{m}");
+}
+
+#[test]
+fn a_target_given_to_a_pattern_that_fills_its_run_is_reached_or_refused() {
+    for ask in [json!({"target": "30mm"}), json!({"target": "30mm", "amplitude": "0.8mm"}), json!({"match_to": "B"})] {
+        let (mut s, id) = bent(22 * MM);
+        s.project.boards[0].tunings[0].settings.clip = false;
+        line(&mut s, "B", (0.0, 20.0), (30.0, 20.0));
+        let was = board(&s).clone();
+        let e = s.run("pcb.tuning.set", json!({"id": id, "target": "200mm"})).unwrap_err().to_string();
+        assert!(e.contains("short of the 200.000mm target"), "{e}");
+        assert_eq!(*board(&s), was);
+        let (len, short) = set(&mut s, id, ask.clone());
+        assert!(near(len, 30 * MM) && near(short, 0) && board(&s).tunings[0].settings.clip, "{ask}: {len}");
+    }
+    // As long as it is already: nothing to draw, but from now on it ends there.
+    let (mut s, id) = bent(60 * MM);
+    s.project.boards[0].tunings[0].settings.clip = false;
+    let (len, _) = set(&mut s, id, json!({"target": 22 * MM}));
+    assert!(near(len, 22 * MM) && board(&s).tunings[0].settings.clip, "{len}");
 }
 
 /// The bump is nearer to the track over it than the clearance rule lets.
@@ -116,6 +139,21 @@ fn tight(space: i64) -> (Session, u64) {
     }
     let id = import(&mut s, vec![l], 12 * MM, space);
     (s, id)
+}
+
+/// The only bump there is room for has cut corners, which make it shorter.
+#[test]
+fn corners_with_no_room_for_the_length_are_refused() {
+    for (target, clip) in [(60 * MM, true), (12 * MM, true), (60 * MM, false)] {
+        let (mut s, id) = tight(800_000);
+        (s.project.boards[0].tunings[0].settings.target, s.project.boards[0].tunings[0].settings.clip) = (Some(target), clip);
+        let was = board(&s).clone();
+        for corners in ["rounded", "45"] {
+            let e = s.run("pcb.tuning.set", json!({"id": id, "corners": corners})).err().unwrap_or_else(|| panic!("{target} {clip} {corners}: {}", board(&s).tunings[0].settings.amplitude)).to_string();
+            assert!(e.contains("short of the 12.000mm it is now"), "{e}");
+            assert_eq!(*board(&s), was);
+        }
+    }
 }
 
 fn too_close(s: &mut Session) -> usize {

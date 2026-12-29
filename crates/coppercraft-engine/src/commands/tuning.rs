@@ -209,6 +209,9 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
         (None, None, Some(TargetFrom::Net)) => return Err(Error::Refused("name the net to match in `match_to`".into())),
         _ => return Err(Error::Refused("give one of `target`, `match_to` and `target_from: \"rules\"`".into())),
     }
+    // Who gives a target wants the net that long, also where the bumps filled the run.
+    let given = a.target.is_some() || a.match_to.is_some() || from == Some(TargetFrom::Rules);
+    n.clip |= given && a.clip.is_none();
     Ok(n)
 }
 
@@ -243,11 +246,17 @@ fn draw(s: &mut Session, board: usize, id: Id, want: &Redraw) -> Result<Value> {
         Ok((r, repour_crossed(b, &was, refill)?))
     })?;
     let b = board_ref(s, board)?;
-    let out = json!({
+    let mut out = json!({
         "pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": r.bumps > 0, "bumps": r.bumps, "short": r.short,
         "nets": r.nets.iter().map(|(n, before, after)| json!({"net": b.net_name(*n), "before": before, "after": after})).collect::<Vec<_>>(),
         "repoured": pours.repoured, "stale_pours": pours.stale,
     });
+    // Bumps that fill the run end where that does.
+    let (length, off) = (out["pattern"]["length"].as_i64(), out["pattern"]["difference"].as_i64());
+    if let (false, false, Some(length), Some(off)) = (want.settings.clip, out["pattern"]["on_target"] == true, length, off) {
+        let mm = |v: Coord| format!("{:.3}mm", v as f64 / 1e6);
+        out["message"] = json!(format!("the net is {} long now, {} {} than its {} target: with `clip` false the bumps fill the run whatever the target. Give the `target` to end there", mm(length), mm(off.abs()), if off > 0 { "longer" } else { "shorter" }, mm(length - off)));
+    }
     keep_selected(s);
     Ok(out)
 }
@@ -259,7 +268,7 @@ fn one(s: &Session, board: usize, id: Option<u64>) -> Result<Tuning> {
     board_ref(s, board)?.tuning(id).cloned().ok_or_else(|| Error::Refused("the pattern is gone".into()))
 }
 
-cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". With `size` \"auto\" (as new patterns have) the amplitude, space and number of bumps are worked out to reach the target, again at each change made here. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets it to \"manual\". `corners` is \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
+cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length tuning pattern and draw it again (`id`: the pattern or one of its tracks). `style` is \"accordion\", \"trombone\" or \"sawtooth\". With `size` \"auto\" (as new patterns have) the amplitude, space and number of bumps are worked out to reach the target, again at each change made here. Giving an `amplitude` (how far the bumps stand out) or a `space` (copper to copper, between their legs) sets it to \"manual\". `corners` is \"rounded\", \"45\" (45 degree lines), \"mitered_arcs\" or \"square\", `miter` the size of cut corners in percent of the distance between legs (0 is square, 50 the most). Bumps go to both sides when `single_side` is false and there is room; `side` (\"left\" or \"right\" of its direction) moves them. The length comes from `target`, a net to `match_to` (as long as that net is now: give it again when that net changes), or `target_from: \"rules\"` (the longest net of its MatchedLengths rule); with `clip` false the bumps fill the run whatever the target, and `message` says how far from it that is; giving a target turns `clip` on again. `from` and `to` move or resize the run along its straight track, and round the bends it already goes round; what they leave out becomes plain track. The bumps keep the clearance rules. A pattern that goes round a bend gets bumps on each straight part of its run, and goes on over the straight track before and after it when it needs more room. An imported pattern that is short of its target keeps the length it has until its target or size is changed, and `short` says how much is missing; one with `clip` false keeps it too, until its target, size, run or `clip` is changed. Other corners or another style that have no room for that length are refused. `redrawn` is false when the bumps it has already do what is asked for. A change that has no room, or would miss the target, is refused with the reason and changes nothing.", edits: true,
     example: json!({"board": 0, "id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "mitered_arcs", "miter": 35}),
     run: |s, v| {
         let a: SetArgs = params("pcb.tuning.set", v)?;
@@ -285,7 +294,8 @@ cmd!(TUNING_SET, "pcb.tuning.set", "Length Tuning Properties", "Change a length 
             let b = board_ref(s, a.board)?;
             return Ok(json!({"pattern": b.tuning(id).map(|t| describe(b, t)), "redrawn": false}));
         }
-        draw(s, a.board, id, &Redraw { settings, run, side, reach: false })
+        let reach = settings.clip && !t.settings.clip && settings.target.is_some();
+        draw(s, a.board, id, &Redraw { settings, run, side, reach })
     });
 
 cmd!(TUNING_MATCH, "pcb.tuning.match_target", "Match Target", "Fit a length tuning pattern (`id`: the pattern or one of its tracks) to its target again. Other tracks of its net changing never changes a pattern by itself: `difference` in pcb.tuning.list shows how far off it is, and this puts it right. A target from the rules is read again first; the length of a net given in `match_to` is not (give it again with pcb.tuning.set). A pattern of `size` \"auto\" gets the size that reaches the target; a \"manual\" one keeps its amplitude and space, and gets more or fewer bumps. When there is no room to reach the target it is refused, with how much is missing, and nothing changes.", edits: true,

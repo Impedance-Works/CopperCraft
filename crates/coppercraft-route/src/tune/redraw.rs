@@ -317,10 +317,13 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     // size is changed, and one that was short of it before may be so after.
     let came = t.origin.is_some() && set.clip == t.settings.clip && set.target == t.settings.target && !want.reach;
     let same_size = (set.size, set.amplitude, set.space) == (t.settings.size, t.settings.amplitude, t.settings.space);
+    // One of ours that fills its run does too, while only its look changes.
+    let looks = same_size && !want.reach && want.side.is_none() && (set.single_side, set.clip, set.target) == (t.settings.single_side, t.settings.clip, t.settings.target);
+    let keeps = want.run.is_none() && if set.clip { came && same_size } else { came && same_size || looks };
     let was_short = came && target.is_some_and(|x| x > most + near);
     let aim = match target {
         // One that fills its run is as long as that made it; only a new size or run fills it again.
-        None if came && same_size && !set.clip && want.run.is_none() && most > longest => Some(most),
+        None if keeps && most > longest => Some(most),
         _ => target.map(|x| if came && (same_size || x <= longest) { most } else { x }),
     };
     let need = match aim {
@@ -338,15 +341,18 @@ fn draw_again(board: &mut Board, t: &Tuning, (want, meets): (&Redraw, bool), fre
     });
     let sized: Vec<(Coord, Vec<Pattern>)> = sized.collect();
     // No use looking for the last bit of room when it is refused all the same.
-    let refuse = !was_short && set.clip;
+    let refuse = keeps || !was_short && set.clip;
     let best = best_size(&mut plans, &sized, ask, (need, near as f64, refuse));
     let run = plans.iter().map(|p| p.run.1 - p.run.0).fold(0.0, f64::max);
     let (best, gain, space) = best.ok_or_else(|| format!("no room for a bump on this run: legs {} apart need as much straight track clear of other copper, and it has {} ({}move `from` and `to` further apart, or move what is beside it)", mm(sized.iter().map(|s| s.1[0].u).fold(f64::MAX, f64::min)), mm(run), if auto { "" } else { "lower the space or amplitude, " }))?;
     // An imported pattern can be short of its target; a change must not leave it further off.
     let after = longest + gain.round() as Coord;
     let missing = |now: Coord| aim.map_or(0, |t| (t - now).max(0));
-    let refused = |now: Coord| set.clip && missing(now) > near && !was_short && (auto || want.reach || set.target != t.settings.target || now < most - NEAR);
+    let refused = |now: Coord| missing(now) > near && (keeps || set.clip && !was_short && (auto || want.reach || set.target != t.settings.target || now < most - NEAR));
     let short = missing(after);
+    if refused(after) && keeps {
+        return Err(format!("drawn like this the bumps have room to bring the net to {}, {} short of the {} it is now (raise `amplitude`, lower `space`, set `single_side` false, or give the length you want as `target`)", mm(after as f64), mm(short as f64), mm((after + short) as f64)));
+    }
     if refused(after) {
         let size = if auto { "" } else { "raise `amplitude`, lower `space`, give `size` \"auto\", " };
         return Err(format!("the bumps there is room for bring the net to {}, {} short of the {} target ({size}set `single_side` false, move `from` and `to` further apart along the track, or give `clip` false to take what fits)", mm(after as f64), mm(short as f64), mm((after + short) as f64)));
