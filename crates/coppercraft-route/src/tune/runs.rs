@@ -101,6 +101,147 @@ struct Candidate {
     gap: f64,
 }
 
+/// Reusable run selection for one unchanged board, borrowing it and owning its obstacle index.
+///
+/// Build one selector and call [`RunSelector::select`] or [`RunSelector::select_directed`] for
+/// each net, so picks for the same board share one index. The borrow keeps the board unchanged
+/// while the selector lives; after changing the board, build a new selector.
+pub struct RunSelector<'a> {
+    board: &'a Board,
+    ix: Index,
+}
+
+impl<'a> RunSelector<'a> {
+    /// Build a selector and its index for `board`; the board must not change while it is used.
+    pub fn new(board: &'a Board) -> RunSelector<'a> {
+        RunSelector { board, ix: Index::new(board) }
+    }
+
+    /// [`select_run`] using this selector's index.
+    pub fn select(&self, net: NetId, partner: Option<NetId>, site: Option<(Point, Layer)>, target: Coord, opts: &TuneOptions) -> Result<Run, String> {
+        self.select_directed(net, partner, site, target, opts, None)
+    }
+
+    /// [`select_run_directed`] using this selector's index.
+    pub fn select_directed(
+        &self,
+        net: NetId,
+        partner: Option<NetId>,
+        site: Option<(Point, Layer)>,
+        target: Coord,
+        opts: &TuneOptions,
+        direction: Option<RouteDirection>,
+    ) -> Result<Run, String> {
+        let board = self.board;
+        let ix = &self.ix;
+        let name = board.net_name(net).unwrap_or("?").to_string();
+        let before = net_length(board, net);
+        if before == 0 {
+            return Err(format!("{name} has no tracks to tune (route it first)"));
+        }
+        let need = match partner {
+            Some(other) => {
+                if other == net {
+                    return Err(format!("{name} cannot be its own partner net"));
+                }
+                let oname = board.net_name(other).unwrap_or("?");
+                let theirs = net_length(board, other);
+                if theirs == 0 {
+                    return Err(format!("{oname} has no tracks to tune (route both nets first)"));
+                }
+                let longest = before.max(theirs);
+                if target <= longest {
+                    return Err(format!(
+                        "{name} and {oname} are {} and {}, already at the {} target (pair tuning lengthens both; give a longer target, or even the two with skew tuning)",
+                        millimetres(before as f64),
+                        millimetres(theirs as f64),
+                        millimetres(target as f64)
+                    ));
+                }
+                (target - longest) as f64
+            }
+            None => {
+                if target < before {
+                    return Err(format!(
+                        "{name} is already {}, longer than the {} target (tuning only adds length: shorten the route, or tune the other net up to this one)",
+                        millimetres(before as f64),
+                        millimetres(target as f64)
+                    ));
+                }
+                if target == before {
+                    return Err(format!("{name} is already at the {} target (nothing to match)", millimetres(target as f64)));
+                }
+                (target - before) as f64
+            }
+        };
+        let candidates = candidates(board, ix, net, partner, site, direction);
+        if candidates.is_empty() {
+            return Err(format!("{name} has no straight track run clear of joints to tune"));
+        }
+        let inter = partner.is_some() || site.is_none();
+        let intra = !inter;
+        let copper = board.stack.copper_count().max(2);
+        let mut good: Vec<(Candidate, Coord)> = vec![];
+        let mut bad: Vec<(Candidate, NoRoom)> = vec![];
+        for c in candidates {
+            if intra && !c.same_layer {
+                let clicked = site.map_or(c.layer, |(_, l)| l);
+                let reason = format!(
+                    "track {} is on {}, not on the clicked {} (pick a run on the clicked layer)",
+                    c.track.0,
+                    c.layer.title(copper),
+                    clicked.title(copper)
+                );
+                bad.push(reject(c, reason));
+                continue;
+            }
+            let room = match partner {
+                Some(other) => room_pair(board, ix, net, other, &c, opts),
+                None => room_single(board, ix, net, &c, opts),
+            };
+            match room {
+                Ok(room) if room as f64 >= need => {
+                    // Confirm the exact target still fits this run, not just the probe.
+                    match exact_fit(board, net, partner, &c, target, opts) {
+                        Ok(()) => good.push((c, room)),
+                        Err(reason) => bad.push(reject(c, reason)),
+                    }
+                }
+                Ok(room) => {
+                    let reason = format!(
+                        "no room on track {} for the match: room for {} more, {} short of the {} target",
+                        c.track.0,
+                        millimetres(room as f64),
+                        millimetres((need - room as f64).max(0.0)),
+                        millimetres(target as f64)
+                    );
+                    bad.push(reject(c, reason));
+                }
+                Err(reason) => bad.push(reject(c, reason)),
+            }
+        }
+        if good.is_empty() {
+            bad.sort_by(|(a, _), (b, _)| priority(a, site).cmp(&priority(b, site)));
+            let reasons: Vec<String> = bad.iter().take(4).map(|(_, r)| r.reason.clone()).collect();
+            let more = if bad.len() > reasons.len() { format!(" (and {} more)", bad.len() - reasons.len()) } else { String::new() };
+            return Err(format!("no room to match {name} to {}: {}{more}", millimetres(target as f64), reasons.join("; ")));
+        }
+        let best = if inter {
+            good.iter().enumerate().min_by(|(_, (a, ra)), (_, (b, rb))| inter_key(a, *ra, site).cmp(&inter_key(b, *rb, site))).map(|(i, _)| i)
+        } else {
+            good.iter().enumerate().min_by(|(_, (a, ra)), (_, (b, rb))| intra_key(a, *ra).cmp(&intra_key(b, *rb))).map(|(i, _)| i)
+        }
+        .unwrap_or(0);
+        let (chosen, room) = good.swap_remove(best);
+        let chosen_priority = priority(&chosen, site);
+        let mut skipped: Vec<(Candidate, NoRoom)> = bad.into_iter().filter(|(c, _)| priority(c, site) < chosen_priority && c.distance < chosen.distance).collect();
+        skipped.sort_by(|(a, _), (b, _)| priority(a, site).cmp(&priority(b, site)));
+        let fallback_distance = (!skipped.is_empty()).then_some(chosen.distance);
+        let no_room: Vec<NoRoom> = skipped.into_iter().map(|(_, r)| r).collect();
+        Ok(Run { track: chosen.track, layer: chosen.layer, range: chosen.range, room, distance: chosen.distance, fallback_distance, no_room })
+    }
+}
+
 /// Pick the best legal straight run of `net` to lengthen to `target`.
 ///
 /// With a single net and a `site`, only runs on the site's layer are considered: the nearest run
@@ -113,7 +254,7 @@ struct Candidate {
 /// `opts.along` is ignored and replaced by the selected run. `opts.target` is ignored in favour of
 /// the `target` argument. Nothing is mutated.
 pub fn select_run(board: &Board, net: NetId, partner: Option<NetId>, site: Option<(Point, Layer)>, target: Coord, opts: &TuneOptions) -> Result<Run, String> {
-    select_run_directed(board, net, partner, site, target, opts, None)
+    RunSelector::new(board).select(net, partner, site, target, opts)
 }
 
 /// [`select_run`], with the route's direction or its ordered downstream track, so an equal-distance
@@ -127,112 +268,7 @@ pub fn select_run_directed(
     opts: &TuneOptions,
     direction: Option<RouteDirection>,
 ) -> Result<Run, String> {
-    let name = board.net_name(net).unwrap_or("?").to_string();
-    let before = net_length(board, net);
-    if before == 0 {
-        return Err(format!("{name} has no tracks to tune (route it first)"));
-    }
-    let need = match partner {
-        Some(other) => {
-            if other == net {
-                return Err(format!("{name} cannot be its own partner net"));
-            }
-            let oname = board.net_name(other).unwrap_or("?");
-            let theirs = net_length(board, other);
-            if theirs == 0 {
-                return Err(format!("{oname} has no tracks to tune (route both nets first)"));
-            }
-            let longest = before.max(theirs);
-            if target <= longest {
-                return Err(format!(
-                    "{name} and {oname} are {} and {}, already at the {} target (pair tuning lengthens both; give a longer target, or even the two with skew tuning)",
-                    millimetres(before as f64),
-                    millimetres(theirs as f64),
-                    millimetres(target as f64)
-                ));
-            }
-            (target - longest) as f64
-        }
-        None => {
-            if target < before {
-                return Err(format!(
-                    "{name} is already {}, longer than the {} target (tuning only adds length: shorten the route, or tune the other net up to this one)",
-                    millimetres(before as f64),
-                    millimetres(target as f64)
-                ));
-            }
-            if target == before {
-                return Err(format!("{name} is already at the {} target (nothing to match)", millimetres(target as f64)));
-            }
-            (target - before) as f64
-        }
-    };
-    let ix = Index::new(board);
-    let candidates = candidates(board, &ix, net, partner, site, direction);
-    if candidates.is_empty() {
-        return Err(format!("{name} has no straight track run clear of joints to tune"));
-    }
-    let inter = partner.is_some() || site.is_none();
-    let intra = !inter;
-    let copper = board.stack.copper_count().max(2);
-    let mut good: Vec<(Candidate, Coord)> = vec![];
-    let mut bad: Vec<(Candidate, NoRoom)> = vec![];
-    for c in candidates {
-        if intra && !c.same_layer {
-            let clicked = site.map_or(c.layer, |(_, l)| l);
-            let reason = format!(
-                "track {} is on {}, not on the clicked {} (pick a run on the clicked layer)",
-                c.track.0,
-                c.layer.title(copper),
-                clicked.title(copper)
-            );
-            bad.push(reject(c, reason));
-            continue;
-        }
-        let room = match partner {
-            Some(other) => room_pair(board, &ix, net, other, &c, opts),
-            None => room_single(board, &ix, net, &c, opts),
-        };
-        match room {
-            Ok(room) if room as f64 >= need => {
-                // Confirm the exact target still fits this run, not just the probe.
-                match exact_fit(board, net, partner, &c, target, opts) {
-                    Ok(()) => good.push((c, room)),
-                    Err(reason) => bad.push(reject(c, reason)),
-                }
-            }
-            Ok(room) => {
-                let reason = format!(
-                    "no room on track {} for the match: room for {} more, {} short of the {} target",
-                    c.track.0,
-                    millimetres(room as f64),
-                    millimetres((need - room as f64).max(0.0)),
-                    millimetres(target as f64)
-                );
-                bad.push(reject(c, reason));
-            }
-            Err(reason) => bad.push(reject(c, reason)),
-        }
-    }
-    if good.is_empty() {
-        bad.sort_by(|(a, _), (b, _)| priority(a, site).cmp(&priority(b, site)));
-        let reasons: Vec<String> = bad.iter().take(4).map(|(_, r)| r.reason.clone()).collect();
-        let more = if bad.len() > reasons.len() { format!(" (and {} more)", bad.len() - reasons.len()) } else { String::new() };
-        return Err(format!("no room to match {name} to {}: {}{more}", millimetres(target as f64), reasons.join("; ")));
-    }
-    let best = if inter {
-        good.iter().enumerate().min_by(|(_, (a, ra)), (_, (b, rb))| inter_key(a, *ra, site).cmp(&inter_key(b, *rb, site))).map(|(i, _)| i)
-    } else {
-        good.iter().enumerate().min_by(|(_, (a, ra)), (_, (b, rb))| intra_key(a, *ra).cmp(&intra_key(b, *rb))).map(|(i, _)| i)
-    }
-    .unwrap_or(0);
-    let (chosen, room) = good.swap_remove(best);
-    let chosen_priority = priority(&chosen, site);
-    let mut skipped: Vec<(Candidate, NoRoom)> = bad.into_iter().filter(|(c, _)| priority(c, site) < chosen_priority && c.distance < chosen.distance).collect();
-    skipped.sort_by(|(a, _), (b, _)| priority(a, site).cmp(&priority(b, site)));
-    let fallback_distance = (!skipped.is_empty()).then_some(chosen.distance);
-    let no_room: Vec<NoRoom> = skipped.into_iter().map(|(_, r)| r).collect();
-    Ok(Run { track: chosen.track, layer: chosen.layer, range: chosen.range, room, distance: chosen.distance, fallback_distance, no_room })
+    RunSelector::new(board).select_directed(net, partner, site, target, opts, direction)
 }
 
 fn reject(c: Candidate, reason: String) -> (Candidate, NoRoom) {
@@ -697,6 +733,43 @@ mod tests {
         assert!(fit_pair((base, base + mm(2.0)), (base - mm(1.0), base - mm(1.0)), target).is_err(), "one net did not grow");
         assert!(fit_pair((base, base + mm(2.0)), (base, base + mm(1.0)), target).is_err(), "skew worsened");
         assert!(fit_pair((base, base + mm(2.0) + 2 * NEAR), (base, base + mm(2.0) + 2 * NEAR), target).is_err(), "overshoot");
+    }
+
+    #[test]
+    fn run_selector_reuses_one_index_and_matches_standalone_calls() {
+        let mut b = board();
+        track(&mut b, 1, 0, pt(0, 0), pt(mm(6.0), 0));
+        track(&mut b, 2, 1, pt(0, mm(0.4)), pt(mm(6.0), mm(0.4)));
+        track(&mut b, 3, 0, pt(0, mm(10.0)), pt(mm(20.0), mm(10.0)));
+        track(&mut b, 4, 1, pt(0, mm(10.4)), pt(mm(20.0), mm(10.4)));
+        let before = b.clone();
+        let selector = RunSelector::new(&b);
+        let single_target = net_length(&b, NetId(0)) + mm(0.5);
+        assert_eq!(
+            selector.select(NetId(0), None, Some(site()), single_target, &opts()),
+            select_run(&b, NetId(0), None, Some(site()), single_target, &opts())
+        );
+        let pair_target = mm(26.5);
+        assert_eq!(
+            selector.select(NetId(0), Some(NetId(1)), Some(site()), pair_target, &opts()),
+            select_run(&b, NetId(0), Some(NetId(1)), Some(site()), pair_target, &opts())
+        );
+        let short = mm(10.0);
+        assert_eq!(
+            selector.select(NetId(0), None, Some(site()), short, &opts()).unwrap_err(),
+            select_run(&b, NetId(0), None, Some(site()), short, &opts()).unwrap_err()
+        );
+        let direction = RouteDirection::route(pt(0, mm(10.0)), pt(mm(20.0), mm(10.0)));
+        assert_eq!(
+            selector.select_directed(NetId(0), None, None, single_target, &opts(), Some(direction)),
+            select_run_directed(&b, NetId(0), None, None, single_target, &opts(), Some(direction))
+        );
+        assert_eq!(b, before, "selection must not mutate the board");
+        let mut changed = b.clone();
+        track(&mut changed, 5, 0, pt(0, mm(20.0)), pt(mm(20.0), mm(20.0)));
+        let fresh = RunSelector::new(&changed).select(NetId(0), None, Some(site()), single_target, &opts());
+        assert_ne!(fresh, selector.select(NetId(0), None, Some(site()), single_target, &opts()));
+        assert_eq!(fresh, select_run(&changed, NetId(0), None, Some(site()), single_target, &opts()));
     }
 
     #[test]

@@ -416,16 +416,23 @@ A project imported by an older version keeps the pin's own name: import it again
    the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
    The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
-   `pcb.tuning.suggest {"board": 0}` only reads the board and reports where inter-pair and single-net tuning
-   should go for resolved MatchedLengths group rules (mode `"inter"`; within-pair skew is not included yet).
-   Only nets outside their rule's length or delay tolerance are listed, and a net is a pair only with its
-   partner in the same group. Each suggestion names the `rule`, `pair` and `net`/`partner` names and ids,
-   `current`, `target`, `amount`, and the `track`, `layer`, `range`, `room` and `distance` of the best legal
-   straight run, or a `reason` instead (no room, unresolved target, a pair blocked by its own limit, a pair
-   whose skew equal growth cannot fix, with `shorter_net`/`shorter_net_id` naming the net to tune alone, or a
-   single net whose pair partner is outside the group, whose reason names the pair with no run because one
-   member alone could break the pair's skew and gap and symmetric growth cannot safely be proved).
-   Give `group` or `rule` to report one group rule; nothing is tuned or changed.
+   `pcb.tuning.suggest {"board": 0}` only reads the board and reports where tuning should go; `mode` is
+   `"inter"` (the default: inter-pair and single-net growth for resolved MatchedLengths group rules) or
+   `"intra"` (within-pair skew on the board's authoritative differential pairs). In inter mode only nets
+   outside their rule's length or delay tolerance are listed, and a net is a pair only with its partner in the
+   same group. Each suggestion names the `rule`, `pair` and `net`/`partner` names and ids, `current`, `target`,
+   `amount`, and the `track`, `layer`, `range`, `room` and `distance` of the best legal straight run from one
+   read-only selector, or a `reason` instead (no room, unresolved target, a pair blocked by its own limit, a
+   pair whose skew equal growth cannot fix, with `shorter_net`/`shorter_net_id` naming the net to tune alone,
+   or a single net whose pair partner is outside the group, whose reason names the pair with no run because
+   one member alone could break the pair's skew and gap and symmetric growth cannot safely be proved). Give
+   `group` or `rule` to report one group rule.
+   In intra mode each suggestion is for a pair over its own MatchedLengths limit, reports the lane to lengthen
+   with `net`/`net_id` and `partner`, the deterministic skew site `position`, its `layer`, `target`, `amount`,
+   `track`, `range`, `room` and `distance` after it, or a `reason` when the run has no room or a further
+   alternative is needed; give `pair` to report one pair, otherwise every authoritative pair is reported. An
+   unresolved rule, unknown pair or pair with no non-cancelling site refuses with the fix. Nothing is tuned or
+   changed.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
    along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again

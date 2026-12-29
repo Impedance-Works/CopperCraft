@@ -4,6 +4,7 @@
 mod clear;
 mod fit;
 pub mod group_limits;
+pub mod intra;
 mod lay;
 mod old;
 pub mod pattern;
@@ -13,7 +14,8 @@ mod search;
 mod shape;
 
 pub use fit::tune_fitted;
-pub use runs::{NoRoom, RouteDirection, Run, select_run, select_run_directed};
+pub use intra::{IntraSuggestion, suggest_intra};
+pub use runs::{NoRoom, RouteDirection, Run, RunSelector, select_run, select_run_directed};
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Index, Ob};

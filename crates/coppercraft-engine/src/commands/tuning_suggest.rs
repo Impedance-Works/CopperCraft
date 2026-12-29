@@ -1,14 +1,13 @@
-//! Read-only length tuning suggestions for MatchedLengths group targets: single nets and
-//! inter-pair growth. Intra-pair (skew) suggestions are not part of this command. A pair member
-//! whose partner is outside the rule's group is refused with a reason naming the pair: growing
-//! one member alone can break the pair's skew and gap, and symmetric growth cannot be proved from
-//! a one-member group target.
+//! Read-only length tuning suggestions: inter-pair and single-net MatchedLengths group growth, or
+//! within-pair skew sites on authoritative pairs. A pair member whose partner is outside the
+//! rule's group is refused with a reason naming the pair: growing one member alone can break the
+//! pair's skew and gap, and symmetric growth cannot be proved from a one-member group target.
 
 use super::nettools::{board_ref, layer_label};
 use crate::{Command, Error, params};
 use coppercraft_drc::GroupNet;
 use coppercraft_model::pcb::{Board, NetId};
-use coppercraft_route::{InterBlock, PairLimits, Run, TuneOptions, group_limits, select_run_directed};
+use coppercraft_route::{InterBlock, IntraSuggestion, PairLimits, Run, RunSelector, TuneOptions, group_limits, suggest_intra};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,6 +22,7 @@ struct Args {
     mode: Option<String>,
     group: Option<String>,
     rule: Option<String>,
+    pair: Option<String>,
 }
 
 fn name(b: &Board, net: NetId) -> String {
@@ -61,7 +61,7 @@ fn pair_block(out: &mut Value, b: &Board, pair: &PairLimits) -> bool {
     true
 }
 
-fn single_suggestion(b: &Board, board: usize, rule: &str, entry: &GroupNet, pair: Option<&PairLimits>) -> Option<Value> {
+fn single_suggestion(b: &Board, selector: &RunSelector<'_>, board: usize, rule: &str, entry: &GroupNet, pair: Option<&PairLimits>) -> Option<Value> {
     let net = entry.net;
     let net_name = name(b, net);
     let current = entry.length;
@@ -120,11 +120,11 @@ fn single_suggestion(b: &Board, board: usize, rule: &str, entry: &GroupNet, pair
         ));
         return Some(out);
     }
-    let run = select_run_directed(b, net, None, None, target, &TuneOptions::default(), None);
+    let run = selector.select(net, None, None, target, &TuneOptions::default());
     Some(with_run(out, b, run))
 }
 
-fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits, pos_entry: &GroupNet, neg_entry: &GroupNet) -> Option<Value> {
+fn pair_suggestion(b: &Board, selector: &RunSelector<'_>, board: usize, rule: &str, pair: &PairLimits, pos_entry: &GroupNet, neg_entry: &GroupNet) -> Option<Value> {
     let (pos, neg) = (pair.pair.pos, pair.pair.neg);
     let (pos_len, neg_len) = (pair.pos_length, pair.neg_length);
     let current = pos_len.max(neg_len);
@@ -207,16 +207,94 @@ fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits, pos_e
         return Some(out);
     }
     let target = current + high;
-    let run = select_run_directed(b, pos, Some(neg), None, target, &TuneOptions::default(), None);
+    let run = selector.select(pos, Some(neg), None, target, &TuneOptions::default());
     Some(with_run(out, b, run))
 }
 
-cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report where to add length to meet a MatchedLengths group target, without changing the board. `mode` is \"inter\" (the default; this first version reports inter-pair and single-net growth, not within-pair skew). Each suggestion gives its `rule`, `pair` name and `net`/`partner` names and ids, the `current` length, `target` and `amount` to add, then the `track` id, `layer`, `range` (two points), `room` and `distance` of the best legal straight run from pcb.tuning.suggest's run selector. A run with no room, a rule target that cannot be resolved, a pair over its own limit, or a single net whose pair partner is outside the rule's group comes back with `reason` instead (and `shorter_net`/`shorter_net_id` when an own limit blocks it). A one-member pair suggestion names the pair and adds no run, because growing one member alone could break the pair's skew and gap and symmetric growth cannot safely be proved from that group alone. Only nets and pairs in resolved MatchedLengths group rules are listed; give `group` or `rule` to report one group rule, and `board` to pick a board. Nothing is tuned: use pcb.route.tune_length or pcb.tuning.set with the suggested track and target.", edits: false, effect: Reads,
+fn intra_suggestion(b: &Board, board: usize, pair: &PairLimits, s: IntraSuggestion) -> Value {
+    let partner = if s.net == pair.pair.pos { pair.pair.neg } else { pair.pair.pos };
+    let current = if s.net == pair.pair.pos { pair.pos_length } else { pair.neg_length };
+    json!({
+        "board": board,
+        "kind": "intra",
+        "pair": pair.pair.name,
+        "net": name(b, s.net),
+        "net_id": s.net.0,
+        "partner": name(b, partner),
+        "partner_id": partner.0,
+        "current": current,
+        "position": [s.position.x, s.position.y],
+        "layer": layer_label(b, s.layer),
+        "target": s.target,
+        "amount": s.amount,
+        "track": s.track.map(|t| t.0),
+        "range": s.range.map(|(a, c)| json!([[a.x, a.y], [c.x, c.y]])),
+        "room": s.room,
+        "distance": s.distance,
+        "reason": s.reason,
+    })
+}
+
+fn intra_pair_error(b: &Board, board: usize, pair: &PairLimits, reason: String) -> Value {
+    let net = pair.intra_net.unwrap_or(pair.pair.pos);
+    let partner = if net == pair.pair.pos { pair.pair.neg } else { pair.pair.pos };
+    json!({
+        "board": board,
+        "kind": "intra",
+        "pair": pair.pair.name,
+        "net": name(b, net),
+        "net_id": net.0,
+        "partner": name(b, partner),
+        "partner_id": partner.0,
+        "current": null,
+        "position": null,
+        "layer": null,
+        "target": null,
+        "amount": null,
+        "track": null,
+        "range": null,
+        "room": null,
+        "distance": null,
+        "reason": reason,
+    })
+}
+
+cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report where to add length without changing the board. `mode` is \"inter\" (the default: inter-pair and single-net growth for resolved MatchedLengths group rules) or \"intra\" (within-pair skew on the board's authoritative differential pairs). In inter mode each suggestion gives its `rule`, `pair` and `net`/`partner` names and ids, the `current` length, `target` and `amount` to add, then the `track` id, `layer`, `range` (two points), `room` and `distance` of the best legal straight run from one read-only selector. A run with no room, a rule target that cannot be resolved, a pair over its own limit, or a single net whose pair partner is outside the rule's group comes back with `reason` instead (and `shorter_net`/`shorter_net_id` when an own limit blocks it). Give `group` or `rule` to report one group rule. In intra mode each suggestion for a pair over its own limit gives the lane's `net`/`net_id` and `partner`, the deterministic skew site `position`, its `layer`, the `track`, `range` (two points), `target`, `amount`, `room` and `distance` of the legal run after it, or `reason` when there is no room; give `pair` to report one authoritative pair, otherwise every pair is reported. A pair that cannot be resolved, or has no non-cancelling skew site, refuses with the fix. Only `board` picks the board; nothing is tuned: use pcb.route.tune_length or pcb.tuning.set with the suggested track and target.", edits: false, effect: Reads,
     example: json!({"board": 0, "mode": "inter"}),
     run: |s, v| {
         let a: Args = params("pcb.tuning.suggest", v)?;
-        if let Some(mode) = &a.mode && !mode.trim().eq_ignore_ascii_case("inter") {
-            return Err(Error::Refused(format!("mode \"{mode}\" is not available in pcb.tuning.suggest: give \"inter\" for pairs and single nets in MatchedLengths groups (intra-pair suggestions come later)")));
+        let mode = match a.mode.as_deref().map(str::trim) {
+            None => "inter",
+            Some(m) if m.eq_ignore_ascii_case("inter") => "inter",
+            Some(m) if m.eq_ignore_ascii_case("intra") => "intra",
+            Some(m) => return Err(Error::Refused(format!("mode \"{m}\" is not available in pcb.tuning.suggest: give \"inter\" (the default: pairs and single nets in MatchedLengths groups) or \"intra\" (within-pair skew on a differential pair)"))),
+        };
+        if mode == "intra" {
+            if a.group.is_some() || a.rule.is_some() {
+                return Err(Error::Refused("`group` and `rule` select MatchedLengths group rules for mode \"inter\"; for mode \"intra\" give `pair` or leave it out for every differential pair".into()));
+            }
+            let b = board_ref(s, a.board)?;
+            let limits = group_limits(b);
+            let pairs: Vec<&PairLimits> = match a.pair.as_deref() {
+                Some(want) => match limits.pairs.iter().find(|p| p.pair.name.eq_ignore_ascii_case(want)) {
+                    Some(p) => vec![p],
+                    None => {
+                        let known: Vec<&str> = limits.pairs.iter().map(|p| p.pair.name.as_str()).collect();
+                        let has = if known.is_empty() { "the board has no differential pairs (define one in the Differential Pairs Editor first)".into() } else { format!("the differential pairs are {} (define a pair in the Differential Pairs Editor first)", known.join(", ")) };
+                        return Err(Error::Refused(format!("no pair {want} on board {}: {has}", a.board)));
+                    }
+                },
+                None => limits.pairs.iter().collect(),
+            };
+            let mut suggestions = vec![];
+            for pair in pairs {
+                match suggest_intra(b, pair.pair.pos, pair.pair.neg, &TuneOptions::default()) {
+                    Ok(list) => suggestions.extend(list.into_iter().map(|s| intra_suggestion(b, a.board, pair, s))),
+                    Err(reason) if a.pair.is_some() => return Err(Error::Refused(reason)),
+                    Err(reason) => suggestions.push(intra_pair_error(b, a.board, pair, reason)),
+                }
+            }
+            return Ok(json!({"board": a.board, "mode": "intra", "suggestions": suggestions}));
         }
         let filter = match (a.group.as_deref(), a.rule.as_deref()) {
             (Some(g), Some(r)) if g != r => return Err(Error::Refused(format!("give `group` or `rule`, not two different names (\"{g}\" and \"{r}\")"))),
@@ -224,6 +302,9 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report 
             (None, Some(r)) => Some(r),
             (None, None) => None,
         };
+        if let Some(pair) = a.pair.as_deref() {
+            return Err(Error::Refused(format!("`pair` ({pair}) selects a differential pair for mode \"intra\"; for mode \"inter\" give `group` or `rule`")));
+        }
         let b = board_ref(s, a.board)?;
         let limits = group_limits(b);
         if let Some(want) = filter {
@@ -238,6 +319,7 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report 
                 return Err(Error::Refused(format!("no MatchedLengths group rule {want} on board {}: {has}", a.board)));
             }
         }
+        let selector = RunSelector::new(b);
         let mut suggestions = vec![];
         for group in &limits.inter {
             if let Some(want) = filter && group.rule != want {
@@ -246,7 +328,7 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report 
             let pairs_here: Vec<&PairLimits> = limits.pairs.iter().filter(|p| group.net(p.pair.pos).is_some() && group.net(p.pair.neg).is_some()).collect();
             for pair in &pairs_here {
                 let (Some(pos_entry), Some(neg_entry)) = (group.net(pair.pair.pos), group.net(pair.pair.neg)) else { continue };
-                if let Some(s) = pair_suggestion(b, a.board, &group.rule, pair, pos_entry, neg_entry) {
+                if let Some(s) = pair_suggestion(b, &selector, a.board, &group.rule, pair, pos_entry, neg_entry) {
                     suggestions.push(s);
                 }
             }
@@ -255,7 +337,7 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report 
                     continue;
                 }
                 let pair = limits.pairs.iter().find(|p| p.pair.pos == entry.net || p.pair.neg == entry.net);
-                if let Some(s) = single_suggestion(b, a.board, &group.rule, entry, pair) {
+                if let Some(s) = single_suggestion(b, &selector, a.board, &group.rule, entry, pair) {
                     suggestions.push(s);
                 }
             }

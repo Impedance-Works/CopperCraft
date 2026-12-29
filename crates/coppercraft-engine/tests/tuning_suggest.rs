@@ -1,7 +1,7 @@
-//! pcb.tuning.suggest: read-only inter-pair and single-net length tuning suggestions.
+//! pcb.tuning.suggest: read-only inter-pair, single-net and intra-pair length tuning suggestions.
 
 use coppercraft_engine::Session;
-use coppercraft_model::geom::{mm, pt};
+use coppercraft_model::geom::{Point, mm, pt};
 use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, NetId, Rule, RuleKind, StackKind, StackLayer};
 use coppercraft_model::rules::RuleValues;
 use coppercraft_model::rules::values::MatchedLengths;
@@ -27,9 +27,13 @@ impl Fixture {
     }
 
     fn track_nm(&mut self, net: usize, y: f64, len: i64) -> u64 {
+        self.line(net, pt(0, mm(y)), pt(len, mm(y)), mm(0.2))
+    }
+
+    fn line(&mut self, net: usize, a: Point, b: Point, width: i64) -> u64 {
         let id = self.s.project.new_id();
-        let b = &mut self.s.project.boards[0];
-        b.items.push(Item { id, origin: None, net: Some(NetId(net as u32)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(0, mm(y)), b: pt(len, mm(y)), width: mm(0.2) } }.into());
+        let board = &mut self.s.project.boards[0];
+        board.items.push(Item { id, origin: None, net: Some(NetId(net as u32)), kind: Kind::Track { layer: Layer::Copper(0), a, b, width } }.into());
         self.tracks[net] = id.0;
         id.0
     }
@@ -65,6 +69,26 @@ fn delay_stack(dk: Option<f64>) -> LayerStack {
     let copper = |n, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let core = StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: dk, ply: None, altium: None };
     LayerStack { layers: vec![copper(0, StackKind::Signal), core, copper(1, StackKind::Signal)] }
+}
+
+fn bend_fixture(tolerance: &str) -> (Fixture, Point, Point, u64) {
+    let mut f = Fixture::new(&["D+", "D-"], &[("D", 0, 1)]);
+    let w = mm(0.25) as f64;
+    let gap = mm(0.2) as f64;
+    let d = (w + gap) / 2.0 + 2.0;
+    let t = (22.5_f64).to_radians().tan();
+    let s = d / 2.0_f64.sqrt();
+    let i1 = pt(mm(6.0) - (d * t).round() as i64, mm(0.0) + d.round() as i64);
+    let i2 = pt(mm(10.0) - s.round() as i64, mm(4.0) + s.round() as i64);
+    let o1 = pt(mm(6.0) + (d * t).round() as i64, -(d.round() as i64));
+    let o2 = pt(mm(10.0) + s.round() as i64, mm(4.0) - s.round() as i64);
+    let width = mm(0.25);
+    f.line(0, pt(0, d.round() as i64), i1, width);
+    let track = f.line(0, i1, i2, width);
+    f.line(1, pt(0, -(d.round() as i64)), o1, width);
+    f.line(1, o1, o2, width);
+    f.s.project.boards[0].rules.push(matched("Pair skew", 10, "InDifferentialPair('D')", tolerance, true));
+    (f, i1, i2, track)
 }
 
 fn find<'a>(list: &'a [Value], key: &str, value: &str) -> &'a Value {
@@ -164,8 +188,8 @@ fn group_or_rule_selects_one_group_and_unknown_names_refuse() {
 
     let e = f.s.run("pcb.tuning.suggest", json!({"board": 0, "rule": "Nope"})).unwrap_err().to_string();
     assert!(e.contains("no MatchedLengths group rule Nope") && e.contains("Bus") && e.contains("Side"), "{e}");
-    let e = f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra"})).unwrap_err().to_string();
-    assert!(e.contains("mode \"intra\"") && e.contains("\"inter\""), "{e}");
+    let e = f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "sideways"})).unwrap_err().to_string();
+    assert!(e.contains("mode \"sideways\"") && e.contains("\"inter\"") && e.contains("\"intra\""), "{e}");
 }
 
 #[test]
@@ -486,6 +510,81 @@ fn a_positive_violation_too_small_to_fit_reports_a_reason_not_room() {
     assert_eq!(s["amount"], json!(500));
     assert!(s["reason"].is_string(), "{s}");
     assert!(s["track"].is_null() && s["layer"].is_null() && s["range"].is_null() && s["room"].is_null() && s["distance"].is_null(), "{s}");
+}
+
+#[test]
+fn intra_mode_reports_the_45_degree_site_and_bounded_run() {
+    let (mut f, i1, i2, track) = bend_fixture("0.05mm");
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra"})).unwrap();
+    assert_eq!(r["board"], json!(0));
+    assert_eq!(r["mode"], json!("intra"));
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let s = &list[0];
+    assert_eq!(s["kind"], json!("intra"));
+    assert_eq!(s["pair"], json!("D"));
+    assert_eq!(s["net"], json!("D+"));
+    assert_eq!(s["net_id"], json!(0));
+    assert_eq!(s["partner"], json!("D-"));
+    assert_eq!(s["partner_id"], json!(1));
+    assert_eq!(s["position"], json!([i1.x, i1.y]));
+    assert_eq!(s["layer"], json!("Top Layer"));
+    assert_eq!(s["track"], json!(track));
+    assert_eq!(s["range"], json!([[i1.x, i1.y], [i2.x, i2.y]]));
+    let amount = s["amount"].as_i64().unwrap();
+    assert!(amount > 0, "{s}");
+    assert_eq!(s["target"].as_i64().unwrap(), s["current"].as_i64().unwrap() + amount);
+    assert!(s["room"].as_i64().unwrap() >= amount, "{s}");
+    assert_eq!(s["distance"], json!(0));
+    assert!(s["reason"].is_null(), "{s}");
+}
+
+#[test]
+fn intra_mode_unknown_pair_and_board_refuse_with_the_names() {
+    let mut f = Fixture::new(&["D+", "D-", "CLK_P", "CLK_N"], &[("D", 0, 1), ("CLK", 2, 3)]);
+    let before = f.s.project.clone();
+    let e = f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra", "pair": "NOPE"})).unwrap_err().to_string();
+    assert!(e.contains("no pair NOPE") && e.contains("D") && e.contains("CLK") && e.contains("Differential Pairs Editor"), "{e}");
+    let e = f.s.run("pcb.tuning.suggest", json!({"board": 3, "mode": "intra"})).unwrap_err().to_string();
+    assert!(e.contains("no board 3") && e.contains("1"), "{e}");
+    assert_eq!(f.s.project, before);
+}
+
+#[test]
+fn intra_mode_never_changes_the_project_or_session() {
+    let (mut f, ..) = bend_fixture("0.05mm");
+    let before = f.s.project.clone();
+    let state = (f.s.dirty, f.s.edits, f.s.undo.len(), f.s.redo.len(), f.s.selection.clone());
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra", "pair": "D"})).unwrap();
+    assert_eq!(f.s.project, before);
+    assert_eq!((f.s.dirty, f.s.edits, f.s.undo.len(), f.s.redo.len(), f.s.selection.clone()), state);
+    assert_eq!(r, f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra", "pair": "D"})).unwrap(), "deterministic");
+}
+
+#[test]
+fn intra_mode_opposite_bends_cancel_without_suggestions() {
+    let mut f = Fixture::new(&["D+", "D-"], &[("D", 0, 1)]);
+    let w = mm(0.25) as f64;
+    let gap = mm(0.2) as f64;
+    let d = (w + gap) / 2.0 + 2.0;
+    let t = (22.5_f64).to_radians().tan();
+    let dt = (d * t).round() as i64;
+    let dr = d.round() as i64;
+    let width = mm(0.25);
+    let left = [pt(0, dr), pt(mm(4.0) - dt, dr), pt(mm(6.0) - dt, mm(2.0) + dr), pt(mm(10.0), mm(2.0) + dr)];
+    let right = [pt(0, -dr), pt(mm(4.0) + dt, -dr), pt(mm(6.0) + dt, mm(2.0) - dr), pt(mm(10.0), mm(2.0) - dr)];
+    for seg in left.windows(2) {
+        f.line(0, seg[0], seg[1], width);
+    }
+    for seg in right.windows(2) {
+        f.line(1, seg[0], seg[1], width);
+    }
+    f.s.project.boards[0].rules.push(matched("Pair skew", 10, "InDifferentialPair('D')", "0.01mm", true));
+    let before = f.s.project.clone();
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra"})).unwrap();
+    assert_eq!(r["mode"], json!("intra"));
+    assert_eq!(r["suggestions"], json!([]), "{r}");
+    assert_eq!(f.s.project, before);
 }
 
 #[test]
