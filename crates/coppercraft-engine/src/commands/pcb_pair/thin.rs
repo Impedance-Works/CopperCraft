@@ -52,7 +52,7 @@ fn side_by_side(a: &Piece, b: &Piece, reach: f64) -> bool {
     let d = a.ends[1] - a.ends[0];
     let e = b.ends[1] - b.ends[0];
     let dist = segment_distance(a.ends[0], a.ends[1], b.ends[0], b.ends[1]);
-    dist <= reach && (d.x == 0 && d.y == 0 || overlap(a, b, d) > 0.0) && (e.x == 0 && e.y == 0 || overlap(a, b, e) > 0.0)
+    dist <= reach && ((d.x == 0 && d.y == 0) || overlap(a, b, d) > 0.0) && ((e.x == 0 && e.y == 0) || overlap(a, b, e) > 0.0)
 }
 
 /// The ends of the chain of one side in a stretch: the points that occur once.
