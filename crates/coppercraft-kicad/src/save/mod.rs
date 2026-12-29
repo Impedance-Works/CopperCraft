@@ -32,6 +32,7 @@ use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+pub use keep::{pack, unpack};
 pub use over::{Over, save_over};
 
 /// What a test does to a text.
