@@ -1,6 +1,7 @@
 //! A new KiCad export (not a save into the originals) writes the project, and the settings KiCad
 //! has no place for travel in the `.ccset` sidecar so a reimport has the board's impedance profiles.
 
+use coppercraft_kicad::save::Extra;
 use serde_json::json;
 
 #[test]
@@ -166,6 +167,139 @@ fn re_export_keeps_unknown_entries_when_profiles_are_emptied() {
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert!(back.project.boards[0].impedance.is_empty(), "cleared profiles came back on reimport: {imported}");
     assert!(imported["warnings"].to_string().contains("matches nothing"), "the unmatched id was not reported: {imported}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn export_warns_about_an_unsaved_rule_and_keeps_the_invalid_and_unknown_settings() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    std::fs::create_dir_all(&out).unwrap();
+    let set = out.join("Demo.ccset");
+    let old = json!([{"at": 0, "rule": ["bad"], "future": {"keep": true}}]);
+    let mut sidecar = Extra::default();
+    sidecar.set("board", "Demo.kicad_pcb", "rules", old.clone());
+    sidecar.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!({"keep": true}));
+    let before = sidecar.text().unwrap();
+    std::fs::write(&set, &before).unwrap();
+
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("rules.set", json!({"board": 0, "name": "Tall", "kind": "Height", "values": {"MAXHEIGHT": "5mm"}})).unwrap();
+    let unsaved = |r: &serde_json::Value| -> Vec<String> {
+        r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("Tall") && w.contains("not saved")).map(str::to_string).collect()
+    };
+
+    let preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
+    let said = unsaved(&preview);
+    assert_eq!(said.len(), 1, "the preview did not warn once about the unsaved rule: {preview}");
+    assert!(said[0].contains("Demo.kicad_pcb") && said[0].contains(".ccset") && said[0].contains("cannot be read"), "{}", said[0]);
+    let all: Vec<&str> = preview["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+    assert!(!all.iter().any(|w| w.contains("Tall") && w.contains("is kept in the .ccset file")), "the unsaved rule was also reported as kept: {preview}");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), before, "the preview changed the sidecar");
+    let names: Vec<String> = std::fs::read_dir(&out).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["Demo.ccset".to_string()], "the preview wrote files: {names:?}");
+
+    let made = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    let said = unsaved(&made);
+    assert_eq!(said.len(), 1, "the export did not warn once about the unsaved rule: {made}");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), before, "the export changed the invalid rules or the unknown settings");
+    let kept = Extra::read(&set).unwrap();
+    assert_eq!(kept.get("board", "Demo.kicad_pcb", "rules"), Some(&old));
+    assert_eq!(kept.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+    let sidecar = made["list"].as_array().unwrap().iter().find(|f| f["name"] == "Demo.ccset").unwrap_or_else(|| panic!("the kept sidecar is missing from the export manifest: {made}"));
+    assert_eq!(sidecar["replaces"], json!(true), "{made}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_setting_named_not_saved_is_not_reported_as_a_failure() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-not-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "not saved", "target": 50})).unwrap();
+    s.run("rules.set", json!({"board": 0, "name": "not saved", "kind": "Height", "values": {"MAXHEIGHT": "5mm"}})).unwrap();
+    let made = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    let warnings: Vec<&str> = made["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+    assert!(!warnings.iter().any(|w| w.contains("not saved") || w.contains(".ccset")), "a setting named `not saved` was reported as a failure: {warnings:?}");
+    let sidecar = Extra::read(&out.join("Demo.ccset")).unwrap();
+    assert!(sidecar.get("board", "Demo.kicad_pcb", "impedance").is_some(), "the profile was not saved in the sidecar");
+    assert!(sidecar.get("board", "Demo.kicad_pcb", "rules").is_some(), "the rule was not saved in the sidecar");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn sidecar_warnings_name_each_board_once_and_match_between_preview_and_write() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-boards-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    std::fs::create_dir_all(&out).unwrap();
+    let old = json!([{"at": 0, "rule": ["bad"], "future": {"keep": true}}]);
+    for (name, file) in [("Demo.ccset", "Demo.kicad_pcb"), ("Demo_Second.ccset", "Demo_Second.kicad_pcb")] {
+        let mut sidecar = Extra::default();
+        sidecar.set("board", file, "rules", old.clone());
+        std::fs::write(out.join(name), sidecar.text().unwrap()).unwrap();
+    }
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("rules.set", json!({"board": 0, "name": "TallA", "kind": "Height", "values": {"MAXHEIGHT": "5mm"}})).unwrap();
+    s.run("pcb.board.add", json!({"name": "Second"})).unwrap();
+    s.run("rules.set", json!({"board": 1, "name": "TallB", "kind": "Height", "values": {"MAXHEIGHT": "5mm"}})).unwrap();
+    let unsaved = |r: &serde_json::Value| -> Vec<String> {
+        let mut said: Vec<String> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains(".ccset") && w.contains("not saved")).map(str::to_string).collect();
+        said.sort();
+        said
+    };
+    let preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
+    let said = unsaved(&preview);
+    assert_eq!(said.len(), 2, "the preview did not warn once for each board's unsaved rule: {preview}");
+    assert!(said.iter().any(|w| w.contains("Demo.kicad_pcb") && w.contains("TallA")), "{said:?}");
+    assert!(said.iter().any(|w| w.contains("Demo_Second.kicad_pcb") && w.contains("TallB")), "{said:?}");
+    let made = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    assert_eq!(unsaved(&made), said, "preview and write warnings differ: {made}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn offline_export_does_not_read_the_source_and_keeps_an_unused_rule_dormant() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("rules.set", json!({"board": 0, "name": "Tall", "kind": "Height", "values": {"MAXHEIGHT": "5mm"}})).unwrap();
+    let mut sidecar = Extra::default();
+    sidecar.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!({"keep": true}));
+    sidecar.take(&s.project.boards[0], "Demo.kicad_pcb");
+    let mut rules = sidecar.get("board", "Demo.kicad_pcb", "rules").unwrap().clone();
+    rules.as_array_mut().unwrap()[0].as_object_mut().unwrap().insert("future".into(), json!({"keep": true}));
+    sidecar.set("board", "Demo.kicad_pcb", "rules", rules);
+    let text = sidecar.text().unwrap();
+    std::fs::write(out.join("Demo.ccset"), &text).unwrap();
+    s.project.boards[0].rules.retain(|r| r.name() != "Tall");
+    s.project.kicad = Some(coppercraft_model::KicadLink { path: root.join("missing.kicad_pro"), ..Default::default() });
+
+    let made = coppercraft_kicad::write_project(&s.project, &out, "Demo").unwrap();
+    assert!(made.warnings.iter().any(|w| w.contains("Tall") && w.contains("kept") && w.contains("dormant") && w.contains("could not be checked")), "{:?}", made.warnings);
+    let kept = Extra::read(out.join("Demo.ccset")).unwrap();
+    let stored = kept.get("board", "Demo.kicad_pcb", "rules").unwrap();
+    assert_eq!(stored.as_array().unwrap()[0].get("dormant"), Some(&json!(true)), "{stored}");
+    assert_eq!(stored.as_array().unwrap()[0].get("future"), Some(&json!({"keep": true})), "{stored}");
+    assert_eq!(kept.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+    let first = std::fs::read(out.join("Demo.ccset")).unwrap();
+    let made_again = coppercraft_kicad::write_project(&s.project, &out, "Demo").unwrap();
+    assert!(made_again.warnings.iter().any(|w| w.contains("Tall") && w.contains("dormant")), "{:?}", made_again.warnings);
+    assert_eq!(std::fs::read(out.join("Demo.ccset")).unwrap(), first, "a second export changes the dormant .ccset");
+
+    let mut back = coppercraft_engine::session();
+    let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
+    assert!(imported["warnings"].to_string().contains("dormant"), "{imported}");
+    assert!(back.project.boards[0].rules.iter().all(|r| r.name() != "Tall"), "the dormant sidecar rule became active: {imported}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

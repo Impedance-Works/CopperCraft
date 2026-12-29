@@ -37,7 +37,7 @@ use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub use extra::{Entry, Extra, native_rules, settings_of};
+pub use extra::{Entry, Extra, Taken, native_rules, settings_of};
 pub use keep::{pack, unpack};
 pub use over::{Over, save_over};
 pub use told::{Group, Unwritten, grouped};

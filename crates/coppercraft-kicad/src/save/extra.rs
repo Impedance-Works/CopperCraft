@@ -30,6 +30,16 @@ pub fn native_rules(source: &Path) -> Result<Vec<Vec<Rule>>, String> {
     Ok(imported.project.boards.into_iter().map(|b| b.rules).collect())
 }
 
+/// What taking a board's settings did: descriptions of the settings kept, and warnings for rules
+/// that failed, were invalid, or conflict.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Taken {
+    /// One line for each setting taken or kept in the sidecar.
+    pub held: Vec<String>,
+    /// One warning for each rule that failed, was invalid, or conflicts, once each.
+    pub warnings: Vec<String>,
+}
+
 /// One setting of the design that the KiCad files cannot hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -124,10 +134,28 @@ impl Extra {
         self.entries.get(&(file.to_string(), on.to_string(), what.to_string())).map(|e| &e.value)
     }
 
+    /// Whether taking `board` as `file` needs the rules the KiCad files held before the `.ccset`
+    /// was put back, to tell a conflicting rule from one that is used and was edited here.
+    pub fn baseline_needed(&self, board: &Board, file: &str) -> bool {
+        let key = (file.to_string(), ON_BOARD.to_string(), RULES.to_string());
+        let Some(entry) = self.entries.get(&key) else { return false };
+        let Ok(stored) = stored_items(&entry.value) else { return false };
+        stored.iter().filter(|item| !item.dormant()).any(|item| {
+            let matches: Vec<usize> = board.rules.iter().enumerate().filter(|(_, r)| same_rule(r, &item.rule)).map(|(i, _)| i).collect();
+            matches.is_empty() || !matches.iter().any(|&i| board.rules[i] == item.rule)
+        })
+    }
+
     /// Take the settings of `board`, which is saved as `file`, that the KiCad files cannot hold:
     /// its impedance profiles and the rules newly authored here that KiCad cannot express. Returns
     /// what went in. Other entries stay as they are.
     pub fn take(&mut self, board: &Board, file: &str) -> Vec<String> {
+        self.take_lines(board, file, None)
+    }
+
+    /// Take the settings of `board` as [`Extra::take`] does, keeping the descriptions of settings
+    /// from the warnings for rules that failed, were invalid, or conflict.
+    pub fn take_outcome(&mut self, board: &Board, file: &str) -> Taken {
         self.take_against(board, file, None)
     }
 
@@ -135,11 +163,23 @@ impl Extra {
     /// `.ccset` rules were put back into it. A `.ccset` rule of the same name as a native rule
     /// with another definition was never used; deleting the native rule must not take it away.
     pub fn take_with_native(&mut self, board: &Board, file: &str, native: &[Rule]) -> Vec<String> {
+        self.take_lines(board, file, Some(native))
+    }
+
+    /// [`Extra::take_outcome`], with the rules each board of the KiCad project held before the
+    /// `.ccset` rules were put back into it.
+    pub fn take_with_native_outcome(&mut self, board: &Board, file: &str, native: &[Rule]) -> Taken {
         self.take_against(board, file, Some(native))
     }
 
-    fn take_against(&mut self, board: &Board, file: &str, native: Option<&[Rule]>) -> Vec<String> {
+    fn take_lines(&mut self, board: &Board, file: &str, native: Option<&[Rule]>) -> Vec<String> {
+        let taken = self.take_against(board, file, native);
+        taken.held.into_iter().chain(taken.warnings).collect()
+    }
+
+    fn take_against(&mut self, board: &Board, file: &str, native: Option<&[Rule]>) -> Taken {
         let mut held = vec![];
+        let mut warnings = vec![];
         if board.impedance.is_empty() {
             let key = (file.to_string(), ON_BOARD.to_string(), IMPEDANCE.to_string());
             // One that could not be read is not one that was taken away here.
@@ -160,7 +200,7 @@ impl Extra {
                 Err(()) => {
                     for (_, r) in &rules {
                         let name = rule_name(r);
-                        held.push(format!("{file}: rule {name} ({}) was not saved in the .ccset file: the rules already there cannot be read, so they are left as they are", r.kind()));
+                        say_once(&mut warnings, format!("{file}: rule {name} ({}) was not saved in the .ccset file: the rules already there cannot be read, so they are left as they are", r.kind()));
                     }
                     None
                 }
@@ -179,13 +219,24 @@ impl Extra {
                 let native_conflict = native.is_some_and(|was| was.iter().any(|r| same_rule(r, &entry.rule) && *r != entry.rule));
                 let origin = self.origins.borrow().get(&(file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule_key(&entry.rule))).copied();
                 if matches.is_empty() {
-                    if origin == Some(Origin::Native) || native_conflict {
-                        // The native rule this unused entry conflicted with was deleted here. Its
-                        // .ccset definition was never put into the board, so keep it.
-                        let name = rule_name(&entry.rule);
-                        held.push(format!("{file}: rule {name} ({}) is kept in the .ccset file: the KiCad rule of that name was deleted here, and its .ccset definition was not put into the board", entry.rule.kind()));
-                        kept.push((entry.at, entry.item()));
+                    let dormant = entry.dormant();
+                    let name = rule_name(&entry.rule);
+                    if dormant || origin == Some(Origin::Native) || native_conflict || (native.is_none() && origin.is_none()) {
+                        // Keep the .ccset entry as it was, or make it dormant, so that deleting a
+                        // native rule cannot put its old conflicting definition into the board.
+                        let value = if dormant { entry.item() } else { entry.dormant_item() };
+                        kept.push((entry.at, value));
                         origins_after.push((rule_key(&entry.rule), Origin::Native));
+                        if !dormant {
+                            edited = true;
+                        }
+                        if dormant {
+                            say_once(&mut warnings, format!("{file}: rule {name} ({}) is kept dormant in the .ccset file and is not put back into the board; add it again where it is wanted, or remove it from the .ccset file", entry.rule.kind()));
+                        } else if native.is_none() && origin.is_none() && !native_conflict {
+                            say_once(&mut warnings, format!("{file}: rule {name} ({}) is kept dormant in the .ccset file: the KiCad files could not be checked to tell whether it is still used", entry.rule.kind()));
+                        } else {
+                            say_once(&mut warnings, format!("{file}: rule {name} ({}) is kept dormant in the .ccset file: the KiCad rule of that name was deleted here, and its .ccset definition was not put into the board", entry.rule.kind()));
+                        }
                         continue;
                     }
                     // A rule that is no longer in the board was taken away here.
@@ -199,8 +250,19 @@ impl Extra {
                         dropped = true;
                         continue;
                     }
-                    kept.push((entry.at, entry.item()));
+                    let value = if entry.dormant() { entry.item_without_dormant() } else { entry.item() };
+                    if entry.dormant() {
+                        edited = true;
+                    }
+                    kept.push((entry.at, value));
                     origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
+                    continue;
+                }
+                if entry.dormant() {
+                    // It stays dormant while the KiCad files have another definition of its name.
+                    conflicts.extend(matches.iter().map(|&i| (i, entry.rule.clone())));
+                    kept.push((entry.at, entry.item()));
+                    origins_after.push((rule_key(&entry.rule), Origin::Native));
                     continue;
                 }
                 let local = match origin {
@@ -222,7 +284,7 @@ impl Extra {
                             }
                             None => {
                                 let name = rule_name(&entry.rule);
-                                held.push(format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", entry.rule.kind()));
+                                say_once(&mut warnings, format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", entry.rule.kind()));
                                 kept.push((entry.at, entry.item()));
                                 origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
                             }
@@ -251,7 +313,7 @@ impl Extra {
                     }
                     Err(_) => {
                         let name = rule_name(rule);
-                        held.push(format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", rule.kind()));
+                        say_once(&mut warnings, format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", rule.kind()));
                     }
                 }
             }
@@ -265,9 +327,7 @@ impl Extra {
             for (_, stored_rule) in &conflicts {
                 let name = rule_name(stored_rule);
                 let line = format!("{file}: rule {name} ({}) is also in the KiCad files with another definition; the KiCad one is kept and the one in the .ccset file stays as it is", stored_rule.kind());
-                if !held.contains(&line) {
-                    held.push(line);
-                }
+                say_once(&mut warnings, line);
             }
             if kept.is_empty() {
                 if prior.is_some() {
@@ -283,7 +343,7 @@ impl Extra {
                 origins.insert((file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule), origin);
             }
         }
-        held
+        Taken { held, warnings }
     }
 
     /// Put the settings back into `board`, which was read from `file`. Returns one line for each
@@ -292,19 +352,34 @@ impl Extra {
         let mut unused = vec![];
         for e in self.entries.values() {
             if e.file == file && e.on == ON_BOARD && e.what == RULES {
-                let rules = match stored_rules(&e.value) {
+                let rules = match stored_items(&e.value) {
                     Ok(rules) => rules,
                     Err(()) => {
                         unused.push(format!("the setting `{}` of {} on {} cannot be read; it is kept in the file", e.what, e.file, e.on));
                         continue;
                     }
                 };
-                for (at, rule) in rules {
+                for item in rules {
+                    let (at, rule) = (item.at, item.rule);
+                    let name = if rule.name().is_empty() { rule.kind().to_string() } else { rule.name().to_string() };
                     let origin = (e.file.clone(), e.on.clone(), e.what.clone(), rule_key(&rule));
+                    if item.dormant() {
+                        if let Some(i) = board.rules.iter().position(|r| same_rule(r, &rule)) {
+                            if board.rules[i] != rule {
+                                self.origins.borrow_mut().insert(origin, Origin::Native);
+                                unused.push(format!("the rule {name} of {} on {} is also in the KiCad files with another definition; the KiCad one is kept and the one in the .ccset file is not put back", e.file, e.on));
+                            } else {
+                                self.origins.borrow_mut().insert(origin, Origin::Sidecar);
+                            }
+                        } else {
+                            self.origins.borrow_mut().insert(origin, Origin::Native);
+                            unused.push(format!("the rule {name} of {} on {} is dormant in the .ccset file and is not put back into the board; add it again where it is wanted, or remove it from the .ccset file", e.file, e.on));
+                        }
+                        continue;
+                    }
                     if let Some(i) = board.rules.iter().position(|r| same_rule(r, &rule)) {
                         if board.rules[i] != rule {
                             self.origins.borrow_mut().insert(origin, Origin::Native);
-                            let name = if rule.name().is_empty() { rule.kind().to_string() } else { rule.name().to_string() };
                             unused.push(format!("the rule {name} of {} on {} is also in the KiCad files with another definition; the KiCad one is kept and the one in the .ccset file is not put back", e.file, e.on));
                         } else {
                             self.origins.borrow_mut().insert(origin, Origin::Sidecar);
@@ -341,6 +416,13 @@ impl Extra {
 const ON_BOARD: &str = "board";
 const IMPEDANCE: &str = "impedance";
 const RULES: &str = "rules";
+const DORMANT: &str = "dormant";
+
+fn say_once(lines: &mut Vec<String>, line: String) {
+    if !lines.contains(&line) {
+        lines.push(line);
+    }
+}
 
 /// The rules of `board` that KiCad cannot express and that were not just a new board's defaults.
 fn unsupported(board: &Board) -> Vec<(usize, Rule)> {
@@ -408,6 +490,37 @@ impl StoredItem {
         }
     }
 
+    /// Whether the item is kept beside the KiCad files without being put back into the board.
+    fn dormant(&self) -> bool {
+        matches!(&self.shape, Shape::Item(item) if item.get(DORMANT).and_then(Value::as_bool) == Some(true))
+    }
+
+    fn dormant_item(&self) -> Value {
+        match &self.shape {
+            Shape::Plain(rule) => serde_json::json!({"at": self.at, "rule": rule, DORMANT: true}),
+            Shape::Item(item) => {
+                let mut item = item.clone();
+                if let Some(map) = item.as_object_mut() {
+                    map.insert(DORMANT.into(), Value::Bool(true));
+                }
+                item
+            }
+        }
+    }
+
+    fn item_without_dormant(&self) -> Value {
+        match &self.shape {
+            Shape::Plain(rule) => serde_json::json!({"at": self.at, "rule": rule}),
+            Shape::Item(item) => {
+                let mut item = item.clone();
+                if let Some(map) = item.as_object_mut() {
+                    map.remove(DORMANT);
+                }
+                item
+            }
+        }
+    }
+
     /// This item with another rule, keeping any keys this version does not know.
     fn with_rule(&self, at: usize, rule: &Rule) -> Option<Value> {
         let rule = serde_json::to_value(rule).ok()?;
@@ -438,11 +551,6 @@ fn stored_items(v: &Value) -> Result<Vec<StoredItem>, ()> {
         out.push(StoredItem { at, rule, shape: Shape::Item(item.clone()) });
     }
     Ok(out)
-}
-
-/// The rules an entry holds, or why it cannot be read.
-fn stored_rules(v: &Value) -> Result<Vec<(usize, Rule)>, ()> {
-    Ok(stored_items(v)?.into_iter().map(|s| (s.at, s.rule)).collect())
 }
 
 /// A rule's name for a message: its own, or its kind when it has none.
@@ -821,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_conflicting_native_rule_keeps_the_unused_sidecar_rule() {
+    fn deleting_a_conflicting_native_rule_keeps_the_unused_sidecar_rule_dormant() {
         let d = dir("conflict-delete");
         let on_disk = d.0.join("Demo.ccset");
         let file = "Demo.kicad_pcb";
@@ -844,30 +952,59 @@ mod tests {
         assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&native));
 
         q.rules.clear();
-        let held = e.take(&q, file);
-        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
-        assert_eq!(e.get("board", file, "rules"), Some(&old), "the unused sidecar rule was dropped");
+        let taken = e.take_outcome(&q, file);
+        assert!(taken.warnings.iter().any(|h| h.contains("Tall") && h.contains("kept") && h.contains("dormant")), "{taken:?}");
+        let stored = e.get("board", file, "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1);
+        let item = &stored[0];
+        assert_eq!(item.get("dormant"), Some(&json!(true)), "{item}");
+        assert_eq!(item.get("future"), Some(&json!({"keep": true})), "{item}");
+        assert_eq!(item.pointer("/rule/name"), old.pointer("/rule/name"), "the unused rule changed: {item}");
         assert_eq!(e.get("gone-uuid", file, "mystery"), Some(&json!({"keep": true})));
 
         let mut fresh = Extra::read(&on_disk).unwrap();
-        let held = fresh.take_with_native(&q, file, &[native]);
-        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
-        assert_eq!(fresh.get("board", file, "rules"), Some(&old), "a fresh read lost the provenance");
+        let taken = fresh.take_with_native_outcome(&q, file, &[native]);
+        assert!(taken.warnings.iter().any(|h| h.contains("Tall") && h.contains("kept") && h.contains("dormant")), "{taken:?}");
+        let dormant = fresh.get("board", file, "rules").unwrap().clone();
+        assert_eq!(dormant.as_array().unwrap()[0].get("dormant"), Some(&json!(true)), "{dormant}");
+        assert!(dormant.to_string().contains("\"future\""), "{dormant}");
         assert_eq!(fresh.get("gone-uuid", file, "mystery"), Some(&json!({"keep": true})));
         save(&fresh, &on_disk);
         let first = std::fs::read_to_string(&on_disk).unwrap();
-        assert!(first.contains("\"future\"") && first.contains("\"mystery\""), "{first}");
+        assert!(first.contains("\"future\"") && first.contains("\"mystery\"") && first.contains("\"dormant\":true"), "{first}");
+        save(&fresh, &on_disk);
+        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), first, "saving again changes the .ccset");
 
         let mut reopened = Extra::read(&on_disk).unwrap();
         let mut r = Board::new(Id(3), "Main");
         let warned = reopened.put_into(&mut r, file);
-        assert!(warned.iter().all(|w| !w.contains("Tall")), "the kept rule should come back without a conflict: {warned:?}");
-        assert_eq!(r.rules.iter().find(|r| r.name() == "Tall"), Some(&unsupported()));
+        assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("dormant") && w.contains("not put back")), "{warned:?}");
+        assert!(r.rules.iter().all(|r| r.name() != "Tall"), "the dormant rule became active silently: {:?}", r.rules);
         let held = reopened.take_with_native(&r, file, &[]);
-        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
-        assert_eq!(reopened.get("board", file, "rules"), Some(&old), "the unknown keys of the rule item changed");
+        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept") && h.contains("dormant")), "{held:?}");
+        assert_eq!(reopened.get("board", file, "rules"), Some(&dormant), "the dormant item or its unknown keys changed");
         save(&reopened, &on_disk);
         assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), first, "saving again changes the .ccset");
+    }
+
+    #[test]
+    fn unknown_baseline_keeps_an_unused_rule_dormant_and_warns() {
+        let d = dir("unknown-baseline");
+        let on_disk = d.0.join("Demo.ccset");
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.take(&b, file);
+        save(&e, &on_disk);
+        let mut fresh = Extra::read(&on_disk).unwrap();
+        let mut q = Board::new(Id(2), "Main");
+        q.rules.clear();
+        let taken = fresh.take_outcome(&q, file);
+        assert!(taken.warnings.iter().any(|w| w.contains("Tall") && w.contains("dormant") && w.contains("could not be checked")), "{taken:?}");
+        let stored = fresh.get("board", file, "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored[0].get("dormant"), Some(&json!(true)), "{stored:?}");
+        assert!(!fresh.baseline_needed(&q, file), "a dormant rule no longer needs the KiCad baseline");
     }
 
     #[test]
@@ -955,6 +1092,36 @@ mod tests {
         let warned = reopened.put_into(&mut q, "Demo.kicad_pcb");
         assert!(warned.iter().any(|w| w.contains("`rules`") && w.contains("cannot be read")), "{warned:?}");
         assert!(warned.iter().any(|w| w.contains("mystery") && w.contains("matches nothing")), "{warned:?}");
+    }
+
+    #[test]
+    fn a_setting_named_not_saved_is_not_a_warning() {
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.impedance = profiles();
+        b.impedance[0].name = "not saved".into();
+        let mut r = Rule::new(RuleKind::Height, "not saved", 1);
+        r.set("MAXHEIGHT", "5mm");
+        b.rules.push(r);
+        let mut e = Extra::default();
+        let taken = e.take_outcome(&b, file);
+        assert!(taken.warnings.is_empty(), "{:?}", taken.warnings);
+        assert!(taken.held.iter().any(|l| l.contains("impedance profiles not saved")), "{:?}", taken.held);
+        assert!(taken.held.iter().any(|l| l.contains("rule not saved") && l.contains("kept")), "{:?}", taken.held);
+    }
+
+    #[test]
+    fn unreadable_rules_report_a_new_rule_once() {
+        let file = "Demo.kicad_pcb";
+        let old = json!([{"at": 0, "rule": ["bad"], "future": {"keep": true}}]);
+        let mut e = Extra::default();
+        e.set("board", file, "rules", old);
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let taken = e.take_outcome(&b, file);
+        assert_eq!(taken.warnings.len(), 1, "{:?}", taken.warnings);
+        assert!(taken.warnings[0].contains("Tall") && taken.warnings[0].contains("not saved"), "{:?}", taken.warnings);
+        assert!(taken.held.is_empty(), "{:?}", taken.held);
     }
 
     #[test]

@@ -289,9 +289,6 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let nick = stem.clone();
     let fp_nick = stem.clone();
     let board_stems = board_stems(project, &stem);
-    // A rule of the KiCad files with another definition under the same name was never put back
-    // from the .ccset, so deleting it here must keep the .ccset rule.
-    let native = project.kicad.as_ref().and_then(|link| save::native_rules(&link.path).ok()).unwrap_or_default();
     // Read every sidecar before the first write, so a link or a file this version cannot read
     // leaves the folder as it was.
     let settings: Vec<(PathBuf, save::Extra)> = board_stems.iter().map(|s| {
@@ -393,9 +390,10 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     board_rules(project, dir, &board_stems, &kicad_names, &mut files)?;
 
     // What KiCad has no place for, such as a board's impedance profiles, goes in a `.ccset` beside each board's project.
-    for ((bi, b), (p, mut extra)) in project.boards.iter().enumerate().zip(settings) {
-        let was = native.get(bi).map(Vec::as_slice).unwrap_or(&[]);
-        let _ = extra.take_with_native(b, &format!("{}.kicad_pcb", board_stems[bi]), was);
+    for ((b, stem), (p, mut extra)) in project.boards.iter().zip(&board_stems).zip(settings) {
+        let taken = extra.take_outcome(b, &format!("{stem}.kicad_pcb"));
+        files.warnings.extend(extra.warnings.iter().cloned());
+        files.warnings.extend(taken.warnings);
         match extra.text() {
             Some(text) => {
                 write(&p, &text)?;

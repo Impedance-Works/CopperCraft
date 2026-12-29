@@ -36,19 +36,31 @@ fn target(s: &Session, link: &KicadLink, given: Option<PathBuf>) -> Result<PathB
     Ok(path)
 }
 
-/// What goes into the settings file beside `source`, and the lines that say what that is.
-fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<String>, Vec<String>)> {
+/// What goes into the settings file beside `source`, the lines that say what was kept, and the
+/// warnings for rules that failed, were invalid, or conflict.
+fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<String>, Vec<String>, Vec<String>)> {
     let path = settings_of(source);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if settings_print(&path) != link.settings {
         return Err(Error::Refused(format!("nothing was written: {name} was changed since it was read, so the save would lose what is new in it; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)")));
     }
     let mut extra = Extra::read(&path).map_err(Error::Refused)?;
+    let mut warnings = extra.warnings.clone();
     let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let native = native_rules(source).map_err(|e| Error::Refused(format!("nothing was written: the KiCad files could not be read to keep unused settings in {name} ({e}); import the project again (project.import_kicad) and save")))?;
-    let native = native.first().map(Vec::as_slice).unwrap_or(&[]);
-    let held = s.project.boards.first().map_or_else(Vec::new, |b| extra.take_with_native(b, &board, native));
-    Ok((name, extra.text(), held))
+    let (held, more) = if let Some(b) = s.project.boards.first() {
+        let taken = if extra.baseline_needed(b, &board) {
+            let native = native_rules(source).map_err(|e| Error::Refused(format!("nothing was written: the KiCad files could not be read to keep unused settings in {name} ({e}); import the project again (project.import_kicad) and save")))?;
+            let native = native.first().map(Vec::as_slice).unwrap_or(&[]);
+            extra.take_with_native_outcome(b, &board, native)
+        } else {
+            extra.take_outcome(b, &board)
+        };
+        (taken.held, taken.warnings)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    warnings.extend(more);
+    Ok((name, extra.text(), held, warnings))
 }
 
 fn answer(saved: Saved, backup: &Path, written: &[PathBuf], held: Vec<String>) -> Value {
@@ -76,14 +88,14 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let moved = given.is_some();
     let source = target(s, &link, given)?;
     let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the KiCad files in".into()))?.join(KICAD_BACKUPS);
-    let (name, text, held) = settings(s, &link, &source)?;
+    let (name, text, held, setting_warnings) = settings(s, &link, &source)?;
     let print = text.as_ref().map(|t| fingerprint(t.as_bytes()));
     let over = save_over(&s.project, &source, &link.files, &store, &[(name, text.map(String::into_bytes))]).map_err(Error::Refused)?;
     let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
     let unwritten = !over.saved.unwritten.is_empty();
     let mut out = answer(over.saved, &over.backup, &over.files, held);
     let mut now = if moved { link.moved_to(&source) } else { link.clone() };
-    let mut warnings = vec![];
+    let mut warnings = setting_warnings;
     let mut read_back = true;
     if !over.files.is_empty() {
         now.settings = print;
