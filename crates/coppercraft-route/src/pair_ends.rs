@@ -114,9 +114,9 @@ pub(crate) enum Miss {
     /// Nothing of the pair is there, or nothing of its other net anywhere.
     Nothing,
     /// The other net's end is beside it, but on another layer.
-    Split(OwnEnd, OwnEnd),
+    Split(Box<[OwnEnd; 2]>),
     /// The nearest end of the other net is somewhere else on the board.
-    Far(OwnEnd, OwnEnd),
+    Far(Box<[OwnEnd; 2]>),
 }
 
 impl Miss {
@@ -129,8 +129,14 @@ impl Miss {
         let on = |o: &OwnEnd| o.layer.map_or_else(|| "every layer".into(), |l| layer_title(r, l));
         match self {
             Miss::Nothing => format!("no pad, via or open track end of both nets of pair {} here", pair.name),
-            Miss::Split(a, b) => format!("{} is on {} and {} on {}, and a pair starts and ends on one layer: bring one of them to the other's layer with a track and a via (pcb.route.interactive), then use that via", name(a), on(a), name(b), on(b)),
-            Miss::Far(a, b) => format!("{} has no end of the pair's other net beside it: the nearest is {}, {:.1} mm away. Bring that net there with a track of its own first (pcb.route.interactive), or use a place where both nets are", name(a), name(b), a.at.distance(b.at) / 1e6),
+            Miss::Split(ends) => {
+                let [a, b] = &**ends;
+                format!("{} is on {} and {} on {}, and a pair starts and ends on one layer: bring one of them to the other's layer with a track and a via (pcb.route.interactive), then use that via", name(a), on(a), name(b), on(b))
+            }
+            Miss::Far(ends) => {
+                let [a, b] = &**ends;
+                format!("{} has no end of the pair's other net beside it: the nearest is {}, {:.1} mm away. Bring that net there with a track of its own first (pcb.route.interactive), or use a place where both nets are", name(a), name(b), a.at.distance(b.at) / 1e6)
+            }
         }
     }
 }
@@ -140,9 +146,12 @@ pub(crate) fn layer_title(r: &InteractiveRoute, l: usize) -> String {
     r.ix.world.layers[l].title(r.board.stack.copper_count().max(2))
 }
 
+/// The two ends of a pair, positive first, and the layer they are on (None: any).
+type Ends = ([Point; 2], Option<usize>);
+
 /// The two ends of the pair at `p`: what is there, and the nearest of the other net, the same kind
 /// first. A click `loose`ly on an unfinished track counts as its end.
-pub(crate) fn ends_at(own: &[OwnEnd], p: Point, layer: Option<usize>, loose: bool) -> Result<([Point; 2], Option<usize>), Miss> {
+pub(crate) fn ends_at(own: &[OwnEnd], p: Point, layer: Option<usize>, loose: bool) -> Result<Ends, Miss> {
     let shares = |a: Option<usize>, b: Option<usize>| a.is_none() || b.is_none() || a == b;
     let here = own.iter().filter(|o| shares(o.layer, layer));
     let at = |o: &&OwnEnd| o.at.distance(p);
@@ -154,14 +163,14 @@ pub(crate) fn ends_at(own: &[OwnEnd], p: Point, layer: Option<usize>, loose: boo
     let far = |o: &&OwnEnd| away(o) + if o.kind == hit.kind { 0.0 } else { 1e6 } + if part(o) == part(hit) { 0.0 } else { 1e6 };
     let others = || own.iter().filter(|o| o.side != hit.side);
     let nearest = others().min_by(|a, b| far(a).total_cmp(&far(b))).ok_or(Miss::Nothing)?;
-    let split = || Miss::Split(hit.clone(), nearest.clone());
+    let split = || Miss::Split(Box::new([hit.clone(), nearest.clone()]));
     let other = others().filter(|o| shares(o.layer, on)).min_by(|a, b| far(a).total_cmp(&far(b))).ok_or_else(split)?;
     // Never half a pair across the board to where the other half is.
     if !shares(nearest.layer, on) && away(other) > 2.0 * away(nearest) + NEAR as f64 {
         return Err(split());
     }
     if away(other) > FAR && (part(hit).is_none() || part(other) != part(hit)) {
-        return Err(Miss::Far(hit.clone(), other.clone()));
+        return Err(Miss::Far(Box::new([hit.clone(), other.clone()])));
     }
     let ends = if hit.side == 0 { [hit.at, other.at] } else { [other.at, hit.at] };
     Ok((ends, hit.layer.or(other.layer)))

@@ -252,7 +252,7 @@ impl InteractivePair {
                 if let (Some(x), Some(y)) = (a.layer, b.layer)
                     && x != y
                 {
-                    return Err(Miss::Split(a, b).say(&r, &pair));
+                    return Err(Miss::Split(Box::new([a, b])).say(&r, &pair));
                 }
                 (pair, [a.at, b.at], a.layer.or(b.layer))
             }
