@@ -186,12 +186,22 @@ fn sheet_obj(i: &sch::Item, origins: bool) -> Obj {
 }
 
 /// The embedded boards, tables, unions and tuning patterns of a board; members go by `to`.
-fn others(b: &Board, to: impl Fn(Id) -> Id) -> Vec<Obj> {
+fn others(b: &Board, to: impl Fn(Id) -> Id, origins: bool) -> Vec<Obj> {
     let obj = |id, same, kind| Obj { id, key: None, same, kind };
     let arrays = b.arrays.iter().map(|x| obj(x.id, hash(&pcb::EmbeddedBoard { id: Id(0), ..x.clone() }), "array"));
     let tables = b.tables.iter().map(|x| obj(x.id, hash(&pcb::FabTable { id: Id(0), ..x.clone() }), "table"));
     let unions = b.unions.iter().map(|x| obj(x.id, hash(&x.members.iter().map(|m| to(*m)).collect::<BTreeSet<_>>()), "union"));
-    let tunings = b.tunings.iter().map(|x| obj(x.id, hash(&x.members().map(&to).collect::<BTreeSet<_>>()), "tuning"));
+    let keys: Vec<Option<String>> = b.tunings.iter().map(|x| came_from(&x.origin).filter(|_| origins)).collect();
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for k in keys.iter().flatten() {
+        *uses.entry(k.as_str()).or_default() += 1;
+    }
+    let tunings = b.tunings.iter().zip(&keys).map(|(x, k)| Obj {
+        id: x.id,
+        key: k.as_ref().filter(|k| uses.get(k.as_str()) == Some(&1)).cloned(),
+        same: hash(&x.members().map(&to).collect::<BTreeSet<_>>()),
+        kind: "tuning",
+    });
     arrays.chain(tables).chain(unions).chain(tunings).collect()
 }
 
@@ -241,7 +251,7 @@ fn same_ids(a: &Project, b: &Project, origins: bool) -> HashMap<u64, u64> {
         match_up(&free(x, &la), &free(y, &lb), !origins, &mut ids);
         let parts = |b: &Board, l: &Look| b.components.iter().map(|c| l.component(c)).collect::<Vec<_>>();
         match_up(&parts(x, &la), &parts(y, &lb), !origins, &mut ids);
-        match_up(&others(x, |i| i), &others(y, |i| Id(ids.get(&i.0).copied().unwrap_or(i.0))), true, &mut ids);
+        match_up(&others(x, |i| i, origins), &others(y, |i| Id(ids.get(&i.0).copied().unwrap_or(i.0)), origins), true, &mut ids);
         let own: HashMap<u64, &Shared<pcb::Component>> = x.components.iter().map(|c| (c.id.0, c)).collect();
         for c in &y.components {
             if let Some(d) = ids.get(&c.id.0).and_then(|i| own.get(i)) {
@@ -931,16 +941,16 @@ mod tests {
     #[test]
     fn tuning_ids_follow_their_origins_when_members_change() {
         let base = project(1, &[(10, 0), (11, 1_000_000), (12, 2_000_000), (13, 3_000_000)], vec![tuning(20, 0, &[10, 11]), tuning(21, 1, &[12, 13])]);
-        let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(220, 1, &[112]), tuning(221, 0, &[110, 111, 112])]);
-        let ids = same_ids(&base, &theirs, false);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(220, 1, &[112]), tuning(221, 0, &[110, 111, 113])]);
+        let ids = same_ids(&base, &theirs, true);
         assert_eq!((ids.get(&220), ids.get(&221)), (Some(&21), Some(&20)));
     }
 
     #[test]
-    fn tunings_of_distinct_origins_are_not_paired_by_their_members() {
+    fn untrusted_indexes_do_not_override_member_matches() {
         let base = project(1, &[(10, 0), (11, 1_000_000), (12, 2_000_000), (13, 3_000_000)], vec![tuning(20, 0, &[10, 11]), tuning(21, 1, &[12, 13])]);
         let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(320, 0, &[112, 113]), tuning(321, 1, &[110, 111])]);
         let ids = same_ids(&base, &theirs, false);
-        assert_eq!((ids.get(&320), ids.get(&321)), (Some(&20), Some(&21)));
+        assert_eq!((ids.get(&320), ids.get(&321)), (Some(&21), Some(&20)));
     }
 }
