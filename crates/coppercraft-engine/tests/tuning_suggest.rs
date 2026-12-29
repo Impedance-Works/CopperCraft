@@ -2,7 +2,7 @@
 
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{mm, pt};
-use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, Net, NetClass, NetId, Rule, RuleKind};
+use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, NetId, Rule, RuleKind, StackKind, StackLayer};
 use coppercraft_model::rules::RuleValues;
 use coppercraft_model::rules::values::MatchedLengths;
 use serde_json::{Value, json};
@@ -23,9 +23,13 @@ impl Fixture {
     }
 
     fn track(&mut self, net: usize, y: f64, len: f64) -> u64 {
+        self.track_nm(net, y, mm(len))
+    }
+
+    fn track_nm(&mut self, net: usize, y: f64, len: i64) -> u64 {
         let id = self.s.project.new_id();
         let b = &mut self.s.project.boards[0];
-        b.items.push(Item { id, origin: None, net: Some(NetId(net as u32)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(0, mm(y)), b: pt(mm(len), mm(y)), width: mm(0.2) } }.into());
+        b.items.push(Item { id, origin: None, net: Some(NetId(net as u32)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(0, mm(y)), b: pt(len, mm(y)), width: mm(0.2) } }.into());
         self.tracks[net] = id.0;
         id.0
     }
@@ -46,6 +50,21 @@ fn matched_without_tolerance(name: &str, priority: i64, scope: &str, within_pair
     r.set_scope1(scope);
     r.set_values(&RuleValues::MatchedLengths(values));
     r
+}
+
+fn delay_matched(name: &str, priority: i64, scope: &str, delay_ps: Option<f64>) -> Rule {
+    let values = MatchedLengths { use_delay: Some(true), delay_tolerance: delay_ps, within_pair: Some(false), ..Default::default() };
+    let mut r = Rule::new(RuleKind::MatchedLengths, name, priority);
+    r.set_scope1(scope);
+    r.set_values(&RuleValues::MatchedLengths(values));
+    r.set("TOLERANCE", "0.1mm");
+    r
+}
+
+fn delay_stack(dk: Option<f64>) -> LayerStack {
+    let copper = |n, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let core = StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: dk, ply: None, altium: None };
+    LayerStack { layers: vec![copper(0, StackKind::Signal), core, copper(1, StackKind::Signal)] }
 }
 
 fn find<'a>(list: &'a [Value], key: &str, value: &str) -> &'a Value {
@@ -234,6 +253,197 @@ fn an_unresolved_own_rule_blocks_a_pair_with_its_rule_and_net_named() {
     assert!(a["shorter_net"].is_null(), "{a}");
     let b = find(list, "pair", "B");
     assert!(b["reason"].is_null() && b["track"].is_number(), "{b}");
+}
+
+#[test]
+fn violations_respect_tolerance_at_the_boundary_and_just_over() {
+    const NAMES: [&str; 2] = ["SHORT", "LONG"];
+    let board = |short: i64, tolerance: &str| {
+        let mut f = Fixture::new(&NAMES, &[]);
+        f.track_nm(0, 0.0, short);
+        f.track_nm(1, 1.0, mm(20.0));
+        f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('SHORT') or InNet('LONG')", tolerance, false));
+        f
+    };
+    let mut boundary = board(mm(19.0), "1mm");
+    let r = boundary.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    assert_eq!(r["suggestions"], json!([]), "exactly at the tolerance boundary is not a violation: {r}");
+    let mut over = board(mm(19.0) - 1, "1mm");
+    let r = over.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    assert_eq!(list[0]["net"], json!("SHORT"));
+    assert_eq!(list[0]["current"], json!(mm(19.0) - 1));
+    assert_eq!(list[0]["target"], json!(mm(20.0)));
+    assert_eq!(list[0]["amount"], json!(mm(1.0) + 1));
+    let mut tiny = board(mm(20.0) - 500, "0mm");
+    let r = tiny.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "a 500 nm violation is not lost to a fixed threshold: {r}");
+    assert_eq!(list[0]["amount"], json!(500));
+}
+
+#[test]
+fn delay_tolerance_is_the_resolved_time_limit_not_a_fixed_length() {
+    const NAMES: [&str; 2] = ["A", "B"];
+    let board = |b_len: i64| {
+        let mut f = Fixture::new(&NAMES, &[]);
+        f.track_nm(0, 0.0, mm(20.0));
+        f.track_nm(1, 1.0, b_len);
+        let b = &mut f.s.project.boards[0];
+        b.stack = delay_stack(Some(4.2));
+        b.rules.push(delay_matched("Delay", 10, "InNet('A') or InNet('B')", Some(1.0)));
+        f
+    };
+    let probe = board(mm(19.0));
+    let groups = coppercraft_drc::length_groups(&probe.s.project.boards[0]);
+    let group = groups.iter().find(|g| g.rule == "Delay").unwrap_or_else(|| panic!("no delay group: {groups:?}"));
+    let tol = group.net(NetId(1)).and_then(|n| n.tolerance).unwrap_or_else(|| panic!("no delay tolerance: {group:?}"));
+    let target = *group.net(NetId(1)).and_then(|n| n.target.as_ref().ok()).unwrap_or_else(|| panic!("no delay target: {group:?}"));
+    assert!(tol > 0 && tol < mm(0.2), "{tol}");
+    let mut boundary = board(target - tol);
+    let r = boundary.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    assert_eq!(r["suggestions"], json!([]), "at the converted delay tolerance: {r}");
+    let mut over = board(target - tol - 1);
+    let r = over.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    assert_eq!(list[0]["net"], json!("B"));
+    assert_eq!(list[0]["target"], json!(target));
+    assert_eq!(list[0]["amount"], json!(tol + 1));
+}
+
+#[test]
+fn only_members_in_scope_are_suggested_and_split_pairs_report_each_rule() {
+    const ONE: [&str; 3] = ["A_P", "A_N", "REF"];
+    let mut f = Fixture::new(&ONE, &[("A", 0, 1)]);
+    f.track_nm(0, 0.0, mm(20.0));
+    f.track_nm(1, 3.0, mm(30.0));
+    f.track_nm(2, 6.0, mm(25.0));
+    f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('A_P') or InNet('REF')", "0.1mm", false));
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    assert_eq!(list[0]["kind"], json!("net"));
+    assert_eq!(list[0]["net"], json!("A_P"));
+    assert_eq!(list[0]["current"], json!(mm(20.0)));
+    assert_eq!(list[0]["target"], json!(mm(25.0)));
+    assert_eq!(list[0]["amount"], json!(mm(5.0)));
+
+    const SPLIT: [&str; 4] = ["A_P", "A_N", "REF1", "REF2"];
+    let mut f = Fixture::new(&SPLIT, &[("A", 0, 1)]);
+    f.track_nm(0, 0.0, mm(20.0));
+    f.track_nm(1, 3.0, mm(21.0));
+    f.track_nm(2, 6.0, mm(25.0));
+    f.track_nm(3, 9.0, mm(22.0));
+    let b = &mut f.s.project.boards[0];
+    b.rules.push(matched("Bus", 30, "InNet('A_P') or InNet('REF1')", "0.1mm", false));
+    b.rules.push(matched("Side", 20, "InNet('A_N') or InNet('REF2')", "0.1mm", false));
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "both rules that cover one member of the pair are reported: {r}");
+    let ap = find(list, "net", "A_P");
+    assert_eq!(ap["rule"], json!("Bus"));
+    assert_eq!(ap["kind"], json!("net"));
+    assert_eq!(ap["amount"], json!(mm(5.0)));
+    let an = find(list, "net", "A_N");
+    assert_eq!(an["rule"], json!("Side"));
+    assert_eq!(an["kind"], json!("net"));
+    assert_eq!(an["amount"], json!(mm(1.0)));
+}
+
+#[test]
+fn a_pair_at_target_with_skew_outside_tolerance_reports_an_actionable_conflict() {
+    const NAMES: [&str; 3] = ["A_P", "A_N", "REF"];
+    let mut f = Fixture::new(&NAMES, &[("A", 0, 1)]);
+    f.track_nm(0, 0.0, mm(20.0));
+    f.track_nm(1, 3.0, mm(19.0));
+    f.track_nm(2, 6.0, mm(20.0));
+    f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('A_P') or InNet('A_N') or InNet('REF')", "0.1mm", false));
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let a = &list[0];
+    assert_eq!(a["kind"], json!("pair"));
+    assert_eq!(a["current"], json!(mm(20.0)));
+    assert_eq!(a["target"], json!(mm(20.0)));
+    assert_eq!(a["amount"], json!(0));
+    assert_eq!(a["shorter_net"], json!("A_N"));
+    assert_eq!(a["shorter_net_id"], json!(1));
+    let reason = a["reason"].as_str().unwrap_or_else(|| panic!("{a}"));
+    assert!(reason.contains("already at") && reason.contains("A_N") && reason.contains("skew"), "{reason}");
+    assert!(a["track"].is_null() && a["layer"].is_null() && a["range"].is_null() && a["room"].is_null() && a["distance"].is_null(), "{a}");
+}
+
+#[test]
+fn pair_growth_is_checked_against_both_members_intervals() {
+    const NAMES: [&str; 3] = ["A_P", "A_N", "REF"];
+    let board = |neg: i64| {
+        let mut f = Fixture::new(&NAMES, &[("A", 0, 1)]);
+        f.track_nm(0, 0.0, mm(20.0));
+        f.track_nm(1, 3.0, neg);
+        f.track_nm(2, 6.0, mm(30.0));
+        f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('A_P') or InNet('A_N') or InNet('REF')", "0.1mm", false));
+        f
+    };
+    let mut fits = board(mm(19.95));
+    let r = fits.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    assert_eq!(list[0]["kind"], json!("pair"));
+    assert_eq!(list[0]["target"], json!(mm(30.0)));
+    assert_eq!(list[0]["amount"], json!(mm(10.0)));
+    let mut conflict = board(mm(19.8));
+    let r = conflict.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let a = &list[0];
+    assert_eq!(a["shorter_net"], json!("A_N"));
+    let reason = a["reason"].as_str().unwrap_or_else(|| panic!("{a}"));
+    assert!(reason.contains("equal growth cannot fix") && reason.contains("A_N"), "{reason}");
+    assert!(a["track"].is_null() && a["room"].is_null(), "{a}");
+}
+
+#[test]
+fn a_missing_delay_target_is_reported_for_pairs_and_singles() {
+    const NAMES: [&str; 3] = ["A_P", "A_N", "REF"];
+    let mut f = Fixture::new(&NAMES, &[("A", 0, 1)]);
+    f.track_nm(0, 0.0, mm(20.0));
+    f.track_nm(1, 3.0, mm(19.0));
+    f.track_nm(2, 6.0, mm(25.0));
+    let b = &mut f.s.project.boards[0];
+    b.stack = delay_stack(None);
+    b.rules.push(delay_matched("Delay", 10, "InNet('A_P') or InNet('A_N') or InNet('REF')", Some(1.0)));
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{r}");
+    let pair = find(list, "pair", "A");
+    let reason = pair["reason"].as_str().unwrap_or_else(|| panic!("{pair}"));
+    assert!(reason.contains("cannot take inter-pair growth yet") && reason.contains("Delay"), "{pair}");
+    assert!(pair["track"].is_null() && pair["room"].is_null(), "{pair}");
+    let single = find(list, "net", "REF");
+    let reason = single["reason"].as_str().unwrap_or_else(|| panic!("{single}"));
+    assert!(reason.contains("cannot resolve a target") && reason.contains("Delay"), "{single}");
+    assert!(single["track"].is_null() && single["room"].is_null(), "{single}");
+}
+
+#[test]
+fn a_positive_violation_too_small_to_fit_reports_a_reason_not_room() {
+    const NAMES: [&str; 2] = ["SHORT", "LONG"];
+    let mut f = Fixture::new(&NAMES, &[]);
+    f.track_nm(0, 0.0, mm(0.1));
+    f.track_nm(1, 1.0, mm(0.1) + 500);
+    f.s.project.boards[0].rules.push(matched("Bus", 10, "InNet('SHORT') or InNet('LONG')", "0mm", false));
+    let r = f.s.run("pcb.tuning.suggest", json!({"board": 0})).unwrap();
+    let list = r["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    let s = &list[0];
+    assert_eq!(s["net"], json!("SHORT"));
+    assert_eq!(s["current"], json!(mm(0.1)));
+    assert_eq!(s["target"], json!(mm(0.1) + 500));
+    assert_eq!(s["amount"], json!(500));
+    assert!(s["reason"].is_string(), "{s}");
+    assert!(s["track"].is_null() && s["layer"].is_null() && s["range"].is_null() && s["room"].is_null() && s["distance"].is_null(), "{s}");
 }
 
 #[test]

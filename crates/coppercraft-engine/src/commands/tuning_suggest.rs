@@ -2,10 +2,9 @@
 //! inter-pair growth. Intra-pair (skew) suggestions are not part of this command.
 
 use super::nettools::{board_ref, layer_label};
-use crate::{Command, Error, Result, Session, params};
-use coppercraft_drc::{GroupNet, LengthGroup};
+use crate::{Command, Error, params};
+use coppercraft_drc::GroupNet;
 use coppercraft_model::pcb::{Board, NetId};
-use coppercraft_route::pattern::NEAR;
 use coppercraft_route::{InterBlock, PairLimits, Run, TuneOptions, group_limits, select_run_directed};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,18 +20,6 @@ struct Args {
     mode: Option<String>,
     group: Option<String>,
     rule: Option<String>,
-}
-
-/// The inter group that gives `pair` its target, or the first rule that leaves it unresolved.
-fn pair_group(inter: &[LengthGroup], pair: &PairLimits) -> Option<usize> {
-    let nets = [pair.pair.pos, pair.pair.neg];
-    let covers = |g: &LengthGroup| nets.iter().any(|&n| g.net(n).is_some());
-    let first = inter.iter().position(covers)?;
-    match &pair.inter_target {
-        Some(Ok(target)) => Some(inter.iter().position(|g| nets.iter().any(|&n| g.net(n).is_some_and(|e| e.target.as_ref().is_ok_and(|t| t == target)))).unwrap_or(first)),
-        Some(Err(_)) => Some(inter.iter().position(|g| nets.iter().any(|&n| g.net(n).is_some_and(|e| e.target.is_err()))).unwrap_or(first)),
-        None => None,
-    }
 }
 
 fn name(b: &Board, net: NetId) -> String {
@@ -56,7 +43,22 @@ fn with_run(mut out: Value, b: &Board, run: std::result::Result<Run, String>) ->
     out
 }
 
-fn single_suggestion(b: &Board, board: usize, rule: &str, entry: &GroupNet) -> Option<Value> {
+fn pair_block(out: &mut Value, b: &Board, pair: &PairLimits) -> bool {
+    let Some(block) = pair.inter_block() else { return false };
+    match block {
+        InterBlock::OwnLimit { net } => {
+            out["reason"] = json!(format!("pair {} is over its own MatchedLengths limit: lengthen {} (net {}) first, then tune the pair to the inter-pair target", pair.pair.name, name(b, net), net.0));
+            out["shorter_net"] = json!(name(b, net));
+            out["shorter_net_id"] = json!(net.0);
+        }
+        InterBlock::Unresolved { reason } => {
+            out["reason"] = json!(format!("pair {} cannot take inter-pair growth yet: {reason}", pair.pair.name));
+        }
+    }
+    true
+}
+
+fn single_suggestion(b: &Board, board: usize, rule: &str, entry: &GroupNet, pair: Option<&PairLimits>) -> Option<Value> {
     let net = entry.net;
     let net_name = name(b, net);
     let current = entry.length;
@@ -82,30 +84,36 @@ fn single_suggestion(b: &Board, board: usize, rule: &str, entry: &GroupNet) -> O
     let target = match &entry.target {
         Ok(t) => *t,
         Err(e) => {
+            if let Some(p) = pair && pair_block(&mut out, b, p) {
+                return Some(out);
+            }
             out["reason"] = json!(format!("rule {rule} cannot resolve a target for {net_name} (net {}): {e}", net.0));
             return Some(out);
         }
     };
-    if target <= current || target - current <= NEAR {
+    let Some(tolerance) = entry.tolerance else {
+        if let Some(p) = pair && pair_block(&mut out, b, p) {
+            return Some(out);
+        }
+        return None;
+    };
+    let short = target - current;
+    if short <= tolerance {
         return None;
     }
     out["target"] = json!(target);
-    out["amount"] = json!(target - current);
+    out["amount"] = json!(short);
+    if let Some(p) = pair && pair_block(&mut out, b, p) {
+        return Some(out);
+    }
     let run = select_run_directed(b, net, None, None, target, &TuneOptions::default(), None);
     Some(with_run(out, b, run))
 }
 
-fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits) -> Option<Value> {
+fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits, pos_entry: &GroupNet, neg_entry: &GroupNet) -> Option<Value> {
     let (pos, neg) = (pair.pair.pos, pair.pair.neg);
-    let current = pair.pos_length.max(pair.neg_length);
-    let target = match &pair.inter_target {
-        Some(Ok(t)) => Some(*t),
-        Some(Err(_)) => None,
-        None => return None,
-    };
-    if let Some(t) = target && (t <= current || t - current <= NEAR) {
-        return None;
-    }
+    let (pos_len, neg_len) = (pair.pos_length, pair.neg_length);
+    let current = pos_len.max(neg_len);
     let mut out = json!({
         "board": board,
         "rule": rule,
@@ -116,8 +124,8 @@ fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits) -> Op
         "partner": name(b, neg),
         "partner_id": neg.0,
         "current": current,
-        "target": target,
-        "amount": target.map(|t| t - current),
+        "target": null,
+        "amount": null,
         "track": null,
         "layer": null,
         "range": null,
@@ -125,20 +133,66 @@ fn pair_suggestion(b: &Board, board: usize, rule: &str, pair: &PairLimits) -> Op
         "distance": null,
         "reason": null,
     });
-    if let Some(block) = pair.inter_block() {
-        match block {
-            InterBlock::OwnLimit { net } => {
-                out["reason"] = json!(format!("pair {} is over its own MatchedLengths limit: lengthen {} (net {}) first, then tune the pair to the inter-pair target", pair.pair.name, name(b, net), net.0));
-                out["shorter_net"] = json!(name(b, net));
-                out["shorter_net_id"] = json!(net.0);
+    let targets = match (&pos_entry.target, &neg_entry.target) {
+        (Ok(p), Ok(n)) => Ok((*p, *n)),
+        (Err(e), _) => Err(format!("{rule}: {}: {e}", name(b, pos))),
+        (_, Err(e)) => Err(format!("{rule}: {}: {e}", name(b, neg))),
+    };
+    let (pos_target, neg_target) = match targets {
+        Ok(t) => t,
+        Err(e) => {
+            if !pair_block(&mut out, b, pair) {
+                out["reason"] = json!(format!("pair {} cannot take inter-pair growth yet: {e}", pair.pair.name));
             }
-            InterBlock::Unresolved { reason } => {
-                out["reason"] = json!(format!("pair {} cannot take inter-pair growth yet: {reason}", pair.pair.name));
-            }
+            return Some(out);
         }
+    };
+    let (Some(pos_tol), Some(neg_tol)) = (pos_entry.tolerance, neg_entry.tolerance) else {
+        if pair_block(&mut out, b, pair) {
+            return Some(out);
+        }
+        return None;
+    };
+    let pos_short = pos_target - pos_len;
+    let neg_short = neg_target - neg_len;
+    let pos_need = pos_short - pos_tol;
+    let neg_need = neg_short - neg_tol;
+    if pos_need <= 0 && neg_need <= 0 {
+        return None;
+    }
+    let low = 0.max(pos_need).max(neg_need);
+    let high = pos_short.min(neg_short);
+    let delta = high.max(0);
+    out["target"] = json!(current + delta);
+    out["amount"] = json!(delta);
+    if pair_block(&mut out, b, pair) {
         return Some(out);
     }
-    let Some(target) = target else { return Some(out) };
+    if high < low {
+        let pos_rem = (pos_target - pos_tol) - (pos_len + delta);
+        let neg_rem = (neg_target - neg_tol) - (neg_len + delta);
+        let (net, other, remaining) = if pos_rem >= neg_rem { (pos, neg, pos_rem) } else { (neg, pos, neg_rem) };
+        let (net_name, other_name) = (name(b, net), name(b, other));
+        let reason = if high <= 0 {
+            format!(
+                "pair {}: its longer member {other_name} is already at the target for rule {rule}, but {net_name} (net {}) is outside tolerance; equal growth cannot fix it and keeps the skew, so lengthen {net_name} alone (within-pair skew tuning) first",
+                pair.pair.name,
+                net.0
+            )
+        } else {
+            format!(
+                "pair {}: equal growth cannot fix {net_name} (net {}): after reaching the target for rule {rule} it would still be {} nm outside tolerance; lengthen {net_name} alone (within-pair skew tuning) first",
+                pair.pair.name,
+                net.0,
+                remaining.max(0)
+            )
+        };
+        out["reason"] = json!(reason);
+        out["shorter_net"] = json!(net_name);
+        out["shorter_net_id"] = json!(net.0);
+        return Some(out);
+    }
+    let target = current + high;
     let run = select_run_directed(b, pos, Some(neg), None, target, &TuneOptions::default(), None);
     Some(with_run(out, b, run))
 }
@@ -170,22 +224,24 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Length Tuning", "Report 
                 return Err(Error::Refused(format!("no MatchedLengths group rule {want} on board {}: {has}", a.board)));
             }
         }
-        let pair_groups: Vec<Option<usize>> = limits.pairs.iter().map(|p| pair_group(&limits.inter, p)).collect();
         let mut suggestions = vec![];
-        for (gi, group) in limits.inter.iter().enumerate() {
+        for group in &limits.inter {
             if let Some(want) = filter && group.rule != want {
                 continue;
             }
-            for (pi, pair) in limits.pairs.iter().enumerate() {
-                if pair_groups[pi] == Some(gi) && let Some(s) = pair_suggestion(b, a.board, &group.rule, pair) {
+            let pairs_here: Vec<&PairLimits> = limits.pairs.iter().filter(|p| group.net(p.pair.pos).is_some() && group.net(p.pair.neg).is_some()).collect();
+            for pair in &pairs_here {
+                let (Some(pos_entry), Some(neg_entry)) = (group.net(pair.pair.pos), group.net(pair.pair.neg)) else { continue };
+                if let Some(s) = pair_suggestion(b, a.board, &group.rule, pair, pos_entry, neg_entry) {
                     suggestions.push(s);
                 }
             }
             for entry in &group.nets {
-                if limits.pairs.iter().any(|p| p.pair.pos == entry.net || p.pair.neg == entry.net) {
+                if pairs_here.iter().any(|p| p.pair.pos == entry.net || p.pair.neg == entry.net) {
                     continue;
                 }
-                if let Some(s) = single_suggestion(b, a.board, &group.rule, entry) {
+                let pair = limits.pairs.iter().find(|p| p.pair.pos == entry.net || p.pair.neg == entry.net);
+                if let Some(s) = single_suggestion(b, a.board, &group.rule, entry, pair) {
                     suggestions.push(s);
                 }
             }
