@@ -10,9 +10,9 @@ use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::norm_angle;
 use coppercraft_model::geom::{BoardPlacement, Point};
 use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer, PICK_AND_PLACE, Pad};
-use coppercraft_model::Param;
+use coppercraft_model::{Id, Param};
 use coppercraft_model::sch::PartType;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A bare hole with no copper round it.
 fn ringless(p: &Pad) -> bool {
@@ -197,6 +197,9 @@ pub(super) fn edit<'a>(e: &mut Edits<'a>, s: &Sides, old: Ref<'a>, was: &Compone
     log.edited.extend(edits.iter().filter(|w| w.1).chain(&words).map(|w| (own.clone(), w.0.to_string())));
     models(e, old, was, now);
     attrs(e, old, &words);
+    if retie(e, old, was, now) {
+        log.edited.insert((own.clone(), TIED.into()));
+    }
     let w = OnPart { s, parts: [was, now], place: was.placement };
     log.within = Some(now.id);
     let Grouped { of: mut groups, new, .. } = grouped(&w, was.footprint.items.iter(), now.footprint.items.iter());
@@ -270,6 +273,34 @@ fn worded(attr: Node, words: &[(&str, bool)]) -> Node {
     Node::List(v)
 }
 
+const TIED: &str = "net_tie_pad_groups";
+
+/// The groups of pads that the net tie `c` joins, for KiCad: without them its copper is a short there.
+/// They are those of the footprint `old`, with `renamed` for the names of its pads, and all the pads as
+/// one group where that has none.
+fn tied(old: Option<Ref>, c: &Component, renamed: &dyn Fn(&str) -> String) -> Node {
+    let pads: BTreeSet<&str> = c.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(&*p.name) } else { None }).filter(|n| !n.is_empty()).collect();
+    let groups = old.and_then(|o| o.find(TIED)).into_iter().flat_map(|g| g.children().skip(1)).filter_map(|g| g.text());
+    let groups: Vec<Vec<String>> = groups.map(|g| g.split(',').map(|p| renamed(p.trim())).filter(|p| pads.contains(&**p)).collect::<Vec<_>>()).filter(|g| g.len() > 1).collect();
+    let all = || vec![pads.iter().map(|p| p.to_string()).collect()];
+    let groups = if groups.is_empty() { all() } else { groups };
+    groups.iter().fold(node(TIED), |n, g| n.str(&g.join(", ")))
+}
+
+/// Write which pads a part joins, when it became a net tie or is none any more, or its pads have other names.
+fn retie<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Component, now: &Component) -> bool {
+    let name = |i: &Item| if let Kind::Pad(p) = &i.kind { Some(p.name.clone()) } else { None };
+    let names: HashMap<Id, String> = now.footprint.items.iter().filter_map(|i| Some((i.id, name(i)?))).collect();
+    let other: HashMap<String, String> = was.footprint.items.iter().filter_map(|i| Some((name(i)?, names.get(&i.id)?.clone()))).filter(|(a, b)| a != b).collect();
+    match (old.find(TIED), now.is_net_tie()) {
+        (Some(g), false) => e.remove(g),
+        (Some(g), true) if !other.is_empty() => e.replace(g, &tied(Some(old), now, &|p| other.get(p).cloned().unwrap_or_else(|| p.into()))),
+        (None, true) => e.append(old, &tied(None, now, &|p| p.into())),
+        _ => return false,
+    }
+    true
+}
+
 /// A part that KiCad did not have.
 pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitted: bool, log: &mut Log) -> Node {
     let b = s.now;
@@ -301,6 +332,12 @@ pub(super) fn new(s: &Sides, root: Ref, c: &Component, path: Option<&str>, fitte
         });
         let words = [&type_words(c.kind().unwrap_or_default())[..], &[("dnp", !fitted)]].concat();
         v.iter_mut().filter(|a| a.head() == Some("attr")).for_each(|a| *a = worded(a.clone(), &words));
+        if c.is_net_tie() {
+            // A copy joins the pads that the part it was copied from joins.
+            let same = |f: &Ref| f.find(TIED).is_some() && f.word(0).rsplit(':').next() == Some(&*c.footprint.name);
+            let from = c.origin.as_ref().and_then(|o| root.find_all("footprint").find(|f| f.value("uuid").as_deref() == Some(&*o.stream)));
+            v.push(tied(from.filter(|f| f.find(TIED).is_some()).or_else(|| root.find_all("footprint").find(same)), c, &|p| p.into()));
+        }
         // Each thing in it gets an id of its own; `placed` takes those of the items, in order.
         let nodes = |i: &Item| footprint_items(&s.lm, &Frame::placed(c.placement.xf()), None, std::slice::from_ref(i), "n", &|_| vec![]).0.len();
         log.within = Some(c.id);

@@ -139,8 +139,9 @@ impl Shell {
             return;
         }
         self.engine_job("project.save_kicad", json!({}), move |shell, saved| {
-            if saved.is_none() {
-                shell.not_saved();
+            match &saved {
+                Some(v) => shell.kicad_saved(v),
+                None => shell.not_saved(),
             }
             then(shell, saved.is_some());
         });
@@ -221,6 +222,7 @@ impl Shell {
                     self.save_as(path);
                 }
             }
+            "project.save_kicad" => self.save_kicad_files(|_, _| {}),
             "app.close" | "app.close_project" => self.guard(After::Close),
             "app.recent_projects.clear_recent_projects" => {
                 self.home.clear_recent();

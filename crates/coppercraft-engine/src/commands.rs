@@ -440,7 +440,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).collect();
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
-        super::kicad_keep::after_save(s, old.as_deref(), &mut out);
+        kicad_keep::after_save(s, old.as_deref(), &mut out);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
             out["next"] = json!(crate::autosave::get_back(s));

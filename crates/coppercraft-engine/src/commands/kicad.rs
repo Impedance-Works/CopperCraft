@@ -166,7 +166,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { dir: std::path::PathBuf, #[serde(default)] name: String, #[serde(default)] export_anyway: bool, #[serde(default)] preview: bool, #[serde(default)] board: Option<serde_json::Value>, #[serde(default)] sheet: Option<serde_json::Value> }
+        struct A { dir: std::path::PathBuf, #[serde(default)] name: String, #[serde(default)] export_anyway: bool, #[serde(default)] preview: bool }
         let a: A = params("export.kicad", v)?;
         let dir = from_project(s.path.as_deref(), &a.dir);
         let name = if a.name.is_empty() { s.project.name.clone() } else { a.name };
@@ -183,7 +183,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
         super::bom_checks::stop_copper(&not_held, a.export_anyway)?;
         let project = coppercraft_model::panel::with_text(&s.project, true);
         let mut extra = vec![];
-        let originals = match super::kicad_keep::originals(s, &dir, a.board.is_some() || a.sheet.is_some()) {
+        let originals = match super::kicad_keep::originals(s, &dir) {
             Ok(o) => o,
             Err(e) => {
                 extra.push(e);

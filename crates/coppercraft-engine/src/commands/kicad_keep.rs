@@ -50,10 +50,10 @@ impl Drop for Originals {
     }
 }
 
-/// The original files for an export into `dir`: unchanged originals, else the kept ones, when there
-/// is no board or sheet choice and `dir` is new or empty.
-pub(crate) fn originals(s: &Session, dir: &Path, chosen: bool) -> Result<Option<Originals>, String> {
-    if chosen || !new_or_empty(dir) {
+/// The original files for an export into `dir`: unchanged originals, else the kept ones, when
+/// `dir` is new or empty.
+pub(crate) fn originals(s: &Session, dir: &Path) -> Result<Option<Originals>, String> {
+    if !new_or_empty(dir) {
         return Ok(None);
     }
     let Some(link) = s.project.kicad.as_ref() else {
