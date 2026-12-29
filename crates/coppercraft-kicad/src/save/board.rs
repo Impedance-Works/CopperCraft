@@ -95,6 +95,16 @@ pub(super) fn shape_key(n: &Node) -> String {
     }
 }
 
+fn zone_name_default(zone: &Node, name: &Node) -> bool {
+    zone.head() == Some("zone")
+        && name.head() == Some("name")
+        && (name.arg(0) == Some("") || (name.arg(0) == Some("keepout") && zone.find("keepout").is_some()))
+}
+
+fn zone_name_generated(zone: &Node, name: &Node) -> bool {
+    zone.head() == Some("zone") && name.head() == Some("name") && name.arg(0) == Some("keepout") && zone.find("keepout").is_some()
+}
+
 /// Whether two KiCad nodes say the same shape. Fields that the raw node has and our writer does
 /// not are unknown to us and are left out. Known fields must be there, except defaults our writer
 /// always adds and KiCad may leave out.
@@ -118,7 +128,8 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 let model_children: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 let raw_children: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 if raw_children.is_empty() {
-                    let default = h == "filled_areas_thickness" && model_children.iter().all(|c| c.arg(0) == Some("no"));
+                    let default = (h == "filled_areas_thickness" && model_children.iter().all(|c| c.arg(0) == Some("no")))
+                        || model_children.iter().all(|c| zone_name_default(model, *c));
                     if default {
                         continue;
                     }
@@ -127,7 +138,7 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 let changed = model_children.len() != raw_children.len()
                     || model_children.iter().zip(&raw_children).any(|(a, b)| {
                         let default_stroke = stroke && h == "type" && a.arg(0) == Some("solid") && b.arg(0) == Some("default");
-                        !default_stroke && !shape_matches(*a, *b)
+                        !default_stroke && !zone_name_generated(model, *a) && !shape_matches(*a, *b)
                     });
                 if changed {
                     return false;

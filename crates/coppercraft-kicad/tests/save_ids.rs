@@ -93,6 +93,7 @@ fn nudge(i: &mut Item) {
 
 const DUP_TRACK: u32 = 300;
 const DUP_REGION: u32 = 301;
+const UNNAMED_REGION: u32 = 302;
 
 /// The small board with two coincident objects of one KiCad id and shape, each with its own unknown field.
 fn duplicate_source(id: u32, first: &str, second: &str) -> String {
@@ -172,6 +173,23 @@ fn mixed_source(id: u32) -> String {
     out
 }
 
+fn unnamed_regions_source(id: u32) -> String {
+    let raw = |which: u32, extra: &str| {
+        let (a, b) = [(108, 110), (112, 114), (116, 118)][which as usize];
+        format!(
+            "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"{}\")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0)\n\t\t)\n\t\t(min_thickness 0.2)\n\t\t(keepout\n\t\t\t(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints not_allowed)\n\t\t)\n\t\t{extra}\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 {a}) (xy 122 {a}) (xy 122 {b}) (xy 120 {b})\n\t\t\t)\n\t\t)\n\t)\n",
+            uid(id)
+        )
+    };
+    let nodes = [raw(0, "(mystery \"one\")"), raw(1, "(mystery \"two\")"), raw(2, "(mystery \"three\")")].concat();
+    let board = small::board();
+    let end = board.rfind("\n)\n").expect("the board's closing paren");
+    assert_eq!(&board[end..], "\n)\n", "the board ends with its closing paren");
+    let out = format!("{}\n{nodes})\n", &board[..end]);
+    assert_eq!(objects(&out, id).len(), 3, "{id}: three unnamed regions selected by uid");
+    out
+}
+
 /// Import, edit, save and open the result again, then save that too.
 fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
     let dir = temp_dir("ids-again");
@@ -185,7 +203,7 @@ fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) ->
     for item in imported {
         match (id, &item.kind) {
             (DUP_TRACK, Kind::Track { a, b, .. }) => assert_ne!(a, b, "{id}: a valid track"),
-            (DUP_REGION, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
+            (DUP_REGION | UNNAMED_REGION, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
             (_, kind) => panic!("{id}: duplicate parsed as {kind:?}"),
         }
     }
@@ -322,6 +340,56 @@ fn mixed_groups_with_equal_and_distinct_shapes_move_together() {
         let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
         assert_eq!(kinds, want, "{id}: all three have their new shapes");
     }
+}
+
+#[test]
+fn unnamed_regions_with_a_shared_id_keep_their_fields() {
+    let id = UNNAMED_REGION;
+    let read = unnamed_regions_source(id);
+    let want = std::cell::RefCell::new(None);
+    let edit = |p: &mut Project| {
+        let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+        assert_eq!(targets.len(), 3, "three unnamed regions");
+        let expected: Vec<Kind> = targets.iter().enumerate().map(|(k, &at)| {
+            let mut item = p.boards[0].items[at].clone();
+            let Kind::Region { polygon, .. } = &mut item.kind else { panic!("not a region") };
+            let dx = (k as i64 + 1) * 1_000_000;
+            polygon.outline.iter_mut().for_each(|q| q.x += dx);
+            let kind = item.kind.clone();
+            p.boards[0].items[at] = item;
+            kind
+        }).collect();
+        *want.borrow_mut() = Some(expected);
+    };
+    let (s, text, again, s2, stable) = save_again(&read, id, 3, &edit);
+    let want = want.borrow_mut().take().expect("the expected shapes");
+    assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+    assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+    assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+    let before = objects(&read, id);
+    let after = objects(&text, id);
+    assert_eq!((before.len(), after.len()), (3, 3), "{id}");
+    let bands = [(108, 110), (112, 114), (116, 118)];
+    for (at, name) in ["one", "two", "three"].iter().enumerate() {
+        assert!(after[at].contains(&format!("(mystery \"{name}\")")), "{id}: {}", after[at]);
+        for other in ["one", "two", "three"].iter().filter(|other| *other != name) {
+            assert!(!after[at].contains(&format!("(mystery \"{other}\")")), "{id}: {}", after[at]);
+        }
+        let (a, b) = bands[at];
+        let (x0, x1) = (121 + at, 123 + at);
+        for (x, y) in [(x0, a), (x1, a), (x1, b), (x0, b)] {
+            assert!(after[at].contains(&format!("(xy {x} {y})")), "{id}: region {at} moved to its own shape: {}", after[at]);
+        }
+        assert!(!after[at].contains("(name "), "{id}: no name added to region {at}: {}", after[at]);
+        assert_ne!(after[at], before[at], "{id}");
+    }
+    let want_unknowns: Vec<String> = ["one", "two", "three"].iter().map(|name| format!("(mystery \"{name}\")")).collect();
+    assert_eq!(unknowns(&read, id, "mystery"), want_unknowns, "{id}: distinct unknown fields in the source");
+    assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id}: each unnamed region keeps its own unknown field");
+    let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+    assert_eq!(kinds, want, "{id}: all three have their new shapes");
 }
 
 /// A group with two equal parts and one of another place moves together and reopens as the same
