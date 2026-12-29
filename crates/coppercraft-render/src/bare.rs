@@ -18,7 +18,7 @@ pub struct Colours {
 pub struct Bare {
     pub width: u32,
     pub height: u32,
-    /// Straight (not premultiplied) RGBA; clear outside the board, in its cutouts and in its holes' outside.
+    /// Straight (not premultiplied) RGBA; clear outside the board and in its cutouts.
     pub rgba: Vec<u8>,
     /// How much of each pixel is top copper under the mask, 0 to 255: where light can run.
     pub tracks: Vec<u8>,
@@ -201,7 +201,8 @@ mod tests {
         // Copper under the mask is lighter than the mask and shows in `tracks`, with nothing beside it.
         let track = pixel(&bare, 6, 3);
         let beside = pixel(&bare, 6, 1);
-        assert!(rgb(&bare, track).iter().sum::<u16>() > c.mask.iter().sum::<u16>());
+        let light = |c: [u8; 3]| c.map(u32::from).iter().sum::<u32>();
+        assert!(light(rgb(&bare, track)) > light(c.mask));
         assert!(bare.tracks[track] > 200);
         assert_eq!(bare.tracks[beside], 0);
         // The pad's ring is the finish, its hole dark, and no track runs under the opening.
