@@ -8,6 +8,7 @@
 //! of the sharp one is kept (big.rs).
 
 use coppercraft_model::Project;
+use coppercraft_render::bare::Colours;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use image::RgbaImage;
 use std::collections::{HashMap, HashSet};
@@ -582,6 +583,19 @@ pub(super) fn put(to: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs:
 
 pub(super) fn first_board(project: &Project) -> Option<&coppercraft_model::pcb::Board> {
     project.boards.iter().map(|b| &**b).find(|b| !b.outline.is_empty())
+}
+
+/// A board's colours for its flat picture. A board with no fab settings gets a black mask and
+/// white silkscreen: nobody chose green for it.
+pub(super) fn colours(board: &coppercraft_model::pcb::Board) -> Colours {
+    let look = coppercraft_3d::Look::of(board);
+    let rgb = |c: coppercraft_3d::Rgb| [c.0, c.1, c.2];
+    let mut colours = Colours { core: rgb(look.core), mask: rgb(look.mask), finish: rgb(look.finish), silk: rgb(look.silk) };
+    if board.fab.is_none() {
+        colours.mask = [28, 30, 30];
+        colours.silk = [246, 246, 242];
+    }
+    colours
 }
 
 /// The first board with an outline in 3D, else the first sheet with anything on it.
