@@ -40,3 +40,21 @@ pub(crate) fn keep(s: &Session) -> Option<String> {
         Err(e) => Some(format!("the KiCad files were not kept with this project ({e}): an export to KiCad will be written new")),
     }
 }
+
+/// Keep or bring along the kept KiCad files after a save, and tell what could not be kept.
+pub(crate) fn after_save(s: &Session, from: Option<&Path>, out: &mut Value) {
+    if s.project.kicad.is_some() {
+        if let Some((old, new)) = from.filter(|p| ccprj(p)).zip(s.path.as_deref().filter(|p| ccprj(p))) {
+            let (old, new) = (old.with_extension("cckicad"), new.with_extension("cckicad"));
+            if old.is_file() && old != new && !new.exists() {
+                let _ = std::fs::copy(&old, &new);
+            }
+        }
+        if let Some(w) = keep(s) {
+            match out["warnings"].as_array_mut() {
+                Some(all) => all.push(Value::String(w)),
+                None => out["warnings"] = Value::Array(vec![Value::String(w)]),
+            }
+        }
+    }
+}

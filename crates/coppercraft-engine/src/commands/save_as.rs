@@ -422,6 +422,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);
+    super::kicad_keep::after_save(s, old.as_deref(), &mut out);
     Ok((out, old, moved))
 }
 
