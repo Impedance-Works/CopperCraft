@@ -5,6 +5,8 @@ use crate::live_pair::Goal;
 use crate::pair_steer::{CLICK, MOVE, PRESS};
 use crate::pair_tests::{add, board, p, steer, track};
 use coppercraft_model::pcb::Kind;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// A dense field of pads and tracks the pair has to find its way through.
 fn thicket() -> Board {
@@ -108,4 +110,28 @@ fn a_click_looks_further_than_a_move() {
         }
     }
     assert!(lost.is_empty() && found > 0, "{} of {found}: {lost:#?}", lost.len());
+}
+
+/// A pair told to stop before it begins is left as it was.
+#[test]
+fn a_stop_before_the_start_leaves_the_pair_as_it_was() {
+    let b = board();
+    let mut r = steer(&b, SteerOptions::default());
+    let fresh = steer(&b, SteerOptions::default());
+    r.stop_when(Arc::new(AtomicBool::new(true)));
+    assert_eq!(r.find_to(p(37.0, 10.4)), Err("stopped".into()));
+    let state = |r: &InteractivePair| (r.corners(), r.anchor(), r.depth(), r.layer(), r.ends(), r.placed());
+    assert_eq!(state(&r), state(&fresh));
+}
+
+/// Without a stop flag, or with one not set, it finds the way as before.
+#[test]
+fn a_pair_without_a_stop_finds_its_way() {
+    let b = board();
+    let mut plain = steer(&b, SteerOptions::default());
+    let mut idle = steer(&b, SteerOptions::default());
+    idle.stop_when(Arc::new(AtomicBool::new(false)));
+    let want = plain.find_to(p(37.0, 10.4)).expect("finds the way");
+    assert!(!want.is_empty());
+    assert_eq!(idle.find_to(p(37.0, 10.4)), Ok(want));
 }
