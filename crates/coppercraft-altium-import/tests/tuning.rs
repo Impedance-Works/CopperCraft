@@ -2,7 +2,7 @@
 //! file when they were changed here. Hand-made files only.
 
 use coppercraft_altium::ole::Compound;
-use coppercraft_altium::pcb::{Data, PcbDoc, Primitive, PropRecord, UnionNames, build};
+use coppercraft_altium::pcb::{Data, PcbDoc, Primitive, PropRecord, Record, UnionNames, build};
 use coppercraft_altium_import::writeback::{Report, render};
 use coppercraft_altium_import::{TUNING_REV, import};
 use coppercraft_model::geom::pt;
@@ -262,7 +262,7 @@ fn imported_single_and_paired_patterns_keep_their_ids_and_origins_across_a_nativ
     assert_eq!(files[0].1, std::fs::read(&f.0).unwrap());
     assert_eq!(report.deleted.len(), 0);
     // Edit the reopened paired pattern through a command, then write the board back: its record
-    // goes, both lanes stay as plain copper, and the single pattern is left alone.
+    // keeps the new tolerance, both lanes stay in the pattern, and the single pattern is left alone.
     let mut e = coppercraft_engine::session();
     e.project = back;
     let pair = e.project.boards[0].tunings[1].id.0;
@@ -270,14 +270,18 @@ fn imported_single_and_paired_patterns_keep_their_ids_and_origins_across_a_nativ
     assert_eq!(r["redrawn"], json!(false));
     assert_eq!(e.project.boards[0].tunings[1].settings.tolerance, 127_000);
     let (d, report) = write(&e.project, &f);
-    assert_eq!(left(&d), (s(["7", "8"]), vec![8, SIG], [3, 0]));
-    assert_eq!(report.deleted.get("SmartUnions"), Some(&1));
-    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning") && w.contains("P")).count(), 1, "{:?}", report.warnings);
+    assert_eq!(left(&d), (s(["7", "8", "9"]), vec![8, SIG, PAIR], [3, 6]));
+    assert_eq!(report.changed.get("SmartUnions"), Some(&1));
+    assert_eq!(report.deleted.get("SmartUnions"), None);
+    assert!(report.warnings.iter().all(|w| !w.contains("length tuning")), "{:?}", report.warnings);
     std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
     let (again, said) = read(&f);
     assert!(said.is_empty(), "{said:?}");
-    assert_eq!(again.boards[0].tunings.len(), 1);
+    assert_eq!(again.boards[0].tunings.len(), 2);
+    assert_eq!(again.boards[0].tunings[1].settings.tolerance, 127_000);
+    assert_eq!(again.boards[0].tunings[0].settings, e.project.boards[0].tunings[0].settings);
     assert_eq!(again.boards[0].tunings[0].lanes[0].base, e.project.boards[0].tunings[0].lanes[0].base);
+    assert_eq!(again.boards[0].tunings[1].lanes.iter().map(|l| l.base.clone()).collect::<Vec<_>>(), e.project.boards[0].tunings[1].lanes.iter().map(|l| l.base.clone()).collect::<Vec<_>>());
     assert_eq!(copper(&again.boards[0]), copper(&e.project.boards[0]));
 }
 
@@ -474,6 +478,66 @@ fn a_tolerance_that_was_set_is_read() {
     let f = board("tolerance", |d| d.smart_unions_mut()[0].set("TOLERANCE", "5mil"));
     let got: Vec<_> = read(&f).0.boards[0].tunings.iter().map(|t| t.settings.tolerance).collect();
     assert_eq!(got, [127_000, 0]);
+}
+
+/// A target and tolerance changed here are metadata only: a single and a paired pattern keep
+/// their record, tracks and editable origin, the other pattern stays byte for byte, and no warning
+/// is raised.
+#[test]
+fn metadata_settings_changes_write_back_in_place_for_single_and_pair() {
+    let setting_keys = ["MODE", "STYLE", "AMPLITUDE", "GAP", "MITTERRADIUSRATIO", "SINGLESIDE", "CLIPTOTARGETLENGTH", "TARGETLENGTH", "TARGETLENGTHMODE", "TOLERANCE", "AMPLITUDEINCREMENT", "GAPINCREMENT"];
+    let tracks = |d: &PcbDoc| d.tracks().iter().map(|t| t.raw().to_vec()).collect::<Vec<_>>();
+    let arcs = |d: &PcbDoc| d.arcs().iter().map(|a| a.raw().to_vec()).collect::<Vec<_>>();
+    for (name, which, union) in [("single", 0usize, SIG), ("pair", 1usize, PAIR)] {
+        let f = board(&format!("settings-{name}"), |_| {});
+        let source = PcbDoc::from_bytes(&std::fs::read(&f.0).unwrap()).unwrap();
+        let (p, _) = read(&f);
+        let was = p.boards[0].clone();
+        let mut e = coppercraft_engine::session();
+        e.project = p;
+        let id = was.tunings[which].id.0;
+        let r = e.run("pcb.tuning.set", json!({"id": id, "target": "90mil", "tolerance": "5mil"})).unwrap();
+        assert_eq!(r["redrawn"], json!(false), "{name}: {r}");
+        let want = e.project.boards[0].tunings[which].settings.clone();
+        assert_eq!((want.target, want.tolerance), (Some(90 * 25_400), 127_000), "{name}");
+        let (d, report) = write(&e.project, &f);
+        assert_eq!(left(&d), (s(["7", "8", "9"]), vec![8, SIG, PAIR], [3, 6]), "{name}");
+        assert_eq!(report.changed.len(), 1, "{name}: {report:?}");
+        assert_eq!(report.changed.get("SmartUnions"), Some(&1), "{name}: {report:?}");
+        assert_eq!(report.deleted.get("SmartUnions"), None, "{name}: {report:?}");
+        assert!(report.warnings.is_empty(), "{name}: {:?}", report.warnings);
+        assert_eq!(tracks(&d), tracks(&source), "{name}");
+        assert_eq!(arcs(&d), arcs(&source), "{name}");
+        assert_eq!(d.union_names(), source.union_names(), "{name}");
+        // The other pattern's record is untouched.
+        let other = 1 - which;
+        let other_union = if which == 0 { PAIR } else { SIG };
+        let record_of = |d: &PcbDoc, u: u32| d.smart_unions().iter().find(|r| r.get("UNIONINDEX").and_then(|v| v.parse::<u32>().ok()) == Some(u)).unwrap().clone();
+        assert_eq!(record_of(&d, other_union).raw(), record_of(&source, other_union).raw(), "{name}");
+        // The changed record only changes its settings, keeping every other field.
+        let (before, after) = (record_of(&source, union), record_of(&d, union));
+        let unrelated = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| !setting_keys.contains(&k.as_str())).collect::<Vec<_>>();
+        assert_eq!(unrelated(&after), unrelated(&before), "{name}");
+        assert_ne!(after.get("TARGETLENGTH"), before.get("TARGETLENGTH"), "{name}");
+        assert_ne!(after.get("TOLERANCE"), before.get("TOLERANCE"), "{name}");
+        // Read back: both patterns are editable, with the same origin and copper as here.
+        std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+        let (again, said) = read(&f);
+        assert!(said.is_empty(), "{name}: {said:?}");
+        let b = &again.boards[0];
+        assert_eq!(b.tunings.len(), 2, "{name}");
+        assert_eq!(b.tunings[which].settings, want, "{name}");
+        assert_eq!(b.tunings[which].origin, was.tunings[which].origin, "{name}");
+        assert_eq!(b.tunings[which].lanes.iter().map(|l| l.base.clone()).collect::<Vec<_>>(), was.tunings[which].lanes.iter().map(|l| l.base.clone()).collect::<Vec<_>>(), "{name}");
+        assert_eq!(b.tunings[other].settings, was.tunings[other].settings, "{name}");
+        assert_eq!(copper(b), copper(&e.project.boards[0]), "{name}");
+        let next = b.tunings[which].id.0;
+        let mut e2 = coppercraft_engine::session();
+        e2.project = again;
+        let r = e2.run("pcb.tuning.set", json!({"id": next, "tolerance": "6mil"})).unwrap();
+        assert_eq!(r["redrawn"], json!(false), "{name}: {r}");
+        assert_eq!(e2.project.boards[0].tunings[which].settings.tolerance, 152_400, "{name}");
+    }
 }
 
 /// The same through the commands: one pattern changed, or deleted, and the other left alone.

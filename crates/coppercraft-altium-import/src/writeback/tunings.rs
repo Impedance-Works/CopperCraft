@@ -1,5 +1,6 @@
-//! Altium's records of length tuning patterns whose copper or settings were changed here. Changed
-//! patterns are not written as records yet, so theirs go and their tracks are plain ones there: a
+//! Altium's records of length tuning patterns whose settings or copper were changed here. Settings
+//! that are only metadata are written into the pattern's record. Patterns whose copper or drawing
+//! changed are not written as records yet, so theirs go and their tracks are plain ones there: a
 //! record left behind would draw its old copper again when somebody touches the pattern in Altium.
 
 use super::*;
@@ -10,16 +11,44 @@ use coppercraft_model::tuning::{Straight, TargetFrom, Tuning, TuningCorners, Tun
 use coppercraft_altium::pcb::{nm_to_units, units_to_nm};
 
 type Items<'a> = BTreeMap<(String, u32), (&'a Item, Option<Placement>)>;
-type Look<'a> = (&'a TuningSettings, Vec<(&'a [Straight], Vec<Option<(&'a str, u32)>>)>);
+type Shape<'a> = Vec<(&'a [Straight], Vec<Option<(&'a str, u32)>>)>;
+type Look<'a> = (&'a TuningSettings, Shape<'a>);
+
+/// The copper a pattern's lanes stand for, whatever ids its tracks have.
+fn shape<'a>(t: &'a Tuning, origins: &BTreeMap<Id, (&'a str, u32)>) -> Shape<'a> {
+    t.lanes.iter().map(|l| (&l.base[..], l.members.iter().map(|m| origins.get(m).copied()).collect())).collect()
+}
 
 /// What a pattern is, whatever ids its tracks have.
 fn look<'a>(t: &'a Tuning, origins: &BTreeMap<Id, (&'a str, u32)>) -> Look<'a> {
-    (&t.settings, t.lanes.iter().map(|l| (&l.base[..], l.members.iter().map(|m| origins.get(m).copied()).collect())).collect())
+    (&t.settings, shape(t, origins))
+}
+
+fn origins<'a>(b: &'a Board) -> BTreeMap<Id, (&'a str, u32)> {
+    b.items.iter().filter_map(|i| Some((i.id, i.origin.as_ref().map(|o| (o.stream.as_str(), o.index))?))).collect()
 }
 
 fn looks(b: &Board) -> Vec<(&Tuning, Look<'_>)> {
-    let origins = b.items.iter().filter_map(|i| Some((i.id, i.origin.as_ref().map(|o| (o.stream.as_str(), o.index))?))).collect();
+    let origins = origins(b);
     b.tunings.iter().map(|t| (t, look(t, &origins))).collect()
+}
+
+/// Whether only the settings an Altium record holds as metadata differ: its copper and drawing
+/// stay as the record has them.
+fn metadata_only(was: &TuningSettings, now: &TuningSettings) -> bool {
+    let drawn = |s: &TuningSettings| (s.style, s.corners, s.size, s.amplitude, s.space, s.miter, s.single_side, s.clip);
+    drawn(was) == drawn(now) && (was.target, was.target_from, was.tolerance, was.amplitude_step, was.space_step) != (now.target, now.target_from, now.tolerance, now.amplitude_step, now.space_step)
+}
+
+/// Whether every member of `t` is the same copper the file's track or arc records hold.
+fn members_same<'a>(t: &Tuning, origins: &BTreeMap<Id, (&'a str, u32)>, (cur, old): (&Items, &Items)) -> bool {
+    t.lanes.iter().flat_map(|l| l.members.iter()).all(|id| {
+        let Some((stream, index)) = origins.get(id) else { return false };
+        match (cur.get(&(stream.to_string(), *index)), old.get(&(stream.to_string(), *index))) {
+            (Some((a, pa)), Some((b, pb))) => as_written(&a.kind) == as_written(&b.kind) && a.net == b.net && pa == pb,
+            _ => false,
+        }
+    })
 }
 
 /// Take the changed patterns off `doc`, while its tracks and arcs are where the import found them.
@@ -42,10 +71,44 @@ pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (
             stale.insert(union);
         }
     }
-    // The same copper with other settings, or made plain tracks. An older import read no patterns.
+    // Settings that an Altium record holds as metadata change the record in place when the copper,
+    // lanes, bases and origin are all the import's. The same copper with other settings, or made
+    // plain tracks, falls back to dropping its record. An older import read no patterns.
+    let mut updated = BTreeSet::new();
     if board.imported >= crate::TUNING_REV {
+        let (cur_origins, old_origins) = (origins(board), origins(reference));
+        let mut changes: Vec<(usize, PropRecord)> = vec![];
+        for t in &board.tunings {
+            let Some(o) = t.origin.as_ref().filter(|o| o.file == file && o.stream == STREAM) else { continue };
+            if board.tunings.iter().filter(|x| x.origin.as_ref().is_some_and(|x| x.file == o.file && x.stream == o.stream && x.index == o.index)).count() != 1 {
+                continue;
+            }
+            let Ok(index) = usize::try_from(o.index) else { continue };
+            let Some(rec) = doc.smart_unions().get(index).filter(|r| lanes_of(r) > 0) else { continue };
+            if union_of(rec).is_none_or(|u| stale.contains(&u)) {
+                continue;
+            }
+            let mut refs = reference.tunings.iter().filter(|r| r.origin.as_ref().is_some_and(|x| x.file == o.file && x.stream == o.stream && x.index == o.index));
+            let Some(was) = refs.next() else { continue };
+            if refs.next().is_some() || shape(t, &cur_origins) != shape(was, &old_origins) || !metadata_only(&was.settings, &t.settings) || !members_same(t, &cur_origins, (cur, old)) {
+                continue;
+            }
+            let mut out = rec.clone();
+            if put_settings(&mut out, &t.settings).is_err() || crate::tuning::settings(&out).as_ref() != Ok(&t.settings) || out == *rec {
+                continue;
+            }
+            changes.push((index, out));
+            updated.insert((o.file.clone(), o.stream.clone(), o.index));
+        }
+        for (index, out) in changes {
+            doc.smart_unions_mut()[index] = out;
+            *report.changed.entry(STREAM.into()).or_default() += 1;
+        }
         let ours = looks(board);
-        let gone = looks(reference).into_iter().filter(|(_, l)| !ours.iter().any(|(_, o)| o == l));
+        let gone = looks(reference).into_iter().filter(|(t, l)| {
+            let kept = t.origin.as_ref().is_some_and(|o| updated.contains(&(o.file.clone(), o.stream.clone(), o.index)));
+            !kept && !ours.iter().any(|(_, o)| o == l)
+        });
         stale.extend(gone.filter_map(|(t, _)| union_of(doc.smart_unions().get(t.origin.as_ref()?.index as usize)?)));
     }
     if stale.is_empty() {
@@ -71,7 +134,6 @@ const DEFAULT_TOLERANCE: Coord = 12_700_000;
 
 /// Write `s`'s settings into an existing tuning record, leaving every other field alone. Returns
 /// what is wrong when Altium has no exact form for a value.
-#[allow(dead_code)]
 fn put_settings(r: &mut PropRecord, s: &TuningSettings) -> Result<(), String> {
     if s.size != TuningSize::Manual {
         return Err("its size is automatic, which an Altium tuning record does not hold".into());
