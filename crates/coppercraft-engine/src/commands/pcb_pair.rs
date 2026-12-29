@@ -12,6 +12,8 @@ use coppercraft_route::{Corner, Hop, InteractivePair, Mode, PairProposal, PairSt
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod thin;
+
 pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ROUTE_DIFF_PAIR, &PCB_ROUTE_AUTO_PAIR, &PCB_ROUTE_DIFF_PAIRS_ALL]
 }
@@ -166,6 +168,21 @@ struct Steer {
     ground_vias: bool,
     #[serde(default)]
     partial: bool,
+}
+
+impl Steer {
+    /// The widths the caller asked for, by `width` or a `"width:"` stop.
+    fn asked_widths(&self) -> Vec<i64> {
+        let mut widths: Vec<i64> = self.width.map(|w| w.0).into_iter().collect();
+        for t in &self.to_points {
+            if let Stop::Name(n) = t
+                && let Some(v) = n.strip_prefix("width:").and_then(parse_len).filter(|w| *w > 0)
+            {
+                widths.push(v);
+            }
+        }
+        widths
+    }
 }
 
 /// Where a pair starts: a point, a pad or two, or the pads of the pair on a part.
@@ -331,7 +348,10 @@ fn steer(s: &mut Session, a: Steer) -> Result<Value> {
     let Went { stuck, found } = through(b, &mut r, &a)?;
     let pair = r.pair().clone();
     let ignores = a.mode == Some(Mode::Ignore) || a.to_points.iter().any(|t| matches!(t, Stop::Name(n) if n == "mode:ignore"));
-    let mut out = lay(s, a.board, &pair, &r.commit(), stuck, ignores)?;
+    let proposal = r.commit();
+    let thin = thin::stretches(b, &pair, &proposal, &a.asked_widths());
+    let mut out = lay(s, a.board, &pair, &proposal, stuck, ignores)?;
+    out["thin"] = json!(thin);
     if !found.is_empty() {
         out["found"] = json!(found);
     }
