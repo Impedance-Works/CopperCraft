@@ -802,11 +802,68 @@ fn a_conflicting_native_rule_and_a_new_rule_survive_a_second_save() {
     std::fs::remove_dir_all(&c.dir).unwrap();
 }
 
+/// A changed value of an unsupported rule that came from the .ccset is saved back, not taken for a
+/// conflict with KiCad's files, and saving again changes nothing.
+#[test]
+fn a_changed_rule_from_the_ccset_saves_its_new_value() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+    tall.set("MAXHEIGHT", "5mm");
+    c.board().rules.insert(0, tall.clone());
+    let file = "small.kicad_pcb";
+
+    let mut extra = Extra::default();
+    extra.take(c.board(), file);
+    let first = extra.text().unwrap();
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    let set = to.join("small.ccset");
+    std::fs::write(&set, &first).unwrap();
+
+    let mut reopened = import_project(&to.join(file)).unwrap();
+    let loaded = Extra::read(&set).unwrap();
+    loaded.put_into(&mut reopened.project.boards[0], file);
+    assert_eq!(reopened.project.boards[0].rules.iter().find(|r| r.name() == "Tall"), Some(&tall));
+
+    let mut edited = tall.clone();
+    edited.set("MAXHEIGHT", "7mm");
+    assert_eq!(edited.unique_id(), tall.unique_id(), "the name and id stay the same");
+    *rule(&mut reopened.project.boards[0], "Tall") = edited.clone();
+
+    let mut saving = Extra::read(&set).unwrap();
+    let held = saving.take(&reopened.project.boards[0], file);
+    assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
+    assert!(!held.iter().any(|h| h.contains("Tall") && h.contains("another definition")), "{held:?}");
+    let second = saving.text().unwrap();
+    std::fs::write(&set, &second).unwrap();
+    let read = Extra::read(&set).unwrap();
+    let stored = read.get("board", file, "rules").unwrap().as_array().unwrap();
+    assert!(stored.iter().any(|i| i.get("rule") == Some(&serde_json::to_value(&edited).unwrap())), "the new value was not saved: {second}");
+
+    let mut reloaded = import_project(&to.join(file)).unwrap();
+    read.put_into(&mut reloaded.project.boards[0], file);
+    assert_eq!(reloaded.project.boards[0].rules.iter().find(|r| r.name() == "Tall"), Some(&edited));
+
+    let to_again = c.dir.join("out-again");
+    let saved = save_into(&reloaded.project, &to.join(file), &reloaded.read, &to_again).unwrap();
+    assert!(saved.changed.is_empty(), "the second save changes KiCad text: {:?}", saved.changed);
+    for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
+        let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
+        assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
+    }
+    let mut again = Extra::read(&set).unwrap();
+    let held = again.take(&reloaded.project.boards[0], file);
+    assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
+    assert_eq!(again.text().as_deref(), Some(second.as_str()), "saving again changes the .ccset");
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
 /// Unreadable rules are kept exactly when an unsupported rule is saved again; the new rule is reported
 /// not saved and the KiCad text does not change.
 #[test]
 fn unreadable_rules_stay_unchanged_and_a_new_rule_is_reported_not_saved() {
-    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let c = case([Some(PRO), Some(DRU), Some(&four())]);
     let file = "small.kicad_pcb";
     let mut extra = Extra::default();
     extra.set("gone-uuid", file, "mystery", serde_json::json!({"keep": true}));

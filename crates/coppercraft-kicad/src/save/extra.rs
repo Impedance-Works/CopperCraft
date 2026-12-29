@@ -11,6 +11,7 @@ use coppercraft_model::impedance::ImpedanceProfile;
 use coppercraft_model::pcb::{Board, Rule, RuleKind};
 use coppercraft_model::rules::RuleSet;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -34,11 +35,28 @@ pub struct Entry {
     pub value: Value,
 }
 
+/// Where a rule kept in the sidecar last came from when it was put into a board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The KiCad files already had a rule of that name: the sidecar one is unused.
+    Native,
+    /// The rule was put back from the sidecar and is the board's own.
+    Sidecar,
+}
+
 /// The settings kept beside a KiCad project, and what was found wrong with their file.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Extra {
     entries: BTreeMap<(String, String, String), Entry>,
     pub warnings: Vec<String>,
+    /// What `put_into` saw of the board's own rules, by file, object, setting and rule.
+    origins: RefCell<BTreeMap<(String, String, String, String), Origin>>,
+}
+
+impl PartialEq for Extra {
+    fn eq(&self, other: &Extra) -> bool {
+        self.entries == other.entries && self.warnings == other.warnings
+    }
 }
 
 impl Extra {
@@ -134,7 +152,9 @@ impl Extra {
         if let Some(stored) = stored {
             let mut board_taken = vec![false; board.rules.len()];
             let mut kept: Vec<(usize, Value)> = vec![];
+            let mut origins_after: Vec<(String, Origin)> = vec![];
             let mut dropped = false;
+            let mut edited = false;
             let mut conflicts: Vec<(usize, Rule)> = vec![];
             for entry in &stored {
                 let matches: Vec<usize> = board.rules.iter().enumerate().filter(|(_, r)| same_rule(r, &entry.rule)).map(|(i, _)| i).collect();
@@ -150,11 +170,43 @@ impl Extra {
                         dropped = true;
                         continue;
                     }
+                    kept.push((entry.at, entry.item()));
+                    origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
+                    continue;
+                }
+                let origin = self.origins.borrow().get(&(file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule_key(&entry.rule))).copied();
+                let local = match origin {
+                    Some(origin) => origin == Origin::Sidecar,
+                    // A rule KiCad can express is the KiCad files' own; one it cannot only came from here.
+                    None => matches.iter().all(|&i| rules.iter().any(|(at, _)| *at == i)),
+                };
+                if local {
+                    if let Some(at) = matches.iter().copied().find(|&i| rules.iter().any(|(other, _)| *other == i)) {
+                        // KiCad still cannot express it: the rule's new values are saved here.
+                        let rule = &board.rules[at];
+                        match entry.with_rule(at, rule) {
+                            Some(value) => {
+                                kept.push((at, value));
+                                origins_after.push((rule_key(rule), Origin::Sidecar));
+                                edited = true;
+                            }
+                            None => {
+                                let name = rule_name(&entry.rule);
+                                held.push(format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", entry.rule.kind()));
+                                kept.push((entry.at, entry.item()));
+                                origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
+                            }
+                        }
+                    } else {
+                        // KiCad can write it itself now, so it no longer needs the .ccset.
+                        dropped = true;
+                    }
                 } else {
                     // The KiCad files have another definition of this name: the saved one stays unused.
                     conflicts.extend(matches.iter().map(|&i| (i, entry.rule.clone())));
+                    kept.push((entry.at, entry.item()));
+                    origins_after.push((rule_key(&entry.rule), Origin::Native));
                 }
-                kept.push((entry.at, entry.item()));
             }
             let mut added = false;
             for (at, rule) in &rules {
@@ -164,6 +216,7 @@ impl Extra {
                 match serde_json::to_value(rule) {
                     Ok(rule_value) => {
                         kept.push((*at, serde_json::json!({"at": at, "rule": rule_value})));
+                        origins_after.push((rule_key(rule), Origin::Sidecar));
                         added = true;
                     }
                     Err(_) => {
@@ -190,9 +243,14 @@ impl Extra {
                 if prior.is_some() {
                     self.entries.remove(&key);
                 }
-            } else if added || dropped {
+            } else if added || dropped || edited {
                 kept.sort_by_key(|(at, _)| *at);
                 self.set(ON_BOARD, file, RULES, Value::Array(kept.into_iter().map(|(_, value)| value).collect()));
+            }
+            let mut origins = self.origins.borrow_mut();
+            origins.retain(|k, _| !(k.0.as_str() == file && k.1.as_str() == ON_BOARD && k.2.as_str() == RULES));
+            for (rule, origin) in origins_after {
+                origins.insert((file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule), origin);
             }
         }
         held
@@ -212,13 +270,18 @@ impl Extra {
                     }
                 };
                 for (at, rule) in rules {
+                    let origin = (e.file.clone(), e.on.clone(), e.what.clone(), rule_key(&rule));
                     if let Some(i) = board.rules.iter().position(|r| same_rule(r, &rule)) {
                         if board.rules[i] != rule {
+                            self.origins.borrow_mut().insert(origin, Origin::Native);
                             let name = if rule.name().is_empty() { rule.kind().to_string() } else { rule.name().to_string() };
                             unused.push(format!("the rule {name} of {} on {} is also in the KiCad files with another definition; the KiCad one is kept and the one in the .ccset file is not put back", e.file, e.on));
+                        } else {
+                            self.origins.borrow_mut().insert(origin, Origin::Sidecar);
                         }
                         continue;
                     }
+                    self.origins.borrow_mut().insert(origin, Origin::Sidecar);
                     // The place it had among the board's rules, as far as the rules the KiCad files
                     // hold leave room for it.
                     let at = at.min(board.rules.len());
@@ -314,6 +377,21 @@ impl StoredItem {
             Shape::Item(item) => item.clone(),
         }
     }
+
+    /// This item with another rule, keeping any keys this version does not know.
+    fn with_rule(&self, at: usize, rule: &Rule) -> Option<Value> {
+        let rule = serde_json::to_value(rule).ok()?;
+        match &self.shape {
+            Shape::Plain(_) => Some(serde_json::json!({"at": at, "rule": rule})),
+            Shape::Item(item) => {
+                let mut item = item.clone();
+                let map = item.as_object_mut()?;
+                map.insert("at".into(), Value::from(at));
+                map.insert("rule".into(), rule);
+                Some(item)
+            }
+        }
+    }
 }
 
 /// The items an entry holds, or why it cannot be read. A plain list of rules from an older file is
@@ -340,6 +418,11 @@ fn stored_rules(v: &Value) -> Result<Vec<(usize, Rule)>, ()> {
 /// A rule's name for a message: its own, or its kind when it has none.
 fn rule_name(r: &Rule) -> String {
     if r.name().is_empty() { r.kind().to_string() } else { r.name().to_string() }
+}
+
+/// A rule's own identity across edits, for telling where a sidecar rule went.
+fn rule_key(r: &Rule) -> String {
+    format!("{}\0{}", r.name().to_ascii_lowercase(), r.unique_id().to_ascii_lowercase())
 }
 
 /// Whether a rule the KiCad files hold is the one `r`: by its name, or its id when it has no name.
@@ -652,6 +735,26 @@ mod tests {
         assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
         assert_eq!(q.rules.iter().filter(|r| r.name() == "Tall").count(), 1);
         assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&native));
+    }
+
+    #[test]
+    fn a_rule_put_back_from_the_sidecar_keeps_its_new_value() {
+        let file = "Demo.kicad_pcb";
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.take(&b, file);
+
+        let mut q = Board::new(Id(2), "Main");
+        assert!(e.put_into(&mut q, file).is_empty());
+        let changed = q.rules.iter_mut().find(|r| r.name() == "Tall").unwrap();
+        changed.set("MAXHEIGHT", "7mm");
+        let expected = changed.clone();
+        let held = e.take(&q, file);
+        assert!(held.iter().any(|h| h.contains("Tall") && h.contains("kept")), "{held:?}");
+        assert!(!held.iter().any(|h| h.contains("Tall") && h.contains("another definition")), "{held:?}");
+        let item = e.get("board", file, "rules").unwrap().as_array().unwrap()[0].clone();
+        assert_eq!(item.get("rule"), Some(&serde_json::to_value(&expected).unwrap()));
     }
 
     #[test]
