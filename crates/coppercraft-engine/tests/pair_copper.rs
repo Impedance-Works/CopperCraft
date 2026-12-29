@@ -196,7 +196,7 @@ fn a_pair_that_gets_thin_says_where() {
     let thin = r["thin"].as_array().unwrap();
     assert!(!thin.is_empty(), "{r}");
     for t in thin {
-        assert_eq!(t["layer"], json!("the top layer"), "{t}");
+        assert_eq!(t["layer"], json!("Top Layer"), "{t}");
         assert_eq!(t["width"], json!("0.15mm"), "{t}");
         let length = t["length"].as_str().unwrap().strip_suffix("mm").unwrap().parse::<f64>().unwrap();
         assert!(length > 0.0, "{t}");

@@ -1,6 +1,6 @@
 //! Thin stretches of a steered pair, for the `thin` list of `pcb.route.diff_pair`.
 
-use crate::commands::pcb_route::layer_name;
+use crate::commands::nettools::layer_label;
 use coppercraft_model::geom::{Coord, Point, segment_distance, to_mm};
 use coppercraft_model::pcb;
 use coppercraft_route::{Pair, PairProposal, pair_rules};
@@ -142,7 +142,7 @@ pub(super) fn stretches(board: &pcb::Board, pair: &Pair, out: &PairProposal, ask
         let Some([from, to]) = chain_ends(ids, &pieces, pos) else { continue };
         let first = &pieces[ids[0]];
         entries.push(json!({
-            "layer": layer_name(board, first.layer),
+            "layer": layer_label(board, first.layer),
             "width": len_text(first.width as f64),
             "length": len_text(longer),
             "from": [from.x, from.y],
