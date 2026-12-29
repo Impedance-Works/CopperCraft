@@ -163,10 +163,7 @@ fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path,
 
 #[test]
 fn kicad_finds_no_short_before_or_after_a_refill() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_finds_no_short_before_or_after_a_refill", "kicad-cli") };
     let (dir, files) = write(board(true), "rings-drc");
     // The SIG pads and vias have no tracks. Until a refill KiCad does not see that the barrel of the
     // pad at the split's edge joins the split.
@@ -193,17 +190,14 @@ fn kicad_opens_a_pour_with_turned_spokes() {
     assert!(text.contains("(thermal_gap 0.25)") && text.contains("(thermal_bridge_width 0.3)") && !text.contains("thermal_bridge_angle"), "{text}");
     match kicad_cli() {
         Some(cli) => drop(faults(&cli, &dir, &files.boards[0], false)),
-        None => eprintln!("kicad-cli not found, skipping"),
+        None => coppercraft_skips::skip("kicad_opens_a_pour_with_turned_spokes", "kicad-cli"),
     }
     std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn kicad_keeps_what_a_ring_joins_after_a_refill() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_keeps_what_a_ring_joins_after_a_refill", "kicad-cli") };
     let (dir, files) = write(needed(), "rings-needed");
     let nets = || {
         let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
@@ -283,29 +277,35 @@ fn plane_with_aligned_cutouts() -> Board {
     b
 }
 
-#[test]
-fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
-    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
-    let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
+/// The plane fill of `path`, each filled polygon with its corners in board coordinates.
+fn plane_fills(path: &std::path::Path) -> Vec<Vec<Point>> {
+    let root = sexpr::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
     let zone = root.find_all("zone").find(|z| z.find("name").and_then(|n| n.arg(0)) == Some("plane")).expect("plane zone");
-    let fills: Vec<Vec<Point>> = zone.find_all("filled_polygon").map(|f| {
+    zone.find_all("filled_polygon").map(|f| {
         f.find("pts").unwrap().find_all("xy").map(|xy| {
             let x = sexpr::nanometres(xy.arg(0).unwrap()).unwrap();
             let y = sexpr::nanometres(xy.arg(1).unwrap()).unwrap();
             pt(x, -y)
         }).collect()
-    }).collect();
-    std::fs::remove_dir_all(dir).ok();
-    assert_eq!(fills.len(), 1, "the plane should remain one connected fill");
+    }).collect()
+}
+
+/// `fills` is the plane with its two aligned rectangular cutouts: one fill, the right copper, and
+/// no slit running along or across another edge. `slack` is twice the allowed area difference in
+/// square nanometres, zero for the exact fill we write and a little for KiCad's refill.
+fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
+    assert_eq!(fills.len(), 1, "{what} should remain one connected fill");
     let ring = &fills[0];
     let inside = mm(38.0) as i128 * mm(28.0) as i128;
     let cutout = mm(6.0) as i128 * mm(4.0) as i128;
-    assert_eq!(ring_double_area(ring).abs(), 2 * (inside - 2 * cutout), "the plane fill must keep its copper and both holes");
+    let area = ring_double_area(ring).abs();
+    let want = 2 * (inside - 2 * cutout);
+    assert!((area - want).abs() <= slack, "{what} must keep its copper and both holes: double area {area}, wanted {want}");
     for hole in [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))] {
-        assert!(!ring_contains(ring, hole), "the cutout at {:.1}, {:.1} mm is filled", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
+        assert!(!ring_contains(ring, hole), "{what} fills the cutout at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
     }
     for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))] {
-        assert!(ring_contains(ring, copper), "the copper at {:.1}, {:.1} mm is missing", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
+        assert!(ring_contains(ring, copper), "{what} is missing the copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
     }
     let edges: Vec<[Point; 2]> = (0..ring.len()).map(|i| [ring[i], ring[(i + 1) % ring.len()]]).collect();
     let mut bad = None;
@@ -325,5 +325,28 @@ fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
             }
         }
     }
-    assert!(bad.is_none(), "the exported plane ring lets a slit run along or across another edge: {bad:?}");
+    assert!(bad.is_none(), "{what} lets a slit run along or across another edge: {bad:?}");
+}
+
+#[test]
+fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
+    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    check_aligned_cutout_fill(&fills, "the exported plane ring", 0);
+}
+
+/// KiCad finds nothing wrong with the exported plane before or after its own refill, and the refill
+/// keeps one connected fill with both holes and no slit.
+#[test]
+fn kicad_refills_plane_with_aligned_cutouts_without_a_slit() {
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_refills_plane_with_aligned_cutouts_without_a_slit", "kicad-cli") };
+    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts-drc");
+    let before = faults(&cli, &dir, &files.boards[0], false);
+    let after = faults(&cli, &dir, &files.boards[0], true);
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    assert!(before.is_empty(), "KiCad finds a fault in the plane before a refill: {before:#?}");
+    assert!(after.is_empty(), "KiCad finds a fault in the plane after a refill: {after:#?}");
+    check_aligned_cutout_fill(&fills, "KiCad's refilled plane", 2 * mm(0.1) as i128 * mm(0.1) as i128);
 }
