@@ -190,6 +190,23 @@ impl InteractivePair {
         (self.opts.width.is_none() && rules_with(w, b, &self.pair, l).target.is_none()).then(|| limits(w, b, &self.pair, l).0.0.max(own))
     }
 
+    /// The impedance target (ohms) that kept the pair at full width although its rule allows thinner
+    /// on a routed layer, if any.
+    pub(crate) fn wide_target(&self) -> Option<f64> {
+        if self.opts.width.is_some() {
+            return None;
+        }
+        let (w, b) = (&self.r.ix.world, &self.r.board);
+        w.layers.iter().enumerate().find_map(|(l, &layer)| {
+            if crate::signal(b, layer).is_err() {
+                return None;
+            }
+            let target = rules_with(w, b, &self.pair, l).target?;
+            let own = w.width_range(&self.r.infos[l]).0.unwrap_or(0);
+            (limits(w, b, &self.pair, l).0.0.max(own) < self.sizes(l).0).then_some(target)
+        })
+    }
+
     fn poured(&self, map: &Map, layer: usize) -> Sheet {
         let (mut sheet, ground) = (vec![0; map.cells()], self.ground_net());
         for o in self.r.ix.world.objs.iter().filter(|o| o.layer == layer && self.r.ix.world.infos[o.info].kind() == ObjectKind::Polygon) {

@@ -357,7 +357,11 @@ impl InteractivePair {
             }
         }
         self.stand_at(first);
-        Err(why.unwrap_or_default())
+        let mut why = why.unwrap_or_default();
+        if let Some(t) = self.wide_target() {
+            why += &format!("; it keeps its width for the {t} ohm impedance target of its rule");
+        }
+        Err(why)
     }
 
     fn stand_here(&self) -> Stand {
