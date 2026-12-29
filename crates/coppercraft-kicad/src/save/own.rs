@@ -1,10 +1,10 @@
 //! What pads say for themselves, after a save. The import makes pad classes of it, each with a rule,
 //! and names and numbers them anew at each read. So when a part goes or has another name, others stand
-//! for the same: what each pad has is compared, and not what its class is called. The nets of a net
-//! class are those the file has, and one that nothing is on any more is not in it.
+//! for the same: what each pad has is compared, and not what its class is called.
 
 use super::compare::Report;
-use coppercraft_model::pcb::{Board, Kind, NetClass, PadClass, Rule};
+use super::told;
+use coppercraft_model::pcb::{Board, Kind, PadClass, Rule};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a rule says, without what is given anew at each read.
@@ -28,19 +28,8 @@ fn of_pads(pads: &BTreeSet<String>, classes: &[PadClass], rules: &[Rule]) -> BTr
     out
 }
 
-/// Name what differs in the net classes of a board.
-fn net_classes(was: &Board, now: &Board, again: &Board, r: &mut Report) {
-    let nets: BTreeSet<&str> = again.nets.iter().map(|n| &*n.name).collect();
-    let had = |c: &NetClass, n: &String| was.classes.iter().any(|w| w.name == c.name && w.nets.contains(n));
-    let ours: Vec<NetClass> = now.classes.iter().map(|c| NetClass { name: c.name.clone(), nets: c.nets.iter().filter(|n| nets.contains(&***n) || !had(c, n)).cloned().collect() }).collect();
-    if ours != again.classes {
-        r.setting("board classes", was.classes != now.classes);
-    }
-}
-
-/// Name what differs in the classes and the rules of a board: as it was read, as it is, and in the file.
+/// Name what differs in the pad classes and their rules of a board: as it was read, as it is, and in the file.
 pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut Report) {
-    net_classes(was, now, again, r);
     let made = |c: &PadClass| was.rules.iter().any(|r| class_of(r, std::slice::from_ref(c)).is_some());
     let made: BTreeSet<&str> = was.pad_classes.iter().filter(|c| made(c)).map(|c| &*c.name).collect();
     let others = |b: &Board| b.pad_classes.iter().filter(|c| !made.contains(&*c.name)).cloned().collect::<Vec<_>>();
@@ -54,10 +43,22 @@ pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut
         followed.follow_components(was);
         r.setting("board pad classes", others(was) != others(now) || of_pads(&pads, &followed.pad_classes, &was.rules) != ours);
     }
-    // The others by their order: their numbers move up when one made of what pads say goes.
-    let plain = |b: &Board| b.rules.iter().filter(|r| class_of(r, &b.pad_classes).is_none()).map(|r| says(r, &["UNIQUEID", "PRIORITY"])).collect::<Vec<_>>();
-    let changed = was.rules != now.rules;
-    if changed && now.rules != again.rules || !changed && plain(was) != plain(again) {
-        r.setting("board rules", changed);
+    // The other rules are looked at one by one.
+    let own = |b: &Board| {
+        let mut all: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for r in b.rules.iter().filter(|r| is_own(r, &[was, now])) {
+            all.entry(r.name().to_string()).or_default().push(says(r, &["UNIQUEID", "PRIORITY"]));
+        }
+        all.values_mut().for_each(|v| v.sort());
+        all
+    };
+    let (a, b) = (own(was), own(now));
+    for name in a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter(|n| a.get(*n) != b.get(*n)) {
+        r.say(told::PAD_RULE, format!("rule {name}"), "it is made of what the pads of parts say in the KiCad files, and they still say the same: change those pads in KiCad too");
     }
+}
+
+/// Whether the rule is one made of what pads say, on one of these boards.
+pub(super) fn is_own(r: &Rule, on: &[&Board]) -> bool {
+    on.iter().any(|b| class_of(r, &b.pad_classes).is_some())
 }

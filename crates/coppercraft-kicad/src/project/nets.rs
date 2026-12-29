@@ -12,7 +12,7 @@ const ESCAPED: [(&str, &str); 15] = [
 ];
 
 /// A KiCad name as people read it.
-pub(super) fn unescaped(name: &str) -> String {
+pub(crate) fn unescaped(name: &str) -> String {
     let mut out = String::new();
     let mut rest = name;
     while let Some(i) = rest.find('{') {
