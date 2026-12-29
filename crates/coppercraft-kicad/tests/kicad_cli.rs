@@ -14,6 +14,7 @@ use common::*;
 use coppercraft_kicad::compare::{What, compare};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 #[test]
@@ -249,7 +250,7 @@ fn open_public_altium(test: &str, tag: &str, relative: &str) -> Option<PublicAlt
             coppercraft_skips::skip(test, "the public Altium project from scripts/bench/fetch.sh");
             return None;
         }
-        Err(e) => panic!("the public Altium project path was refused: {e}"),
+        Err(_) => panic!("the public Altium project path was refused"),
     };
     let Some(cli) = kicad_cli() else {
         coppercraft_skips::skip(test, "kicad-cli");
@@ -257,11 +258,11 @@ fn open_public_altium(test: &str, tag: &str, relative: &str) -> Option<PublicAlt
     };
     let dir = temp_dir(tag);
     let source = dir.join("source");
-    copy_tree(prj.parent().expect("project folder"), &source).unwrap_or_else(|e| panic!("copying the project into scratch failed: {e}"));
+    copy_tree(prj.parent().expect("project folder"), &source).unwrap_or_else(|_| panic!("copying the project into scratch failed"));
     let scratch_prj = source.join(prj.file_name().expect("project file name"));
 
     let mut session = coppercraft_engine::session();
-    let imported = session.run("project.import_altium", json!({"path": &scratch_prj})).unwrap_or_else(|e| panic!("Altium import failed: {e}"));
+    let imported = session.run("project.import_altium", json!({"path": &scratch_prj})).unwrap_or_else(|_| panic!("Altium import failed"));
     Some(PublicAltium { dir, cli, session, imported })
 }
 
@@ -273,7 +274,7 @@ struct ExportedKicad {
 
 fn export_public_altium_kicad(session: &mut coppercraft_engine::Session, dir: &Path) -> ExportedKicad {
     let kicad = dir.join("kicad");
-    let exported = session.run("export.kicad", json!({"dir": &kicad, "name": "Board", "export_anyway": true})).unwrap_or_else(|e| panic!("KiCad export failed: {e}"));
+    let exported = session.run("export.kicad", json!({"dir": &kicad, "name": "Board", "export_anyway": true})).unwrap_or_else(|_| panic!("KiCad export failed"));
     let exported_boards = exported["boards"].as_array().expect("export boards");
     let schematics = exported["schematics"].as_array().expect("export schematics");
     assert_eq!(exported_boards.len(), session.project.boards.len(), "KiCad export wrote {} of {} boards", exported_boards.len(), session.project.boards.len());
@@ -325,43 +326,90 @@ fn compare_netlists(project: &coppercraft_model::Project, cli: &Path, root: &Pat
     }
 }
 
+#[derive(Debug, Default)]
+struct PourRefresh {
+    pours: usize,
+    stale: usize,
+    changed: usize,
+    warnings: usize,
+    shrunk: usize,
+}
+
+fn repour_public_altium(s: &mut coppercraft_engine::Session) -> PourRefresh {
+    let list_pours = |s: &mut coppercraft_engine::Session| -> Vec<Value> {
+        s.run("pcb.pour.list", json!({"board": 0})).unwrap_or_else(|_| panic!("listing pours failed"))["pours"].as_array().cloned().unwrap_or_default()
+    };
+    let before = list_pours(s);
+    let stale = before.iter().filter(|p| p["state"] == "out of date").count();
+    let repoured = s.run("pcb.pour.repour", json!({"board": 0})).unwrap_or_else(|_| panic!("repouring the scratch copy failed"));
+    let after = list_pours(s);
+    let changed = before.iter().filter(|p| !after.iter().any(|q| q["id"] == p["id"] && q["state"] == p["state"] && q["area_mm2"] == p["area_mm2"] && q["islands"] == p["islands"])).count();
+    PourRefresh {
+        pours: before.len(),
+        stale,
+        changed,
+        warnings: repoured["warnings"].as_array().map_or(0, Vec::len),
+        shrunk: repoured["shrunk"].as_array().map_or(0, Vec::len),
+    }
+}
+
+fn kicad_drc_report(cli: &Path, board: &Path, report: &Path) -> Value {
+    let out = run(cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", report.to_str().unwrap(), board.to_str().unwrap()]);
+    assert!(out.status.success(), "KiCad DRC failed");
+    assert!(!out_text(&out).contains("Failed to load"), "KiCad could not load the exported board");
+    serde_json::from_str(&std::fs::read_to_string(report).unwrap_or_else(|_| panic!("KiCad DRC wrote no report"))).expect("KiCad DRC report is JSON")
+}
+
+fn drc_violation_counts<'a>(report: &Value, types: &[&'a str]) -> BTreeMap<&'a str, usize> {
+    let violations = report.get("violations").and_then(Value::as_array).expect("KiCad DRC violations list");
+    let mut counts = BTreeMap::new();
+    for v in violations {
+        if let Some(kind) = v["type"].as_str().and_then(|k| types.iter().copied().find(|t| *t == k)) {
+            *counts.entry(kind).or_default() += 1;
+        }
+    }
+    counts
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NativeDrcCounts {
+    invalid_outline: usize,
+    malformed_courtyard: usize,
+}
+
+impl NativeDrcCounts {
+    fn from_report(report: &Value) -> Self {
+        let counts = drc_violation_counts(report, &["invalid_outline", "malformed_courtyard"]);
+        Self {
+            invalid_outline: counts.get("invalid_outline").copied().unwrap_or(0),
+            malformed_courtyard: counts.get("malformed_courtyard").copied().unwrap_or(0),
+        }
+    }
+}
+
+impl fmt::Display for NativeDrcCounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid_outline {}, malformed_courtyard {}", self.invalid_outline, self.malformed_courtyard)
+    }
+}
+
 fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let Some(PublicAltium { dir, cli, mut s, imported }) = open_public_altium(test, tag, relative) else { return };
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
     let (sheets, boards, parts, tracks, input_nets) = (count("sheets"), count("boards"), count("board_components"), count("tracks"), count("nets"));
     assert!(sheets > 0 && boards > 0 && parts > 0 && tracks > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, boards {boards}, parts {parts}, tracks {tracks}, nets {input_nets}");
 
-    let list_pours = |s: &mut coppercraft_engine::Session| -> Vec<Value> {
-        s.run("pcb.pour.list", json!({"board": 0})).unwrap_or_else(|e| panic!("listing pours failed: {e}"))["pours"].as_array().cloned().unwrap_or_default()
-    };
-    let pours_before = list_pours(&mut s);
-    let stale_before = pours_before.iter().filter(|p| p["state"] == "out of date").count();
-    let repoured = s.run("pcb.pour.repour", json!({"board": 0})).unwrap_or_else(|e| panic!("repouring the scratch copy failed: {e}"));
-    let pours_after = list_pours(&mut s);
-    let pours_changed = pours_before.iter().filter(|p| !pours_after.iter().any(|q| q["id"] == p["id"] && q["state"] == p["state"] && q["area_mm2"] == p["area_mm2"] && q["islands"] == p["islands"])).count();
-    let repour_warnings = repoured["warnings"].as_array().map_or(0, Vec::len);
-    let repour_shrunk = repoured["shrunk"].as_array().map_or(0, Vec::len);
-    let source_drc = s.run("pcb.drc", json!({"board": 0, "limit": 1})).unwrap_or_else(|e| panic!("Design check of the imported board failed: {e}"));
+    let pours = repour_public_altium(&mut s);
+    let source_drc = s.run("pcb.drc", json!({"board": 0, "limit": 1})).unwrap_or_else(|_| panic!("Design check of the imported board failed"));
 
     let ExportedKicad { board, root, warnings } = export_public_altium_kicad(&mut s, &dir);
 
     let net = compare_netlists(&s.project, &cli, &root, &dir.join("board.net"));
 
-    let drc = dir.join("drc.json");
-    let drc_out = run(&cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", drc.to_str().unwrap(), board.to_str().unwrap()]);
-    let drc_text = out_text(&drc_out);
-    assert!(drc_out.status.success(), "KiCad DRC failed");
-    assert!(!drc_text.contains("Failed to load"), "KiCad could not load the exported board");
-    let report: Value = serde_json::from_str(&std::fs::read_to_string(&drc).unwrap_or_else(|_| panic!("KiCad DRC wrote no report"))).expect("KiCad DRC report is JSON");
-    let violations = report.get("violations").and_then(Value::as_array).expect("KiCad DRC violations list");
+    let report = kicad_drc_report(&cli, &board, &dir.join("drc.json"));
     let unconnected_items = report.get("unconnected_items").and_then(Value::as_array).expect("KiCad DRC unconnected_items list");
     let parity = report.get("schematic_parity").and_then(Value::as_array).expect("KiCad DRC schematic_parity list");
-    let mut violations_by_type: BTreeMap<&str, usize> = BTreeMap::new();
-    for v in violations {
-        if let Some(kind) = v["type"].as_str().filter(|k| EXPORT_FAULT_TYPES.contains(k)) {
-            *violations_by_type.entry(kind).or_default() += 1;
-        }
-    }
+    let violations_by_type = drc_violation_counts(&report, EXPORT_FAULT_TYPES);
     let unconnected = unconnected_items.len();
     let mut parity_by_type: BTreeMap<&str, usize> = BTreeMap::new();
     for v in parity {
@@ -447,8 +495,12 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     }
     let status = if failed.is_empty() { "PASS" } else { "FAIL" };
     eprintln!(
-        "public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {stale_before}, changed {pours_changed}, warnings {repour_warnings}, shrunk {repour_shrunk}; {}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}",
-        pours_before.len(),
+        "public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {}, changed {}, warnings {}, shrunk {}; {}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}",
+        pours.pours,
+        pours.stale,
+        pours.changed,
+        pours.warnings,
+        pours.shrunk,
         net.detail(),
         copper_apart.len()
     );
@@ -460,25 +512,29 @@ fn public_altium_afc_v4_dune_exports_to_kicad() {
     public_altium_board("public_altium_afc_v4_dune_exports_to_kicad", "afc-v4-dune", AFC_V4_DUNE);
 }
 
-const AFC_NETLIST_TEST: &str = "public_altium_afc_v4_dune_netlist_matches_kicad";
+const AFC_NETLIST_TEST: &str = "public_altium_afc_netlist_v4_dune_matches_kicad";
 
 #[test]
-fn public_altium_afc_v4_dune_netlist_matches_kicad() {
+fn public_altium_afc_netlist_v4_dune_matches_kicad() {
     let Some(PublicAltium { dir, cli, mut s, imported }) = open_public_altium(AFC_NETLIST_TEST, "afc-netlist", AFC_V4_DUNE) else { return };
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
     let (sheets, parts, input_nets) = (count("sheets"), count("board_components"), count("nets"));
     assert!(sheets > 0 && parts > 0 && input_nets > 0, "the import read nothing: sheets {sheets}, parts {parts}, nets {input_nets}");
 
-    let ExportedKicad { root, warnings, .. } = export_public_altium_kicad(&mut s, &dir);
+    let pours = repour_public_altium(&mut s);
+    let ExportedKicad { board, root, warnings } = export_public_altium_kicad(&mut s, &dir);
     let net = compare_netlists(&s.project, &cli, &root, &dir.join("board.net"));
+    let native_drc = NativeDrcCounts::from_report(&kicad_drc_report(&cli, &board, &dir.join("drc.json")));
     std::fs::remove_dir_all(&dir).ok();
 
     let summary = format!(
-        "public AFC netlist: sheets {sheets}, parts {parts}, nets {input_nets}; {}; warnings {warnings}",
-        net.detail()
+        "public AFC netlist: sheets {sheets}, parts {parts}, nets {input_nets}; pours {}, stale {}, changed {}, repour warnings {}, shrunk {}; native DRC {native_drc}; {}; warnings {warnings}",
+        pours.pours, pours.stale, pours.changed, pours.warnings, pours.shrunk, net.detail()
     );
     eprintln!("{summary}");
     assert!(!net.failed(), "{summary}");
+    assert_eq!(native_drc.invalid_outline, 0, "{summary}");
+    assert_eq!(native_drc.malformed_courtyard, 0, "{summary}");
 }
 
 #[test]
