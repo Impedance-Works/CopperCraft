@@ -664,3 +664,15 @@ fn kicad_checks_as_much_after_a_save() {
     let wide = "(version 1)\n(rule \"inner\" (layer \"In1.Cu\") (constraint track_width (min 1mm)))\n(rule \"spare\" (condition \"A.Layer == 'In1.Cu'\") (constraint length (max 0.1mm)))\n";
     same([Some(PRO), Some(wide), Some(&inner())], &["'inner'"], &on_top);
 }
+
+/// A pattern that a net is taken out of gives way to names, and later nets no longer join by it.
+#[test]
+fn a_net_taken_out_of_a_pattern_is_told() {
+    let pro = PRO.replace("\"pattern\": \"GND\"", "\"pattern\": \"*\"");
+    let o = save_from([Some(&pro), Some(DRU), Some(&four())], &|b| {
+        let class = b.classes.iter_mut().find(|c| c.name == "Power").unwrap();
+        assert!(class.nets.iter().any(|n| n == "GND") && class.nets.len() > 1, "{:?}", class.nets);
+        class.nets.retain(|n| n != "GND");
+    }).unwrap();
+    assert!(o.saved.warnings.iter().any(|w| w.starts_with("net class Power: its pattern * ")), "{:?}", o.saved.warnings);
+}
