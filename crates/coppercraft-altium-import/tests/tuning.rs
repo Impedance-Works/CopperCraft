@@ -987,7 +987,7 @@ fn public_oak_tuning() {
     want.amplitude = new_amplitude;
     let now = e.project.boards[0].tuning(target_id).expect("the redrawn pattern");
     assert!(now.settings == want, "a bump-height change changed more settings");
-    assert!(now.origin == target_origin && now.lanes.len() == target.lanes.len(), "a bump-height change changed pattern links");
+    assert!(now.origin.as_ref() == Some(&target_origin) && now.lanes.len() == target.lanes.len(), "a bump-height change changed pattern links");
     let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target_id).cloned().collect::<Vec<_>>();
     assert!(others(&e.project.boards[0]) == others(&was), "a bump-height change changed other patterns");
     let lane_kinds = |b: &Board, t: &coppercraft_model::tuning::Tuning| t.lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| i.kind.clone()).collect::<Vec<Kind>>();
@@ -1033,7 +1033,7 @@ fn public_oak_tuning() {
     assert_eq!(oak_patterns(again_b, &d), counts, "reimported patterns after bump-height change");
     let edited = &e.project.boards[0];
     let edited_target = edited.tuning(target_id).expect("the edited target");
-    let back_target = again_b.tunings.iter().find(|x| same_origin(&x.origin, &target_origin)).expect("the reimported target");
+    let back_target = again_b.tunings.iter().find(|x| same_origin(&x.origin, &Some(target_origin.clone()))).expect("the reimported target");
     let copper_of = |b: &Board, t: &coppercraft_model::tuning::Tuning| t.lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| (i.net, i.kind.clone())).collect::<Vec<_>>();
     let mut want_copper = copper_of(edited, edited_target);
     let got_copper = copper_of(again_b, back_target);
