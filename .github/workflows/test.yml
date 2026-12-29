@@ -30,9 +30,12 @@ jobs:
     name: All tests
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      COPPERCRAFT_SKIP_LOG: ${{ runner.temp }}/skips.log
     steps:
+      # `runner` cannot be used in the env of a job.
+      - name: Say where skipped tests are noted
+        shell: bash
+        run: echo "COPPERCRAFT_SKIP_LOG=$RUNNER_TEMP/skips.log" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
