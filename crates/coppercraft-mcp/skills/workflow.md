@@ -406,6 +406,11 @@ A project imported by an older version keeps the pin's own name: import it again
    the bumps yourself, give a track: `{"item": 42, "from": [x, y], "to": [x, y], "side": "left"}` puts them on track
    42 only, starting at `from` and growing towards `to` (both default to the track's ends); then the result's
    `short` says how much is still missing, so tune the next track (it refuses only when no bump fits there).
+   Give `from` and `to` on different tracks of one unbranched run — for example either side of a 45 degree
+   bend — and the bumps go across the run as one editable pattern (`bends` in the list names the corners).
+   The run goes from `from` to `to`, so `side` is left or right of that direction. The run must stay on the
+   net's one layer and width and meet only at clean joints: an ambiguous point or branch, a layer change, or a
+   pad or via at a joint is refused, with nothing changed.
    `"style"` picks the pattern: `"accordion"` (bumps side by side, the default), `"trombone"` (one wide U, as high as needed) or
    `"sawtooth"` (teeth). `"corners"` is `"rounded"` (the default: arcs, smaller where there is little room, then 45 degree lines), `"45"`, `"mitered_arcs"`, `"mitered_lines"` or `"square"`; `miter` (0 to 50 percent of the distance between legs, default 50) sizes mitered corners, and `single_side` (default true) false alternates accordion and sawtooth bumps when there is room (a trombone stays one wide U). New patterns store both options, and a `miter` outside 0 to 50 is refused. To lengthen both nets of a pair together (an interface that must reach a longer
    MatchedLengths target), give a track and the pair: `{"item": 42, "pair": "D", "target": "30mm"}` puts the bumps on

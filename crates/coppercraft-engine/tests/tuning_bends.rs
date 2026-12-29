@@ -406,3 +406,106 @@ fn a_new_pattern_keeps_old_defaults_and_refuses_a_miter_out_of_range() {
         clean(&mut s);
     }
 }
+
+/// Two routed tracks of one net meeting at a 45 degree bend, and the first track's id.
+fn bend_tracks() -> (Session, u64) {
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 20.0, 10.0);
+    let first = line(&mut s, "A", (0.0, 0.0), (10.0, 0.0));
+    line(&mut s, "A", (10.0, 0.0), (20.0, 10.0));
+    (s, first)
+}
+
+#[test]
+fn a_new_single_side_sawtooth_spans_a_45_degree_bend_and_undoes() {
+    let (mut s, first) = bend_tracks();
+    let before = board(&s).clone();
+    let r = s.run("pcb.route.tune_length", json!({
+        "board": 0, "item": first, "from": ["2mm", 0], "to": ["18mm", "8mm"], "target": "28mm",
+        "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth", "corners": "mitered_lines",
+        "miter": 30.0, "single_side": true,
+    })).unwrap_or_else(|e| panic!("{e}"));
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(r["tuned"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(near(r["tuned"][0]["after"].as_i64().unwrap(), 28 * MM) && r["tuned"][0]["short"].as_i64().unwrap() < 1000, "{r}");
+    let l = listed(&mut s);
+    assert_eq!(l.len(), 1, "{l:?}");
+    let p = &l[0];
+    assert_eq!((&p["style"], &p["corners"], &p["single_side"], &p["miter"]), (&json!("sawtooth"), &json!("mitered_lines"), &json!(true), &json!(30.0)), "{p}");
+    assert_eq!((&p["from"], &p["to"], &p["bends"]), (&json!([2 * MM, 0]), &json!([18 * MM, 8 * MM]), &json!([[10 * MM, 0]])), "{p}");
+    assert_eq!((&p["target"], &p["on_target"]), (&json!(28 * MM), &json!(true)), "{p}");
+    joined(board(&s), id);
+    clean(&mut s);
+    let b = board(&s);
+    let t = &b.tunings[0];
+    assert_eq!(t.lanes[0].base.len(), 2, "one segmented base across the bend");
+    let sides = bump_sides(b, &t.lanes[0]);
+    assert!(sides.len() == 2 && sides.iter().all(|x| x.len() == 1), "{sides:?}");
+
+    let drawn = board(&s).clone();
+    let r = s.run("pcb.tuning.set", json!({"id": id, "miter": 10.0})).unwrap_or_else(|e| panic!("edit: {e}"));
+    assert_eq!(r["redrawn"], json!(true), "{r}");
+    assert_eq!((&r["pattern"]["bends"], &r["pattern"]["on_target"]), (&json!([[10 * MM, 0]]), &json!(true)), "{r}");
+    joined(board(&s), id);
+    clean(&mut s);
+    let sides = bump_sides(board(&s), &board(&s).tunings[0].lanes[0]);
+    assert!(sides.len() == 2 && sides.iter().all(|x| x.len() == 1), "{sides:?}");
+    assert!(s.undo().is_some());
+    assert_eq!(*board(&s), drawn);
+    assert!(s.undo().is_some());
+    assert_eq!(*board(&s), before);
+}
+
+#[test]
+fn a_run_across_a_bend_refuses_ambiguity_layers_pads_and_collisions_without_changes() {
+    // A branch meets the joint: the run is not unbranched.
+    let (mut s, first) = bend_tracks();
+    line(&mut s, "A", (10.0, 0.0), (10.0, 4.0));
+    let before = board(&s).clone();
+    let ask = json!({"item": first, "from": ["2mm", 0], "to": ["18mm", "8mm"], "target": "28mm", "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth"});
+    let e = s.run("pcb.route.tune_length", ask.clone()).unwrap_err().to_string();
+    assert!(e.contains("ambiguous"), "{e}");
+    assert_eq!(*board(&s), before);
+    // A point exactly at the joint is on two tracks.
+    let (mut s, first) = bend_tracks();
+    let before = board(&s).clone();
+    let mut at_joint = ask.clone();
+    at_joint["item"] = json!(first);
+    at_joint["from"] = json!(["10mm", 0]);
+    let e = s.run("pcb.route.tune_length", at_joint).unwrap_err().to_string();
+    assert!(e.contains("ambiguous"), "{e}");
+    assert_eq!(*board(&s), before);
+    // A pad at the joint.
+    let (mut s, first) = bend_tracks();
+    pad(&mut s, "j", "A", 10.0, 0.0);
+    let before = board(&s).clone();
+    let mut padded = ask.clone();
+    padded["item"] = json!(first);
+    let e = s.run("pcb.route.tune_length", padded).unwrap_err().to_string();
+    assert!(e.contains("pad") && e.contains("joint"), "{e}");
+    assert_eq!(*board(&s), before);
+    // A layer change at the bend.
+    let mut s = session();
+    pad(&mut s, "a", "A", 0.0, 0.0);
+    pad(&mut s, "b", "A", 20.0, 10.0);
+    let first = line(&mut s, "A", (0.0, 0.0), (10.0, 0.0));
+    s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["10mm", "0mm"], ["20mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    let before = board(&s).clone();
+    let mut layered = ask.clone();
+    layered["item"] = json!(first);
+    let e = s.run("pcb.route.tune_length", layered).unwrap_err().to_string();
+    assert!(e.contains("layer"), "{e}");
+    assert_eq!(*board(&s), before);
+    // Other copper on the side the bumps would take.
+    let (mut s, first) = bend_tracks();
+    line(&mut s, "B", (0.0, 0.4), (10.0, 0.4));
+    line(&mut s, "B", (9.717, 0.283), (19.717, 10.283));
+    let before = board(&s).clone();
+    let mut blocked = ask;
+    blocked["item"] = json!(first);
+    blocked["side"] = json!("left");
+    let e = s.run("pcb.route.tune_length", blocked).unwrap_err().to_string();
+    assert!(e.contains("room"), "{e}");
+    assert_eq!(*board(&s), before);
+}

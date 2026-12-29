@@ -39,14 +39,11 @@ fn the_bent_tuning_example_places_one_editable_pattern_by_a_45_degree_bend() {
     assert_eq!(l.len(), 1, "{l:?}");
     let p = &l[0];
     assert_eq!((&p["style"], &p["corners"], &p["single_side"], &p["miter"]), (&json!("sawtooth"), &json!("mitered_lines"), &json!(true), &json!(30.0)), "{p}");
-    // The pattern sits on the horizontal run, ending 1.4 mm before the bend at (0, 0).
-    assert_eq!((&p["from"], &p["to"]), (&json!([-9_400_000, 0]), &json!([-1_400_000, 0])), "{p}");
-    assert_eq!((&p["amplitude"], &p["space"]), (&json!(1_200_000), &json!(600_000)), "{p}");
+    // One pattern across the whole route: TP1 to the 45 degree bend at (0, 0), then to TP2.
+    assert_eq!((&p["from"], &p["to"]), (&json!([-25_400_000, 0]), &json!([12_700_000, 12_700_000])), "{p}");
+    assert_eq!((&p["bends"], &p["amplitude"], &p["space"]), (&json!([[0, 0]]), &json!(1_200_000), &json!(600_000)), "{p}");
     assert_eq!((&p["target"], &p["on_target"]), (&json!(47_700_000), &json!(true)), "{p}");
-    let bend = |b: &coppercraft_model::pcb::Board| {
-        b.items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Track { a, b, .. } if *a == coppercraft_model::geom::pt(0, 0) && *b == coppercraft_model::geom::pt(12_700_000, 12_700_000)))
-    };
-    assert!(bend(&s.project.boards[0]), "the route should turn 45 degrees from (0,0) to (500mil,500mil)");
+    assert_eq!(s.project.boards[0].tunings[0].lanes[0].base.len(), 2, "the pattern's straight run has the bend");
     let before = (*s.project.boards[0]).clone();
     let id = p["id"].as_u64().unwrap();
     let r = s.run("pcb.tuning.set", json!({"board": 0, "id": id, "amplitude": "1.4mm"})).unwrap_or_else(|e| panic!("amplitude edit: {e}"));
@@ -56,8 +53,7 @@ fn the_bent_tuning_example_places_one_editable_pattern_by_a_45_degree_bend() {
     assert_eq!(l.len(), 1, "{l:?}");
     let p = &l[0];
     assert_eq!((&p["style"], &p["corners"], &p["single_side"], &p["amplitude"], &p["miter"]), (&json!("sawtooth"), &json!("mitered_lines"), &json!(true), &json!(1_400_000), &json!(30.0)), "{p}");
-    assert_eq!((&p["from"], &p["to"]), (&json!([-9_400_000, 0]), &json!([-1_400_000, 0])), "the pattern keeps its run before the bend: {p}");
-    assert!(bend(&s.project.boards[0]), "the 45 degree bend stays in place");
+    assert_eq!((&p["from"], &p["to"], &p["bends"]), (&json!([-25_400_000, 0]), &json!([12_700_000, 12_700_000]), &json!([[0, 0]])), "the pattern keeps its run across the bend: {p}");
     assert!(s.undo().is_some(), "one undo step");
     assert_eq!(*s.project.boards[0], before);
 }

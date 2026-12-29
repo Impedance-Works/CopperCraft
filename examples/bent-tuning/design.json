@@ -7,5 +7,5 @@
   {"command": "pcb.place.pad", "params": {"board": 0, "at": ["500mil", "500mil"], "size": ["0.6mm", "0.6mm"], "shape": "round", "name": "TP2", "net": "TUNE"}},
   {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["-1000mil", "0mil"], ["0mil", "0mil"]], "width": "0.2mm", "net": "TUNE"}},
   {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["0mil", "0mil"], ["500mil", "500mil"]], "width": "0.2mm", "net": "TUNE"}},
-  {"command": "pcb.route.tune_length", "params": {"board": 0, "net": "TUNE", "item": 5, "from": ["0mil", "0mil"], "to": ["-1000mil", "0mil"], "target": "47.7mm", "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth", "corners": "mitered_lines", "miter": 30.0, "single_side": true}}
+  {"command": "pcb.route.tune_length", "params": {"board": 0, "net": "TUNE", "item": 5, "from": ["-1000mil", "0mil"], "to": ["500mil", "500mil"], "target": "47.7mm", "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth", "corners": "mitered_lines", "miter": 30.0, "single_side": true}}
 ]

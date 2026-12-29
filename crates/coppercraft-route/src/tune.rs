@@ -1,6 +1,7 @@
 //! Length tuning: lengthen a net with meanders (bumps to one side) in its free straight tracks,
 //! keeping the clearance rules, until it reaches a target length.
 
+mod bend;
 mod clear;
 mod fit;
 mod lay;
@@ -10,6 +11,7 @@ mod redraw;
 mod search;
 mod shape;
 
+pub use bend::{RunTuned, tune_run};
 pub use fit::{tune_fitted, tune_fitted_with};
 pub use shape::{Corners, Path, Piece};
 

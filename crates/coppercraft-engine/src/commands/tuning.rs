@@ -76,6 +76,22 @@ pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: 
     Ok(done)
 }
 
+/// Make one pattern across the run `item` and its `from`/`to` point across, when they span an
+/// unbranched run of tracks. None lets the ordinary tuning path run.
+pub(super) fn apply_run(s: &mut Session, board: usize, net: pcb::NetId, opts: &TuneOptions, form: &PatternOptions, how: (TargetFrom, TuningSize)) -> Result<Option<Value>> {
+    let refill = s.refill_pours;
+    with_ids(s, board, |b, fresh| {
+        let was = b.clone();
+        let Some(r) = coppercraft_route::tune_run(b, net, opts, form, how, fresh).map_err(Error::Refused)? else { return Ok(None) };
+        let pours = repour_crossed(b, &was, refill)?;
+        Ok(Some(json!({
+            "net": b.net_name(net), "before": r.before, "after": r.after, "target": r.target, "short": r.short, "bumps": r.bumps,
+            "ids": r.new_ids.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": r.replaced.iter().map(|i| i.0).collect::<Vec<_>>(),
+            "repoured": pours.repoured, "stale_pours": pours.stale, "patterns": [r.pattern.0],
+        })))
+    })
+}
+
 /// Run `f` on a board with a source of new ids.
 fn with_ids<T>(s: &mut Session, board: usize, f: impl FnOnce(&mut pcb::Board, &mut dyn FnMut() -> Id) -> Result<T>) -> Result<T> {
     let mut next = s.project.next_id.max(1);
