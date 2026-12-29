@@ -595,3 +595,87 @@ fn patterns_changed_by_command_are_written_as_their_copper() {
         assert!((long(again) - want).abs() < 1000, "{name}: {}", long(again));
     }
 }
+
+/// A redrawn single or paired imported pattern keeps its SmartUnions record, union index, name and
+/// editable membership when its new drawing and copper have exact Altium forms.
+#[test]
+fn redrawn_single_and_paired_patterns_keep_their_records() {
+    for (name, which, union, other_union, other_count) in [("single", 0usize, SIG, PAIR, 6usize), ("pair", 1usize, PAIR, SIG, 3usize)] {
+        let f = board(&format!("retain-{name}"), |_| {});
+        let source = PcbDoc::from_bytes(&std::fs::read(&f.0).unwrap()).unwrap();
+        let (p, said) = read(&f);
+        assert!(said.is_empty(), "{name}: {said:?}");
+        let was = p.boards[0].clone();
+        let mut e = coppercraft_engine::session();
+        e.project = p;
+        let id = was.tunings[which].id.0;
+        let r = e.run("pcb.tuning.set", json!({"id": id, "amplitude": "24mil", "corners": "45", "miter": 0, "clip": false})).unwrap();
+        assert_eq!(r["redrawn"], json!(true), "{name}: {r}");
+        let now = e.project.boards[0].clone();
+        let t = &now.tunings[which];
+        assert_eq!((t.id.0, t.origin.clone()), (id, was.tunings[which].origin.clone()), "{name}");
+        assert_eq!((t.settings.amplitude, t.settings.corners, t.settings.clip), (609_600, TuningCorners::MiteredLines, false), "{name}");
+        assert_eq!(now.tunings[1 - which], was.tunings[1 - which], "{name}");
+        let want: usize = t.lanes.iter().map(|l| l.members.len()).sum();
+        let counts = if which == 0 { [want, other_count] } else { [other_count, want] };
+        let (d, report) = write(&e.project, &f);
+        assert_eq!(left(&d), (s(["7", "8", "9"]), vec![8, SIG, PAIR], counts), "{name}");
+        assert_eq!(report.changed.get("SmartUnions"), Some(&1), "{name}: {report:?}");
+        assert_eq!(report.deleted.get("SmartUnions"), None, "{name}: {report:?}");
+        assert!(report.warnings.iter().all(|w| !w.contains("length tuning")), "{name}: {:?}", report.warnings);
+        let record_of = |d: &PcbDoc, u: u32| d.smart_unions().iter().find(|r| r.get("UNIONINDEX").and_then(|v| v.parse::<u32>().ok()) == Some(u)).unwrap().clone();
+        assert_eq!(record_of(&d, other_union).raw(), record_of(&source, other_union).raw(), "{name}");
+        let (before, after) = (record_of(&source, union), record_of(&d, union));
+        assert_eq!((after.get("STYLE").as_deref(), after.get("AMPLITUDE").as_deref()), (Some("0"), Some("24mil")), "{name}");
+        for key in ["UNIONINDEX", "UNIONTYPE", "NETNAME", "TUNEDOBJECT"] {
+            assert_eq!(after.get(key), before.get(key), "{name}: {key}");
+        }
+        assert_eq!(d.union_names(), source.union_names(), "{name}");
+        assert_eq!(d.tracks().iter().filter(|p| p.union_index() == union).count() + d.arcs().iter().filter(|p| p.union_index() == union).count(), want, "{name}");
+        std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+        let (again, said) = read(&f);
+        assert!(said.is_empty(), "{name}: {said:?}");
+        let b = &again.boards[0];
+        assert_eq!(b.tunings.len(), 2, "{name}");
+        assert_eq!(b.tunings[which].settings, t.settings, "{name}");
+        assert_eq!(b.tunings[which].origin, was.tunings[which].origin, "{name}");
+        assert_eq!(b.tunings[which].lanes.iter().map(|l| l.base.clone()).collect::<Vec<_>>(), t.lanes.iter().map(|l| l.base.clone()).collect::<Vec<_>>(), "{name}");
+        assert_eq!(b.tunings[which].lanes.iter().map(|l| l.members.len()).collect::<Vec<_>>(), t.lanes.iter().map(|l| l.members.len()).collect::<Vec<_>>(), "{name}");
+        assert_eq!(b.tunings[1 - which].settings, was.tunings[1 - which].settings, "{name}");
+        assert_eq!(shaped(b), shaped(&e.project.boards[0]), "{name}");
+        let next = b.tunings[which].id.0;
+        let mut e2 = coppercraft_engine::session();
+        e2.project = again;
+        let r = e2.run("pcb.tuning.set", json!({"id": next, "tolerance": "5mil"})).unwrap();
+        assert_eq!(r["redrawn"], json!(false), "{name}: {r}");
+        assert_eq!(e2.project.boards[0].tunings[which].settings.tolerance, 127_000, "{name}");
+    }
+}
+
+/// A record whose copper lists this writer cannot rebuild is dropped and its copper stays plain,
+/// with the same warning as other changed patterns.
+#[test]
+fn an_unsupported_record_falls_back_to_plain_tracks() {
+    let f = board("unsupported-record", |_| {});
+    let (p, _) = read(&f);
+    let mut doc = PcbDoc::from_bytes(&std::fs::read(&f.0).unwrap()).unwrap();
+    let pos = doc.smart_unions().iter().position(|r| r.get("UNIONINDEX").as_deref() == Some("7")).unwrap();
+    let mut rec = doc.smart_unions()[pos].clone();
+    assert!(rec.remove("ACCLIST1R"));
+    doc.smart_unions_mut()[pos] = rec;
+    std::fs::write(&f.0, doc.to_bytes().unwrap()).unwrap();
+    let mut e = coppercraft_engine::session();
+    e.project = p;
+    let id = e.project.boards[0].tunings[0].id.0;
+    let r = e.run("pcb.tuning.set", json!({"id": id, "amplitude": "24mil", "corners": "45", "miter": 0, "clip": false})).unwrap();
+    assert_eq!(r["redrawn"], json!(true), "{r}");
+    let (d, report) = write(&e.project, &f);
+    assert_eq!(left(&d), (s(["8", "9"]), vec![8, PAIR], [0, 6]));
+    assert_eq!(report.deleted.get("SmartUnions"), Some(&1));
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning") && w.contains("SIG")).count(), 1, "{:?}", report.warnings);
+    std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+    let (again, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(again.boards[0].tunings.len(), 1);
+    assert_eq!(shaped(&again.boards[0]), shaped(&e.project.boards[0]));
+}

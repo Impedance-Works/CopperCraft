@@ -1,18 +1,234 @@
 //! Altium's records of length tuning patterns whose settings or copper were changed here. Settings
-//! that are only metadata are written into the pattern's record. Patterns whose copper or drawing
-//! changed are not written as records yet, so theirs go and their tracks are plain ones there: a
-//! record left behind would draw its old copper again when somebody touches the pattern in Altium.
+//! that are only metadata are written into the pattern's record. A pattern whose copper or drawing
+//! changed here keeps its record, union index and name when the record is one this writer can
+//! rebuild exactly from the new copper: its union index is unique and owns exactly the imported
+//! pattern's copper, every member is a rebuilt track or arc, and each changed setting has an exact
+//! Altium form. The record is then read back the way import does before it is kept. Anything else
+//! falls back to plain tracks with a warning, so no record is left behind that draws old copper.
 
 use super::*;
-use crate::tuning::{STREAM, lanes_of, union_of};
+use crate::tuning::{LANES, STREAM, lanes_of, union_of};
 use coppercraft_model::Id;
 use coppercraft_model::geom::Coord;
 use coppercraft_model::tuning::{Straight, TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
-use coppercraft_altium::pcb::{nm_to_units, units_to_nm};
+use coppercraft_altium::pcb::{Primitive, nm_to_units, units_to_nm};
 
 type Items<'a> = BTreeMap<(String, u32), (&'a Item, Option<Placement>)>;
 type Shape<'a> = Vec<(&'a [Straight], Vec<Option<(&'a str, u32)>>)>;
 type Look<'a> = (&'a TuningSettings, Shape<'a>);
+
+/// A pattern whose record is left in the file to be rebuilt once its new copper is written.
+struct Pending {
+    id: Id,
+    union: u32,
+    was: TuningSettings,
+}
+
+/// Patterns whose records [`drop_changed`] left in the file to be rebuilt by [`finish`].
+pub(super) struct Kept {
+    pending: Vec<Pending>,
+}
+
+/// One value of a record's geometry list: a length in Altium units or an angle.
+enum FieldValue {
+    Len(i32),
+    Ang(f64),
+}
+
+const LINE_FIELDS: [&str; 5] = ["X1", "Y1", "X2", "Y2", "WIDTH"];
+const TRACK_FIELDS: [&str; 5] = ["X1", "Y1", "X2", "Y2", "WIDTH"];
+const ARC_FIELDS: [&str; 6] = ["X", "Y", "R", "WIDTH", "A1", "A2"];
+
+/// One entry of an indexed record list (`LINE0.X1`, `ACCLIST0X1`, ...), by its field names.
+struct ListEntry {
+    keys: BTreeMap<String, String>,
+}
+
+/// An indexed record list: its key style (`.` before fields or not) and its entries by number.
+struct ListInfo {
+    dot: Option<bool>,
+    entries: BTreeMap<usize, ListEntry>,
+}
+
+/// Split `key` into its entry number, field name and dot style, as [`crate::tuning::listed`] does.
+fn split_key<'a>(key: &'a str, list: &str) -> Option<(usize, &'a str, bool)> {
+    let rest = key.strip_prefix(list)?;
+    let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 {
+        return None;
+    }
+    let index = rest[..n].parse().ok()?;
+    let tail = &rest[n..];
+    let (dot, field) = match tail.strip_prefix('.') {
+        Some(field) => (true, field),
+        None => (false, tail),
+    };
+    (!field.is_empty()).then_some((index, field, dot))
+}
+
+/// The indexed entries of `list` in `rec`, preserving each field's exact key.
+fn parse_list(rec: &PropRecord, list: &str) -> Result<ListInfo, String> {
+    let mut out = ListInfo { dot: None, entries: BTreeMap::new() };
+    for (key, _) in rec.pairs() {
+        let Some((index, field, dot)) = split_key(&key, list) else { continue };
+        if let Some(was) = out.dot {
+            if was != dot {
+                return Err(format!("{list} mixes dotted and plain fields"));
+            }
+        } else {
+            out.dot = Some(dot);
+        }
+        let field = field.to_string();
+        out.entries.entry(index).or_insert_with(|| ListEntry { keys: BTreeMap::new() }).keys.insert(field, key);
+    }
+    Ok(out)
+}
+
+fn parse_length_value(v: &str) -> Option<i32> {
+    coppercraft_altium::pcb::units::parse_length(v)
+}
+
+fn parse_angle_value(v: &str) -> Option<f64> {
+    v.trim().parse().ok()
+}
+
+fn same_value(old: &str, value: &FieldValue) -> bool {
+    match value {
+        FieldValue::Len(v) => parse_length_value(old) == Some(*v),
+        FieldValue::Ang(v) => parse_angle_value(old).is_some_and(|a| a == *v),
+    }
+}
+
+fn value_text(value: &FieldValue) -> String {
+    match value {
+        FieldValue::Len(v) => fmt_mil(*v),
+        // Rust's shortest round-trip form: import reads the same f64 back.
+        FieldValue::Ang(v) => v.to_string(),
+    }
+}
+
+/// Whether a record's lists have the shape this writer can rebuild from `was`: whole, indexed
+/// entries with the fields for their kind, and as many as the imported pattern had.
+fn check_geometry_record(rec: &PropRecord, was: &Tuning, n: usize) -> Result<(), String> {
+    for k in 0..n {
+        let lane = &was.lanes[k];
+        let (line_list, acc_list) = LANES[k];
+        let line = parse_list(rec, line_list)?;
+        if line.dot.is_none() || line.entries.len() != lane.base.len() || !line.entries.keys().copied().eq(0..lane.base.len()) {
+            return Err(format!("its {line_list} fields are not the straight run it replaced"));
+        }
+        for entry in line.entries.values() {
+            for field in LINE_FIELDS {
+                let key = entry.keys.get(field).ok_or_else(|| format!("its {line_list} entry has no {field}"))?;
+                let value = rec.get(key).ok_or_else(|| format!("its {line_list} entry has no {field}"))?;
+                parse_length_value(&value).ok_or_else(|| format!("its {line_list} {field} is not a length"))?;
+            }
+        }
+        let acc = parse_list(rec, acc_list)?;
+        if acc.dot.is_none() || acc.entries.len() != lane.members.len() || !acc.entries.keys().copied().eq(0..lane.members.len()) {
+            return Err(format!("its {acc_list} fields are not the copper it made"));
+        }
+        for entry in acc.entries.values() {
+            let track = TRACK_FIELDS.iter().all(|f| entry.keys.contains_key(*f));
+            let arc = ARC_FIELDS.iter().all(|f| entry.keys.contains_key(*f));
+            if track == arc {
+                return Err(format!("an {acc_list} entry is not one track or arc this writer knows"));
+            }
+            let fields: &[&str] = if track { &TRACK_FIELDS[..] } else { &ARC_FIELDS[..] };
+            for field in fields {
+                let key = entry.keys.get(*field).ok_or_else(|| format!("its {acc_list} entry has no {field}"))?;
+                let value = rec.get(key).ok_or_else(|| format!("its {acc_list} entry has no {field}"))?;
+                let ok = if field.starts_with('A') { parse_angle_value(&value).is_some() } else { parse_length_value(&value).is_some() };
+                if !ok {
+                    return Err(format!("its {acc_list} {field} is not a number"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write `entries` into `list` of `out`, keeping the record's key style and any unrelated fields.
+/// Entries past the new ones go, old fields of a changed kind go, and unchanged values keep their
+/// original text.
+fn put_list(out: &mut PropRecord, list: &str, entries: &[Vec<(&'static str, FieldValue)>]) -> Result<(), String> {
+    let before = parse_list(out, list)?;
+    let dot = before.dot.ok_or_else(|| format!("its {list} fields have no key style"))?;
+    let keep = entries.len();
+    for (index, entry) in &before.entries {
+        if *index >= keep {
+            for key in entry.keys.values() {
+                out.remove(key);
+            }
+        }
+    }
+    for (index, fields) in entries.iter().enumerate() {
+        let wanted: BTreeSet<&str> = fields.iter().map(|(f, _)| *f).collect();
+        let old = before.entries.get(&index);
+        if let Some(old) = old {
+            for (field, key) in &old.keys {
+                let geometry = TRACK_FIELDS.contains(&field.as_str()) || ARC_FIELDS.contains(&field.as_str());
+                if geometry && !wanted.contains(field.as_str()) {
+                    out.remove(key);
+                }
+            }
+        }
+        for (field, value) in fields {
+            if let Some(key) = old.and_then(|e| e.keys.get(*field).cloned()) {
+                let old_value = out.get(&key).ok_or_else(|| format!("its {list} {field} went missing"))?;
+                if !same_value(&old_value, value) {
+                    out.set(&key, &value_text(value));
+                }
+            } else {
+                let key = if dot { format!("{list}{index}.{field}") } else { format!("{list}{index}{field}") };
+                out.set(&key, &value_text(value));
+            }
+        }
+    }
+    let after = parse_list(out, list)?;
+    if after.dot != Some(dot) || after.entries.len() != keep || after.entries.keys().copied().ne(0..keep) {
+        return Err(format!("its {list} fields could not be rebuilt"));
+    }
+    for (index, fields) in entries.iter().enumerate() {
+        let entry = after.entries.get(&index).ok_or_else(|| format!("its {list} entry {index} went missing"))?;
+        for (field, _) in fields {
+            if !entry.keys.contains_key(*field) {
+                return Err(format!("its {list} entry {index} has no {field}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write only the settings that changed into `out`, using the exact form [`put_settings`] proves.
+fn put_changed_settings(out: &mut PropRecord, was: &TuningSettings, now: &TuningSettings) -> Result<(), String> {
+    let mut probe = out.clone();
+    put_settings(&mut probe, now)?;
+    let changed: [(&str, bool); 12] = [
+        ("MODE", was.style != now.style),
+        ("STYLE", was.corners != now.corners),
+        ("AMPLITUDE", was.amplitude != now.amplitude),
+        ("GAP", was.space != now.space),
+        ("MITTERRADIUSRATIO", was.miter != now.miter),
+        ("SINGLESIDE", was.single_side != now.single_side),
+        ("CLIPTOTARGETLENGTH", was.clip != now.clip),
+        ("TARGETLENGTH", was.target != now.target),
+        ("TARGETLENGTHMODE", was.target_from != now.target_from),
+        ("TOLERANCE", was.tolerance != now.tolerance),
+        ("AMPLITUDEINCREMENT", was.amplitude_step != now.amplitude_step),
+        ("GAPINCREMENT", was.space_step != now.space_step),
+    ];
+    for (key, changed) in changed {
+        if changed {
+            let value = probe.get(key).ok_or_else(|| format!("its {key} cannot be held by an Altium tuning record"))?;
+            out.set(key, &value);
+        }
+    }
+    if crate::tuning::settings(out).as_ref() != Ok(now) {
+        return Err("these settings cannot be written to an Altium tuning record without losing a value".into());
+    }
+    Ok(())
+}
 
 /// The copper a pattern's lanes stand for, whatever ids its tracks have.
 fn shape<'a>(t: &'a Tuning, origins: &BTreeMap<Id, (&'a str, u32)>) -> Shape<'a> {
@@ -52,11 +268,12 @@ fn members_same<'a>(t: &Tuning, origins: &BTreeMap<Id, (&'a str, u32)>, (cur, ol
 }
 
 /// Take the changed patterns off `doc`, while its tracks and arcs are where the import found them.
-/// `cur` and `old` are the board's and the original's items by record.
-pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (cur, old): (&Items, &Items), file: &str, report: &mut Report) {
+/// `cur` and `old` are the board's and the original's items by record. Returns the records left to
+/// rebuild once the new copper has been written.
+pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (cur, old): (&Items, &Items), file: &str, report: &mut Report) -> Kept {
     let unions: BTreeSet<u32> = doc.smart_unions().iter().filter(|r| lanes_of(r) > 0).filter_map(union_of).collect();
     if unions.is_empty() {
-        return;
+        return Kept { pending: vec![] };
     }
     let mut stale = BTreeSet::new();
     let tracks = doc.tracks().iter().enumerate().map(|(i, t)| ("Tracks6", i, t.union_index()));
@@ -75,6 +292,9 @@ pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (
     // lanes, bases and origin are all the import's. The same copper with other settings, or made
     // plain tracks, falls back to dropping its record. An older import read no patterns.
     let mut updated = BTreeSet::new();
+    let mut pending: Vec<Pending> = vec![];
+    let mut pending_unions = BTreeSet::new();
+    let mut pending_origins = BTreeSet::new();
     if board.imported >= crate::TUNING_REV {
         let (cur_origins, old_origins) = (origins(board), origins(reference));
         let mut changes: Vec<(usize, PropRecord)> = vec![];
@@ -104,29 +324,379 @@ pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (
             doc.smart_unions_mut()[index] = out;
             *report.changed.entry(STREAM.into()).or_default() += 1;
         }
+        // Patterns whose copper was redrawn here keep their record only when the record's copper,
+        // union and shape are the exact ones this writer can rebuild from the new tracks and arcs.
+        for t in &board.tunings {
+            let Some(o) = t.origin.as_ref().filter(|o| o.file == file && o.stream == STREAM) else { continue };
+            if board.tunings.iter().filter(|x| x.origin.as_ref().is_some_and(|x| x.file == o.file && x.stream == o.stream && x.index == o.index)).count() != 1 {
+                continue;
+            }
+            let Ok(index) = usize::try_from(o.index) else { continue };
+            let Some(rec) = doc.smart_unions().get(index).filter(|r| lanes_of(r) > 0) else { continue };
+            let Some(union) = union_of(rec) else { continue };
+            if !stale.contains(&union) || pending_unions.contains(&union) {
+                continue;
+            }
+            if doc.smart_unions().iter().filter(|r| union_of(r) == Some(union)).count() != 1 {
+                continue;
+            }
+            let mut refs = reference.tunings.iter().filter(|r| r.origin.as_ref().is_some_and(|x| x.file == o.file && x.stream == o.stream && x.index == o.index));
+            let Some(was) = refs.next() else { continue };
+            if refs.next().is_some() {
+                continue;
+            }
+            let n = lanes_of(rec);
+            if n == 0 || n > LANES.len() || t.lanes.len() != n || was.lanes.len() != n || check_geometry_record(rec, was, n).is_err() {
+                continue;
+            }
+            // The record's union owns exactly the imported pattern's copper records and no others.
+            let mut expected_old = BTreeSet::new();
+            let mut old_ok = true;
+            for lane in &was.lanes {
+                for id in &lane.members {
+                    let Some(item) = reference.items.iter().find(|i| i.id == *id) else { old_ok = false; break };
+                    let Some(origin) = &item.origin else { old_ok = false; break };
+                    if origin.file != file || !matches!(origin.stream.as_str(), "Tracks6" | "Arcs6") {
+                        old_ok = false;
+                        break;
+                    }
+                    let union_ok = match origin.stream.as_str() {
+                        "Tracks6" => doc.tracks().get(origin.index as usize).is_some_and(|t| t.component().is_none() && t.union() == Some(union)),
+                        "Arcs6" => doc.arcs().get(origin.index as usize).is_some_and(|a| a.component().is_none() && a.union() == Some(union)),
+                        _ => false,
+                    };
+                    if !union_ok || !expected_old.insert((origin.stream.clone(), origin.index)) {
+                        old_ok = false;
+                        break;
+                    }
+                }
+                if !old_ok {
+                    break;
+                }
+            }
+            if !old_ok || expected_old.is_empty() {
+                continue;
+            }
+            let mut doc_union = BTreeSet::new();
+            for (i, t) in doc.tracks().iter().enumerate() {
+                if t.union() == Some(union) {
+                    if t.component().is_some() || !doc_union.insert(("Tracks6".to_string(), i as u32)) {
+                        old_ok = false;
+                    }
+                }
+            }
+            for (i, a) in doc.arcs().iter().enumerate() {
+                if a.union() == Some(union) {
+                    if a.component().is_some() || !doc_union.insert(("Arcs6".to_string(), i as u32)) {
+                        old_ok = false;
+                    }
+                }
+            }
+            if !old_ok || doc_union != expected_old {
+                continue;
+            }
+            // Every old member is replaced by a newly drawn item, never kept or edited in place.
+            if expected_old.iter().any(|k| cur.contains_key(k)) {
+                continue;
+            }
+            let mut seen = BTreeSet::new();
+            let mut new_ok = true;
+            for lane in &t.lanes {
+                if lane.base.is_empty() || lane.members.is_empty() {
+                    new_ok = false;
+                    break;
+                }
+                for id in &lane.members {
+                    let Some(item) = board.items.iter().find(|i| i.id == *id) else { new_ok = false; break };
+                    if !seen.insert(*id) || item.origin.is_some() || !matches!(item.kind, Kind::Track { .. } | Kind::Arc { .. }) {
+                        new_ok = false;
+                        break;
+                    }
+                }
+                if !new_ok {
+                    break;
+                }
+            }
+            if !new_ok {
+                continue;
+            }
+            let mut probe = rec.clone();
+            if put_settings(&mut probe, &t.settings).is_err() || crate::tuning::settings(&probe).as_ref() != Ok(&t.settings) {
+                continue;
+            }
+            pending.push(Pending { id: t.id, union, was: was.settings.clone() });
+            pending_unions.insert(union);
+            pending_origins.insert((o.file.clone(), o.stream.clone(), o.index));
+        }
+        stale.retain(|u| !pending_unions.contains(u));
         let ours = looks(board);
         let gone = looks(reference).into_iter().filter(|(t, l)| {
-            let kept = t.origin.as_ref().is_some_and(|o| updated.contains(&(o.file.clone(), o.stream.clone(), o.index)));
+            let kept = t.origin.as_ref().is_some_and(|o| updated.contains(&(o.file.clone(), o.stream.clone(), o.index)) || pending_origins.contains(&(o.file.clone(), o.stream.clone(), o.index)));
             !kept && !ours.iter().any(|(_, o)| o == l)
         });
         stale.extend(gone.filter_map(|(t, _)| union_of(doc.smart_unions().get(t.origin.as_ref()?.index as usize)?)));
     }
-    if stale.is_empty() {
-        return;
+    if !stale.is_empty() {
+        let is_stale = |r: &PropRecord| lanes_of(r) > 0 && union_of(r).is_some_and(|u| stale.contains(&u));
+        let nets: BTreeSet<String> = doc.smart_unions().iter().filter(|r| is_stale(r)).filter_map(|r| r.get("NETNAME").or_else(|| r.get("TUNEDOBJECT"))).collect();
+        let before = doc.smart_unions().len();
+        doc.smart_unions_mut().retain(|r| !is_stale(r));
+        *report.deleted.entry(STREAM.into()).or_default() += before - doc.smart_unions().len();
+        if !doc.union_names().is_empty() && let Some(names) = doc.union_names_mut() {
+            names.retain(|n| !stale.contains(&n.0));
+        }
+        doc.tracks_mut().iter_mut().filter(|t| t.union().is_some_and(|u| stale.contains(&u))).for_each(|t| _ = t.set_union_index(0));
+        doc.arcs_mut().iter_mut().filter(|t| t.union().is_some_and(|u| stale.contains(&u))).for_each(|t| _ = t.set_union_index(0));
+        let names: Vec<&str> = nets.iter().map(String::as_str).take(8).collect();
+        let more = if nets.len() > 8 { format!(" and {} more", nets.len() - 8) } else { String::new() };
+        report.warnings.push(format!("{file}: the length tuning patterns changed here are plain tracks in the Altium file, on {}{more}: the copper is the same as here, but Altium cannot change its bumps as a pattern", names.join(", ")));
     }
-    let is_stale = |r: &PropRecord| lanes_of(r) > 0 && union_of(r).is_some_and(|u| stale.contains(&u));
-    let nets: BTreeSet<String> = doc.smart_unions().iter().filter(|r| is_stale(r)).filter_map(|r| r.get("NETNAME").or_else(|| r.get("TUNEDOBJECT"))).collect();
-    let before = doc.smart_unions().len();
-    doc.smart_unions_mut().retain(|r| !is_stale(r));
-    *report.deleted.entry(STREAM.into()).or_default() += before - doc.smart_unions().len();
+    Kept { pending }
+}
+
+/// Rebuild the records [`drop_changed`] kept, now that `added_records` maps the new items to their
+/// record numbers. A record that cannot be rebuilt or read back exactly goes with a warning.
+pub(super) fn finish(board: &Board, doc: &mut PcbDoc, kept: &Kept, added_records: &BTreeMap<Id, (String, usize)>, file: &str, report: &mut Report) {
+    for p in &kept.pending {
+        match retain_one(board, doc, p, added_records, file) {
+            Ok(changed) => {
+                if changed {
+                    *report.changed.entry(STREAM.into()).or_default() += 1;
+                }
+            }
+            Err(why) => fallback(doc, p, file, report, &why),
+        }
+    }
+}
+
+/// Put the new copper, drawing and straight run of `p` into its record, replace `p`'s union index
+/// on the new records, and require importing the board to give the same pattern, copper and
+/// membership back. Returns whether the record's own bytes changed.
+fn retain_one(board: &Board, doc: &mut PcbDoc, p: &Pending, added_records: &BTreeMap<Id, (String, usize)>, file: &str) -> Result<bool, String> {
+    let t = board.tuning(p.id).ok_or_else(|| "its pattern is gone".to_string())?;
+    let places: Vec<usize> = doc.smart_unions().iter().enumerate().filter(|(_, r)| lanes_of(r) > 0 && union_of(r) == Some(p.union)).map(|(i, _)| i).collect();
+    let pos = match places.as_slice() {
+        [one] => *one,
+        _ => return Err("its record is not in the file".to_string()),
+    };
+    if doc.smart_unions().iter().filter(|r| union_of(r) == Some(p.union)).count() != 1 {
+        return Err("more than one record has its union index".to_string());
+    }
+    let rec = doc.smart_unions()[pos].clone();
+    if lanes_of(&rec) != t.lanes.len() {
+        return Err("its record has another number of nets".to_string());
+    }
+    if doc.tracks().iter().any(|t| t.union() == Some(p.union)) || doc.arcs().iter().any(|t| t.union() == Some(p.union)) {
+        return Err("its old copper is still in the file".to_string());
+    }
+    let mut mapping: Vec<Vec<(String, usize)>> = vec![];
+    let mut entries: Vec<(Vec<Vec<(&'static str, FieldValue)>>, Vec<Vec<(&'static str, FieldValue)>>)> = vec![];
+    let mut seen = BTreeSet::new();
+    for lane in &t.lanes {
+        let mut lane_map = vec![];
+        let mut lines = vec![];
+        let mut copper = vec![];
+        for s in &lane.base {
+            lines.push(vec![
+                ("X1", FieldValue::Len(nm_to_units(s.a.x))),
+                ("Y1", FieldValue::Len(nm_to_units(s.a.y))),
+                ("X2", FieldValue::Len(nm_to_units(s.b.x))),
+                ("Y2", FieldValue::Len(nm_to_units(s.b.y))),
+                ("WIDTH", FieldValue::Len(nm_to_units(s.width))),
+            ]);
+        }
+        for id in &lane.members {
+            let item = board.items.iter().find(|i| i.id == *id).ok_or_else(|| "a track of its copper is gone".to_string())?;
+            if item.origin.is_some() {
+                return Err("a track of its copper was not redrawn".to_string());
+            }
+            let (stream, index) = added_records.get(id).ok_or_else(|| "a track of its copper was not written".to_string())?;
+            if !seen.insert((stream.clone(), *index)) {
+                return Err("two tracks of its copper map to one record".to_string());
+            }
+            match (stream.as_str(), &item.kind) {
+                ("Tracks6", Kind::Track { .. }) => {
+                    let track = doc.tracks().get(*index).ok_or_else(|| "a track of its copper was not written".to_string())?;
+                    if track.union().is_some() {
+                        return Err("a new track is already in another union".to_string());
+                    }
+                    lane_map.push((stream.clone(), *index));
+                    copper.push(vec![
+                        ("X1", FieldValue::Len(track.x1())),
+                        ("Y1", FieldValue::Len(track.y1())),
+                        ("X2", FieldValue::Len(track.x2())),
+                        ("Y2", FieldValue::Len(track.y2())),
+                        ("WIDTH", FieldValue::Len(track.width())),
+                    ]);
+                }
+                ("Arcs6", Kind::Arc { .. }) => {
+                    let arc = doc.arcs().get(*index).ok_or_else(|| "an arc of its copper was not written".to_string())?;
+                    if arc.union().is_some() {
+                        return Err("a new arc is already in another union".to_string());
+                    }
+                    lane_map.push((stream.clone(), *index));
+                    copper.push(vec![
+                        ("X", FieldValue::Len(arc.cx())),
+                        ("Y", FieldValue::Len(arc.cy())),
+                        ("R", FieldValue::Len(arc.radius())),
+                        ("WIDTH", FieldValue::Len(arc.width())),
+                        ("A1", FieldValue::Ang(arc.start_angle())),
+                        ("A2", FieldValue::Ang(arc.end_angle())),
+                    ]);
+                }
+                _ => return Err("a track of its copper is not a track or arc".to_string()),
+            }
+        }
+        mapping.push(lane_map);
+        entries.push((lines, copper));
+    }
+    let mut out = rec.clone();
+    put_changed_settings(&mut out, &p.was, &t.settings)?;
+    for (k, (lines, copper)) in entries.iter().enumerate() {
+        let (line_list, acc_list) = LANES[k];
+        put_list(&mut out, line_list, lines)?;
+        put_list(&mut out, acc_list, copper)?;
+    }
+    doc.smart_unions_mut()[pos] = out.clone();
+    let mut restore: Vec<(String, usize, u32)> = vec![];
+    let result = (|| -> Result<(), String> {
+        for lane_map in &mapping {
+            for (stream, index) in lane_map {
+                let prev = match stream.as_str() {
+                    "Tracks6" => doc.tracks().get(*index).map(|t| t.union_index()),
+                    "Arcs6" => doc.arcs().get(*index).map(|a| a.union_index()),
+                    _ => None,
+                }.ok_or_else(|| "a track of its copper is not a track or arc".to_string())?;
+                let ok = match stream.as_str() {
+                    "Tracks6" => doc.tracks_mut().get_mut(*index).is_some_and(|t| t.set_union_index(p.union)),
+                    "Arcs6" => doc.arcs_mut().get_mut(*index).is_some_and(|a| a.set_union_index(p.union)),
+                    _ => false,
+                };
+                if !ok {
+                    return Err("a track of its copper cannot carry its union".to_string());
+                }
+                restore.push((stream.clone(), *index, prev));
+            }
+        }
+        validate(board, doc, t, &mapping, pos, file)
+    })();
+    if let Err(why) = result {
+        doc.smart_unions_mut()[pos] = rec.clone();
+        for (stream, index, prev) in restore {
+            let _ = match stream.as_str() {
+                "Tracks6" => doc.tracks_mut().get_mut(index).is_some_and(|t| t.set_union_index(prev)),
+                "Arcs6" => doc.arcs_mut().get_mut(index).is_some_and(|a| a.set_union_index(prev)),
+                _ => false,
+            };
+        }
+        return Err(why);
+    }
+    Ok(out != rec)
+}
+
+/// Whether two angles are the same direction, where Altium's full turns may differ.
+fn angle_close(a: f64, b: f64) -> bool {
+    let d = (a - b).rem_euclid(360.0);
+    d.min(360.0 - d) < 1e-4
+}
+
+/// Within Altium's stored unit (2.54 nm) a coordinate or size may round by a nanometre.
+const NEAR_NM: Coord = 3;
+
+fn near(a: Coord, b: Coord) -> bool {
+    (a - b).abs() <= NEAR_NM
+}
+
+fn near_point(a: Point, b: Point) -> bool {
+    near(a.x, b.x) && near(a.y, b.y)
+}
+
+/// Whether two arcs cover the same copper: the same circle and the same swept part, in either
+/// drawing direction (Altium records only a start and an end angle).
+fn same_arc(a: &Arc, b: &Arc) -> bool {
+    if !near_point(a.centre, b.centre) || !near(a.radius, b.radius) {
+        return false;
+    }
+    if a.is_circle() || b.is_circle() {
+        return a.is_circle() && b.is_circle();
+    }
+    let forward = angle_close(a.start, b.start) && angle_close(a.sweep, b.sweep);
+    let backward = angle_close(a.start + a.sweep, b.start) && angle_close(-a.sweep, b.sweep);
+    forward || backward
+}
+
+/// Whether two items are the same copper geometry and layer, as import reads them back.
+fn same_copper(a: &Kind, b: &Kind) -> bool {
+    match (a, b) {
+        (Kind::Track { layer: la, a: aa, b: ab, width: wa }, Kind::Track { layer: lb, a: ba, b: bb, width: wb }) => {
+            la == lb && near(*wa, *wb) && near_point(*aa, *ba) && near_point(*ab, *bb)
+        }
+        (Kind::Arc { layer: la, arc: aa, width: wa }, Kind::Arc { layer: lb, arc: ab, width: wb }) => la == lb && near(*wa, *wb) && same_arc(aa, ab),
+        _ => false,
+    }
+}
+
+fn same_straight(a: &Straight, b: &Straight) -> bool {
+    near_point(a.a, b.a) && near_point(a.b, b.b) && near(a.width, b.width)
+}
+
+/// Require importing `doc` again to give back pattern `t` at record `pos`, with its settings, its
+/// straight run, and exactly the new copper records in its lanes.
+fn validate(board: &Board, doc: &PcbDoc, t: &Tuning, mapping: &[Vec<(String, usize)>], pos: usize, file: &str) -> Result<(), String> {
+    let mut project = Project::new("reimport");
+    let mut warnings = vec![];
+    let (check, _) = crate::pcb::unpoured(&mut project, doc, file, &mut warnings, board.imported, board.layer_pairs.clone());
+    let found: Vec<&Tuning> = check.tunings.iter().filter(|x| x.origin.as_ref().is_some_and(|o| o.file == file && o.stream == STREAM && o.index == pos as u32)).collect();
+    let got = match found.as_slice() {
+        [one] => *one,
+        _ => return Err("importing the file again would not give back one pattern".to_string()),
+    };
+    if got.settings != t.settings {
+        return Err("its settings would not import back the same".to_string());
+    }
+    if got.lanes.len() != t.lanes.len() {
+        return Err("its lanes would not import back the same".to_string());
+    }
+    for (k, (want, have)) in got.lanes.iter().zip(&t.lanes).enumerate() {
+        if want.base.len() != have.base.len() || !want.base.iter().zip(&have.base).all(|(a, b)| same_straight(a, b)) {
+            return Err("its straight run would not import back the same".to_string());
+        }
+        if want.members.len() != have.members.len() {
+            return Err("its copper would not import back as one pattern".to_string());
+        }
+        for (j, (member, (stream, index))) in want.members.iter().zip(&mapping[k]).enumerate() {
+            let item = check.items.iter().find(|i| i.id == *member).ok_or_else(|| "its copper would not import back".to_string())?;
+            let origin = item.origin.as_ref().ok_or_else(|| "its copper would not import back".to_string())?;
+            if origin.file != file || origin.stream.as_str() != stream.as_str() || origin.index != (*index) as u32 {
+                return Err("its copper would not import back as its own".to_string());
+            }
+            let wanted = board.items.iter().find(|i| i.id == have.members[j]).ok_or_else(|| "its new copper is gone".to_string())?;
+            if !same_copper(&item.kind, &wanted.kind) || item.net != wanted.net {
+                return Err("its copper would not import back the same".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Drop `p`'s record and leave its copper plain, saying which pattern it was.
+fn fallback(doc: &mut PcbDoc, p: &Pending, file: &str, report: &mut Report, why: &str) {
+    let pos = doc.smart_unions().iter().position(|r| lanes_of(r) > 0 && union_of(r) == Some(p.union));
+    let mut nets = BTreeSet::new();
+    if let Some(pos) = pos {
+        if let Some(net) = doc.smart_unions()[pos].get("NETNAME").or_else(|| doc.smart_unions()[pos].get("TUNEDOBJECT")) {
+            nets.insert(net);
+        }
+        doc.smart_unions_mut().remove(pos);
+        *report.deleted.entry(STREAM.into()).or_default() += 1;
+    }
     if !doc.union_names().is_empty() && let Some(names) = doc.union_names_mut() {
-        names.retain(|n| !stale.contains(&n.0));
+        names.retain(|n| n.0 != p.union);
     }
-    doc.tracks_mut().iter_mut().filter(|t| t.union().is_some_and(|u| stale.contains(&u))).for_each(|t| _ = t.set_union_index(0));
-    doc.arcs_mut().iter_mut().filter(|t| t.union().is_some_and(|u| stale.contains(&u))).for_each(|t| _ = t.set_union_index(0));
-    let names: Vec<&str> = nets.iter().map(String::as_str).take(8).collect();
-    let more = if nets.len() > 8 { format!(" and {} more", nets.len() - 8) } else { String::new() };
-    report.warnings.push(format!("{file}: the length tuning patterns changed here are plain tracks in the Altium file, on {}{more}: the copper is the same as here, but Altium cannot change its bumps as a pattern", names.join(", ")));
+    doc.tracks_mut().iter_mut().filter(|t| t.union() == Some(p.union)).for_each(|t| _ = t.set_union_index(0));
+    doc.arcs_mut().iter_mut().filter(|t| t.union() == Some(p.union)).for_each(|t| _ = t.set_union_index(0));
+    let names: Vec<&str> = nets.iter().map(String::as_str).collect();
+    report.warnings.push(format!("{file}: the length tuning patterns changed here are plain tracks in the Altium file, on {}: the copper is the same as here, but Altium cannot change its bumps as a pattern ({why})", names.join(", ")));
 }
 
 /// Altium's default tolerance (500 mil), which [`crate::tuning::settings`] reads as `0`.
