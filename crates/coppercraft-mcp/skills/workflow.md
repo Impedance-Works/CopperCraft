@@ -433,6 +433,17 @@ A project imported by an older version keeps the pin's own name: import it again
    alternative is needed; give `pair` to report one pair, otherwise every authoritative pair is reported. An
    unresolved rule, unknown pair or pair with no non-cancelling site refuses with the fix. Nothing is tuned or
    changed.
+   `pcb.tuning.apply {"board": 0, "mode": "intra", "pair": "D"}` applies a within-pair (intra) skew suggestion as an
+   editable tuning pattern, in one undo step. Pass the exact suggestion identity (`net_id`, `track`, `range`, `amount`
+   and `position`, all five in `suggestion`, or the whole suggestion from pcb.tuning.suggest as it came) to apply one
+   suggestion; a partial or unknown identity is refused. It is checked against fresh suggestions on the board as it is
+   now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the
+   first suggestion is applied. `"all": true` (Fix All) recomputes the site and target after each edit until the pair
+   meets its own MatchedLengths limit, requiring positive progress and refusing unresolved rules or no room. Each edit
+   reuses `pcb.route.tune_length` on the exact track, from/to range, net and target, must reach the target without
+   overshooting its tolerance, keeps clearance and refuses any edit that adds a new DRC error; a refused step changes
+   nothing, and Fix All is one undo step. `applied` lists what was made and `patterns` holds the new pattern ids;
+   other modes are not available yet.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
    along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again

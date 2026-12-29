@@ -1,0 +1,304 @@
+//! pcb.tuning.apply: apply intra-pair tuning suggestions as editable patterns, atomically.
+
+use coppercraft_engine::Session;
+use coppercraft_model::Id;
+use coppercraft_model::geom::{Coord, Point, mm, pt};
+use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, Net, NetId, Rule, RuleKind};
+use coppercraft_model::rules::RuleValues;
+use coppercraft_model::rules::values::MatchedLengths;
+use coppercraft_route::{IntraSuggestion, TuneOptions, suggest_intra};
+use serde_json::{Value, json};
+
+fn session() -> Session {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let b = &mut s.project.boards[0];
+    b.nets = vec![Net { name: "D+".into() }, Net { name: "D-".into() }];
+    b.pairs = vec![DiffPair { name: "D".into(), positive: "D+".into(), negative: "D-".into() }];
+    let mut r = Rule::new(RuleKind::MatchedLengths, "Pair skew", 10);
+    r.set_scope1("InDifferentialPair('D')");
+    r.set_values(&RuleValues::MatchedLengths(MatchedLengths { within_pair: Some(true), ..Default::default() }));
+    r.set("TOLERANCE", "0.05mm");
+    b.rules.push(r);
+    s
+}
+
+fn track(s: &mut Session, net: &str, a: Point, b: Point) -> u64 {
+    let id = s.project.new_id();
+    let board = &mut s.project.boards[0];
+    let n = board.net(net).unwrap();
+    board.items.push(Item { id, origin: None, net: Some(n), kind: Kind::Track { layer: Layer::Copper(0), a, b, width: mm(0.254) } }.into());
+    id.0
+}
+
+fn pad(s: &mut Session, net: &str, at: Point) {
+    s.run("pcb.place.pad", json!({"board": 0, "at": [at.x, at.y], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "1", "net": net})).unwrap();
+}
+
+fn offset() -> (Coord, Coord) {
+    let w = mm(0.254) as f64;
+    let gap = mm(0.254) as f64;
+    let d = (w + gap) / 2.0 + 2.0;
+    let t = (22.5_f64).to_radians().tan();
+    (d.round() as Coord, (d * t).round() as Coord)
+}
+
+/// One 45 degree bend, inner net D+ shorter than D-.
+fn bend(s: &mut Session) -> (Point, Point) {
+    let (d, dt) = offset();
+    let sdist = (d as f64 / 2.0_f64.sqrt()).round() as Coord;
+    let p0 = pt(0, d);
+    let p1 = pt(mm(6.0) - dt, d);
+    let p2 = pt(mm(10.0) - sdist, mm(4.0) + sdist);
+    let q0 = pt(0, -d);
+    let q1 = pt(mm(6.0) + dt, -d);
+    let q2 = pt(mm(10.0) + sdist, mm(4.0) - sdist);
+    for (a, b) in [(p0, p1), (p1, p2)] { track(s, "D+", a, b); }
+    for (a, b) in [(q0, q1), (q1, q2)] { track(s, "D-", a, b); }
+    for (net, at) in [("D+", p0), ("D+", p2), ("D-", q0), ("D-", q2)] { pad(s, net, at); }
+    (p1, p2)
+}
+
+/// Two same-direction 45 degree bends in one pair, each a separate skew site.
+fn two_bends(s: &mut Session) {
+    let (d, dt) = offset();
+    let p0 = pt(0, d);
+    let p1 = pt(mm(6.0) - dt, d);
+    let p2 = pt(mm(10.0) - d, mm(4.0) + dt);
+    let p3 = pt(p2.x, mm(10.0));
+    let q0 = pt(0, -d);
+    let q1 = pt(mm(6.0) + dt, -d);
+    let q2 = pt(mm(10.0) + d, mm(4.0) - dt);
+    let q3 = pt(q2.x, mm(10.0));
+    for (a, b) in [(p0, p1), (p1, p2), (p2, p3)] { track(s, "D+", a, b); }
+    for (a, b) in [(q0, q1), (q1, q2), (q2, q3)] { track(s, "D-", a, b); }
+    for (net, at) in [("D+", p0), ("D+", p3), ("D-", q0), ("D-", q3)] { pad(s, net, at); }
+}
+
+fn suggestion(s: &Session) -> IntraSuggestion {
+    suggest_intra(&s.project.boards[0], NetId(0), NetId(1), &TuneOptions::default())
+        .unwrap()
+        .into_iter()
+        .find(|x| x.track.is_some())
+        .expect("an actionable suggestion")
+}
+
+fn identity(s: &IntraSuggestion) -> Value {
+    let (a, b) = s.range.unwrap();
+    json!({
+        "net_id": s.net.0,
+        "track": s.track.unwrap().0,
+        "range": [[a.x, a.y], [b.x, b.y]],
+        "amount": s.amount,
+        "position": [s.position.x, s.position.y],
+    })
+}
+
+fn ask(identity: &Value) -> Value {
+    let mut p = identity.clone();
+    p["board"] = json!(0);
+    p["mode"] = json!("intra");
+    p["pair"] = json!("D");
+    p
+}
+
+fn error_kinds(b: &coppercraft_model::pcb::Board) -> Vec<(String, usize)> {
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    for v in coppercraft_drc::check(b).into_iter().filter(|v| v.kind.severity() == "error") {
+        *kinds.entry(format!("{:?}", v.kind)).or_default() += 1;
+    }
+    kinds.into_iter().collect()
+}
+
+#[test]
+fn applies_a_45_degree_bend_suggestion_as_an_editable_pattern() {
+    let mut s = session();
+    let (i1, i2) = bend(&mut s);
+    let sug = suggestion(&s);
+    assert_eq!(sug.position, i1);
+    assert_eq!(sug.range, Some((i1, i2)));
+    let before = s.project.clone();
+    let before_len = coppercraft_drc::net_length(&s.project.boards[0], sug.net);
+    let r = s.run("pcb.tuning.apply", ask(&identity(&sug))).unwrap();
+    assert_eq!(r["mode"], json!("intra"));
+    assert_eq!(r["all"], json!(false));
+    let applied = &r["applied"][0];
+    assert_eq!(applied["net"], json!("D+"));
+    assert_eq!(applied["net_id"], json!(sug.net.0));
+    assert_eq!(applied["track"], json!(sug.track.unwrap().0));
+    assert_eq!(applied["range"], json!([[i1.x, i1.y], [i2.x, i2.y]]));
+    assert_eq!(applied["amount"], json!(sug.amount));
+    assert_eq!(applied["target"], json!(sug.target));
+    let ids: Vec<u64> = r["patterns"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 1, "{r}");
+    let b = &s.project.boards[0];
+    let t = b.tuning(Id(ids[0])).unwrap();
+    assert_eq!(t.settings.target, Some(sug.target));
+    assert_eq!(t.lanes.len(), 1);
+    assert_eq!(b.lane_on(&t.lanes[0]).and_then(|x| x.0), Some(sug.net));
+    let after_len = coppercraft_drc::net_length(b, sug.net);
+    assert!(after_len > before_len);
+    assert!((after_len - sug.target).abs() <= coppercraft_route::pattern::NEAR);
+    let keep = |(k, _): &(String, usize)| k != "MatchedLength" && k != "DiffPair";
+    assert_eq!(error_kinds(b).into_iter().filter(keep).collect::<Vec<_>>(), error_kinds(&before.boards[0]).into_iter().filter(keep).collect::<Vec<_>>());
+    assert_eq!(coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(), 0);
+    s.undo();
+    assert_eq!(s.project, before, "applying is one undo step");
+}
+
+#[test]
+fn the_whole_suggestion_from_the_report_is_accepted_as_is_and_one_undo_restores_copper() {
+    let mut s = session();
+    bend(&mut s);
+    let report = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra", "pair": "D"})).unwrap();
+    let suggestion = report["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reason"].is_null() && !x["track"].is_null())
+        .cloned()
+        .expect("an actionable intra suggestion");
+    let before = s.project.clone();
+    let net = NetId(suggestion["net_id"].as_u64().unwrap() as u32);
+    let before_len = coppercraft_drc::net_length(&before.boards[0], net);
+
+    let wrapped = json!({"board": 0, "mode": "intra", "pair": "D", "suggestion": suggestion.clone()});
+    let r = s.run("pcb.tuning.apply", wrapped).unwrap();
+    let ids: Vec<u64> = r["patterns"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 1, "{r}");
+    assert!(coppercraft_drc::net_length(&s.project.boards[0], net) > before_len);
+    s.undo();
+    assert_eq!(s.project, before, "one undo restores the copper");
+
+    let r = s.run("pcb.tuning.apply", suggestion).unwrap();
+    let ids: Vec<u64> = r["patterns"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 1, "{r}");
+    assert!(coppercraft_drc::net_length(&s.project.boards[0], net) > before_len);
+    s.undo();
+    assert_eq!(s.project, before, "one undo restores the copper when the report suggestion is passed straight in");
+}
+
+#[test]
+fn a_stale_identity_is_refused_and_changes_nothing() {
+    let mut s = session();
+    bend(&mut s);
+    let sug = suggestion(&s);
+    let old_track = sug.track.unwrap();
+    let new_id = s.project.new_id();
+    for it in s.project.boards[0].items.iter_mut() {
+        if it.id == old_track {
+            it.id = new_id;
+        }
+    }
+    let before = s.project.clone();
+    let e = s.run("pcb.tuning.apply", ask(&identity(&sug))).unwrap_err().to_string();
+    assert!(e.contains("stale") && e.contains("changed"), "{e}");
+    assert_eq!(s.project, before, "a refused stale identity changes nothing");
+
+    let mut s = session();
+    bend(&mut s);
+    let sug = suggestion(&s);
+    let p = ask(&identity(&sug));
+    s.run("pcb.tuning.apply", p.clone()).unwrap();
+    let after_apply = s.project.clone();
+    let edits = s.edits;
+    let e = s.run("pcb.tuning.apply", p).unwrap_err().to_string();
+    assert!(e.contains("stale") || e.contains("no intra-pair suggestion"), "{e}");
+    assert_eq!(s.project, after_apply);
+    assert_eq!(s.edits, edits, "a refusal adds no edit");
+}
+
+#[test]
+fn a_partial_identity_is_refused_and_changes_nothing() {
+    let mut s = session();
+    bend(&mut s);
+    let sug = suggestion(&s);
+    let before = s.project.clone();
+    let edits = s.edits;
+    let flat = json!({
+        "board": 0,
+        "mode": "intra",
+        "pair": "D",
+        "net_id": sug.net.0,
+        "track": sug.track.unwrap().0,
+    });
+    let e = s.run("pcb.tuning.apply", flat).unwrap_err().to_string();
+    assert!(e.contains("needs all of") && e.contains("range"), "{e}");
+    assert_eq!(s.project, before);
+    let mut nested = identity(&sug);
+    nested.as_object_mut().unwrap().remove("position");
+    let p = json!({"board": 0, "mode": "intra", "pair": "D", "suggestion": nested});
+    let e = s.run("pcb.tuning.apply", p).unwrap_err().to_string();
+    assert!(e.contains("needs all of") && e.contains("position"), "{e}");
+    assert_eq!(s.project, before);
+    assert_eq!(s.edits, edits, "a refused partial identity adds no edit");
+}
+
+#[test]
+fn an_unknown_pair_is_refused_and_changes_nothing() {
+    let mut s = session();
+    bend(&mut s);
+    let before = s.project.clone();
+    let e = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "intra", "pair": "NOPE"})).unwrap_err().to_string();
+    assert!(e.contains("no differential pair NOPE") && e.contains("D+") && e.contains("D-"), "{e}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn no_room_fix_all_is_refused_and_changes_nothing() {
+    let mut s = session();
+    bend(&mut s);
+    s.run("pcb.place.keepout", json!({"board": 0, "layer": "top", "a": ["5mm", "-1mm"], "b": ["11mm", "5mm"]})).unwrap();
+    let before = s.project.clone();
+    let e = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "intra", "pair": "D", "all": true})).unwrap_err().to_string();
+    assert!(e.contains("no room"), "{e}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn a_suggestion_that_adds_a_new_drc_fault_is_refused_and_changes_nothing() {
+    let mut s = session();
+    bend(&mut s);
+    let sug = suggestion(&s);
+    let inner = coppercraft_drc::net_length(&s.project.boards[0], sug.net);
+    let limit = inner + sug.amount / 2;
+    s.run("rules.set", json!({
+        "board": 0,
+        "name": "D+ max",
+        "kind": "Length",
+        "scope1": "InNet('D+')",
+        "values": {"MAXLIMIT": format!("{:.6}mm", limit as f64 / 1e6)}
+    }))
+    .unwrap();
+    assert!(coppercraft_drc::check(&s.project.boards[0]).iter().all(|v| v.kind != coppercraft_drc::Kind::NetLength));
+    let before = s.project.clone();
+    let e = s.run("pcb.tuning.apply", ask(&identity(&sug))).unwrap_err().to_string();
+    assert!(e.contains("DRC") && e.contains("net_length") && e.contains("nothing was changed"), "{e}");
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn fix_all_applies_every_site_and_is_one_undo_step() {
+    let mut s = session();
+    two_bends(&mut s);
+    let before = s.project.clone();
+    let initial = suggest_intra(&before.boards[0], NetId(0), NetId(1), &TuneOptions::default()).unwrap();
+    assert_eq!(initial.iter().filter(|s| s.track.is_some()).count(), 2, "{initial:?}");
+    let r = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "intra", "pair": "D", "all": true})).unwrap();
+    let applied = r["applied"].as_array().unwrap();
+    assert_eq!(applied.len(), 2, "{r}");
+    assert_eq!(r["all"], json!(true));
+    assert_eq!(r["patterns"].as_array().unwrap().len(), 2, "{r}");
+    let b = &s.project.boards[0];
+    assert_eq!(b.tunings.len(), 2);
+    let limits = coppercraft_route::group_limits(b);
+    let pair = limits.pairs.iter().find(|p| p.pair.pos == NetId(0) && p.pair.neg == NetId(1)).unwrap();
+    assert!(!pair.over_own_limit && pair.intra_unresolved.is_empty(), "{pair:?}");
+    assert_eq!(coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(), 0);
+    let keep = |(k, _): &(String, usize)| k != "MatchedLength" && k != "DiffPair";
+    let before_kinds = error_kinds(&before.boards[0]).into_iter().filter(keep).collect::<Vec<_>>();
+    let after_kinds = error_kinds(b).into_iter().filter(keep).collect::<Vec<_>>();
+    assert_eq!(after_kinds, before_kinds);
+    s.undo();
+    assert_eq!(s.project, before, "Fix All is one undo step");
+}

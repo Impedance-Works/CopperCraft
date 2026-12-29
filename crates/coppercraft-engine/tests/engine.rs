@@ -101,6 +101,7 @@ mod symbol_editor;
 mod tune_corners;
 mod tune_interactive;
 mod tune_joints;
+mod tuning_apply;
 mod tuning_auto;
 mod tuning_bends;
 mod tuning_group_rounding;

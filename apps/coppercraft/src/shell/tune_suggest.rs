@@ -1,7 +1,8 @@
 //! A focused, opt-in preview of `pcb.tuning.suggest` inside the PCB tuning tool: intra-pair skew
 //! sites and inter-pair or single-net runs are drawn from the report JSON, Tab cycles the viable
-//! runs, Esc dismisses the preview and the read-only report never changes the board. The selected
-//! suggestion is exposed for the Enter and Fix All workers.
+//! runs, Enter applies the selected intra-pair suggestion, Esc dismisses the preview and the
+//! read-only report never changes the board. The selected suggestion is exposed for the Enter and
+//! Fix All workers.
 
 use super::Shell;
 use super::prop_rows;
@@ -248,16 +249,25 @@ struct PatternPreview {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PatternParams {
+    style: coppercraft_route::Style,
+    corners: coppercraft_route::Corners,
+    amplitude: Option<Coord>,
+    spacing: Option<Coord>,
+}
+
 #[derive(Clone, PartialEq)]
 struct PreviewKey {
     revision: Key,
     selected: usize,
-    track: u64,
-    target: Coord,
-    style: coppercraft_route::Style,
-    corners: coppercraft_route::Corners,
-    amplitude: String,
-    gap: String,
+    kind: SuggestionKind,
+    net: NetId,
+    partner: Option<NetId>,
+    track: Option<u64>,
+    range: Option<(Point, Point)>,
+    target: Option<Coord>,
+    params: PatternParams,
 }
 
 /// What the tuning tool knows about the suggestion preview. Nothing here changes the design.
@@ -376,7 +386,8 @@ impl Shell {
         true
     }
 
-    /// Keys the suggestion preview owns: Tab cycles viable runs, Esc dismisses the preview.
+    /// Keys the suggestion preview owns: Tab cycles viable runs, Enter applies the selected
+    /// intra-pair suggestion, Esc dismisses the preview.
     pub(super) fn tune_suggest_key(&mut self, key: &str) -> bool {
         match key {
             "Tab" => {
@@ -387,9 +398,106 @@ impl Shell {
                     false
                 }
             }
+            "Enter" => self.tune_suggest_apply_selected(),
             "Esc" | "Escape" => self.tune_suggest_dismiss(),
             _ => false,
         }
+    }
+
+    /// Parameter set `pcb.route.tune_length` consumes for this suggestion. Intra suggestions use
+    /// the same defaults `pcb.tuning.apply` passes (style, corners, auto size), so the preview is
+    /// the copper the Apply will place; other kinds follow the tuning tool's pattern settings.
+    fn tune_suggest_params(&self, kind: SuggestionKind) -> PatternParams {
+        if kind == SuggestionKind::Intra {
+            return PatternParams::default();
+        }
+        let Tool::Tune(t) = &self.tool else { return PatternParams::default() };
+        let mixed = |v: &str| super::tools::len(v).filter(|_| !v.trim().is_empty());
+        PatternParams { style: t.style, corners: t.corners, amplitude: mixed(&t.amplitude), spacing: mixed(&t.gap) }
+    }
+
+    /// The current intra pair's full identity for `pcb.tuning.apply`, when the selected viable
+    /// suggestion is an intra one. Inter and partial identities are not applied yet.
+    fn tune_suggest_selected_identity(&self) -> Option<(String, Value)> {
+        let (board, mode) = self.tune_suggest_context()?;
+        if mode != ReportMode::Intra {
+            return None;
+        }
+        let s = self.selected_tuning_suggestion()?;
+        if s.kind != SuggestionKind::Intra {
+            return None;
+        }
+        let (track, range, amount, position) = (s.track?, s.range?, s.amount?, s.position?);
+        let pair = s.pair.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| s.net.clone());
+        let params = json!({
+            "board": board,
+            "mode": "intra",
+            "pair": pair.as_str(),
+            "net_id": s.net_id.0,
+            "track": track,
+            "range": [[range.0.x, range.0.y], [range.1.x, range.1.y]],
+            "amount": amount,
+            "position": [position.x, position.y],
+        });
+        Some((pair, params))
+    }
+
+    /// The pair the preview's Fix All works on: the selected viable intra suggestion's pair,
+    /// else the first reported intra suggestion's pair.
+    fn tune_suggest_current_pair(&self) -> Option<String> {
+        let (_, mode) = self.tune_suggest_context()?;
+        if mode != ReportMode::Intra {
+            return None;
+        }
+        if let Tool::Tune(t) = &self.tool
+            && t.start.is_some()
+        {
+            return None;
+        }
+        let key = self.tune_suggest_current_key()?;
+        if self.tune_suggest.key != Some(key) {
+            return None;
+        }
+        let s = self.selected_tuning_suggestion().or_else(|| self.tune_suggest.suggestions.first().filter(|s| s.kind == SuggestionKind::Intra).cloned())?;
+        (s.kind == SuggestionKind::Intra).then(|| s.pair.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| s.net.clone()))
+    }
+
+    fn tune_suggest_after_apply(&mut self) {
+        if self.tune_suggest.show {
+            self.tune_suggest_reload(false);
+        } else {
+            self.tune_suggest_clear();
+        }
+    }
+
+    fn tune_suggest_apply_selected(&mut self) -> bool {
+        let Some((pair, params)) = self.tune_suggest_selected_identity() else { return false };
+        match self.session.run("pcb.tuning.apply", params) {
+            Ok(v) => {
+                let n = v["patterns"].as_array().map_or(0, Vec::len);
+                self.messages.push(format!("Tuning: applied the suggestion for pair {pair} ({n} pattern{})", if n == 1 { "" } else { "s" }));
+                self.tune_suggest_after_apply();
+            }
+            Err(e) => self.messages.push(format!("Tuning: {e}")),
+        }
+        true
+    }
+
+    fn tune_suggest_fix_all(&mut self) -> bool {
+        let Some((board, mode)) = self.tune_suggest_context() else { return false };
+        if mode != ReportMode::Intra {
+            return false;
+        }
+        let Some(pair) = self.tune_suggest_current_pair() else { return false };
+        match self.session.run("pcb.tuning.apply", json!({"board": board, "mode": "intra", "pair": pair.as_str(), "all": true})) {
+            Ok(v) => {
+                let n = v["applied"].as_array().map_or(0, Vec::len);
+                self.messages.push(format!("Tuning: fixed pair {pair} ({n} pattern{})", if n == 1 { "" } else { "s" }));
+                self.tune_suggest_after_apply();
+            }
+            Err(e) => self.messages.push(format!("Tuning: {e}")),
+        }
+        true
     }
 
     fn tune_suggest_cycle(&mut self) {
@@ -475,10 +583,12 @@ impl Shell {
         let suggestions = self.tune_suggest.suggestions.clone();
         let selected = self.tune_suggest.selected.and_then(|i| self.tune_suggest.viable.get(i).copied());
         let viable = suggestions.iter().filter(|s| s.viable()).count();
+        let current_pair = self.tune_suggest_current_pair();
         let mut toggled = None;
+        let mut fix_all = false;
         prop_rows::section(ui, |ui| {
             prop_rows::heading(ui, "Suggestions");
-            toggled = prop_rows::toggle(ui, "Preview suggestions", "Show pcb.tuning.suggest runs and skew sites before committing. Nothing on the board changes. Tab cycles viable runs; Esc dismisses.", show);
+            toggled = prop_rows::toggle(ui, "Preview suggestions", "Show pcb.tuning.suggest runs and skew sites before committing. Nothing on the board changes. Tab cycles viable runs; Enter applies the selected intra suggestion; Esc dismisses.", show);
             if !show {
                 prop_rows::note(ui, "Off until you turn it on.");
                 return;
@@ -492,6 +602,9 @@ impl Shell {
                 return;
             }
             prop_rows::note(ui, &format!("{viable} viable of {}. Tab cycles viable runs; Esc dismisses.", suggestions.len()));
+            if let Some(pair) = &current_pair {
+                fix_all = prop_rows::button(ui, "Fix All", 13.0).on_hover_text(format!("Apply every intra-pair suggestion for pair {pair} as one undo step")).clicked();
+            }
             let ink = Tokens::get().text;
             for (i, s) in suggestions.iter().enumerate() {
                 let picked = selected == Some(i);
@@ -512,6 +625,9 @@ impl Shell {
         });
         if let Some(on) = toggled {
             self.tune_suggest_opt_in(on);
+        }
+        if fix_all {
+            self.tune_suggest_fix_all();
         }
     }
 
@@ -573,16 +689,17 @@ impl Shell {
                 p.circle_stroke(xf.p(q), 3.0, Stroke::new(1.0, on_board(col)));
             }
         }
-        let mixed = |v: &str| super::tools::len(v).filter(|_| !v.trim().is_empty());
+        let params = self.tune_suggest_params(s.kind);
         let preview_key = PreviewKey {
             revision: key,
             selected: vi,
-            track: s.track.unwrap_or(0),
-            target: s.target.unwrap_or(0),
-            style: t.style,
-            corners: t.corners,
-            amplitude: t.amplitude.clone(),
-            gap: t.gap.clone(),
+            kind: s.kind,
+            net: s.net_id,
+            partner: s.partner_id,
+            track: s.track,
+            range: s.range,
+            target: s.target,
+            params,
         };
         let fresh = {
             let cache = self.tune_suggest.preview.borrow();
@@ -594,7 +711,7 @@ impl Shell {
         let pv = match fresh {
             Some(pv) => pv,
             None => {
-                let pv = pattern_preview(b, s, t.style, t.corners, mixed(&t.amplitude), mixed(&t.gap));
+                let pv = pattern_preview(b, s, params);
                 *self.tune_suggest.preview.borrow_mut() = Some((preview_key, pv.clone()));
                 pv
             }
@@ -624,7 +741,8 @@ impl Shell {
             text += &format!("\nNearer: {r}");
         }
         let total = self.tune_suggest.viable.len().max(1);
-        text += &format!("\nSuggestion {} of {total} · Tab next · Esc dismiss", vi + 1);
+        let apply = if s.kind == SuggestionKind::Intra { " · Enter apply" } else { "" };
+        text += &format!("\nSuggestion {} of {total} · Tab next{apply} · Esc dismiss", vi + 1);
         let col = if pv.error.is_some() { SHORT } else { MEANDER };
         hud(p, xf.p(anchor) + vec2(16.0, 14.0), &text, col, pv.error.as_deref());
     }
@@ -649,26 +767,29 @@ fn hud(p: &egui::Painter, at_px: egui::Pos2, text: &str, col: Color32, error: Op
     }
 }
 
-/// The bumps the tuning code would draw for this suggestion, with the tuning tool's pattern
-/// settings. Nothing is applied to the board.
-fn pattern_preview(b: &Board, s: &TuneSuggestion, style: coppercraft_route::Style, corners: coppercraft_route::Corners, amplitude: Option<Coord>, spacing: Option<Coord>) -> PatternPreview {
+/// The bumps the tuning code would draw for this suggestion, using exactly the options
+/// `pcb.tuning.apply` passes for intra suggestions (and the tuning tool's pattern settings for
+/// the other kinds). Nothing is applied to the board.
+fn pattern_preview(b: &Board, s: &TuneSuggestion, params: PatternParams) -> PatternPreview {
     let (Some(track), Some((from, to)), Some(target)) = (s.track, s.range, s.target) else {
         return PatternPreview { error: Some("this suggestion has no legal run to preview".into()), ..Default::default() };
     };
+    let along = coppercraft_route::Along { track: Id(track), from, to, side: None };
     let opts = coppercraft_route::TuneOptions {
         target,
-        amplitude,
-        spacing,
-        style,
-        corners,
-        along: Some(coppercraft_route::Along { track: Id(track), from, to, side: None }),
+        amplitude: params.amplitude,
+        spacing: params.spacing,
+        style: params.style,
+        corners: params.corners,
+        along: Some(along),
     };
     let tuned = match s.kind {
         SuggestionKind::Pair => match s.partner_id {
             Some(other) => coppercraft_route::tune_pair(b, s.net_id, other, &opts),
             None => Err("the pair suggestion has no partner net to preview".into()),
         },
-        SuggestionKind::Net | SuggestionKind::Intra => coppercraft_route::tune_length(b, s.net_id, &opts).map(|t| vec![t]),
+        SuggestionKind::Intra => coppercraft_route::tune_fitted(b, s.net_id, &opts).map(|(t, _)| vec![t]),
+        SuggestionKind::Net => coppercraft_route::tune_length(b, s.net_id, &opts).map(|t| vec![t]),
     };
     match tuned {
         Ok(list) => {
@@ -825,7 +946,8 @@ mod tests {
         s.tune_suggest_opt_in(true);
         let before = s.selected_tuning_suggestion().expect("a selected suggestion");
         assert_eq!(s.tune_suggest.viable.len(), 2);
-        s.session.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["50mm", "20mm"]})).unwrap();
+        // Keep the new board edge clear of the tracks so the report still has viable runs.
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-10mm"], "b": ["60mm", "30mm"]})).unwrap();
         assert!(s.selected_tuning_suggestion().is_none(), "an edit drops the stale selection before anything uses it");
         press(&ctx, &mut s, UiKey::Tab);
         let fresh = s.selected_tuning_suggestion().expect("Tab reloads the report from the edited board");
@@ -844,11 +966,61 @@ mod tests {
         assert_eq!(selected.kind, SuggestionKind::Intra);
         let site = selected.position.expect("the skew site position");
         assert!(selected.range.is_some() && selected.amount.is_some() && selected.layer.is_some());
+        let params = s.tune_suggest_params(selected.kind);
+        assert_eq!(params, PatternParams::default(), "intra preview uses the defaults pcb.tuning.apply consumes");
         let b = &s.session.project.boards[0];
-        let pv = pattern_preview(b, &selected, coppercraft_route::Style::Accordion, coppercraft_route::Corners::Rounded, None, None);
+        let pv = pattern_preview(b, &selected, params);
         assert!(pv.error.is_none(), "{:?}", pv.error);
         assert!(!pv.paths.is_empty(), "the proposed pattern is drawn before a click");
         assert!(pv.paths.iter().flat_map(|(pts, _)| pts.iter()).any(|q| (*q).distance(site) > 0.0), "the preview follows the suggested run");
+    }
+
+    #[test]
+    fn enter_applies_the_selected_intra_suggestion_as_one_undo_step_and_drops_the_selection() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        let selected = s.selected_tuning_suggestion().expect("an intra skew suggestion");
+        assert_eq!(selected.kind, SuggestionKind::Intra);
+        let before = s.session.project.clone();
+        let before_len = coppercraft_drc::net_length(&before.boards[0], selected.net_id);
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+
+        press(&ctx, &mut s, UiKey::Enter);
+
+        assert_eq!(s.session.edits, edits + 1, "Enter applies through Session::run");
+        assert_eq!(s.session.undo.len(), undo + 1, "applying is one undo step");
+        let b = &s.session.project.boards[0];
+        assert_eq!(b.tunings.len(), 1, "Enter made an editable tuning pattern");
+        let after_len = coppercraft_drc::net_length(b, selected.net_id);
+        assert!(after_len > before_len, "the applied pattern adds length");
+        assert!((after_len - selected.target).abs() <= mm(0.05), "the applied pattern reaches the suggestion target");
+        assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion");
+        assert!(s.messages.last().is_some_and(|m| m.contains("applied the suggestion")), "{:?}", s.messages.last());
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo restores the board");
+    }
+
+    #[test]
+    fn fix_all_applies_the_current_pair_as_one_undo_step_and_drops_the_selection() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        assert_eq!(s.tune_suggest_current_pair().as_deref(), Some("D"), "Fix All works on the current intra pair");
+        let before = s.session.project.clone();
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+
+        assert!(s.tune_suggest_fix_all(), "Fix All runs for the current pair");
+
+        assert_eq!(s.session.edits, edits + 1, "Fix All applies through Session::run");
+        assert_eq!(s.session.undo.len(), undo + 1, "Fix All is one undo step");
+        assert!(!s.session.project.boards[0].tunings.is_empty(), "Fix All made editable tuning patterns");
+        assert!(s.selected_tuning_suggestion().is_none(), "Fix All invalidates the selected suggestion");
+        assert!(s.messages.last().is_some_and(|m| m.contains("fixed pair D")), "{:?}", s.messages.last());
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo restores the board");
     }
 
     #[test]
