@@ -110,121 +110,182 @@ fn rounded_outline(it: &mut Items) {
     }
 }
 
+fn docs_source() -> Value {
+    json!({
+        "cm5_datasheet": {"url": DATASHEET, "revision": "RP-008180-DS-9, 17 Dec 2026, sections 4.1-4.2"},
+        "cm5io": {"url": CM5IO, "revision": "RP-008099-DD-1, 6 Oct 2025 (CM5IO rev 2)"}
+    })
+}
+
+fn hole_geometry_source() -> Value {
+    json!({
+        "reason": "CopperCraft's Pad has no per-pad copper clearance",
+        "keepout": "native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm)",
+        "own_copper": "a footprint's own keepout does not apply to its own copper; all 200 signal pads lie outside it",
+        "pad_size": "equals the drill, so the NPTH hole leaves no copper annulus"
+    })
+}
+
+fn ordinary_copper_source() -> Value {
+    let repour = json!({"command": "pcb.pour.repour", "params": {"board": 0}});
+    let drc = json!({"command": "pcb.drc", "params": {"board": 0}, "expect": "no keep_out violations"});
+    json!({
+        "represented": true,
+        "unresolved": false,
+        "applies_to": ["tracks", "vias", "pads of other parts", "free copper", "normal copper pours"],
+        "excludes": ["same-footprint copper", "internal plane pours"],
+        "checks": [repour, drc]
+    })
+}
+
+fn internal_planes_source() -> Value {
+    let cutout_points = json!([["-3.05mm", "-3.05mm"], ["3.05mm", "-3.05mm"], ["3.05mm", "3.05mm"], ["-3.05mm", "3.05mm"]]);
+    let place = json!({"command": "pcb.place.region", "params": {"board": 0, "kind": "pour_cutout", "layer": "GND", "points": cutout_points}});
+    let repour = json!({"command": "pcb.pour.repour", "params": {"board": 0}});
+    let list = json!({"command": "pcb.pour.list", "params": {"board": 0}});
+    let verification = json!({
+        "required": true,
+        "method": "measure the repoured plane fill or fabrication Gerber geometry from every mounting-hole centre",
+        "minimum_mm": HOLE_KEEPOUT_RADIUS,
+        "not_sufficient": ["pcb.drc keep_out alone", "pcb.pour.list poured state alone", "fill flags alone"]
+    });
+    json!({
+        "represented": false,
+        "unresolved": true,
+        "supported": true,
+        "requires_pour_cutout": true,
+        "pour_cutout_radius_mm": HOLE_KEEPOUT_RADIUS,
+        "holes": 4,
+        "layers": "each internal plane layer with a plane pour",
+        "layer_selection": "the plane layer's stack name (for example GND) or copper number",
+        "mechanism": "a layer-specific pour cutout on the plane layer around each mounting hole; internal plane pours ignore keepouts in the existing engine",
+        "commands": [place, repour, list],
+        "repeat": "once per mounting hole per internal plane layer; the example surrounds the hole at (0, 0), so translate its points to the other hole centres",
+        "verification": verification
+    })
+}
+
+fn mounting_holes_source() -> Value {
+    let geometry = hole_geometry_source();
+    let ordinary = ordinary_copper_source();
+    let planes = internal_planes_source();
+    json!({
+        "count": 4,
+        "diameter_mm": HOLE_DIAMETER,
+        "plated": false,
+        "numbered": false,
+        "x_mm": HOLE_X,
+        "y_mm": HOLE_Y,
+        "solder_mask_margin_mm": HOLE_MASK_MARGIN,
+        "solder_mask_margin_represented": true,
+        "clearance_mm": HOLE_CLEARANCE,
+        "clearance_represented": true,
+        "clearance_unresolved": true,
+        "clearance_keepout_radius_mm": HOLE_KEEPOUT_RADIUS,
+        "reference": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion, preserved unchanged",
+        "geometry": geometry,
+        "clearance_ordinary_copper": ordinary,
+        "clearance_internal_planes": planes
+    })
+}
+
+fn outline_source() -> Value {
+    json!({
+        "layer": "top_overlay",
+        "x_mm": OUTLINE_X,
+        "y_mm": OUTLINE_Y,
+        "corner_radius_mm": CORNER_RADIUS
+    })
+}
+
+fn pads_source() -> Value {
+    json!({
+        "count": PAD_COUNT,
+        "side": "front",
+        "type": "smd",
+        "shape": "rect",
+        "width_x_mm": PAD_WIDTH_X,
+        "height_y_mm": PAD_HEIGHT_Y,
+        "paste": true,
+        "mask": true,
+        "columns_x_mm": PAD_COLUMNS_X,
+        "second_group_offset_x_mm": SECOND_GROUP_OFFSET_X,
+        "first_row_y_mm": FIRST_ROW_Y,
+        "row_pitch_y_mm": ROW_PITCH_Y,
+        "formula": "pin i = 1..200: row = ((i - 1) % 100) / 2; y = 31.3 - row * 0.4; x = -2.04 if i is odd else 1.04, plus 34 if i > 100"
+    })
+}
+
+fn markers_source() -> Value {
+    json!({
+        "pins": [1, 101],
+        "layer": "top_overlay",
+        "radius_mm": MARKER_RADIUS,
+        "offset_y_mm": MARKER_OFFSET_Y,
+        "note": "filled silk dots above pads 1 and 101, clear of the pad mask and silk-to-mask clearance; positions are CopperCraft's, not dimensioned by the datasheet"
+    })
+}
+
+fn courtyard_source() -> Value {
+    json!({
+        "allowance_mm": COURTYARD_ALLOWANCE,
+        "note": "outline and pads plus 0.25 mm IPC-7351B nominal courtyard excess (tidy::COURTYARD_EXCESS); no separate CM5 courtyard dimension in the datasheet"
+    })
+}
+
+fn mating_connector_source() -> Value {
+    let options = json!([
+        {"mpn": "10164227-1001A1RLF", "mounted_height_mm": 4.94, "clearance_below_mm": 0.0},
+        {"mpn": "10164227-1004A1RLF", "mounted_height_mm": 7.44, "clearance_below_mm": 2.5}
+    ]);
+    json!({
+        "manufacturer": "Amphenol",
+        "options": options,
+        "note": "choose 10164227-1001A1RLF for mounted height 4.94 mm with no clearance below, or 10164227-1004A1RLF for mounted height 7.44 mm with 2.5 mm clearance below"
+    })
+}
+
+fn wireless_source() -> Value {
+    json!({
+        "antenna_clearance_mm": 10.0,
+        "no_metal_beneath_antenna": true,
+        "plane_cutout_min_mm": [6.5, 11.0],
+        "plane_cutout_ideal_mm": [8.0, 15.0],
+        "antenna_location_guessed": false,
+        "note": "keep 10 mm antenna clearance, no metal beneath the antenna, and a plane cutout minimum 6.5 x 11 mm ideally 8 x 15 mm; no antenna location is given here and none is guessed"
+    })
+}
+
+fn facts_source() -> Value {
+    let mounting_holes = mounting_holes_source();
+    let outline = outline_source();
+    let pads = pads_source();
+    let markers = markers_source();
+    let courtyard = courtyard_source();
+    let mating_connector = mating_connector_source();
+    let wireless = wireless_source();
+    json!({
+        "mounting_holes": mounting_holes,
+        "outline": outline,
+        "pads": pads,
+        "pin_one_markers": markers,
+        "courtyard": courtyard,
+        "mating_connector": mating_connector,
+        "wireless": wireless
+    })
+}
+
 fn source() -> Value {
+    let docs = docs_source();
+    let facts = facts_source();
     json!({
         "kind": "datasheet_module_footprint",
         "document": DATASHEET,
         "revision": "RP-008180-DS-9, 17 Dec 2026, sections 4.1-4.2",
         "checked_against": "official CM5IO rev 2 KiCad footprint: all 200 pad positions, 0.7 x 0.2 mm pad size after 270-degree rotation, and F.Cu/F.Paste/F.Mask layers match",
-        "docs": {
-            "cm5_datasheet": {"url": DATASHEET, "revision": "RP-008180-DS-9, 17 Dec 2026, sections 4.1-4.2"},
-            "cm5io": {"url": CM5IO, "revision": "RP-008099-DD-1, 6 Oct 2025 (CM5IO rev 2)"}
-        },
+        "docs": docs,
         "dims": "CopperCraft mm, Y-UP (Y up), origin at the bottom-left mounting hole (0, 0)",
-        "facts": {
-            "mounting_holes": {
-                "count": 4,
-                "diameter_mm": HOLE_DIAMETER,
-                "plated": false,
-                "numbered": false,
-                "x_mm": HOLE_X,
-                "y_mm": HOLE_Y,
-                "solder_mask_margin_mm": HOLE_MASK_MARGIN,
-                "solder_mask_margin_represented": true,
-                "clearance_mm": HOLE_CLEARANCE,
-                "clearance_represented": true,
-                "clearance_unresolved": true,
-                "clearance_keepout_radius_mm": HOLE_KEEPOUT_RADIUS,
-                "reference": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion, preserved unchanged",
-                "geometry": {
-                    "reason": "CopperCraft's Pad has no per-pad copper clearance",
-                    "keepout": "native all-copper (Layer::KeepOut) footprint keepout at 3.05 mm radius (1.35 mm hole radius + 1.7 mm clearance), a 64-sided polygon circumscribed about that circle (sides tangent at 3.05 mm, corners at 3.054 mm)",
-                    "own_copper": "a footprint's own keepout does not apply to its own copper; all 200 signal pads lie outside it",
-                    "pad_size": "equals the drill, so the NPTH hole leaves no copper annulus"
-                },
-                "clearance_ordinary_copper": {
-                    "represented": true,
-                    "unresolved": false,
-                    "applies_to": ["tracks", "vias", "pads of other parts", "free copper", "normal copper pours"],
-                    "excludes": ["same-footprint copper", "internal plane pours"],
-                    "checks": [
-                        {"command": "pcb.pour.repour", "params": {"board": 0}},
-                        {"command": "pcb.drc", "params": {"board": 0}, "expect": "no keep_out violations"}
-                    ]
-                },
-                "clearance_internal_planes": {
-                    "represented": false,
-                    "unresolved": true,
-                    "supported": true,
-                    "requires_pour_cutout": true,
-                    "pour_cutout_radius_mm": HOLE_KEEPOUT_RADIUS,
-                    "holes": 4,
-                    "layers": "each internal plane layer with a plane pour",
-                    "layer_selection": "the plane layer's stack name (for example GND) or copper number",
-                    "mechanism": "a layer-specific pour cutout on the plane layer around each mounting hole; internal plane pours ignore keepouts in the existing engine",
-                    "commands": [
-                        {"command": "pcb.place.region", "params": {"board": 0, "kind": "pour_cutout", "layer": "GND", "points": [["-3.05mm", "-3.05mm"], ["3.05mm", "-3.05mm"], ["3.05mm", "3.05mm"], ["-3.05mm", "3.05mm"]]}},
-                        {"command": "pcb.pour.repour", "params": {"board": 0}},
-                        {"command": "pcb.pour.list", "params": {"board": 0}}
-                    ],
-                    "repeat": "once per mounting hole per internal plane layer; the example surrounds the hole at (0, 0), so translate its points to the other hole centres",
-                    "verification": {
-                        "required": true,
-                        "method": "measure the repoured plane fill or fabrication Gerber geometry from every mounting-hole centre",
-                        "minimum_mm": HOLE_KEEPOUT_RADIUS,
-                        "not_sufficient": ["pcb.drc keep_out alone", "pcb.pour.list poured state alone", "fill flags alone"]
-                    }
-                }
-            },
-            "outline": {
-                "layer": "top_overlay",
-                "x_mm": OUTLINE_X,
-                "y_mm": OUTLINE_Y,
-                "corner_radius_mm": CORNER_RADIUS
-            },
-            "pads": {
-                "count": PAD_COUNT,
-                "side": "front",
-                "type": "smd",
-                "shape": "rect",
-                "width_x_mm": PAD_WIDTH_X,
-                "height_y_mm": PAD_HEIGHT_Y,
-                "paste": true,
-                "mask": true,
-                "columns_x_mm": PAD_COLUMNS_X,
-                "second_group_offset_x_mm": SECOND_GROUP_OFFSET_X,
-                "first_row_y_mm": FIRST_ROW_Y,
-                "row_pitch_y_mm": ROW_PITCH_Y,
-                "formula": "pin i = 1..200: row = ((i - 1) % 100) / 2; y = 31.3 - row * 0.4; x = -2.04 if i is odd else 1.04, plus 34 if i > 100"
-            },
-            "pin_one_markers": {
-                "pins": [1, 101],
-                "layer": "top_overlay",
-                "radius_mm": MARKER_RADIUS,
-                "offset_y_mm": MARKER_OFFSET_Y,
-                "note": "filled silk dots above pads 1 and 101, clear of the pad mask and silk-to-mask clearance; positions are CopperCraft's, not dimensioned by the datasheet"
-            },
-            "courtyard": {
-                "allowance_mm": COURTYARD_ALLOWANCE,
-                "note": "outline and pads plus 0.25 mm IPC-7351B nominal courtyard excess (tidy::COURTYARD_EXCESS); no separate CM5 courtyard dimension in the datasheet"
-            },
-            "mating_connector": {
-                "manufacturer": "Amphenol",
-                "options": [
-                    {"mpn": "10164227-1001A1RLF", "mounted_height_mm": 4.94, "clearance_below_mm": 0.0},
-                    {"mpn": "10164227-1004A1RLF", "mounted_height_mm": 7.44, "clearance_below_mm": 2.5}
-                ],
-                "note": "choose 10164227-1001A1RLF for mounted height 4.94 mm with no clearance below, or 10164227-1004A1RLF for mounted height 7.44 mm with 2.5 mm clearance below"
-            },
-            "wireless": {
-                "antenna_clearance_mm": 10.0,
-                "no_metal_beneath_antenna": true,
-                "plane_cutout_min_mm": [6.5, 11.0],
-                "plane_cutout_ideal_mm": [8.0, 15.0],
-                "antenna_location_guessed": false,
-                "note": "keep 10 mm antenna clearance, no metal beneath the antenna, and a plane cutout minimum 6.5 x 11 mm ideally 8 x 15 mm; no antenna location is given here and none is guessed"
-            }
-        },
+        "facts": facts,
         "verified": false,
         "note": "unverified; use only after checking the exact module revision and connector against the Raspberry Pi documents"
     })
@@ -361,6 +422,11 @@ mod tests {
             }
         }
         best
+    }
+
+    fn mounting_hole_cutout(x: f64, y: f64) -> Polygon {
+        let r = HOLE_KEEPOUT_RADIUS;
+        Polygon::new(vec![mms(x - r, y - r), mms(x + r, y - r), mms(x + r, y + r), mms(x - r, y + r)])
     }
 
     fn all_pads(fp: &Footprint) -> Vec<&Pad> {
@@ -647,7 +713,7 @@ mod tests {
         assert_eq!(planes["commands"][0]["command"], json!("pcb.place.region"));
         assert_eq!(planes["commands"][0]["params"]["kind"], json!("pour_cutout"));
         assert_eq!(planes["commands"][0]["params"]["layer"], json!("GND"));
-        assert!(planes["commands"][0]["params"]["points"].as_array().is_some_and(|p| p.len() >= 3));
+        assert_eq!(planes["commands"][0]["params"]["points"], json!([["-3.05mm", "-3.05mm"], ["3.05mm", "-3.05mm"], ["3.05mm", "3.05mm"], ["-3.05mm", "3.05mm"]]));
         assert_eq!(planes["commands"][1]["command"], json!("pcb.pour.repour"));
         assert_eq!(planes["commands"][2]["command"], json!("pcb.pour.list"));
         assert_eq!(planes["verification"]["required"], json!(true));
@@ -815,7 +881,7 @@ mod tests {
                     id: Id(id),
                     origin: None,
                     net: None,
-                    kind: Kind::Region { layer: Layer::Plane(0), polygon: Polygon::new(hole_keepout_outline(x, y)), kind: RegionKind::Cutout },
+                    kind: Kind::Region { layer: Layer::Plane(0), polygon: mounting_hole_cutout(x, y), kind: RegionKind::Cutout },
                 }.into());
                 id += 1;
             }
@@ -825,7 +891,7 @@ mod tests {
         assert!(fill.iter().any(|g| g.contains(mms(16.5, 24.0))), "plane fills between the cutouts");
         for &c in &holes {
             let gap = distance_to_fill(fill, c);
-            assert!(gap >= mm(HOLE_KEEPOUT_RADIUS) as f64 - mm(0.02) as f64, "plane copper is {:.3} mm from hole {c:?}", gap / 1e6);
+            assert!(gap >= mm(HOLE_KEEPOUT_RADIUS) as f64 - 1.0, "plane copper is {:.6} mm from hole {c:?}", gap / 1e6);
         }
     }
 }
