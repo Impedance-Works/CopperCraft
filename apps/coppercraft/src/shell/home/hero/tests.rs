@@ -86,8 +86,8 @@ fn a_picked_project_opens_at_the_document_asked_for() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The studio pictures are made once, a project that was only opened keeps them, and they go
-/// when it leaves the list.
+/// The big picture is made once, a project that was only opened keeps it, and it goes when it
+/// leaves the list.
 #[test]
 fn a_big_picture_is_made_once_and_goes_with_the_project() {
     let (dir, ctx, mut shell, paths) = home("stage", &["One"]);
@@ -96,7 +96,7 @@ fn a_big_picture_is_made_once_and_goes_with_the_project() {
         let pictures = data.join("pictures");
         [pictures::file(&pictures, p), pictures::stage_file(&pictures, p), pictures::lit_file(&pictures, p)]
     };
-    shell.home.pictures.stage_size = Some((96, 60));
+    shell.home.pictures.wide = Some((96, 96));
     settle(&ctx, &mut shell, 1.0);
     let made = |files: &[PathBuf; 3]| files.each_ref().map(|f| f.metadata().and_then(|m| m.modified()).ok());
     let first = made(&files(&paths[0]));
@@ -114,6 +114,35 @@ fn a_big_picture_is_made_once_and_goes_with_the_project() {
     shell.home.forget(&paths[0]);
     shell.home.pictures.settle();
     assert!(files(&paths[0]).iter().all(|f| !f.exists()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A window with more pixels gets a new big picture once it kept its size, and a smaller one keeps
+/// it.
+#[test]
+fn a_big_picture_grows_with_the_window() {
+    let (dir, ctx, mut shell, paths) = home("grows", &["One"]);
+    let at = pictures::stage_file(&dir.join("data/pictures"), &paths[0]);
+    for (time, most, wide) in [(1.0, 96, 96), (3.0, 192, 192), (5.0, 200, 192), (7.0, 96, 192)] {
+        shell.home.pictures.wide = Some((96, most));
+        frame(&ctx, &mut shell, time, vec![]);
+        settle(&ctx, &mut shell, time);
+        assert_eq!(image::image_dimensions(&at).unwrap(), (wide, wide * 5 / 8), "at most {most}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A project with a board gets a card, a `.jpg` of the asked width and its `-lit.png`.
+#[test]
+fn a_board_gets_a_card_and_both_pictures() {
+    let (dir, ctx, mut shell, paths) = home("board-card", &["One"]);
+    let pictures = dir.join("data/pictures");
+    shell.home.pictures.wide = Some((96, 96));
+    settle(&ctx, &mut shell, 1.0);
+    let card = shell.home.pictures.card(&paths[0]).unwrap();
+    assert!(card.texture.is_some() && card.cutout && card.big.is_some());
+    assert_eq!(image::image_dimensions(pictures::stage_file(&pictures, &paths[0])).unwrap(), (96, 60));
+    assert!(pictures::lit_file(&pictures, &paths[0]).is_file());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -145,7 +174,8 @@ fn the_launch_waits_and_can_be_skipped() {
 }
 
 /// The splash and Set Up are over a Home that is already drawn: the film still comes after them, and
-/// Home does not draw itself again behind Set Up. Behind What's New it is all there, and still.
+/// Home does not draw itself again behind Set Up. Behind What's New it is all there, and still, and
+/// the launch plays once that is closed.
 #[test]
 fn somebody_new_sees_the_film_after_the_splash() {
     MOVES.set(true);
@@ -163,10 +193,32 @@ fn somebody_new_sees_the_film_after_the_splash() {
     shell.home_launch();
     shell.whats_new.open = crate::shell::release_notes::all().first().map(|r| (r, 0));
     let wait = (0..4).map(|i| frame(&ctx, &mut shell, 30.0 + f64::from(i), vec![]).1).last().unwrap();
-    assert!(matches!(shell.home.hero.launch, Launch::Over));
+    assert!(matches!(shell.home.hero.launch, Launch::Behind) && shell.home.hero.launched(33.0).is_infinite());
     assert!(wait > Duration::from_secs(5), "draws again after {wait:?}");
+    shell.whats_new.open = None;
+    // The key that closed it is still held.
+    let held = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: true, modifiers: Default::default() };
+    for i in 0..5 {
+        frame(&ctx, &mut shell, 40.0 + f64::from(i) * 0.1, vec![held.clone()]);
+    }
+    assert!(matches!(shell.home.hero.launch, Launch::Since(t) if t > 40.0) && shell.home.hero.film.is_some(), "no launch after What's New");
+    // What's New opens late, over the logo: it comes again.
+    shell.whats_new.open = crate::shell::release_notes::all().first().map(|r| (r, 0));
+    frame(&ctx, &mut shell, 41.0, vec![]);
+    assert!(matches!(shell.home.hero.launch, Launch::Behind));
     MOVES.set(false);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The small picture is as large as its pixels at most, on a screen of any density.
+#[test]
+fn a_small_picture_is_not_stretched() {
+    let room = Rect::from_min_size(pos2(900.0, 200.0), vec2(1865.0, 980.0));
+    for density in [1.0, 2.0] {
+        let at = sharp(vec2(760.0, 480.0), room, density);
+        assert!((at.width() * density - 760.0).abs() < 0.1 && at.center() == room.center(), "{at:?}");
+    }
+    assert!(room.expand(0.1).contains_rect(sharp(vec2(7600.0, 4800.0), room, 2.0)));
 }
 
 /// With less motion there is no launch and no light, and an idle Home does not draw at all.

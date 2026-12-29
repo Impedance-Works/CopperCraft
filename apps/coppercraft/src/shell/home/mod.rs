@@ -7,6 +7,7 @@
 //! `COPPERCRAFT_HOME=1`. No automated run touches the person's own files: it has Recent only in
 //! the folder `COPPERCRAFT_HOME_DATA` names.
 
+mod big;
 mod film;
 mod hero;
 mod launch;
@@ -199,7 +200,7 @@ impl State {
 
     /// Pictures are still being read or made.
     pub(super) fn loading(&self) -> bool {
-        self.active && (self.pictures.waiting > 0 || self.pictures.staging || self.hero.loading())
+        self.active && (self.pictures.waiting > 0 || self.pictures.staging.is_some() || self.hero.loading())
     }
 
     /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
