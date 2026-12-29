@@ -27,7 +27,7 @@ pub fn settings_of(source: &Path) -> std::path::PathBuf {
 /// back into it.
 pub fn native_rules(source: &Path) -> Result<Vec<Vec<Rule>>, String> {
     let imported = crate::project::import_project(source)?;
-    Ok(imported.project.boards.into_iter().map(|b| b.rules).collect())
+    Ok(imported.project.boards.iter().map(|b| b.rules.clone()).collect())
 }
 
 /// What taking a board's settings did: descriptions of the settings kept, and warnings for rules
@@ -360,10 +360,11 @@ impl Extra {
                     }
                 };
                 for item in rules {
+                    let dormant = item.dormant();
                     let (at, rule) = (item.at, item.rule);
                     let name = if rule.name().is_empty() { rule.kind().to_string() } else { rule.name().to_string() };
                     let origin = (e.file.clone(), e.on.clone(), e.what.clone(), rule_key(&rule));
-                    if item.dormant() {
+                    if dormant {
                         if let Some(i) = board.rules.iter().position(|r| same_rule(r, &rule)) {
                             if board.rules[i] != rule {
                                 self.origins.borrow_mut().insert(origin, Origin::Native);
