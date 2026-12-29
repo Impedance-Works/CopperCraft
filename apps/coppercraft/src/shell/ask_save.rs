@@ -168,14 +168,34 @@ impl Shell {
         }
         if !must_ask(self.session.came_from_kicad(), super::convert::has_project_file(&self.session), self.ask_save.answered) {
             self.ask_save.open = false;
+            if let Some(then) = self.ask_save.then.take() {
+                then(self, false);
+            }
             return;
         }
         let Some(answer) = self.ask_save.show(ctx) else { return };
         self.ask_save.open = false;
+        let then = self.ask_save.then.take();
         match answer {
-            Answer::IntoKicad => self.ask_save.answered = Some(true),
-            Answer::Convert => self.ask_save.answered = Some(false),
-            Answer::Cancel => {}
+            Answer::IntoKicad => {
+                self.ask_save.answered = Some(true);
+                self.save_kicad_files(move |shell, saved| {
+                    if let Some(then) = then {
+                        then(shell, saved);
+                    }
+                });
+            }
+            Answer::Convert => {
+                self.convert_open();
+                if let Some(then) = then {
+                    then(self, false);
+                }
+            }
+            Answer::Cancel => {
+                if let Some(then) = then {
+                    then(self, false);
+                }
+            }
         }
     }
 }
