@@ -4,6 +4,7 @@
 
 mod board;
 mod compare;
+pub mod extra;
 mod files;
 mod gone;
 mod item;
@@ -15,6 +16,8 @@ mod shift;
 mod sheet;
 #[cfg(test)]
 mod tests;
+
+pub use extra::{Entry, Extra};
 
 use crate::project::{Age, BOARD, Fingerprints, Format, Given, SCHEMATIC, VARIANT, files as project_files, import_with};
 use crate::sexpr::Doc;
