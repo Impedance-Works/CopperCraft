@@ -376,15 +376,16 @@ pub fn raspberry_pi() -> Vec<Part> {
             },
             "limitation": "ambiguous directions stay passive with reasons under passive.reasons; the part remains unverified pending the remaining fit checks",
             "remaining_fit_checks": [
-                "confirm the exact CM5 or CM5Lite variant, module revision and order code against RP-008180-DS-9 before marking the part verified",
+                "confirm the exact CM5 or CM5Lite variant, module revision and order code against RP-008180-DS-9 before marking the part verified; SD bus pins 57, 61-64, 67-70, 72-73 and 75 are CM5Lite-only exceptions",
                 "check every passive pin (listed under passive.reasons) against the chosen carrier circuit and exact module variant",
-                "confirm the mating connector choice: Amphenol 10164227-1001A1RLF (4.94 mm mounted height, no clearance below) or 10164227-1004A1RLF (7.44 mm mounted height, 2.5 mm clearance below)",
+                "confirm the exact mating connector part and clearance below on the real assembly: Amphenol 10164227-1001A1RLF (4.94 mm mounted height, no clearance below) or 10164227-1004A1RLF (7.44 mm mounted height, 2.5 mm clearance below); physical fit remains unverified",
                 "confirm 10 mm antenna clearance, no metal beneath the antenna and the 6.5 x 11 mm minimum ground plane cutout; the antenna location is not dimensioned and is not guessed",
-                "confirm each internal plane pour cutout clears every mounting hole by at least 3.05 mm after repour and measure the fill or Gerber"
+                "confirm each internal plane layer has its own separate layer-specific pour cutouts clearing every mounting hole by at least 3.05 mm after repour, and measure the fill or Gerber"
             ]
         },
         "note": "generated in loops from the datasheet pin table, no hand-drawn pins; unverified"
     });
+    src["symbol"]["pin_groups"] = cm5_symbol::group_metadata();
     let holes = src["facts"]["mounting_holes"].clone();
     src["clearance"] = json!({
         "mounting_hole_copper_mm": holes["clearance_mm"].clone(),
@@ -419,9 +420,9 @@ pub fn raspberry_pi() -> Vec<Part> {
     src["pin_types"] = pin_types;
     src["limitations"] = json!([
         "unverified: all 200 pin numbers and names and all 200 pad positions and sizes were checked against RP-008180-DS-9 sections 4.1-4.2 and CM5IO rev 2, but the part is not marked verified",
-        "ordinary-copper clearance is represented by native all-copper 3.05 mm radius footprint keepouts; internal plane clearance is not represented and requires the layer-specific pour_cutout commands and measured fill geometry in clearance.internal_planes",
+        "ordinary-copper clearance is represented by native all-copper 3.05 mm radius footprint keepouts; internal plane clearance is not represented and requires separate per-layer pour_cutout sets and measured fill geometry in clearance.internal_planes",
         "pin electrical types were checked against RP-008180-DS-9 Table 4 and sections 2.1-2.12 and 3.4, are still unverified, and ambiguous directions stay passive with reasons in pin_types.passive",
-        "remaining fit checks are listed in pin_types.remaining_fit_checks; assembly caveats cover the mating connector choice, wireless antenna clearance and CM5Lite-only SD bus pins"
+        "physical fit is unverified; remaining fit checks are listed in pin_types.remaining_fit_checks; assembly caveats cover the exact mating connector choice and clearance below, wireless antenna clearance and CM5Lite-only SD bus pins"
     ]);
     src["verified"] = json!(false);
     let note = src["note"].as_str().unwrap_or("unverified").to_string();
@@ -729,6 +730,12 @@ mod tests {
         assert_eq!(planes["verification"]["required"], json!(true));
         assert!(planes["verification"]["not_sufficient"].as_array().is_some_and(|a| a.iter().any(|v| v == "pcb.drc keep_out alone")));
         assert_eq!(src["symbol"]["pin_types"]["verified"], json!(false));
+        let pin_groups = src["symbol"]["pin_groups"].as_array().expect("pin group metadata");
+        assert_eq!(pin_groups.len(), 2);
+        assert!(
+            pin_groups[0]["right"].as_array().is_some_and(|groups| groups.iter().any(|g| g["title"] == "SD bus (CM5Lite only)")),
+            "CM5Lite SD group title is recorded in source metadata"
+        );
         assert_eq!(src["pin_types"]["input"], json!([16, 20, 73, 92, 93, 99, 101, 102, 116, 118, 128, 130, 143, 149, 151, 153, 157, 159]));
         assert_eq!(src["pin_types"]["output"].as_array().map(|a| a.len()), Some(31));
         assert_eq!(src["pin_types"]["io"].as_array().map(|a| a.len()), Some(39));

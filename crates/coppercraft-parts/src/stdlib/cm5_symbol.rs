@@ -23,6 +23,7 @@ use crate::{LINE, mils, pin};
 use coppercraft_model::geom::mil;
 use coppercraft_model::sch::{Justify, PinType, Shape, Symbol, Text};
 use coppercraft_model::sch_look::TEXT_H;
+use serde_json::{Value, json};
 
 struct Group {
     title: &'static str,
@@ -315,6 +316,11 @@ fn round_up_100(v: i64) -> i64 {
 
 fn rows(groups: &[Group]) -> i64 {
     groups.iter().map(|g| g.pins.len() as i64).sum::<i64>() + groups.len().saturating_sub(1) as i64
+}
+
+pub(super) fn group_metadata() -> Value {
+    let groups = |groups: &[Group]| groups.iter().map(|g| json!({"title": g.title, "pins": g.pins})).collect::<Vec<Value>>();
+    Value::Array(BLOCKS.iter().map(|b| json!({"block": b.title, "left": groups(b.left), "right": groups(b.right)})).collect())
 }
 
 pub(super) fn symbol() -> Symbol {
