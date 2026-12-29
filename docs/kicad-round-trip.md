@@ -74,7 +74,22 @@ Nothing is dropped silently.
 3. An edit made here that KiCad has no place for is reported by the save as not written, by object, and stays in the `.ccprj`.
 4. If the nets KiCad would see after the save are not the nets here, the save is refused.
 
-`project.save_kicad` (command line and MCP; the app does not show it yet) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it. What KiCad has no place for (impedance profiles) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
+`project.save_kicad` (File > Save to KiCad Files) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it. What KiCad has no place for (impedance profiles, for one) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
+
+## Saving in the app
+
+The first Save of a project opened from KiCad files asks where the design goes. Nothing is written before the answer.
+
+- **Save into the KiCad files**: runs `project.save_kicad`. The answer holds while the project is open, so later saves do not ask. A card then says which files were written, where the old ones are, and what KiCad has no place for, by kind.
+- **Make a CopperCraft project**: writes a `.ccprj`. From then on Save writes only that; Save to KiCad Files stays in the File menu.
+
+A design with things KiCad's files do not hold stays marked as not saved after a save into them, because only a `.ccprj` keeps those.
+
+While the project is open the app looks at the KiCad files every two seconds. When another program changed one it offers to reload, to save a copy, or to leave it. Until then a save into them is refused, so no one's work is written over.
+
+## Going on without the KiCad files
+
+`project.save` puts a copy of the KiCad files it was read from into one text file, `<project>.cckicad`, beside the `.ccprj`. It holds the project, sheets, board, rules, drawing sheet, the two library tables, and the symbol and footprint files those tables name inside the project's folder. 3D models are not in it. So `export.kicad` into a new or empty folder still starts from the original files after the folder they came from has moved or gone.
 
 ## Slices
 
