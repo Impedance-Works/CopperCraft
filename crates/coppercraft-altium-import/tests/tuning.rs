@@ -162,6 +162,34 @@ fn patterns_are_read_and_an_untouched_board_comes_back_byte_for_byte() {
     assert_eq!(read(&f).0.boards[0].own_settings.len(), 1);
 }
 
+/// The single and paired patterns keep their ids and the records they came from when the native
+/// project is saved and opened again.
+#[test]
+fn imported_single_and_paired_patterns_keep_their_ids_and_origins_across_a_native_save() {
+    let f = board("saved", |_| {});
+    let (p, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    let kept = |p: &Project| -> Vec<(Id, Option<(String, String, u32)>)> {
+        p.boards[0].tunings.iter().map(|t| (t.id, t.origin.as_ref().map(|o| (o.file.clone(), o.stream.clone(), o.index)))).collect()
+    };
+    let before = kept(&p);
+    assert_eq!(p.boards[0].tunings.iter().map(|t| t.lanes.len()).collect::<Vec<_>>(), [1, 2]);
+    assert!(before.iter().all(|(id, _)| id.0 > 0) && before[0].0 != before[1].0);
+    assert_eq!(
+        before.iter().map(|(_, o)| o.as_ref().map(|(f, s, i)| (f.as_str(), s.as_str(), *i))).collect::<Vec<_>>(),
+        [Some(("Board.PcbDoc", "SmartUnions", 0)), Some(("Board.PcbDoc", "SmartUnions", 2))]
+    );
+    let dir = f.0.parent().unwrap().join("native");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = coppercraft_model::file::save(&p, &dir.join("Main.ccprj")).unwrap();
+    let back = coppercraft_model::file::open(&path).unwrap();
+    assert_eq!(kept(&back), before);
+    assert_eq!(back.boards[0].tunings, p.boards[0].tunings);
+    let (files, report) = render(&back, &f.0).unwrap();
+    assert_eq!(files[0].1, std::fs::read(&f.0).unwrap());
+    assert_eq!(report.deleted.len(), 0);
+}
+
 /// A track that is not where the record has it, one too many, and one too few.
 #[test]
 fn a_record_that_does_not_fit_its_tracks_leaves_plain_tracks_and_says_so_once() {
