@@ -27,7 +27,7 @@ fn of_pads(pads: &BTreeSet<String>, classes: &[PadClass], rules: &[Rule]) -> BTr
     out
 }
 
-/// Name what differs in the pad classes and the rules of a board: as it was read, as it is, and in the file.
+/// Name what differs in the pad classes and their rules of a board: as it was read, as it is, and in the file.
 pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut Report) {
     let made = |c: &PadClass| was.rules.iter().any(|r| class_of(r, std::slice::from_ref(c)).is_some());
     let made: BTreeSet<&str> = was.pad_classes.iter().filter(|c| made(c)).map(|c| &*c.name).collect();

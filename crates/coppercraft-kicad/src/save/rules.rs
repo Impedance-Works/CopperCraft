@@ -264,7 +264,10 @@ pub(super) fn compare(was: &Board, now: &Board, again: &Board, renamed: &[(Strin
             r.say(format!("net class {}", c.name), "it is not in the KiCad files");
             continue;
         };
-        let (a, b) = (set(c), set(twin));
+        // The nets are those the file has: one that nothing is on any more is in no class there.
+        let left = |n: &String| !again.nets.iter().any(|x| x.name == *n) && was.classes.iter().any(|w| w.nets.contains(n));
+        let (mut a, b) = (set(c), set(twin));
+        a.retain(|n| !left(n));
         let list = |v: Vec<&String>| v.into_iter().take(5).cloned().collect::<Vec<_>>().join(", ");
         for (what, nets) in [("in the KiCad files these nets are not in it", list(a.difference(&b).collect())), ("in the KiCad files it also has the nets", list(b.difference(&a).collect()))] {
             if !nets.is_empty() {

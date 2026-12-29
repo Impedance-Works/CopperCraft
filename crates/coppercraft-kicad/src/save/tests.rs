@@ -162,6 +162,9 @@ fn said_after(src: &str, edit: &dyn Fn(&mut Project), damage: Option<Hurt>) -> R
     let dir = std::env::temp_dir().join(format!("coppercraft-kicad-damage-{}-{:?}", std::process::id(), std::thread::current().id()));
     let from = small::project(&dir);
     std::fs::write(from.with_extension("kicad_pcb"), src).unwrap();
+    // Every net is in a class.
+    let settings = std::fs::read_to_string(&from).unwrap().replacen("\"unknown\"", "\"net_settings\": {\"classes\": [{\"name\": \"Default\", \"clearance\": 0.2}, {\"name\": \"Wide\", \"track_width\": 0.5}], \"netclass_patterns\": [{\"netclass\": \"Wide\", \"pattern\": \"*\"}]},\n  \"unknown\"", 1);
+    std::fs::write(&from, settings).unwrap();
     said_of(&dir, &from, edit, damage.map(|d| ("kicad_pcb", d)))
 }
 
@@ -370,4 +373,24 @@ fn what_pads_say_stays_theirs() {
         let s = said_after(&src, &|_| {}, Some(all(a, b))).map(named);
         assert!(s.as_ref().is_err() || s.as_ref().is_ok_and(|s| s.iter().any(|s| s.starts_with("board pad classes: it was not changed"))), "{b}: {s:?}");
     }
+}
+
+/// A net that nothing is on any more is not in the file, nor in the class it was in.
+#[test]
+fn a_net_leaves_its_class_with_the_last_thing_on_it() {
+    let r = node(&small::board(), TRACK);
+    let lone = small::board()[r.clone()].replace(&*uid(TRACK), &uid(160)).replace("(net \"/A\")", "(net \"LONE\")");
+    let src = format!("{}{lone}\n\t{}", &small::board()[..r.start], &small::board()[r.start..]);
+    let after = |edit: &dyn Fn(&mut Project)| said_after(&src, edit, None).unwrap();
+    let gone = |p: &mut Project| {
+        let b = &mut p.boards[0];
+        let lone = b.nets.iter().position(|n| n.name == "LONE").unwrap() as u32;
+        assert!(b.classes[0].nets.contains(&"LONE".to_string()));
+        b.items.retain(|i| i.net.is_none_or(|n| n.0 != lone));
+    };
+    let none: Vec<String> = vec![];
+    assert_eq!(after(&gone), none);
+    // One that is taken out is written, and one that no net has the name of is told of.
+    assert_eq!(after(&|p| { gone(p); p.boards[0].classes[0].nets.remove(0); }), none);
+    assert_eq!(after(&|p| p.boards[0].classes[0].nets.push("NEW".into())), vec!["net class Wide: in the KiCad files these nets are not in it: NEW".to_string()]);
 }
