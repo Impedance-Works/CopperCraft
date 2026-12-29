@@ -324,7 +324,7 @@ fn obstacle_between_connected_segments() -> (Session, [u64; 3], u64) {
     let line = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "5mm"], ["10mm", "10mm"], ["20mm", "10mm"], ["20mm", "15mm"]], "width": "0.2mm", "net": "A"})).unwrap();
     let ids: Vec<u64> = line["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
     assert_eq!(ids.len(), 3, "{line}");
-    let obstacle = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["12mm", "11.2mm"], ["18mm", "11.2mm"]], "width": "0.2mm", "net": "B"})).unwrap()["ids"][0].as_u64().unwrap();
+    let obstacle = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["8mm", "11mm"], ["18mm", "12mm"]], "width": "0.2mm", "net": "B"})).unwrap()["ids"][0].as_u64().unwrap();
     (s, [ids[0], ids[1], ids[2]], obstacle)
 }
 
