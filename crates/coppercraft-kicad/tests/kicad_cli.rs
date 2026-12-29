@@ -12,6 +12,7 @@ mod raster;
 
 use common::*;
 use coppercraft_kicad::compare::{What, compare};
+use coppercraft_kicad::sexpr::Node;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -519,6 +520,7 @@ struct InvalidOutlineDiagnostic {
     primitives: BTreeMap<OutlinePrimitive, usize>,
     gaps: BTreeMap<OutlineGapBin, usize>,
     unpaired_endpoints: usize,
+    self_intersections: SelfIntersectionCounts,
 }
 
 impl InvalidOutlineDiagnostic {
@@ -551,6 +553,14 @@ impl InvalidOutlineDiagnostic {
             }
         }
         out.add_gaps(endpoints);
+        out.self_intersections.faults = count_of(&out.causes, OutlineCause::SelfIntersect);
+        out.self_intersections.unresolved = out.self_intersections.faults;
+        out
+    }
+
+    fn from_report_with_board(report: &Value, board: &str) -> Self {
+        let mut out = Self::from_report(report);
+        out.self_intersections = SelfIntersectionCounts::from_report_and_board(report, board);
         out
     }
 
@@ -576,11 +586,307 @@ impl InvalidOutlineDiagnostic {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SelfIntersectionCounts {
+    faults: usize,
+    resolved: usize,
+    unresolved: usize,
+    unmatched_items: usize,
+    lines: usize,
+    arcs: usize,
+    same_ring: usize,
+    cutout_vs_outer: usize,
+    other_rings: usize,
+    overlapping_duplicate: usize,
+    interior_crossing: usize,
+    endpoint_touching: usize,
+    other_geometry: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SelfIntersectionRing {
+    SameRing,
+    CutoutVsOuter,
+    OtherRings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SelfIntersectionGeometry {
+    OverlappingDuplicate,
+    InteriorCrossing,
+    EndpointTouching,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+struct OutlineEdge {
+    uuid: String,
+    a: (f64, f64),
+    b: (f64, f64),
+    line: bool,
+}
+
+type OutlinePoint = (f64, f64);
+
+const OUTLINE_EPS: f64 = 1e-4;
+
+fn outline_point(node: &Node, name: &str) -> Option<OutlinePoint> {
+    let p = node.find(name)?;
+    Some((p.arg(0)?.parse().ok()?, p.arg(1)?.parse().ok()?))
+}
+
+fn exported_outline_edges(board: &str) -> Result<Vec<OutlineEdge>, String> {
+    let root = coppercraft_kicad::sexpr::parse(board)?;
+    let mut out = Vec::new();
+    for node in root.find_all("gr_line").chain(root.find_all("gr_arc")) {
+        if node.find("layer").and_then(|l| l.arg(0)) != Some("Edge.Cuts") {
+            continue;
+        }
+        let Some((a, b)) = outline_point(node, "start").zip(outline_point(node, "end")) else { continue };
+        let uuid = node.find("uuid").and_then(|u| u.arg(0)).unwrap_or("").trim_matches(['{', '}']).to_ascii_lowercase();
+        out.push(OutlineEdge { uuid, a, b, line: node.head() == Some("gr_line") });
+    }
+    Ok(out)
+}
+
+fn outline_near(a: OutlinePoint, b: OutlinePoint) -> bool {
+    (a.0 - b.0).abs() <= OUTLINE_EPS && (a.1 - b.1).abs() <= OUTLINE_EPS
+}
+
+fn outline_rings(edges: &[OutlineEdge]) -> Vec<usize> {
+    let touch = |a: &OutlineEdge, b: &OutlineEdge| outline_near(a.a, b.a) || outline_near(a.a, b.b) || outline_near(a.b, b.a) || outline_near(a.b, b.b);
+    let mut rings = vec![usize::MAX; edges.len()];
+    let mut count = 0;
+    for i in 0..edges.len() {
+        if rings[i] != usize::MAX {
+            continue;
+        }
+        rings[i] = count;
+        let mut stack = vec![i];
+        while let Some(k) = stack.pop() {
+            for j in 0..edges.len() {
+                if rings[j] == usize::MAX && touch(&edges[k], &edges[j]) {
+                    rings[j] = count;
+                    stack.push(j);
+                }
+            }
+        }
+        count += 1;
+    }
+    rings
+}
+
+fn ring_polygon(edges: &[OutlineEdge], rings: &[usize], ring: usize) -> Vec<OutlinePoint> {
+    let ids: Vec<usize> = edges.iter().enumerate().filter(|(i, _)| rings[*i] == ring).map(|(i, _)| i).collect();
+    let Some(&first) = ids.first() else { return vec![] };
+    let mut used = vec![false; edges.len()];
+    used[first] = true;
+    let mut poly = vec![edges[first].a, edges[first].b];
+    loop {
+        let last = *poly.last().unwrap();
+        let Some(next) = ids.iter().copied().find(|&j| !used[j] && (outline_near(edges[j].a, last) || outline_near(edges[j].b, last))) else { break };
+        used[next] = true;
+        let p = if outline_near(edges[next].a, last) { edges[next].b } else { edges[next].a };
+        poly.push(p);
+        if outline_near(p, poly[0]) {
+            break;
+        }
+    }
+    if poly.len() > 1 && outline_near(*poly.last().unwrap(), poly[0]) {
+        poly.pop();
+    }
+    poly
+}
+
+fn point_in_polygon(p: OutlinePoint, poly: &[OutlinePoint]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > p.1) != (yj > p.1) && p.0 < (xj - xi) * (p.1 - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn ring_relation(i: usize, j: usize, edges: &[OutlineEdge], rings: &[usize], polygons: &BTreeMap<usize, Vec<OutlinePoint>>) -> SelfIntersectionRing {
+    if rings[i] == rings[j] {
+        return SelfIntersectionRing::SameRing;
+    }
+    let nested = |inner: usize, outer: usize| {
+        let Some(outer_poly) = polygons.get(&outer) else { return false };
+        polygons.get(&inner).is_some_and(|inner_poly| inner_poly.iter().any(|&p| point_in_polygon(p, outer_poly)))
+    };
+    if nested(rings[i], rings[j]) || nested(rings[j], rings[i]) { SelfIntersectionRing::CutoutVsOuter } else { SelfIntersectionRing::OtherRings }
+}
+
+fn outline_sub(a: OutlinePoint, b: OutlinePoint) -> OutlinePoint {
+    (a.0 - b.0, a.1 - b.1)
+}
+
+fn outline_cross(a: OutlinePoint, b: OutlinePoint) -> f64 {
+    a.0 * b.1 - a.1 * b.0
+}
+
+fn outline_dot(a: OutlinePoint, b: OutlinePoint) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
+fn point_line_distance(p: OutlinePoint, a: OutlinePoint, b: OutlinePoint) -> f64 {
+    let ab = outline_sub(b, a);
+    let len = outline_dot(ab, ab).sqrt();
+    if len <= f64::EPSILON {
+        let ap = outline_sub(p, a);
+        return outline_dot(ap, ap).sqrt();
+    }
+    outline_cross(outline_sub(p, a), ab).abs() / len
+}
+
+fn point_on_outline_segment(p: OutlinePoint, a: OutlinePoint, b: OutlinePoint) -> bool {
+    point_line_distance(p, a, b) <= OUTLINE_EPS
+        && p.0 >= a.0.min(b.0) - OUTLINE_EPS
+        && p.0 <= a.0.max(b.0) + OUTLINE_EPS
+        && p.1 >= a.1.min(b.1) - OUTLINE_EPS
+        && p.1 <= a.1.max(b.1) + OUTLINE_EPS
+}
+
+fn overlapping_collinear(a: OutlinePoint, b: OutlinePoint, c: OutlinePoint, d: OutlinePoint) -> bool {
+    if point_line_distance(c, a, b) > OUTLINE_EPS || point_line_distance(d, a, b) > OUTLINE_EPS {
+        return false;
+    }
+    let ab = outline_sub(b, a);
+    let len = outline_dot(ab, ab).sqrt();
+    if len <= OUTLINE_EPS {
+        return false;
+    }
+    let u = (ab.0 / len, ab.1 / len);
+    let tc = outline_dot(outline_sub(c, a), u);
+    let td = outline_dot(outline_sub(d, a), u);
+    tc.max(td).min(len) - tc.min(td).max(0.0) > OUTLINE_EPS
+}
+
+fn endpoints_touch(a: OutlinePoint, b: OutlinePoint, c: OutlinePoint, d: OutlinePoint) -> bool {
+    point_on_outline_segment(a, c, d) || point_on_outline_segment(b, c, d) || point_on_outline_segment(c, a, b) || point_on_outline_segment(d, a, b)
+}
+
+fn interior_crossing(a: OutlinePoint, b: OutlinePoint, c: OutlinePoint, d: OutlinePoint) -> bool {
+    let r = outline_sub(b, a);
+    let s = outline_sub(d, c);
+    let denom = outline_cross(r, s);
+    let scale = (outline_dot(r, r) * outline_dot(s, s)).sqrt();
+    if scale <= OUTLINE_EPS * OUTLINE_EPS || denom.abs() <= 1e-9 * scale {
+        return false;
+    }
+    let ca = outline_sub(c, a);
+    let t = outline_cross(ca, s) / denom;
+    let u = outline_cross(ca, r) / denom;
+    const PARAM_EPS: f64 = 1e-6;
+    t > PARAM_EPS && t < 1.0 - PARAM_EPS && u > PARAM_EPS && u < 1.0 - PARAM_EPS
+}
+
+fn outline_geometry(a: OutlinePoint, b: OutlinePoint, c: OutlinePoint, d: OutlinePoint) -> SelfIntersectionGeometry {
+    if overlapping_collinear(a, b, c, d) {
+        SelfIntersectionGeometry::OverlappingDuplicate
+    } else if endpoints_touch(a, b, c, d) {
+        SelfIntersectionGeometry::EndpointTouching
+    } else if interior_crossing(a, b, c, d) {
+        SelfIntersectionGeometry::InteriorCrossing
+    } else {
+        SelfIntersectionGeometry::Other
+    }
+}
+
+fn match_outline_edge(item: &Value, edges: &[OutlineEdge], scale: f64) -> Option<usize> {
+    let uuid = ["uuid", "parent_uuid"].iter().find_map(|k| item.get(k).and_then(Value::as_str)).unwrap_or("").trim_matches(['{', '}']);
+    if !uuid.is_empty() {
+        let uuid = uuid.to_ascii_lowercase();
+        let hits: Vec<usize> = edges.iter().enumerate().filter(|(_, e)| !e.uuid.is_empty() && e.uuid == uuid).map(|(i, _)| i).collect();
+        return (hits.len() == 1).then(|| hits[0]);
+    }
+    let (x, y) = report_point(item)?;
+    let pos = (x * scale, y * scale);
+    let hits: Vec<usize> = edges.iter().enumerate().filter(|(_, e)| point_on_outline_segment(pos, e.a, e.b)).map(|(i, _)| i).collect();
+    if hits.len() == 1 {
+        Some(hits[0])
+    } else {
+        let exact: Vec<usize> = hits.iter().copied().filter(|&i| outline_near(pos, edges[i].a) || outline_near(pos, edges[i].b)).collect();
+        (exact.len() == 1).then(|| exact[0])
+    }
+}
+
+impl SelfIntersectionCounts {
+    fn from_report_and_board(report: &Value, board: &str) -> Self {
+        let mut out = Self {
+            faults: report.get("violations").and_then(Value::as_array).into_iter().flatten().filter(|v| v["type"].as_str() == Some("invalid_outline")).filter(|v| {
+                OutlineCause::of(v.get("description").or_else(|| v.get("message")).and_then(Value::as_str).unwrap_or("")) == OutlineCause::SelfIntersect
+            }).count(),
+            ..Default::default()
+        };
+        let Ok(edges) = exported_outline_edges(board) else {
+            out.unresolved = out.faults;
+            return out;
+        };
+        let scale = report_scale_mm(report);
+        let rings = outline_rings(&edges);
+        let mut polygons = BTreeMap::new();
+        for &ring in &rings {
+            polygons.entry(ring).or_insert_with(|| ring_polygon(&edges, &rings, ring));
+        }
+        let violations = report.get("violations").and_then(Value::as_array);
+        for v in violations.into_iter().flatten().filter(|v| v["type"].as_str() == Some("invalid_outline")) {
+            let text = v.get("description").or_else(|| v.get("message")).and_then(Value::as_str).unwrap_or("");
+            if OutlineCause::of(text) != OutlineCause::SelfIntersect {
+                continue;
+            }
+            let mut hit = Vec::new();
+            for item in v.get("items").and_then(Value::as_array).into_iter().flatten() {
+                match match_outline_edge(item, &edges, scale) {
+                    Some(i) => {
+                        if edges[i].line {
+                            out.lines += 1;
+                        } else {
+                            out.arcs += 1;
+                        }
+                        hit.push(i);
+                    }
+                    None => out.unmatched_items += 1,
+                }
+            }
+            hit.sort_unstable();
+            hit.dedup();
+            if hit.len() == 2 && edges[hit[0]].line && edges[hit[1]].line {
+                out.resolved += 1;
+                match ring_relation(hit[0], hit[1], &edges, &rings, &polygons) {
+                    SelfIntersectionRing::SameRing => out.same_ring += 1,
+                    SelfIntersectionRing::CutoutVsOuter => out.cutout_vs_outer += 1,
+                    SelfIntersectionRing::OtherRings => out.other_rings += 1,
+                }
+                let (a, b, c, d) = (edges[hit[0]].a, edges[hit[0]].b, edges[hit[1]].a, edges[hit[1]].b);
+                match outline_geometry(a, b, c, d) {
+                    SelfIntersectionGeometry::OverlappingDuplicate => out.overlapping_duplicate += 1,
+                    SelfIntersectionGeometry::InteriorCrossing => out.interior_crossing += 1,
+                    SelfIntersectionGeometry::EndpointTouching => out.endpoint_touching += 1,
+                    SelfIntersectionGeometry::Other => out.other_geometry += 1,
+                }
+            } else {
+                out.unresolved += 1;
+            }
+        }
+        out
+    }
+}
+
 impl fmt::Display for InvalidOutlineDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "outline faults {faults} (open {open}, self-intersect {si}, multiple {multiple}, missing {missing}, suspicious {suspicious}, degenerate {degenerate}, other {other}); involved primitives (line {line}, arc {arc}, circle {circle}, rectangle {rectangle}, polygon {polygon}, other {other_primitive}); endpoint gaps (exact {exact}, <=100nm {n100}, <=1um {u1}, <=10um {u10}, <=100um {u100}, <=1mm {mm1}, >1mm {over}, unpaired {unpaired})",
+            "outline faults {faults} (open {open}, self-intersect {si}, multiple {multiple}, missing {missing}, suspicious {suspicious}, degenerate {degenerate}, other {other}); involved primitives (line {line}, arc {arc}, circle {circle}, rectangle {rectangle}, polygon {polygon}, other {other_primitive}); endpoint gaps (exact {exact}, <=100nm {n100}, <=1um {u1}, <=10um {u10}, <=100um {u100}, <=1mm {mm1}, >1mm {over}, unpaired {unpaired}); self-intersection localisation: faults {si_faults}, resolved {si_resolved}, unresolved {si_unresolved}, unmatched items {si_unmatched}, matched items (line {si_lines}, arc {si_arcs}), rings (same ring {si_same}, cutout vs outer {si_cutout}, other rings {si_other_rings}), geometry (overlapping duplicate {si_overlap}, interior crossing {si_interior}, endpoint touching {si_touch}, other {si_other_geometry})",
             faults = self.faults,
             open = count_of(&self.causes, OutlineCause::Open),
             si = count_of(&self.causes, OutlineCause::SelfIntersect),
@@ -602,7 +908,20 @@ impl fmt::Display for InvalidOutlineDiagnostic {
             u100 = count_of(&self.gaps, OutlineGapBin::UpTo100um),
             mm1 = count_of(&self.gaps, OutlineGapBin::UpTo1mm),
             over = count_of(&self.gaps, OutlineGapBin::Over1mm),
-            unpaired = self.unpaired_endpoints
+            unpaired = self.unpaired_endpoints,
+            si_faults = self.self_intersections.faults,
+            si_resolved = self.self_intersections.resolved,
+            si_unresolved = self.self_intersections.unresolved,
+            si_unmatched = self.self_intersections.unmatched_items,
+            si_lines = self.self_intersections.lines,
+            si_arcs = self.self_intersections.arcs,
+            si_same = self.self_intersections.same_ring,
+            si_cutout = self.self_intersections.cutout_vs_outer,
+            si_other_rings = self.self_intersections.other_rings,
+            si_overlap = self.self_intersections.overlapping_duplicate,
+            si_interior = self.self_intersections.interior_crossing,
+            si_touch = self.self_intersections.endpoint_touching,
+            si_other_geometry = self.self_intersections.other_geometry
         )
     }
 }
@@ -673,6 +992,114 @@ fn invalid_outline_diagnostic_classifies_synthetic_report() {
     assert_eq!((d.faults, d.unpaired_endpoints), (1, 1));
     assert!(d.gaps.is_empty());
     assert_eq!(d.primitives.get(&OutlinePrimitive::Line), Some(&1));
+}
+
+fn synthetic_outline_board(lines: &[(&str, OutlinePoint, OutlinePoint)]) -> String {
+    let mut text = String::from("(kicad_pcb (version 20260206) (generator \"test\")\n(layers (0 \"F.Cu\" signal) (25 \"Edge.Cuts\" user))\n");
+    for &(uuid, a, b) in lines {
+        text.push_str(&format!(
+            "(gr_line (start {} {}) (end {} {}) (stroke (width 0.05) (type default)) (layer \"Edge.Cuts\") (uuid \"{uuid}\"))\n",
+            a.0, a.1, b.0, b.1
+        ));
+    }
+    text.push_str(")\n");
+    text
+}
+
+fn synthetic_self_intersection_report(pairs: &[(&str, OutlinePoint, &str, OutlinePoint)]) -> Value {
+    let violations: Vec<Value> = pairs
+        .iter()
+        .map(|&(u1, a, u2, b)| {
+            json!({
+                "type": "invalid_outline",
+                "description": "Board outline is malformed (self-intersecting)",
+                "items": [
+                    {"description": "Graphic line on Edge.Cuts", "pos": {"x": a.0, "y": a.1}, "uuid": u1},
+                    {"description": "Graphic line on Edge.Cuts", "pos": {"x": b.0, "y": b.1}, "uuid": u2}
+                ]
+            })
+        })
+        .collect();
+    json!({"coordinator": {"board": "secret-board.kicad_pcb", "units": "mm", "resolution": 0.0001}, "violations": violations})
+}
+
+fn synthetic_self_intersection_counts(report: &Value, board: &str) -> SelfIntersectionCounts {
+    let d = InvalidOutlineDiagnostic::from_report_with_board(report, board);
+    let text = d.to_string();
+    for hidden in ["secret-board", "Edge.Cuts", "secret-line-uuid", "98765.4321", "missing-a"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    d.self_intersections
+}
+
+#[test]
+fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
+    let same_ring_board = synthetic_outline_board(&[
+        ("secret-line-uuid", (0.0, 0.0), (10.0, 10.0)),
+        ("l2", (10.0, 10.0), (10.0, 0.0)),
+        ("l3", (10.0, 0.0), (0.0, 10.0)),
+        ("l4", (0.0, 10.0), (0.0, 0.0)),
+        ("decoy", (98765.4321, 100.0), (98775.4321, 100.0)),
+    ]);
+    let same_ring_report = synthetic_self_intersection_report(&[("secret-line-uuid", (98765.4321, 100.0), "l3", (98775.4321, 100.0))]);
+    let c = synthetic_self_intersection_counts(&same_ring_report, &same_ring_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 1, 0, 0));
+
+    let cutout_board = synthetic_outline_board(&[
+        ("o1", (0.0, 0.0), (20.0, 0.0)),
+        ("o2", (20.0, 0.0), (20.0, 20.0)),
+        ("o3", (20.0, 20.0), (0.0, 20.0)),
+        ("o4", (0.0, 20.0), (0.0, 0.0)),
+        ("c1", (18.0, 5.0), (22.0, 5.0)),
+        ("c2", (22.0, 5.0), (22.0, 15.0)),
+        ("c3", (22.0, 15.0), (18.0, 15.0)),
+        ("c4", (18.0, 15.0), (18.0, 5.0)),
+    ]);
+    let cutout_report = synthetic_self_intersection_report(&[("o2", (20.0, 5.0), "c1", (20.0, 5.0))]);
+    let c = synthetic_self_intersection_counts(&cutout_report, &cutout_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (0, 1, 0));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 1, 0, 0));
+
+    let duplicate_board = synthetic_outline_board(&[
+        ("d1", (0.0, 0.0), (10.0, 0.0)),
+        ("d2", (10.0, 0.0), (10.0, 10.0)),
+        ("d3", (10.0, 10.0), (0.0, 10.0)),
+        ("d4", (0.0, 10.0), (0.0, 0.0)),
+        ("d5", (10.0, 0.0), (0.0, 0.0)),
+    ]);
+    let duplicate_report = synthetic_self_intersection_report(&[("d1", (0.0, 0.0), "d5", (10.0, 0.0))]);
+    let c = synthetic_self_intersection_counts(&duplicate_report, &duplicate_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (1, 0, 0, 0));
+
+    let touching_board = synthetic_outline_board(&[
+        ("t1", (0.0, 0.0), (10.0, 0.0)),
+        ("t2", (10.0, 0.0), (10.0, 10.0)),
+        ("t3", (10.0, 10.0), (0.0, 10.0)),
+        ("t4", (0.0, 10.0), (0.0, 0.0)),
+    ]);
+    let touching_report = synthetic_self_intersection_report(&[("t1", (10.0, 0.0), "t2", (10.0, 0.0))]);
+    let c = synthetic_self_intersection_counts(&touching_report, &touching_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 0, 1, 0));
+
+    let fallback_board = synthetic_outline_board(&[("f1", (0.0, 0.0), (10.0, 10.0)), ("f2", (10.0, 0.0), (0.0, 10.0))]);
+    let fallback_report = synthetic_self_intersection_report(&[("", (0.0, 0.0), "", (10.0, 0.0))]);
+    let c = synthetic_self_intersection_counts(&fallback_report, &fallback_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (0, 0, 1));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 1, 0, 0));
+
+    let missing_report = synthetic_self_intersection_report(&[("missing-a", (0.0, 0.0), "missing-b", (10.0, 0.0))]);
+    let c = synthetic_self_intersection_counts(&missing_report, &fallback_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 0, 1, 2, 0, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (0, 0, 0));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 0, 0, 0));
 }
 
 fn public_altium_board(test: &str, tag: &str, relative: &str) {
@@ -807,8 +1234,9 @@ fn public_altium_afc_netlist_v4_dune_matches_kicad() {
     let ExportedKicad { board, root, warnings } = export_public_altium_kicad(&mut s, &dir);
     let net = compare_netlists(&s.project, &cli, &root, &dir.join("board.net"));
     let report = kicad_drc_report(&cli, &board, &dir.join("drc.json"));
+    let board_text = std::fs::read_to_string(&board).expect("read the exported KiCad board");
     let native_drc = NativeDrcCounts::from_report(&report);
-    let outline_diagnostic = InvalidOutlineDiagnostic::from_report(&report);
+    let outline_diagnostic = InvalidOutlineDiagnostic::from_report_with_board(&report, &board_text);
     std::fs::remove_dir_all(&dir).ok();
 
     let summary = format!(
