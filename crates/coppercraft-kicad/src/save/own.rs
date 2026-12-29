@@ -3,7 +3,7 @@
 //! for the same: what each pad has is compared, and not what its class is called. The nets of a net
 //! class are those the file has, and one that nothing is on any more is not in it.
 
-use super::compare::{Report, unlike};
+use super::compare::Report;
 use coppercraft_model::pcb::{Board, Kind, NetClass, PadClass, Rule};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +34,7 @@ fn net_classes(was: &Board, now: &Board, again: &Board, r: &mut Report) {
     let had = |c: &NetClass, n: &String| was.classes.iter().any(|w| w.name == c.name && w.nets.contains(n));
     let ours: Vec<NetClass> = now.classes.iter().map(|c| NetClass { name: c.name.clone(), nets: c.nets.iter().filter(|n| nets.contains(&***n) || !had(c, n)).cloned().collect() }).collect();
     if ours != again.classes {
-        r.say("board classes", unlike(was.classes != now.classes));
+        r.setting("board classes", was.classes != now.classes);
     }
 }
 
@@ -52,12 +52,12 @@ pub(super) fn classes_and_rules(was: &Board, now: &Board, again: &Board, r: &mut
         let mut followed = now.clone();
         followed.pad_classes.clone_from(&was.pad_classes);
         followed.follow_components(was);
-        r.say("board pad classes", unlike(others(was) != others(now) || of_pads(&pads, &followed.pad_classes, &was.rules) != ours));
+        r.setting("board pad classes", others(was) != others(now) || of_pads(&pads, &followed.pad_classes, &was.rules) != ours);
     }
     // The others by their order: their numbers move up when one made of what pads say goes.
     let plain = |b: &Board| b.rules.iter().filter(|r| class_of(r, &b.pad_classes).is_none()).map(|r| says(r, &["UNIQUEID", "PRIORITY"])).collect::<Vec<_>>();
     let changed = was.rules != now.rules;
     if changed && now.rules != again.rules || !changed && plain(was) != plain(again) {
-        r.say("board rules", unlike(changed));
+        r.setting("board rules", changed);
     }
 }

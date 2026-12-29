@@ -5,6 +5,7 @@ use super::{Done, same_look, stream};
 use crate::project::{Imported, VARIANT};
 use crate::save::board::{Key, key};
 use crate::save::compare::{Report, fields_within, other_params, within};
+use crate::save::told::{self, Kinds};
 use coppercraft_connect::channels::expand;
 use coppercraft_connect::{Netlist, child_sheet, netlist, netlist_of};
 use coppercraft_model::contact::port_ends;
@@ -183,6 +184,8 @@ fn sheet(s: &Sheet, (file, shared): (&Sheet, bool), was: &HashMap<Id, &Item>, op
     for i in &s.items {
         let old = done.pairs.get(&i.id).and_then(|id| was.get(id)).copied();
         let id = ranks.get(&i.id);
+        let one = id.map_or_else(|| format!("{:?}", i.id), |(id, _)| id.clone());
+        let Kinds { missing, other: unlike, .. } = told::on_sheet(&i.kind);
         if let Some((id, _)) = id { *known.entry(id).or_default() += 1 }
         let twin = id.and_then(|(id, rank)| there.get(id.as_str())?.get(*rank)).copied();
         let twin = twin.or_else(|| file.items.iter().map(|t| &**t).find(|t| id.is_none() && differences(i, t).is_empty()));
@@ -194,35 +197,35 @@ fn sheet(s: &Sheet, (file, shared): (&Sheet, bool), was: &HashMap<Id, &Item>, op
             // What was not changed here has to be as it was, and no more than that.
             let names: BTreeSet<String> = differences(i, t).into_iter().chain(differences(t, i)).chain(other(t)).collect();
             if !names.is_empty() {
-                r.say(describe(i), if shared { format!("it was changed on another sheet, and {ONE_FILE}") } else { format!("the KiCad file has another {}", Vec::from_iter(names).join(", ")) });
+                r.tell(if shared { told::ONE_FILE } else { unlike }, one, describe(i), if shared { format!("it was changed on another sheet, and {ONE_FILE}") } else { format!("the KiCad file has another {}", Vec::from_iter(names).join(", ")) });
             }
             continue;
         }
         if let Some(mine) = segments(i) {
             let drawn = |[a, b]: &[Point; 2]| lines.iter().any(|(t, [c, d])| one_line(i, t) && (near(*a, *c) && near(*b, *d) || near(*a, *d) && near(*b, *c)));
-            if !mine.iter().all(drawn) { r.say(describe(i), "is not in the KiCad file as it is here") }
+            if !mine.iter().all(drawn) { r.tell(unlike, one, describe(i), "is not in the KiCad file as it is here") }
             continue;
         }
         let Some(twin) = twin else {
-            r.say(describe(i), "is not in the KiCad file");
+            r.tell(missing, one, describe(i), "is not in the KiCad file");
             continue;
         };
         // The points of a port follow from its type there, so with another type they are others too.
         let turned = matches!((old.map(|w| &w.kind), &i.kind), (Some(Kind::Port(w)), Kind::Port(p)) if w.io != p.io && w.style == p.style);
         let names = lines_of_text(old, i, twin).unwrap_or_else(|| differences(i, twin));
         let names: Vec<String> = names.into_iter().filter(|n| !(turned && n == "style")).chain(other(twin)).collect();
-        if !names.is_empty() { r.say(describe(i), format!("the KiCad file has another {}", names.join(", "))) }
+        if !names.is_empty() { r.tell(unlike, one, describe(i), format!("the KiCad file has another {}", names.join(", "))) }
     }
     let here: HashSet<&String> = s.items.iter().filter_map(|i| done.log.placed.get(&(None, i.id))).flatten().collect();
     let elsewhere: HashSet<&String> = if shared { done.log.placed.values().flatten().filter(|id| !here.contains(id)).collect() } else { HashSet::new() };
     for i in file.items.iter().filter(|i| stream(i).is_some_and(|id| elsewhere.contains(&id.to_string()))) {
-        r.say(describe(i), format!("it is new on another sheet, and {ONE_FILE}"));
+        r.tell(told::ONE_FILE, stream(i).unwrap_or_default().into(), describe(i), format!("it is new on another sheet, and {ONE_FILE}"));
     }
     let kept = |id: &str, rank: usize| known.get(id).is_some_and(|n| rank < *n) || done.helpers.contains(id) || done.log.uuids.contains(id) && !was.values().any(|w| stream(w) == Some(id));
     let more = |(id, all): (&&str, &Vec<&Item>)| all.iter().enumerate().find(|(rank, _)| !kept(id, *rank)).map(|(_, i)| i.id);
     let more: HashSet<Id> = there.iter().filter_map(more).collect();
     for i in file.items.iter().filter(|i| more.contains(&i.id)) {
-        r.say(describe(i), "was taken out here and is still in the KiCad file");
+        r.tell(told::on_sheet(&i.kind).left, stream(i).unwrap_or_default().into(), describe(i), "was taken out here and is still in the KiCad file");
     }
 }
 
@@ -238,7 +241,7 @@ fn settings(was: Option<&Sheet>, now: &Sheet, file: &Sheet, r: &mut Report) {
     };
     out.extend(other_params(&now.params, &file.params));
     if !out.is_empty() {
-        r.say(format!("sheet {}", now.name), format!("its {} is not written to the KiCad files: make the change in KiCad too", out.join(", ")));
+        r.say(told::SHEET, format!("sheet {}", now.name), format!("its {} is not written to the KiCad files: make the change in KiCad too", out.join(", ")));
     }
 }
 
@@ -297,7 +300,7 @@ fn nets(now: &Project, again: &Project, twins: &[Option<usize>], (done, there): 
     held.sheets = kept.iter().map(|&k| now.sheets[k].clone()).collect();
     let (ours, file) = (groups(netlist(&held)), groups(netlist(again)));
     for (pins, name) in &ours {
-        if let Some(n) = file.get(pins).filter(|n| *n != name) { r.say(format!("net {name}"), format!("it is called {n} in the KiCad files")) }
+        if let Some(n) = file.get(pins).filter(|n| *n != name) { r.say(told::NET, format!("net {name}"), format!("it is called {n} in the KiCad files")) }
     }
     joined(&ours, &file, &|d| d.to_string(), r);
     if r.nets.is_empty() {
@@ -318,7 +321,7 @@ fn variants(was: &Project, now: &Project, again: &Project, done: &Done, r: &mut 
         let file = |u: &&Use| done.files[u.sheet].as_ref();
         let many: HashSet<&str> = done.uses.iter().filter(|u| done.uses.iter().filter(|w| file(w) == file(u)).count() > 1).flat_map(|u| u.parts.values()).map(|(name, _)| name.as_str()).collect();
         for n in names {
-            r.say(n.clone(), match (a.contains(n), many.contains(n.as_str())) {
+            r.say(told::FITTED, n.clone(), match (a.contains(n), many.contains(n.as_str())) {
                 (true, true) => "it is not fitted here, and fitted in the KiCad file: KiCad has one setting for all uses of a sheet",
                 (true, false) => "it is not fitted here, and fitted in the KiCad file: set Do not populate on its symbol in KiCad too",
                 (false, true) => "it is fitted here, and not in the KiCad file: KiCad has one setting for all uses of a sheet",
@@ -330,7 +333,7 @@ fn variants(was: &Project, now: &Project, again: &Project, done: &Done, r: &mut 
     let names: BTreeSet<&str> = was.variants.iter().chain(&now.variants).map(|v| v.name.as_str()).filter(|n| *n != VARIANT).collect();
     for n in names {
         if of(was, n) != of(now, n) && of(now, n) != of(again, n) {
-            r.say(format!("variant {n}"), "the change is not written to the KiCad files: make it in KiCad too");
+            r.say(told::VARIANT, format!("variant {n}"), "the change is not written to the KiCad files: make it in KiCad too");
         }
     }
 }
@@ -351,13 +354,13 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
                 sheet(s, (there, shared), &items, &opens, done, &mut mine);
                 settings(done.twins[k].map(|i| &*was.project.sheets[i]), s, there, &mut mine);
             }
-            None => mine.say(format!("sheet {}", s.name), "no sheet symbol opens it, so KiCad does not have it: place a sheet symbol for it"),
+            None => mine.say(told::SHEET_SHUT, format!("sheet {}", s.name), "no sheet symbol opens it, so KiCad does not have it: place a sheet symbol for it"),
         }
         out.append(&mut mine.out);
     }
     for (i, w) in was.project.sheets.iter().enumerate().filter(|(i, _)| !done.twins.contains(&Some(*i))) {
         if again.sheets.iter().any(|s| s.path == was.sheets[i].path) && !done.files.iter().flatten().any(|f| *f == was.sheets[i].path) {
-            r.say(format!("sheet {}", w.name), "was taken out here and is still in the KiCad files");
+            r.say(told::SHEET_LEFT, format!("sheet {}", w.name), "was taken out here and is still in the KiCad files");
         }
     }
     // Two sheets of one file say one thing twice.
@@ -372,7 +375,7 @@ pub(in crate::save) fn sheets(was: &Imported, now: &Project, again: &Imported, d
         let all = uses(&again.project, &|i| key(&i.origin), &|k| roots.get(k).cloned());
         let there = called(&all);
         for (_, v) in called(&done.uses).into_iter().filter(|(k, v)| there.get(k) != Some(v)) {
-            whole.say(&v.0, "it has another designator or unit in the KiCad file");
+            whole.say(told::DESIGNATOR, &v.0, "it has another designator or unit in the KiCad file");
         }
         nets(now, &again.project, &twins, (done, &all), &mut whole);
     }

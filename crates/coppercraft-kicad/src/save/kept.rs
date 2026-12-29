@@ -68,7 +68,7 @@ impl Check<'_, '_, '_> {
     fn say(&mut self, within: &str, object: String, lists: &[String]) {
         if !lists.is_empty() {
             let object = if within.is_empty() { object } else { format!("{within}: {object}") };
-            self.r.say(object, format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lists.join(", ")));
+            self.r.say(super::told::DAMAGED, object, format!("what it says in the KiCad file was changed by the save and not by you ({}): check it in KiCad, and please report this", lists.join(", ")));
         }
     }
 

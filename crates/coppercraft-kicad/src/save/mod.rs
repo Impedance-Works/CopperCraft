@@ -17,6 +17,7 @@ mod part;
 mod restore;
 mod shift;
 mod sheet;
+mod told;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ use coppercraft_model::pcb::Component;
 use item::Log;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+pub use told::{Group, Unwritten, grouped};
 
 pub use over::{Over, save_over};
 
@@ -42,14 +44,6 @@ type Hurt = Box<dyn Fn(&str) -> String>;
 thread_local! {
     /// What a test does to the board's text after it is written and before it is checked.
     static DAMAGE: std::cell::RefCell<Option<Hurt>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Something of the design that is not in the KiCad files after a save.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unwritten {
-    pub file: String,
-    pub object: String,
-    pub what: String,
 }
 
 /// What a save wrote.
