@@ -23,7 +23,7 @@ A KiCad file says its version in its first lines, and each kind of file counts o
 
 As for Altium, a save does not write our model out. It imports the originals again as a reference, compares each object of the design with its twin there, and edits only the fields that differ. So an approximation made at import (a trapezoid pad shown as a rectangle, say) never reaches the file: both sides have it, so there is no difference to write.
 
-The project remembers its originals with a hash of each file, and a copy of them is kept on this computer: the same code as for Altium (`AltiumLink`). A file that changed since the import is not patched; the message offers importing again or saving a copy.
+The project remembers its originals with a hash of each file (`KicadLink`, in the `.ccprj`). A file that changed since it was read is not patched; the message offers importing again or keeping the design as new files. Before files are replaced, the old ones are copied to `altium-originals/kicad-backups` in the app's data folder, which is never tidied.
 
 ## Objects and ids
 
@@ -74,7 +74,7 @@ Nothing is dropped silently.
 3. An edit made here that KiCad has no place for is reported by the save as not written, by object, and stays in the `.ccprj`.
 4. If the nets KiCad would see after the save are not the nets here, the save is refused.
 
-A save goes to a folder the user chooses. Saving over the originals stays off until a person has checked saved files in KiCad.
+`project.save_kicad` (command line and MCP; the app does not show it yet) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it. What KiCad has no place for (impedance profiles) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
 
 ## Slices
 

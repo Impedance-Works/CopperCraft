@@ -74,7 +74,7 @@ const OUTSIDE: &[&str] = &[
     "edit.redo", "edit.undo", "export.*", "footprint.delete", "footprint.save", "library.add", "library.commit", "library.contribute", "library.contribute.check", "library.create_part", "library.export.altium", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
     "library.update_from", "outjob.*", "part.create", "part.save", "part.search.supplier", "part.supplier.*", "pcb.drc.report",
     "preferences.*", "project.add_existing_to_project", "project.add_template", "project.compare_kicad", "project.find_altium", "project.import_altium", "project.import_kicad", "project.logo", "project.new", "project.open", "project.recover", "project.save",
-    "project.save_as", "project.save_copy", "reports.export_csv", "reports.export_xlsx", "reports.fab_files", "reports.test_point_report", "rules.export", "rules.import", "rules.replace",
+    "project.save_as", "project.save_copy", "project.save_kicad", "reports.export_csv", "reports.export_xlsx", "reports.fab_files", "reports.test_point_report", "rules.export", "rules.import", "rules.replace",
     "sch.design.generate_netlist", "sch.design.make_schematic_library", "sch.design.update_schematics_in_sheet", "sch.place.add_sheet_from_file",
     "sch.place.device_sheet_symbol", "sch.place.drawing_tools.graphic", "template.outjob.custom", "vcs.commit", "vcs.discard", "vcs.init", "vcs.open", "vcs.pull", "vcs.push", "vcs.release",
     "vcs.remote.set", "vcs.tag",

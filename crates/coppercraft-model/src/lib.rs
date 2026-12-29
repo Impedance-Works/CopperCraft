@@ -190,6 +190,10 @@ pub struct LibraryPin {
 pub struct Model {
     pub id: Id,
     pub name: String,
+    /// For one that the KiCad import embedded: [`Model::kicad_tag`] of the path KiCad named it by,
+    /// so that a save into the KiCad files knows it is the same model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad: Option<String>,
     #[serde(skip)]
     pub step: Vec<u8>,
     /// [`Model::sha256`] once worked out. Never change `step` in place: make a new model.
@@ -198,8 +202,13 @@ pub struct Model {
 }
 
 impl Model {
+    /// Stands for a KiCad model path, which can name a user's folders and so is not kept itself.
+    pub fn kicad_tag(path: &str) -> String {
+        altium_link::fingerprint(path.as_bytes())[..16].into()
+    }
+
     pub fn new(id: Id, name: String, step: Vec<u8>) -> Self {
-        Model { id, name, step, hash: StepHash::default() }
+        Model { id, name, kicad: None, step, hash: StepHash::default() }
     }
 
     /// Opened without its file, which was not there: its parts are drawn with a plain body, and

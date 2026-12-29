@@ -2,16 +2,19 @@
 //! one canonical JSON line per setting, sorted by file, object and name, so the same settings always
 //! give the same bytes.
 
-use coppercraft_model::Project;
-use coppercraft_model::file::write_atomic;
 use coppercraft_model::impedance::ImpedanceProfile;
 use coppercraft_model::pcb::Board;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const EXT: &str = "ccset";
 pub const FORMAT: &str = "ccset 1";
+
+/// The settings file beside the KiCad project file, or board, `source`.
+pub fn settings_of(source: &Path) -> std::path::PathBuf {
+    source.with_extension(EXT)
+}
 
 /// One setting of the design that the KiCad files cannot hold.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,27 +63,11 @@ impl Extra {
         Ok(out)
     }
 
-    /// Save the settings to `path`: no entries means no file, and an existing file is removed.
-    pub fn write(&self, path: &Path) -> Result<(), String> {
-        if self.entries.is_empty() {
-            return match std::fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("{}: {e}", path.display())),
-            };
-        }
-        let mut text = format!("{{\"format\":\"{FORMAT}\"}}\n");
-        for e in self.entries.values() {
-            let line = format!(
-                "{{\"on\":{},\"file\":{},\"what\":{},\"value\":{}}}\n",
-                serde_json::to_string(&e.on).map_err(|e| format!("{}: {e}", path.display()))?,
-                serde_json::to_string(&e.file).map_err(|e| format!("{}: {e}", path.display()))?,
-                serde_json::to_string(&e.what).map_err(|e| format!("{}: {e}", path.display()))?,
-                serde_json::to_string(&e.value).map_err(|e| format!("{}: {e}", path.display()))?,
-            );
-            text.push_str(&line);
-        }
-        write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
+    /// What the file is to hold; None when there is to be no file.
+    pub fn text(&self) -> Option<String> {
+        let quoted = |s: &str| Value::from(s).to_string();
+        let line = |e: &Entry| format!("{{\"on\":{},\"file\":{},\"what\":{},\"value\":{}}}\n", quoted(&e.on), quoted(&e.file), quoted(&e.what), e.value);
+        (!self.entries.is_empty()).then(|| format!("{{\"format\":\"{FORMAT}\"}}\n{}", self.entries.values().map(line).collect::<String>()))
     }
 
     /// Put a setting in, replacing one with the same object, file and name.
@@ -94,43 +81,49 @@ impl Extra {
         self.entries.get(&(file.to_string(), on.to_string(), what.to_string())).map(|e| &e.value)
     }
 
-    /// The settings whose KiCad object is not in `ids`. They are only listed, never deleted.
-    pub fn unmatched(&self, ids: &BTreeSet<String>) -> Vec<&Entry> {
-        self.entries.values().filter(|e| !ids.contains(&e.on)).collect()
+    /// Take the settings of `board`, which is saved as `file`, that the KiCad files cannot hold:
+    /// for now its impedance profiles. Returns what went in. Other entries stay as they are.
+    pub fn take(&mut self, board: &Board, file: &str) -> Vec<String> {
+        if board.impedance.is_empty() {
+            let key = (file.to_string(), ON_BOARD.to_string(), IMPEDANCE.to_string());
+            // One that could not be read is not one that was taken away here.
+            if self.entries.get(&key).is_some_and(|e| serde_json::from_value::<Vec<ImpedanceProfile>>(e.value.clone()).is_ok()) {
+                self.entries.remove(&key);
+            }
+            return vec![];
+        }
+        let Ok(value) = serde_json::to_value(&board.impedance) else { return vec![] };
+        self.set(ON_BOARD, file, IMPEDANCE, value);
+        let names: Vec<&str> = board.impedance.iter().map(|p| p.name.as_str()).collect();
+        vec![format!("{file}: impedance profiles {}", names.join(", "))]
     }
 
-    /// The settings of `project` that the KiCad files cannot hold. For now that is the boards'
-    /// impedance profiles.
-    pub fn take_from(project: &Project) -> Extra {
-        let mut out = Extra::default();
-        for b in &project.boards {
-            if b.impedance.is_empty() {
-                continue;
-            }
-            if let Ok(value) = serde_json::to_value(&b.impedance) {
-                out.set("board", &kicad_board_file(b), "impedance", value);
-            }
+    /// Put the settings back into `board`, which was read from `file`. Returns one line for each
+    /// entry that was not used: they stay in the file.
+    pub fn put_into(&self, board: &mut Board, file: &str) -> Vec<String> {
+        let mut unused = vec![];
+        for e in self.entries.values() {
+            let why = if e.file != file || e.on != ON_BOARD {
+                "matches nothing in the KiCad files"
+            } else if e.what != IMPEDANCE {
+                "is not one this version knows"
+            } else {
+                match serde_json::from_value::<Vec<ImpedanceProfile>>(e.value.clone()) {
+                    Ok(profiles) => {
+                        board.impedance = profiles;
+                        continue;
+                    }
+                    Err(_) => "cannot be read",
+                }
+            };
+            unused.push(format!("the setting `{}` of {} on {} {why}; it is kept in the file", e.what, e.file, e.on));
         }
-        out
-    }
-
-    /// Put the settings this file holds back into `project`.
-    pub fn put_into(&self, project: &mut Project) {
-        for i in 0..project.boards.len() {
-            let file = kicad_board_file(&project.boards[i]);
-            let Some(e) = self.entries.get(&(file, "board".to_string(), "impedance".to_string())) else { continue };
-            if let Ok(profiles) = serde_json::from_value::<Vec<ImpedanceProfile>>(e.value.clone()) {
-                project.boards[i].impedance = profiles;
-            }
-        }
+        unused
     }
 }
 
-/// The KiCad board file a board is saved as.
-fn kicad_board_file(board: &Board) -> String {
-    let stem = Path::new(&board.file).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or(&board.name);
-    format!("{stem}.kicad_pcb")
-}
+const ON_BOARD: &str = "board";
+const IMPEDANCE: &str = "impedance";
 
 /// Check a header's format tag, naming a newer version in plain words.
 fn check_format(found: &str, path: &str) -> Result<(), String> {
@@ -150,7 +143,7 @@ mod tests {
     use super::*;
     use coppercraft_model::Id;
     use coppercraft_model::impedance::ProfileLayer;
-    use coppercraft_model::pcb::{Board, Layer};
+    use coppercraft_model::pcb::Layer;
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -165,6 +158,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
+    }
+
+    fn save(e: &Extra, file: &std::path::Path) {
+        std::fs::write(file, e.text().unwrap()).unwrap();
     }
 
     fn profiles() -> Vec<ImpedanceProfile> {
@@ -190,7 +187,7 @@ mod tests {
         e.set("board", "b.kicad_pcb", "z", json!(2));
         e.set("u1", "a.kicad_sch", "color", json!("red"));
         e.set("u1", "a.kicad_sch", "alpha", json!(true));
-        e.write(&file).unwrap();
+        save(&e, &file);
         let first = std::fs::read_to_string(&file).unwrap();
         let lines: Vec<&str> = first.lines().collect();
         assert_eq!(lines[0], r#"{"format":"ccset 1"}"#);
@@ -200,20 +197,13 @@ mod tests {
         assert_eq!(lines.len(), 4);
         let back = Extra::read(&file).unwrap();
         assert_eq!(back.get("u1", "a.kicad_sch", "color"), Some(&json!("red")));
-        back.write(&file).unwrap();
+        save(&back, &file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
     }
 
     #[test]
     fn no_entries_means_no_file() {
-        let d = dir("none");
-        let file = d.0.join("Demo.ccset");
-        Extra::default().write(&file).unwrap();
-        assert!(!file.exists());
-        std::fs::write(&file, "not ours\n").unwrap();
-        Extra::default().write(&file).unwrap();
-        assert!(!file.exists());
-        assert_eq!(Extra::read(&file).unwrap(), Extra::default());
+        assert_eq!(Extra::default().text(), None);
     }
 
     #[test]
@@ -233,7 +223,7 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         let e = Extra::read(&file).unwrap();
         assert_eq!(e.get("u1", "a.kicad_pcb", "mystery"), Some(&json!({"x": 1, "y": [true, null]})));
-        e.write(&file).unwrap();
+        save(&e, &file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
 
@@ -248,32 +238,33 @@ mod tests {
     }
 
     #[test]
-    fn settings_of_gone_objects_are_listed_and_kept() {
+    fn what_cannot_be_put_back_is_listed() {
         let mut e = Extra::default();
-        e.set("old", "a.kicad_pcb", "w", json!(1));
-        e.set("here", "a.kicad_pcb", "w", json!(2));
-        let ids: BTreeSet<String> = ["here".to_string()].into_iter().collect();
-        let gone = e.unmatched(&ids);
-        assert_eq!(gone.len(), 1);
-        assert_eq!(gone[0].on, "old");
-        assert_eq!(e.get("old", "a.kicad_pcb", "w"), Some(&json!(1)), "unmatched does not delete");
+        e.set("gone-uuid", "a.kicad_pcb", "w", json!(1));
+        e.set("board", "a.kicad_pcb", "later", json!(2));
+        e.set("board", "a.kicad_pcb", "impedance", json!("not profiles"));
+        e.set("board", "other.kicad_pcb", "impedance", json!([]));
+        let mut b = Board::new(Id(1), "Main");
+        let said = e.put_into(&mut b, "a.kicad_pcb");
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert!(said.iter().any(|l| l.contains("cannot be read")), "{said:?}");
+        assert_eq!(e.get("gone-uuid", "a.kicad_pcb", "w"), Some(&json!(1)), "nothing is deleted");
     }
 
     #[test]
     fn impedance_profiles_survive_the_file() {
         let d = dir("impedance");
         let file = d.0.join("Demo.ccset");
-        let mut p = Project::new("Demo");
         let mut b = Board::new(Id(1), "Main");
         b.impedance = profiles();
-        p.boards.push(b.into());
-        let e = Extra::take_from(&p);
-        e.write(&file).unwrap();
-        let back = Extra::read(&file).unwrap();
-        let mut q = Project::new("Demo");
-        q.boards.push(Board::new(Id(1), "Main").into());
-        back.put_into(&mut q);
-        assert_eq!(q.boards[0].impedance, profiles());
-        assert!(Extra::take_from(&Project::new("Empty")).get("board", "Main.kicad_pcb", "impedance").is_none());
+        let mut e = Extra::default();
+        let said = e.take(&b, "Demo.kicad_pcb");
+        assert!(said.len() == 1 && said[0].contains("50R, 90R USB"), "{said:?}");
+        save(&e, &file);
+        let mut q = Board::new(Id(1), "Main");
+        assert_eq!(Extra::read(&file).unwrap().put_into(&mut q, "Demo.kicad_pcb"), Vec::<String>::new());
+        assert_eq!(q.impedance, profiles());
+        b.impedance.clear();
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty() && e.text().is_none());
     }
 }

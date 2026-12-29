@@ -257,6 +257,7 @@ KeptOut::Via
 KicadLink.elsewhere:bool skip_serializing_if=std::ops::Not::not
 KicadLink.files:BTreeMap<String,String>
 KicadLink.path:PathBuf
+KicadLink.settings:Option<String> skip_serializing_if=Option::is_none
 Label.angle:f64
 Label.at:Point
 Label.font:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_default
@@ -298,6 +299,7 @@ ModelPlacement.offset:Point
 ModelPlacement.rotation:[f64;3]
 ModelPlacement.scale:[f64;3] skip_serializing_if=ModelPlacement::is_actual_size
 ModelRef.id:Id
+ModelRef.kicad:Option<String> skip_serializing_if=Option::is_none
 ModelRef.name:String
 ModelRef.path:String
 Net.name:String

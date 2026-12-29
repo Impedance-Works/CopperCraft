@@ -106,6 +106,8 @@ struct ModelRef {
     id: Id,
     name: String,
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kicad: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -597,7 +599,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     }
     for m in &project.models {
         let path = format!("models/{}.step", m.sha256());
-        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
+        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone(), kicad: m.kicad.clone() })?;
         if m.missing() {
             missing.insert(path);
         } else {
@@ -811,7 +813,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 };
                 // The file is named by its content's hash, so a save need not hash it again.
                 let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| step.is_empty() || h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
+                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), kicad: m.kicad, ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => match missing::read_picture(read, dir, &l.path)? {
                 Some(png) => p.logo = png.into(),
@@ -1004,11 +1006,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     whole::write_all(&[whole::Change::write(path.to_path_buf(), bytes)]).map(drop)
 }
 
-/// Write each of `files`, all of them or none: each is written under a temporary name first, so a
+/// Write each of `files`, or take it away where it has no bytes, all of them or none: each is written under a temporary name first, so a
 /// full disk or a folder that is read-only is found before anything is replaced. An unchanged file
 /// is left alone, so its modification time stays put.
-pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), Error> {
-    let changes: Vec<Change> = files.iter().map(|(path, bytes)| Change::write(path.clone(), bytes)).collect();
+pub fn write_all(files: &[(PathBuf, Option<Vec<u8>>)]) -> Result<(), Error> {
+    let changes: Vec<Change> = files.iter().map(|(path, bytes)| Change { path: path.clone(), bytes: bytes.as_deref(), was: None }).collect();
     whole::write_all(&changes).map(drop)
 }
 

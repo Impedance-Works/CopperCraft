@@ -1,7 +1,7 @@
 //! The KiCad project a project was imported from, remembered in its `.ccprj`. The hashes are those
 //! of [`crate::altium_link::fingerprint`], the function the KiCad save compares with.
 
-use crate::altium_link::{Differs, full, hash, local, read, real, shared};
+use crate::altium_link::{Differs, full, hash, local, name, read, real, shared};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,9 @@ pub struct KicadLink {
     /// The fingerprint of each file of the KiCad project that was read, by its path from the project's
     /// folder (its full path when outside), in the form the KiCad save takes.
     pub files: BTreeMap<String, String>,
+    /// The fingerprint of the settings file beside it (see the KiCad save), when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
 }
 
 impl KicadLink {
@@ -56,7 +59,9 @@ impl KicadLink {
     /// As the `.ccprj` in `dir` holds it: only the file's name when it is outside that folder.
     pub fn shared_from(&self, dir: &Path) -> KicadLink {
         let (path, elsewhere) = shared(&self.path, self.elsewhere, dir);
-        KicadLink { path, elsewhere, files: self.files.clone() }
+        // A file outside the KiCad project's folder is named by its full path, which is not for others.
+        let files = self.files.iter().map(|(f, h)| (if full(f) { name(Path::new(f)) } else { f.clone() }, h.clone())).collect();
+        KicadLink { path, elsewhere, files, ..self.clone() }
     }
 
     /// As an autosave in `dir` holds it, which stays on this computer.
@@ -121,8 +126,9 @@ mod tests {
         let other = dir.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
         let pro = other.join("Demo.kicad_pro");
+        std::fs::create_dir_all(dir.join("ours")).unwrap();
         let link = KicadLink::now(&pro, BTreeMap::new());
-        let shared = link.shared_from(&dir);
+        let shared = link.shared_from(&dir.join("ours"));
         assert_eq!((shared.path, shared.elsewhere), (PathBuf::from("Demo.kicad_pro"), true));
         let inside = dir.join("kicad/Demo.kicad_pro");
         std::fs::create_dir_all(inside.parent().unwrap()).unwrap();

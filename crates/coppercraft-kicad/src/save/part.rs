@@ -9,7 +9,7 @@ use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::norm_angle;
 use coppercraft_model::geom::{BoardPlacement, Point};
-use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad};
+use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer, PICK_AND_PLACE, Pad};
 use coppercraft_model::Param;
 use coppercraft_model::sch::PartType;
 use std::collections::{HashMap, HashSet};
@@ -119,74 +119,33 @@ fn params<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &[Param], now: &[Param], fab
     }
 }
 
-/// Whether the import command leaves `now` of the KiCad model path `raw`: embedded, or named
-/// only by the file at the end, or by KiCad's own model in its current folder.
-fn imported_path(raw: &str, now: &str) -> bool {
-    if raw == now || raw.rsplit(['/', '\\', ':']).next() == Some(now) {
-        return true;
-    }
-    let tail = now.strip_prefix("${KICAD").and_then(|r| r.find("_3DMODEL_DIR}/").map(|i| &r[i + "_3DMODEL_DIR}/".len()..]));
-    tail.is_some_and(|tail| raw.replace('\\', "/").ends_with(tail))
-}
-
-/// Whether `path` names a model in KiCad's own model folder, which the import leaves as it is.
-fn kicad_model(path: &str) -> bool {
-    let Some((var, rest)) = path.strip_prefix("${KICAD").and_then(|r| r.split_once("_3DMODEL_DIR}/")) else { return false };
-    !var.is_empty() && var.bytes().all(|b| b.is_ascii_digit()) && rest.split_once('/').is_some_and(|(folder, file)| folder.ends_with(".3dshapes") && !file.is_empty())
+/// The 3D models of a part that are files. One that is embedded here has no file to name.
+fn model_nodes(c: &Component) -> Vec<Node> {
+    c.footprint.bodies.iter().filter(|b| b.model.is_none() && b.has_model()).map(|b| model_node(&b.file, &b.model_place())).collect()
 }
 
 /// Write what was done to a part's 3D models. Those the import leaves out stay as they are.
 fn models<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Component, now: &Component) {
-    let raw: Vec<(String, ModelPlacement)> = was.footprint.bodies.iter().filter(|b| b.model.is_none() && b.has_model()).map(|b| (b.file.clone(), b.model_place())).collect();
-    let bodies = &now.footprint.bodies;
-    let current: Vec<usize> = bodies.iter().enumerate().filter(|(_, b)| b.has_model()).map(|(i, _)| i).collect();
-    let (mut paired, mut taken) = (vec![None; current.len()], vec![false; raw.len()]);
-    for (k, &bi) in current.iter().enumerate() {
-        let b = &bodies[bi];
-        if b.file.is_empty() {
-            continue;
-        }
-        let place = b.model_place();
-        let found = (0..raw.len()).filter(|&j| !taken[j] && imported_path(&raw[j].0, &b.file)).min_by_key(|&j| (raw[j].0 != b.file, raw[j].1 != place, j.abs_diff(k)));
-        if let Some(j) = found {
-            (paired[k], taken[j]) = (Some(j), true);
+    let (was, mut new) = (model_nodes(was), model_nodes(now));
+    if was == new {
+        return;
+    }
+    let there = old.find_all("model").filter(|m| matches!(model_or_why(&m.to_node()), Ok(Some(_))));
+    let mut other = vec![];
+    for (at, was) in there.zip(&was) {
+        match new.iter().position(|n| n == was) {
+            Some(i) => drop(new.remove(i)),
+            None => other.push((at, was)),
         }
     }
-    for (k, &bi) in current.iter().enumerate() {
-        if paired[k].is_some() {
-            continue;
-        }
-        let b = &bodies[bi];
-        let place = b.model_place();
-        let embedded = b.model.is_some() && b.file.is_empty();
-        let found = (0..raw.len()).filter(|&j| !taken[j]).min_by_key(|&j| (raw[j].1 != place, embedded && kicad_model(&raw[j].0), j.abs_diff(k)));
-        if let Some(j) = found {
-            (paired[k], taken[j]) = (Some(j), true);
+    let mut new = new.into_iter();
+    for (at, was) in other {
+        match new.next() {
+            Some(n) => merge(e, at, was, &n),
+            None => e.remove(at),
         }
     }
-    let there: Vec<Ref> = old.find_all("model").filter(|m| matches!(model_or_why(&m.to_node()), Ok(Some(_)))).collect();
-    for (k, &bi) in current.iter().enumerate() {
-        let Some(j) = paired[k] else { continue };
-        let Some(at) = there.get(j).copied() else { continue };
-        let b = &bodies[bi];
-        let (raw_path, raw_place) = &raw[j];
-        let path = if b.file.is_empty() || imported_path(raw_path, &b.file) { raw_path.as_str() } else { b.file.as_str() };
-        let (was_node, new_node) = (model_node(raw_path, raw_place), model_node(path, &b.model_place()));
-        if was_node != new_node {
-            merge(e, at, &was_node, &new_node);
-        }
-    }
-    for (j, _) in raw.iter().enumerate().filter(|(j, _)| !taken[*j]) {
-        if let Some(at) = there.get(j).copied() {
-            e.remove(at);
-        }
-    }
-    for (k, &bi) in current.iter().enumerate().filter(|(k, _)| paired[*k].is_none()) {
-        let b = &bodies[bi];
-        if !b.file.is_empty() {
-            e.append(old, &model_node(&b.file, &b.model_place()));
-        }
-    }
+    new.for_each(|n| e.append(old, &n));
 }
 
 /// Put `(name yes)` on, or take it off.

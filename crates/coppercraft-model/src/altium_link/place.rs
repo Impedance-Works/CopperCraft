@@ -2,7 +2,7 @@
 //! that names a user or their folders: one of files elsewhere is kept beside the copies of the
 //! originals. Which files are meant is never guessed: other files of the same name may differ.
 
-use super::{AltiumLink, hash, name, plain_path, real, slashed};
+use super::{AltiumLink, hash, plain_path, real, slashed};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};

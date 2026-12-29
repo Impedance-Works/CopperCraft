@@ -146,187 +146,59 @@ fn same_source(root: &Path, read: &Fingerprints) -> Result<(), String> {
     Err(done_since(&changed, &gone, &[]))
 }
 
+/// What is at `at` now, if it is a file.
+fn original(at: &Path) -> Result<Option<Vec<u8>>, String> {
+    let unread = |e: std::io::Error| format!("nothing was written: the KiCad original {} could not be read ({e})", at.display());
+    match at.symlink_metadata() {
+        // Writing would put a file where the link is, and leave what it leads to.
+        Ok(m) if m.is_symlink() => Err(format!("nothing was written: {} is a link to a file elsewhere; put the file itself there, or write a copy with export.kicad", at.display())),
+        // A rename would replace it in silence on some systems.
+        Ok(m) if m.is_file() && m.permissions().readonly() => Err(format!("nothing was written: {} is read-only; make it writable and save again", at.display())),
+        Ok(m) if m.is_file() => std::fs::read(at).map(Some).map_err(unread),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unread(e)),
+    }
+}
+
 /// Save `project` back into the KiCad project `source` it was imported from, writing the changed
 /// files over the originals in their folder. The save is made in a temporary folder first, so its
 /// checks run before anything is touched; the originals of the files that change are copied into a
 /// new dated folder in `store` first. Only files that changed are written, all of them or none.
-pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &Path) -> Result<Over, String> {
+/// `also` is written with them: files of the same folder by their names, and None takes one away.
+pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)]) -> Result<Over, String> {
     let root = root_of(source)?;
     let temp = temp()?;
     let saved = save_into(project, source, read, &temp.0)?;
-    let mut writes: Vec<(PathBuf, Vec<u8>)> = vec![];
-    let mut originals: Vec<(PathBuf, Vec<u8>)> = vec![];
+    let mut new: Vec<(String, Option<Vec<u8>>)> = vec![];
     for name in &saved.changed {
-        let rel = inside(name)?;
+        let bytes = std::fs::read(temp.0.join(inside(name)?)).map_err(|e| format!("nothing was written: the saved copy of {name} could not be read ({e})"))?;
+        new.push((name.clone(), Some(bytes)));
+    }
+    new.extend_from_slice(also);
+    let (mut writes, mut originals) = (vec![], vec![]);
+    for (name, bytes) in new {
+        let rel = inside(&name)?;
         let at = place(&root, &rel)?;
-        let bytes = std::fs::read(temp.0.join(&rel)).map_err(|e| format!("nothing was written: the saved copy of {name} could not be read ({e})"))?;
-        let old = match at.symlink_metadata() {
-            Ok(m) if m.is_file() => Some(std::fs::read(&at).map_err(|e| format!("nothing was written: the KiCad original {} could not be read ({e})", at.display()))?),
-            Ok(_) => None,
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("nothing was written: the KiCad original {} could not be read ({e})", at.display())),
-        };
-        if let Some(old) = old {
-            if old.as_slice() == bytes.as_slice() {
-                continue;
-            }
-            originals.push((rel.clone(), old));
+        let old = original(&at)?;
+        if old == bytes {
+            continue;
         }
+        originals.extend(old.map(|old| (rel, old)));
         writes.push((at, bytes));
     }
     if writes.is_empty() {
         return Ok(Over { saved, backup: PathBuf::new(), files: vec![] });
     }
-    let backup = backup(store, &originals)?;
+    let backup = if originals.is_empty() { PathBuf::new() } else { backup(store, &originals)? };
     same_source(&root, read)?;
     let files: Vec<PathBuf> = writes.iter().map(|(at, _)| at.clone()).collect();
     file::write_all(&writes).map_err(|e| match &e {
-        file::Error::Partly { .. } => e.to_string(),
+        file::Error::Partly { .. } => format!("{e}. The files as they were are in {}", backup.display()),
         _ => format!("{e}. The old files are back as they were"),
     })?;
     Ok(Over { saved, backup, files })
 }
 
 #[cfg(test)]
-mod tests {
-    #[path = "../../tests/common/small.rs"]
-    mod small;
-
-    use super::*;
-    use crate::project::import_project;
-    use coppercraft_model::geom::pt;
-    use coppercraft_model::pcb::Kind;
-    use serde_json::json;
-    use std::collections::BTreeMap;
-    use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_NEXT: AtomicUsize = AtomicUsize::new(0);
-
-    struct Dir(PathBuf);
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// The small project in a new folder, imported.
-    fn bench(tag: &str) -> (Dir, PathBuf, Project, Fingerprints) {
-        let dir = Dir(std::env::temp_dir().join(format!("cc-kicad-over-test-{tag}-{}-{}", std::process::id(), TEST_NEXT.fetch_add(1, Ordering::Relaxed))));
-        let _ = std::fs::remove_dir_all(&dir.0);
-        let from = small::project(&dir.0);
-        let imported = import_project(&from).unwrap();
-        (dir, from, imported.project, imported.read)
-    }
-
-    /// Every file and folder under `dir`, by its path from `dir`.
-    fn all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
-        fn walk(root: &Path, at: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-            let Ok(entries) = std::fs::read_dir(at) else { return };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(rel) = path.strip_prefix(root) else { continue };
-                let name = rel.to_string_lossy().replace('\\', "/");
-                if path.is_dir() {
-                    out.insert(format!("{name}/"), Vec::new());
-                    walk(root, &path, out);
-                } else if let Ok(bytes) = std::fs::read(&path) {
-                    out.insert(name, bytes);
-                }
-            }
-        }
-        let mut out = BTreeMap::new();
-        walk(dir, dir, &mut out);
-        out
-    }
-
-    fn move_text(p: &mut Project) {
-        for item in &mut p.boards[0].items {
-            if let Kind::Text(t) = &mut item.kind {
-                t.at = t.at + pt(1_000_000, 0);
-            }
-        }
-    }
-
-    fn last_temp() -> PathBuf {
-        LAST_TEMP.with(|t| t.borrow().clone()).unwrap_or_default()
-    }
-
-    #[test]
-    fn an_unedited_project_writes_nothing_and_makes_no_backup() {
-        let (dir, from, project, read) = bench("same");
-        let root = from.parent().unwrap().to_path_buf();
-        let before = all(&root);
-        let store = dir.0.join("store");
-        let r = save_over(&project, &from, &read, &store).unwrap();
-        assert!(r.saved.changed.is_empty() && r.files.is_empty(), "{:?} {:?}", r.saved.changed, r.files);
-        assert!(r.backup.as_os_str().is_empty());
-        assert!(!store.exists(), "no backup folder is made");
-        assert_eq!(all(&root), before);
-        assert!(!last_temp().exists(), "the temporary folder is gone");
-    }
-
-    #[test]
-    fn an_edit_changes_only_its_file_and_the_backup_holds_the_old_bytes() {
-        let (dir, from, mut project, read) = bench("edit");
-        move_text(&mut project);
-        let root = from.parent().unwrap().to_path_buf();
-        let before = all(&root);
-        let store = dir.0.join("store");
-        let r = save_over(&project, &from, &read, &store).unwrap();
-        assert_eq!(r.saved.changed, ["small.kicad_pcb"]);
-        assert_eq!(r.files, [root.join("small.kicad_pcb")]);
-        let after = all(&root);
-        for (name, old) in &before {
-            if name == "small.kicad_pcb" {
-                assert_ne!(after.get(name), Some(old), "the edited board changed");
-            } else {
-                assert_eq!(after.get(name), Some(old), "{name} stays as it was");
-            }
-        }
-        assert!(r.backup.starts_with(store.as_path()), "{:?}", r.backup);
-        assert_eq!(all(&r.backup), BTreeMap::from([("small.kicad_pcb".to_string(), before.get("small.kicad_pcb").unwrap().clone())]));
-        assert!(!last_temp().exists(), "the temporary folder is gone");
-    }
-
-    #[test]
-    fn a_source_changed_on_disk_stops_it() {
-        let (dir, from, mut project, read) = bench("changed");
-        move_text(&mut project);
-        let root = from.parent().unwrap().to_path_buf();
-        let sheet = from.with_extension("kicad_sch");
-        let text = std::fs::read_to_string(&sheet).unwrap().replace("note", "changed");
-        std::fs::write(&sheet, text).unwrap();
-        let on_disk = all(&root);
-        let store = dir.0.join("store");
-        let e = save_over(&project, &from, &read, &store).unwrap_err();
-        assert!(e.contains("nothing was written") && e.contains("small.kicad_sch"), "{e}");
-        assert_eq!(all(&root), on_disk, "the originals stay as they are on disk");
-        assert!(!last_temp().exists(), "the temporary folder is gone");
-    }
-
-    #[test]
-    fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
-        let (dir, from, _, _) = bench("folder");
-        let root = from.parent().unwrap().to_path_buf();
-        let mut s = coppercraft_engine::session();
-        s.run("project.import_kicad", json!({"path": from})).unwrap();
-        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["127mm", "50.8mm"], "value": "1k", "designator": "R3"})).unwrap();
-        let mut project = s.project.clone();
-        s.run("pcb.update_from_schematic", json!({})).unwrap();
-        let new = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().clone();
-        project.boards[0].components.push(new);
-        let read = import_project(&from).unwrap().read;
-        let table = from.with_file_name("fp-lib-table");
-        std::fs::remove_file(&table).unwrap();
-        std::fs::create_dir(&table).unwrap();
-        std::fs::write(table.join("mine.txt"), "mine").unwrap();
-        let before = all(&root);
-        let store = dir.0.join("store");
-        let e = save_over(&project, &from, &read, &store).unwrap_err();
-        assert!(e.contains("fp-lib-table") && e.contains("folder") && e.contains("old files are back"), "{e}");
-        assert_eq!(all(&root), before);
-        assert!(!last_temp().exists(), "the temporary folder is gone");
-    }
-}
+mod tests;

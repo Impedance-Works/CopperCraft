@@ -85,10 +85,26 @@ fn paths_in(text: &str) -> std::collections::BTreeMap<String, PathBuf> {
 }
 
 /// A relative path is taken from the folder of the project at `project`.
-fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
+pub(super) fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
     match project {
         Some(p) if path.is_relative() => (if p.is_dir() { p } else { p.parent().unwrap_or(Path::new("")) }).join(path),
         _ => path.to_path_buf(),
+    }
+}
+
+/// Put what the settings file beside `source` holds into the design, and say what it could not.
+fn kept_settings(imp: &mut coppercraft_kicad::project::Imported, source: &Path, link: &mut coppercraft_model::KicadLink) {
+    let path = coppercraft_kicad::save::settings_of(source);
+    link.settings = super::save_kicad::settings_print(&path);
+    let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
+    match coppercraft_kicad::save::Extra::read(&path) {
+        Ok(extra) => {
+            imp.warnings.extend(extra.warnings.clone());
+            if let Some(b) = imp.project.boards.first_mut() {
+                imp.warnings.extend(extra.put_into(b, &board));
+            }
+        }
+        Err(e) => imp.warnings.push(e),
     }
 }
 
@@ -116,7 +132,9 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
         let source = ["kicad_pro", "kicad_pcb", "kicad_sch"].into_iter().map(|ext| imp.dir.join(format!("{}.{ext}", imp.project.name))).find(|p| p.is_file()).unwrap_or_else(|| imp.dir.join(format!("{}.kicad_pro", imp.project.name)));
         let read = std::mem::take(&mut imp.read);
-        imp.project.kicad = Some(coppercraft_model::KicadLink::now(&source, read));
+        let mut link = coppercraft_model::KicadLink::now(&source, read);
+        kept_settings(&mut imp, &source, &mut link);
+        imp.project.kicad = Some(link);
         // KiCad's own models are found by their variable; the others go with the design. One that is
         // not there keeps its file name alone, as its folder tells of the computer it was on.
         let dir = std::mem::take(&mut imp.dir);
@@ -125,7 +143,7 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         }
         let paths = kicad_paths();
         let env = |var: &str| std::env::var_os(var).map(PathBuf::from).or_else(|| paths.get(var).cloned());
-        let mut missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)));
+        let mut missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)), |file| Some(coppercraft_model::Model::kicad_tag(file)));
         for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
             if let Some(stock) = stock_for(&body.file, &stock_there) {
                 body.file = stock;
@@ -283,7 +301,8 @@ mod tests {
         let mut s = crate::session();
         s.run("project.import_kicad", json!({"path": &pro})).unwrap();
         let link = s.project.kicad.clone().expect("the import remembers its KiCad project");
-        assert_eq!(link.path, pro);
+        // Windows spells a canonical path `\\?\C:\...`, which the link does not keep.
+        assert_eq!(link.path.canonicalize().unwrap(), pro);
         assert!(link.files.contains_key("Demo.kicad_pro") && link.files.contains_key("Demo.kicad_pcb"), "{:?}", link.files.keys().collect::<Vec<_>>());
         assert!(link.differs(&pro).is_empty());
         // The link's files are those save_into compares with: saving back into the originals finds them as imported.
@@ -546,7 +565,7 @@ mod tests {
         let board = format!(
             "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
               (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\"))
-                (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"c\")) {} {})",
+                (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"c\")) {} {}))",
             model("${KIPRJMOD}/mine.step"), model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step")
         );
         std::fs::write(dir.join("Demo.kicad_pcb"), &board).unwrap();
@@ -588,6 +607,25 @@ mod tests {
             let other = if i == 0 { model("${KICAD10_3DMODEL_DIR}/X.3dshapes/X.step") } else { model("${KIPRJMOD}/mine.step") };
             assert!(text.contains(&other), "{i}: {text}");
         }
+        // A model taken away and an unrelated one added: the new one never gets the old path.
+        let swap = |file: &str, embedded: bool, name: &str| {
+            let mut s = open();
+            let id = s.project.new_id();
+            let bodies = &mut s.project.boards[0].components[0].footprint.bodies;
+            let mut new = bodies.remove(0);
+            (new.origin, new.file, new.model) = (None, file.into(), embedded.then_some(id));
+            bodies.push(new);
+            if embedded {
+                s.project.models.push(coppercraft_model::Model::new(id, "other.step".into(), b"ISO-10303-21; other".to_vec()));
+            }
+            let out = top.join(name);
+            let saved = coppercraft_kicad::save::save_into(&s.project, &pro, &read, &out).unwrap();
+            (std::fs::read_to_string(out.join("Demo.kicad_pcb")).unwrap(), format!("{:?}", saved.unwritten))
+        };
+        let (text, unwritten) = swap("${KIPRJMOD}/other.step", false, "file");
+        assert!(text.contains("${KIPRJMOD}/other.step") && !text.contains("mine.step") && unwritten == "[]", "{unwritten} {text}");
+        let (text, unwritten) = swap("", true, "embedded");
+        assert!(unwritten.contains("3D model") && unwritten.contains("R1") && !text.contains("other.step"), "{unwritten} {text}");
         std::fs::remove_dir_all(top).ok();
     }
 

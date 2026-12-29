@@ -13,12 +13,13 @@ mod merge;
 mod own;
 pub mod over;
 mod part;
+mod restore;
 mod shift;
 mod sheet;
 #[cfg(test)]
 mod tests;
 
-pub use extra::{Entry, Extra};
+pub use extra::{Entry, Extra, settings_of};
 
 use crate::project::{Age, BOARD, Fingerprints, Format, Given, SCHEMATIC, VARIANT, files as project_files, import_with};
 use crate::sexpr::Doc;
@@ -86,6 +87,8 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         let (new, gone) = (only(&was.read, &|f, _| !read.contains_key(f)), only(read, &|f, _| !was.read.contains_key(f)));
         return Err(done_since(&changed, &gone, &new));
     }
+    // What the import command did to the design is no edit.
+    let project = &*restore::design(project, &was.project);
     let (mut out, mut log) = (Saved::default(), Log::default());
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -144,7 +147,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
 fn done_since(changed: &[String], gone: &[String], new: &[String]) -> String {
     let all = |names: &[String], what: [&str; 2]| (!names.is_empty()).then(|| format!("{} {}", names.join(", "), what[usize::from(names.len() > 1)]));
     let said = [all(changed, ["was changed", "were changed"]), all(gone, ["is not used or not there any more", "are not used or not there any more"]), all(new, ["is new", "are new"])];
-    format!("nothing was written: the KiCad project is not as it was when it was imported: {}; the save would lose what was done there, so import the project again and make your changes in that, or put the files back", said.into_iter().flatten().collect::<Vec<_>>().join("; "))
+    format!("nothing was written: the KiCad project is not as it was when it was imported: {}; the save would lose what was done there, so import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files in another folder (export.kicad)", said.into_iter().flatten().collect::<Vec<_>>().join("; "))
 }
 
 /// Whether a file of this format can be changed: what is written is as KiCad 10 has it.

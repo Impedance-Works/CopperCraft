@@ -31,6 +31,9 @@ pub struct AltiumLink {
     pub lost: Option<Lost>,
 }
 
+/// The folder of the same store that holds what saves into KiCad files replaced. It is not tidied.
+pub const KICAD_BACKUPS: &str = "kicad-backups";
+
 /// How many imports [`AltiumLink::keep`] keeps the files of, and how many bytes they may take
 /// together. A copy in use may pass both: see [`IN_USE`].
 pub const KEPT: usize = 10;
@@ -85,7 +88,7 @@ fn size(dir: &Path) -> u64 {
 
 /// Remove the copies in `store` used longest ago, down to [`KEPT`] and `bytes`, but none that is in use.
 fn tidy(store: &Path, bytes: u64, now: SystemTime) {
-    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
+    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && e.file_name() != KICAD_BACKUPS).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
     all.sort();
     let mut total = 0;
     for (n, (used, dir)) in all.iter().rev().enumerate() {
