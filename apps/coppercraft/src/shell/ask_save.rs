@@ -801,8 +801,15 @@ mod tests {
         assert!(save_into_kicad(&ctx, &mut shell), "the first save confirms the KiCad files");
         assert_eq!(shell.ask_save.answer_for(&shell.session), Some(true));
         let from = root.join("A/A.kicad_pro");
+        let saved = files(&root);
         shell.open_reporting(&from);
         finish(&ctx, &mut shell);
+        assert!(shell.session.came_from_kicad(), "the fresh load opened the real KiCad project");
+        assert_eq!(shell.session.project.name, "A");
+        assert_eq!(shell.session.project.kicad.as_ref().map(|k| k.path.as_path()), Some(from.as_path()), "the fresh load points at the KiCad files");
+        assert!(shell.session.path.is_none(), "the fresh load has no CopperCraft project file");
+        assert!(!super::super::convert::has_project_file(&shell.session), "the fresh load is not a CopperCraft project");
+        assert_eq!(files(&root), saved, "opening the KiCad project wrote nothing");
         assert!(shell.ask_save.answer_for(&shell.session).is_none(), "a fresh load forgets the old answer");
         edit(&mut shell.session);
         let before = files(&root);
