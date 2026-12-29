@@ -20,6 +20,7 @@ mod stack_doc;
 mod back_annotate;
 mod board_open;
 mod clean_check;
+mod kicad_saved;
 mod closing;
 mod board_panel;
 mod project_open;
@@ -452,6 +453,8 @@ pub struct Shell {
     check_reports: Vec<drc_doc::Report>,
     /// The popup of a check that found nothing.
     clean: Option<clean_check::Clean>,
+    /// The card that says what a save to KiCad files wrote.
+    kicad_saved: Option<kicad_saved::Card>,
     /// Texts on their way to where Tidy Silkscreen put them.
     glide: Option<glide::Glide>,
     /// Messages that point at a place: (message index, board, location).
@@ -608,6 +611,7 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             clean: None,
+            kicad_saved: None,
             glide: None,
             pn: Default::default(),
             bom: Default::default(),
@@ -1214,6 +1218,7 @@ impl eframe::App for Shell {
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
         self.altium_window(&ctx);
+        self.kicad_saved_card(&ctx, docking::bar_area(work));
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);
