@@ -52,7 +52,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
         let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) { path } else { path.join(format!("{}-IPC-2581C.xml", p.name)) };
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-        let (_, list) = super::staged::export(&dir, &[], a.preview, |out| {
+        let (_, list, _) = super::staged::export(&dir, &[], a.preview, |out| {
             std::fs::write(out.join(&name), &xml).map_err(|e| format!("could not write {}: {e}", path.display()))
         })?;
         let b = &p.boards[a.board];

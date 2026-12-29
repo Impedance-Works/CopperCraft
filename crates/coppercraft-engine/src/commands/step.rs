@@ -41,7 +41,7 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         let path = if is_file { path } else { path.join(format!("{}-3D.step", p.name)) };
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-        let (_, list) = super::staged::export(&dir, &[], a.preview, |out| {
+        let (_, list, _) = super::staged::export(&dir, &[], a.preview, |out| {
             std::fs::write(out.join(&name), &step).map_err(|e| format!("could not write {}: {e}", path.display()))
         })?;
         let mut out = json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "variant": variant, "warnings": warnings, "dir": dir, "list": list});

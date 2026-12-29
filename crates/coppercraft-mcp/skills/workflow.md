@@ -750,7 +750,7 @@ A project imported by an older version keeps the pin's own name: import it again
     its picture with a net label, so it stays on its sheet. KiCad has one board to a
     project, so each board after the first gets its own `<name>_<board>.kicad_pro` with its net classes and rules (open that one to work on it).
     Exporting into a folder that has a KiCad project keeps the libraries its tables list.
-    `export.kicad` and `export.gerbers` return `list` of the files they write (each `name`, `bytes` and whether it `replaces` one there), and `preview: true` returns that list with the rest of the result without writing anything or making the folder.
+    `export.kicad` and `export.gerbers` return `list` of the files they write (each `name`, `bytes` and whether it `replaces` one there), and `removed` of old files they no longer write (Gerbers go to the Trash; `export.kicad` takes away `.ccset` sidecars it no longer needs); `preview: true` returns both with the rest of the result without writing anything or making the folder, so `removed` lists what would go.
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
     written as Altium's internal planes, with the net, splits and pullback of their pours, and a rule that joins vias to them directly. Copper
     that a pour leaves out for a keepout is written as a void in the plane, as Altium's planes go through keepouts. Altium keeps a plane clear of holes by the PlaneClearance rule (20 mil unless set), which can cut it between

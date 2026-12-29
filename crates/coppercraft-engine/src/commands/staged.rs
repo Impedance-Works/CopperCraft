@@ -58,10 +58,10 @@ fn check_writable(dir: &Path) -> Result<()> {
     }
 }
 
-/// Run `write` into a temporary folder, list the files it made and copy them into `target` unless
-/// `preview` is set. Files named in `keep` are copied from `target` first, so a writer can add to
-/// them. `write` returns the writer's own result.
-pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl FnOnce(&Path) -> std::result::Result<T, String>) -> Result<(T, Vec<Value>)> {
+/// Run `write` into a temporary folder, list the files it made and the kept files it dropped, and
+/// copy them into `target` unless `preview` is set. Files named in `keep` are copied from `target`
+/// first, so a writer can add to them. `write` returns the writer's own result.
+pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl FnOnce(&Path) -> std::result::Result<T, String>) -> Result<(T, Vec<Value>, Vec<String>)> {
     if target.exists() && !target.is_dir() {
         return Err(Error::Refused(format!("{} is a file, not a folder", target.display())));
     }
@@ -89,7 +89,7 @@ pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl
     if !preview {
         install(target, &temp.0, &written, &gone)?;
     }
-    Ok((made, list))
+    Ok((made, list, gone))
 }
 
 struct Swap {
@@ -292,12 +292,12 @@ mod tests {
         assert!(target.is_dir());
         let preview_target = root.join("preview");
         let mut temp = None;
-        let (_, list) = super::export(&preview_target, &[], true, |out| {
+        let (_, list, gone) = super::export(&preview_target, &[], true, |out| {
             temp = Some(out.to_path_buf());
             Ok(())
         })
         .unwrap();
-        assert!(list.is_empty());
+        assert!(list.is_empty() && gone.is_empty());
         assert!(!temp.unwrap().exists(), "the temporary folder stayed after a preview");
         assert!(!preview_target.exists(), "the preview made the target folder");
         let _ = std::fs::remove_dir_all(&root);

@@ -89,13 +89,53 @@ fn re_export_removes_the_sidecar_when_profiles_are_emptied_and_nothing_else_is_i
     std::fs::write(&notes, "keep me").unwrap();
 
     s.run("pcb.impedance.delete", json!({"board": 0, "name": "50R"})).unwrap();
+    let preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
+    assert_eq!(preview["removed"], json!(["Demo.ccset"]), "the preview did not name the pending sidecar deletion: {preview}");
+    assert!(set.is_file(), "the preview removed the sidecar");
+    assert!(!preview["list"].as_array().unwrap().iter().any(|f| f["name"] == "Demo.ccset"), "the preview manifest lists a sidecar that would be taken away: {preview}");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "the preview touched an unrelated file");
     let cleared = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    assert_eq!(cleared["removed"], json!(["Demo.ccset"]), "the export did not report the sidecar it took away: {cleared}");
     assert!(!set.exists(), "a stale sidecar stayed after the last profile was cleared: {cleared}");
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "removing the sidecar touched an unrelated file");
     assert!(!cleared["list"].as_array().unwrap().iter().any(|f| f["name"] == "Demo.ccset"), "the manifest lists a sidecar that was taken away: {cleared}");
     let mut back = coppercraft_engine::session();
     let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
     assert!(back.project.boards[0].impedance.is_empty(), "cleared profiles came back on reimport: {imported}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn preview_keeps_a_sidecar_with_unknown_entries_and_names_the_one_it_would_remove() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+    s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    let set = out.join("Demo.ccset");
+    let notes = out.join("notes.txt");
+    std::fs::write(&notes, "keep me").unwrap();
+    let unknown = r#"{"on":"gone-uuid","file":"Demo.kicad_pcb","what":"mystery","value":0}"#;
+    let held = format!("{}\n{unknown}\n", std::fs::read_to_string(&set).unwrap().trim_end());
+    std::fs::write(&set, &held).unwrap();
+    s.run("pcb.impedance.delete", json!({"board": 0, "name": "50R"})).unwrap();
+
+    let kept_preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
+    assert_eq!(kept_preview["removed"], json!([]), "the preview would remove a sidecar that still holds an unknown entry: {kept_preview}");
+    let sidecar = kept_preview["list"].as_array().unwrap().iter().find(|f| f["name"] == "Demo.ccset").unwrap_or_else(|| panic!("the kept sidecar is missing from the preview: {kept_preview}"));
+    assert_eq!(sidecar["replaces"], json!(true), "{kept_preview}");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), held, "the preview changed the sidecar");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "the preview touched an unrelated file");
+
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let gone_preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
+    assert_eq!(gone_preview["removed"], json!(["Demo.ccset"]), "the preview did not name the pending sidecar deletion: {gone_preview}");
+    assert!(set.is_file(), "the preview removed the sidecar");
+    assert!(!gone_preview["list"].as_array().unwrap().iter().any(|f| f["name"] == "Demo.ccset"), "the preview manifest lists a sidecar that would be taken away: {gone_preview}");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "the preview touched an unrelated file");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -115,6 +155,7 @@ fn re_export_keeps_unknown_entries_when_profiles_are_emptied() {
 
     s.run("pcb.impedance.delete", json!({"board": 0, "name": "50R"})).unwrap();
     let kept = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    assert_eq!(kept["removed"], json!([]), "the kept sidecar was reported removed: {kept}");
     assert!(set.is_file(), "the sidecar was removed though it held an unknown entry: {kept}");
     let sidecar = kept["list"].as_array().unwrap().iter().find(|f| f["name"] == "Demo.ccset").unwrap_or_else(|| panic!("the kept sidecar is missing from the manifest: {kept}"));
     assert_eq!(sidecar["replaces"], json!(true), "{kept}");
