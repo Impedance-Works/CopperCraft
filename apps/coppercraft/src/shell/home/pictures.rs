@@ -1,11 +1,9 @@
-//! The pictures on Home. One is drawn in the background after a project is saved or opened and
-//! kept as a PNG in the app data folder, named by a hash of the project's path. Home reads those
-//! files on a thread of its own, and has the ones that are missing or older than their project
-//! made in the background too, one project at a time. While Home is shown each board also gets its
-//! studio pictures (coppercraft_3d::studio): the big one Home shows it in (`.jpg`), its tracks
-//! (`-lit.png`), where light can run, and a better small one. The big one is as wide as the window
-//! has pixels, which takes minutes for a large board, so a rough one comes first and what is done
-//! of the sharp one is kept (big.rs).
+//! The pictures on Home. One is drawn in the background after a project is saved or opened: the
+//! flat bare board from straight above, or the first sheet, kept as a PNG in the app data folder,
+//! named by a hash of the project's path. Home reads those files on a thread of its own, and has
+//! the ones that are missing or older than their project made in the background too, one project
+//! at a time. While Home is shown each board also gets its big flat picture (`.jpg`) over the
+//! studio backdrop and its tracks (`-lit.png`), where light can run, made in one go (big.rs).
 
 use coppercraft_model::Project;
 use coppercraft_render::bare::Colours;
@@ -14,7 +12,7 @@ use image::RgbaImage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
 
@@ -70,9 +68,8 @@ enum News {
     Read(PathBuf, Found),
     /// Its file changed. Only the path: nothing drains this while Home is not shown.
     Drawn(PathBuf),
-    /// A first, rough big picture is there.
-    Rough(PathBuf),
-    /// That is over. False when the picture could not be saved: this app does not try again.
+    /// Its big picture is over. False when the picture could not be saved: this app does not try
+    /// again.
     Staged(Staging, bool),
 }
 
@@ -162,7 +159,6 @@ impl Pictures {
             std::thread::spawn(move || work(&dir, &queue, &tx, &drawn, &making));
             jobs
         });
-        self.making.queued.fetch_add(1, Ordering::SeqCst);
         // A worker that is gone leaves the old picture: nothing to report.
         let _ = worker.send(job);
     }
@@ -172,8 +168,8 @@ impl Pictures {
         self.dir.as_deref()
     }
 
-    /// Each frame Home draws: take in what arrived, ask for the files of `paths`, and have the
-    /// studio pictures made that are missing, those of `first` before the others, for a page that is
+    /// Each frame Home draws: take in what arrived, ask for the files of `paths`, and have the big
+    /// pictures made that are missing, those of `first` before the others, for a page that is
     /// `window` pixels wide.
     pub(super) fn frame(&mut self, ctx: &egui::Context, paths: &[PathBuf], first: Option<&Path>, window: usize) {
         let now = ctx.input(|i| i.time);
@@ -191,10 +187,6 @@ impl Pictures {
                 News::Drawn(path) => {
                     self.waiting = self.waiting.saturating_sub(1);
                     self.asked.remove(&path);
-                    continue;
-                }
-                News::Rough(path) => {
-                    self.look_again(&path);
                     continue;
                 }
                 News::Staged(staging, saved) => {
@@ -276,13 +268,6 @@ impl Pictures {
         self.cards.get(path)
     }
 
-    /// The project whose big picture is being made, and how much of it is done, in percent, once that
-    /// can be told.
-    pub(super) fn progress(&self) -> Option<(&Path, Option<u32>)> {
-        let done = self.making.done.load(Ordering::Relaxed);
-        self.staging.as_ref().map(|s| (s.path.as_path(), (done > 0).then_some(done.min(99))))
-    }
-
     /// For tests: until the folder is as asked.
     #[cfg(test)]
     pub(super) fn settle(&mut self) {
@@ -306,10 +291,6 @@ impl Drop for Pictures {
 struct Making {
     /// Its note of tries: not a failure until the app stops by itself.
     trying: Mutex<Option<PathBuf>>,
-    /// How much is done, in percent; 0 until that can be told.
-    done: AtomicU32,
-    /// Jobs asked for and not begun. A big picture stops for them and goes on later.
-    queued: AtomicUsize,
 }
 
 impl Making {
@@ -323,19 +304,6 @@ impl Making {
             let left = std::fs::read(&tries).map_or(0, |t| t.len().saturating_sub(1));
             let _ = if left == 0 { std::fs::remove_file(&tries) } else { shorten(&tries, left) };
         }
-    }
-
-    /// It got further than the tries before, so they do not count either.
-    fn got_on(&self) {
-        if let Some(tries) = &*self.trying() {
-            let _ = shorten(tries, 1);
-        }
-    }
-
-    /// Note that `done` of 1 is done; whether to go on.
-    fn go_on(&self, done: f32) -> bool {
-        self.done.store(((done * 100.0) as u32).max(1), Ordering::Relaxed);
-        self.queued.load(Ordering::SeqCst) == 0
     }
 }
 
@@ -466,8 +434,6 @@ fn ours(path: &Path) -> Option<&str> {
 #[derive(PartialEq)]
 pub(super) enum Ended {
     Done,
-    /// Something else came first.
-    Stopped,
     /// The picture is good, but could not be written.
     Unsaved,
 }
@@ -488,7 +454,7 @@ fn attempt(to: &Path, path: &Path, making: &Making, make: impl FnOnce(Option<Sys
         return Some(Ended::Unsaved);
     }
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(of))).ok().flatten();
-    if matches!(ended, Some(Ended::Stopped | Ended::Unsaved)) {
+    if matches!(ended, Some(Ended::Unsaved)) {
         making.take_back();
         return ended;
     }
@@ -514,7 +480,6 @@ fn clear(dir: &Path, goes: impl Fn(&str) -> bool) {
 fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize, making: &Making) {
     let hash = |path: &Path| file(dir, path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     for job in queue {
-        making.queued.fetch_sub(1, Ordering::SeqCst);
         match job {
             // The project was only opened.
             Job::Draw(path, _) if file(dir, &path).exists() && !stale(&file(dir, &path), &path) => {
@@ -543,14 +508,10 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsiz
             }
             Job::Stage(staging) => {
                 let path = &staging.path;
-                making.done.store(0, Ordering::Relaxed);
                 let to = stage_file(dir, path);
                 let there = current(&to, path) && big(&to).is_some_and(|b| b.wide as usize >= staging.wide);
                 let ended = if there || given_up(&to, path) { None } else {
-                    attempt(&to, path, making, |of| {
-                        let rough = || drop(tx.send(News::Rough(path.clone())));
-                        super::big::make(dir, path, staging.wide, of, &super::big::Told { rough: &rough, saved: &|| making.got_on(), go_on: &|done| making.go_on(done) })
-                    })
+                    attempt(&to, path, making, |_| super::big::make(dir, path, staging.wide))
                 };
                 let _ = tx.send(News::Staged(staging, ended != Some(Ended::Unsaved)));
             }
