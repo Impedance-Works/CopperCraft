@@ -330,21 +330,17 @@ impl InteractiveRoute {
             (Some(x), Some(y)) => x.min(y)..=x.max(y),
             _ => 0..=n - 1,
         };
-        // The lines that end on the via, each oriented to finish there.
-        let conns: Vec<(Vec<usize>, Vec<Point>)> = self
-            .ends
-            .iter()
-            .filter(|((_, p), _)| *p == v.at)
-            .flat_map(|(_, items)| items.iter().copied())
-            .filter(|&i| self.board.items[i].net == net)
-            .map(|i| {
-                let (items, mut pts) = self.line(i);
-                if pts.first() == Some(&v.at) {
-                    pts.reverse();
-                }
-                (items, pts)
-            })
-            .collect();
+        // The lines that end on the via, in board order, each oriented to finish there.
+        let mut ending: Vec<usize> = self.ends.iter().filter(|((_, p), _)| *p == v.at).flat_map(|(_, items)| items.iter().copied()).collect();
+        ending.sort_unstable();
+        ending.dedup();
+        let conns: Vec<(Vec<usize>, Vec<Point>)> = ending.into_iter().filter(|&i| self.board.items[i].net == net).map(|i| {
+            let (items, mut pts) = self.line(i);
+            if pts.first() == Some(&v.at) {
+                pts.reverse();
+            }
+            (items, pts)
+        }).collect();
         // What was pushed before is no longer where the board has it.
         if conns.iter().any(|(items, _)| items.iter().any(|i| done.items.contains(i) || self.moved.items.contains(i))) {
             return Err(it);
