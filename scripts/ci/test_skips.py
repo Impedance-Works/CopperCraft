@@ -1,5 +1,5 @@
 """python3 -m unittest discover -s scripts/ci"""
-import tempfile, unittest
+import contextlib, io, tempfile, unittest
 from pathlib import Path
 import skips
 
@@ -20,6 +20,13 @@ class Skips(unittest.TestCase):
             entries = skips.read(path)
             self.assertEqual(entries, [("a", "git"), ("b", "python3")])
             self.assertEqual(skips.report(entries), "skipped 2\n  a: git\n  b: python3")
+            self.assertEqual(skips.markdown(entries), "### skipped 2\n- a: git\n- b: python3")
+
+    def test_cli_without_a_file_and_with_markdown(self):
+        for args, expected in (([], "skipped 0"), (["--markdown"], "### skipped 0")):
+            with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
+                skips.main(args)
+                self.assertEqual(out.getvalue().strip(), expected)
 
 
 if __name__ == "__main__":

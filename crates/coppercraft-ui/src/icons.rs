@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn icons_have_a_copper_part() {
         // Plain signs of the panels and their buttons: there is no part to tell them apart by.
-        const PLAIN: [&str; 7] = ["folder", "plus", "tick", "folds", "search", "panel-menu", "panel-close"];
+        const PLAIN: [&str; 2] = ["panel-menu", "panel-close"];
         for (name, _) in lines().filter(|(n, _)| !n.starts_with('_')) {
             assert_eq!(ICONS[name].iter().any(|s| s.copper), !PLAIN.contains(&name), "{name}");
         }
@@ -298,8 +298,8 @@ mod tests {
 
     #[test]
     fn every_name_the_program_asks_for_is_drawn() {
-        // Beside the Active Bar: the panel rows, the part editor, output jobs and panel buttons.
-        let names = "project folder sheet board panel library part symbol footprint net-row job variant save plus tick folds search \
+        // Beside the Active Bar: the part editor, output jobs and panel buttons.
+        let names = "sheet board part job \
             select text pad pin line silkscreen rectangle round-rectangle polygon-outline ellipse bezier arc hole-pad fill region keepout courtyard \
             via notes dimension drawing polygon table net route wire panel-menu panel-close";
         for name in names.split_whitespace() {
