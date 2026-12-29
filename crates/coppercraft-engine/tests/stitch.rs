@@ -1,7 +1,7 @@
 //! Tools > Teardrops and Tools > Via Stitching/Shielding on examples/usb-4layer: the new copper
 //! is in the Gerbers and DRC stays clean.
 
-use coppercraft_engine::Session;
+use coppercraft_engine::{Sel, Session};
 use serde_json::{Value, json};
 
 fn board() -> Session {
@@ -143,6 +143,22 @@ fn deleting_a_track_takes_only_its_teardrop_and_undo_redo_restores_it() {
     s.run("edit.redo", json!({})).unwrap();
     assert!(!has(&s, f.east) && !has(&s, f.east_tear));
     assert!(has(&s, f.north) && has(&s, f.north_tear) && has(&s, f.copper));
+}
+
+#[test]
+fn deleting_a_track_prunes_its_teardrop_from_the_selection_and_keeps_the_rest() {
+    let (mut s, f) = teardrop_fixture();
+    s.run("edit.select", json!({"items": [
+        {"in": "board", "board": 0, "id": f.east_tear.0},
+        {"in": "board", "board": 0, "id": f.copper.0},
+        {"in": "board", "board": 0, "id": f.north_tear.0},
+    ]})).unwrap();
+    let r = s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": f.east.0}]})).unwrap();
+    assert_eq!(r["deleted"].as_u64(), Some(2), "{r:#}");
+    assert_eq!(s.selection, vec![
+        Sel::Board { board: 0, id: f.copper.0 },
+        Sel::Board { board: 0, id: f.north_tear.0 },
+    ]);
 }
 
 #[test]

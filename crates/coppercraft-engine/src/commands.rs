@@ -586,6 +586,7 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
                 }
             }
         }
+        let mut removed: std::collections::BTreeMap<usize, std::collections::HashSet<Id>> = std::collections::BTreeMap::new();
         for (board, ids) in boards {
             let b = board_mut(s, board)?;
             let gone: std::collections::HashSet<Id> = ids.into_iter().map(Id).collect();
@@ -595,8 +596,12 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
             b.components.retain(|c| !gone.contains(&c.id));
             b.arrays.retain(|a| !gone.contains(&a.id));
             n += before - b.items.len() - b.components.len() - b.arrays.len();
+            removed.insert(board, gone.union(&drops).copied().collect());
         }
-        s.selection.retain(|x| !items.contains(x));
+        s.selection.retain(|x| match *x {
+            Sel::Board { board, id } => !removed.get(&board).is_some_and(|r| r.contains(&Id(id))),
+            _ => !items.contains(x),
+        });
         Ok(json!({"deleted": n}))
     });
 

@@ -450,7 +450,7 @@ fn tear_owners(t: &pcb::Item, board: &Board, spots: &[Spot], w: &World) -> Vec<(
         }
         for (e, q) in [(*a, *b), (*b, *a)] {
             let Some(s) = spots.iter().find(|s| s.net == net && s.layers.contains(&l) && s.contains(e)) else { continue };
-            if at_tail(polygon, e, q, *width) {
+            if at_tail(polygon, s, e, q, *width) {
                 out.push((i.id, s.owner));
             }
         }
@@ -460,8 +460,8 @@ fn tear_owners(t: &pcb::Item, board: &Board, spots: &[Spot], w: &World) -> Vec<(
 
 /// Whether `polygon` has the tail `drop_shape` makes for a track of `width` leaving `e` towards `q`:
 /// the farthest hull edge is `width` across, square to the track and centred on its line, no
-/// further along it than `q`.
-fn at_tail(polygon: &Polygon, e: Point, q: Point, width: Coord) -> bool {
+/// further along it than `q`, and the drop reaches from `s` at `e` out to that tail.
+fn at_tail(polygon: &Polygon, s: &Spot, e: Point, q: Point, width: Coord) -> bool {
     let (dx, dy) = ((q.x - e.x) as f64, (q.y - e.y) as f64);
     let len = dx.hypot(dy);
     if len < 1.0 || width <= 0 {
@@ -476,8 +476,11 @@ fn at_tail(polygon: &Polygon, e: Point, q: Point, width: Coord) -> bool {
         let (x, y) = ((p.x - e.x) as f64, (p.y - e.y) as f64);
         (x * u.0 + y * u.1, x * u.1 - y * u.0)
     }).collect();
+    let min = local.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
     let far = local.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    if far > len + TAIL_OFF {
+    let exit = s.exit(e, u);
+    let back = s.exit(e, (-u.0, -u.1));
+    if min < -back - TAIL_OFF || min > exit + TAIL_OFF || far < exit - TAIL_OFF || far > len + TAIL_OFF {
         return false;
     }
     let half = width as f64 / 2.0;
@@ -563,5 +566,28 @@ mod tests {
         let poly = drop_shape(&s, pt(0, 0), pt(5_000_000, 0), 200_000, &TeardropOptions::default()).unwrap();
         let r: Rect = poly.iter().copied().collect();
         assert!((r.min.x - 150_000).abs() < 2_000 && (r.max.x - 1_350_000).abs() < 2_000, "{r:?}");
+    }
+
+    #[test]
+    fn a_distant_collinear_teardrop_is_not_attributed_to_another_tracks_tail() {
+        let net = NetId(0);
+        let mut board = Board::new(Id(0), "B");
+        board.nets.push(pcb::Net { name: "A".into() });
+        let via = |id, x| pcb::Item {
+            id: Id(id), origin: None, net: Some(net),
+            kind: pcb::Kind::Via(pcb::Via { at: pt(x, 0), diameter: 1_000_000, hole: 400_000, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+        };
+        let track = |id, a, b| pcb::Item {
+            id: Id(id), origin: None, net: Some(net),
+            kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(a, 0), b: pt(b, 0), width: 200_000 },
+        };
+        let first = Spot { at: pt(0, 0), net, layers: vec![0], angle: 0.0, half: (500_000.0, 500_000.0), round: true, kind: Anchor::Via, owner: Id(1) };
+        let polygon = Polygon::new(drop_shape(&first, pt(0, 0), pt(2_000_000, 0), 200_000, &TeardropOptions::default()).unwrap());
+        board.items = vec![
+            via(1, 0), track(2, 0, 2_000_000), via(3, 10_000_000), track(4, 10_000_000, 12_000_000),
+            pcb::Item { id: Id(5), origin: None, net: Some(net), kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon, kind: pcb::RegionKind::Teardrop } },
+        ];
+        let gone: HashSet<Id> = [Id(1), Id(2)].into_iter().collect();
+        assert_eq!(teardrops_gone(&board, &gone), vec![Id(5)]);
     }
 }
