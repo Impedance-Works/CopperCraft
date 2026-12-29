@@ -6,7 +6,7 @@
 
 use crate::index::{Field, Ob, Wall};
 use crate::live_pair::InteractivePair;
-use crate::pair::limits;
+use crate::pair::{limits, rules_with};
 use coppercraft_geom::{Coord, Point, Rect, distance_to_segment, pt};
 use coppercraft_model::rules::{ObjectInfo, ObjectKind};
 
@@ -182,11 +182,12 @@ impl InteractivePair {
         map
     }
 
-    /// How thin the rules let the pair get on a layer. None when a width was asked for.
+    /// How thin the rules let the pair get on a layer. None when a width was asked for, or an
+    /// impedance target keeps it at its rule's width.
     fn least_width(&self, l: usize) -> Option<Coord> {
         let (w, b) = (&self.r.ix.world, &self.r.board);
         let own = w.width_range(&self.r.infos[l]).0.unwrap_or(0);
-        self.opts.width.is_none().then(|| limits(w, b, &self.pair, l).0.0.max(own))
+        (self.opts.width.is_none() && rules_with(w, b, &self.pair, l).target.is_none()).then(|| limits(w, b, &self.pair, l).0.0.max(own))
     }
 
     fn poured(&self, map: &Map, layer: usize) -> Sheet {
