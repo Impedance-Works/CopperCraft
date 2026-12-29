@@ -525,10 +525,6 @@ impl Shell {
         let line = row - 20.0 - said.size().y;
         let top = line - 14.0 - name.size().y;
         ui.painter().galley(pos2(left, top), name, TEXT);
-        if let Some(making) = self.home_making(p) {
-            let making = paragraph(ui, &making, 14.0, wide);
-            ui.painter().galley(pos2(left, top - 10.0 - making.size().y), making, QUIET);
-        }
         ui.painter().galley(pos2(left, line), said, QUIET);
         if let Some(e) = &self.home.error {
             error(ui, e, pos2(left, bottom + 6.0), wide);
@@ -549,13 +545,6 @@ impl Shell {
             }
         }
         None
-    }
-
-    /// What to say while a big picture is being made, with `p` picked.
-    fn home_making(&self, p: Option<&Project>) -> Option<String> {
-        let (path, done) = self.home.pictures.progress()?;
-        let of = if p.is_some_and(|p| p.path == path) { "your board".into() } else { path.file_stem()?.to_string_lossy() };
-        Some(format!("Making a picture of {of}{}", done.map_or(String::new(), |d| format!(", {d}%"))))
     }
 
     /// Open the project at `path` with its board or schematic in front.
