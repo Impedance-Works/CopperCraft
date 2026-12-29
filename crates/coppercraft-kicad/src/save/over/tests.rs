@@ -115,6 +115,52 @@ fn a_source_changed_on_disk_stops_it() {
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 
+/// Makes `f` happen while the next save is between checking the originals and writing.
+fn during_save(f: impl FnOnce() + 'static) {
+    DURING.with(|d| *d.borrow_mut() = Some(Box::new(f)));
+}
+
+#[test]
+fn a_file_that_appears_while_saving_is_not_replaced() {
+    let (dir, from, project, read) = bench("appears");
+    let root = from.parent().unwrap().to_path_buf();
+    let appeared = root.join("new.ccset");
+    let path = appeared.clone();
+    during_save(move || std::fs::write(&path, "theirs").unwrap());
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("new.ccset".to_string(), Some(b"mine".to_vec()))];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("new.ccset"), "{e}");
+    let mut after = all(&root);
+    assert_eq!(after.remove("new.ccset"), Some(b"theirs".to_vec()));
+    assert_eq!(after, before, "nothing else was written");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_source_that_changes_while_saving_is_not_replaced() {
+    let (dir, from, mut project, read) = bench("changes");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let board = from.with_extension("kicad_pcb");
+    let path = board.clone();
+    during_save(move || {
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}\n")).unwrap();
+    });
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let e = save_over(&project, &from, &read, &store, &[]).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb"), "{e}");
+    let mut theirs = before.clone();
+    theirs.get_mut("small.kicad_pcb").unwrap().push(b'\n');
+    assert_eq!(all(&root), theirs, "the change made during the save stays");
+    let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap().as_slice(), before["small.kicad_pcb"].as_slice());
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
 #[test]
 fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
     let (dir, from, _, _) = bench("folder");
