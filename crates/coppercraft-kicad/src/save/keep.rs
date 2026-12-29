@@ -2,6 +2,7 @@
 //! the originals when the KiCad files are gone.
 
 use super::done_since;
+use super::files::write_files;
 use crate::project::Fingerprints;
 use coppercraft_model::altium_link::fingerprint;
 use coppercraft_model::file::write_atomic;
@@ -18,9 +19,9 @@ fn relative(path: &str) -> Result<String, String> {
     let path = path.replace('\\', "/");
     let bytes = path.as_bytes();
     let drive = bytes.len() > 1 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    let bad = path.is_empty() || path.starts_with('/') || drive || path.split('/').any(|c| c.is_empty() || c == "..");
+    let bad = path.is_empty() || path.starts_with('/') || drive || path.split('/').any(|c| c.is_empty() || c == ".." || c == ".");
     if bad {
-        return Err(format!("nothing was written: `{shown}` is not a path within the project's folder; only relative paths with no `..` are kept"));
+        return Err(format!("nothing was written: `{shown}` is not a path within the project's folder; only relative paths with no `..` or `.` are kept"));
     }
     Ok(path)
 }
@@ -42,24 +43,26 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
-/// Every file in the folder `root` under `at`, by its path with `/` between folders.
-fn walk(root: &Path, at: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
-    let dir = root.join(at);
-    let entries = match std::fs::read_dir(&dir) {
+/// Add the project's own files that are directly in `root`.
+fn beside(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
+    const EXTENSIONS: [&str; 4] = ["kicad_pro", "kicad_dru", "kicad_wks", "kicad_prl"];
+    const NAMES: [&str; 2] = ["sym-lib-table", "fp-lib-table"];
+    let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("nothing was written: {}: {e}", dir.display())),
+        Err(e) => return Err(format!("nothing was written: {}: {e}", root.display())),
     };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
-        let path = at.join(entry.file_name());
+        let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type().map_err(|e| format!("nothing was written: {}: {e}", entry.path().display()))?;
-        if kind.is_dir() {
-            walk(root, &path, held)?;
-        } else if kind.is_file() || (kind.is_symlink() && root.join(&path).is_file()) {
-            let name = relative(&path.to_string_lossy().replace('\\', "/"))?;
-            held.insert(name);
+        if !(kind.is_file() || (kind.is_symlink() && entry.path().is_file())) {
+            continue;
+        }
+        let extension = Path::new(&name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)));
+        if extension || NAMES.iter().any(|k| name.as_str() == *k) {
+            held.insert(relative(&name)?);
         }
     }
     Ok(())
@@ -76,7 +79,7 @@ pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String>
         }
     }
     let mut paths: BTreeSet<String> = expected.keys().cloned().collect();
-    walk(&root, Path::new(""), &mut paths)?;
+    beside(&root, &mut paths)?;
     let to_abs = std::path::absolute(to).ok();
     let mut files: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
     let (mut changed, mut gone) = (vec![], vec![]);
@@ -162,14 +165,8 @@ pub fn unpack(from: &Path, dir: &Path) -> Result<PathBuf, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(format!("nothing was written: {}: {e}", dir.display())),
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("nothing was written: {}: {e}", dir.display()))?;
-    for (path, bytes) in &files {
-        let to = dir.join(path);
-        if let Some(above) = to.parent() {
-            std::fs::create_dir_all(above).map_err(|e| format!("nothing was written: {}: {e}", above.display()))?;
-        }
-        std::fs::write(&to, bytes.as_slice()).map_err(|e| format!("nothing was written: {}: {e}", to.display()))?;
-    }
+    let files: Vec<(PathBuf, Vec<u8>)> = files.into_iter().map(|(p, b)| (PathBuf::from(p), b)).collect();
+    write_files(dir, &files)?;
     Ok(dir.join(main))
 }
 
@@ -270,7 +267,7 @@ mod tests {
         let src = dir.join("project");
         std::fs::create_dir_all(&src).unwrap();
         let from = src.join("p.kicad_pro");
-        for name in ["../x", "/abs", "C:\\x"] {
+        for name in ["../x", "/abs", "C:\\x", "."] {
             let mut read = BTreeMap::new();
             read.insert(name.to_string(), fingerprint(b"x"));
             let kept = dir.join("kept");
@@ -284,6 +281,69 @@ mod tests {
             assert!(e.contains(name) && !out.exists(), "{e}");
             std::fs::remove_file(&kept).unwrap();
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_projects_own_files_are_kept() {
+        let dir = temp("own");
+        let src = dir.join("project");
+        for inner in [".git", "gerbers", "sheets"] {
+            std::fs::create_dir_all(src.join(inner)).unwrap();
+        }
+        std::fs::write(src.join(".git/config"), "git").unwrap();
+        std::fs::write(src.join("gerbers/a.gbr"), "gerber").unwrap();
+        std::fs::write(src.join("model.step"), vec![b'x'; 1 << 20]).unwrap();
+        let texts: [(&str, &[u8]); 4] = [
+            ("p.kicad_pro", b"{\"meta\":{}}\n"),
+            ("sheets/note.kicad_sch", b"(kicad_sch)\n"),
+            ("p.kicad_dru", b"(drc)\n"),
+            ("sym-lib-table", b"(sym_lib_table)\n"),
+        ];
+        let mut read = BTreeMap::new();
+        for (name, bytes) in texts {
+            std::fs::write(src.join(name), bytes).unwrap();
+            read.insert(name.to_string(), fingerprint(bytes));
+        }
+        std::fs::write(src.join("p.kicad_prl"), "{}").unwrap();
+        std::fs::write(src.join("fp-lib-table"), "()").unwrap();
+        let from = src.join("p.kicad_pro");
+        let kept = dir.join("kept");
+        pack(&from, &read, &kept).unwrap();
+        let out = dir.join("out");
+        unpack(&kept, &out).unwrap();
+        let kept_bytes = read_all(&out);
+        let names: BTreeSet<&str> = kept_bytes.keys().map(String::as_str).collect();
+        let want: BTreeSet<&str> = ["fp-lib-table", "p.kicad_dru", "p.kicad_prl", "p.kicad_pro", "sheets/note.kicad_sch", "sym-lib-table"].into_iter().collect();
+        assert_eq!(names, want);
+        for (name, bytes) in texts {
+            assert_eq!(kept_bytes[name], bytes);
+        }
+        let again = dir.join("again");
+        pack(&from, &read, &again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_unpack_leaves_nothing_behind() {
+        let dir = temp("part");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("kept");
+        let files: [(&str, &[u8]); 3] = [("a", b"one"), ("a/b", b"two"), ("p.kicad_pro", b"{}\n")];
+        let mut text = format!("{{\"format\":\"{FORMAT}\"}}\n");
+        for (path, bytes) in files {
+            let line = json!({ "path": path, "fingerprint": fingerprint(bytes), "text": std::str::from_utf8(bytes).unwrap() });
+            text.push_str(&serde_json::to_string(&line).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(&kept, text).unwrap();
+        let out = dir.join("out");
+        let e = unpack(&kept, &out).unwrap_err();
+        assert!(e.contains("nothing was written"), "{e}");
+        assert!(!out.exists());
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from("kept")]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
