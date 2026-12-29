@@ -582,7 +582,7 @@ pub(super) fn first_board(project: &Project) -> Option<&coppercraft_model::pcb::
 /// The first board with an outline in 3D, else the first sheet with anything on it.
 fn picture(project: &Project) -> Option<RgbaImage> {
     if let Some(board) = first_board(project) {
-        let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(project));
+        let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::for_display(project));
         // Drawn twice as large and scaled down, which smooths the edges.
         let canvas = coppercraft_3d::cutout(&scene, "iso", WIDTH as usize * 2, HEIGHT as usize * 2).ok()?;
         return trimmed(&RgbaImage::from_raw(canvas.w as u32, canvas.h as u32, canvas.rgba)?);

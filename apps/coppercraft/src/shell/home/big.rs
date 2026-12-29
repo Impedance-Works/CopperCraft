@@ -32,7 +32,7 @@ impl Rows {
     fn open(at: &Path, shot: &Shot, of: Option<SystemTime>) -> Rows {
         let of = of.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
         // The first number goes up when the studio changes: half a picture is of no use then.
-        let head: Vec<u8> = [1, shot.width as u128, shot.height as u128, u128::from(shot.rays), of].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let head: Vec<u8> = [2, shot.width as u128, shot.height as u128, u128::from(shot.rays), of].iter().flat_map(|n| n.to_le_bytes()).collect();
         let mut data = std::fs::read(at).ok().and_then(|d| d.strip_prefix(&head[..]).map(<[u8]>::to_vec)).unwrap_or_default();
         data.truncate(data.len().min(shot.width * shot.height * 4) / (shot.width * 4) * (shot.width * 4));
         let file = || {
@@ -75,7 +75,7 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>,
         let studio = {
             let project = coppercraft_model::file::open(path).ok()?;
             let board = first_board(&project)?;
-            Studio::new(&coppercraft_3d::build(board, &coppercraft_models::StepModels::new(&project)), board)?
+            Studio::new(&coppercraft_3d::build(board, &coppercraft_models::StepModels::for_display(&project)), board)?
         };
         let to = stage_file(dir, path);
         let shot = |width: usize, rays| Shot { width, height: width * Shot::STAGE.height / Shot::STAGE.width, rays, ..Shot::STAGE };
@@ -91,7 +91,8 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>,
             }
             shots.push(Shot::CARD);
         }
-        let work = |s: &Shot| (s.width * s.height) as f32 * s.rays as f32;
+        // A ray of the card, which is all board, takes about twice as long.
+        let work = |s: &Shot| (s.width * s.height) as f32 * s.rays as f32 * if s.clear { 2.0 } else { 1.0 };
         let all = shots.iter().chain([&sharp]).map(work).sum::<f32>();
         let mut before = 0.0;
         for shot in &shots {

@@ -31,6 +31,12 @@ pub fn simplify(m: &Mesh, budget: usize) -> Mesh {
     cluster(m, lo, cell)
 }
 
+/// `m` without the detail finer than `cell`.
+pub fn thin(m: &Mesh, cell: f64) -> Mesh {
+    let lo = m.positions.iter().fold(Vec3::new(f64::MAX, f64::MAX, f64::MAX), |l, p| Vec3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)));
+    cluster(m, lo, cell)
+}
+
 /// Normals in one of 26 directions: the cube's faces, edges and corners.
 fn bucket(n: Vec3) -> u8 {
     let q = |v: f64| if v > 0.38 { 2u8 } else if v < -0.38 { 0 } else { 1 };
@@ -103,6 +109,16 @@ mod tests {
         let max_x = s.positions.iter().map(|p| p.x).fold(f64::MIN, f64::max);
         assert!(max_x > 9.0, "{max_x}");
         assert!(s.triangles.iter().flatten().all(|&k| (k as usize) < s.positions.len()));
+    }
+
+    #[test]
+    fn thinning_drops_only_what_is_finer_than_the_cell() {
+        let m = plate(200);
+        assert_eq!(thin(&m, 0.01).triangles.len(), m.triangles.len());
+        let s = thin(&m, 0.2);
+        assert!(s.triangles.len() < m.triangles.len() / 8, "{}", s.triangles.len());
+        let (lo, hi) = s.positions.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+        assert!(lo < 0.2 && hi > 9.8, "{lo} {hi}");
     }
 
     #[test]

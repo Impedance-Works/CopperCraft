@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let project = if script.ends_with(".ccprj") { coppercraft_model::file::open(Path::new(script))? } else { made_by(script, dir, name)? };
     let start = Instant::now();
     let board = project.boards.first().ok_or("the script makes no board")?;
-    let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(&project));
+    let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::for_display(&project));
     println!("scene {:.1} s", start.elapsed().as_secs_f32());
     if args.get(3).is_some_and(|a| a == "count") {
         count(&scene);

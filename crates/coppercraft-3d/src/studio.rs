@@ -7,6 +7,8 @@ mod tree;
 use crate::{Board3d, Material, What};
 use coppercraft_model::pcb;
 use rayon::prelude::*;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tree::{Tree, Tri, V};
 
@@ -435,8 +437,8 @@ impl Studio {
         let place = &Place::new(b);
         let mask_colour = b.pieces.iter().find(|p| p.what == What::Board(Material::Mask)).map_or(V(0.005, 0.10, 0.04), |p| mask(p.color));
         let surfaces: Vec<Surface> = b.pieces.iter().map(|p| surface(p, mask_colour)).collect();
-        let tris = b.pieces.par_iter().enumerate().flat_map_iter(|(made_of, p)| {
-            let mesh = p.mesh.clone();
+        let meshes = meshes(b, place.scale);
+        let tris = b.pieces.par_iter().zip(meshes).enumerate().flat_map_iter(|(made_of, (p, mesh))| {
             let xf = p.xf;
             let at = move |k: u32, m: &crate::Mesh| {
                 let v = m.positions[k as usize];
@@ -749,6 +751,28 @@ fn film(c: V) -> V {
     let grey = c.light();
     let c = V(grey, grey, grey) + (c - V(grey, grey, grey)) * 1.12;
     mix(c, V(1.196_879, -0.098_020_9, -0.099_029_7), V(-0.052_896_9, 1.151_903_1, -0.098_961_2), V(-0.052_971_6, -0.098_043_5, 1.151_073_7)).map(|v| v.clamp(0.0, 1.0))
+}
+
+/// Above this many triangles the parts lose the detail no picture shows.
+const MANY: usize = 1_500_000;
+/// Half a pixel of the largest picture, in studio space, and what does for the parts below the board.
+const FINE: f64 = 0.02;
+const COARSE: f64 = 0.15;
+
+/// The mesh of each piece, equal parts sharing theirs.
+fn meshes(b: &Board3d, scale: f64) -> Vec<Arc<crate::Mesh>> {
+    if b.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>() <= MANY {
+        return b.pieces.iter().map(|p| p.mesh.clone()).collect();
+    }
+    let which = |p: &crate::Piece| match p.what {
+        What::Body(i) => Some((Arc::as_ptr(&p.mesh) as usize, b.bodies[i].bottom)),
+        What::Board(_) => None,
+    };
+    let each: HashMap<_, _> = b.pieces.iter().filter_map(|p| Some((which(p)?, &p.mesh))).collect();
+    let thin: HashMap<_, _> = each.into_par_iter().map(|(k, m)| {
+        (k, Arc::new(crate::simplify::thin(m, if k.1 { COARSE } else { FINE } / scale)))
+    }).collect();
+    b.pieces.iter().map(|p| which(p).map_or_else(|| p.mesh.clone(), |k| thin[&k].clone())).collect()
 }
 
 /// The part light should run out from: the biggest chip, else the biggest part, else none.
