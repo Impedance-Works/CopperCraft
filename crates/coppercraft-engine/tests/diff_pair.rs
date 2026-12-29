@@ -527,7 +527,7 @@ fn a_steered_pair_blocked_by_an_immovable_pad_refuses_and_lays_no_copper() {
 fn a_steered_pair_goes_around_an_immovable_pad_with_rule_gap_and_clearance() {
     let mut s = session();
     part(&mut s, "W1", p(15.0, 10.0), (1.0, 4.0), &[("1", p(0.0, 0.0), "GND")]);
-    let pad_at = |s: &Session| s.project.boards[0].components.iter().find(|c| c.designator == "W1").and_then(|c| c.footprint.items.iter().find_map(|i| if let Kind::Pad(pad) = &i.kind { Some(pad.at) } else { None })).unwrap();
+    let pad_at = |s: &Session| s.project.boards[0].components.iter().find(|c| c.designator == "W1").and_then(|c| c.footprint.items.iter().find_map(|i| if let Kind::Pad(pad) = &i.kind { Some(coppercraft_shapes::Place::of(c).p(pad.at)) } else { None })).unwrap();
     let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to_points": ["U1"], "mode": "shove"})).unwrap();
     assert_eq!((&r["reached"], &r["finished"]), (&json!(true), &json!(true)), "{r}");
     assert_eq!(r["gap"], mm(0.15), "{r}");
