@@ -238,7 +238,8 @@ fn net_classes_added_renamed_deleted_and_filled() {
     });
     assert_eq!(o.unwritten(), "");
     assert!(o.pro.0.iter().any(|l| l == "\"name\": \"Power\",") && o.pro.1.iter().all(|l| l == "\"netclass_patterns\": []"), "{:?}", o.pro);
-    assert!(!o.dru.0.iter().any(|l| l.contains('#') && !l.contains("rule")), "{:?}", o.dru);
+    // The comment in the rule goes with it, and no other.
+    assert!(!o.dru.0.iter().any(|l| l.contains('#') && l != "# like this"), "{:?}", o.dru);
 
     let o = save(&|b| {
         let net = of(b, "A");
@@ -580,4 +581,86 @@ fn a_class_renamed_with_other_nets() {
 fn a_name_for_a_printed_layer_is_named() {
     let o = save(&|b| b.stack.layers.iter_mut().find(|l| l.layer == Some(Layer::TopOverlay)).expect("a top overlay").name = "Legend".into());
     assert!(o.unwritten().contains("layer Legend: the KiCad file has another name"), "{}", o.unwritten());
+}
+
+/// A rule as CopperCraft's export writes it, with a hole clearance beside its clearance, can be raised.
+#[test]
+fn a_clearance_that_was_exported_can_be_raised() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    above(c.board(), RuleKind::Clearance, "keepoff", ["InNet('GND')", "All"], &[("GAP", "0.6mm"), ("GENERICCLEARANCE", "0.6mm")]);
+    let ours = c.dir.join("ours");
+    std::fs::create_dir_all(&ours).unwrap();
+    coppercraft_kicad::write_project(&c.p, &ours, "small").unwrap();
+    let text = |dir: &std::path::Path| std::fs::read_to_string(dir.join("small.kicad_dru")).unwrap();
+    let said = |v: &str| [format!("(constraint clearance (min {v}mm))"), format!("(constraint hole_clearance (min {v}mm))")];
+    assert!(said("0.6").iter().all(|w| text(&ours).contains(w)), "{}", text(&ours));
+    // The export is in KiCad 9's form; the board here is as KiCad 10 saves it.
+    let exported = [std::fs::read_to_string(ours.join("small.kicad_pro")).unwrap(), text(&ours)];
+    std::fs::remove_dir_all(&c.dir).unwrap();
+    let mut c = case([Some(&exported[0]), Some(&exported[1]), Some(&four())]);
+    rule(c.board(), "keepoff").set_gap("0.9mm");
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten.iter().map(|u| &u.what).collect::<Vec<_>>());
+    assert!(said("0.9").iter().all(|w| text(&to).contains(w)), "{}", text(&to));
+    let mut again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
+    assert_eq!(rule(&mut again.boards[0], "keepoff").get("GAP").map(str::to_string), rule(c.board(), "keepoff").get("GAP").map(str::to_string));
+    accepted(&to);
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
+/// A via close to the ground pour, in a rule area called HV.
+fn hv() -> String {
+    let via = format!("\t(via\n\t\t(at 117.5 107)\n\t\t(size 0.6)\n\t\t(drill 0.3)\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\t\t(net \"GND\")\n\t\t(uuid \"{}\")\n\t)\n", small::uid(901));
+    let area = format!("\t(zone\n\t\t(net \"\")\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"HV\")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0)\n\t\t)\n\t\t(min_thickness 0.25)\n\t\t(keepout\n\t\t\t(tracks allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints allowed)\n\t\t)\n\t\t(fill\n\t\t\t(thermal_gap 0.5)\n\t\t\t(thermal_bridge_width 0.5)\n\t\t)\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 99 99) (xy 131 99) (xy 131 121) (xy 99 121)\n\t\t\t)\n\t\t)\n\t)\n", small::uid(902));
+    let t = four();
+    format!("{}{via}{area})\n", t.trim_end().strip_suffix(')').unwrap())
+}
+
+/// The board with a track on an inner layer.
+fn inner() -> String {
+    let track = format!("\t(segment\n\t\t(start 105 110)\n\t\t(end 107 110)\n\t\t(width 0.25)\n\t\t(layer \"In1.Cu\")\n\t\t(net \"/A\")\n\t\t(uuid \"{}\")\n\t)\n", small::uid(910));
+    let t = four();
+    format!("{}{track})\n", t.trim_end().strip_suffix(')').unwrap())
+}
+
+/// How often KiCad finds each of the `rules` broken, before the save of `edit` and after it.
+fn broken(cli: &std::path::Path, texts: Texts, rules: &[&str], edit: &dyn Fn(&mut Board)) -> [Vec<usize>; 2] {
+    let mut c = case(texts);
+    edit(c.board());
+    let to = c.dir.join("out");
+    save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    let found = |dir: &std::path::Path| {
+        let report = c.dir.join("drc.json");
+        let _ = std::fs::remove_file(&report);
+        run(cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), dir.join("small.kicad_pcb").to_str().unwrap()]);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        rules.iter().map(|r| v["violations"].as_array().unwrap().iter().filter(|x| x["description"].as_str().is_some_and(|d| d.contains(r))).count()).collect()
+    };
+    let out = [found(c.from.parent().unwrap()), found(&to)];
+    std::fs::remove_dir_all(&c.dir).unwrap();
+    out
+}
+
+#[test]
+fn kicad_checks_as_much_after_a_save() {
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("save_rules: violations before and after", "kicad-cli");
+        return;
+    };
+    let same = |texts: Texts, rules: &[&str], edit: &dyn Fn(&mut Board)| {
+        let [before, after] = broken(&cli, texts, rules, edit);
+        assert!(before.iter().all(|n| *n > 0), "KiCad does not check {rules:?}: {before:?}");
+        assert!(after.iter().zip(&before).all(|(a, b)| a >= b), "{rules:?}: {before:?} before, {after:?} after");
+    };
+    // A class name that a condition cannot hold.
+    let far = DRU.replace("min 0.35mm", "min 3mm");
+    same([Some(PRO), Some(&far), Some(&four())], &["'apart'"], &|b| renamed(b, "H'${V}"));
+    same([Some(PRO), Some(&far), Some(&four())], &["'apart'"], &|b| renamed(b, "H'V"));
+    // A new rule, under one that is not read.
+    let area = "(version 1)\n(rule \"hv area\"\n\t(condition \"A.insideArea('HV')\")\n\t(constraint clearance (min 3mm)))\n";
+    same([Some(PRO), Some(area), Some(&hv())], &["'hv area'"], &|b| above(b, RuleKind::Clearance, "vias", ["IsVia", "All"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")]));
+    // Inner layers that are numbered anew.
+    let wide = "(version 1)\n(rule \"inner\" (layer \"In1.Cu\") (constraint track_width (min 1mm)))\n(rule \"spare\" (condition \"A.Layer == 'In1.Cu'\") (constraint length (max 0.1mm)))\n";
+    same([Some(PRO), Some(wide), Some(&inner())], &["'inner'"], &on_top);
 }

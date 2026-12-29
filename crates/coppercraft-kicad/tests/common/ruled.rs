@@ -62,7 +62,8 @@ pub const PRO: &str = r#"{
 pub const DRU: &str = r#"(version 1)
 # the supply is wide
 
-(rule "wide" # like this
+(rule "wide"
+ # like this
 	(condition "A.hasNetclass('Power')")
 	(constraint track_width (min 0.3mm) (opt 0.6mm)))
 
