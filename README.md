@@ -116,13 +116,13 @@ cargo build --release
 
 A script is a list of commands such as `{"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}}`. `coppercraft-cli commands --json` lists all of them, each with an example.
 
-To design with an agent, add the MCP server to Claude Code and describe the board you want. It comes with the app. On Linux:
+To design with an agent, add the MCP server, which comes with the app, and describe the board you want. This finds Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI and opencode on your computer, shows what it will change and asks first:
 
 ```sh
-claude mcp add coppercraft -s project -- coppercraft-cli mcp
+coppercraft-cli mcp setup
 ```
 
-On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to.
+On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to. For another tool, `mcp setup --print` shows the settings to copy.
 
 The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
 
