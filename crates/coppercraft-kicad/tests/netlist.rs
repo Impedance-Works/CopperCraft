@@ -674,6 +674,37 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
             },
         )
     };
+    // A sheet used twice, whose two connectors a harness joins: each channel has its own nets.
+    let channels = || {
+        let mut top = Draw::new(1, "A");
+        let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(110.0)), size: pt(mm(30.0), mm(20.0)), name: "Repeat(B,1,2)".into(), file: "B.SchDoc".into(), ..Default::default() };
+        top.add(item(1, Kind::SheetSymbol(symbol)));
+        let mut b = harness(false).sheets.swap_remove(0);
+        (b.name, b.file) = ("B".into(), "B.SchDoc".into());
+        let mut p = project(vec![top]);
+        p.sheets.push(b);
+        p
+    };
+    // The same sheet under two symbols, on nets whose names are not one name with a channel ending.
+    let two_names = || {
+        let mut top = Draw::new(1, "A");
+        for (r, y, name) in [("R1", 100.0, "LEFT"), ("R2", 60.0, "RIGHT")] {
+            let entry = sch::SheetEntry { name: "SIG".into(), side: sch::Side::Left, offset: mm(10.0), io: PortIo::Bidirectional, ..Default::default() };
+            let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(y + 10.0)), size: pt(mm(30.0), mm(20.0)), name: format!("B{r}"), file: "B.SchDoc".into(), entries: vec![entry], ..Default::default() };
+            top.add(item(top.next(), Kind::SheetSymbol(symbol))).r(r, 100.0, y).wire(&[(105.08, y), (150.0, y)]).label(120.0, y, name);
+        }
+        let mut b = harness(false).sheets.swap_remove(0);
+        (b.name, b.file) = ("B".into(), "B.SchDoc".into());
+        let mut port = Draw(Sheet::default());
+        port.port(60.0, 95.0, "SIG").wire(&[(70.0, 95.0), (100.0, 95.0)]);
+        for (n, mut i) in port.0.items.into_iter().enumerate() {
+            i.id = Id(100 + n as u64);
+            b.items.push(i);
+        }
+        let mut p = project(vec![top]);
+        p.sheets.push(b);
+        p
+    };
     let powers = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
     // SIG names one net by a port and another by a label.
     let same = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); d.pair("R3", "R4", 60.0).label(120.0, 60.0, "SIG"); }, &|d| { d.r("R9", 100.0, 100.0); });
@@ -704,9 +735,11 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
     let wired = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Passive).wire(&[(94.92, 60.0), (80.0, 60.0)]).power(80.0, 60.0, "VCC"); }, &|_| {});
     let hidden_label = || two(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Power).hidden("R4", 100.0, 40.0, "VCC", sch::PinType::Power); }, &|_| {});
     vec![
-        ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
+        ("harness", harness(false), vec![]),
         ("harness-labelled", harness(true), vec![]),
-        ("harness-signals", signals(), vec!["signal harness", "R3.1 to R1.2", "R4.1 to R2.2"]),
+        ("harness-signals", signals(), vec![]),
+        ("harness-channels", channels(), vec![]),
+        ("harness-two-names", two_names(), vec![]),
         // Power ports that stay on their sheets are written as net labels, which do too.
         ("strict", scoped(powers(), "Strict Hierarchical"), vec![]),
         ("not-strict", scoped(powers(), "Hierarchical"), vec![]),

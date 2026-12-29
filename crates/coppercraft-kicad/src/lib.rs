@@ -14,6 +14,7 @@ pub mod sexpr;
 mod dru;
 mod exact;
 mod fields;
+mod harness;
 mod labels;
 pub use labels::kicad_names;
 mod layers;
@@ -172,13 +173,17 @@ struct Sheets<'a> {
     fields: HashMap<String, Vec<(String, String)>>,
     /// KiCad's name for each net it calls something else.
     names: HashMap<String, String>,
+    /// The nets a harness joins here that KiCad still has in pieces.
+    apart: Vec<String>,
 }
 
 impl<'a> Sheets<'a> {
     fn draw(project: &'a Project, name: &str, nick: &str, fp_names: &HashMap<String, String>, fp_parts: &HashMap<(String, String), String>) -> Sheets<'a> {
         let plan = sch::plan(project, name);
         let nets = coppercraft_connect::netlist_of(&plan.design);
-        let entangled = labels::entangled(&plan.design, &nets);
+        let bridges = harness::bridges(&plan.design, &nets, project);
+        let mut entangled = labels::entangled(&plan.design, &nets);
+        entangled.extend(bridges.nets.iter().map(|n| (n.clone(), true)));
         let plain = labels::plain_names(&plan.design, &entangled);
         let mut names = labels::kicad_names(&plan.design, &nets);
         let mut symlib = symbols::SymLib::default();
@@ -201,6 +206,7 @@ impl<'a> Sheets<'a> {
             fields: &mut fields,
             entangled: &entangled,
             plain: &plain,
+            bridges: &bridges,
         };
         if plan.root_sheet.is_none() {
             files.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
@@ -208,11 +214,13 @@ impl<'a> Sheets<'a> {
         for si in 0..project.sheets.len() {
             files.push((plan.sheets[si].file.clone(), sch::render_sheet(&mut ctx, si).text));
         }
+        let mut apart = vec![];
         if !nets.nets.is_empty() && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
             labels::as_written(&mut names, &nets, &written);
+            apart = harness::left_apart(&bridges, &nets, &written, &names);
         }
         respelled(&mut names, project, &nets);
-        Sheets { plan, files, symlib, paths, refs, fields, names }
+        Sheets { plan, files, symlib, paths, refs, fields, names, apart }
     }
 }
 
@@ -268,7 +276,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
+    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names, apart } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -277,7 +285,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
-    files.warnings.extend(netdiff::warnings(project, &kicad_names));
+    files.warnings.extend(netdiff::warnings(project, &kicad_names, &apart));
     files.warnings.extend(pictures_left_out(project));
     files.warnings.extend(models.missing(project));
 

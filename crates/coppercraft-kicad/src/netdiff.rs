@@ -3,6 +3,7 @@
 
 use coppercraft_connect::channels::{Design, expand};
 use coppercraft_connect::{NetScope, Netlist, PinRef, hierarchical, net_scope, netlist_of};
+use crate::harness::pin_nets;
 use coppercraft_model::Project;
 use coppercraft_model::sch::{Kind, PinType, PortIo, Sheet};
 use std::borrow::Cow;
@@ -15,16 +16,12 @@ fn edited(d: &Design, edit: impl Fn(&mut Sheet)) -> Netlist {
     netlist_of(&Design { project: Cow::Owned(p), instances: d.instances.clone(), issues: vec![], repeats: d.repeats.clone(), drawn: d.drawn.clone() })
 }
 
-fn pin_nets(nl: &Netlist) -> HashMap<&PinRef, &str> {
-    nl.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, n.name.as_str()))).collect()
-}
-
 fn pin_name(p: &PinRef) -> String {
     format!("{}.{}", p.designator, p.pin)
 }
 
 /// One warning per kind of difference, naming the nets, pins and sheets.
-pub fn warnings(project: &Project, names: &HashMap<String, String>) -> Vec<String> {
+pub fn warnings(project: &Project, names: &HashMap<String, String>, apart: &[String]) -> Vec<String> {
     let kicad = |n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
     let has = |f: &dyn Fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
     // A hidden pin that connects to a net other than its own name (Altium's Connect To).
@@ -39,27 +36,7 @@ pub fn warnings(project: &Project, names: &HashMap<String, String>) -> Vec<Strin
         }
     };
 
-    if has(&|k| matches!(k, Kind::HarnessConnector(_) | Kind::SignalHarness { .. })) {
-        let without = edited(&design, |s| {
-            for i in &mut s.items {
-                match &mut i.kind {
-                    Kind::HarnessConnector(c) => c.entries.clear(),
-                    Kind::SignalHarness { points, name } => (*points, *name) = Default::default(),
-                    _ => {}
-                }
-            }
-        });
-        let left = pin_nets(&without);
-        // A pin of each part a net falls into.
-        let split = ours.nets.iter().filter_map(|n| {
-            let mut parts: BTreeMap<Result<&str, &PinRef>, &PinRef> = BTreeMap::new();
-            for p in &n.pins {
-                parts.entry(left.get(p).copied().ok_or(p)).or_insert(p);
-            }
-            (parts.len() > 1).then(|| format!("{} ({})", kicad(&n.name), parts.into_values().map(pin_name).collect::<Vec<_>>().join(" to ")))
-        });
-        say(split.collect(), "joined only by a signal harness, which KiCad does not have, so it leaves them apart; put the same global label on each end in KiCad");
-    }
+    say(apart.to_vec(), "joined only by a signal harness, which KiCad does not have, and no label could join them; put the same global label on each end in KiCad");
 
     let (powers, joined) = same_names(&design, &ours, &kicad);
     say(powers, "power names (hidden power pins) kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");

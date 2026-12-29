@@ -2,6 +2,7 @@
 
 use crate::sexpr::{Node, node};
 use crate::fields::{Field, TEXT_MM, field};
+use crate::harness::Bridges;
 use crate::labels::{self, Written};
 use crate::symbols::{SymLib, justify_str, power_points_down, shape_nodes, text_node};
 use crate::util::*;
@@ -363,6 +364,8 @@ pub struct Ctx<'a> {
     pub entangled: &'a HashMap<String, bool>,
     /// Names whose labels are all plain ([`labels::plain_names`]).
     pub plain: &'a HashSet<String>,
+    /// What joins in KiCad the nets only a signal harness joins.
+    pub bridges: &'a Bridges,
 }
 
 /// The symbol's mirror and rotation as KiCad writes them. See the calibration test.
@@ -592,7 +595,7 @@ pub(crate) fn pin_side(s: Side) -> (f64, &'static str) {
 }
 
 /// One sheet symbol. `pages` is the page it opens at each path of its own sheet.
-pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &str, ss: &SheetSymbol, pages: &[(&str, u32)]) -> Node {
+pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, (name, file): (&str, &str), ss: &SheetSymbol, pages: &[(&str, u32)], fields: &[(String, String)]) -> Node {
     let (x, y) = pg.p(ss.at);
     let (w, h) = (mm(ss.size.x), mm(ss.size.y));
     let mut inst = node("project").str(project);
@@ -611,6 +614,9 @@ pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str
         .child(node("uuid").str(&uuid(seed)))
         .child(prop("Sheetname", &crate::labels::escaped(name), x, y - 0.7, false))
         .child(prop("Sheetfile", file, x, y + h + 0.7, false));
+    for (name, value) in fields {
+        n = n.child(prop(name, value, x, y + h + 2.5, true));
+    }
     for e in &ss.entries {
         let (ex, ey) = pg.p(entry_point(ss, e));
         let (ang, just) = pin_side(e.side);
@@ -675,7 +681,7 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
         // Each use of this sheet opens a copy of the child of its own.
         let page = |u: &Use| copies(d, u.compiled, id).get(m).and_then(|c| c.2).map_or(0, |c| plan.page[c]);
         let pages: Vec<(&str, u32)> = w.uses.iter().map(|u| (u.path.as_str(), page(u))).collect();
-        out.push(sheet_symbol_node(ctx.name, &w.pg, &seed, &name, &file, &placed, &pages));
+        out.push(sheet_symbol_node(ctx.name, &w.pg, &seed, (&name, &file), &placed, &pages, ctx.bridges.fields.get(&(w.si, id, m)).map_or(&[], Vec::as_slice)));
         let Some(r) = repeat else { continue };
         for (e, pin) in ss.entries.iter().zip(&placed.entries) {
             let q = entry_point(&placed, pin);
@@ -755,7 +761,7 @@ pub fn render_root(ctx: &mut Ctx) -> Rendered {
         let sh = &ctx.project.sheets[ci];
         let nm = if sh.name.is_empty() { format!("sheet{}", ci + 1) } else { sh.name.clone() };
         let symbol = SheetSymbol { at, size: Point { x: cw, y: ch }, ..Default::default() };
-        body = body.child(sheet_symbol_node(ctx.name, &pg, &format!("syn/{ci}"), &nm, &plan.sheets[ci].file, &symbol, &[(&root_path, plan.page[ci])]));
+        body = body.child(sheet_symbol_node(ctx.name, &pg, &format!("syn/{ci}"), (&nm, &plan.sheets[ci].file), &symbol, &[(&root_path, plan.page[ci])], &[]));
     }
     let node_ = finish(body, &[], ctx.symlib, ctx.nick, header(&plan.root_uuid, &pg));
     Rendered { text: node_.to_text() }
@@ -930,7 +936,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             // of the design (see below).
             Kind::CompileMask { a, b } => body = body.children(shape_nodes(&Shape::Rect { a: *a, b: *b, width: 0, filled: false }, &pt, Some(&seed))),
             Kind::Blanket(_) | Kind::Image(_) => {}
-            // KiCad has no signal harness; the entries' wires and labels already carry the nets.
+            // KiCad has no signal harness: global labels at the entries join its nets (below).
             Kind::HarnessConnector(_) | Kind::SignalHarness { .. } => {}
         }
     }
@@ -944,6 +950,9 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             used.push(sym);
             body = body.child(n);
         }
+    }
+    for (k, (q, angle, text)) in ctx.bridges.labels.get(&si).into_iter().flatten().enumerate() {
+        body = body.child(label_node(false, text, pt(exact.snap(*q)), *angle, &format!("sch/{si}/bridge/{k}")));
     }
     for p in junctions_needed(sheet) {
         body = body.child(junction_node(pt(exact.snap(p)), &format!("sch/{si}/junction/{},{}", p.x, p.y)));
