@@ -393,6 +393,288 @@ impl fmt::Display for NativeDrcCounts {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OutlineCause {
+    Open,
+    SelfIntersect,
+    Multiple,
+    Missing,
+    Suspicious,
+    Degenerate,
+    Other,
+}
+
+impl OutlineCause {
+    fn of(description: &str) -> Self {
+        let d = description.to_ascii_lowercase();
+        if d.contains("self-intersect") || d.contains("self intersect") {
+            Self::SelfIntersect
+        } else if d.contains("multiple") && d.contains("outline") {
+            Self::Multiple
+        } else if d.contains("suspicious") {
+            Self::Suspicious
+        } else if d.contains("very small") || d.contains("null") || d.contains("degenerate") || d.contains("collapsed") || d.contains("too short") {
+            Self::Degenerate
+        } else if d.contains("not a closed") || d.contains("not closed") || d.contains("unclosed") || d.contains("open") || d.contains("discontinu") || d.contains("disconnect") || d.contains("endpoint") {
+            Self::Open
+        } else if d.contains("no edges") || d.contains("missing") || d.contains("no outline") {
+            Self::Missing
+        } else {
+            Self::Other
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OutlinePrimitive {
+    Line,
+    Arc,
+    Circle,
+    Rectangle,
+    Polygon,
+    Other,
+}
+
+impl OutlinePrimitive {
+    fn of(description: &str) -> Self {
+        for word in description.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if word.eq_ignore_ascii_case("line") || word.eq_ignore_ascii_case("lines") || word.eq_ignore_ascii_case("segment") || word.eq_ignore_ascii_case("segments") || word.eq_ignore_ascii_case("track") || word.eq_ignore_ascii_case("tracks") {
+                return Self::Line;
+            }
+            if word.eq_ignore_ascii_case("arc") || word.eq_ignore_ascii_case("arcs") {
+                return Self::Arc;
+            }
+            if word.eq_ignore_ascii_case("circle") || word.eq_ignore_ascii_case("circles") {
+                return Self::Circle;
+            }
+            if word.eq_ignore_ascii_case("rect") || word.eq_ignore_ascii_case("rectangle") || word.eq_ignore_ascii_case("rectangles") {
+                return Self::Rectangle;
+            }
+            if word.eq_ignore_ascii_case("poly") || word.eq_ignore_ascii_case("polygon") || word.eq_ignore_ascii_case("polygons") {
+                return Self::Polygon;
+            }
+        }
+        Self::Other
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OutlineGapBin {
+    Exact,
+    UpTo100nm,
+    UpTo1um,
+    UpTo10um,
+    UpTo100um,
+    UpTo1mm,
+    Over1mm,
+}
+
+impl OutlineGapBin {
+    fn of_mm(distance: f64) -> Self {
+        if distance == 0.0 {
+            Self::Exact
+        } else if distance <= 0.0001 {
+            Self::UpTo100nm
+        } else if distance <= 0.001 {
+            Self::UpTo1um
+        } else if distance <= 0.01 {
+            Self::UpTo10um
+        } else if distance <= 0.1 {
+            Self::UpTo100um
+        } else if distance <= 1.0 {
+            Self::UpTo1mm
+        } else {
+            Self::Over1mm
+        }
+    }
+}
+
+fn report_scale_mm(report: &Value) -> f64 {
+    let unit = report.get("coordinator").and_then(|c| c.get("units")).and_then(Value::as_str).unwrap_or("mm").to_ascii_lowercase();
+    match unit.as_str() {
+        "mm" => 1.0,
+        "um" | "µm" | "micron" | "microns" => 0.001,
+        "nm" => 0.000001,
+        "cm" => 10.0,
+        "m" => 1000.0,
+        "in" | "inch" | "inches" => 25.4,
+        "mil" | "mils" => 0.0254,
+        _ => 1.0,
+    }
+}
+
+fn report_point(v: &Value) -> Option<(f64, f64)> {
+    let p = v.get("pos").unwrap_or(v);
+    Some((p.get("x")?.as_f64()?, p.get("y")?.as_f64()?))
+}
+
+fn count_of<K: Ord>(map: &BTreeMap<K, usize>, key: K) -> usize {
+    map.get(&key).copied().unwrap_or(0)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct InvalidOutlineDiagnostic {
+    faults: usize,
+    causes: BTreeMap<OutlineCause, usize>,
+    primitives: BTreeMap<OutlinePrimitive, usize>,
+    gaps: BTreeMap<OutlineGapBin, usize>,
+    unpaired_endpoints: usize,
+}
+
+impl InvalidOutlineDiagnostic {
+    fn from_report(report: &Value) -> Self {
+        let mut out = Self::default();
+        let scale = report_scale_mm(report);
+        let mut endpoints = Vec::new();
+        let violations = report.get("violations").and_then(Value::as_array);
+        for v in violations.into_iter().flatten().filter(|v| v["type"].as_str() == Some("invalid_outline")) {
+            out.faults += 1;
+            let text = v.get("description").or_else(|| v.get("message")).and_then(Value::as_str).unwrap_or("");
+            let cause = OutlineCause::of(text);
+            *out.causes.entry(cause).or_default() += 1;
+            let items = v.get("items").and_then(Value::as_array);
+            let mut counted = false;
+            for item in items.into_iter().flatten() {
+                counted = true;
+                let description = item.get("description").and_then(Value::as_str).unwrap_or("");
+                *out.primitives.entry(OutlinePrimitive::of(description)).or_default() += 1;
+            }
+            if !counted {
+                *out.primitives.entry(OutlinePrimitive::of(text)).or_default() += 1;
+            }
+            if cause == OutlineCause::Open {
+                let mut points: Vec<(f64, f64)> = items.into_iter().flatten().filter_map(report_point).collect();
+                if points.is_empty() {
+                    points.extend(report_point(v));
+                }
+                endpoints.extend(points.into_iter().map(|(x, y)| (x * scale, y * scale)));
+            }
+        }
+        out.add_gaps(endpoints);
+        out
+    }
+
+    fn add_gaps(&mut self, mut points: Vec<(f64, f64)>) {
+        while points.len() >= 2 {
+            let mut pair = (0, 1);
+            let mut best = f64::INFINITY;
+            for i in 0..points.len() {
+                for j in (i + 1)..points.len() {
+                    let (dx, dy) = (points[i].0 - points[j].0, points[i].1 - points[j].1);
+                    let d = dx * dx + dy * dy;
+                    if d < best {
+                        best = d;
+                        pair = (i, j);
+                    }
+                }
+            }
+            *self.gaps.entry(OutlineGapBin::of_mm(best.sqrt())).or_default() += 1;
+            points.remove(pair.1);
+            points.remove(pair.0);
+        }
+        self.unpaired_endpoints += points.len();
+    }
+}
+
+impl fmt::Display for InvalidOutlineDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "outline faults {faults} (open {open}, self-intersect {si}, multiple {multiple}, missing {missing}, suspicious {suspicious}, degenerate {degenerate}, other {other}); involved primitives (line {line}, arc {arc}, circle {circle}, rectangle {rectangle}, polygon {polygon}, other {other_primitive}); endpoint gaps (exact {exact}, <=100nm {n100}, <=1um {u1}, <=10um {u10}, <=100um {u100}, <=1mm {mm1}, >1mm {over}, unpaired {unpaired})",
+            faults = self.faults,
+            open = count_of(&self.causes, OutlineCause::Open),
+            si = count_of(&self.causes, OutlineCause::SelfIntersect),
+            multiple = count_of(&self.causes, OutlineCause::Multiple),
+            missing = count_of(&self.causes, OutlineCause::Missing),
+            suspicious = count_of(&self.causes, OutlineCause::Suspicious),
+            degenerate = count_of(&self.causes, OutlineCause::Degenerate),
+            other = count_of(&self.causes, OutlineCause::Other),
+            line = count_of(&self.primitives, OutlinePrimitive::Line),
+            arc = count_of(&self.primitives, OutlinePrimitive::Arc),
+            circle = count_of(&self.primitives, OutlinePrimitive::Circle),
+            rectangle = count_of(&self.primitives, OutlinePrimitive::Rectangle),
+            polygon = count_of(&self.primitives, OutlinePrimitive::Polygon),
+            other_primitive = count_of(&self.primitives, OutlinePrimitive::Other),
+            exact = count_of(&self.gaps, OutlineGapBin::Exact),
+            n100 = count_of(&self.gaps, OutlineGapBin::UpTo100nm),
+            u1 = count_of(&self.gaps, OutlineGapBin::UpTo1um),
+            u10 = count_of(&self.gaps, OutlineGapBin::UpTo10um),
+            u100 = count_of(&self.gaps, OutlineGapBin::UpTo100um),
+            mm1 = count_of(&self.gaps, OutlineGapBin::UpTo1mm),
+            over = count_of(&self.gaps, OutlineGapBin::Over1mm),
+            unpaired = self.unpaired_endpoints
+        )
+    }
+}
+
+#[test]
+fn invalid_outline_diagnostic_classifies_synthetic_report() {
+    let report = json!({
+        "coordinator": {"board": "secret-board.kicad_pcb", "units": "mm", "resolution": 0.0001},
+        "violations": [
+            {
+                "type": "invalid_outline",
+                "description": "Board outline is malformed (not a closed shape)",
+                "items": [
+                    {"description": "Graphic line on Edge.Cuts", "pos": {"x": 0.0, "y": 0.0}},
+                    {"description": "Graphic arc on Edge.Cuts", "pos": {"x": 0.00003, "y": 0.0}}
+                ]
+            },
+            {
+                "type": "invalid_outline",
+                "description": "Board outline is malformed (self-intersecting)",
+                "items": [
+                    {"description": "Graphic line on Edge.Cuts", "pos": {"x": 12345.678, "y": 1.0}},
+                    {"description": "Graphic line on Edge.Cuts", "pos": {"x": 12345.679, "y": 1.0}}
+                ]
+            },
+            {
+                "type": "invalid_outline",
+                "description": "Board outline is malformed (multiple board outlines not supported)",
+                "items": [{"description": "Graphic circle on Edge.Cuts", "pos": {"x": 5.0, "y": 5.0}}]
+            },
+            {
+                "type": "invalid_outline",
+                "description": "Board outline is malformed (rectangle has null or very small size: 3 nm)",
+                "items": [{"description": "Graphic rectangle on Edge.Cuts", "pos": {"x": 6.0, "y": 6.0}}]
+            },
+            {"type": "clearance", "description": "Clearance violation", "items": []}
+        ]
+    });
+    let d = InvalidOutlineDiagnostic::from_report(&report);
+    assert_eq!(d.faults, 4);
+    assert_eq!(d.causes, BTreeMap::from([
+        (OutlineCause::Open, 1),
+        (OutlineCause::SelfIntersect, 1),
+        (OutlineCause::Multiple, 1),
+        (OutlineCause::Degenerate, 1),
+    ]));
+    assert_eq!(d.primitives, BTreeMap::from([
+        (OutlinePrimitive::Line, 3),
+        (OutlinePrimitive::Arc, 1),
+        (OutlinePrimitive::Circle, 1),
+        (OutlinePrimitive::Rectangle, 1),
+    ]));
+    assert_eq!(d.gaps, BTreeMap::from([(OutlineGapBin::UpTo100nm, 1)]));
+    assert_eq!(d.unpaired_endpoints, 0);
+    let text = d.to_string();
+    for hidden in ["secret-board", "12345.678", "Edge.Cuts", "Graphic", "not a closed shape"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+
+    let loose = json!({
+        "violations": [{
+            "type": "invalid_outline",
+            "description": "Board outline is malformed (not a closed shape)",
+            "items": [{"description": "Graphic line on Edge.Cuts", "pos": {"x": 1.0, "y": 1.0}}]
+        }]
+    });
+    let d = InvalidOutlineDiagnostic::from_report(&loose);
+    assert_eq!((d.faults, d.unpaired_endpoints), (1, 1));
+    assert!(d.gaps.is_empty());
+    assert_eq!(d.primitives.get(&OutlinePrimitive::Line), Some(&1));
+}
+
 fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let Some(PublicAltium { dir, cli, session: mut s, imported }) = open_public_altium(test, tag, relative) else { return };
     let count = |k: &str| imported[k].as_u64().unwrap_or(0);
@@ -524,11 +806,13 @@ fn public_altium_afc_netlist_v4_dune_matches_kicad() {
     let pours = repour_public_altium(&mut s);
     let ExportedKicad { board, root, warnings } = export_public_altium_kicad(&mut s, &dir);
     let net = compare_netlists(&s.project, &cli, &root, &dir.join("board.net"));
-    let native_drc = NativeDrcCounts::from_report(&kicad_drc_report(&cli, &board, &dir.join("drc.json")));
+    let report = kicad_drc_report(&cli, &board, &dir.join("drc.json"));
+    let native_drc = NativeDrcCounts::from_report(&report);
+    let outline_diagnostic = InvalidOutlineDiagnostic::from_report(&report);
     std::fs::remove_dir_all(&dir).ok();
 
     let summary = format!(
-        "public AFC netlist: sheets {sheets}, parts {parts}, nets {input_nets}; pours {}, stale {}, changed {}, repour warnings {}, shrunk {}; native DRC {native_drc}; {}; warnings {warnings}",
+        "public AFC netlist: sheets {sheets}, parts {parts}, nets {input_nets}; pours {}, stale {}, changed {}, repour warnings {}, shrunk {}; native DRC {native_drc}; {outline_diagnostic}; {}; warnings {warnings}",
         pours.pours, pours.stale, pours.changed, pours.warnings, pours.shrunk, net.detail()
     );
     eprintln!("{summary}");
