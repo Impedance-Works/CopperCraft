@@ -102,8 +102,10 @@ fn against_all(a: &str, b: &str) -> bool {
     (all(a) && classes(b)) || (all(b) && classes(a))
 }
 
-/// A scoped rule's value for a net class, when its scope names the class.
-fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> {
+/// A scoped rule's value for a net class, when its scope names the class. A clearance that holds
+/// the class apart from some things only is the custom rules' to say; where they cannot, the class
+/// takes it if it is more than `least`, so that KiCad asks no less than we do.
+fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str, names_of: &HashMap<String, String>, least: f64) -> Option<f64> {
     let clean = |s: &str| s.to_lowercase().replace(' ', "");
     let name = format!("('{}')", clean(class));
     let funcs: &[&str] = if kind == RuleKind::DiffPairsRouting { &["innetclass", "indifferentialpairclass"] } else { &["innetclass"] };
@@ -111,10 +113,14 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
         let s = clean(s);
         funcs.iter().any(|f| s.contains(&format!("{f}{name}")))
     };
-    coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter()
-        .filter(|r| names(r.scope1()) || names(r.scope2()))
-        .filter(|r| kind != RuleKind::Clearance || against_all(r.scope1(), r.scope2()))
-        .find_map(|r| r.length(key)).map(|l| mm(l.0))
+    let naming: Vec<&Rule> = coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter().filter(|r| names(r.scope1()) || names(r.scope2())).collect();
+    let value = |r: &&Rule| r.length(key).map(|l| mm(l.0));
+    if kind != RuleKind::Clearance {
+        return naming.iter().find_map(value);
+    }
+    let whole = naming.iter().filter(|r| against_all(r.scope1(), r.scope2())).find_map(value);
+    let lost = naming.iter().filter(|r| r.enabled() && !against_all(r.scope1(), r.scope2()) && !crate::dru::writes(r, b, names_of)).filter_map(value).reduce(f64::max);
+    lost.map_or(whole, |v| Some(v.max(whole.unwrap_or(least))))
 }
 
 /// KiCad's own limits, where a board says nothing of them.
@@ -162,10 +168,10 @@ pub fn project_json(project: &Project, bi: usize, filename: &str, names: &HashMa
     let mut patterns = vec![];
     if let Some(b) = b {
         for c in b.classes.iter().filter(|c| !matches!(c.name.as_str(), "Default" | "All Nets")) {
-            let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP").unwrap_or(d.clearance);
-            let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH").unwrap_or(d.track);
-            let pw = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "TOPLAYER_PREFWIDTH").unwrap_or(d.pair_width);
-            let pg = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "MOSTFREQGAP").unwrap_or(d.pair_gap);
+            let cl = class_rule(b, &c.name, RuleKind::Clearance, "GAP", names, d.clearance).unwrap_or(d.clearance);
+            let tw = class_rule(b, &c.name, RuleKind::Width, "PREFEREDWIDTH", names, 0.0).unwrap_or(d.track);
+            let pw = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "TOPLAYER_PREFWIDTH", names, 0.0).unwrap_or(d.pair_width);
+            let pg = class_rule(b, &c.name, RuleKind::DiffPairsRouting, "MOSTFREQGAP", names, 0.0).unwrap_or(d.pair_gap);
             classes.push(class(&c.name, &d, cl, tw, pw, pg));
             for n in &c.nets {
                 let pattern = names.get(n).cloned().unwrap_or_else(|| n.clone());

@@ -38,7 +38,8 @@ fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Re
     for atom in s.split(" and ").flat_map(|p| p.split(" And ")).flat_map(|p| p.split(" AND ")) {
         let a = atom.trim();
         let lower = a.to_lowercase();
-        let arg = || a.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(x, _)| x.trim().trim_matches('\'').to_string());
+        // One name only: `InNet('A') or InNet('B')` is not one.
+        let arg = || a.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map(|(x, _)| x.trim()).filter(|x| !x.contains("')")).map(|x| x.trim_matches('\'').to_string());
         parts.push(match lower.as_str() {
             l if l.starts_with("innetclass(") => format!("{who}.NetClass == '{}'", arg().ok_or("bad InNetClass")?),
             l if l.starts_with("innet(") => {
@@ -54,6 +55,11 @@ fn scope(src: &str, who: &str, b: &Board, names: &HashMap<String, String>) -> Re
         });
     }
     Ok(Some(parts.join(" && ")))
+}
+
+/// Whether [`build`] can say `r` in KiCad's words.
+pub fn writes(r: &Rule, b: &Board, names: &HashMap<String, String>) -> bool {
+    constraints(r, b).is_some() && scope(r.scope1(), "A", b, names).is_ok() && (!r.kind().is_binary() || scope(r.scope2(), "B", b, names).is_ok())
 }
 
 fn len(r: &Rule, key: &str) -> Option<f64> {
