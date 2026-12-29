@@ -44,9 +44,25 @@ fn told(s: &Saved) -> String {
     s.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>().join("; ")
 }
 
+/// The raw text of each object with that id, in file order.
+fn objects(text: &str, n: u32) -> Vec<String> {
+    Doc::parse(text).unwrap().root().lists().filter(|o| o.value("uuid").as_deref() == Some(&*uid(n))).map(|o| o.raw().to_string()).collect()
+}
+
 /// The text of the `n`th object, or of each one with that id.
 fn object(text: &str, n: u32) -> String {
-    Doc::parse(text).unwrap().root().lists().filter(|o| o.value("uuid").as_deref() == Some(&*uid(n))).map(|o| o.raw().to_string()).collect()
+    objects(text, n).concat()
+}
+
+/// Each unknown field with that head on every object with that id, in file order, exact as written.
+fn unknowns(text: &str, n: u32, head: &str) -> Vec<String> {
+    let doc = Doc::parse(text).unwrap();
+    let out: Vec<String> = doc.root().lists().filter(|o| o.value("uuid").as_deref() == Some(&*uid(n))).map(|o| {
+        let found: Vec<String> = o.find_all(head).map(|f| f.raw().to_string()).collect();
+        assert_eq!(found.len(), 1, "{n}: one {head} field in {}", o.raw());
+        found.into_iter().next().unwrap()
+    }).collect();
+    out
 }
 
 fn is(i: &Item, n: u32) -> bool {
@@ -91,7 +107,24 @@ fn duplicate_source(id: u32, first: &str, second: &str) -> String {
         ),
         _ => panic!("no coincident shape {id}"),
     };
-    small::board().replacen("\t(embedded_fonts no)\n", &format!("{}{}\t(embedded_fonts no)\n", raw(first), raw(second)), 1)
+    let board = small::board();
+    let end = board.rfind("\n)\n").expect("the board's closing paren");
+    assert_eq!(&board[end..], "\n)\n", "the board ends with its closing paren");
+    let out = format!("{}\n{}{})\n", &board[..end], raw(first), raw(second));
+    assert_eq!(objects(&out, id).len(), 2, "{id}: two duplicates selected by uid");
+    out
+}
+
+/// KiCad's own tools on a copy without the fields KiCad does not know.
+fn opens_valid(dir: &Path, text: &str) {
+    let mut valid = text.to_string();
+    for field in ["(mystery \"one\")", "(mystery \"two\")", "(mystery \"three\")"] {
+        valid = valid.replace(field, "");
+    }
+    assert!(!valid.contains("(mystery"), "no mystery fields for KiCad");
+    let pcb = dir.join("valid.kicad_pcb");
+    std::fs::write(&pcb, valid).unwrap();
+    opens(dir, &pcb);
 }
 
 /// A footprint line of our synthetic parts, with an id of its own.
@@ -131,23 +164,38 @@ fn mixed_source(id: u32) -> String {
         _ => panic!("no mixed shape {id}"),
     };
     let nodes = [raw(0, "(mystery \"one\")"), raw(1, "(mystery \"two\")"), raw(2, "(mystery \"three\")")].concat();
-    small::board().replacen("\t(embedded_fonts no)\n", &format!("{nodes}\t(embedded_fonts no)\n"), 1)
+    let board = small::board();
+    let end = board.rfind("\n)\n").expect("the board's closing paren");
+    assert_eq!(&board[end..], "\n)\n", "the board ends with its closing paren");
+    let out = format!("{}\n{nodes})\n", &board[..end]);
+    assert_eq!(objects(&out, id).len(), 3, "{id}: three mixed shapes selected by uid");
+    out
 }
 
 /// Import, edit, save and open the result again, then save that too.
-fn save_again(read: &str, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
+fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
     let dir = temp_dir("ids-again");
     let from = small::project(&dir);
     let pcb = from.with_extension("kicad_pcb");
     std::fs::write(&pcb, read).unwrap();
     let i = import_project(&from).unwrap();
+    let imported: Vec<&Item> = i.project.boards[0].items.iter().filter(|it| is(it, id)).map(|it| &**it).collect();
+    let parts: Vec<_> = i.project.boards[0].components.iter().filter(|part| part.origin.as_ref().is_some_and(|o| o.stream == uid(id))).collect();
+    assert_eq!(imported.len() + parts.len(), count, "{id}: {count} objects with that id imported");
+    for item in imported {
+        match (id, &item.kind) {
+            (DUP_TRACK, Kind::Track { a, b, .. }) => assert_ne!(a, b, "{id}: a valid track"),
+            (DUP_REGION, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
+            (_, kind) => panic!("{id}: duplicate parsed as {kind:?}"),
+        }
+    }
     let mut p = i.project;
     edit(&mut p);
     let to = dir.join("out");
     let s = save_into(&p, &from, &i.read, &to).unwrap();
     assert_eq!(std::fs::read_to_string(&pcb).unwrap(), read, "the source was written");
     let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
-    opens(&dir, &to.join("small.kicad_pcb"));
+    opens_valid(&dir, &text);
     let again = import_project(&to.join("small.kicad_pro")).unwrap();
     let to2 = dir.join("again");
     let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
@@ -168,25 +216,28 @@ fn coincident_duplicates_move_together_and_reopen() {
             assert_eq!(targets.len(), 2, "two duplicates of {id}");
             let mut expected = p.boards[0].items[targets[0]].clone();
             shift(&mut expected);
-            *want.borrow_mut() = Some(expected.kind);
+            *want.borrow_mut() = Some(expected.kind.clone());
             for at in targets {
                 shift(&mut p.boards[0].items[at]);
             }
         };
-        let (s, text, again, s2, stable) = save_again(&read, &edit);
+        let (s, text, again, s2, stable) = save_again(&read, id, 2, &edit);
         let want = want.borrow_mut().take().expect("the expected shape");
         assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
         assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
         assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
         assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
         assert_eq!(stable, text, "{id}: a second save writes the same bytes");
-        let before = object(&read, id);
-        let after = object(&text, id);
+        let before = objects(&read, id);
+        let after = objects(&text, id);
         assert_eq!((before.len(), after.len()), (2, 2), "{id}");
         assert!(after[0].contains("(mystery \"one\")") && !after[0].contains("two"), "{id}: {}", after[0]);
         assert!(after[1].contains("(mystery \"two\")") && !after[1].contains("one"), "{id}: {}", after[1]);
         assert_ne!(after[0], before[0], "{id}");
         assert_ne!(after[1], before[1], "{id}");
+        let want_unknowns = vec!["(mystery \"one\")".to_string(), "(mystery \"two\")".to_string()];
+        assert_eq!(unknowns(&read, id, "mystery"), want_unknowns, "{id}: distinct unknown fields in the source");
+        assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id}: each duplicate keeps its own unknown field");
         let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
         assert_eq!(kinds.len(), 2, "{id}");
         assert!(kinds.iter().all(|k| *k == want), "{id}: both duplicates moved alike");
@@ -214,14 +265,14 @@ fn partial_edits_to_coincident_duplicates_are_refused() {
             }),
         ];
         for (what, edit) in cases {
-            let (s, text, again, s2, stable) = save_again(&read, edit);
+            let (s, text, again, s2, stable) = save_again(&read, id, 2, edit);
             assert!(told(&s).contains(name), "{name} {what}: {}", told(&s));
             assert_eq!(s.unwritten.len(), 1, "{name} {what}: one refusal for the group: {:?}", s.unwritten);
             assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "{name} {what}: {}", s.unwritten[0].kind);
             assert_eq!(text, read, "{name} {what}: the file is left as it was");
             assert_eq!(stable, text, "{name} {what}: saving the reopened file writes the same bytes");
             assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{name} {what}: {:?} {:?}", s2.changed, s2.unwritten);
-            let reopened: Vec<&Item> = again.boards[0].items.iter().filter(|it| is(it, id)).collect();
+            let reopened: Vec<&Item> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| &**it).collect();
             assert_eq!(reopened.len(), 2, "{name} {what}: both duplicates reopen");
             assert_eq!(object(&text, id), object(&read, id), "{name} {what}");
         }
@@ -248,15 +299,15 @@ fn mixed_groups_with_equal_and_distinct_shapes_move_together() {
                 shift(&mut p.boards[0].items[at]);
             }
         };
-        let (s, text, again, s2, stable) = save_again(&read, &edit);
+        let (s, text, again, s2, stable) = save_again(&read, id, 3, &edit);
         let want = want.borrow_mut().take().expect("the expected shapes");
         assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
         assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
         assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
         assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
         assert_eq!(stable, text, "{id}: a second save writes the same bytes");
-        let before = object(&read, id);
-        let after = object(&text, id);
+        let before = objects(&read, id);
+        let after = objects(&text, id);
         assert_eq!((before.len(), after.len()), (3, 3), "{id}");
         for (at, name) in ["one", "two", "three"].iter().enumerate() {
             assert!(after[at].contains(&format!("(mystery \"{name}\")")), "{id}: {}", after[at]);
@@ -265,6 +316,9 @@ fn mixed_groups_with_equal_and_distinct_shapes_move_together() {
             }
             assert_ne!(after[at], before[at], "{id}");
         }
+        let want_unknowns: Vec<String> = ["one", "two", "three"].iter().map(|name| format!("(mystery \"{name}\")")).collect();
+        assert_eq!(unknowns(&read, id, "mystery"), want_unknowns, "{id}: distinct unknown fields in the source");
+        assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id}: each mixed object keeps its own unknown field");
         let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
         assert_eq!(kinds, want, "{id}: all three have their new shapes");
     }
@@ -290,14 +344,14 @@ fn mixed_part_groups_move_together() {
             p.boards[0].components[at].placement.at.y += 1_000_000;
         }
     };
-    let (s, text, again, s2, stable) = save_again(&read, &edit);
+    let (s, text, again, s2, stable) = save_again(&read, foot, 3, &edit);
     assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
     assert_eq!(s.changed, ["small.kicad_pcb"]);
     assert!(s2.changed.is_empty(), "{:?}", s2.changed);
     assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
     assert_eq!(stable, text, "a second save writes the same bytes");
-    let before = object(&read, foot);
-    let after = object(&text, foot);
+    let before = objects(&read, foot);
+    let after = objects(&text, foot);
     assert_eq!((before.len(), after.len()), (3, 3));
     for at in 0..2 {
         assert!(after[at].contains("(at 110 104)"), "{at}: {}", after[at]);
@@ -331,14 +385,14 @@ fn many_equal_shapes_with_a_last_mismatch_are_matched() {
             .nth(1).unwrap().0;
         p.boards[0].components[second].placement.at.y += 1_000_000;
     };
-    let (s, text, again, s2, stable) = save_again(&read, &edit);
+    let (s, text, again, s2, stable) = save_again(&read, foot, 2, &edit);
     assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
     assert_eq!(s.changed, ["small.kicad_pcb"]);
     assert!(s2.changed.is_empty(), "{:?}", s2.changed);
     assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
     assert_eq!(stable, text, "a second save writes the same bytes");
-    let before = object(&read, foot);
-    let after = object(&text, foot);
+    let before = objects(&read, foot);
+    let after = objects(&text, foot);
     assert_eq!((before.len(), after.len()), (2, 2));
     assert!(after[0].contains("(at 110 105)") && after[0].contains("(start -0.25 1.5)"), "{}", after[0]);
     assert!(after[1].contains("(at 110 104)") && after[1].contains("(start -0.25 2.5)"), "{}", after[1]);

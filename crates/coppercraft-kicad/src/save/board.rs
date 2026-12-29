@@ -70,7 +70,7 @@ pub(super) fn duplicate_uuids(root: Ref) -> HashSet<String> {
 }
 
 /// The list heads that hold an id, net or setting rather than where or what shape a thing is.
-const NOT_SHAPE: &[&str] = &["uuid", "tstamp", "net", "net_name", "locked", "tenting", "pintype", "render_cache", "teardrops", "fill", "priority", "property", "fp_text", "fp_text_box", "model", "attr", "tags", "descr", "path", "sheetfile", "sheetname", "type"];
+const NOT_SHAPE: &[&str] = &["uuid", "tstamp", "net", "net_name", "locked", "tenting", "pintype", "render_cache", "teardrops", "fill", "priority", "property", "fp_text", "fp_text_box", "model", "attr", "tags", "descr", "path", "sheetfile", "sheetname"];
 
 /// What a node says of its place and shape, without its id, net or other settings.
 pub(super) fn shape_key(n: &Node) -> String {
@@ -113,6 +113,7 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                     heads.push(h.to_string());
                 }
             }
+            let stroke = model.head() == Some("stroke");
             for h in heads {
                 let model_children: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 let raw_children: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h.as_str())).collect();
@@ -123,7 +124,12 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                     }
                     return false;
                 }
-                if model_children.len() != raw_children.len() || model_children.iter().zip(&raw_children).any(|(a, b)| !shape_matches(*a, *b)) {
+                let changed = model_children.len() != raw_children.len()
+                    || model_children.iter().zip(&raw_children).any(|(a, b)| {
+                        let default_stroke = stroke && h == "type" && a.arg(0) == Some("solid") && b.arg(0) == Some("default");
+                        !default_stroke && !shape_matches(*a, *b)
+                    });
+                if changed {
                     return false;
                 }
             }
@@ -131,6 +137,20 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
         }
         _ => false,
     }
+}
+
+/// Each group's matching raw indices, or None when a group has not as many matches as it has
+/// shapes or two different model shapes could take the same raw shape.
+fn candidate_groups(groups: &[Vec<usize>], raw_len: usize, fits: impl Fn(usize, usize) -> bool) -> Option<Vec<Vec<usize>>> {
+    let mut out: Vec<Vec<usize>> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let candidates: Vec<usize> = (0..raw_len).filter(|&i| fits(group[0], i)).collect();
+        if candidates.len() != group.len() || out.iter().any(|taken| taken.iter().any(|i| candidates.contains(i))) {
+            return None;
+        }
+        out.push(candidates);
+    }
+    Some(out)
 }
 
 /// Whether each model shape finds a raw shape of its own, with the same count of each shape.
@@ -147,17 +167,8 @@ fn shapes_match(model: &[Node], raw: &[Node]) -> bool {
             None => groups.push((key, vec![at])),
         }
     }
-    let mut used = vec![false; raw.len()];
-    for (_, group) in groups {
-        let candidates: Vec<usize> = (0..raw.len()).filter(|&i| !used[i] && shape_matches(&model[group[0]], &raw[i])).collect();
-        if candidates.len() != group.len() {
-            return false;
-        }
-        for &i in &candidates {
-            used[i] = true;
-        }
-    }
-    used.iter().all(|u| *u)
+    let groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, group)| group).collect();
+    candidate_groups(&groups, raw.len(), |at, i| shape_matches(&model[at], &raw[i])).is_some()
 }
 
 /// Whether two items are the same object, but for the ids and origins that tell them apart.
@@ -223,16 +234,10 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
             None => groups.push((shape.clone(), vec![at])),
         }
     }
-    let mut used = vec![false; nodes.len()];
+    let groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, group)| group).collect();
+    let candidates: Vec<Vec<usize>> = candidate_groups(&groups, nodes.len(), |at, i| shape_matches(&rendered[at], &nodes[i].to_node()))?;
     let mut out = Vec::with_capacity(old.len());
-    for (_, group) in groups {
-        let candidates: Vec<usize> = (0..nodes.len()).filter(|&i| !used[i] && shape_matches(&rendered[group[0]], &nodes[i].to_node())).collect();
-        if candidates.len() != group.len() {
-            return None;
-        }
-        for &i in &candidates {
-            used[i] = true;
-        }
+    for (group, candidates) in groups.into_iter().zip(candidates) {
         if group.len() == 1 {
             let old_item = old[group[0]];
             let new = key(&old_item.origin).and_then(|k| now_keys.get(&k).copied());
@@ -258,7 +263,7 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
             out.push(DupItem { node: nodes[node_at], old: old_item, new: Some(new_item) });
         }
     }
-    used.iter().all(|u| *u).then_some(out)
+    Some(out)
 }
 
 /// A part that shares its KiCad id with another, and the part of ours it is.
@@ -386,16 +391,10 @@ pub(super) fn duplicate_parts<'a, 'd>(s: &Sides<'a>, nodes: &[Ref<'d>], uuid: &s
             None => groups.push((place, signatures[at].clone(), vec![at])),
         }
     }
-    let mut used = vec![false; nodes.len()];
+    let groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, _, group)| group).collect();
+    let candidates: Vec<Vec<usize>> = candidate_groups(&groups, nodes.len(), |at, i| part_node_matches(old[at], nodes[i], &shapes[at]))?;
     let mut out = Vec::with_capacity(old.len());
-    for (_, _, group) in groups {
-        let candidates: Vec<usize> = (0..nodes.len()).filter(|&i| !used[i] && part_node_matches(old[group[0]], nodes[i], &shapes[group[0]])).collect();
-        if candidates.len() != group.len() {
-            return None;
-        }
-        for &i in &candidates {
-            used[i] = true;
-        }
+    for (group, candidates) in groups.into_iter().zip(candidates) {
         if group.len() == 1 {
             let old_part = old[group[0]];
             let new = key(&old_part.origin).and_then(|k| now_keys.get(&k).copied());
@@ -421,7 +420,7 @@ pub(super) fn duplicate_parts<'a, 'd>(s: &Sides<'a>, nodes: &[Ref<'d>], uuid: &s
             out.push(DupPart { node: nodes[node_at], old: old_part, new: Some(new_part) });
         }
     }
-    used.iter().all(|u| *u).then_some(out)
+    Some(out)
 }
 
 /// A board as it was read and as it is now.
