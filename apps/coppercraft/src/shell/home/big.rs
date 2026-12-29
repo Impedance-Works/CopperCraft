@@ -110,9 +110,9 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>,
                 let at = file(dir, path);
                 image::RgbaImage::from_raw(w, h, whole.rgba).is_some_and(|card| save(&at, &card).is_ok() && date(&at, of).is_ok())
             } else {
-                let data = whole.rgba.chunks_exact(4).zip(&whole.tracks).flat_map(|(p, t)| [p[0], p[1], p[2], *t]).collect();
+                let data: Vec<u8> = whole.rgba.chunks_exact(4).zip(&whole.tracks).flat_map(|(p, t)| [p[0], p[1], p[2], *t]).collect();
                 // Dated before the project: after a stop there is more to make.
-                write(dir, path, shot, data, studio.chip(shot)).is_some() && date(&to, of.map(|t| t - Duration::from_secs(3))).is_ok()
+                write(dir, path, shot, &data, studio.chip(shot)).is_some() && date(&to, of.map(|t| t - Duration::from_secs(3))).is_ok()
             };
             if !written {
                 return Some(Ended::Unsaved);
@@ -131,7 +131,7 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>,
         }
         let chip = studio.chip(&sharp);
         drop(studio);
-        if write(dir, path, &sharp, rows.data, chip).is_none() {
+        if write(dir, path, &sharp, &rows.data, chip).is_none() {
             return Some(Ended::Unsaved);
         }
         let _ = std::fs::remove_file(rows_file(dir, path));
@@ -140,7 +140,7 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>,
 }
 
 /// Write a big picture and its tracks, the picture last: it being there says the tracks are.
-fn write(dir: &Path, path: &Path, shot: &Shot, data: Vec<u8>, chip: (f32, f32)) -> Option<()> {
+fn write(dir: &Path, path: &Path, shot: &Shot, data: &[u8], chip: (f32, f32)) -> Option<()> {
     let (w, h) = (shot.width as u32, shot.height as u32);
     let lit = image::GrayImage::from_raw(w, h, data.iter().skip(3).step_by(4).copied().collect())?;
     let small = w.min(super::stage::GLOW);
