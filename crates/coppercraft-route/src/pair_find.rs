@@ -402,8 +402,8 @@ impl InteractivePair {
             }
         }
         self.stand_at(first);
-        let mut why = why.unwrap_or_default();
-        if let Some(t) = self.wide_target() {
+        let mut why = why.unwrap_or_else(|| "the search took too long".into());
+        if let Some(t) = self.wide_target().filter(|_| !stopped(stop.as_deref())) {
             why += &format!("; it keeps its width for the {t} ohm impedance target of its rule");
         }
         Err(why)
