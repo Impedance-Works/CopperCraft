@@ -315,7 +315,7 @@ impl InteractivePair {
         let mut done: Vec<(Hop, Vec<Hop>, Stand)> = vec![];
         let (mut nearest, mut why) = (f64::MAX, None);
         let work = self.r.ix.used.get();
-        for _ in 0..ROUNDS {
+        'rounds: for _ in 0..ROUNDS {
             let way = match s.way() {
                 Ok(way) => way,
                 Err((at, l)) => {
@@ -330,6 +330,9 @@ impl InteractivePair {
             self.stand_at(done.last().map_or(&first, |d| &d.2).clone());
             let mut stuck = None;
             for (k, &(hop, spot)) in hops.iter().enumerate().skip(same) {
+                if self.r.ix.used.get() - work > WORK {
+                    break 'rounds;
+                }
                 let went = match hop {
                     Hop::Change(at, to) => self.change(at, to, s.only_small(way[spot].cell)),
                     _ => self.hop(hop, k + 1 == hops.len()).map(|()| vec![hop]),
