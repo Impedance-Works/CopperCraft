@@ -1,0 +1,14 @@
+[
+  {"command": "project.new", "params": {"name": "Bent Tuning Example"}},
+  {"command": "sch.sheet.add", "params": {"name": "Main"}},
+  {"command": "pcb.board.add", "params": {"name": "Bent Tuning"}},
+  {"command": "pcb.outline.rect", "params": {"board": 0, "a": ["-35mm", "-20mm"], "b": ["35mm", "20mm"], "corner_radius": "2mm"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["-1000mil", "0mil"], "size": ["0.6mm", "0.6mm"], "shape": "round", "name": "TP1", "net": "TUNE"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["500mil", "500mil"], "size": ["0.6mm", "0.6mm"], "shape": "round", "name": "TP2", "net": "TUNE"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["-1000mil", "0mil"], ["0mil", "0mil"]], "width": "0.2mm", "net": "TUNE"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["0mil", "0mil"], ["500mil", "500mil"]], "width": "0.2mm", "net": "TUNE"}},
+  {"command": "pcb.route.tune_length", "params": {"board": 0, "net": "TUNE", "target": "47.7mm", "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth", "corners": "mitered_lines", "miter": 30.0, "single_side": true}},
+  {"command": "pcb.select.net", "params": {"board": 0, "net": "TUNE"}},
+  {"command": "pcb.tuning.set", "params": {"board": 0, "from": ["-1000mil", "0mil"], "to": ["0mil", "0mil"]}},
+  {"command": "edit.select", "params": {"items": []}}
+]
