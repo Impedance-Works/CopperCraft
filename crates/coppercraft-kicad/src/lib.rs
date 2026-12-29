@@ -208,6 +208,7 @@ impl<'a> Sheets<'a> {
         let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
         let mut files: Vec<(String, String)> = vec![];
         let mut fields = HashMap::new();
+        let mut under = labels::UnderPorts::new();
         let mut ctx = sch::Ctx {
             project,
             name,
@@ -223,6 +224,8 @@ impl<'a> Sheets<'a> {
             fields: &mut fields,
             entangled: &entangled,
             plain: &plain,
+            nets: &nets,
+            under: &mut under,
         };
         if plan.root_sheet.is_none() {
             files.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
@@ -233,6 +236,8 @@ impl<'a> Sheets<'a> {
         if !nets.nets.is_empty() && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
             labels::as_written(&mut names, &nets, &written);
         }
+        labels::named_by_ports(&mut names, &plan.design, &nets, &under);
+        labels::automatic_look_alikes(&mut names, &plan.design, &nets);
         respelled(&mut names, project, &nets);
         kept_apart(&mut names, project, &nets);
         Sheets { plan, files, symlib, paths, refs, fields, names }

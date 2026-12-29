@@ -294,6 +294,75 @@ pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, written: 
     }
 }
 
+/// The ports that name a net, where a sheet above calls it something else.
+#[derive(Debug, Default)]
+pub struct Under {
+    pub ports: BTreeSet<String>,
+    /// Whether such a sheet is below the top one, and what it calls the net.
+    pub deep: bool,
+    pub above: BTreeSet<String>,
+}
+
+/// [`Under`] by our net name.
+pub type UnderPorts = BTreeMap<String, Under>;
+
+fn called(names: &mut HashMap<String, String>, net: &str, name: String) {
+    if name == net { names.remove(net) } else { names.insert(net.into(), name) };
+}
+
+/// KiCad's names for the nets in `under`: the port's, under a label of the top sheet; the first by
+/// spelling of the port's and the labels', under a sheet further down. A power name stays.
+pub fn named_by_ports(names: &mut HashMap<String, String>, design: &Design, nets: &Netlist, under: &UnderPorts) {
+    let powered: HashSet<&str> = (design.project.sheets.iter().enumerate())
+        .flat_map(|(si, s)| s.items.iter().filter(|i| matches!(i.kind, Kind::PowerPort(_))).filter_map(move |i| nets.items.get(&(si, i.id)).map(String::as_str)))
+        .collect();
+    for (net, u) in under.iter().filter(|(net, _)| !powered.contains(net.as_str())) {
+        let all = u.ports.iter().chain(u.above.iter().filter(|_| u.deep));
+        if let Some(name) = all.map(|n| escaped(n)).min() {
+            called(names, net, name);
+        }
+    }
+}
+
+/// A power port, port or label spelled like KiCad's own name for a net with no name keeps that name,
+/// and the net that would have had it is numbered.
+pub fn automatic_look_alikes(names: &mut HashMap<String, String>, design: &Design, nets: &Netlist) {
+    let mut drawn: HashMap<&str, &str> = HashMap::new();
+    let mut named: HashSet<&str> = HashSet::new();
+    for (si, sheet) in design.project.sheets.iter().enumerate() {
+        for i in &sheet.items {
+            let (text, bare) = match &i.kind {
+                Kind::NetLabel(l) => (&l.text, false),
+                Kind::Port(p) => (&p.name, false),
+                Kind::PowerPort(p) => (&p.net, true),
+                _ => continue,
+            };
+            let Some(net) = nets.items.get(&(si, i.id)) else { continue };
+            named.insert(net);
+            // A label's net is named with its sheet's path, which no automatic name has.
+            if bare && automatic(text).is_some() {
+                drawn.insert(net, text);
+            }
+        }
+    }
+    if drawn.is_empty() {
+        return;
+    }
+    let taken: HashSet<String> = drawn.values().filter_map(|t| automatic(t)).collect();
+    drawn.iter().for_each(|(net, text)| called(names, net, automatic(text).unwrap_or_default()));
+    let mut used = taken.clone();
+    used.extend(nets.nets.iter().map(|n| names.get(&n.name).unwrap_or(&n.name).clone()));
+    for net in nets.nets.iter().filter(|n| !named.contains(n.name.as_str())) {
+        let name = names.get(&net.name).unwrap_or(&net.name);
+        // Ours may have numbered it already.
+        let base = name.rsplit_once('_').filter(|(_, k)| k.parse::<u32>().is_ok()).map_or(name.as_str(), |x| x.0);
+        let Some(base) = [name.as_str(), base].into_iter().find(|b| taken.contains(*b)) else { continue };
+        let free = (1..).map(|k| format!("{base}_{k}")).find(|n| !used.contains(n)).unwrap_or_default();
+        used.insert(free.clone());
+        called(names, &net.name, free);
+    }
+}
+
 /// The way from `a` to `b`, to the nearest quarter turn.
 fn heading(a: Point, b: Point) -> f64 {
     let d = b - a;
