@@ -192,3 +192,102 @@ fn names(ui: &mut Ui, files: &[String]) {
         ui.add(Label::new(format!("and {} more", files.len() - SHOWN)));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::popout::fake;
+    use super::*;
+
+    fn link() -> KicadLink {
+        let files = [("Demo.kicad_pro", "pro"), ("Demo.kicad_pcb", "pcb"), ("Demo.kicad_sch", "sch")].into_iter().map(|(f, h)| (f.to_string(), h.to_string())).collect();
+        KicadLink { path: PathBuf::from("/tmp/cc-kicad-watch/Demo.kicad_pro"), files, ..Default::default() }
+    }
+
+    fn news(link: &KicadLink, changed: &[&str], missing: &[&str]) -> News {
+        News { link: link.clone(), changed: changed.iter().map(|s| s.to_string()).collect(), missing: missing.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn open(link: KicadLink) -> (egui::Context, Shell) {
+        let ctx = fake::context();
+        let mut s = Shell::new(&ctx, None);
+        s.session.project.kicad = Some(link.clone());
+        s.kicad.link = Some(link);
+        (ctx, s)
+    }
+
+    fn frame(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        fake::pass(ctx, events, |ui| s.kicad_window(ui.ctx())).0
+    }
+
+    fn shown(ctx: &egui::Context, s: &mut Shell) -> Vec<(String, egui::Rect)> {
+        frame(ctx, s, vec![]);
+        frame(ctx, s, vec![])
+    }
+
+    fn press(ctx: &egui::Context, s: &mut Shell, text: &str) {
+        let at = shown(ctx, s).iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center();
+        for events in fake::click(at) {
+            frame(ctx, s, events);
+        }
+    }
+
+    #[test]
+    fn a_changed_file_shows_the_window_with_its_name() {
+        let l = link();
+        let (ctx, mut s) = open(l.clone());
+        s.kicad_news(news(&l, &["Demo.kicad_pcb"], &[]));
+        let text = shown(&ctx, &mut s);
+        for want in ["KiCad Files Changed", "These files were changed by another program since this project was opened:", "Demo.kicad_pcb", "Reload", "Save a Copy", "Not Now"] {
+            assert!(text.iter().any(|t| t.0 == want), "missing {want:?} in {text:?}");
+        }
+        assert!(!text.iter().any(|t| t.0.contains("loses")), "{text:?}");
+    }
+
+    #[test]
+    fn an_unchanged_file_opens_no_window() {
+        let l = link();
+        let (ctx, mut s) = open(l.clone());
+        s.kicad_news(news(&l, &[], &[]));
+        let text = shown(&ctx, &mut s);
+        assert!(!text.iter().any(|t| t.0 == "KiCad Files Changed"), "{text:?}");
+    }
+
+    #[test]
+    fn not_now_hides_it_until_the_files_change_again() {
+        let l = link();
+        let (ctx, mut s) = open(l.clone());
+        s.kicad_news(news(&l, &["Demo.kicad_pcb"], &[]));
+        shown(&ctx, &mut s);
+        press(&ctx, &mut s, "Not Now");
+        let text = shown(&ctx, &mut s);
+        assert!(!text.iter().any(|t| t.0 == "KiCad Files Changed"), "{text:?}");
+        s.kicad_news(news(&l, &["Demo.kicad_pcb"], &[]));
+        let text = shown(&ctx, &mut s);
+        assert!(text.iter().any(|t| t.0 == "KiCad Files Changed"), "{text:?}");
+    }
+
+    #[test]
+    fn our_own_changed_link_does_not_show_the_window() {
+        let l = link();
+        let mut now = l.clone();
+        now.files.insert("Demo.kicad_pcb".into(), "saved here".into());
+        let (ctx, mut s) = open(l.clone());
+        s.session.project.kicad = Some(now);
+        s.kicad_news(news(&l, &["Demo.kicad_pcb"], &[]));
+        assert!(!s.kicad.due, "news from before our own save is left out");
+        let text = shown(&ctx, &mut s);
+        assert!(!text.iter().any(|t| t.0 == "KiCad Files Changed"), "{text:?}");
+    }
+
+    #[test]
+    fn a_missing_file_has_no_reload_button() {
+        let l = link();
+        let (ctx, mut s) = open(l.clone());
+        s.kicad_news(news(&l, &[], &["Demo.kicad_sch"]));
+        let text = shown(&ctx, &mut s);
+        for want in ["KiCad Files Changed", "These KiCad files are gone:", "Demo.kicad_sch", "Save a Copy", "Not Now"] {
+            assert!(text.iter().any(|t| t.0 == want), "missing {want:?} in {text:?}");
+        }
+        assert!(!text.iter().any(|t| t.0 == "Reload"), "{text:?}");
+    }
+}
