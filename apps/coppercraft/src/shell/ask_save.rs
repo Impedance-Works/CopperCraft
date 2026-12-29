@@ -3,6 +3,7 @@
 
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
+use coppercraft_engine::Session;
 use coppercraft_ui::panel_rows::lit;
 use egui::{Align, CursorIcon, Label, Layout, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
@@ -36,6 +37,7 @@ impl Choice {
 pub struct State {
     pub(in crate::shell) open: bool,
     pub(in crate::shell) answered: Option<bool>,
+    answer_path: Option<PathBuf>,
     project: String,
     backup: PathBuf,
     choice: Option<Choice>,
@@ -45,7 +47,13 @@ pub struct State {
 impl State {
     #[cfg(test)]
     fn opened() -> Self {
-        Self { open: true, answered: None, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
+        Self { open: true, answered: None, answer_path: None, project: "Demo".into(), backup: PathBuf::from("/tmp/cc-backups"), choice: None, then: None }
+    }
+
+    /// The answer, when it was given for this project's KiCad files.
+    pub(in crate::shell) fn answer_for(&self, s: &Session) -> Option<bool> {
+        let path = s.project.kicad.as_ref().map(|k| k.path.as_path());
+        if self.answered.is_some() && self.answer_path.as_deref() == path { self.answered } else { None }
     }
 
     /// Draw the window; what the user chose, if anything.
@@ -150,10 +158,9 @@ impl Shell {
     pub(super) fn ask_save_open(&mut self, backup: PathBuf, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
         let from_kicad = self.session.came_from_kicad();
         let has_project_file = super::convert::has_project_file(&self.session);
-        if must_ask(from_kicad, has_project_file, self.ask_save.answered) {
-            let answered = self.ask_save.answered;
+        if must_ask(from_kicad, has_project_file, self.ask_save.answer_for(&self.session)) {
             let prev = self.ask_save.then.take();
-            self.ask_save = State { open: true, answered, project: self.session.project.name.clone(), backup, choice: None, then };
+            self.ask_save = State { open: true, answered: None, answer_path: None, project: self.session.project.name.clone(), backup, choice: None, then };
             if let Some(prev) = prev {
                 prev(self, false);
             }
@@ -166,7 +173,7 @@ impl Shell {
         if !self.ask_save.open {
             return;
         }
-        if !must_ask(self.session.came_from_kicad(), super::convert::has_project_file(&self.session), self.ask_save.answered) {
+        if !must_ask(self.session.came_from_kicad(), super::convert::has_project_file(&self.session), self.ask_save.answer_for(&self.session)) {
             self.ask_save.open = false;
             if let Some(then) = self.ask_save.then.take() {
                 then(self, false);
@@ -179,6 +186,7 @@ impl Shell {
         match answer {
             Answer::IntoKicad => {
                 self.ask_save.answered = Some(true);
+                self.ask_save.answer_path = self.session.project.kicad.as_ref().map(|k| k.path.clone());
                 self.save_kicad_files(move |shell, saved| {
                     if let Some(then) = then {
                         then(shell, saved);

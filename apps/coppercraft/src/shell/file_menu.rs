@@ -95,14 +95,15 @@ impl Shell {
             return self.not_saved();
         }
         if !ask && self.session.path.is_none() && self.session.came_from_kicad() {
-            if self.ask_save.answered == Some(true) {
-                return self.save_kicad_files(then);
-            }
-            if self.ask_save.answered.is_none()
-                && let Some(backup) = self.session.altium_originals.as_ref().map(|p| p.join(coppercraft_model::altium_link::KICAD_BACKUPS))
-            {
-                self.ask_save_open(backup, Some(Box::new(then)));
-                return;
+            match self.ask_save.answer_for(&self.session) {
+                Some(true) => return self.save_kicad_files(then),
+                None => {
+                    if let Some(backup) = self.session.altium_originals.as_ref().map(|p| p.join(coppercraft_model::altium_link::KICAD_BACKUPS)) {
+                        self.ask_save_open(backup, Some(Box::new(then)));
+                        return;
+                    }
+                }
+                Some(false) => {}
             }
         }
         let path = if ask || self.session.path.is_none() {
