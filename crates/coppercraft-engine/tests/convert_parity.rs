@@ -161,7 +161,8 @@ fn fab_files(s: &mut Session, dir: &Path, command: &str) -> BTreeMap<String, Str
     assert_eq!(reported, on_disk, "{command}: reported and written files differ");
     on_disk.into_iter().map(|name| {
         let text = std::fs::read_to_string(dir.join(&name)).unwrap();
-        (name, normalize_fab(&name, &text))
+        let normalized = normalize_fab(&name, &text);
+        (name, normalized)
     }).collect()
 }
 
