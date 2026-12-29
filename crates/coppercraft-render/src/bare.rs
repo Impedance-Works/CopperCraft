@@ -2,6 +2,7 @@
 //! under it showing through, mask openings, pads, silkscreen and holes.
 
 use super::*;
+use crate::gerber::{Px, layer_alone};
 use coppercraft_gerber::read::{Layer, read_text};
 use coppercraft_gerber::{Options, plot};
 
@@ -77,7 +78,7 @@ pub fn draw(board: &pcb::Board, colours: &Colours, width: u32, height: u32) -> O
     let px = Px::centred(extent.centre(), scale, w, h, false);
     let plots = plot(board, &Options { absolute: true, ..Options::default() });
     let find = |suffix: &str| plots.iter().find(|p| p.name.ends_with(suffix)).map(|p| read_text(&p.name, &p.text));
-    let cover = |l: Option<Layer>, min_w: f32| l.and_then(|l| gerber::layer_alone(w, h, &l, &px, 0xFFFFFF, min_w));
+    let cover = |l: Option<Layer>, min_w: f32| l.and_then(|l| layer_alone(w, h, &l, &px, 0xFFFFFF, min_w));
     let copper = cover(find("-F_Cu.gbr"), 1.0);
     let openings = cover(find("-F_Mask.gbr"), 1.0);
     let silk = cover(find("-F_Silkscreen.gbr"), 1.0);
@@ -117,4 +118,123 @@ pub fn draw(board: &pcb::Board, colours: &Colours, width: u32, height: u32) -> O
         rgba.extend_from_slice(&[c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8, sp.alpha()]);
     }
     Some(Bare { width: w, height: h, rgba, tracks })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::pt;
+
+    const MM: i64 = 1_000_000;
+
+    fn rect(x0: i64, y0: i64, x1: i64, y1: i64) -> Vec<pcb::Edge> {
+        let r = [pt(x0 * MM, y0 * MM), pt(x1 * MM, y0 * MM), pt(x1 * MM, y1 * MM), pt(x0 * MM, y1 * MM)];
+        (0..4).map(|i| pcb::Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect()
+    }
+
+    fn board() -> pcb::Board {
+        let item = |id: u64, kind: pcb::Kind| pcb::Item { id: Id(id), origin: None, net: None, kind };
+        pcb::Board {
+            outline: rect(0, 0, 20, 10),
+            cutouts: vec![rect(16, 4, 18, 6)],
+            items: vec![
+                item(1, pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(3 * MM, 3 * MM), b: pt(10 * MM, 3 * MM), width: MM }),
+                item(2, pcb::Kind::Pad(pcb::Pad {
+                    name: "1".into(),
+                    at: pt(3 * MM, 7 * MM),
+                    angle: 0.0,
+                    layer: pcb::Layer::MultiLayer,
+                    shape: pcb::PadShape::Round,
+                    size: pt(4 * MM, 4 * MM),
+                    bottom: None,
+                    mid: None,
+                    expansion: Default::default(),
+                    hole: Some(pcb::Hole { diameter: MM, slot: None, plated: true }),
+                    net: None,
+                })),
+                item(3, pcb::Kind::Text(pcb::Text {
+                    layer: pcb::Layer::TopOverlay,
+                    at: pt(8 * MM, 7 * MM),
+                    text: "T".into(),
+                    height: MM,
+                    stroke: MM / 5,
+                    angle: 0.0,
+                    mirror: false,
+                    font: Default::default(),
+                    text_box: None,
+                })),
+            ].into_iter().map(Into::into).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn colours() -> Colours {
+        Colours { core: [30, 50, 30], mask: [255, 0, 0], finish: [218, 165, 32], silk: [240, 240, 240] }
+    }
+
+    fn pixel(bare: &Bare, x: i64, y: i64) -> usize {
+        let scale = f64::from(bare.width) / (20.0 * MM as f64);
+        let px = Px::centred(pt(10 * MM, 5 * MM), scale, bare.width, bare.height, false);
+        let (fx, fy) = px.xy(pt(x * MM, y * MM));
+        (fy.floor() as usize) * bare.width as usize + fx.floor() as usize
+    }
+
+    fn rgb(bare: &Bare, i: usize) -> [u8; 3] {
+        let p = &bare.rgba[i * 4..i * 4 + 4];
+        [p[0], p[1], p[2]]
+    }
+
+    #[test]
+    fn the_picture_keeps_the_boards_shape_and_shows_its_layers() {
+        let board = board();
+        let c = colours();
+        let bare = draw(&board, &c, 400, 400).expect("a picture");
+        assert_eq!((bare.width, bare.height), (400, 200));
+        assert!(bare.width <= 400 && bare.height <= 400 && bare.width == bare.height * 2);
+        // The board is mask colour at its edge and clear in the cutout.
+        let corner = pixel(&bare, 1, 1);
+        assert_eq!(rgb(&bare, corner), c.mask);
+        assert_eq!(bare.rgba[corner * 4 + 3], 255);
+        let cutout = pixel(&bare, 17, 5);
+        assert_eq!(bare.rgba[cutout * 4 + 3], 0);
+        // Copper under the mask is lighter than the mask and shows in `tracks`, with nothing beside it.
+        let track = pixel(&bare, 6, 3);
+        let beside = pixel(&bare, 6, 1);
+        assert!(rgb(&bare, track).iter().sum::<u16>() > c.mask.iter().sum::<u16>());
+        assert!(bare.tracks[track] > 200);
+        assert_eq!(bare.tracks[beside], 0);
+        // The pad's ring is the finish, its hole dark, and no track runs under the opening.
+        let ring = pixel(&bare, 4, 7);
+        let hole = pixel(&bare, 3, 7);
+        assert_eq!(rgb(&bare, ring), c.finish);
+        assert_eq!(bare.tracks[ring], 0);
+        assert_eq!(rgb(&bare, hole), [18, 18, 20]);
+    }
+
+    #[test]
+    fn a_smaller_size_is_respected() {
+        let bare = draw(&board(), &colours(), 100, 300).expect("a picture");
+        assert_eq!((bare.width, bare.height), (100, 50));
+        assert!(bare.width <= 100 && bare.height <= 300);
+    }
+
+    #[test]
+    fn a_board_without_an_outline_has_no_picture() {
+        let mut b = board();
+        b.outline.clear();
+        assert!(draw(&b, &colours(), 400, 400).is_none());
+    }
+
+    #[test]
+    fn the_user_origin_does_not_move_the_picture() {
+        let c = colours();
+        let plain = draw(&board(), &c, 400, 400).expect("a picture");
+        let mut moved = board();
+        moved.options = Some(pcb::BoardOptions { origin: pt(5 * MM, 6 * MM), ..Default::default() });
+        let other = draw(&moved, &c, 400, 400).expect("a picture");
+        assert_eq!((plain.width, plain.height), (other.width, other.height));
+        assert_eq!(plain.rgba, other.rgba);
+        assert_eq!(plain.tracks, other.tracks);
+    }
 }
