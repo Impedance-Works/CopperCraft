@@ -76,6 +76,70 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("show_suppressed", Kind::Yes, false, "Also list what No ERC markers waive; default false."),
         ] }),
         "sch.erc.options" => Some(&[]),
+        "sch.erc.set_level" => Some(const { &[
+            p("kind", Kind::Text, true, "Kind of violation, as sch.erc.options lists them."),
+            p("level", Kind::Text, true, "No Report, Warning, Error, Fatal Error or Default."),
+        ] }),
+        "sch.erc.set_matrix" => Some(const { &[
+            p("a", Kind::Text, true, "First pin, port or sheet entry type."),
+            p("b", Kind::Text, true, "Second type, or Unconnected."),
+            p("level", Kind::Text, true, "No Report, Warning, Error or Fatal Error."),
+        ] }),
+        "sch.erc.set_options" => Some(const { &[
+            p("levels", Kind::Any, false, "Object of violation kind to level; default none."),
+            p("matrix", Kind::Any, false, "List of {a, b, level} matrix cells; default none."),
+        ] }),
+        "sch.erc.reset" => Some(const { &[
+            p("section", Kind::Choice(&["error_reporting", "connection_matrix"]), false, "Section to reset; default both."),
+        ] }),
+        "sch.component.set_param" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index of the part."),
+            p("id", Kind::Whole, false, "Object id of the part."),
+            p("designator", Kind::Text, false, "Designator of the part, such as \"R1\"."),
+            p("name", Kind::Text, true, "Parameter name, such as Value or Designator."),
+            p("value", Kind::Text, false, "New value; needed when adding a parameter."),
+            p("new_name", Kind::Text, false, "New name to rename the parameter to."),
+            p("visible", Kind::Yes, false, "Show the parameter text on the sheet."),
+            p("show_name", Kind::Yes, false, "Draw the name before the value."),
+            p("at", Kind::Point, false, "Point on the sheet [x, y] for the text."),
+            p("by", Kind::Point, false, "Offset [x, y] to move the text."),
+            p("size", Kind::Length, false, "Text height."),
+            p("angle", Kind::Angle, false, "Text angle in degrees counter-clockwise."),
+            p("justify", Kind::Choice(&["bottom_left", "bottom_centre", "bottom_right", "middle_left", "middle_centre", "middle_right", "top_left", "top_centre", "top_right"]), false, "Which point of the text sits at the place."),
+        ] }),
+        "sch.component.set_pin" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index of the part."),
+            p("id", Kind::Whole, false, "Object id of the part."),
+            p("designator", Kind::Text, false, "Designator of the part, such as \"U1\"."),
+            p("pin", Kind::Text, true, "Pin number, such as \"8\"."),
+            p("hidden", Kind::Yes, true, "Hide the pin; false shows it."),
+        ] }),
+        "sch.component.remove_param" => Some(const { &[
+            p("sheet", Kind::Whole, false, "Sheet index of the part."),
+            p("id", Kind::Whole, false, "Object id of the part."),
+            p("designator", Kind::Text, false, "Designator of the part, such as \"R1\"."),
+            p("name", Kind::Text, true, "Parameter name to remove."),
+        ] }),
+        "sch.parameters.add_column" => Some(const { &[
+            p("name", Kind::Text, true, "Parameter name to add."),
+            p("value", Kind::Text, false, "Parameter value; default empty."),
+            p("designators", Kind::Any, false, "List of designators to change; default every part."),
+        ] }),
+        "sch.parameters.remove_column" => Some(const { &[
+            p("name", Kind::Text, true, "Parameter name to remove."),
+            p("designators", Kind::Any, false, "List of designators to change; default every part."),
+        ] }),
+        "sch.parameters.rename_column" => Some(const { &[
+            p("name", Kind::Text, true, "Current parameter name."),
+            p("to", Kind::Text, true, "New parameter name."),
+        ] }),
+        "sch.parameters.show" => Some(const { &[
+            p("name", Kind::Text, true, "Parameter name whose text to show or hide."),
+            p("visible", Kind::Yes, true, "Show the text on the sheet; false hides it."),
+            p("designators", Kind::Any, false, "List of designators to change."),
+            p("sheet", Kind::Whole, false, "Sheet index to change."),
+            p("selection", Kind::Yes, false, "Change the selected parts; default false."),
+        ] }),
         _ => None,
     }
 }
