@@ -57,8 +57,8 @@ pub(super) fn drop_changed(board: &Board, reference: &Board, doc: &mut PcbDoc, (
     if !doc.union_names().is_empty() && let Some(names) = doc.union_names_mut() {
         names.retain(|n| !stale.contains(&n.0));
     }
-    doc.tracks_mut().iter_mut().filter(|t| stale.contains(&t.union_index())).for_each(|t| _ = t.set_union_index(0));
-    doc.arcs_mut().iter_mut().filter(|t| stale.contains(&t.union_index())).for_each(|t| _ = t.set_union_index(0));
+    doc.tracks_mut().iter_mut().filter(|t| t.union().is_some_and(|u| stale.contains(&u))).for_each(|t| _ = t.set_union_index(0));
+    doc.arcs_mut().iter_mut().filter(|t| t.union().is_some_and(|u| stale.contains(&u))).for_each(|t| _ = t.set_union_index(0));
     let names: Vec<&str> = nets.iter().map(String::as_str).take(8).collect();
     let more = if nets.len() > 8 { format!(" and {} more", nets.len() - 8) } else { String::new() };
     report.warnings.push(format!("{file}: the length tuning patterns changed here are plain tracks in the Altium file, on {}{more}: the copper is the same as here, but Altium cannot change its bumps as a pattern", names.join(", ")));

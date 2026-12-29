@@ -63,6 +63,31 @@ fn lane(doc: &mut PcbDoc, net: u16, union: u32, y: i32, (line, list): (&str, &st
     out
 }
 
+/// A free track and arc as Altium writes copper outside any union: raw union `union`.
+fn free_copper(doc: &mut PcbDoc, net: u16, y: i32, union: u32) {
+    let mut t = build::track();
+    t.set_layer_id(1);
+    t.set_net(Some(net));
+    t.set_x1(0);
+    t.set_x2(10 * MIL);
+    t.set_y1(y * MIL);
+    t.set_y2(y * MIL);
+    t.set_width(4 * MIL);
+    assert!(t.set_union_index(union));
+    doc.tracks_mut().push(t);
+    let mut arc = build::arc();
+    arc.set_layer_id(1);
+    arc.set_net(Some(net));
+    arc.set_cx(20 * MIL);
+    arc.set_cy(y * MIL);
+    arc.set_radius(5 * MIL);
+    arc.set_start_angle(0.0);
+    arc.set_end_angle(180.0);
+    arc.set_width(4 * MIL);
+    assert!(arc.set_union_index(union));
+    doc.arcs_mut().push(arc);
+}
+
 fn record(union: u32, kind: &str, net: &str, lanes: Vec<(String, String)>) -> PropRecord {
     let own = [
         ("UNIONINDEX", union.to_string()), ("UNIONTYPE", kind.into()), ("GAP", "8mil".into()), ("STYLE", "2".into()), ("AMPLITUDE", "5mil".into()), ("TOLERANCE", "500mil".into()),
@@ -160,6 +185,37 @@ fn patterns_are_read_and_an_untouched_board_comes_back_byte_for_byte() {
     assert_eq!(b.own_settings, []);
     let f = board("union", |d| assert!(d.tracks_mut()[0].set_union_index(8)));
     assert_eq!(read(&f).0.boards[0].own_settings.len(), 1);
+}
+
+/// Older Altium's u32::MAX means no union, as 0 does: a legacy track and arc stay plain copper,
+/// and a SmartUnions record with that union index does not claim them or other union members.
+#[test]
+fn a_max_union_is_no_union_for_tuning_and_stays_untouched() {
+    let f = board("legacy-max", |d| {
+        free_copper(d, 0, 200, u32::MAX);
+        free_copper(d, 0, 300, 0);
+        d.smart_unions_mut().push(record(u32::MAX, "4", "SIG", vec![]));
+    });
+    let (p, said) = read(&f);
+    let b = &p.boards[0];
+    assert_eq!(b.tunings.len(), 2);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("1 length tuning pattern") && said[0].contains("SIG"), "{said:?}");
+    assert_eq!(b.own_settings, []);
+    assert_eq!(render(&p, &f.0).unwrap().0[0].1, std::fs::read(&f.0).unwrap());
+    let (mut p, _) = read(&f);
+    let b = &mut p.boards[0];
+    nudge(b);
+    b.tunings.remove(0);
+    let (d, report) = write(&p, &f);
+    assert_eq!(left(&d), (s(["8", "9", "4294967295"]), vec![8, PAIR], [0, 6]));
+    assert_eq!(report.deleted.get("SmartUnions"), Some(&1));
+    let raw = |y: i32| {
+        let t = d.tracks().iter().find(|t| t.y1() == y * MIL && t.y2() == y * MIL).unwrap();
+        let a = d.arcs().iter().find(|a| a.cy() == y * MIL).unwrap();
+        (t.union_index(), a.union_index())
+    };
+    assert_eq!((raw(200), raw(300)), ((u32::MAX, u32::MAX), (0, 0)));
 }
 
 /// The single and paired patterns keep their ids and the records they came from when the native

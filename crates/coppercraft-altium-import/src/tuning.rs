@@ -35,7 +35,7 @@ pub(crate) fn lanes_of(r: &PropRecord) -> usize {
 }
 
 pub(crate) fn union_of(r: &PropRecord) -> Option<u32> {
-    r.get("UNIONINDEX")?.trim().parse().ok().filter(|&u| u > 0)
+    r.get("UNIONINDEX")?.trim().parse().ok().filter(|&u| u > 0 && u != u32::MAX)
 }
 
 /// `ACCLIST0X1`, `ACCLIST0.X1`, ...: the number and the field after `list`, if `key` is one of its keys.
@@ -210,8 +210,8 @@ pub(crate) fn read(d: &PcbDoc, b: &mut Board, project: &mut Project, file: &str,
     for (i, it) in b.items.iter().enumerate() {
         let Some(o) = &it.origin else { continue };
         let union = match o.stream.as_str() {
-            "Tracks6" => d.tracks().get(o.index as usize).filter(|t| t.component().is_none()).map(|t| t.union_index()),
-            "Arcs6" => d.arcs().get(o.index as usize).filter(|t| t.component().is_none()).map(|t| t.union_index()),
+            "Tracks6" => d.tracks().get(o.index as usize).filter(|t| t.component().is_none()).and_then(|t| t.union()),
+            "Arcs6" => d.arcs().get(o.index as usize).filter(|t| t.component().is_none()).and_then(|t| t.union()),
             _ => None,
         };
         // Pour cutouts made from a track share its record.
