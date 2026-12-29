@@ -267,4 +267,99 @@ mod tests {
         b.impedance.clear();
         assert!(e.take(&b, "Demo.kicad_pcb").is_empty() && e.text().is_none());
     }
+
+    #[test]
+    fn editing_in_both_tools_keeps_unknown_and_unmatched_entries() {
+        let d = dir("both-tools");
+        let file = d.0.join("Demo.ccset");
+        let mut b = Board::new(Id(1), "Main");
+        b.impedance = profiles();
+        let mut e = Extra::default();
+        e.take(&b, "Demo.kicad_pcb");
+        e.set("future", "Demo.kicad_pcb", "board-only", json!({"keep": true}));
+        e.set("gone-uuid", "Demo.kicad_pcb", "impedance", json!([{"name": "old"}]));
+        e.set("dead-sheet", "Demo.kicad_sch", "color", json!("blue"));
+        e.set("board", "Other.kicad_pcb", "impedance", json!([]));
+        save(&e, &file);
+
+        let mut reopened = Extra::read(&file).unwrap();
+        let mut q = Board::new(Id(1), "Main");
+        let warned = reopened.put_into(&mut q, "Demo.kicad_pcb");
+        assert_eq!(q.impedance, profiles());
+        assert_eq!(warned.len(), 4, "{warned:?}");
+        assert!(warned.iter().any(|l| l.contains("board-only") && l.contains("not one this version knows")), "{warned:?}");
+        assert!(warned.iter().any(|l| l.contains("gone-uuid") && l.contains("matches nothing")), "{warned:?}");
+        assert!(warned.iter().all(|l| l.contains("it is kept in the file")), "{warned:?}");
+
+        q.impedance = profiles()[..1].to_vec();
+        let held = reopened.take(&q, "Demo.kicad_pcb");
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(reopened.get("future", "Demo.kicad_pcb", "board-only"), Some(&json!({"keep": true})));
+        assert_eq!(reopened.get("gone-uuid", "Demo.kicad_pcb", "impedance"), Some(&json!([{"name": "old"}])));
+        assert_eq!(reopened.get("dead-sheet", "Demo.kicad_sch", "color"), Some(&json!("blue")));
+        assert_eq!(reopened.get("board", "Other.kicad_pcb", "impedance"), Some(&json!([])));
+        save(&reopened, &file);
+
+        let again = Extra::read(&file).unwrap();
+        assert_eq!(again.warnings, Vec::<String>::new());
+        assert_eq!(again.get("board", "Demo.kicad_pcb", "impedance"), Some(&serde_json::to_value(&q.impedance).unwrap()));
+        assert_eq!(again.get("future", "Demo.kicad_pcb", "board-only"), Some(&json!({"keep": true})));
+        assert_eq!(again.get("gone-uuid", "Demo.kicad_pcb", "impedance"), Some(&json!([{"name": "old"}])));
+        assert_eq!(again.get("dead-sheet", "Demo.kicad_sch", "color"), Some(&json!("blue")));
+        assert_eq!(again.get("board", "Other.kicad_pcb", "impedance"), Some(&json!([])));
+        let mut r = Board::new(Id(1), "Main");
+        let still = again.put_into(&mut r, "Demo.kicad_pcb");
+        assert_eq!(r.impedance, q.impedance);
+        assert_eq!(still.len(), 4, "{still:?}");
+        save(&again, &file);
+        assert_eq!(Extra::read(&file).unwrap(), again);
+    }
+
+    #[test]
+    fn adding_profiles_keeps_entries_this_version_does_not_know() {
+        let d = dir("add");
+        let file = d.0.join("Demo.ccset");
+        std::fs::write(&file, "{\"format\":\"ccset 1\"}\n{\"on\":\"gone-uuid\",\"file\":\"Demo.kicad_pcb\",\"what\":\"mystery\",\"value\":{\"a\":[1,2]}}\n").unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        let mut b = Board::new(Id(1), "Main");
+        b.impedance = profiles();
+        let said = e.take(&b, "Demo.kicad_pcb");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(e.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"a": [1, 2]})));
+        save(&e, &file);
+        let back = Extra::read(&file).unwrap();
+        assert_eq!(back.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"a": [1, 2]})));
+        assert_eq!(back.get("board", "Demo.kicad_pcb", "impedance"), Some(&serde_json::to_value(&b.impedance).unwrap()));
+    }
+
+    #[test]
+    fn clearing_profiles_keeps_other_entries_and_unreadable_ones() {
+        let d = dir("clear");
+        let file = d.0.join("Demo.ccset");
+        let mut b = Board::new(Id(1), "Main");
+        b.impedance = profiles();
+        let mut e = Extra::default();
+        e.take(&b, "Demo.kicad_pcb");
+        e.set("keep-uuid", "Demo.kicad_pcb", "mystery", json!(0));
+        e.set("board", "Unreadable.kicad_pcb", "impedance", json!("not profiles"));
+        save(&e, &file);
+
+        let mut cleared = Extra::read(&file).unwrap();
+        b.impedance.clear();
+        assert!(cleared.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(cleared.get("board", "Demo.kicad_pcb", "impedance"), None);
+        assert_eq!(cleared.get("keep-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!(0)));
+        assert_eq!(cleared.get("board", "Unreadable.kicad_pcb", "impedance"), Some(&json!("not profiles")));
+        save(&cleared, &file);
+        let reopened = Extra::read(&file).unwrap();
+        assert_eq!(reopened.get("keep-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!(0)));
+        assert_eq!(reopened.get("board", "Unreadable.kicad_pcb", "impedance"), Some(&json!("not profiles")));
+
+        let mut odd = Extra::default();
+        odd.set("board", "Demo.kicad_pcb", "impedance", json!("cannot read"));
+        odd.set("keep-uuid", "Demo.kicad_pcb", "mystery", json!(0));
+        assert!(odd.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(odd.get("board", "Demo.kicad_pcb", "impedance"), Some(&json!("cannot read")));
+        assert_eq!(odd.get("keep-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!(0)));
+    }
 }
