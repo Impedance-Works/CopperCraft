@@ -56,8 +56,9 @@ fn said(e: &Expr, who: &str, b: &Board, names: &HashMap<String, String>) -> Resu
         Expr::Call(Func::IsPad, _) => is("Type", "Pad"),
         Expr::Call(Func::IsTrack, _) => is("Type", "Track"),
         Expr::Call(Func::InPolygon, a) if a.is_empty() => is("Type", "Zone"),
-        // KiCad's tracks are arcs too, so what is not a track here may be one there.
-        Expr::Not(x) if !matches!(**x, Expr::Call(Func::IsTrack, _)) && matches!(**x, Expr::Call(..)) => {
+        // KiCad's tracks are arcs too, so what is not a track here may be one there. To KiCad a via is on
+        // the top layer only, so a rule for what is not there would pass it by.
+        Expr::Not(x) if matches!(**x, Expr::Call(ref f, _) if !matches!(f, Func::IsTrack | Func::OnLayer)) => {
             Ok(Some(said(x, who, b, names)?.ok_or("`not All`")?.replacen(" == ", " != ", 1)))
         }
         Expr::And(x, y) => Ok(match (said(x, who, b, names)?, said(y, who, b, names)?) {
@@ -188,7 +189,7 @@ mod tests {
         assert_eq!(at("not InNetClass('a and b')").unwrap().as_deref(), Some("B.NetClass != 'a and b'"));
         assert_eq!(at("inPoly").unwrap().as_deref(), Some("B.Type == 'Zone'"));
         assert_eq!(at("IsVia or All").unwrap(), None);
-        for no in ["not IsTrack", "not (IsVia or IsPad)", "not All", "InRoom('R')", "IsVia xor IsPad", "InNet('A"] {
+        for no in ["not IsTrack", "not OnLayer('Top Layer')", "IsVia and not OnLayer('Bottom Layer')", "not (IsVia or IsPad)", "not All", "InRoom('R')", "IsVia xor IsPad", "InNet('A"] {
             assert!(at(no).is_err(), "{no}");
         }
     }
