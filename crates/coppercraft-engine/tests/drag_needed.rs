@@ -6,7 +6,7 @@ use coppercraft_drc::ItemRef;
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer};
-use coppercraft_model::{Id, Project};
+use coppercraft_model::{Id, Project, Shared};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -336,7 +336,7 @@ fn a_synthetic_push_obstacles_drag_replay_matches_its_preview_drc_and_undo() {
     let (mut s, path, obstacle) = obstacle_between_connected_segments();
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
     assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the fixture starts routed");
-    let kind = |boards: &[Board], id: u64| boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| i.kind.clone());
+    let kind = |boards: &[Shared<Board>], id: u64| boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| i.kind.clone());
     let before = s.project.boards.clone();
     let args = json!({"items": [{"in": "board", "board": 0, "id": path[1]}], "dx": 0, "dy": "1mm", "mode": "shove"});
     let shown = s.preview("pcb.drag", args.clone()).unwrap();
