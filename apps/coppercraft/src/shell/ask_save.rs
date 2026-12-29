@@ -336,6 +336,14 @@ mod tests {
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         s.run("pcb.place.text", json!({"board": 0, "at": ["5mm", "5mm"], "text": "Rev 1"})).unwrap();
         s.run("export.kicad", json!({"dir": dir, "name": name})).unwrap();
+        // As KiCad 10 leaves them: an export is in KiCad 9's format, which can't be saved back.
+        for (end, version) in [("kicad_pcb", "20260206"), ("kicad_sch", "20260306")] {
+            let file = dir.join(format!("{name}.{end}"));
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let at = text.find("(version ").expect("a version") + 9;
+                std::fs::write(&file, format!("{}{version}{}", &text[..at], &text[at + 8..])).unwrap();
+            }
+        }
         dir.join(format!("{name}.kicad_pro"))
     }
 
@@ -404,6 +412,7 @@ mod tests {
         shell_click(ctx, shell, "Save into the KiCad files");
         shell_click(ctx, shell, "Continue");
         finish(ctx, shell);
+        assert!(heard.get() != Some(false), "not saved: {} {:?}", shell.notice, shell.messages.items.iter().map(|m| &m.text).collect::<Vec<_>>());
         heard.get().expect("the caller heard the result")
     }
 

@@ -225,8 +225,15 @@ mod tests {
     }
 
     fn paint(ctx: &egui::Context, shell: &mut Shell, time: f64, events: Vec<Event>) -> Vec<String> {
-        let input = egui::RawInput { time: Some(time), events, screen_rect: Some(AREA), ..Default::default() };
-        let out = ctx.run_ui(input, |ui| shell.kicad_saved_card(ui.ctx(), AREA));
+        let mut frame = |events| {
+            let input = egui::RawInput { time: Some(time), events, screen_rect: Some(AREA), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| shell.kicad_saved_card(ui.ctx(), AREA));
+            out.textures_delta.clear();
+            out
+        };
+        // The first frame only measures the card.
+        frame(vec![]);
+        let out = frame(events);
         fn walk(shape: &Shape, found: &mut Vec<String>) {
             match shape {
                 Shape::Text(t) => found.push(t.galley.job.text.clone()),

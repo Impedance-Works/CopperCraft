@@ -210,7 +210,7 @@ mod tests {
         let root = from.parent().unwrap();
         let was = project_files(root);
         let mut s = import(&from);
-        s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "x": 111_000_000, "y": 105_000_000})).unwrap();
+        s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "x": 111_000_000, "y": -105_000_000})).unwrap();
         save_project(&mut s, &dir.0);
         remove_originals(root);
         let out = dir.0.join("exported");
