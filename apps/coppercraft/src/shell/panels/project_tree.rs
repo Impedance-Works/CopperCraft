@@ -8,7 +8,7 @@ use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, f
 use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, line_text, tool};
 use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
-use crate::shell::{DocKind, Page, Shell, gerber_doc, outjob_doc, panel_fields, soon};
+use crate::shell::{DocKind, Page, Shell, convert, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
 use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
@@ -42,6 +42,8 @@ enum Do {
     Check,
     /// Go to what the search found, by its place in the list.
     Found(usize),
+    /// Open the Convert to CopperCraft window.
+    Convert,
 }
 
 /// What the tree was made from: it is made again when any of it changes. The project, its save
@@ -226,6 +228,12 @@ impl Shell {
         self.pt_tree(&libs);
         let mut todo = None;
         ui.spacing_mut().item_spacing.y = 0.0;
+        if self.offered()
+            && let Some(from) = convert::from_session(&self.session)
+            && convert::offer(ui, from, &mut self.convert.hidden)
+        {
+            todo = Some(Do::Convert);
+        }
         let saved = self.session.path.is_some();
         let status = save_status(self.pn.tree.unsaved, saved);
         toolbar(ui, &status, self.pn.tree.unsaved > 0 || !saved, &mut self.pn.find, &mut todo);
@@ -294,6 +302,7 @@ impl Shell {
                     self.pn_find_go(go);
                 }
             }
+            Do::Convert => self.convert_open(),
         }
     }
 }

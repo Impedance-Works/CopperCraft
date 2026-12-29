@@ -89,6 +89,9 @@ impl Shell {
         match read {
             Ok((s, said)) => {
                 self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
+                if super::convert::from_session(&self.session).is_some() {
+                    self.convert.source = Some(super::convert::folder_of(path));
+                }
                 self.transfer_warnings("Imported", importer(path).map_or("Import Altium Project", |(_, title)| title), &said);
             }
             Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
@@ -101,6 +104,9 @@ impl Shell {
         match read {
             Ok((s, opened)) => {
                 self.replace_project_session(s);
+                if super::convert::from_session(&self.session).is_some() {
+                    self.convert.source = Some(super::convert::folder_of(path));
+                }
                 // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
                 // A script that leaves parts open in the part editor names them too.

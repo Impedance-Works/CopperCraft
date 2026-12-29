@@ -573,10 +573,15 @@ fn notes(ui: &mut egui::Ui, l: &Listing, show_all: &mut bool) {
 }
 
 fn folder_line(ui: &mut egui::Ui, folder: &Path, change: bool) -> bool {
+    folder_row(ui, "Folder", folder, change)
+}
+
+/// A row that says `label` and shows `folder` in a box, with a button to choose another.
+pub(super) fn folder_row(ui: &mut egui::Ui, label: &str, folder: &Path, change: bool) -> bool {
     let mut changed = false;
     ui.add_space(4.0);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.label("Folder");
+        ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             changed = change && button(ui, "Change...").clicked();
             let (at, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
