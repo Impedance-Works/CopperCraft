@@ -1,7 +1,8 @@
 //! `project.save_kicad` on a small project of our own.
 
 use super::*;
-use coppercraft_model::pcb::Kind;
+use coppercraft_kicad::save::Extra;
+use coppercraft_model::pcb::{Kind, Rule, RuleKind};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -264,4 +265,148 @@ fn unwritten_objects_are_named_by_kind() {
     assert_eq!((g["kind"].as_str(), g["count"].as_u64()), (Some(kind), Some(1)), "{r}");
     assert_eq!(g["files"], json!(["small.kicad_pcb"]), "{r}");
     assert!(g["examples"].as_array().is_some_and(|a| !a.is_empty()), "{r}");
+}
+
+fn tall_rule() -> Rule {
+    let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+    tall.set("MAXHEIGHT", "5mm");
+    tall
+}
+
+/// A native KiCad custom rule with the same name as the sidecar's unsupported rule.
+fn add_native_tall(from: &Path) {
+    std::fs::write(
+        from.with_extension("kicad_dru"),
+        "(version 1)\n(rule \"Tall\"\n\t(condition \"A.NetName == 'GND' && B.NetName == '/A'\")\n\t(constraint clearance (min 0.35mm)))\n",
+    )
+    .unwrap();
+}
+
+/// The sidecar a previous save left: an unsupported rule named Tall, an unknown key on its item,
+/// and an unknown setting that matches nothing.
+fn write_conflicting_sidecar(from: &Path, tall: &Rule) {
+    let rule = serde_json::to_value(tall).unwrap();
+    let mut item = json!({"at": 0, "rule": rule});
+    item.as_object_mut().unwrap().insert("future".into(), json!({"keep": true}));
+    let mut extra = Extra::default();
+    extra.set("board", "small.kicad_pcb", "rules", json!([item]));
+    extra.set("gone-uuid", "small.kicad_pcb", "mystery", json!({"keep": true}));
+    std::fs::write(from.with_extension("ccset"), extra.text().unwrap()).unwrap();
+}
+
+#[test]
+fn save_kicad_after_deleting_a_conflicting_native_rule_keeps_the_sidecar_rule_dormant() {
+    let (_dir, from, store) = bench();
+    add_native_tall(&from);
+    let tall = tall_rule();
+    write_conflicting_sidecar(&from, &tall);
+    let set = from.with_extension("ccset");
+
+    let (mut s, imported) = import(&from, &store);
+    let native = s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").cloned().unwrap_or_else(|| panic!("no native Tall rule: {imported}"));
+    assert_eq!(native.kind(), RuleKind::Clearance, "the KiCad rule was not the one imported: {imported}");
+    let said = imported["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("another definition"), "{imported}");
+
+    s.run("rules.delete", json!({"board": 0, "name": "Tall"})).unwrap();
+    assert!(s.project.boards[0].rules.iter().all(|r| r.name() != "Tall"));
+    let r = save_kicad(&mut s).unwrap();
+    let said = r["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("dormant") && said.contains("deleted"), "{r}");
+    let first = std::fs::read(&set).unwrap();
+    let text = String::from_utf8(first.clone()).unwrap();
+    assert!(text.contains("\"dormant\":true") && text.contains("\"future\":{\"keep\":true}") && text.contains("\"what\":\"mystery\""), "{text}");
+    let dru = std::fs::read_to_string(from.with_extension("kicad_dru")).unwrap();
+    assert!(!dru.contains("(rule \"Tall\""), "the deleted native rule stayed in KiCad's custom rules: {dru}");
+
+    let (mut s, reopened) = import(&from, &store);
+    let said = reopened["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("dormant") && said.contains("not put back"), "{reopened}");
+    assert!(s.project.boards[0].rules.iter().all(|r| r.name() != "Tall"), "the dormant sidecar rule became active: {:?}", s.project.boards[0].rules);
+
+    let before = files(&from);
+    let r = save_kicad(&mut s).unwrap();
+    let said = r["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("dormant"), "{r}");
+    assert_eq!(r["written"], json!([]), "saving again wrote files: {r}");
+    assert_eq!(files(&from), before, "saving again changed files");
+    assert_eq!(std::fs::read(&set).unwrap(), first, "saving again changed the .ccset");
+    let sidecar = Extra::read(&set).unwrap();
+    let stored = sidecar.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].get("dormant"), Some(&json!(true)), "{stored:?}");
+    assert_eq!(stored[0].get("future"), Some(&json!({"keep": true})), "{stored:?}");
+    assert_eq!(stored[0].get("rule"), Some(&serde_json::to_value(&tall).unwrap()), "the dormant original changed: {stored:?}");
+    assert_eq!(sidecar.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+}
+
+#[test]
+fn save_kicad_after_editing_a_conflicting_native_rule_keeps_the_sidecar_original_unused() {
+    let (_dir, from, store) = bench();
+    add_native_tall(&from);
+    let tall = tall_rule();
+    write_conflicting_sidecar(&from, &tall);
+    let set = from.with_extension("ccset");
+    let original = std::fs::read(&set).unwrap();
+
+    let (mut s, imported) = import(&from, &store);
+    assert!(imported["warnings"].to_string().contains("another definition"), "{imported}");
+    s.run("rules.set", json!({"board": 0, "name": "Tall", "values": {"GAP": "0.4mm"}})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    let said = r["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("another definition") && said.contains("stays as it is"), "{r}");
+    assert_eq!(std::fs::read(&set).unwrap(), original, "the unused sidecar rule or unknown settings changed");
+    let dru = std::fs::read_to_string(from.with_extension("kicad_dru")).unwrap();
+    assert!(dru.contains("(min 0.4mm)"), "the edited native rule was not saved: {dru}");
+
+    let (mut s, reopened) = import(&from, &store);
+    let said = reopened["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("another definition"), "{reopened}");
+    let native = s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap_or_else(|| panic!("no saved native Tall rule: {reopened}"));
+    assert_eq!(native.get("GAP"), Some("0.4mm"), "the saved KiCad rule did not win on reopen: {reopened}");
+    assert_eq!(s.project.boards[0].rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+
+    let before = files(&from);
+    let r = save_kicad(&mut s).unwrap();
+    let said = r["warnings"].to_string();
+    assert!(said.contains("Tall") && said.contains("another definition"), "{r}");
+    assert_eq!(r["written"], json!([]), "saving again wrote files: {r}");
+    assert_eq!(files(&from), before, "saving again changed files");
+    assert_eq!(std::fs::read(&set).unwrap(), original, "saving again changed the .ccset");
+    let sidecar = Extra::read(&set).unwrap();
+    let stored = sidecar.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].get("rule"), Some(&serde_json::to_value(&tall).unwrap()), "the original sidecar definition changed: {stored:?}");
+    assert_eq!(stored[0].get("future"), Some(&json!({"keep": true})), "{stored:?}");
+    assert_eq!(sidecar.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+}
+
+#[test]
+fn save_kicad_after_deleting_a_consumed_unsupported_rule_keeps_unknown_settings() {
+    let (_dir, from, store) = bench();
+    let tall = tall_rule();
+    write_conflicting_sidecar(&from, &tall);
+    let set = from.with_extension("ccset");
+
+    let (mut s, imported) = import(&from, &store);
+    assert_eq!(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall"), Some(&tall), "the sidecar rule was not consumed on import: {imported}");
+    s.run("rules.delete", json!({"board": 0, "name": "Tall"})).unwrap();
+    save_kicad(&mut s).unwrap();
+    let first = std::fs::read(&set).unwrap();
+    let text = String::from_utf8(first.clone()).unwrap();
+    assert!(!text.contains("\"what\":\"rules\""), "the deleted consumed rule stayed in the .ccset: {text}");
+    assert!(text.contains("\"what\":\"mystery\""), "an unknown setting was lost: {text}");
+    let sidecar = Extra::read(&set).unwrap();
+    assert_eq!(sidecar.get("board", "small.kicad_pcb", "rules"), None);
+    assert_eq!(sidecar.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+
+    let (mut s, reopened) = import(&from, &store);
+    assert!(s.project.boards[0].rules.iter().all(|r| r.name() != "Tall"), "the deleted rule came back: {reopened}");
+    assert!(reopened["warnings"].to_string().contains("mystery"), "{reopened}");
+    let before = files(&from);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!([]), "saving again wrote files: {r}");
+    assert_eq!(files(&from), before, "saving again changed files");
+    assert_eq!(std::fs::read(&set).unwrap(), first, "saving again changed the .ccset");
+    assert_eq!(Extra::read(&set).unwrap().get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
 }
