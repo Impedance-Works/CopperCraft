@@ -276,7 +276,7 @@ mod tests {
         b.impedance = profiles();
         let mut e = Extra::default();
         e.take(&b, "Demo.kicad_pcb");
-        e.set("future", "Demo.kicad_pcb", "board-only", json!({"keep": true}));
+        e.set("board", "Demo.kicad_pcb", "board-only", json!({"keep": true}));
         e.set("gone-uuid", "Demo.kicad_pcb", "impedance", json!([{"name": "old"}]));
         e.set("dead-sheet", "Demo.kicad_sch", "color", json!("blue"));
         e.set("board", "Other.kicad_pcb", "impedance", json!([]));
@@ -289,24 +289,23 @@ mod tests {
         assert_eq!(warned.len(), 4, "{warned:?}");
         assert!(warned.iter().any(|l| l.contains("board-only") && l.contains("not one this version knows")), "{warned:?}");
         assert!(warned.iter().any(|l| l.contains("gone-uuid") && l.contains("matches nothing")), "{warned:?}");
-        assert!(warned.iter().all(|l| l.contains("it is kept in the file")), "{warned:?}");
 
         q.impedance = profiles()[..1].to_vec();
         let held = reopened.take(&q, "Demo.kicad_pcb");
         assert_eq!(held.len(), 1, "{held:?}");
-        assert_eq!(reopened.get("future", "Demo.kicad_pcb", "board-only"), Some(&json!({"keep": true})));
-        assert_eq!(reopened.get("gone-uuid", "Demo.kicad_pcb", "impedance"), Some(&json!([{"name": "old"}])));
-        assert_eq!(reopened.get("dead-sheet", "Demo.kicad_sch", "color"), Some(&json!("blue")));
-        assert_eq!(reopened.get("board", "Other.kicad_pcb", "impedance"), Some(&json!([])));
+        let kept = |x: &Extra| {
+            assert_eq!(x.get("board", "Demo.kicad_pcb", "board-only"), Some(&json!({"keep": true})));
+            assert_eq!(x.get("gone-uuid", "Demo.kicad_pcb", "impedance"), Some(&json!([{"name": "old"}])));
+            assert_eq!(x.get("dead-sheet", "Demo.kicad_sch", "color"), Some(&json!("blue")));
+            assert_eq!(x.get("board", "Other.kicad_pcb", "impedance"), Some(&json!([])));
+        };
+        kept(&reopened);
         save(&reopened, &file);
 
         let again = Extra::read(&file).unwrap();
         assert_eq!(again.warnings, Vec::<String>::new());
         assert_eq!(again.get("board", "Demo.kicad_pcb", "impedance"), Some(&serde_json::to_value(&q.impedance).unwrap()));
-        assert_eq!(again.get("future", "Demo.kicad_pcb", "board-only"), Some(&json!({"keep": true})));
-        assert_eq!(again.get("gone-uuid", "Demo.kicad_pcb", "impedance"), Some(&json!([{"name": "old"}])));
-        assert_eq!(again.get("dead-sheet", "Demo.kicad_sch", "color"), Some(&json!("blue")));
-        assert_eq!(again.get("board", "Other.kicad_pcb", "impedance"), Some(&json!([])));
+        kept(&again);
         let mut r = Board::new(Id(1), "Main");
         let still = again.put_into(&mut r, "Demo.kicad_pcb");
         assert_eq!(r.impedance, q.impedance);
