@@ -286,7 +286,7 @@ fn offline_export_does_not_read_the_source_and_keeps_an_unused_rule_dormant() {
 
     let made = coppercraft_kicad::write_project(&s.project, &out, "Demo").unwrap();
     assert!(made.warnings.iter().any(|w| w.contains("Tall") && w.contains("kept") && w.contains("dormant") && w.contains("could not be checked")), "{:?}", made.warnings);
-    let kept = Extra::read(out.join("Demo.ccset")).unwrap();
+    let kept = Extra::read(&out.join("Demo.ccset")).unwrap();
     let stored = kept.get("board", "Demo.kicad_pcb", "rules").unwrap();
     assert_eq!(stored.as_array().unwrap()[0].get("dormant"), Some(&json!(true)), "{stored}");
     assert_eq!(stored.as_array().unwrap()[0].get("future"), Some(&json!({"keep": true})), "{stored}");
