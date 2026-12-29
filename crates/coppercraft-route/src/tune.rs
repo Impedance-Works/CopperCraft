@@ -8,10 +8,12 @@ mod lay;
 mod old;
 pub mod pattern;
 mod redraw;
+mod runs;
 mod search;
 mod shape;
 
 pub use fit::tune_fitted;
+pub use runs::{NoRoom, RouteDirection, Run, select_run, select_run_directed};
 pub use shape::{Corners, Path, Piece};
 
 use crate::index::{Index, Ob};

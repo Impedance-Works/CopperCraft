@@ -226,8 +226,8 @@ mod tests {
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::Id;
     use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, LayerStack, Net, NetClass, PairClass, Rule, RuleKind, StackKind, StackLayer};
+    use coppercraft_model::rules::RuleValues;
     use coppercraft_model::rules::values::MatchedLengths;
-    use coppercraft_model::rules::{Length, RuleValues};
 
     const NAMES: [&str; 8] = ["A_P", "A_N", "B_P", "B_N", "C_P", "C_N", "S", "U"];
 
@@ -250,8 +250,10 @@ mod tests {
     }
 
     fn matched(name: &str, priority: i64, scope: &str, tolerance: f64, within: bool) -> Rule {
-        let values = MatchedLengths { tolerance: Some(Length(mm(tolerance))), within_pair: Some(within), ..Default::default() };
-        matched_with(name, priority, scope, values)
+        let values = MatchedLengths { within_pair: Some(within), ..Default::default() };
+        let mut r = matched_with(name, priority, scope, values);
+        r.set("TOLERANCE", format!("{tolerance}mm"));
+        r
     }
 
     fn matched_with(name: &str, priority: i64, scope: &str, values: MatchedLengths) -> Rule {
@@ -262,7 +264,10 @@ mod tests {
     }
 
     fn delay_rule(name: &str, priority: i64, scope: &str, delay_ps: Option<f64>, within: bool) -> Rule {
-        matched_with(name, priority, scope, MatchedLengths { tolerance: Some(Length(mm(0.1))), use_delay: Some(true), delay_tolerance: delay_ps, within_pair: Some(within) })
+        let values = MatchedLengths { use_delay: Some(true), delay_tolerance: delay_ps, within_pair: Some(within), ..Default::default() };
+        let mut r = matched_with(name, priority, scope, values);
+        r.set("TOLERANCE", "0.1mm");
+        r
     }
 
     fn pair_routing(name: &str, priority: i64, scope: &str, uncoupled: f64) -> Rule {
@@ -300,8 +305,10 @@ mod tests {
         let bpair = find_pair(&limits, "B");
         assert!(!bpair.over_own_limit, "{bpair:?}");
         assert_eq!(bpair.intra_net, None);
+        assert_eq!(bpair.intra.iter().find(|g| g.rule == "B skew").and_then(|g| g.net(NetId(2))).and_then(|n| n.tolerance), Some(mm(0.5)));
         assert!(bpair.inter_ready());
         assert_eq!(bpair.inter_target_length(), Some(mm(30.0)));
+        assert_eq!(limits.inter.iter().find(|g| g.rule == "Bus").and_then(|g| g.net(NetId(0))).and_then(|n| n.tolerance), Some(mm(0.2)));
     }
 
     #[test]
@@ -314,6 +321,7 @@ mod tests {
         assert_eq!(bus.rule, "Bus");
         assert!(bus.net(NetId(6)).is_some(), "single net S is in the group");
         assert!(bus.net(NetId(7)).is_none(), "unrelated U is outside the group");
+        assert_eq!(bus.net(NetId(0)).and_then(|n| n.tolerance), Some(mm(0.2)));
         assert_eq!(bus.nets.iter().map(|n| n.net).collect::<Vec<_>>(), (0..7u32).map(NetId).collect::<Vec<_>>());
         let target = bus.net(NetId(0)).and_then(|n| n.target.as_ref().ok()).copied();
         assert_eq!(target, Some(mm(30.0)), "the single net S is longest, not unrelated U at 50mm");
@@ -352,6 +360,7 @@ mod tests {
         assert_eq!(c.intra.iter().map(|g| g.rule.as_str()).collect::<Vec<_>>(), vec!["Slow skew"]);
         assert_eq!(c.intra[0].net(NetId(4)).and_then(|n| n.tolerance), Some(mm(0.2)));
         assert_eq!(c.max_uncoupled, Some(mm(3.0)));
+        assert_eq!(limits.inter.iter().find(|g| g.rule == "Bus").and_then(|g| g.net(NetId(0))).and_then(|n| n.tolerance), Some(mm(1.0)));
     }
 
     #[test]
@@ -368,6 +377,7 @@ mod tests {
         assert_eq!(limits.pairs.len(), 1);
         assert_eq!(limits.pairs[0].pair.name, "A");
         assert!(limits.pairs[0].intra.iter().all(|g| g.pair.as_deref() == Some("A")));
+        assert_eq!(limits.pairs[0].intra.iter().find(|g| g.rule == "Skew").and_then(|g| g.net(NetId(0))).and_then(|n| n.tolerance), Some(mm(0.1)));
         assert_eq!(coppercraft_drc::length_groups(&b).iter().filter(|g| g.pair.as_deref() == Some("USB")).count(), 0);
     }
 
@@ -384,6 +394,7 @@ mod tests {
         assert_eq!(a.intra_net, None);
         assert!(!a.inter_ready(), "{a:?}");
         assert!(!a.intra_unresolved.is_empty(), "{a:?}");
+        assert!(a.intra.iter().find(|g| g.rule == "No tolerance").and_then(|g| g.net(NetId(0))).is_some_and(|n| n.tolerance.is_none()), "{a:?}");
         let reason = a.intra_unresolved.iter().find(|r| r.contains("A_P")).unwrap_or_else(|| panic!("{a:?}"));
         assert!(reason.contains("No tolerance") && reason.contains("TOLERANCE"), "{reason}");
         assert_eq!(a.inter_block(), Some(InterBlock::Unresolved { reason: a.intra_unresolved[0].clone() }));
@@ -445,6 +456,7 @@ mod tests {
         assert_eq!(a.intra_net, Some(NetId(1)));
         assert!(!a.inter_ready(), "{a:?}");
         assert_eq!(a.inter_block(), Some(InterBlock::OwnLimit { net: NetId(1) }));
+        assert_eq!(a.intra.iter().find(|g| g.rule == "A skew").and_then(|g| g.net(NetId(0))).and_then(|n| n.tolerance), Some(mm(0.05)));
         assert!(a.intra_unresolved.iter().any(|r| r.contains("A unresolved") && r.contains("TOLERANCE")), "{:?}", a.intra_unresolved);
     }
 }
