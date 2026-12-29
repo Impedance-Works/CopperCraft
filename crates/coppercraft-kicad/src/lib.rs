@@ -12,7 +12,6 @@ pub mod save;
 pub mod sexpr;
 
 mod dru;
-mod fpkey;
 mod exact;
 mod fields;
 mod harness;
@@ -32,8 +31,7 @@ mod util;
 pub mod wks;
 
 use coppercraft_model::Project;
-use coppercraft_model::pcb::Pad;
-use fpkey::fp_key;
+use coppercraft_model::pcb::{Footprint, Kind, Layer, Pad};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
@@ -90,6 +88,23 @@ impl Files {
 
 fn write(path: &Path, text: &str) -> Result<(), Error> {
     std::fs::write(path, text).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+}
+
+fn fp_key(fp: &Footprint, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
+    let items: Vec<Kind> = fp
+        .items
+        .iter()
+        .map(|i| {
+            let mut k = i.kind.clone();
+            if let Kind::Pad(p) = &mut k {
+                p.net = None;
+            }
+            k
+        })
+        .collect();
+    let models: Vec<_> = fp.bodies.iter().filter(|b| b.has_model()).map(|b| (b.model, &b.file, b.model_place())).collect();
+    let bare: Vec<bool> = fp.items.iter().map(|i| matches!(&i.kind, Kind::Pad(p) if !removed(p).is_empty())).collect();
+    format!("{}|{}|{:?}|{:?}|{:?}", fp.name, fp.description, items, models, bare)
 }
 
 /// The pictures on each sheet, which the schematic export does not write.
