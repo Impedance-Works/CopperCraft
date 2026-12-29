@@ -279,7 +279,7 @@ fn plane_with_aligned_cutouts() -> Board {
         p.settings.min_width = Some(0);
     }
     let cutout = |id, x| item(id, None, Kind::Region { layer: Layer::Plane(1), polygon: Polygon::new(square(x, 8.0, 6.0, 4.0)), kind: RegionKind::Cutout });
-    b.items = vec![plane, cutout(201, 4.0), cutout(202, 14.0)].map(Into::into).to_vec();
+    b.items = vec![plane, cutout(201, 4.0), cutout(202, 14.0)].into_iter().map(Into::into).collect();
     b
 }
 
