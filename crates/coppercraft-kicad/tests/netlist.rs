@@ -880,3 +880,45 @@ fn a_design_read_from_kicad_goes_out_with_the_names_it_came_with() {
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
+
+/// KiCad names the net of a pin on nothing, and its parity check wants that name on the pad.
+#[test]
+fn pads_on_no_net_get_the_names_kicad_gives_them() {
+    use coppercraft_model::geom::BoardPlacement;
+    use coppercraft_model::pcb;
+    let mut a = Draw::new(1, "A");
+    a.r("R1", 100.0, 100.0).r("R2", 100.0, 80.0).wire(&[(105.08, 100.0), (115.0, 100.0), (115.0, 80.0), (105.08, 80.0)]);
+    a.r("R3", 100.0, 60.0);
+    if let Kind::Component(c) = &mut a.0.items.last_mut().unwrap().kind {
+        c.symbol.pins[1].name = "IO/3".into();
+    }
+    let mut p = project(vec![a]);
+    let wired = coppercraft_connect::netlist(&p).nets.into_iter().find(|n| n.pins.len() == 2).unwrap().name;
+    let mut board = pcb::Board { id: Id(50), name: "Main".into(), nets: vec![pcb::Net { name: wired }], ..Default::default() };
+    for (i, designator) in ["R1", "R2", "R3"].into_iter().enumerate() {
+        let pad = |name: &str, x: f64| {
+            let net = (name == "2" && i < 2).then_some(pcb::NetId(0));
+            let pad = pcb::Pad { name: name.into(), at: pt(mm(x), mm(0.0)), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net };
+            pcb::Item { id: Id(60 + u64::from(x > 0.0)), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
+        };
+        let footprint = pcb::Footprint { name: "R".into(), description: String::new(), items: vec![pad("1", -1.0), pad("2", 1.0)], bodies: vec![] };
+        let placement = BoardPlacement::from_xf(Placement { at: pt(mm(10.0), mm(10.0 * (i + 1) as f64)), rotation: 0.0, mirror: false });
+        board.components.push(pcb::Component { id: Id(100 + i as u64), origin: None, part: Default::default(), designator: designator.into(), placement, footprint, params: vec![], unique_id: format!("uid-{designator}"), locked: false }.into());
+    }
+    p.boards = vec![board.into()];
+    let dir = temp_dir("lone");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+    // R1.1 and R2.1 are on nothing, and both of R3's; the wired pins are pin 2.
+    for net in ["unconnected-(R1-Pad1)", "unconnected-(R3-Pad1)", "unconnected-(R3-IO{slash}3-Pad2)"] {
+        assert!(text.contains(net), "no {net}");
+    }
+    if let Some(cli) = kicad_cli() {
+        let report = dir.join("drc.json");
+        run(&cli, &["pcb", "drc", "--schematic-parity", "--format", "json", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+        let report: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        let conflicts: Vec<_> = report["schematic_parity"].as_array().unwrap().iter().filter(|v| v["type"] == "net_conflict").collect();
+        assert!(conflicts.is_empty(), "{conflicts:#?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

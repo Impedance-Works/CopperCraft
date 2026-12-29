@@ -1,5 +1,6 @@
 //! The nets of a board: KiCad 10 names them where they are used, and older boards number them.
 
+use crate::util::GENERATOR;
 use crate::sexpr::Node;
 use coppercraft_model::pcb::{Net, NetId};
 use std::collections::HashMap;
@@ -34,6 +35,8 @@ pub(super) fn unescaped(name: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Nets {
+    /// We wrote the board, so its "unconnected-(…)" names are pins on no net.
+    own: bool,
     pub list: Vec<Net>,
     by_name: HashMap<String, NetId>,
     by_code: HashMap<String, String>,
@@ -45,7 +48,8 @@ pub(super) struct Nets {
 impl Nets {
     /// With the table of nets a board of KiCad 9 or older starts with.
     pub fn new(root: &Node) -> Nets {
-        let mut out = Nets::default();
+        let own = root.find("generator").and_then(|g| g.arg(0)) == Some(GENERATOR);
+        let mut out = Nets { own, ..Default::default() };
         for n in root.find_all("net") {
             if let (Some(code), Some(name)) = (n.arg(0), n.arg(1)) {
                 out.by_code.insert(code.into(), name.into());
@@ -56,7 +60,7 @@ impl Nets {
     }
 
     fn named(&mut self, name: &str) -> Option<NetId> {
-        if name.is_empty() {
+        if name.is_empty() || self.own && name.starts_with("unconnected-(") {
             return None;
         }
         if let Some(id) = self.by_name.get(name) {

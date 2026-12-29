@@ -175,6 +175,7 @@ struct Sheets<'a> {
     names: HashMap<String, String>,
     /// The nets a harness joins here that KiCad still has in pieces.
     apart: Vec<String>,
+    lone: netdiff::Lone,
 }
 
 impl<'a> Sheets<'a> {
@@ -220,7 +221,8 @@ impl<'a> Sheets<'a> {
             apart = harness::left_apart(&bridges, &nets, &written, &names);
         }
         respelled(&mut names, project, &nets);
-        Sheets { plan, files, symlib, paths, refs, fields, names, apart }
+        let lone = netdiff::lone_pins(&plan.design, &nets);
+        Sheets { plan, files, symlib, paths, refs, fields, names, apart, lone }
     }
 }
 
@@ -276,7 +278,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names, apart } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
+    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names, apart, lone } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -303,7 +305,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         };
         let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
-        write(&p, &pcb::board_file(b, bi, &fpn, &kicad_names).to_text())?;
+        write(&p, &pcb::board_file(&netdiff::name_lone(b, &lone), bi, &fpn, &kicad_names).to_text())?;
         files.boards.push(p);
         files.warnings.extend(pcb::unwritten(b, &rings[bi]));
         files.warnings.extend(b.not_held.iter().cloned());

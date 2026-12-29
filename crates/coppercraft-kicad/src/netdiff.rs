@@ -4,7 +4,9 @@
 use coppercraft_connect::channels::{Design, expand};
 use coppercraft_connect::{NetScope, Netlist, PinRef, hierarchical, net_scope, netlist_of};
 use crate::harness::pin_nets;
+use crate::labels::escaped;
 use coppercraft_model::Project;
+use coppercraft_model::pcb::{self, Board, Net, NetId};
 use coppercraft_model::sch::{Kind, PinType, PortIo, Sheet};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -133,4 +135,48 @@ fn same_names(design: &Design, ours: &Netlist, kicad: &dyn Fn(&str) -> String) -
         }
     }
     (powers, names)
+}
+
+/// Parts' designators to the net KiCad gives each of their pins that is on none.
+pub(crate) type Lone = HashMap<String, HashMap<String, String>>;
+
+pub(crate) fn lone_pins(design: &Design, ours: &Netlist) -> Lone {
+    let on = pin_nets(ours);
+    let mut out = Lone::new();
+    for c in design.project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None }) {
+        for p in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+            if on.contains_key(&PinRef { designator: c.designator.clone(), pin: p.number.clone() }) {
+                continue;
+            }
+            let name = if matches!(p.name.as_str(), "" | "~") || p.name == p.number { String::new() } else { format!("{}-", escaped(&p.name)) };
+            let net = format!("unconnected-({}-{name}Pad{})", c.designator, escaped(&p.number));
+            out.entry(c.designator.clone()).or_default().insert(p.number.clone(), net);
+        }
+    }
+    out
+}
+
+/// `b` with those nets on the pads that have none, as KiCad's Update PCB from Schematic puts them.
+pub(crate) fn name_lone<'a>(b: &'a Board, lone: &Lone) -> Cow<'a, Board> {
+    let free = |pad: &pcb::Item, pins: &HashMap<String, String>| match &pad.kind {
+        pcb::Kind::Pad(p) if p.net.or(pad.net).is_none() && p.hole.as_ref().is_none_or(|h| h.plated) => pins.get(&p.name).cloned(),
+        _ => None,
+    };
+    let mut out = Cow::Borrowed(b);
+    for (ci, c) in b.components.iter().enumerate() {
+        let Some(pins) = lone.get(&c.designator) else { continue };
+        for (i, pad) in c.footprint.items.iter().enumerate() {
+            let Some(name) = free(pad, pins) else { continue };
+            let b = out.to_mut();
+            let at = b.nets.iter().position(|n| n.name == name).unwrap_or_else(|| {
+                b.nets.push(Net { name });
+                b.nets.len() - 1
+            });
+            let item = &mut b.components[ci].footprint.items[i];
+            if let pcb::Kind::Pad(p) = &mut item.kind {
+                p.net = Some(NetId(at as u32));
+            }
+        }
+    }
+    out
 }
