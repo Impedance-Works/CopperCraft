@@ -6,6 +6,7 @@ mod accel;
 pub(crate) use coppercraft_ui::accent;
 mod agents;
 mod altium_watch;
+mod kicad_watch;
 mod annotation;
 mod project_options;
 mod sheet_marks;
@@ -516,6 +517,7 @@ pub struct Shell {
     /// History: the project's history and its windows (shell/storage).
     store: storage::State,
     altium: altium_watch::State,
+    kicad: kicad_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
@@ -648,6 +650,7 @@ impl Shell {
             cmp: Default::default(),
             store: Default::default(),
             altium: Default::default(),
+            kicad: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
@@ -1214,6 +1217,7 @@ impl eframe::App for Shell {
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
         self.altium_window(&ctx);
+        self.kicad_window(&ctx);
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);
