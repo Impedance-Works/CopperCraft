@@ -155,6 +155,28 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("export_anyway", Kind::Yes, false, "Run the export set even with errors in it; default false."),
         ] }),
         "vcs.releases" => Some(&[]),
+        "project.recover" => Some(const { &[
+            p("path", Kind::Text, false, "Path of the project to recover; default the open project."),
+            p("discard", Kind::Yes, false, "Throw the autosave away instead of restoring it; default false."),
+        ] }),
+        "project.save_as" => Some(const { &[
+            p("path", Kind::Text, true, "A .ccprj file or a folder for <name>.ccprj."),
+            p("overwrite", Kind::Yes, false, "Replace existing files at the path; default false."),
+        ] }),
+        "project.save_copy" => Some(const { &[
+            p("path", Kind::Text, true, "A .ccprj file or a folder for <name>.ccprj."),
+            p("overwrite", Kind::Yes, false, "Replace existing files at the path; default false."),
+        ] }),
+        "project.add_existing_to_project" => Some(const { &[
+            p("path", Kind::Text, true, "Path to a .ccsch, .ccpcb, .ccprj or .cclib file."),
+        ] }),
+        "preferences.device_sheets" => Some(const { &[
+            p("folders", Kind::Any, false, "List of folder paths to search; default the list is left unchanged."),
+        ] }),
+        "project.logo" => Some(const { &[
+            p("path", Kind::Text, false, "Path to a PNG image; needed unless clear is true."),
+            p("clear", Kind::Yes, false, "Remove the company logo; default false."),
+        ] }),
         _ => None,
     }
 }
