@@ -469,3 +469,111 @@ fn synthetic_shove_drags_replay_to_the_same_saved_board() {
         same_saved_board(&vias_base, &ids, (0, dy), "dragged vias");
     }
 }
+
+const SHOVE_STRESS_SEED: u64 = 0x1199_2026_0003_0000;
+
+struct StressFixture {
+    name: &'static str,
+    base: Project,
+    saved: Vec<u8>,
+    items: Vec<u64>,
+    groups: Vec<Vec<u64>>,
+    reach: i64,
+}
+
+fn stress_fixture(name: &'static str, base: Project, groups: Vec<Vec<u64>>, reach: i64) -> StressFixture {
+    let saved = coppercraft_model::file::write_board(&base.boards[0]).unwrap().into_bytes();
+    let items: Vec<u64> = base.boards[0].items.iter().filter(|i| i.net.is_some() && matches!(i.kind, Kind::Track { .. } | Kind::Via(_))).map(|i| i.id.0).collect();
+    StressFixture { name, base, saved, items, groups, reach }
+}
+
+enum StressReplay {
+    Accepted(Value, Vec<u8>),
+    Refused(String, Vec<u8>),
+}
+
+fn stress_replay(base: &Project, ids: &[u64], d: (i64, i64)) -> StressReplay {
+    let mut s = session(base);
+    match group(&mut s, ids, d, "shove") {
+        Ok(r) => StressReplay::Accepted(r, saved_board(&s)),
+        Err(why) => StressReplay::Refused(why, saved_board(&s)),
+    }
+}
+
+/// Replay 3000 deterministic seeded Push Obstacles drags from fresh identical boards twice each;
+/// both runs must accept or refuse alike, save the same canonical bytes when accepted, and leave
+/// the base board unchanged when refused (#1199). Run with --ignored.
+#[test]
+#[ignore = "3000 seeded Push Obstacles replays; run with --ignored"]
+fn seeded_shove_replays_3000() {
+    let (obstacle, path, _) = obstacle_between_connected_segments();
+    let obstacle_base = obstacle.project;
+    let (connected, connected_path, _) = connected_obstacles_between_connected_segments();
+    let connected_base = connected.project;
+    let (via, drag) = via_between_connected_obstacles();
+    let via_base = via.project;
+    let (vias, via_ids) = two_vias(["15mm", "15.7mm"], ["20mm", "15mm"]);
+    let vias_base = vias.project;
+    let fixtures = vec![
+        stress_fixture("connected path and one obstacle", obstacle_base, vec![path.to_vec()], 1_500_000),
+        stress_fixture("connected path and connected obstacles", connected_base, vec![connected_path.to_vec()], 1_500_000),
+        stress_fixture("via with connected tracks on two layers", via_base, vec![vec![drag]], 6_000_000),
+        stress_fixture("dragged vias", vias_base, vec![via_ids], 1_500_000),
+        stress_fixture("usb-hub", hub().project, vec![], 1_500_000),
+        stress_fixture("usb-4layer", four().project, vec![], 1_500_000),
+        stress_fixture("usb-4layer square", four_square().project, vec![], 1_500_000),
+    ];
+    assert!(fixtures.iter().all(|f| !f.items.is_empty()), "a stress fixture has no tracks or vias");
+    let mut seed = SHOVE_STRESS_SEED;
+    let mut random = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut accepted, mut refused, mut pushed) = (0usize, 0usize, 0usize);
+    for case in 0..3000 {
+        let f = &fixtures[random(fixtures.len() as u64) as usize];
+        let ids: Vec<u64> = if !f.groups.is_empty() && random(2) == 0 {
+            f.groups[random(f.groups.len() as u64) as usize].clone()
+        } else {
+            let n = if random(6) == 0 { 2 + random(2) as usize } else { 1 };
+            let mut picked = Vec::new();
+            while picked.len() < n.min(f.items.len()) {
+                let id = f.items[random(f.items.len() as u64) as usize];
+                if !picked.contains(&id) {
+                    picked.push(id);
+                }
+            }
+            picked
+        };
+        let steps = (2 * (f.reach / 25_000) + 1) as u64;
+        let dx = random(steps) as i64 * 25_000 - f.reach;
+        let dy = random(steps) as i64 * 25_000 - f.reach;
+        let d = if dx == 0 && dy == 0 { (25_000, 0) } else { (dx, dy) };
+        let first = stress_replay(&f.base, &ids, d);
+        let second = stress_replay(&f.base, &ids, d);
+        let detail = || format!("seed {SHOVE_STRESS_SEED:#x} case {case} {} items {ids:?} d {d:?}", f.name);
+        match (first, second) {
+            (StressReplay::Accepted(r, a), StressReplay::Accepted(_, b)) => {
+                accepted += 1;
+                pushed += usize::from(r["pushed"].as_u64().is_some_and(|n| n > 0));
+                assert_eq!(a, b, "{}: two replays saved different boards", detail());
+            }
+            (StressReplay::Refused(_, a), StressReplay::Refused(_, b)) => {
+                refused += 1;
+                assert!(a == f.saved && b == f.saved, "{}: a refused drag changed the saved board", detail());
+            }
+            (a, b) => {
+                let what = |o: &StressReplay| match o {
+                    StressReplay::Accepted(..) => "accepted".to_string(),
+                    StressReplay::Refused(why, ..) => format!("refused: {why}"),
+                };
+                panic!("{}: replays disagreed ({}, {})", detail(), what(&a), what(&b));
+            }
+        }
+    }
+    eprintln!("3000 seeded shove replays: {accepted} accepted, {refused} refused, {pushed} pushed something");
+    assert!(accepted > 500, "only {accepted} of 3000 seeded shove replays were accepted");
+    assert!(pushed > 100, "only {pushed} accepted seeded shove replays pushed something");
+}
