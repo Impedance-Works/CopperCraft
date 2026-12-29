@@ -312,3 +312,27 @@ fn a_nudged_pair_keeps_its_clearance() {
     group(&mut s, &[47, 54], (-50_000, 0), "shove").unwrap();
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
 }
+
+/// A Push Obstacles drag replayed from the same fixture shows the same board in the live drag and
+/// after the drop, keeps every connection and leaves DRC clear (#1199).
+#[test]
+fn a_push_obstacles_drag_replay_matches_its_preview_and_stays_connected_and_clean() {
+    let [(mut s, ids, d), _] = two_nets();
+    assert!(faults(&s).is_empty());
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the fixture starts routed");
+    let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+    let args = json!({"items": items, "dx": d.0, "dy": d.1, "mode": "shove"});
+    let before = s.project.boards.clone();
+    let shown = s.preview("pcb.drag", args.clone()).unwrap();
+    let r = s.run("pcb.drag", args.clone()).unwrap();
+    assert_eq!(r["moved"], json!(ids.len()), "{r}");
+    assert!(shown.boards == s.project.boards, "the live drag and the committed drag are different boards: {r}");
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the drag opened a connection: {r}");
+    assert!(faults(&s).is_empty(), "the drag left DRC faults: {:?}: {r}", faults(&s));
+    let done = s.project.boards.clone();
+    let mut again = hub();
+    again.run("pcb.drag", args).unwrap();
+    assert!(again.project.boards == done, "replaying the same drag from the fixture gave another board: {r}");
+    s.undo();
+    assert!(s.project.boards == before, "one undo step restores the board");
+}
