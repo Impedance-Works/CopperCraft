@@ -2,11 +2,19 @@
 //! before keeps its width, gap, corners and vias. See [`crate::live_pair`].
 
 use crate::live_pair::InteractivePair;
-use crate::{Corner, Mode};
+use crate::{Corner, InteractiveRoute, Mode, Pair};
 use coppercraft_drc::Info;
-use coppercraft_geom::Coord;
+use coppercraft_geom::{Coord, mm};
 use coppercraft_model::pcb::NetId;
-use coppercraft_model::rules::ObjectKind;
+use coppercraft_model::rules::{ObjectKind, RuleKind, applicable};
+
+/// The least copper around a hole when no rule says so.
+const RING: Coord = 50_000;
+
+/// The via a pair starts with when none is asked for.
+pub(crate) fn first_via(r: &InteractiveRoute, pair: &Pair) -> (Coord, Coord) {
+    r.ix.world.preferred_via(&r.ix.world.info(&r.board, ObjectKind::Via, Some(pair.pos), None, None)).unwrap_or((mm(0.6), mm(0.3)))
+}
 
 impl InteractivePair {
     pub fn set_mode(&mut self, m: Mode) {
@@ -17,10 +25,21 @@ impl InteractivePair {
         self.r.opts.corner = c;
         self.restyle();
     }
-    pub fn set_via(&mut self, via: (Coord, Coord)) {
-        self.opts.via = Some(via);
-        self.via = via;
-        self.via_infos = [self.pair.pos, self.pair.neg].map(|net| self.via_info(Some(net), via.1));
+    /// The diameter and hole of the vias from here on; None takes the rules'.
+    pub fn set_via(&mut self, via: Option<(Coord, Coord)>) {
+        self.opts.via = via;
+        self.via = via.unwrap_or_else(|| first_via(&self.r, &self.pair));
+        self.via_infos = [self.pair.pos, self.pair.neg].map(|net| self.via_info(Some(net), self.via.1));
+    }
+
+    /// The smallest via the rules allow, with the hole of the usual one where that leaves it its ring.
+    /// None when that is no smaller, or a size was asked for.
+    pub(crate) fn least_via(&self) -> Option<(Coord, Coord)> {
+        let [(least, hole), ..] = self.via_limits();
+        let ring = applicable(&self.r.ix.world.rules, &RuleKind::MinimumAnnularRing, &self.via_infos[0], None).and_then(|r| r.length("MINIMUMRING")).map_or(RING, |l| l.0.max(RING));
+        let size = |hole: Coord| least.map(|d| (d.max(hole + 2 * ring), hole));
+        let small = [Some(self.via.1), hole.filter(|h| *h > 0 && *h < self.via.1)].into_iter().flatten().filter_map(size).min_by_key(|v| v.0)?;
+        (self.opts.via.is_none() && small.0 < self.via.0).then_some(small)
     }
     pub fn set_via_spacing(&mut self, d: Option<Coord>) {
         self.opts.via_spacing = d;

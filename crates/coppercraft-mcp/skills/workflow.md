@@ -384,7 +384,7 @@ A project imported by an older version keeps the pin's own name: import it again
    To have the pair find its own way over the whole board, with vias where it needs them, put `"auto"` before the pad or
    part to finish on: `{"from": "J1", "to_points": ["auto", "U1"], "pair": "D"}`. Points, vias and settings before
    `"auto"` steer the first part yourself. `found` lists the stops it took: to change the way, send them again as
-   `to_points` with `"partial": true` and one of them moved. Where the preferred width does not fit it goes on as thin as the rule allows (`"width:0.1mm"` in `found`). When there is no way it is refused and says where it got
+   `to_points` with `"partial": true` and one of them moved. Where the preferred width does not fit it goes on as thin as the rule allows (`"width:0.1mm"` in `found`), and where the usual vias do not fit it takes the smallest the rules allow (`"via_size:0.4mm/0.2mm"`). When there is no way it is refused and says where it got
    stuck; put a point or a via past that place, or allow smaller sizes there. Lengths are not matched by it: look at `mismatch`.
    To have the pair routed for you on one layer, `pcb.route.auto_route.pair {"from": "J1", "to": "U1"}`:
    two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with

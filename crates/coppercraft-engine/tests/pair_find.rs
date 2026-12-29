@@ -92,6 +92,28 @@ fn a_pair_gets_thin_only_as_far_as_its_rule_allows() {
     assert_eq!(r["warnings"], json!([]));
 }
 
+/// Between the rows on the other layer the pair fits, but no usual via: the smallest the rule allows
+/// where it allows one, else refused.
+#[test]
+fn a_pair_takes_small_vias_only_where_its_rule_allows() {
+    let rows = |least: &str| {
+        let mut s = walled();
+        (0..10).map(|i| 0.5 + 2.0 * f64::from(i)).for_each(|y| track(&mut s, 1, &[[0.4, y], [29.6, y]], "GND"));
+        let values = json!({"WIDTH": "1.2mm", "MINWIDTH": least, "HOLEWIDTH": "0.3mm", "MINHOLEWIDTH": "0.2mm"});
+        s.run("rules.set", json!({"name": "RoutingVias", "values": values})).unwrap();
+        s
+    };
+    let e = auto(&mut rows("1.2mm"), json!({"to_points": ["auto", "U1"], "pair": "D"})).unwrap_err();
+    assert!(e.contains("found no way"), "{e}");
+    let mut s = rows("0.5mm");
+    let r = done(&mut s, "U1");
+    let found = r["found"].as_array().unwrap();
+    assert!(found.contains(&json!("via_size:rule")) && r["warnings"] == json!([]), "{r}");
+    let mut again = rows("0.5mm");
+    auto(&mut again, json!({"to_points": found, "pair": "D", "partial": true})).unwrap();
+    assert_eq!(copper(&again), copper(&s));
+}
+
 /// A capacitor in each line: two parts with one net of the pair each.
 #[test]
 fn a_part_in_each_line_is_an_end_too() {

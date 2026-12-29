@@ -18,7 +18,7 @@ const PLANS: usize = 6;
 /// How many places for two vias apart are looked at, of which twice `PLANS` are tried.
 const PLACES: usize = 60;
 /// How far from the place asked for each via may go on its own, and in what steps.
-const REACH: i64 = 1_000_000;
+pub(crate) const REACH: i64 = 1_000_000;
 const STEP: i64 = 100_000;
 const FINE: i64 = 20_000;
 /// How far the pair has to get from its new vias for them to be no dead end.
@@ -214,7 +214,7 @@ impl InteractivePair {
     }
 
     /// The pair gets from where it is to pads of its own close by, or some way off in any direction.
-    fn leaves(&self) -> bool {
+    pub(crate) fn leaves(&self) -> bool {
         let (at, layer) = (self.st.end, self.st.run.layer);
         let pads = self.own.iter().filter(|o| o.kind == 0 && o.layer.is_none_or(|l| l == layer) && o.at.distance(at) < 2.0 * LEAVE as f64);
         let pads = pads.map(|o| self.goal(o.at)).filter(|g| matches!(g, Goal::Ends(_)));

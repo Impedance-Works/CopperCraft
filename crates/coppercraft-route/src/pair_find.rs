@@ -3,11 +3,12 @@
 //! and via by via, as if a person had clicked there. Where it cannot follow, that place gets dearer
 //! and the search runs again. So a wrong plan costs time, never a wrong track.
 
-use crate::live_pair::{InteractivePair, State};
+use crate::live_pair::{InteractivePair, PairProposal, State};
 use crate::pair_ends::{ends_at, layer_title, mid};
 use crate::pair_lead::COMPASS;
-use crate::pair_map::{FREE, FULL, Map, TIGHT};
+use crate::pair_map::{FREE, FULL, Map, Sheet, TIGHT};
 use crate::pair_steer::NEAR;
+use crate::pair_vias::REACH;
 use crate::search::corner_paths;
 use crate::Corner;
 use coppercraft_drc::names;
@@ -23,6 +24,8 @@ const WORK: usize = 12_000_000;
 const MM: u32 = 200;
 const VIAS: u32 = 5 * MM;
 const APART: u32 = 3 * MM;
+/// The same where only the smallest vias of the rules fit.
+const SMALL: u32 = 6 * MM;
 const BEND: u32 = MM / 5;
 const STUCK: u32 = 2 * MM;
 /// Open, tight, with room only for thinner tracks, and only for one track at a time: how much dearer a cell is.
@@ -32,6 +35,8 @@ const THIN: u32 = 4;
 const SINGLE: u32 = 6;
 /// The router got to a place when it is this near.
 const THERE: f64 = 250_000.0;
+/// The vias of a layer change are at most this far from the place planned for them.
+const ASIDE: f64 = 1_500_000.0;
 /// Where it got stuck, this much of the way ahead gets dearer, and this far to each side.
 const AHEAD: f64 = 1_200_000.0;
 const BESIDE: Coord = 250_000;
@@ -48,6 +53,8 @@ pub enum Hop {
     Change(Point, Layer),
     /// Tracks this wide from here on; None: as wide as before.
     Width(Option<Coord>),
+    /// Vias of this diameter and hole from here on; None: the usual ones.
+    Vias(Option<(Coord, Coord)>),
 }
 
 /// What the search knows besides the map: the ends, and what was learnt.
@@ -59,9 +66,12 @@ struct Search<'a> {
     inside: [f64; 2],
     /// The layer of the last pads; None: any.
     last: Option<usize>,
-    spacing: Coord,
+    /// How far apart two vias are, and two of the smallest.
+    spacing: [Coord; 2],
     dear: HashMap<(usize, usize), u32>,
     dear_vias: HashMap<usize, u32>,
+    /// How often it got stuck at a place.
+    stuck: HashMap<Point, i64>,
     /// What two vias at a cell cost, once asked. 0 is not asked yet.
     vias: Vec<u32>,
 }
@@ -105,22 +115,28 @@ impl Search<'_> {
     /// The cost of two vias at a cell, side by side or each where it has room.
     fn change(&mut self, cell: usize) -> Option<u32> {
         if self.vias[cell] == 0 {
-            self.vias[cell] = self.look(cell).unwrap_or(u32::MAX);
+            let small = |m: &Map| m.small.as_ref().and_then(|s| Some(self.look(cell, s, self.spacing[1])? + SMALL));
+            self.vias[cell] = self.look(cell, &self.map.via, self.spacing[0]).or_else(|| small(self.map)).unwrap_or(u32::MAX);
         }
         Some(self.vias[cell]).filter(|c| *c != u32::MAX).map(|c| c + self.dear_vias.get(&cell).copied().unwrap_or(0))
     }
 
-    fn look(&self, cell: usize) -> Option<u32> {
+    /// Whether only the smallest vias have room at a cell.
+    fn only_small(&self, cell: usize) -> bool {
+        self.map.small.is_some() && self.look(cell, &self.map.via, self.spacing[0]).is_none()
+    }
+
+    fn look(&self, cell: usize, via: &Sheet, spacing: Coord) -> Option<u32> {
         let m = self.map;
-        let n = (self.spacing as f64 / 2.0 / m.cell as f64).ceil() as i64;
-        let k = (self.spacing as f64 / 2.0 / m.cell as f64 * std::f64::consts::FRAC_1_SQRT_2).ceil() as i64;
-        let room = |x: i64, y: i64| m.beside(cell, x, y).map_or(FULL, |i| m.via[i]);
+        let n = (spacing as f64 / 2.0 / m.cell as f64).ceil() as i64;
+        let k = (spacing as f64 / 2.0 / m.cell as f64 * std::f64::consts::FRAC_1_SQRT_2).ceil() as i64;
+        let room = |x: i64, y: i64| m.beside(cell, x, y).map_or(FULL, |i| via[i]);
         let side = [(n, 0), (0, n), (k, k), (k, -k)].into_iter().map(|(x, y)| room(x, y).max(room(-x, -y))).min()?;
         if side != FULL {
             return Some(VIAS + if side == TIGHT { MM } else { 0 });
         }
-        let free: Vec<Point> = m.disc(cell, 700_000).filter(|&i| m.via[i] != FULL).map(|i| m.at(i)).collect();
-        let far = (self.spacing - m.cell / 2) as f64;
+        let free: Vec<Point> = m.disc(cell, REACH).filter(|&i| via[i] != FULL).map(|i| m.at(i)).collect();
+        let far = (spacing - m.cell / 2) as f64;
         free.iter().enumerate().any(|(i, a)| free[i + 1..].iter().any(|b| a.distance(*b) >= far)).then_some(VIAS + APART)
     }
 
@@ -276,6 +292,9 @@ impl Search<'_> {
 /// Where the pair stands between two hops.
 type Stand = (State, Vec<State>, Option<Coord>);
 
+/// Where the pair got to on a hop that failed, and what was in the way.
+type Stuck = (Point, String);
+
 impl InteractivePair {
     /// Go on to the pads (via, open end) of the pair at `to` without any help, on whatever layers it
     /// takes. The hops are clicks and layer changes that lead there again. When there is no way
@@ -290,10 +309,10 @@ impl InteractivePair {
         let spread = |e: [Point; 2]| e[0].distance(e[1]) / 2.0 + 200_000.0;
         let map = self.map([from, mid(ends)]);
         let start = (self.st.run.layer, map.cell_of(from));
-        let mut s = Search { start, ends: [from, mid(ends)], inside: [spread(now), spread(ends)], last, spacing: self.via_spacing(), dear: HashMap::new(), dear_vias: HashMap::new(), vias: vec![0; map.cells()], map: &map };
+        let mut s = Search { start, ends: [from, mid(ends)], inside: [spread(now), spread(ends)], last, spacing: self.spacings(), dear: HashMap::new(), dear_vias: HashMap::new(), stuck: HashMap::new(), vias: vec![0; map.cells()], map: &map };
         let first: Stand = self.stand_here();
         // What was done before is not done again when the next plan starts the same.
-        let mut done: Vec<(Hop, Stand)> = vec![];
+        let mut done: Vec<(Hop, Vec<Hop>, Stand)> = vec![];
         let (mut nearest, mut why) = (f64::MAX, None);
         let work = self.r.ix.used.get();
         for _ in 0..ROUNDS {
@@ -306,13 +325,17 @@ impl InteractivePair {
                 }
             };
             let hops = s.hops(&way, &self.r.ix.world.layers, to);
-            let same = hops.iter().zip(&done).take_while(|((a, _), (b, _))| a == b).count();
+            let same = hops.iter().zip(&done).take_while(|((a, _), (b, ..))| a == b).count();
             done.truncate(same);
-            self.stand_at(done.last().map_or(&first, |d| &d.1).clone());
+            self.stand_at(done.last().map_or(&first, |d| &d.2).clone());
             let mut stuck = None;
-            for (k, &(hop, _)) in hops.iter().enumerate().skip(same) {
-                match self.hop(hop, k + 1 == hops.len()) {
-                    Ok(()) => done.push((hop, self.stand_here())),
+            for (k, &(hop, spot)) in hops.iter().enumerate().skip(same) {
+                let went = match hop {
+                    Hop::Change(at, to) => self.change(at, to, s.only_small(way[spot].cell)),
+                    _ => self.hop(hop, k + 1 == hops.len()).map(|()| vec![hop]),
+                };
+                match went {
+                    Ok(went) => done.push((hop, went, self.stand_here())),
                     Err(e) => {
                         stuck = Some((k, e));
                         break;
@@ -323,7 +346,7 @@ impl InteractivePair {
                 }
             }
             let Some((k, (at, e))) = stuck else {
-                return Ok(done.into_iter().map(|d| d.0).collect());
+                return Ok(done.into_iter().flat_map(|d| d.1).collect());
             };
             if at.distance(mid(ends)) < nearest {
                 (nearest, why) = (at.distance(mid(ends)), Some(format!("it got to {:.1} mm from them on {}: {e}", at.distance(mid(ends)) / 1e6, layer_title(&self.r, self.st.run.layer))));
@@ -347,35 +370,92 @@ impl InteractivePair {
         self.settle();
     }
 
+    fn spacings(&mut self) -> [Coord; 2] {
+        let usual = self.via_spacing();
+        let Some(small) = self.least_via() else { return [usual; 2] };
+        self.set_via(Some(small));
+        let least = self.via_spacing();
+        self.set_via(None);
+        [usual, least]
+    }
+
+    /// The vias of a layer change: the usual ones, or the smallest the rules allow where those have
+    /// no room (`small`: known before) or the pair cannot go on from them. Returns the hops it took.
+    fn change(&mut self, at: Point, to: Layer, small: bool) -> Result<Vec<Hop>, Stuck> {
+        let (hop, before, least) = (Hop::Change(at, to), self.stand_here(), self.least_via());
+        let usual = (!small || least.is_none()).then(|| self.hop(hop, false));
+        if least.is_none() || matches!(usual, Some(Ok(()))) && self.leaves() {
+            return usual.unwrap_or(Ok(())).map(|()| vec![hop]);
+        }
+        let dead = self.stand_here();
+        self.stand_at(before);
+        self.set_via(least);
+        let went = self.hop(hop, false);
+        self.set_via(None);
+        match (usual, went) {
+            (Some(Ok(())), went) if went.is_err() || !self.leaves() => {
+                self.stand_at(dead);
+                Ok(vec![hop])
+            }
+            (_, Ok(())) => Ok(vec![Hop::Vias(least), hop, Hop::Vias(None)]),
+            (Some(Err(e)), _) | (_, Err(e)) => Err(e),
+        }
+    }
+
     /// One hop. When it fails: where the pair got to, and what was in the way.
-    fn hop(&mut self, hop: Hop, last: bool) -> Result<(), (Point, String)> {
+    fn hop(&mut self, hop: Hop, last: bool) -> Result<(), Stuck> {
         let at = match hop {
-            Hop::To(at) | Hop::Change(at, _) => at,
+            Hop::To(at) => at,
+            Hop::Change(at, to) => {
+                let head = self.aim(at);
+                if !head.reached && head.end.distance(at) > NEAR as f64 {
+                    return Err((head.end, self.in_the_way(&head)));
+                }
+                self.switch_to(to).map_err(|e| (at, e))?;
+                // Vias somewhere before it are not those of the way.
+                return if self.st.end.distance(at) < ASIDE { Ok(()) } else { Err((self.st.end, "the two tracks do not fit there".into())) };
+            }
             Hop::Width(w) => return self.set_size(w, self.opts.gap).map_err(|e| (self.st.end, e)),
+            Hop::Vias(v) => {
+                self.set_via(v);
+                return Ok(());
+            }
         };
         let head = self.aim(at);
-        if let Hop::Change(_, to) = hop {
-            return self.switch_to(to).map(|_| ()).map_err(|e| (at, e));
-        }
         if last && !head.finished && !self.head.lands || !last && !head.reached && head.end.distance(at) > THERE {
-            let by: Vec<String> = head.blocked.iter().take(3).map(|k| names::describe(&self.r.board, k)).collect();
-            return Err((head.end, if by.is_empty() { "the two tracks do not fit there".into() } else { format!("blocked by {}", by.join("; ")) }));
+            return Err((head.end, self.in_the_way(&head)));
         }
         self.fix();
         Ok(())
+    }
+
+    fn in_the_way(&self, head: &PairProposal) -> String {
+        let by: Vec<String> = head.blocked.iter().take(3).map(|k| names::describe(&self.r.board, k)).collect();
+        if by.is_empty() { "the two tracks do not fit there".into() } else { format!("blocked by {}", by.join("; ")) }
     }
 }
 
 impl Search<'_> {
     /// The pair got only to `at` on hop `to`, which starts at spot `from` of the way.
     fn learn(&mut self, way: &[Spot], from: usize, (hop, to): (Hop, usize), at: Point) {
-        if matches!(hop, Hop::Change(..)) {
-            for c in self.map.disc(way[to].cell, VIAS_BESIDE) {
+        // The vias may go to the same place from a little further on: then it is dearer further around.
+        let often = self.stuck.entry(at).or_default();
+        *often = (*often + 1).min(5);
+        let around = VIAS_BESIDE * *often;
+        if matches!(hop, Hop::Change(..)) && at.distance(self.map.at(way[to].cell)) < ASIDE {
+            for c in self.map.disc(way[to].cell, around) {
                 *self.dear_vias.entry(c).or_default() += VIAS;
             }
             return;
         }
         let place = |k: usize| self.map.at(way[k].cell);
+        // Vias it could hardly leave are at the wrong place; a new width may come right after them.
+        let vias = [Some(from), from.checked_sub(1)].into_iter().flatten().find(|&k| way.get(k + 1).is_some_and(|s| s.layer != way[k].layer));
+        if let Some(vias) = vias.filter(|&k| place(k).distance(at) < AHEAD) {
+            for c in self.map.disc(way[vias].cell, around) {
+                *self.dear_vias.entry(c).or_default() += VIAS / 2;
+            }
+        }
         let near = (from..=to).min_by(|&a, &b| place(a).distance(at).total_cmp(&place(b).distance(at))).unwrap_or(from);
         let mut cells: Vec<(usize, usize)> = (near..=to).take_while(|&k| place(k).distance(place(near)) < AHEAD).flat_map(|k| self.map.disc(way[k].cell, BESIDE).map(move |c| (way[k].layer, c))).collect();
         cells.sort_unstable();

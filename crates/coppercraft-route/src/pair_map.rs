@@ -40,6 +40,8 @@ pub(crate) struct Map {
     pub one: Vec<Option<Sheet>>,
     /// Room for one via, through every layer.
     pub via: Sheet,
+    /// The same for the smallest via the rules allow; None where the usual one is no larger.
+    pub small: Option<Sheet>,
     /// 1 under a ground pour and 2 under any other, which a track there would cut.
     pub poured: Vec<Option<Sheet>>,
 }
@@ -151,12 +153,14 @@ impl InteractivePair {
         }
         let [left, right, down, up] = size(cell);
         let (wide, high) = ((left + right + 1) as usize, (down + up + 1) as usize);
-        let mut map = Map { from: ends[0] - pt(left * cell, down * cell), cell, wide, high, both: vec![], thin: vec![], one: vec![], via: vec![], poured: vec![] };
+        let mut map = Map { from: ends[0] - pt(left * cell, down * cell), cell, wide, high, both: vec![], thin: vec![], one: vec![], via: vec![], small: None, poured: vec![] };
         let nets = [Some(self.pair.pos), Some(self.pair.neg)];
         let gone = |o: &Ob| self.gone(o) || nets.contains(&o.net) && o.info.is_some();
         let pushed: &[Wall] = &[];
         let draw = |f: &Field, sheet: &mut Sheet| map.draw(f, sheet);
         let (mut both, mut thin, mut one, mut poured, mut via) = (vec![], vec![], vec![], vec![], vec![FREE; wide * high]);
+        let tiny = self.least_via().map(|v| (v.0, self.via_info(nets[0], v.1)));
+        let mut small = tiny.as_ref().map(|_| via.clone());
         for (l, routed) in layers.into_iter().enumerate() {
             let sheet = |width: Coord| {
                 let mut s = vec![FREE; wide * high];
@@ -170,8 +174,11 @@ impl InteractivePair {
             one.push(routed.then(|| sheet(least.unwrap_or(w))));
             poured.push(routed.then(|| self.poured(&map, l)));
             draw(&Field::new(ix, l, self.via.0, &self.via_infos[0], nets[0], &gone, pushed), &mut via);
+            if let (Some((d, info)), Some(small)) = (&tiny, &mut small) {
+                draw(&Field::new(ix, l, *d, info, nets[0], &gone, pushed), small);
+            }
         }
-        (map.both, map.thin, map.one, map.via, map.poured) = (both, thin, one, via, poured);
+        (map.both, map.thin, map.one, map.via, map.small, map.poured) = (both, thin, one, via, small, poured);
         map
     }
 
