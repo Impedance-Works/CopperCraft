@@ -273,6 +273,6 @@ mod tests {
     fn commands_without_a_list() {
         let s = crate::session();
         let without = s.commands().iter().filter(|c| stated(c.id).is_none()).count();
-        assert_eq!(without, 438, "state the parameters of new commands in params.rs; this number may only go down");
+        assert_eq!(without, 374, "state the parameters of new commands in params.rs; this number may only go down");
     }
 }
