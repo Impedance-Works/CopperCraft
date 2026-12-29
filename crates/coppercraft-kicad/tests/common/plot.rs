@@ -6,8 +6,8 @@ use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::sexpr::Node;
 use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment, pt};
 use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RuleKind};
-use coppercraft_shapes::Place;
-use std::collections::HashMap;
+use coppercraft_shapes::{Copper, Place};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 /// How many times wider than high KiCad sets the letters of each text in an outline font. Our texts
@@ -134,10 +134,15 @@ struct Pair {
 
 pub const PIXEL: i64 = 40_000;
 
+/// The names KiCad plots a board's `count` copper layers under, top to bottom.
+pub fn kicad_copper_layers(count: usize) -> Vec<String> {
+    (0..count).map(|i| if i == 0 { "F.Cu".to_string() } else if i + 1 == count { "B.Cu".to_string() } else { format!("In{i}.Cu") }).collect()
+}
+
 impl Pair {
-    fn of(k: &coppercraft_gerber::read::Layer, o: &coppercraft_gerber::read::Layer) -> Option<Pair> {
+    fn of(k: &coppercraft_gerber::read::Layer, o: &coppercraft_gerber::read::Layer) -> Pair {
         let area = match (k.objs.is_empty(), o.objs.is_empty()) {
-            (true, true) => return None,
+            (true, true) => Rect::new(Point::ZERO, Point::ZERO),
             (true, _) => o.extent(),
             (_, true) => k.extent(),
             _ => {
@@ -147,7 +152,7 @@ impl Pair {
                 area
             }
         };
-        Some(Pair { area, kicad: raster(k, area, PIXEL), ours: raster(o, area, PIXEL) })
+        Pair { area, kicad: raster(k, area, PIXEL), ours: raster(o, area, PIXEL) }
     }
 
     fn on(&self, r: &Raster, p: Point) -> bool {
@@ -170,14 +175,18 @@ impl Pair {
 pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Path) -> Vec<Apart> {
     let (theirs, ours) = (dir.join("kicad"), dir.join("ours"));
     std::fs::create_dir_all(&theirs).unwrap();
-    // The folder's name needs its last slash for the drill files.
-    let to = format!("{}/", theirs.display());
-    for args in [&["gerbers", "--subtract-soldermask"][..], &["drill", "--excellon-separate-th"]] {
-        let o = run(cli, &[&["pcb", "export"], args, &["-o", &to, board.to_str().unwrap()]].concat());
-        assert!(o.status.success(), "{}", out_text(&o));
-    }
     let imported = import_project(board).unwrap();
     let design = design.unwrap_or(&imported.project.boards[0]);
+    let mut plot_layers = kicad_copper_layers(Copper::of(design).count());
+    plot_layers.extend(["F.Mask", "B.Mask", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "Edge.Cuts"].iter().map(|l| l.to_string()));
+    let layers_arg = plot_layers.join(",");
+    // The folder's name needs its last slash for the drill files.
+    let to = format!("{}/", theirs.display());
+    let gerbers = ["pcb", "export", "gerbers", "--layers", &layers_arg, "--no-protel-ext", "--subtract-soldermask", "-o", &to, board.to_str().unwrap()];
+    let o = run(cli, &gerbers);
+    assert!(o.status.success(), "{}", out_text(&o));
+    let o = run(cli, &["pcb", "export", "drill", "--excellon-separate-th", "-o", &to, board.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
     coppercraft_gerber::export(design, &ours, &coppercraft_gerber::Options { absolute: true, ..Default::default() }).unwrap();
     let (drilled, drills) = (holes(&theirs), holes(&ours));
     let (mut theirs, ours) = (layers(&theirs), layers(&ours));
@@ -200,13 +209,15 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let rule = imported.project.boards[0].rules.iter().find(|r| r.kind() == RuleKind::MinimumSolderMaskSliver).unwrap();
         rule.length("MINSOLDERMASKWIDTH").unwrap()
     });
-    let masks: Vec<_> = theirs.iter().filter(|((w, _), _)| sliver.is_some() && w.starts_with("Mask")).filter_map(|((w, _), k)| Some((w, Pair::of(k, ours_of(w)?)?))).collect();
+    let masks: Vec<_> = theirs.iter().filter(|((w, _), _)| sliver.is_some() && w.starts_with("Mask")).filter_map(|((w, _), k)| Some((w, Pair::of(k, ours_of(w)?)))).collect();
+    let mut seen = BTreeSet::new();
     for ((what, file), k) in &theirs {
+        seen.insert(what.clone());
         let Some(o) = ours_of(what) else {
             out.push(Apart { what: what.clone(), n: usize::MAX, some: format!("we have no {file}"), at: vec![] });
             continue;
         };
-        let Some(pair) = Pair::of(k, o) else { continue };
+        let pair = Pair::of(k, o);
         let min = pair.area.min;
         let mut at: Vec<_> = differences(&pair.kicad, &pair.ours).iter().map(|(x, y)| (pt(min.x + *x as i64 * PIXEL, min.y + *y as i64 * PIXEL), pair.kicad.bits[y * pair.kicad.width + x])).collect();
         at.retain(|(p, _)| !in_text(&letters, what, *p) || what.starts_with("Profile") && on_edge(design, *p));
@@ -218,6 +229,11 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let say = |(p, k): &(Point, bool)| format!("{:.2},{:.2} {}", p.x as f64 / 1e6, -p.y as f64 / 1e6, if *k { "KiCad" } else { "ours" });
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
         out.push(Apart { what: what.clone(), n: at.len(), some: some.join("; "), at });
+    }
+    for ((what, file), _) in &ours {
+        if !seen.contains(what) {
+            out.push(Apart { what: what.clone(), n: usize::MAX, some: format!("KiCad has no {file}"), at: vec![] });
+        }
     }
     out
 }

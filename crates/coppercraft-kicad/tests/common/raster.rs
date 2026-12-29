@@ -77,6 +77,11 @@ pub fn differences(a: &Raster, b: &Raster) -> Vec<(usize, usize)> {
     out
 }
 
+/// The keys [`layers`] gives the copper layers of a board with `count` copper layers, top to bottom.
+pub fn copper_keys(count: usize) -> Vec<String> {
+    (0..count).map(|i| if i == 0 { "Copper Top".to_string() } else if i + 1 == count { "Copper Bottom".to_string() } else { format!("Copper Inner {}", i + 1) }).collect()
+}
+
 /// The files in `dir` that are layers of the board, each by what it is.
 pub fn layers(dir: &Path) -> Vec<((String, String), Layer)> {
     let name = |l: &Layer| {

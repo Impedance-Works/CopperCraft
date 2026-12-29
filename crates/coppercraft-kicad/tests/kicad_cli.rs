@@ -345,11 +345,14 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let missing = copper_apart.iter().filter(|a| a.n == usize::MAX).count();
     let different = copper_apart.iter().filter(|a| a.n > 0 && a.n != usize::MAX).count();
     let pixels: usize = copper_apart.iter().filter(|a| a.n != usize::MAX).map(|a| a.n).sum();
-    let copper_layers = |dir: &Path| raster::layers(dir).into_iter().filter(|(_, l)| l.kind == coppercraft_gerber::read::Kind::Copper).collect::<Vec<_>>();
-    let kicad_copper = copper_layers(&plots.join("kicad"));
-    let our_copper = copper_layers(&plots.join("ours"));
     let want_layers = s.project.boards[0].stack.copper_count();
-    let plots_failed = copper_apart.is_empty() || kicad_copper.len() != want_layers || our_copper.len() != want_layers || !our_copper.iter().any(|(_, l)| !l.objs.is_empty()) || missing != 0 || different != 0;
+    let (kicad_copper, kicad_problem) = copper_plots(&plots.join("kicad"), want_layers);
+    let (our_copper, our_problem) = copper_plots(&plots.join("ours"), want_layers);
+    let expected_keys = raster::copper_keys(want_layers);
+    let expected_set: BTreeSet<&str> = expected_keys.iter().map(String::as_str).collect();
+    let compared_set: BTreeSet<&str> = copper_apart.iter().map(|a| a.what.as_str()).collect();
+    let keys_match = copper_apart.len() == want_layers && compared_set.len() == want_layers && compared_set == expected_set;
+    let plots_failed = copper_apart.is_empty() || kicad_problem.is_some() || our_problem.is_some() || !keys_match || !our_copper.iter().any(|(_, l)| !l.objs.is_empty()) || missing != 0 || different != 0;
     std::fs::remove_dir_all(&dir).ok();
 
     let mut failed = Vec::new();
@@ -360,7 +363,29 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
         failed.push(format!("DRC: violations {violations_by_type:?}, unconnected {unconnected}, parity {parity_by_type:?}; source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}, by type {classified_by_type:?}"));
     }
     if plots_failed {
-        failed.push(format!("copper: layers {want_layers}, compared {}, KiCad {}, ours {}, missing {missing}, different {different} layers in {pixels} pixels", copper_apart.len(), kicad_copper.len(), our_copper.len()));
+        let mut why: Vec<String> = Vec::new();
+        if copper_apart.is_empty() {
+            why.push("no copper layers compared".into());
+        }
+        if let Some(p) = kicad_problem {
+            why.push(format!("KiCad {p}"));
+        }
+        if let Some(p) = our_problem {
+            why.push(format!("ours {p}"));
+        }
+        if !keys_match {
+            why.push(format!("compared keys {compared_set:?}, wanted {expected_set:?}"));
+        }
+        if !our_copper.iter().any(|(_, l)| !l.objs.is_empty()) {
+            why.push("ours has no copper".into());
+        }
+        if missing != 0 {
+            why.push(format!("{missing} missing"));
+        }
+        if different != 0 {
+            why.push(format!("{different} different layers in {pixels} pixels"));
+        }
+        failed.push(format!("copper: layers {want_layers}, compared {}, KiCad {}, ours {}: {}", copper_apart.len(), kicad_copper.len(), our_copper.len(), why.join("; ")));
     }
     let groups = ours.len();
     let status = if failed.is_empty() { "PASS" } else { "FAIL" };
@@ -376,4 +401,83 @@ fn public_altium_afc_v4_dune_exports_to_kicad() {
 #[test]
 fn public_altium_limesdr_usb_exports_to_kicad() {
     public_altium_board("public_altium_limesdr_usb_exports_to_kicad", "limesdr-usb", LIMESDR_USB);
+}
+
+/// The copper layers in `dir`, and why they are not exactly the `want` distinct layers expected.
+fn copper_plots(dir: &Path, want: usize) -> (Vec<((String, String), coppercraft_gerber::read::Layer)>, Option<String>) {
+    let found: Vec<_> = raster::layers(dir).into_iter().filter(|(_, l)| l.kind == coppercraft_gerber::read::Kind::Copper).collect();
+    let keys: BTreeSet<&str> = found.iter().map(|((what, _), _)| what.as_str()).collect();
+    let expected: BTreeSet<String> = raster::copper_keys(want).into_iter().collect();
+    let missing: Vec<&str> = expected.iter().filter(|k| !found.iter().any(|((what, _), _)| what == *k)).map(String::as_str).collect();
+    let extra: Vec<&str> = keys.iter().copied().filter(|k| !expected.contains(*k)).collect();
+    let problem = (found.len() != want || keys.len() != found.len() || !missing.is_empty() || !extra.is_empty())
+        .then(|| format!("{} copper files, {} unique keys, wanted {want}; missing {missing:?}, extra {extra:?}", found.len(), keys.len()));
+    (found, problem)
+}
+
+/// A made-up 14-layer board beyond nine inner layers: every copper layer is requested and compared,
+/// including In10.Cu, In11.Cu and an empty layer, with no two layers sharing a key.
+#[test]
+fn fourteen_copper_layers_are_plotted_and_compared() {
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{self, Board, Edge, Layer, LayerStack, Net, NetId, StackKind, StackLayer};
+    use coppercraft_model::{Id, Project};
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("fourteen_copper_layers_are_plotted_and_compared", "kicad-cli");
+        return;
+    };
+    let layer = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: StackKind::Signal, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let edge = |a: (f64, f64), b: (f64, f64)| Edge::Line { a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)) };
+    let mut board = Board { id: Id(1), name: "fourteen".into(), stack: LayerStack { layers: (0..14).map(layer).collect() }, ..Default::default() };
+    board.outline = vec![edge((0.0, 0.0), (40.0, 0.0)), edge((40.0, 0.0), (40.0, 40.0)), edge((40.0, 40.0), (0.0, 40.0)), edge((0.0, 40.0), (0.0, 0.0))];
+    board.nets = vec![Net { name: "A".into() }];
+    board.items = (0..14)
+        .filter(|i| *i != 5)
+        .map(|i| {
+            let y = mm(2.0 + 2.5 * i as f64);
+            pcb::Item {
+                id: Id(100 + i as u64),
+                origin: None,
+                net: Some(NetId(0)),
+                kind: pcb::Kind::Track { layer: Layer::Copper(i as u8), a: pt(mm(4.0), y), b: pt(mm(30.0), y), width: mm(0.3) },
+            }
+        })
+        .map(Into::into)
+        .collect();
+    let mut project = Project::new("fourteen");
+    project.boards = vec![board.into()];
+    let dir = temp_dir("fourteen-layers");
+    let files = coppercraft_kicad::write_project(&project, &dir.join("proj"), "fourteen").unwrap();
+    let plots = dir.join("plots");
+    let apart = plot::plotted_apart(&cli, &files.boards[0], Some(&project.boards[0]), &plots);
+    let want = 14;
+    let copper_apart: Vec<_> = apart.iter().filter(|a| a.what.starts_with("Copper")).collect();
+    let expected = raster::copper_keys(want);
+    let expected_set: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
+    let keys: BTreeSet<&str> = copper_apart.iter().map(|a| a.what.as_str()).collect();
+    let (_, kicad_problem) = copper_plots(&plots.join("kicad"), want);
+    let (_, our_problem) = copper_plots(&plots.join("ours"), want);
+    let mut wrong: Vec<String> = Vec::new();
+    if copper_apart.len() != want {
+        wrong.push(format!("compared {} copper layers, wanted {want}", copper_apart.len()));
+    }
+    if keys.len() != want || keys != expected_set {
+        wrong.push(format!("compared keys {keys:?}, wanted {expected_set:?}"));
+    }
+    if let Some(p) = kicad_problem {
+        wrong.push(format!("KiCad: {p}"));
+    }
+    if let Some(p) = our_problem {
+        wrong.push(format!("ours: {p}"));
+    }
+    let empty_ok = copper_apart.iter().any(|a| a.what == "Copper Inner 6" && a.n == 0);
+    if !empty_ok {
+        wrong.push("the empty In5.Cu layer was not compared as matching".into());
+    }
+    let differing: Vec<String> = copper_apart.iter().filter(|a| a.n != 0).map(|a| format!("{}: {} {}", a.what, a.n, a.some)).collect();
+    if !differing.is_empty() {
+        wrong.push(format!("differing layers: {}", differing.join("; ")));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(wrong.is_empty(), "fourteen copper layers: {wrong:?}");
 }
