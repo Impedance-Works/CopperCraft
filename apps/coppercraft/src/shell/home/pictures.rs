@@ -598,13 +598,12 @@ pub(super) fn colours(board: &coppercraft_model::pcb::Board) -> Colours {
     colours
 }
 
-/// The first board with an outline in 3D, else the first sheet with anything on it.
+/// The first board with an outline from straight above, else the first sheet with anything on it.
 fn picture(project: &Project) -> Option<RgbaImage> {
     if let Some(board) = first_board(project) {
-        let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::for_display(project));
         // Drawn twice as large and scaled down, which smooths the edges.
-        let canvas = coppercraft_3d::cutout(&scene, "iso", WIDTH as usize * 2, HEIGHT as usize * 2).ok()?;
-        return trimmed(&RgbaImage::from_raw(canvas.w as u32, canvas.h as u32, canvas.rgba)?);
+        let bare = coppercraft_render::bare::draw(board, &colours(board), WIDTH * 2, HEIGHT * 2)?;
+        return trimmed(&RgbaImage::from_raw(bare.width, bare.height, bare.rgba)?);
     }
     let sheet = (0..project.sheets.len()).find_map(|i| coppercraft_render::sheet_png(project, i, WIDTH * 2).ok())?;
     let image = image::load_from_memory(&sheet).ok()?;
