@@ -9,6 +9,11 @@ fn failed(p: &Path, e: &std::io::Error) -> String {
     format!("nothing was written: {}: {e}; check that there is room and that you can write there", p.display())
 }
 
+/// `p` as KiCad writes it, with `/` on Windows too.
+fn slashed(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
 /// `p` with its links followed, as far as it is there.
 fn real(p: &Path) -> Result<PathBuf, String> {
     let (mut at, mut rest) = (p, vec![]);
@@ -84,7 +89,7 @@ impl Copy<'_> {
             }
             let bytes = match self.changed.iter().find(|(p, _)| plain(p) == from) {
                 Some((_, text)) => {
-                    out.changed.push(to.to_string_lossy().replace('\\', "/"));
+                    out.changed.push(slashed(to));
                     text.clone().into_bytes()
                 }
                 None => std::fs::read(&from).map_err(|e| failed(&from, &e))?,
@@ -108,7 +113,7 @@ impl Copy<'_> {
         }
         away.extend(outside);
         if !away.is_empty() {
-            let some: Vec<String> = away.iter().take(3).map(|p| p.display().to_string()).collect();
+            let some: Vec<String> = away.iter().take(3).map(|p| slashed(p)).collect();
             let more = if away.len() > 3 { format!(" and {} more", away.len() - 3) } else { String::new() };
             out.warnings.push(format!("the project uses files outside its folder, which are not in the copy: {}{more}; put them in the project's folder, or copy them too", some.join(", ")));
         }
@@ -153,7 +158,7 @@ fn gather(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut S
         let inner = p.join(f.file_name());
         // A link to a folder can lead back to where it is.
         if f.file_type().is_ok_and(|t| t.is_symlink()) && f.path().is_dir() {
-            out.warnings.push(format!("{} is a link to a folder, so it is not in the copy; copy it too if the project needs it", inner.display()));
+            out.warnings.push(format!("{} is a link to a folder, so it is not in the copy; copy it too if the project needs it", slashed(&inner)));
         } else {
             gather(root, &inner, read, out)?;
         }
