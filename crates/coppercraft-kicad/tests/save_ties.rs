@@ -36,13 +36,14 @@ fn typed(c: &mut Component, kind: PartType) {
     c.params.push(Param { name: COMPONENT_KIND.into(), value: kind.label().into() });
 }
 
-/// How many shorts KiCad finds on the board.
+/// How many times KiCad finds copper that touches another net's: between a pad and the copper with no
+/// net of its own part it calls that a clearance of nothing.
 fn shorts(cli: &Path, board: &Path) -> usize {
     let to = board.with_extension("drc.json");
     let o = run(cli, &["pcb", "drc", "--severity-all", "--format", "json", "-o", to.to_str().unwrap(), board.to_str().unwrap()]);
     assert!(o.status.success(), "{}", out_text(&o));
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(to).unwrap()).unwrap();
-    v["violations"].as_array().unwrap().iter().filter(|v| v["type"] == "shorting_items").count()
+    v["violations"].as_array().unwrap().iter().filter(|v| v["type"] == "shorting_items" || v["type"] == "clearance").count()
 }
 
 /// Save. Gives the mark of each part, and says that the parts' types are written and KiCad finds no short.

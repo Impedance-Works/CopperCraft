@@ -209,7 +209,7 @@ const CAUSES: [Cause; 14] = [
     (&["every other part deleted", "part fields"], &[PART, FITTED], &["kind"], When::Always, "only the footprint said it, and it is gone or renamed"),
     (&["every other object deleted", "one end", "the first of each kind deleted"], &[UNIONS], &[], When::Always, "a zone drawn anew leaves its group"),
     (&["parts to the other side"], &["A text is not the same in the KiCad file"], &["place"], When::Always, "KiCad turns a text of several lines as one"),
-    (&["parts copied", "parts turned", "parts to the other side", "part objects moved"], &["The board shape is not the same in the KiCad file", "An opening in the board is not in the KiCad file", "An opening in the board was deleted here and is still in the KiCad file"], &[], When::Opening, "an opening of a part"),
+    (&["parts copied", "parts turned", "parts to the other side", "part objects moved", "every other part object deleted"], &["The board shape is not the same in the KiCad file", "An opening in the board is not in the KiCad file", "An opening in the board was deleted here and is still in the KiCad file"], &[], When::Opening, "an opening of a part"),
     (&["objects moved"], &[REGION], &["shape"], When::IdTwice, "an id is used twice in the file"),
     (&["every other object deleted", "the first of each kind deleted"], &[REGION_LEFT, PIECE, "Keepouts do not keep out the same things in the KiCad file"], &[], When::IdTwice, "an id is used twice in the file"),
     (&["part objects moved"], &[PAD, REGION], &["place", "shape"], When::IdTwice, "an id is used twice in the file"),
