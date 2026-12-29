@@ -1,12 +1,12 @@
 //! One KiCad object and the pieces it is here: what was done to them, written into its node.
 
-use super::merge::{merge, place, points, set_point, with, without};
+use super::merge::{merge, place, points_but, set_point, with, without};
 use super::shift::{alike, moved};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::{pts, uuid};
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
-use coppercraft_model::pcb::{Item, Kind, Text, TextFont};
+use coppercraft_model::pcb::{Item, Kind, Layer, Text, TextFont};
 use std::collections::{HashMap, HashSet};
 
 /// A piece of a KiCad object as it was read, and as it is now.
@@ -108,7 +108,9 @@ pub(super) fn object<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces
     let linked = |(was, now): &Piece| now.is_some_and(|n| w.links(false, was) == w.links(true, n));
     if let Some(d) = moved(pieces).filter(|_| pieces.iter().all(linked)) {
         let (dx, dy) = w.delta(d, old.head() == "zone");
-        return points(e, old, &|(x, y)| (x + dx, y + dy));
+        // The shape of a pad is in the pad's own frame, and goes along with it.
+        let own = if old.head() == "pad" { "primitives" } else { "" };
+        return points_but(e, old, own, &|(x, y)| (x + dx, y + dy));
     }
     let stale = |(was, now): &&Piece| matches!((&was.kind, now.map(|n| &n.kind)), (Kind::Pour(p), Some(Kind::Pour(q))) if p.outline != q.outline && p.fill == q.fill && !q.fill.is_empty());
     if let Some((_, Some(now))) = pieces.iter().find(stale) {
@@ -117,7 +119,16 @@ pub(super) fn object<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces
     match (old.head(), pieces) {
         ("dimension", _) => {}
         (_, [(was, Some(now))]) => one(e, w, old, was, now, log),
-        ("pad", [(was, Some(now)), rest @ ..]) if rest.iter().all(|r| same(r) || with_pad(w, now, r)) => one(e, w, old, was, now, log),
+        ("pad", [(was, Some(now)), rest @ ..]) if rest.iter().all(|r| same(r) || with_pad(w, now, r)) => {
+            // Its drawn copper would go along with the pad, and is where it was: the pad stays too, and is
+            // reported. KiCad works out the openings of a pad itself, so they do not hold it.
+            let copper = |(was, _): &Piece| matches!(was.kind, Kind::Region { layer, .. } if layer.is_copper() || layer == Layer::MultiLayer);
+            let mut here = Item::clone(now);
+            if let (Kind::Pad(p), Kind::Pad(q)) = (&mut here.kind, &was.kind) && rest.iter().any(copper) {
+                (p.at, p.angle) = (q.at, q.angle);
+            }
+            one(e, w, old, was, &here, log)
+        }
         // The shape of such a pad is in more than one place: it stays, and is reported.
         ("pad" | "property", _) => {}
         ("zone", _) if every_layer(e, w, old, pieces) => {}
@@ -274,6 +285,13 @@ fn text<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Node, new: &Node) {
         let effects = n.find("effects").cloned().map(|f| without(f, &["justify"]));
         with(without(n.clone(), &["at", "unlocked"]), effects.unwrap_or(node("effects")))
     };
+    // KiCad works out a stroke that the file does not give from the size, and here it is as it was.
+    let font = |n: &Node| n.find("effects").and_then(|f| f.find("font")).cloned().unwrap_or(node("font"));
+    let given = old.find("effects").and_then(|f| f.find("font")).is_none_or(|f| f.find("thickness").is_some());
+    if !given && font(was).find("size") != font(new).find("size") {
+        let effects = node("effects").child(without(font(was), &["thickness"]));
+        return merge(e, old, &with(bare(was), effects), &bare(new));
+    }
     merge(e, old, &bare(was), &bare(new));
 }
 
