@@ -12,7 +12,7 @@ use crate::altium_names;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{ISLANDS_REV, OWN_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{ISLANDS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
@@ -572,7 +572,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ours = ours.clone();
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
-    let (islands, own, tuned) = (older(ISLANDS_REV), older(OWN_REV), older(TUNING_REV));
+    let (islands, tuned) = (older(ISLANDS_REV), older(TUNING_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -624,7 +624,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);
-    give_own(&mut ours, &base, &own);
+    give_own(&mut ours, &base, &tuned);
     give_tunings(&mut ours, &base, &tuned);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);

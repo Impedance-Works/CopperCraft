@@ -579,7 +579,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     // One of these joined to another has lost what the file says of it, or has it for longer.
-    if board.imported < crate::pcb::OWN_REV {
+    if board.imported < crate::TUNING_REV {
         let long = |i: &Item| if let Kind::Track { a, b, .. } = i.kind { a.distance(b) } else { 0.0 };
         let own: BTreeSet<_> = reference.own_settings.iter().map(|o| o.id).collect();
         let n = old.iter().filter(|(k, (i, _))| own.contains(&i.id) && cur.get(*k).is_none_or(|(now, _)| long(now) > long(i) + 1_000.0)).count();

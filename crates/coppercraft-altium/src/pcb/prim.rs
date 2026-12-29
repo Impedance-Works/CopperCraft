@@ -119,6 +119,12 @@ pub trait Primitive: Sized {
     /// Where the main subrecord has the layer's V7 id, which is the one Altium goes by. Regions and
     /// bodies have `V7_LAYER` in their properties instead.
     const V7_ID: Option<usize> = None;
+    /// Where the main subrecord has the number of the union it is in.
+    const UNION: Option<usize> = match Self::KIND {
+        kind::TRACK => Some(36),
+        kind::ARC => Some(48),
+        _ => None,
+    };
     fn prim(&self) -> &Prim;
     fn prim_mut(&mut self) -> &mut Prim;
 
@@ -183,9 +189,23 @@ pub trait Primitive: Sized {
         self.flags() & 0x04 == 0
     }
 
-    /// The number of the union it is in.
+    /// The number of the union a track or arc is in: the `UNIONINDEX` of its SmartUnions record.
+    /// Records from old versions of Altium are too short to have one.
     fn union(&self) -> Option<u32> {
-        self.main().get(9..13).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|&n| n != 0 && n != u32::MAX)
+        let at = Self::UNION?;
+        self.main().get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|&n| n != 0 && n != u32::MAX)
+    }
+
+    /// [`Primitive::union`], 0 for none.
+    fn union_index(&self) -> u32 {
+        self.union().unwrap_or(0)
+    }
+
+    /// False (and nothing changes) when the record cannot hold it.
+    fn set_union_index(&mut self, v: u32) -> bool {
+        let Some(at) = Self::UNION.filter(|at| self.main().len() >= at + 4) else { return v == 0 };
+        self.patch(at, &v.to_le_bytes());
+        true
     }
 
     /// Solder mask covers a pad or via on the board's (top, bottom): bits 5 and 6 of the flags.
@@ -280,21 +300,32 @@ macro_rules! f64_field {
 }
 pub(crate) use f64_field;
 
-/// The union a track or arc belongs to (0 for none): the `UNIONINDEX` of its SmartUnions record.
-/// Records from old versions of Altium are too short to have one.
-macro_rules! union_field {
-    ($off:expr) => {
-        pub fn union_index(&self) -> u32 {
-            $crate::pcb::record::rd_u32(self.main(), $off)
-        }
-        /// False (and nothing changes) when the record cannot hold it.
-        pub fn set_union_index(&mut self, v: u32) -> bool {
-            let fits = self.main().len() >= $off + 4;
-            if fits {
-                self.patch($off, &v.to_le_bytes());
-            }
-            fits || v == 0
-        }
-    };
+#[cfg(test)]
+mod tests {
+    use super::Primitive;
+    use crate::pcb::build;
+
+    /// A record like `new` with `at..at + 4` of its main part changed, and its header's last four
+    /// bytes, which are no union.
+    fn with<T: Primitive>(mut new: T, at: usize) -> T {
+        new.patch(9, &3u32.to_le_bytes());
+        new.patch(at, &7u32.to_le_bytes());
+        new
+    }
+
+    #[test]
+    fn tracks_and_arcs_say_which_union_they_are_in() {
+        assert_eq!((build::track().union(), build::arc().union()), (None, None));
+        let (mut t, mut a) = (with(build::track(), 36), with(build::arc(), 48));
+        assert_eq!((t.union(), a.union()), (Some(7), Some(7)));
+        assert!(t.set_union_index(0) && a.set_union_index(9));
+        assert_eq!((t.union(), a.union(), a.union_index()), (None, Some(9), 9));
+        // Other records have it elsewhere, if at all.
+        let mut v = with(build::via(), 36);
+        assert_eq!((v.union(), v.set_union_index(5), v.set_union_index(0)), (None, false, true));
+        // One of an old version of Altium ends before it.
+        let short = t.main()[..36].to_vec();
+        t.prim_mut().replace_sub(0, &short);
+        assert_eq!((t.union(), t.set_union_index(5)), (None, false));
+    }
 }
-pub(crate) use union_field;
