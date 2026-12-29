@@ -163,7 +163,8 @@ fn patterns_are_read_and_an_untouched_board_comes_back_byte_for_byte() {
 }
 
 /// The single and paired patterns keep their ids and the records they came from when the native
-/// project is saved and opened again.
+/// project is saved and opened again; after that the paired one can be edited by a command and is
+/// written back as plain tracks.
 #[test]
 fn imported_single_and_paired_patterns_keep_their_ids_and_origins_across_a_native_save() {
     let f = board("saved", |_| {});
@@ -188,6 +189,24 @@ fn imported_single_and_paired_patterns_keep_their_ids_and_origins_across_a_nativ
     let (files, report) = render(&back, &f.0).unwrap();
     assert_eq!(files[0].1, std::fs::read(&f.0).unwrap());
     assert_eq!(report.deleted.len(), 0);
+    // Edit the reopened paired pattern through a command, then write the board back: its record
+    // goes, both lanes stay as plain copper, and the single pattern is left alone.
+    let mut e = coppercraft_engine::session();
+    e.project = back;
+    let pair = e.project.boards[0].tunings[1].id.0;
+    let r = e.run("pcb.tuning.set", json!({"id": pair, "tolerance": "5mil"})).unwrap();
+    assert_eq!(r["redrawn"], json!(false));
+    assert_eq!(e.project.boards[0].tunings[1].settings.tolerance, 127_000);
+    let (d, report) = write(&e.project, &f);
+    assert_eq!(left(&d), (s(["7", "8"]), vec![8, SIG], [3, 0]));
+    assert_eq!(report.deleted.get("SmartUnions"), Some(&1));
+    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning") && w.contains("P")).count(), 1, "{:?}", report.warnings);
+    std::fs::write(&f.0, d.to_bytes().unwrap()).unwrap();
+    let (again, said) = read(&f);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(again.boards[0].tunings.len(), 1);
+    assert_eq!(again.boards[0].tunings[0].lanes[0].base, e.project.boards[0].tunings[0].lanes[0].base);
+    assert_eq!(copper(&again.boards[0]), copper(&e.project.boards[0]));
 }
 
 /// A track that is not where the record has it, one too many, and one too few.
