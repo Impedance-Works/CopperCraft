@@ -186,6 +186,27 @@ fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
 }
 
 #[test]
+fn a_partial_rollback_without_originals_does_not_point_at_an_empty_backup() {
+    let (dir, from, project, read) = bench("no-originals");
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [
+        ("new".to_string(), Some(b"one".to_vec())),
+        ("new/inner".to_string(), Some(b"two".to_vec())),
+    ];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
+    assert!(!store.exists(), "there were no originals, so no backup folder was made");
+    assert!(e.contains("there is no backup") && !e.contains("The files as they were are in"), "no empty backup path is named: {e}");
+    let after = all(&root);
+    for (name, old) in &before {
+        assert_eq!(after.get(name), Some(old), "{name} stays as it was");
+    }
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
 fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
     let (dir, from, _, _) = bench("folder");
     let root = from.parent().unwrap().to_path_buf();

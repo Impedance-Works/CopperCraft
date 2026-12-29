@@ -233,6 +233,7 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
     still_the_same(&root, &before)?;
     let files: Vec<PathBuf> = writes.iter().map(|(at, _)| at.clone()).collect();
     file::write_all(&writes).map_err(|e| match &e {
+        file::Error::Partly { .. } if backup.as_os_str().is_empty() => format!("{e}. No original files were replaced, so there is no backup"),
         file::Error::Partly { .. } => format!("{e}. The files as they were are in {}", backup.display()),
         _ => format!("{e}. The old files are back as they were"),
     })?;
