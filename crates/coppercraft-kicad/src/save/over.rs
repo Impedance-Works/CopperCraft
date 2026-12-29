@@ -37,12 +37,15 @@ impl Drop for Temp {
 }
 
 #[cfg(test)]
+type Hook = Box<dyn FnOnce()>;
+
+#[cfg(test)]
 thread_local! {
     static LAST_TEMP: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    static DURING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static DURING: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Runs what a test set to happen while a save is between checking the originals and writing.
+/// Runs what a test set to happen after the source check and before the pre-write recheck.
 #[cfg(test)]
 fn during() {
     let hook = DURING.with(|d| d.borrow_mut().take());
@@ -174,12 +177,13 @@ fn original(at: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// Refuse when a file to be replaced is not as it was when its original was read, as it appeared
-/// or was changed while the save ran.
-fn still_the_same(root: &Path, before: &[(PathBuf, Option<Vec<u8>>)]) -> Result<(), String> {
+/// Refuse when a file to write or remove is not as it was when the save looked at it. `before` holds
+/// each file's fingerprint, or None where no file was there.
+fn still_the_same(root: &Path, before: &[(PathBuf, Option<String>)]) -> Result<(), String> {
     let mut changed = vec![];
     for (at, was) in before {
-        if original(at)?.as_deref() != was.as_deref() {
+        let now = original(at)?.as_deref().map(fingerprint);
+        if now.as_deref() != was.as_deref() {
             changed.push(at.strip_prefix(root).unwrap_or(at).to_string_lossy().replace('\\', "/"));
         }
     }
@@ -196,7 +200,8 @@ fn still_the_same(root: &Path, before: &[(PathBuf, Option<Vec<u8>>)]) -> Result<
 /// checks run before anything is touched; the originals of the files that change are copied into a
 /// new dated folder in `store` first. Only files that changed are written, all of them or none.
 /// `also` is written with them: files of the same folder by their names, and None takes one away.
-/// Refused, with nothing written, when a file it would replace appears or changes while it runs.
+/// Before writing, it checks the source against `read` again and each file it would write or remove
+/// against what it found; if any differs, it refuses before writing any of them.
 pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)]) -> Result<Over, String> {
     let root = root_of(source)?;
     let temp = temp()?;
@@ -215,7 +220,7 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
         if old == bytes {
             continue;
         }
-        before.push((at.clone(), old.clone()));
+        before.push((at.clone(), old.as_deref().map(fingerprint)));
         originals.extend(old.map(|old| (rel, old)));
         writes.push((at, bytes));
     }

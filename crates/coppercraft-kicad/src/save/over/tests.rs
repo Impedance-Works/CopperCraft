@@ -162,6 +162,26 @@ fn a_source_that_changes_while_saving_is_not_replaced() {
 }
 
 #[test]
+fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
+    let (dir, from, project, read) = bench("removed");
+    let root = from.parent().unwrap().to_path_buf();
+    let notes = root.join("notes.txt");
+    let path = notes.clone();
+    during_save(move || std::fs::write(&path, "changed while saving").unwrap());
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("notes.txt".to_string(), None)];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("notes.txt"), "{e}");
+    let mut expected = before.clone();
+    expected.insert("notes.txt".to_string(), b"changed while saving".to_vec());
+    assert_eq!(all(&root), expected, "the changed file stays and nothing else is written");
+    let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
+    assert_eq!(std::fs::read(backup.join("notes.txt")).unwrap().as_slice(), before["notes.txt"].as_slice());
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
 fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
     let (dir, from, _, _) = bench("folder");
     let root = from.parent().unwrap().to_path_buf();
