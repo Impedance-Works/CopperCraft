@@ -43,7 +43,9 @@ mod outline;
 mod panels;
 mod part_wizard;
 mod recovery;
+mod ask_save;
 mod compare;
+mod convert;
 mod export_anyway;
 mod export_run;
 mod export_window;
@@ -524,6 +526,10 @@ pub struct Shell {
     stopped: Option<export_anyway::Stopped>,
     /// The export window while it is open.
     export: Option<export_window::ExportWindow>,
+    /// The Convert to CopperCraft window, where the imported files are, and whether its offer was hidden.
+    convert: convert::State,
+    /// The Save window that asks where a project from KiCad files goes.
+    ask_save: ask_save::State,
     updates: updates::Updates,
     whats_new: whats_new::State,
     set_up: set_up::State,
@@ -647,6 +653,8 @@ impl Shell {
             jobs: jobs::Jobs::new(ctx),
             stopped: None,
             export: None,
+            convert: Default::default(),
+            ask_save: Default::default(),
             updates: Default::default(),
             whats_new: Default::default(),
             set_up: Default::default(),
@@ -1182,6 +1190,8 @@ impl eframe::App for Shell {
         self.pick_place_window(&ctx);
         self.bom_export_window(&ctx);
         self.export_window(&ctx);
+        self.convert_window(&ctx);
+        self.ask_save_window(&ctx);
         self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
