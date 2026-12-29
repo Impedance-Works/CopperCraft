@@ -318,7 +318,8 @@ fn damage_to_the_rules_and_the_stack_is_named() {
     let ring = |p: &mut Project| p.boards[0].rules.iter_mut().find(|r| r.name() == "MinimumAnnularRing").unwrap().set("MINIMUMRING", "0.13mm");
     let apart = |p: &mut Project| p.boards[0].rules.iter_mut().find(|r| r.name() == "apart").unwrap().set_gap("0.4mm");
     let core = |p: &mut Project| p.boards[0].stack.layers.iter_mut().find(|l| l.kind == StackKind::Dielectric && l.thickness > 1_000_000).unwrap().thickness -= 100_000;
-    let files: [(&'static str, &dyn Fn(&mut Project), Vec<(&str, Hurt)>); 3] = [("kicad_pro", &ring, settings_damage()), ("kicad_dru", &apart, custom_damage()), ("stack", &core, stack_damage())];
+    type Edited<'a> = (&'static str, &'a dyn Fn(&mut Project), Vec<(&'static str, Hurt)>);
+    let files: [Edited; 3] = [("kicad_pro", &ring, settings_damage()), ("kicad_dru", &apart, custom_damage()), ("stack", &core, stack_damage())];
     let mut missed = vec![];
     for (of, edit, damage) in files {
         for (name, f) in std::iter::once(("nothing", None)).chain(damage.into_iter().map(|(n, f)| (n, Some(f)))) {
