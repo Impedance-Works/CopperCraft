@@ -122,6 +122,61 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.impedance.suggest" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
         ] }),
+        "pcb.swap_pins" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("pins", Kind::Any, true, "Two pad names as [\"U1.3\", \"U1.4\"] on one part."),
+        ] }),
+        "pcb.component_links" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+        ] }),
+        "pcb.component_link.set" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("component", Kind::Text, true, "Designator of the board component."),
+            p("schematic", Kind::Text, false, "Designator of the schematic component; leave it out to remove the link."),
+        ] }),
+        "pcb.update_from_schematic" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("grid", Kind::Length, false, "Spacing of the origins of newly placed parts; default 0.5 mm."),
+            p("preview", Kind::Yes, false, "List the changes without making them; default false."),
+            p("leave_out", Kind::Any, false, "List of change ids or kinds to skip; default leave none out."),
+        ] }),
+        "pcb.outline.rect" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("a", Kind::Point, true, "One corner [x, y] of the rectangle."),
+            p("b", Kind::Point, true, "The opposite corner [x, y]."),
+            p("corner_radius", Kind::Length, false, "Corner radius; default 0 for sharp corners."),
+        ] }),
+        "pcb.drc" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("limit", Kind::Whole, false, "Most violations to list, or 0 for all; default the board's Board Options, 500."),
+            p("areas", Kind::Yes, false, "Give the outline of the place at fault for each violation; default false."),
+        ] }),
+        "pcb.board.set" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("name", Kind::Text, true, "New board name."),
+        ] }),
+        "pcb.board.remove" => Some(const { &[
+            p("board", Kind::Any, true, "Board index or name."),
+            p("delete_file", Kind::Any, false, "True to move the file to the Trash at the next save, a full path to delete that file, or false; default false."),
+        ] }),
+        "pcb.component.set" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("designator", Kind::Text, false, "Designator of the part to change; give this or designators."),
+            p("designators", Kind::Any, false, "List of designators to give the same properties to; give this or designator."),
+            p("new_designator", Kind::Text, false, "New designator; default keep it."),
+            p("comment", Kind::Text, false, "New comment; default keep it."),
+            p("footprint", Kind::Text, false, "Library part id or footprint name; default keep it."),
+            p("locked", Kind::Yes, false, "Lock or unlock the part; default keep it as it is."),
+            p("layer", Kind::Text, false, "Side to put the part on, \"top\" or \"bottom\"; default keep it."),
+            p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default keep it."),
+            p("x", Kind::Length, false, "New X position; default keep it."),
+            p("y", Kind::Length, false, "New Y position; default keep it."),
+        ] }),
+        "pcb.outline.polygon" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("points", Kind::Points, true, "Corner points [x, y] in order round the board; at least three."),
+            p("corner_radius", Kind::Length, false, "Corner radius; default 0 for sharp corners."),
+        ] }),
         _ => None,
     }
 }
