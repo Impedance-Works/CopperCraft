@@ -98,18 +98,24 @@ pub(super) fn sayable(name: &str) -> bool {
     !name.contains("${") && !name.contains('*')
 }
 
-/// The condition `text` with the net class `old` called `new`.
-fn reclassed(text: &str, old: &str, new: &str) -> String {
+/// The condition `text` with other names where one of the `words` asks for a name.
+fn requoted(text: &str, words: &[&str], new: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some((before, from)) = rest.split_once('\'') {
         let Some((name, after)) = from.split_once('\'') else { break };
         let of = before.rsplit('.').next().unwrap_or("").trim_start().to_lowercase();
-        let is = [old, &condition_name(old)].iter().any(|o| name.eq_ignore_ascii_case(o)) && ["netclass", "hasnetclass", "hasexactnetclass"].iter().any(|w| of.starts_with(w));
-        out += &format!("{before}'{}'", if is { new } else { name });
+        let other = words.iter().any(|w| of.starts_with(w)).then(|| new(name)).flatten();
+        out += &format!("{before}'{}'", other.as_deref().unwrap_or(name));
         rest = after;
     }
     out + rest
+}
+
+/// The condition `text` with the net class `old` called `new`.
+fn reclassed(text: &str, old: &str, new: &str) -> String {
+    let is = |n: &str| [old, &condition_name(old)].iter().any(|o| n.eq_ignore_ascii_case(o));
+    requoted(text, &["netclass", "hasnetclass", "hasexactnetclass"], |n| is(n).then(|| new.to_string()))
 }
 
 /// Whether the condition of a rule names the net class `name`.
@@ -224,6 +230,11 @@ impl Custom {
 
     pub fn raw(&self, of: Of) -> Option<&str> {
         self.at(of).map(|i| &*self.parts[i].text)
+    }
+
+    pub fn name_of(&self, of: Of) -> String {
+        let doc = self.raw(of).and_then(|t| Doc::parse_many(t).ok());
+        doc.and_then(|d| only(&d).map(|r| r.word(0).into_owned())).unwrap_or_default()
     }
 
     fn edit(&mut self, of: Of, f: impl Fn(&str, Ref) -> Vec<(Range<usize>, String)>) {
@@ -349,6 +360,27 @@ impl Custom {
         at.sort_unstable();
         let new: Vec<Part> = rules.iter().rev().filter_map(|r| Some(self.parts[self.at(*r)?].clone())).collect();
         at.into_iter().zip(new).for_each(|(i, p)| self.parts[i] = p);
+    }
+
+    /// Gives the copper layers that a rule names their other KiCad names, all at once.
+    pub fn relayer(&mut self, of: Of, names: &[(String, String)]) {
+        let new = |n: &str| names.iter().find(|(old, _)| n.eq_ignore_ascii_case(old)).map(|(_, new)| new.clone());
+        self.edit(of, |_, rule| {
+            let mut out = vec![];
+            if let Some(l) = rule.find("layer").and_then(|l| l.children().nth(1))
+                && let Some(to) = l.text().and_then(|t| new(&t))
+            {
+                out.push((l.range(), if l.raw().starts_with('"') { quoted(&to) } else { to }));
+            }
+            if let Some(c) = rule.find("condition").and_then(|c| c.children().nth(1)) {
+                let text = c.text().unwrap_or_default().into_owned();
+                let to = requoted(&text, &["layer", "existsonlayer"], new);
+                if to != text {
+                    out.push((c.range(), quoted(&to)));
+                }
+            }
+            out
+        });
     }
 
     /// Calls the net class `old` by its `new` name in every condition. When a condition cannot hold

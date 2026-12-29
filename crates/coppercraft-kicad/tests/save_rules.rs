@@ -482,3 +482,45 @@ fn a_clearance_and_its_hole_clearance() {
     let o = save_from([Some(PRO), Some(dru), Some(&four())], &|b| b.rules.retain(|r| r.name() != "gap")).unwrap();
     assert_eq!((o.unwritten(), o.dru.1.len()), (String::new(), 0));
 }
+
+/// Two layers more, under the top one. Those that were inner keep their names and their copper.
+fn on_top(b: &mut Board) {
+    let at = b.stack.layers.iter().position(|l| l.layer == Some(Layer::Copper(1))).unwrap();
+    let ply = b.stack.layers[at - 1].clone();
+    let mut new = vec![];
+    for k in 0..2 {
+        let mut copper = b.stack.layers[at].clone();
+        (copper.name, copper.layer) = (format!("New {k}"), Some(Layer::Copper(k + 1)));
+        new.extend([copper, ply.clone()]);
+    }
+    for l in &mut b.stack.layers {
+        if let Some(Layer::Copper(k)) = l.layer
+            && k > 0
+        {
+            l.layer = Some(Layer::Copper(k + 2));
+        }
+    }
+    b.stack.layers.splice(at..at, new);
+    let moved = |k: &coppercraft_model::pcb::Kind| {
+        let json = (1..4).rev().fold(serde_json::to_string(k).unwrap(), |s, i| s.replace(&format!("{{\"copper\":{i}}}"), &format!("{{\"copper\":{}}}", i + 2)));
+        serde_json::from_str(&json).unwrap()
+    };
+    b.items.iter_mut().for_each(|i| i.kind = moved(&i.kind));
+    for c in &mut b.components {
+        c.footprint.items.iter_mut().for_each(|i| i.kind = moved(&i.kind));
+    }
+}
+
+/// A rule of an inner layer goes with its copper; one that is not read is named.
+#[test]
+fn inner_layers_that_move_take_their_rules_along() {
+    let dru = "(version 1)\n(rule inner (layer \"In1.Cu\") (constraint track_width (min 0.4mm)))\n(rule spare (condition \"A.Layer == 'In2.Cu'\") (constraint track_width (min 0.4mm)))\n";
+    let (text, saved) = dru_after(dru, &on_top);
+    assert_eq!(text, dru.replace("(layer \"In1.Cu\")", "(layer \"In3.Cu\")"), "{:?}", saved.unwritten);
+    let told: Vec<String> = saved.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect();
+    assert!(told.len() == 1 && told[0].starts_with("rule spare: it names In2.Cu"), "{told:?}");
+    assert!(saved.warnings.iter().any(|w| w.starts_with("rule inner: ") && w.contains("'Mid-Layer 3'")), "{:?}", saved.warnings);
+    let o = save(&on_top);
+    assert!(o.pcb.1.iter().any(|l| l.starts_with("(8 \"In3.Cu\"")), "{:?}", o.pcb);
+    assert_eq!(o.unwritten(), "");
+}

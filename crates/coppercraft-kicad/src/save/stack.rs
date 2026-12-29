@@ -47,6 +47,52 @@ fn called(i: usize, n: usize) -> String {
     }
 }
 
+/// A name that KiCad gives an inner layer for its place, which is no name of its own.
+fn canonical(name: &str) -> bool {
+    name.strip_prefix("In").and_then(|n| n.strip_suffix(".Cu")).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// The inner copper layers of `was` that have another place in `now`, or none: by their places from
+/// the top. A layer is known by its name, and by its place when no layer was added or taken out.
+pub(super) fn moves(was: &Board, now: &Board) -> Vec<(usize, Option<usize>)> {
+    let (a, b) = (rows(&was.stack).copper, rows(&now.stack).copper);
+    let (n, m) = (a.len(), b.len());
+    (1..n.saturating_sub(1)).filter_map(|i| {
+        let named = b.iter().position(|l| !a[i].name.is_empty() && l.name == a[i].name);
+        let to = named.or_else(|| (n == m).then_some(i));
+        (to.is_none_or(|j| called(j, m) != called(i, n))).then_some((i, to))
+    }).collect()
+}
+
+/// KiCad's names of the layers in `moves`, each with the name it has in `now`.
+pub(super) fn moved_names(was: &Board, now: &Board) -> Vec<(String, Option<String>)> {
+    let (n, m) = (rows(&was.stack).copper.len(), rows(&now.stack).copper.len());
+    moves(was, now).into_iter().map(|(i, j)| (called(i, n), j.map(|j| called(j, m)))).collect()
+}
+
+/// The board `now` with its rules that were not changed here naming the layers that `was` meant,
+/// where those are now.
+pub(super) fn followed(was: &Board, now: &Board) -> Board {
+    let mut out = now.clone();
+    let moves: Vec<(usize, usize)> = moves(was, now).into_iter().filter_map(|(i, j)| Some((i, j?))).collect();
+    let shift = |scope: &str| {
+        let marked = moves.iter().fold(scope.to_string(), |s, (i, j)| s.replace(&format!("'Mid-Layer {i}'"), &format!("'\u{1}{j}'")));
+        marked.replace("'\u{1}", "'Mid-Layer ")
+    };
+    for r in &mut out.rules {
+        if was.rules.iter().any(|w| w.kind() == r.kind() && w.name() == r.name() && w.scope1() == r.scope1() && w.scope2() == r.scope2()) {
+            let (one, two) = (shift(r.scope1()), shift(r.scope2()));
+            if one != r.scope1() {
+                r.set_scope1(&one);
+            }
+            if two != r.scope2() {
+                r.set_scope2(&two);
+            }
+        }
+    }
+    out
+}
+
 /// The finish and colours, none as KiCad has it.
 fn looks(f: Option<&FabSpec>) -> [String; 3] {
     f.map_or_else(Default::default, |f| [&f.finish, &f.mask, &f.silk].map(|t| if t.eq_ignore_ascii_case("none") { String::new() } else { t.trim().to_string() }))
@@ -256,7 +302,7 @@ fn table<'a>(e: &mut Edits<'a>, table: Ref<'a>, was: &Board, now: &Board) {
     let (a, b) = (rows(&was.stack).copper, rows(&now.stack).copper);
     let (n, m) = (a.len(), b.len());
     let row = |name: &str| table.lists().find(|l| l.children().nth(1).and_then(Ref::text).is_some_and(|t| t == name));
-    let given = |name: &str, l: &StackLayer| Some(l.name.clone()).filter(|t| !t.is_empty() && t != name && !matches!((name, &**t), ("F.Cu", "Top Layer") | ("B.Cu", "Bottom Layer")));
+    let given = |name: &str, l: &StackLayer| Some(l.name.clone()).filter(|t| !t.is_empty() && t != name && !canonical(t) && !matches!((name, &**t), ("F.Cu", "Top Layer") | ("B.Cu", "Bottom Layer")));
     let mut above = row("F.Cu");
     for (i, l) in b.iter().enumerate() {
         let name = called(i, m);
@@ -380,7 +426,7 @@ pub(super) fn compare(now: &Board, again: &Board, r: &mut Report) {
     let off = |a: Coord, b: Coord| (a - b).abs() > 5;
     let mut differs = |of: String, what: Vec<&str>| if !what.is_empty() { r.say(of, format!("the KiCad file has another {}", what.join(", "))) };
     for (x, y) in a.copper.iter().zip(&b.copper) {
-        let what = [("name", !x.name.is_empty() && x.name != y.name), ("thickness", off(x.thickness, y.thickness))];
+        let what = [("name", !x.name.is_empty() && !canonical(&x.name) && x.name != y.name), ("thickness", off(x.thickness, y.thickness))];
         differs(format!("layer {}", x.name), what.into_iter().filter(|d| d.1).map(|d| d.0).collect());
     }
     for (i, (x, y)) in a.gaps.iter().zip(&b.gaps).enumerate() {

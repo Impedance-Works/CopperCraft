@@ -144,6 +144,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         kept::settings(&set.old, &set.new, &mut mine)?;
         let mut custom = Report::new(&dru);
         kept::custom(&set.old, &set.new, a, &set.renamed, &mut custom)?;
+        set.stale.iter().for_each(|(rule, what)| custom.say(format!("rule {rule}"), what.as_str()));
         for mut m in [mine, custom] {
             r.out.append(&mut m.out);
             r.warnings.append(&mut m.warnings);
@@ -176,12 +177,15 @@ struct Settings {
     base: String,
     /// The net classes that have another name now.
     renamed: Vec<(String, String)>,
+    /// The custom rules to name, each with what to say of it.
+    stale: Vec<(String, String)>,
 }
 
 impl Settings {
     fn write(&mut self, text: &str, was: &Board, now: &Board, names: &[String], log: &mut Log) -> Result<(), String> {
         self.old.setup = stack::setup(Doc::parse(text)?.root());
-        (self.new, self.renamed) = rules::save(&self.old, was, now, names)?;
+        let rules = rules::save(&self.old, was, now, names)?;
+        (self.new, self.renamed, self.stale) = (rules.files, rules.renamed, rules.stale);
         self.new.pro = self.new.pro.take().map(|t| hurt("kicad_pro", t));
         self.new.dru = self.new.dru.take().map(|t| hurt("kicad_dru", t));
         self.base = hurt("stack", stack::save(text, was, now, self.new.setup, &mut log.warnings)?);

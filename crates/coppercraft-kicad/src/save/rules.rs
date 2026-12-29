@@ -2,6 +2,7 @@
 //! each step the files are read as the import does, and the way that comes nearest to the rules here is taken.
 
 use super::board::named;
+use super::stack::{followed, moved_names};
 use super::compare::Report;
 use super::custom::{Custom, Of, sayable, written};
 use super::form::{Entry, Names, align, dead, distance, entries, kinds, of, unlike};
@@ -19,6 +20,16 @@ pub(super) struct Files {
     pub pro: Option<String>,
     pub dru: Option<String>,
     pub setup: [f64; 3],
+}
+
+/// What [`save`] made.
+#[derive(Default)]
+pub(super) struct Saved {
+    pub files: Files,
+    /// The net classes that have another name now.
+    pub renamed: Vec<(String, String)>,
+    /// The custom rules that name a copper layer that is elsewhere now, each with what to say of it.
+    pub stale: Vec<(String, String)>,
 }
 
 /// The rules as the files say them.
@@ -73,19 +84,22 @@ fn same_classes(a: &[NetClass], b: &[NetClass]) -> bool {
 
 /// The files with the rules and net classes of `now` in them, and the classes that have another name:
 /// `files` were read as `was`. They are as they were when no rule and no class was changed.
-pub(super) fn save(files: &Files, was: &Board, now: &Board, names: &[String]) -> Result<(Files, Vec<(String, String)>), String> {
+pub(super) fn save(files: &Files, was: &Board, now: &Board, names: &[String]) -> Result<Saved, String> {
+    let moved = moved_names(was, now);
+    let now = &followed(was, now);
     let own = |v: Vec<Entry>| v.into_iter().filter(|e| !e.of_pads()).collect::<Vec<_>>();
     let (before, (layers, here)) = (own(of_board(was, &[]).1), of_board(now, &[]));
     let here = own(here);
     let alike = before.len() == here.len() && before.iter().zip(&here).all(|(a, b)| a.kind == b.kind && a.same(b));
-    if alike && same_classes(&was.classes, &now.classes) {
-        return Ok((files.clone(), vec![]));
+    if alike && same_classes(&was.classes, &now.classes) && moved.is_empty() {
+        return Ok(Saved { files: files.clone(), ..Saved::default() });
     }
     // Without settings KiCad takes its own, as with empty ones.
     let pro = files.pro.as_deref().unwrap_or("{}");
     let on = Ground { file: &now.file, nets: &now.nets, copper: layers.copper.clone(), setup: files.setup, blind: false };
     let dru = Custom::read(files.dru.as_deref().unwrap_or(""))?;
     let mut p = Plan { on, nets: named(was, now, names), names: layers, here, pro: Json::new(pro)?, dru, setup: files.setup, frozen: vec![] };
+    let stale = p.relayer(was, &moved)?;
     let old: HashSet<&str> = was.nets.iter().map(|n| n.name.as_str()).collect();
     p.classes(&was.classes, &now.classes, &old)?;
     if !p.names.renamed.is_empty() {
@@ -102,13 +116,41 @@ pub(super) fn save(files: &Files, was: &Board, now: &Board, names: &[String]) ->
     let dru = p.dru.text();
     let dru = if files.dru.is_none() && dru.is_empty() { None } else { Some(dru) };
     let pro = Some(p.pro.text().to_string()).filter(|t| files.pro.is_some() || t != pro);
-    Ok((Files { pro, dru, setup: p.setup }, p.names.renamed))
+    Ok(Saved { files: Files { pro, dru, setup: p.setup }, renamed: p.names.renamed, stale })
 }
 
 /// The most places tried for the border between custom rules and those of the settings.
 const TRIES: usize = 64;
 
 impl Plan<'_> {
+    /// Names the copper layers in the custom rules as they are called now, in those that are read. The
+    /// others, and those of a layer that is taken out, are given back to be named.
+    fn relayer(&mut self, was: &Board, moved: &[(String, Option<String>)]) -> Result<Vec<(String, String)>, String> {
+        if moved.is_empty() {
+            return Ok(vec![]);
+        }
+        let on = Ground { file: self.on.file, nets: &was.nets, copper: copper(was), setup: self.setup, blind: false };
+        let text = self.dru.text();
+        let (rules, _) = said(&on, self.pro.value(), Some(&*text).filter(|t| !t.is_empty()))?;
+        let blocks = self.dru.rules();
+        let read: Vec<Of> = rules.iter().filter_map(|(_, at)| at.and_then(|at| blocks.get(at).copied())).collect();
+        let to: Vec<(String, String)> = moved.iter().filter_map(|(a, b)| Some((a.clone(), b.clone()?))).collect();
+        let mut stale = vec![];
+        for block in blocks {
+            let Some(raw) = self.dru.raw(block).map(str::to_lowercase) else { continue };
+            let read = read.contains(&block);
+            let left: Vec<&str> = moved.iter().filter(|(a, b)| raw.contains(&a.to_lowercase()) && (!read || b.is_none())).map(|(a, _)| &**a).collect();
+            if !left.is_empty() {
+                let name = self.dru.name_of(block);
+                stale.push((name, format!("it names {}, which is another layer of the copper now or none: correct it in KiCad (Board Setup > Custom Rules)", left.join(", "))));
+            }
+            if read {
+                self.dru.relayer(block, &to);
+            }
+        }
+        Ok(stale)
+    }
+
     pub fn said(&self) -> Result<Told, String> {
         self.with(&self.dru)
     }
@@ -221,6 +263,11 @@ impl Plan<'_> {
 
 /// Name every rule and net class of `now` that the files, which were read `again`, do not say.
 pub(super) fn compare(was: &Board, now: &Board, again: &Board, renamed: &[(String, String)], r: &mut Report) {
+    let moved = followed(was, now);
+    for (a, b) in now.rules.iter().zip(&moved.rules).filter(|(a, b)| (a.scope1(), a.scope2()) != (b.scope1(), b.scope2())) {
+        r.warnings.push(format!("rule {}: in the KiCad files it stays with its copper, which is on another layer now, but here its scope still names the old place: change it here too, to {}", a.name(), [b.scope1(), b.scope2()].join(" / ")));
+    }
+    let now = &moved;
     let ((names, here), (_, file)) = (but_own(now, renamed, &[was, now]), but_own(again, &[], &[again]));
     for (old, new) in renamed.iter().filter(|(_, new)| sayable(new)).filter(|(old, _)| now.rules.iter().any(|r| format!("{} {}", r.scope1(), r.scope2()).to_lowercase().contains(&format!("'{}'", old.to_lowercase())))) {
         r.warnings.push(format!("the net class {old} is now {new}: in the KiCad files its rules go with it, but here they still name {old}, so change their scopes here too"));
