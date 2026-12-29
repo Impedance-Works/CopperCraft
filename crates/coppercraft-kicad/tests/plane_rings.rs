@@ -5,8 +5,8 @@
 mod common;
 use common::*;
 use coppercraft_kicad::sexpr::{self, Node};
-use coppercraft_model::geom::{BoardPlacement, Placement, Point, mm, pt};
-use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, Kind, Layer, Net, NetId, Pad, PadShape, Pour, PourConnect, StackKind, StackLayer, Via};
+use coppercraft_model::geom::{BoardPlacement, Placement, Point, Polygon, mm, pt};
+use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, Kind, Layer, Net, NetId, Pad, PadShape, Pour, PourConnect, RegionKind, StackKind, StackLayer, Via};
 use coppercraft_model::{Id, Project};
 
 const TOP: Layer = Layer::Copper(0);
@@ -221,4 +221,109 @@ fn kicad_keeps_what_a_ring_joins_after_a_refill() {
     // and the fill joins the new via to its pad, which leaves the two one more to make.
     assert!(faults.iter().all(|(t, w)| t == "unconnected_items" && w.contains("[SIG]")), "{faults:#?}");
     assert_eq!(faults.len(), 4, "{faults:#?}");
+}
+
+fn turn(a: Point, b: Point, c: Point) -> i128 {
+    (b.x - a.x) as i128 * (c.y - a.y) as i128 - (b.y - a.y) as i128 * (c.x - a.x) as i128
+}
+
+fn segments_cross(a: [Point; 2], b: [Point; 2]) -> bool {
+    let side = |v: i128| v.signum();
+    side(turn(a[0], a[1], b[0])) * side(turn(a[0], a[1], b[1])) < 0 && side(turn(b[0], b[1], a[0])) * side(turn(b[0], b[1], a[1])) < 0
+}
+
+fn segments_overlap(a: [Point; 2], b: [Point; 2]) -> bool {
+    if turn(a[0], a[1], b[0]) != 0 || turn(a[0], a[1], b[1]) != 0 {
+        return false;
+    }
+    let along_x = a[0].x != a[1].x;
+    let (a0, a1) = if along_x { (a[0].x.min(a[1].x), a[0].x.max(a[1].x)) } else { (a[0].y.min(a[1].y), a[0].y.max(a[1].y)) };
+    let (b0, b1) = if along_x { (b[0].x.min(b[1].x), b[0].x.max(b[1].x)) } else { (b[0].y.min(b[1].y), b[0].y.max(b[1].y)) };
+    a0.max(b0) < a1.min(b1)
+}
+
+fn ring_contains(ring: &[Point], p: Point) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+            if (p.x as f64) < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn ring_double_area(ring: &[Point]) -> i128 {
+    (0..ring.len()).map(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128
+    }).sum()
+}
+
+fn plane_with_aligned_cutouts() -> Board {
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = Board { id: Id(50), name: "Main".into(), ..Default::default() };
+    b.stack.layers = vec![
+        layer(TOP, "Top", StackKind::Signal),
+        layer(Layer::Plane(1), "P1", StackKind::Plane),
+        layer(BOTTOM, "Bottom", StackKind::Signal),
+    ];
+    b.nets = vec![Net { name: "GND".into() }];
+    let edge = square(0.0, 0.0, 40.0, 30.0);
+    b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+    let mut plane = pour(200, "plane", Layer::Plane(1), GND, square(1.0, 1.0, 38.0, 28.0), Some(0.2), None);
+    if let Kind::Pour(p) = &mut plane.kind {
+        p.settings.min_width = Some(0);
+    }
+    let cutout = |id, x| item(id, None, Kind::Region { layer: Layer::Plane(1), polygon: Polygon::new(square(x, 8.0, 6.0, 4.0)), kind: RegionKind::Cutout });
+    b.items = vec![plane, cutout(201, 4.0), cutout(202, 14.0)].map(Into::into).to_vec();
+    b
+}
+
+#[test]
+fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
+    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
+    let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
+    let zone = root.find_all("zone").find(|z| z.find("name").and_then(|n| n.arg(0)) == Some("plane")).expect("plane zone");
+    let fills: Vec<Vec<Point>> = zone.find_all("filled_polygon").map(|f| {
+        f.find("pts").unwrap().find_all("xy").map(|xy| {
+            let x = sexpr::nanometres(xy.arg(0).unwrap()).unwrap();
+            let y = sexpr::nanometres(xy.arg(1).unwrap()).unwrap();
+            pt(x, -y)
+        }).collect()
+    }).collect();
+    std::fs::remove_dir_all(dir).ok();
+    assert_eq!(fills.len(), 1, "the plane should remain one connected fill");
+    let ring = &fills[0];
+    let inside = mm(38.0) as i128 * mm(28.0) as i128;
+    let cutout = mm(6.0) as i128 * mm(4.0) as i128;
+    assert_eq!(ring_double_area(ring).abs(), 2 * (inside - 2 * cutout), "the plane fill must keep its copper and both holes");
+    for hole in [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))] {
+        assert!(!ring_contains(ring, hole), "the cutout at {:.1}, {:.1} mm is filled", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
+    }
+    for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))] {
+        assert!(ring_contains(ring, copper), "the copper at {:.1}, {:.1} mm is missing", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
+    }
+    let edges: Vec<[Point; 2]> = (0..ring.len()).map(|i| [ring[i], ring[(i + 1) % ring.len()]]).collect();
+    let mut bad = None;
+    'edges: for i in 0..edges.len() {
+        for j in i + 1..edges.len() {
+            let (a, b) = (edges[i], edges[j]);
+            if a[0] == b[1] && a[1] == b[0] {
+                continue;
+            }
+            if segments_cross(a, b) {
+                bad = Some(format!("edges {i} {a:?} and {j} {b:?} cross"));
+                break 'edges;
+            }
+            if segments_overlap(a, b) {
+                bad = Some(format!("edges {i} {a:?} and {j} {b:?} overlap along a line"));
+                break 'edges;
+            }
+        }
+    }
+    assert!(bad.is_none(), "the exported plane ring lets a slit run along or across another edge: {bad:?}");
 }
