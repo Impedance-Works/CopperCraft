@@ -140,6 +140,13 @@ pub(super) fn cover(size: Vec2, area: Rect, focus: Vec2) -> Rect {
     Rect::from_min_size(area.min + (area.size() - size) * focus, size)
 }
 
+/// Where the picture of a project's board goes in `area`: filling it, but in a very wide window at
+/// the right and as high as the window, so the whole board stays below the buttons.
+pub(super) fn whole_height(area: Rect) -> Rect {
+    let size = SHAPE * (area.height() / SHAPE.y);
+    if size.x < area.width() { Rect::from_min_size(pos2(area.right() - size.x, area.top()), size) } else { cover(SHAPE, area, vec2(0.75, 0.40)) }
+}
+
 impl Stage {
     /// The light `at` its cycle, from 0 to 1, over the picture at `rect`.
     pub fn pulse(&self, p: &egui::Painter, rect: Rect, at: f32) {
@@ -217,6 +224,16 @@ mod tests {
             let area = Rect::from_min_size(pos2(5.0, 7.0), size);
             assert!(cover(vec2(1600.0, 1000.0), area, vec2(0.75, 0.4)).expand(0.01).contains_rect(area), "{size:?}");
         }
+    }
+
+    /// In a very wide window the picture is as high as the window, and at its right.
+    #[test]
+    fn a_very_wide_window_shows_the_whole_height() {
+        let area = Rect::from_min_size(pos2(5.0, 7.0), vec2(2560.0, 900.0));
+        let at = whole_height(area);
+        assert!((at.height() - 900.0).abs() < 0.01 && (at.right() - area.right()).abs() < 0.01 && at.left() > area.left(), "{at:?}");
+        let tall = Rect::from_min_size(pos2(5.0, 7.0), vec2(700.0, 900.0));
+        assert!(whole_height(tall).expand(0.01).contains_rect(tall));
     }
 
     #[test]

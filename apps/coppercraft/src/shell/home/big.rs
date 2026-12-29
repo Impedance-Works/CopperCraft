@@ -18,10 +18,10 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize) -> Option<Ended> {
         let project = coppercraft_model::file::open(path).ok()?;
         let board = first_board(&project)?;
         let (width, height) = (wide as u32, (wide * 5 / 8) as u32);
-        let room = ((width as f32 * 0.52).floor() as u32, (height as f32 * 0.62).floor() as u32);
+        let room = ((width as f32 * 0.52).floor() as u32, (height as f32 * 0.58).floor() as u32);
         let bare = bare::draw(board, &colours(board), room.0.max(1), room.1.max(1))?;
         let left = (width as f32 * 0.68 - bare.width as f32 / 2.0).round() as i64;
-        let top = (height as f32 * 0.42 - bare.height as f32 / 2.0).round() as i64;
+        let top = (height as f32 * 0.455 - bare.height as f32 / 2.0).round() as i64;
         let at = (left, top);
         let picture = compose(&bare, at, width, height);
         let lit = tracks(&bare, at, width, height);

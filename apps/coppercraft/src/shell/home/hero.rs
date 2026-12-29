@@ -291,7 +291,8 @@ impl Shell {
     /// Paint one of the scenes over `area`.
     fn home_scene_at(&mut self, ctx: &egui::Context, p: &Painter, area: Rect, scene: usize, now: f64, light: Option<f32>) {
         let home = &mut self.home;
-        let rect = stage::cover(stage::SHAPE, area, vec2(0.75, 0.40));
+        let new = matches!(&home.hero.scenes[scene].0, Scene::Big(Of::New));
+        let rect = if new { stage::cover(stage::SHAPE, area, vec2(0.75, 0.40)) } else { stage::whole_height(area) };
         match &home.hero.scenes[scene].0 {
             Scene::Empty => stage::studio(p, area),
             Scene::Quick(path) => {
@@ -316,6 +317,11 @@ impl Shell {
                     ctx.request_repaint();
                 }
                 if still > 0.0 {
+                    if rect.left() > area.left() {
+                        // The rest of a very wide window goes on with the backdrop at the picture's edge.
+                        let edge = Rect::from_min_max(Pos2::ZERO, pos2(1.0 / stage.picture.size()[0] as f32, 1.0));
+                        p.image(stage.picture.id(), Rect::from_min_max(area.min, pos2(rect.left(), rect.bottom())), edge, Color32::WHITE.gamma_multiply(still));
+                    }
                     p.image(stage.picture.id(), rect, stage::WHOLE, Color32::WHITE.gamma_multiply(still));
                 }
                 if let Some(at) = light {
@@ -428,8 +434,9 @@ impl Shell {
     /// The search box and the ways to begin, at the top right; on a line of their own when narrow.
     fn home_bar(&mut self, ui: &mut Ui, page: &Page, up: f32) -> Option<Act> {
         let narrow = page.margin < 50.0;
-        let import = if narrow { "Import" } else { "Import Altium or KiCad" };
-        let search = if narrow { 200.0 } else { 250.0 };
+        let short = page.area.width() < 1100.0;
+        let import = if short { "Import" } else { "Import Altium or KiCad" };
+        let search = if short { 200.0 } else { 250.0 };
         let wide = search + [STARTS[0].title, STARTS[1].title, import].iter().map(|t| 10.0 + width(ui, t, Kind::Small)).sum::<f32>();
         let top = page.area.top() + up + if narrow { 76.0 } else { 54.0 * page.scale.min(1.0) };
         let mut x = if narrow { page.left() } else { page.area.right() - page.margin - wide };
