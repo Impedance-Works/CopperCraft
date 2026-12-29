@@ -118,6 +118,43 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("limit", Kind::Whole, false, "Most change orders to list; default 20."),
             p("number", Kind::Whole, false, "Change order number to show in full; default none, listing them all."),
         ] }),
+        "vcs.init" => Some(const { &[
+            p("path", Kind::Text, false, "Folder to make a git repository; default the project's folder."),
+        ] }),
+        "vcs.status" => Some(&[]),
+        "vcs.commit" => Some(const { &[
+            p("message", Kind::Text, true, "What changed in this revision."),
+        ] }),
+        "vcs.log" => Some(const { &[
+            p("limit", Kind::Whole, false, "Most revisions to list; default 20."),
+        ] }),
+        "vcs.diff" => Some(const { &[
+            p("from", Kind::Text, false, "Revision to compare from, such as HEAD; default HEAD."),
+            p("to", Kind::Text, false, "Revision to compare to; default the design as it is now."),
+        ] }),
+        "vcs.open" => Some(const { &[
+            p("rev", Kind::Text, true, "Revision id, tag or HEAD~1 to open."),
+        ] }),
+        "vcs.discard" => Some(&[]),
+        "vcs.tag" => Some(const { &[
+            p("name", Kind::Text, true, "Tag name, such as \"v1.0\"."),
+            p("rev", Kind::Text, false, "Revision to tag; default the last revision."),
+        ] }),
+        "vcs.remote.set" => Some(const { &[
+            p("url", Kind::Text, false, "Address or folder of the shared copy; empty removes it, omitted shows the current one."),
+        ] }),
+        "vcs.push" => Some(&[]),
+        "vcs.pull" => Some(const { &[
+            p("prefer", Kind::Choice(&["ours", "theirs"]), false, "Side to settle conflicts with; default leave them for review."),
+        ] }),
+        "vcs.release" => Some(const { &[
+            p("name", Kind::Text, true, "Release name, such as \"v1.0\"."),
+            p("notes", Kind::Text, false, "Notes for the revision message; default none."),
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("job", Kind::Text, false, "Export set file to run; default the project's only export set or the default fab set."),
+            p("export_anyway", Kind::Yes, false, "Run the export set even with errors in it; default false."),
+        ] }),
+        "vcs.releases" => Some(&[]),
         _ => None,
     }
 }
