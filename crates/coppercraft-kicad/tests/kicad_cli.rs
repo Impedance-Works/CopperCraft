@@ -289,6 +289,7 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     let (only_ours, only_kicad) = (ours.difference(&theirs).count(), theirs.difference(&ours).count());
     let repeated = nets::repeated_designators(&s.project);
     let gap_summary = nets::gaps_with_repeated(&our, &their, &repeated);
+    let split_causes = nets::split_causes(&s.project, &our, &their);
     let design_signals = nets::signals(&s.project);
     let nets_failed = ours.is_empty() || theirs.is_empty() || only_ours != 0 || only_kicad != 0;
 
@@ -357,7 +358,7 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
 
     let mut failed = Vec::new();
     if nets_failed {
-        failed.push(format!("nets: ours {} groups, KiCad {} groups, only ours {only_ours}, only KiCad {only_kicad}; {gap_summary}; {design_signals}", ours.len(), theirs.len()));
+        failed.push(format!("nets: ours {} groups, KiCad {} groups, only ours {only_ours}, only KiCad {only_kicad}; {gap_summary}; {split_causes}; {design_signals}", ours.len(), theirs.len()));
     }
     if drc_failed {
         failed.push(format!("DRC: violations {violations_by_type:?}, unconnected {unconnected}, parity {parity_by_type:?}; source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}, by type {classified_by_type:?}"));
@@ -389,7 +390,7 @@ fn public_altium_board(test: &str, tag: &str, relative: &str) {
     }
     let groups = ours.len();
     let status = if failed.is_empty() { "PASS" } else { "FAIL" };
-    eprintln!("public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {stale_before}, changed {pours_changed}, warnings {repour_warnings}, shrunk {repour_shrunk}; connected groups {groups} (KiCad {}), only ours {only_ours}, only KiCad {only_kicad}; {gap_summary}; {design_signals}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}", pours_before.len(), theirs.len(), copper_apart.len());
+    eprintln!("public Altium to KiCad: sheets {sheets}, boards {boards}, tracks {tracks}, nets {input_nets}; pours {}, stale {stale_before}, changed {pours_changed}, warnings {repour_warnings}, shrunk {repour_shrunk}; connected groups {groups} (KiCad {}), only ours {only_ours}, only KiCad {only_kicad}; {gap_summary}; {split_causes}; {design_signals}; DRC export faults {drc_faults}, unconnected {unconnected}, parity {parity_faults}, source-linked {source_linked}, export-only {export_only}, unclassified {unclassified}; copper layers {} of {want_layers} compared, {pixels} pixels differ, warnings {warnings}: {status}", pours_before.len(), theirs.len(), copper_apart.len());
     assert!(failed.is_empty(), "{failed:?}");
 }
 

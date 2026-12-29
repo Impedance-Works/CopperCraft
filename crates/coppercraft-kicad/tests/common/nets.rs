@@ -2,8 +2,11 @@
 //! The nets of a schematic, ours beside KiCad's.
 
 use crate::common::netlist;
+use coppercraft_connect::channels;
 use coppercraft_model::Project;
-use coppercraft_model::sch::Kind;
+use coppercraft_model::contact::{CONTACT_REACH, ROUNDING, entry_point, port_ends};
+use coppercraft_model::geom::{Point, distance_to_segment};
+use coppercraft_model::sch::{Kind, PortIo, Sheet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -258,6 +261,306 @@ pub fn gaps_with_repeated(ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String
     out
 }
 
+/// Why connected groups of ours are split entirely into KiCad singletons, with no names.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SplitCauses {
+    pub groups: usize,
+    pub endpoint_mismatch: usize,
+    pub wire_port: usize,
+    pub name_merge: usize,
+    pub bus: usize,
+    pub no_connect: usize,
+    pub other: usize,
+}
+
+impl fmt::Display for SplitCauses {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "split singletons: {} groups (endpoint mismatch {}, wire/port {}, name merge {}, bus {}, no-connect {}, other {})",
+            self.groups, self.endpoint_mismatch, self.wire_port, self.name_merge, self.bus, self.no_connect, self.other
+        )
+    }
+}
+
+fn pin_nets(map: &BTreeMap<String, Pins>) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for (name, pins) in map {
+        for p in pins.iter().filter(|p| !p.0.starts_with('#')) {
+            out.entry(p.clone()).or_insert_with(|| name.clone());
+        }
+    }
+    out
+}
+
+fn netlist_pins(nl: &coppercraft_connect::Netlist) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for net in &nl.nets {
+        for p in net.pins.iter().filter(|p| !p.designator.starts_with('#')) {
+            out.entry((p.designator.clone(), p.pin.clone())).or_insert_with(|| net.name.clone());
+        }
+    }
+    out
+}
+
+fn all_on_one(nl: &BTreeMap<(String, String), String>, group: &Pins) -> bool {
+    let mut first: Option<&String> = None;
+    for p in group {
+        let Some(net) = nl.get(p) else { return false };
+        match first {
+            None => first = Some(net),
+            Some(one) if one != net => return false,
+            _ => {}
+        }
+    }
+    first.is_some()
+}
+
+fn recompiled(design: &channels::Design, edit: impl Fn(&mut Sheet)) -> BTreeMap<(String, String), String> {
+    let mut p = design.project.clone().into_owned();
+    for sheet in &mut p.sheets {
+        edit(&mut **sheet);
+    }
+    let d = channels::Design {
+        project: std::borrow::Cow::Owned(p),
+        instances: design.instances.clone(),
+        issues: design.issues.clone(),
+        repeats: design.repeats.clone(),
+        drawn: design.drawn.clone(),
+    };
+    netlist_pins(&coppercraft_connect::netlist_of(&d))
+}
+
+#[derive(Default)]
+struct NetGeometry {
+    points: Vec<(Option<usize>, Point)>,
+    segments: Vec<(Option<usize>, Point, Point)>,
+    wired_or_port: bool,
+}
+
+fn geometry(design: &channels::Design, base: &coppercraft_connect::Netlist) -> BTreeMap<String, NetGeometry> {
+    let pins = netlist_pins(base);
+    let mut out: BTreeMap<String, NetGeometry> = BTreeMap::new();
+    let mut wire_id = 0usize;
+    for (si, sheet) in design.project.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            match &item.kind {
+                Kind::Wire { points, .. } => {
+                    let Some(net) = base.items.get(&(si, item.id)).cloned() else { continue };
+                    let src = wire_id;
+                    wire_id += 1;
+                    let g = out.entry(net).or_default();
+                    g.wired_or_port = true;
+                    g.points.extend(points.iter().map(|&p| (Some(src), p)));
+                    g.segments.extend(points.windows(2).map(|w| (Some(src), w[0], w[1])));
+                }
+                Kind::Bus { .. } => {}
+                Kind::Port(p) => {
+                    let Some(net) = base.items.get(&(si, item.id)).cloned() else { continue };
+                    let g = out.entry(net).or_default();
+                    g.wired_or_port = true;
+                    g.points.extend(port_ends(p).into_iter().map(|p| (None, p)));
+                }
+                Kind::NetLabel(l) => {
+                    if let Some(net) = base.items.get(&(si, item.id)).cloned() {
+                        out.entry(net).or_default().points.push((None, l.at));
+                    }
+                }
+                Kind::PowerPort(p) => {
+                    if let Some(net) = base.items.get(&(si, item.id)).cloned() {
+                        out.entry(net).or_default().points.push((None, p.at));
+                    }
+                }
+                Kind::SheetSymbol(ss) => {
+                    for (k, e) in ss.entries.iter().enumerate() {
+                        if let Some((_, Some(net))) = base.entries.get(&(si, item.id, k)) {
+                            out.entry(net.clone()).or_default().points.push((None, entry_point(ss, e)));
+                        }
+                    }
+                }
+                Kind::Component(c) => {
+                    for pin in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+                        if pin.hidden && pin.power_net().is_none() {
+                            continue;
+                        }
+                        if let Some(net) = pins.get(&(c.designator.clone(), pin.number.clone())) {
+                            out.entry(net.clone()).or_default().points.push((None, c.placement.apply(pin.hot())));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn no_connect_nets(design: &channels::Design, pins: &BTreeMap<(String, String), String>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for sheet in &design.project.sheets {
+        for item in &sheet.items {
+            if let Kind::Component(c) = &item.kind {
+                for pin in c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && p.no_connect) {
+                    if let Some(net) = pins.get(&(c.designator.clone(), pin.number.clone())) {
+                        out.insert(net.clone());
+                    }
+                }
+            }
+        }
+        for item in &sheet.items {
+            let Kind::NoErc { at, violation: None } = &item.kind else { continue };
+            for other in &sheet.items {
+                let Kind::Component(c) = &other.kind else { continue };
+                for pin in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+                    if c.placement.apply(pin.hot()).distance(*at) <= ROUNDING {
+                        if let Some(net) = pins.get(&(c.designator.clone(), pin.number.clone())) {
+                            out.insert(net.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn near_contact(geometry: &NetGeometry) -> bool {
+    let mut points = geometry.points.clone();
+    points.sort_by_key(|(_, p)| (p.x, p.y));
+    points.dedup_by_key(|(_, p)| (p.x, p.y));
+    for i in 0..points.len() {
+        let (src, p) = points[i];
+        for &(other_src, q) in &points[i + 1..] {
+            if q.x - p.x > CONTACT_REACH as i64 {
+                break;
+            }
+            if src.is_some() && src == other_src {
+                continue;
+            }
+            if (q.y - p.y).abs() > CONTACT_REACH as i64 {
+                continue;
+            }
+            let d = p.distance(q);
+            if d > 0.0 && d <= CONTACT_REACH {
+                return true;
+            }
+        }
+    }
+    for &(src, p) in &points {
+        for &(seg_src, a, b) in &geometry.segments {
+            if src.is_some() && src == seg_src {
+                continue;
+            }
+            if p.x < a.x.min(b.x) - CONTACT_REACH as i64 || p.x > a.x.max(b.x) + CONTACT_REACH as i64 || p.y < a.y.min(b.y) - CONTACT_REACH as i64 || p.y > a.y.max(b.y) + CONTACT_REACH as i64 {
+                continue;
+            }
+            let d = distance_to_segment(p, a, b);
+            if d > 0.0 && d <= CONTACT_REACH {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Classify the connected groups of `ours` that are absent from `kicad` and split into singletons
+/// there, with no missing pins, by what joins them here.
+pub fn split_causes(project: &Project, ours: &BTreeMap<String, Pins>, kicad: &BTreeMap<String, Pins>) -> SplitCauses {
+    let ours_groups = connected(ours);
+    let kicad_groups = connected(kicad);
+    let kicad_pins: BTreeSet<(String, String)> = kicad.values().flatten().filter(|p| !p.0.starts_with('#')).cloned().collect();
+    let kicad_sizes: Vec<usize> = kicad.values().map(|pins| pins.iter().filter(|p| !p.0.starts_with('#')).count()).collect();
+    let mut kicad_net: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+    for (i, pins) in kicad.values().enumerate() {
+        for p in pins.iter().filter(|p| !p.0.starts_with('#')) {
+            kicad_net.entry(p.clone()).or_default().insert(i);
+        }
+    }
+    let split: Vec<Pins> = ours_groups
+        .difference(&kicad_groups)
+        .filter(|group| {
+            group.iter().all(|p| kicad_pins.contains(p)) && {
+                let nets: BTreeSet<usize> = group.iter().flat_map(|p| kicad_net.get(p).into_iter().flatten().copied()).collect();
+                nets.len() > 1 && !nets.iter().any(|&i| kicad_sizes.get(i).is_some_and(|&n| n > 1))
+            }
+        })
+        .cloned()
+        .collect();
+    let mut out = SplitCauses { groups: split.len(), ..Default::default() };
+    if split.is_empty() {
+        return out;
+    }
+    let design = channels::expand(project);
+    let base = coppercraft_connect::netlist_of(&design);
+    let our_pins = pin_nets(ours);
+    let no_connect = no_connect_nets(&design, &our_pins);
+    let geometry = geometry(&design, &base);
+    let without_bus = recompiled(&design, |sheet| {
+        sheet.items.retain(|i| match &i.kind {
+            Kind::Bus { .. } | Kind::BusEntry { .. } => false,
+            Kind::Port(p) if coppercraft_connect::expand(&p.name).len() > 1 => false,
+            _ => true,
+        });
+        for i in &mut sheet.items {
+            if let Kind::SheetSymbol(ss) = &mut i.kind {
+                ss.entries.retain(|e| coppercraft_connect::expand(&e.name).len() <= 1);
+            }
+        }
+    });
+    let global_ports = !coppercraft_connect::hierarchical(&*design.project) || coppercraft_connect::net_scope(&*design.project) == coppercraft_connect::NetScope::Flat;
+    let without_names = recompiled(&design, |sheet| {
+        sheet.items.retain(|i| match &i.kind {
+            Kind::NetLabel(_) | Kind::PowerPort(_) => false,
+            Kind::Port(p) if p.io == PortIo::OffSheet || global_ports => false,
+            _ => true,
+        });
+        for i in &mut sheet.items {
+            if let Kind::Component(c) = &mut i.kind {
+                for p in &mut c.symbol.pins {
+                    p.hidden = false;
+                }
+            }
+        }
+    });
+    let has_harness = design.project.sheets.iter().any(|s| s.items.iter().any(|i| matches!(&i.kind, Kind::HarnessConnector(_) | Kind::SignalHarness { .. })));
+    let without_harness = has_harness.then(|| {
+        recompiled(&design, |sheet| {
+            for i in &mut sheet.items {
+                match &mut i.kind {
+                    Kind::HarnessConnector(c) => c.entries.clear(),
+                    Kind::SignalHarness { points, name } => {
+                        points.clear();
+                        name.clear();
+                    }
+                    _ => {}
+                }
+            }
+        })
+    });
+    for group in &split {
+        let Some(net) = group.iter().find_map(|p| our_pins.get(p)).cloned() else {
+            out.other += 1;
+            continue;
+        };
+        if no_connect.contains(&net) {
+            out.no_connect += 1;
+        } else if !all_on_one(&without_bus, group) {
+            out.bus += 1;
+        } else if !all_on_one(&without_names, group) {
+            out.name_merge += 1;
+        } else if without_harness.as_ref().is_some_and(|m| !all_on_one(m, group)) {
+            out.other += 1;
+        } else if geometry.get(&net).is_some_and(near_contact) {
+            out.endpoint_mismatch += 1;
+        } else if geometry.get(&net).is_some_and(|g| g.wired_or_port) {
+            out.wire_port += 1;
+        } else {
+            out.other += 1;
+        }
+    }
+    out
+}
+
 /// Aggregate features of a design that can change which names join in KiCad, with no names.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DesignSignals {
@@ -375,6 +678,7 @@ pub fn signals(project: &Project) -> DesignSignals {
 mod gap_tests {
     use super::*;
     use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::sch::{Component, Item, Label, Pin, PinType, Sheet, SheetSymbol, Symbol};
 
     fn nets(rows: &[(&str, &[&str])]) -> BTreeMap<String, Pins> {
@@ -563,5 +867,103 @@ mod gap_tests {
         for name in ["R1", "R9", "Top", "Left", "Right", "Ch", ".SchDoc", "/"] {
             assert!(!text.contains(name), "{name}: {text}");
         }
+    }
+
+    fn split_pin(number: &str, at: Point, no_connect: bool) -> Pin {
+        Pin {
+            number: number.into(),
+            name: number.into(),
+            at,
+            length: 0,
+            angle: 0.0,
+            electrical: PinType::Passive,
+            hidden: false,
+            hide_number: false,
+            hide_name: false,
+            part: 0,
+            number_size: 0,
+            name_size: 0,
+            hidden_net: None,
+            no_connect,
+            own_name: None,
+        }
+    }
+
+    fn split_part(id: u64, designator: &str, pins: Vec<Pin>) -> (u64, Kind) {
+        let c = Component {
+            designator: designator.into(),
+            part: 1,
+            part_count: 1,
+            placement: Default::default(),
+            symbol: Symbol { pins, ..Default::default() },
+            lib_ref: "X".into(),
+            description: String::new(),
+            params: vec![],
+            footprints: vec![],
+            unique_id: String::new(),
+            shown: None,
+            attrs: Default::default(),
+        };
+        (id, Kind::Component(c))
+    }
+
+    fn split_sheet(items: Vec<(u64, Kind)>) -> coppercraft_model::Shared<Sheet> {
+        let items: Vec<coppercraft_model::Shared<Item>> =
+            items.into_iter().map(|(id, kind)| Item { id: Id(id), origin: None, style: Default::default(), kind }.into()).collect();
+        Sheet { name: "S".into(), file: "S.SchDoc".into(), items, ..Default::default() }.into()
+    }
+
+    fn singleton_kicad(pins: &[(&str, &str)]) -> BTreeMap<String, Pins> {
+        pins.iter().enumerate().map(|(i, (r, p))| (format!("k{i}"), Pins::from([(r.to_string(), p.to_string())]))).collect()
+    }
+
+    #[test]
+    fn split_causes_separates_wire_port_from_endpoint_mismatch() {
+        let wire_project = |end: Point| {
+            let mut p = Project::new("demo");
+            p.sheets.push(split_sheet(vec![
+                split_part(1, "R1", vec![split_pin("1", pt(0, 0), false)]),
+                split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), mm(1.0)), false)]),
+                (3, Kind::Wire { points: vec![pt(0, 0), end], style: Default::default() }),
+            ]));
+            p
+        };
+        let kicad = singleton_kicad(&[("R1", "1"), ("R2", "1")]);
+        let p = wire_project(pt(mm(10.0), mm(1.0)));
+        let s = split_causes(&p, &our_nets(&p), &kicad);
+        assert_eq!((s.groups, s.wire_port, s.endpoint_mismatch, s.other), (1, 1, 0, 0), "{s}");
+        let text = s.to_string();
+        for name in ["R1", "R2", "n", "/"] {
+            assert!(!text.contains(name), "{name}: {text}");
+        }
+        let p = wire_project(pt(mm(10.0), mm(1.0) - 10_000.0));
+        let s = split_causes(&p, &our_nets(&p), &kicad);
+        assert_eq!((s.groups, s.wire_port, s.endpoint_mismatch, s.other), (1, 0, 1, 0), "{s}");
+    }
+
+    #[test]
+    fn split_causes_separates_name_merge_and_no_connect() {
+        let label = |id: u64, at: Point, text: &str| (id, Kind::NetLabel(Label { at, text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }));
+        let mut named = Project::new("demo");
+        named.sheets.push(split_sheet(vec![
+            split_part(1, "R1", vec![split_pin("1", pt(0, 0), false)]),
+            split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), 0.0), false)]),
+            (3, Kind::Wire { points: vec![pt(0, 0), pt(mm(1.0), 0.0)], style: Default::default() }),
+            (4, Kind::Wire { points: vec![pt(mm(10.0), 0.0), pt(mm(11.0), 0.0)], style: Default::default() }),
+            label(5, pt(mm(1.0), 0.0), "N"),
+            label(6, pt(mm(11.0), 0.0), "N"),
+        ]));
+        let kicad = singleton_kicad(&[("R1", "1"), ("R2", "1")]);
+        let s = split_causes(&named, &our_nets(&named), &kicad);
+        assert_eq!((s.groups, s.name_merge, s.other), (1, 1, 0), "{s}");
+
+        let mut marked = Project::new("demo");
+        marked.sheets.push(split_sheet(vec![
+            split_part(1, "R1", vec![split_pin("1", pt(0, 0), true)]),
+            split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), 0.0), false)]),
+            (3, Kind::Wire { points: vec![pt(0, 0), pt(mm(10.0), 0.0)], style: Default::default() }),
+        ]));
+        let s = split_causes(&marked, &our_nets(&marked), &kicad);
+        assert_eq!((s.groups, s.no_connect, s.other), (1, 1, 0), "{s}");
     }
 }
