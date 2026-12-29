@@ -163,7 +163,8 @@ fn a_source_that_changes_while_saving_is_not_replaced() {
 
 #[test]
 fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
-    let (dir, from, project, read) = bench("removed");
+    let (dir, from, mut project, read) = bench("removed");
+    move_text(&mut project);
     let root = from.parent().unwrap().to_path_buf();
     let notes = root.join("notes.txt");
     let path = notes.clone();
@@ -175,7 +176,10 @@ fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
     assert!(e.contains("nothing was written") && e.contains("notes.txt"), "{e}");
     let mut expected = before.clone();
     expected.insert("notes.txt".to_string(), b"changed while saving".to_vec());
-    assert_eq!(all(&root), expected, "the changed file stays and nothing else is written");
+    let after = all(&root);
+    assert_eq!(after.get("small.kicad_pcb"), before.get("small.kicad_pcb"), "the project edit is not written");
+    assert_eq!(after.get("notes.txt"), expected.get("notes.txt"), "the changed file to remove stays");
+    assert_eq!(after, expected, "the changed file stays and nothing else is written");
     let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
     assert_eq!(std::fs::read(backup.join("notes.txt")).unwrap().as_slice(), before["notes.txt"].as_slice());
     assert!(!last_temp().exists(), "the temporary folder is gone");
