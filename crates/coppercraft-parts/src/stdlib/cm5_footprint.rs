@@ -3,17 +3,24 @@
 //! CopperCraft millimetres, Y-UP (Y up), with the origin at the bottom-left mounting hole (0, 0).
 //! The numbers come from Raspberry Pi RP-008180-DS-9 (17 Dec 2026, sections 4.1-4.2) and
 //! CM5IO rev 2 RP-008099-DD-1 (6 Oct 2025), and were checked against the official CM5IO rev 2
-//! KiCad footprint by the lead. They are recorded here unverified; the matching symbol is added
-//! separately.
+//! KiCad footprint: all 200 pad positions, the 0.7 x 0.2 mm pad size after its 270-degree
+//! rotation, and the F.Cu, F.Paste and F.Mask layers match. They are recorded here unverified;
+//! the matching symbol is added separately.
 //!
 //! The footprint has four unnumbered 2.7 mm NPTH mounting holes at x = 0, 33 and y = 0, 48, a
 //! rounded body outline from (-3.5, -3.5) to (36.5, 51.5) with corner radius 3.5 mm, and 200
-//! front-side rectangular SMD pads 0.7 mm wide (X) by 0.2 mm high (Y), with paste and mask. For
-//! pin `i` from 1 to 200, `row = ((i - 1) % 100) / 2`, `y = 31.3 - row * 0.4`, and
-//! `x = -2.04` for odd `i` or `1.04` for even `i`, plus 34 when `i > 100`. Pins 1 and 101 are
-//! marked with filled silk dots above their pads, clear of the pad mask clearance. Marker
-//! positions and the native 0.15 mm silk line width are CopperCraft's own; the datasheet does
-//! not dimension them.
+//! front-side rectangular SMD pads 0.7 mm wide (X) by 0.2 mm high (Y), with paste and mask. Each
+//! mounting hole has a 2.7 mm pad and drill, a 1.7 mm radial solder mask margin (its own native
+//! per-pad mask expansion), and a 1.7 mm copper clearance in the official reference. CopperCraft's
+//! Pad has no copper clearance field, so the 1.7 mm clearance is recorded as metadata only and
+//! is not applied by DRC or pours; add a board clearance rule for the holes when needed. Pad size
+//! equals the drill, so the NPTH hole leaves no copper annulus. The rounded outline's corner arcs
+//! are centred on the holes at radius 3.5 mm, so the 3.05 mm mask opening radius stays 0.375 mm
+//! from the silk line edge, clear of the 0.152 mm silk-to-mask clearance. For pin `i` from 1 to
+//! 200, `row = ((i - 1) % 100) / 2`, `y = 31.3 - row * 0.4`, and `x = -2.04` for odd `i` or
+//! `1.04` for even `i`, plus 34 when `i > 100`. Pins 1 and 101 are marked with filled silk dots
+//! above their pads, clear of the pad mask clearance. Marker positions and the native 0.15 mm
+//! silk line width are CopperCraft's own; the datasheet does not dimension them.
 //!
 //! The courtyard follows CopperCraft's native footprint finish: outline and pads plus 0.25 mm
 //! IPC-7351B nominal excess (`tidy::COURTYARD_EXCESS`), recorded in `footprint_source` because
@@ -36,6 +43,8 @@ const DATASHEET: &str = "https://pip-assets.raspberrypi.com/categories/944-raspb
 const CM5IO: &str = "https://pip.raspberrypi.com/categories/1098-cm5";
 
 const HOLE_DIAMETER: f64 = 2.7;
+const HOLE_MASK_MARGIN: f64 = 1.7;
+const HOLE_CLEARANCE: f64 = 1.7;
 const HOLE_X: [f64; 2] = [0.0, 33.0];
 const HOLE_Y: [f64; 2] = [0.0, 48.0];
 
@@ -83,7 +92,7 @@ fn source() -> Value {
         "kind": "datasheet_module_footprint",
         "document": DATASHEET,
         "revision": "RP-008180-DS-9, 17 Dec 2026, sections 4.1-4.2",
-        "checked_against": "official CM5IO rev 2 KiCad footprint (checked by lead)",
+        "checked_against": "official CM5IO rev 2 KiCad footprint: all 200 pad positions, 0.7 x 0.2 mm pad size after 270-degree rotation, and F.Cu/F.Paste/F.Mask layers match",
         "docs": {
             "cm5_datasheet": {"url": DATASHEET, "revision": "RP-008180-DS-9, 17 Dec 2026, sections 4.1-4.2"},
             "cm5io": {"url": CM5IO, "revision": "RP-008099-DD-1, 6 Oct 2025 (CM5IO rev 2)"}
@@ -96,7 +105,12 @@ fn source() -> Value {
                 "plated": false,
                 "numbered": false,
                 "x_mm": HOLE_X,
-                "y_mm": HOLE_Y
+                "y_mm": HOLE_Y,
+                "solder_mask_margin_mm": HOLE_MASK_MARGIN,
+                "solder_mask_margin_represented": true,
+                "clearance_mm": HOLE_CLEARANCE,
+                "clearance_represented": false,
+                "note": "official CM5IO rev 2 reference pad: 2.7 mm size and drill, 1.7 mm radial solder_mask_margin and 1.7 mm clearance; the mask margin is stored as each hole pad's own native mask expansion. CopperCraft's Pad has no per-pad copper clearance, so the 1.7 mm clearance is metadata only and is not applied by DRC or pours; add a board clearance rule for the holes if needed. Pad size equals the drill, so the NPTH hole leaves no copper annulus"
             },
             "outline": {
                 "layer": "top_overlay",
@@ -184,7 +198,7 @@ pub(super) fn footprint() -> (Footprint, Value) {
                 size: mms(HOLE_DIAMETER, HOLE_DIAMETER),
                 bottom: None,
                 mid: None,
-                expansion: Default::default(),
+                expansion: pcb::Expansion { mask: Some(mm(HOLE_MASK_MARGIN)), ..Default::default() },
                 hole: Some(Hole { diameter: mm(HOLE_DIAMETER), slot: None, plated: false }),
                 net: None,
             }));
@@ -204,7 +218,7 @@ pub(super) fn footprint() -> (Footprint, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_model::geom::{Coord, Rect};
+    use coppercraft_model::geom::{Coord, Rect, distance_to_segment};
     use coppercraft_model::pcb::Kind;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -215,6 +229,15 @@ mod tests {
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    fn distance_to_arc(p: Point, arc: &Arc) -> f64 {
+        let angle = ((p.y - arc.centre.y) as f64).atan2((p.x - arc.centre.x) as f64).to_degrees();
+        if p != arc.centre && arc.covers(angle) {
+            (p.distance(arc.centre) - arc.radius as f64).abs()
+        } else {
+            p.distance(arc.start_point()).min(p.distance(arc.end_point()))
+        }
     }
 
     #[test]
@@ -243,6 +266,7 @@ mod tests {
             assert!(p.size.x > p.size.y, "pad {i} is 0.7 wide in X and 0.2 high in Y");
             assert!(p.hole.is_none() && p.bottom.is_none() && p.mid.is_none(), "pad {i} is front SMD");
             assert!(p.expansion.tented.is_none(), "pad {i} has mask and paste openings");
+            assert!(p.expansion.mask.is_none() && p.expansion.paste.is_none(), "pad {i} follows the board mask and paste rules");
 
             let row = ((i - 1) % 100) / 2;
             let x = (if i % 2 == 1 { PAD_COLUMNS_X[0] } else { PAD_COLUMNS_X[1] }) + if i > 100 { SECOND_GROUP_OFFSET_X } else { 0.0 };
@@ -251,14 +275,14 @@ mod tests {
         }
 
         // The first and last pad of each row and group.
-        assert_eq!((named[&1].at.x, named[&1].at.y), mms(-2.04, 31.3));
-        assert_eq!((named[&2].at.x, named[&2].at.y), mms(1.04, 31.3));
-        assert_eq!((named[&3].at.x, named[&3].at.y), mms(-2.04, 30.9));
-        assert_eq!((named[&100].at.x, named[&100].at.y), mms(1.04, 11.7));
-        assert_eq!((named[&101].at.x, named[&101].at.y), mms(31.96, 31.3));
-        assert_eq!((named[&102].at.x, named[&102].at.y), mms(35.04, 31.3));
-        assert_eq!((named[&199].at.x, named[&199].at.y), mms(31.96, 11.7));
-        assert_eq!((named[&200].at.x, named[&200].at.y), mms(35.04, 11.7));
+        assert_eq!(named[&1].at, mms(-2.04, 31.3));
+        assert_eq!(named[&2].at, mms(1.04, 31.3));
+        assert_eq!(named[&3].at, mms(-2.04, 30.9));
+        assert_eq!(named[&100].at, mms(1.04, 11.7));
+        assert_eq!(named[&101].at, mms(31.96, 31.3));
+        assert_eq!(named[&102].at, mms(35.04, 31.3));
+        assert_eq!(named[&199].at, mms(31.96, 11.7));
+        assert_eq!(named[&200].at, mms(35.04, 11.7));
 
         // Row pitch 0.4, within-row spacing 3.08, after the 0.7 mm pad width and 0.2 mm height.
         assert_eq!(named[&1].at.y - named[&3].at.y, mm(0.4));
@@ -300,10 +324,68 @@ mod tests {
             assert_eq!(h.shape, PadShape::Round);
             assert_eq!(h.angle, 0.0);
             assert_eq!(h.size, mms(HOLE_DIAMETER, HOLE_DIAMETER));
+            assert_eq!(h.expansion.mask, Some(mm(HOLE_MASK_MARGIN)), "mounting hole radial mask margin");
+            assert!(h.expansion.paste.is_none(), "NPTH mounting hole has no paste expansion");
+            assert!(h.expansion.tented.is_none(), "NPTH mounting hole mask is open");
             let hole = h.hole.as_ref().expect("NPTH hole");
             assert_eq!(hole.diameter, mm(HOLE_DIAMETER));
             assert!(hole.slot.is_none());
             assert!(!hole.plated, "mounting hole is NPTH");
+        }
+        assert_eq!(HOLE_DIAMETER, 2.7);
+        assert_eq!(HOLE_MASK_MARGIN, 1.7);
+        assert_eq!(HOLE_CLEARANCE, 1.7);
+    }
+
+    #[test]
+    fn hole_mask_openings_keep_clear_of_silk() {
+        let (fp, _) = footprint();
+        let pads = all_pads(&fp);
+        let holes: Vec<&Pad> = pads.iter().copied().filter(|p| p.name.is_empty()).collect();
+        let lines: Vec<(Point, Point, Coord)> = fp
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Track { layer: Layer::TopOverlay, a, b, width } => Some((*a, *b, *width)),
+                _ => None,
+            })
+            .collect();
+        let arcs: Vec<Arc> = fp
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Arc { layer: Layer::TopOverlay, arc, .. } => Some(*arc),
+                _ => None,
+            })
+            .collect();
+        let marks: Vec<&Polygon> = fp
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                Kind::Region { layer: Layer::TopOverlay, polygon, .. } => Some(polygon),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(arcs.len(), 4);
+        assert_eq!(marks.len(), 2);
+        for h in &holes {
+            let margin = h.expansion.mask.expect("native per-hole mask margin");
+            let opening_radius = h.size.x / 2 + margin;
+            assert_eq!(opening_radius, mm(HOLE_DIAMETER / 2.0 + HOLE_MASK_MARGIN));
+            for &(a, b, width) in &lines {
+                let gap = distance_to_segment(h.at, a, b) - opening_radius as f64 - width as f64 / 2.0;
+                assert!(gap >= crate::tidy::SILK_TO_MASK as f64, "hole at {:?} mask is {:.3} mm from silk line", h.at, gap / 1e6);
+            }
+            for arc in &arcs {
+                let gap = distance_to_arc(h.at, arc) - opening_radius as f64 - SILK as f64 / 2.0;
+                assert!(gap >= crate::tidy::SILK_TO_MASK as f64, "hole at {:?} mask is {:.3} mm from silk arc", h.at, gap / 1e6);
+            }
+            for m in &marks {
+                let r: Rect = m.outline.iter().copied().collect();
+                let gap = h.at.distance(r.centre()) - r.width() as f64 / 2.0 - opening_radius as f64;
+                assert!(gap >= crate::tidy::SILK_TO_MASK as f64, "hole at {:?} mask is {:.3} mm from silk marker", h.at, gap / 1e6);
+            }
         }
     }
 
@@ -376,8 +458,9 @@ mod tests {
             let radius = r.width() as f64 / 2.0;
             assert!(near(radius / 1e6, MARKER_RADIUS), "marker radius {}", radius);
             assert!(m.outline.len() >= 24 && m.outline.iter().all(|q| (q.distance(c) as f64 - radius).abs() < 2_000.0), "marker is not a round dot");
-            let clear = r.inflate(crate::tidy::MASK_EXPANSION + crate::tidy::SILK_TO_MASK);
             for p in &pads {
+                let margin = p.expansion.mask.unwrap_or(crate::tidy::MASK_EXPANSION);
+                let clear = r.inflate(margin + crate::tidy::SILK_TO_MASK);
                 let pad = crate::tidy::pad_rect(p);
                 assert!(!(clear.min.x < pad.max.x && pad.min.x < clear.max.x && clear.min.y < pad.max.y && pad.min.y < clear.max.y), "marker overlaps pad {}", p.name);
             }
@@ -402,6 +485,11 @@ mod tests {
         assert_eq!(facts["mounting_holes"]["diameter_mm"], json!(2.7));
         assert_eq!(facts["mounting_holes"]["x_mm"], json!([0.0, 33.0]));
         assert_eq!(facts["mounting_holes"]["y_mm"], json!([0.0, 48.0]));
+        assert_eq!(facts["mounting_holes"]["solder_mask_margin_mm"], json!(1.7));
+        assert_eq!(facts["mounting_holes"]["solder_mask_margin_represented"], json!(true));
+        assert_eq!(facts["mounting_holes"]["clearance_mm"], json!(1.7));
+        assert_eq!(facts["mounting_holes"]["clearance_represented"], json!(false));
+        assert!(facts["mounting_holes"]["note"].as_str().unwrap().contains("no per-pad copper clearance"));
         assert_eq!(facts["outline"]["x_mm"], json!([-3.5, 36.5]));
         assert_eq!(facts["outline"]["y_mm"], json!([-3.5, 51.5]));
         assert_eq!(facts["outline"]["corner_radius_mm"], json!(3.5));
@@ -415,7 +503,7 @@ mod tests {
         assert_eq!(facts["wireless"]["plane_cutout_ideal_mm"], json!([8.0, 15.0]));
         assert_eq!(facts["wireless"]["antenna_location_guessed"], json!(false));
         let text = src.to_string();
-        for needle in ["17 Dec 2026", "4.1-4.2", "6 Oct 2025", "10164227-1001A1RLF", "4.94", "10164227-1004A1RLF", "7.44", "2.5", "no metal beneath", "unverified"] {
+        for needle in ["17 Dec 2026", "4.1-4.2", "6 Oct 2025", "270-degree", "10164227-1001A1RLF", "4.94", "10164227-1004A1RLF", "7.44", "2.5", "no metal beneath", "unverified"] {
             assert!(text.contains(needle), "footprint_source lacks {needle}");
         }
     }
