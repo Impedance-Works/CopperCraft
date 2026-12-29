@@ -2,7 +2,7 @@
 //! the originals when the KiCad files are gone.
 
 use super::done_since;
-use super::files::write_files;
+use super::files::{named, write_files};
 use crate::project::Fingerprints;
 use coppercraft_model::altium_link::fingerprint;
 use coppercraft_model::file::write_atomic;
@@ -68,6 +68,22 @@ fn beside(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Add the symbol and footprint libraries within `root` that the project's library tables name.
+fn libraries(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
+    let tables: Vec<String> = ["sym-lib-table", "fp-lib-table"].iter().filter_map(|t| std::fs::read(root.join(t)).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).collect();
+    for lib in named(&tables, root).0 {
+        let mut files = vec![lib.clone()];
+        if root.join(&lib).is_dir() {
+            let entries = std::fs::read_dir(root.join(&lib)).map_err(|e| format!("nothing was written: {}: {e}", root.join(&lib).display()))?;
+            files = entries.flatten().map(|f| lib.join(f.file_name())).collect();
+        }
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "kicad_mod" || e == "kicad_sym") && root.join(f).is_file()) {
+            held.insert(relative(&f.to_string_lossy())?);
+        }
+    }
+    Ok(())
+}
+
 /// Keep the files of the KiCad project `source`, as `read` has them, in the one file `to`.
 pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String> {
     let root = root_of(source)?;
@@ -80,6 +96,7 @@ pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String>
     }
     let mut paths: BTreeSet<String> = expected.keys().cloned().collect();
     beside(&root, &mut paths)?;
+    libraries(&root, &mut paths)?;
     let to_abs = std::path::absolute(to).ok();
     let mut files: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
     let (mut changed, mut gone) = (vec![], vec![]);
@@ -160,8 +177,11 @@ pub fn unpack(from: &Path, dir: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("nothing was written: {} holds no .kicad_pro or .kicad_pcb file", from.display()))?
         .clone();
     match std::fs::read_dir(dir) {
-        Ok(mut held) if held.next().is_some() => return Err(format!("nothing was written: {} has files in it; give a new or empty folder", dir.display())),
-        Ok(_) => {}
+        Ok(mut held) => {
+            if held.next().is_some() {
+                return Err(format!("nothing was written: {} has files in it; give a new or empty folder", dir.display()));
+            }
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(format!("nothing was written: {}: {e}", dir.display())),
     }

@@ -50,7 +50,7 @@ pub(super) struct Copy<'a> {
 
 /// The files and folders that `texts`, files of the project, name by a path from its folder.
 /// Returns those in it, and those outside it, which a copy cannot hold.
-fn named(texts: &[String], root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+pub(super) fn named(texts: &[String], root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     const HERE: [&str; 2] = ["${KIPRJMOD}/", "$(KIPRJMOD)/"];
     const MODEL: &str = "(model \"";
     let after = |t: &'_ str, what: &'static str| t.match_indices(what).filter_map(|(i, _)| t[i + what.len()..].split(['"', '\n', '|']).next()).map(String::from).collect::<Vec<_>>();
