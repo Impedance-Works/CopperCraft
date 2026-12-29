@@ -2,7 +2,7 @@ name: Release
 
 # Every push to main builds the Mac, Windows and Linux packages. When the version in Cargo.toml has no
 # release yet, a person approves the `release` environment, the packages are signed there and published
-# as a pre-release. Nothing here takes a cache: a release is compiled from the start.
+# as the latest release. Nothing here takes a cache: a release is compiled from the start.
 on:
   push:
     branches: [main]
@@ -275,5 +275,5 @@ jobs:
             echo "::notice::v$VERSION is already released."
             exit 0
           fi
-          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --prerelease \
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --latest \
             --title "CopperCraft $VERSION (alpha)" --notes "CopperCraft $VERSION (alpha) for macOS, Windows and Linux."

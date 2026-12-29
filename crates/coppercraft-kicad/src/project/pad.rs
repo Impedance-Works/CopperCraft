@@ -265,8 +265,9 @@ impl Cx<'_> {
         let tented = Sides { top: top && !open.top, bottom: bottom && !open.bottom };
         let own = |name: &str| number(r.n, name).map(mm);
         let size = form.size;
-        // Shrinking the opening to nothing is how one is left off.
-        let none = -(size.x.min(size.y) + 1) / 2 - 1;
+        // Shrinking the opening to nothing is how one is left off, by so much that it is still off
+        // when the pad is made twice as large.
+        let none = -size.x.max(size.y) - 1;
         let pasted = if (layer == Layer::Copper(0)) != mirror { on("F.Paste") } else { on("B.Paste") };
         let sized = r.margins.ratio != 0.0;
         let paste = if through || !pasted || sized { (!through).then_some(none) } else { own("solder_paste_margin").or((r.margins.paste != self.margins.paste).then_some(r.margins.paste)) };

@@ -17,6 +17,7 @@ fn record(test: &str, lacks: &str, log: Option<&std::path::Path>, no_skip: bool)
     if let Some(path) = log {
         let line = format!("{test}\t{lacks}\n");
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.lock();
             let _ = file.write_all(line.as_bytes());
         }
     }
@@ -46,6 +47,27 @@ mod tests {
         record("a", "git", Some(&path), false);
         record("b", "python3", Some(&path), false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\tgit\nb\tpython3\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn many_writers_keep_lines_whole() {
+        let path = temp("many");
+        let lacks = "missing tool ".repeat(20);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (path, lacks) = (&path, &lacks);
+                scope.spawn(move || {
+                    for j in 0..25 {
+                        record(&format!("test-{i}-{j}"), lacks.as_str(), Some(path.as_path()), false);
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 200);
+        assert!(lines.iter().all(|line| line.starts_with("test-") && line.ends_with(lacks.as_str())));
         let _ = std::fs::remove_file(&path);
     }
 

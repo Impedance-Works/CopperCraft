@@ -93,7 +93,7 @@ pub fn model_path(footprint: &str) -> Option<String> {
 
 /// The `(model ...)` node for the file `path`. KiCad turns a model clockwise about X, Y and Z,
 /// where our angles are counter-clockwise.
-fn model_node(path: &str, at: &ModelPlacement) -> Node {
+pub(crate) fn model_node(path: &str, at: &ModelPlacement) -> Node {
     let xyz = |v: [f64; 3]| node("xyz").num(v[0]).num(v[1]).num(v[2]);
     let [x, y, z] = at.rotation;
     node("model")

@@ -171,6 +171,11 @@ fn a_part_that_is_not_fitted_says_so() {
     // One use of two cannot be.
     let e = edited(&from, &dir.join("new"), off(&["R20"])).unwrap();
     assert_eq!(e.saved.unwritten.iter().map(|u| u.object.as_str()).collect::<Vec<_>>(), ["R20"]);
+    assert!(e.saved.unwritten[0].what.contains("one setting for all uses of a sheet"), "{:?}", e.saved.unwritten);
+    // Only the footprint says it, and that is gone: the symbol has to.
+    std::fs::write(dir.join("old/p.kicad_pcb"), small::board().replacen("(attr smd)", "(attr smd dnp)", 1)).unwrap();
+    let e = edited(&from, &dir.join("new"), |p| p.boards[0].components.retain(|c| c.designator != "R1")).unwrap();
+    assert_eq!(e.saved.unwritten.iter().map(|u| format!("{}: {}", u.object, u.what)).collect::<Vec<_>>(), ["R1: it is not fitted here, and fitted in the KiCad file: set Do not populate on its symbol in KiCad too"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -239,10 +244,10 @@ fn a_board_and_its_sheets_are_saved_at_once() {
     let new = e.lines.iter().find(|l| l.0 == "p.kicad_sch").unwrap().2.iter().find(|o| o.contains("\"R60\"")).unwrap();
     let id = new.split("(uuid \"").nth(1).unwrap().split('"').next().unwrap();
     assert!(at(&dir.join("new/p.kicad_pcb")).contains(&format!("(path \"/{id}\")")));
-    let again = import_project(&e.pro).unwrap().project;
-    let twice = save_into(&again, &e.pro, &dir.join("twice")).unwrap();
+    let again = import_project(&e.pro).unwrap();
+    let twice = save_into(&again.project, &e.pro, &again.read, &dir.join("twice")).unwrap();
     assert!(twice.changed.is_empty() && twice.unwritten.is_empty());
-    assert!(find(&mut again.clone(), 0, |k| matches!(k, Kind::Component(c) if c.designator == "R60")).origin.is_some());
+    assert!(find(&mut again.project.clone(), 0, |k| matches!(k, Kind::Component(c) if c.designator == "R60")).origin.is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -302,7 +307,7 @@ fn a_part_of_our_library_brings_its_symbol_and_footprint() {
     s.run("pcb.update_from_schematic", json!({})).unwrap();
     let new = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().clone();
     now.boards[0].components.push(new);
-    let saved = save_into(&now, &from, &dir.join("new")).unwrap();
+    let saved = save_into(&now, &from, &import_project(&from).unwrap().read, &dir.join("new")).unwrap();
     let sch = at(&dir.join("new/p.kicad_sch"));
     assert!(sch.contains("(symbol \"p:"), "{:?}", saved.changed);
     let table = at(&dir.join("new/fp-lib-table"));

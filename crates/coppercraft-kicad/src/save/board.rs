@@ -1,6 +1,6 @@
 //! Edits of a board, written into its KiCad file.
 
-use super::item::{Log, Piece, Writer, object};
+use super::item::{Log, Piece, Writer, faced, object};
 use super::merge::{ten, with, without};
 use super::part;
 use crate::layers::{FIXED_LAYERS, LayerMap};
@@ -83,6 +83,7 @@ impl Writer for OnBoard<'_> {
                 with(n, node("tenting").child(side("front", v.mask.open.top)).child(side("back", v.mask.open.bottom)))
             }
             Kind::Pour(p) => exact(n, p),
+            Kind::Text(t) => faced(n, t),
             _ => n,
         }).collect();
         let nodes = self.s.ten(now, it, nodes);
@@ -227,6 +228,7 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
                     let fitted = ((extra.fitted)(false, c), (extra.fitted)(true, now));
                     part::edit(&mut e, &s, n, c, now, (fitted, &twice), log);
                     if now.placement != c.placement {
+                        log.moved.insert(uuid.to_string());
                         moved.insert(uuid.to_string(), (c, now));
                     }
                 }
@@ -239,7 +241,7 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
             object(&mut e, &w, n, &p, log);
         }
     }
-    teardrops_gone(&mut e, root, &s, &gone);
+    teardrops_gone(&mut e, root, &s, &gone, log);
     for it in new {
         for n in w.nodes(true, it) {
             let n = log.named(without(n, &["priority"]), it.id);
@@ -252,21 +254,21 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
     }
     outline(&mut e, root, &s, log);
     let text = e.apply()?;
-    let text = priorities(&text, &s, log)?;
+    let text = priorities(&text, &s, &twice, log)?;
     let text = part::place(&text, &s, &moved)?;
-    let text = groups_kept(&text, &log.gone)?;
+    let text = groups_kept(&text, log)?;
     if text == doc.text() { Ok(text) } else { layers_listed(&text) }
 }
 
 /// Take out the teardrops that `gone` were, which are found by the corners of their copper.
-fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item]) {
-    let mut at: HashMap<(String, Point), Ref<'a>> = HashMap::new();
+fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item], log: &mut Log) {
+    let mut at: HashMap<(String, Point), Vec<Ref<'a>>> = HashMap::new();
     for z in root.find_all("zone").filter(|z| !gone.is_empty() && z.value("uuid").is_none() && z.find("attr").is_some_and(|a| a.find("teardrop").is_some())) {
         for f in z.find_all("filled_polygon") {
             let layer = f.value("layer").unwrap_or_default();
             let points = f.find("pts").into_iter().flat_map(|p| p.find_all("xy")).filter_map(|p| Some(Point { x: p.nm(0)?, y: -p.nm(1)? }));
             for p in points {
-                at.insert((layer.to_string(), p), z);
+                at.entry((layer.to_string(), p)).or_default().push(z);
             }
         }
     }
@@ -274,25 +276,36 @@ fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item
     for it in gone {
         let Kind::Region { layer, polygon, kind: RegionKind::Teardrop } = &it.kind else { continue };
         let name = s.lm.name(*layer, false);
-        let mut on = polygon.outline.iter().map(|p| at.get(&(name.clone(), *p)));
-        let first = on.next().flatten().copied();
-        if let Some(z) = first.filter(|z| on.all(|o| o.is_some_and(|o| o.range() == z.range())) && done.insert(z.range())) {
-            e.remove(z);
+        // Teardrops that meet share corners: it is the one that has them all.
+        let on: Vec<&[Ref]> = polygon.outline.iter().map(|p| at.get(&(name.clone(), *p)).map_or(&[][..], |v| v)).collect();
+        let all = |z: &Ref| on.iter().all(|o| o.iter().any(|o| o.range() == z.range()));
+        let first = on.first().and_then(|f| f.iter().find(|z| !done.contains(&z.range()) && all(z)));
+        if let Some(z) = first {
+            done.insert(z.range());
+            log.loose.insert(z.raw().into());
+            e.remove(*z);
         }
     }
 }
 
-/// Take what is gone out of KiCad's groups.
-fn groups_kept(text: &str, gone: &HashSet<String>) -> Result<String, String> {
+/// Take what is gone out of KiCad's groups and tuning patterns, and those that are left with nothing.
+fn groups_kept(text: &str, log: &mut Log) -> Result<String, String> {
     let doc = Doc::parse(text)?;
     let mut e = Edits::new(&doc);
-    for g in doc.root().find_all("group") {
-        let Some(members) = g.find("members") else { continue };
-        let (out, stay): (Vec<Ref>, Vec<Ref>) = members.children().skip(1).partition(|m| m.text().is_some_and(|t| gone.contains(&*t)));
-        if stay.is_empty() && !out.is_empty() {
-            e.remove(g);
-        } else {
-            out.into_iter().for_each(|m| e.remove(m));
+    let lists: Vec<(Ref, Vec<Ref>)> = doc.root().lists().filter(|g| matches!(g.head(), "group" | "generated")).filter_map(|g| Some((g, g.find("members")?.children().skip(1).collect()))).collect();
+    let has = |m: &Ref, ids: &HashSet<String>| m.text().is_some_and(|t| ids.contains(&*t));
+    // A group can be in another one.
+    let mut empty: HashSet<usize> = HashSet::new();
+    while let Some(i) = (0..lists.len()).find(|i| !empty.contains(i) && !lists[*i].1.is_empty() && lists[*i].1.iter().all(|m| has(m, &log.gone))) {
+        empty.insert(i);
+        log.gone.extend(lists[i].0.value("uuid").map(|u| u.into_owned()));
+        e.remove(lists[i].0);
+    }
+    for (_, (g, members)) in lists.iter().enumerate().filter(|(i, _)| !empty.contains(i)) {
+        members.iter().filter(|m| has(m, &log.gone)).for_each(|m| e.remove(*m));
+        if g.head() == "generated" && members.iter().any(|m| has(m, &log.gone) || has(m, &log.changed)) {
+            let name = g.value("name").unwrap_or_default();
+            log.warnings.push(format!("tracks of the tuning pattern \"{name}\" were changed here, and the pattern itself was not: KiCad draws them again its own way when the pattern is edited there; ungroup it in KiCad to keep them as they are"));
         }
     }
     e.apply()
@@ -330,14 +343,14 @@ fn layers_listed(text: &str) -> Result<String, String> {
 }
 
 /// Give the zones KiCad priorities that pour them in our order, changing those that do not.
-fn priorities(text: &str, s: &Sides, log: &Log) -> Result<String, String> {
+fn priorities(text: &str, s: &Sides, twice: &HashSet<String>, log: &Log) -> Result<String, String> {
     let ranks = |b: &'_ Board| b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((i.id, i.origin.clone(), p.order)) } else { None }).collect::<Vec<_>>();
     let (was, now) = (ranks(s.was), ranks(s.now));
     if was.len() == now.len() && was.iter().zip(&now).all(|(a, b)| a.1 == b.1 && a.2 == b.2) {
         return Ok(text.into());
     }
     let doc = Doc::parse(text)?;
-    let zones: HashMap<String, Ref> = doc.root().find_all("zone").filter_map(|z| Some((z.value("uuid")?.into_owned(), z))).collect();
+    let zones: HashMap<String, Ref> = doc.root().find_all("zone").filter_map(|z| Some((z.value("uuid").filter(|u| !twice.contains(&**u))?.into_owned(), z))).collect();
     // From the last one poured, KiCad's lowest priority, to the first.
     let mut all = now;
     all.sort_by_key(|p| std::cmp::Reverse(p.2));
@@ -346,7 +359,7 @@ fn priorities(text: &str, s: &Sides, log: &Log) -> Result<String, String> {
     let mut done: HashSet<String> = HashSet::new();
     let (mut last, mut order, mut level) = (-1i64, None, 0i64);
     for (id, origin, rank) in all {
-        let uuids = log.placed.get(&id).cloned().or_else(|| key(&origin).map(|k| vec![k.0])).unwrap_or_default();
+        let uuids = log.placed.get(&(None, id)).cloned().or_else(|| key(&origin).map(|k| vec![k.0])).unwrap_or_default();
         for u in uuids {
             let Some(z) = zones.get(&u).filter(|_| done.insert(u.clone())) else { continue };
             // Pours of one rank here had one priority there.
@@ -354,7 +367,7 @@ fn priorities(text: &str, s: &Sides, log: &Log) -> Result<String, String> {
                 (order, level) = (Some(rank), last + 1);
             }
             let has = old(z);
-            let need = if has >= level && !log.placed.contains_key(&id) { has } else { level };
+            let need = if has >= level && !log.placed.contains_key(&(None, id)) { has } else { level };
             last = last.max(need);
             if need != has {
                 match z.find("priority") {
@@ -377,7 +390,12 @@ pub(super) fn same_edge(a: &Edge, b: &Edge) -> bool {
         (Edge::Line { a, b }, Edge::Line { a: c, b: d }) => near(*a, *c) && near(*b, *d) || near(*a, *d) && near(*b, *c),
         (Edge::Arc { arc: a }, Edge::Arc { arc: b }) => {
             let ends = near(a.start_point(), b.start_point()) && near(a.end_point(), b.end_point()) || near(a.start_point(), b.end_point()) && near(a.end_point(), b.start_point());
-            near(a.centre, b.centre) && (a.radius - b.radius).abs() <= 10 && (a.is_circle() && b.is_circle() || ends && near(a.mid_point(), b.mid_point()))
+            // Three points are an arc. The centre worked out from them is far off for a shallow one.
+            match (a.is_circle(), b.is_circle()) {
+                (true, true) => near(a.centre, b.centre) && (a.radius - b.radius).abs() <= 10,
+                (false, false) => ends && near(a.mid_point(), b.mid_point()),
+                _ => false,
+            }
         }
         _ => false,
     }
@@ -415,6 +433,7 @@ fn outline<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, log: &mut Log) {
         && let Some([a, b]) = rectangle(&now)
     {
         let (n, _) = lost.swap_remove(i);
+        log.changed.extend(n.value("uuid").map(|u| u.into_owned()));
         for (name, p) in [("start", a), ("end", b)] {
             if let Some(o) = n.find(name) {
                 super::merge::set_point(e, o, &node(name).num(mm(p.x)).num(-mm(p.y)));
@@ -436,6 +455,7 @@ fn outline<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, log: &mut Log) {
             continue;
         };
         let (old, _) = lost.swap_remove(i);
+        log.changed.extend(old.value("uuid").map(|u| u.into_owned()));
         for p in ["start", "mid", "end", "center"] {
             if let (Some(o), Some(v)) = (old.find(p), n.find(p)) {
                 super::merge::set_point(e, o, v);
@@ -465,4 +485,28 @@ fn rectangle(edges: &[Edge]) -> Option<[Point; 2]> {
 pub(super) fn footprint_name(root: Ref, name: &str) -> String {
     let last = |n: &str| n.rsplit_once(':').map_or(n, |(_, n)| n).to_string();
     root.find_all("footprint").map(|f| f.word(0).into_owned()).find(|n| last(n) == name).unwrap_or_else(|| sanitize(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An arc is the same one when it is read again from the three points it was written with.
+    #[test]
+    fn a_shallow_arc_is_known_again() {
+        let mut far = 0;
+        for i in 0..200 {
+            let k = f64::from(i);
+            let point = |name: &str, x: f64, y: f64| node(name).num((x * 1e6).round() / 1e6).num((y * 1e6).round() / 1e6);
+            let n = node("gr_arc").child(point("start", 100.0, 50.0 + k * 0.0137)).child(point("mid", 101.0 + k * 0.0011, 50.05 + k * 0.0073)).child(point("end", 102.0 + k * 0.0023, 50.0));
+            let [Edge::Arc { arc }] = crate::project::graphic::board_edges(&n)[..] else { panic!("one arc") };
+            let moved = Edge::Arc { arc: coppercraft_model::geom::Arc { centre: Point { x: arc.centre.x + 500_000, y: arc.centre.y + 250_000 }, ..arc } };
+            let again = crate::project::graphic::board_edges(&crate::pcb::edge_node(&moved, 50_000, "n"));
+            assert!(same_edge(&moved, &again[0]), "{moved:?} {again:?}");
+            if let (Edge::Arc { arc: a }, Edge::Arc { arc: b }) = (&moved, &again[0]) {
+                far += usize::from(!near(a.centre, b.centre));
+            }
+        }
+        assert!(far > 0, "no centre moved, so this shows nothing");
+    }
 }

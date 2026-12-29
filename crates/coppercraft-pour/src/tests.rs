@@ -1259,3 +1259,19 @@ fn a_plane_is_cut_where_a_cutout_lies_on_its_edge() {
         }
     }
 }
+
+#[test]
+fn covering_the_same_is_not_having_the_same_size() {
+    let p = |v: &[(i64, i64)]| Polygon::new(v.iter().map(|&(x, y)| pt(x * 1_000_000, y * 1_000_000)).collect());
+    let ell = p(&[(0, 0), (7, 0), (7, 3), (3, 3), (3, 7), (0, 7)]);
+    let other = p(&[(0, 0), (7, 0), (7, 7), (4, 7), (4, 3), (0, 3)]);
+    assert!(!cover_the_same(std::slice::from_ref(&ell), &[other], 60));
+    // In two pieces, from another corner, and a little off.
+    assert!(cover_the_same(std::slice::from_ref(&ell), &[p(&[(0, 0), (7, 0), (7, 3), (0, 3)]), p(&[(3, 3), (3, 7), (0, 7), (0, 3)])], 60));
+    let mut near = ell.clone();
+    near.outline.rotate_left(2);
+    near.outline.iter_mut().for_each(|q| q.x += 20);
+    assert!(cover_the_same(std::slice::from_ref(&ell), &[near.clone()], 60));
+    near.outline.iter_mut().for_each(|q| q.x += 1_000);
+    assert!(!cover_the_same(&[ell], &[near], 60));
+}

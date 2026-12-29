@@ -75,11 +75,7 @@ impl Hero {
     }
 
     fn launched(&self, now: f64) -> f32 {
-        match self.launch {
-            Launch::Over => f32::INFINITY,
-            Launch::Wanted => 0.0,
-            Launch::Since(then) => (now - then) as f32,
-        }
+        self.launch.age(now)
     }
 
     /// Fade to `scene`; to the new board the film leads.
@@ -87,10 +83,15 @@ impl Hero {
         if self.scenes.last().is_some_and(|(s, _)| *s == scene) {
             return;
         }
-        self.pulse = now + 0.3;
-        if let (Scene::Big(Of::New), Launch::Since(then)) = (&scene, &self.launch) {
-            let film = self.film.get_or_insert_with(film::Film::new);
-            self.pulse = then + f64::from(launch::SHOWS + film.seconds() + 0.5);
+        // Once the picture is there, and after the logo.
+        self.pulse = now + f64::from(FADE);
+        match (&scene, &self.launch) {
+            (Scene::Big(Of::New), Launch::Since(then)) => {
+                let film = self.film.get_or_insert_with(film::Film::new);
+                self.pulse = then + f64::from(launch::SHOWS + film.seconds() + 0.5);
+            }
+            (_, Launch::Since(then)) => self.pulse = self.pulse.max(then + f64::from(launch::DOCK[1])),
+            _ => {}
         }
         // Nobody saw the last one while the logo was on its own.
         if self.launched(now) < launch::SHOWS || self.stopped.is_some() {
@@ -172,7 +173,7 @@ impl Shell {
         let ctx = ui.ctx().clone();
         let now = self.home.hero.stopped.unwrap_or(ctx.input(|i| i.time));
         let new = self.home.recent.is_empty();
-        let (projects, picked) = self.home_pick(&ctx);
+        let (projects, picked) = self.home_pick(&ctx, area);
         self.home_clock(&ctx, now);
         self.home_scene(&ctx, now, new, projects.get(picked));
 
@@ -186,6 +187,7 @@ impl Shell {
         below(ui, area, words, risen(age, 0.5));
         let brand = self.home.hero.brand.get_or_insert_with(|| Brand::load(&ctx));
         brand.paint(ui.painter(), area, area.min + vec2(page.margin, if page.margin < 50.0 { 20.0 } else { 54.0 * page.scale.min(1.0) }), age);
+        self.home.hero.launch.dim(ui.painter(), area, now);
         // Behind a window it waits, and has nothing to draw.
         if age < 3.2 && !matches!(self.home.hero.launch, Launch::Wanted) {
             ctx.request_repaint();
@@ -194,36 +196,37 @@ impl Shell {
     }
 
     /// The projects in the order of the strip, and the picked one of them.
-    fn home_pick(&mut self, ctx: &egui::Context) -> (Vec<Project>, usize) {
+    fn home_pick(&mut self, ctx: &egui::Context, area: Rect) -> (Vec<Project>, usize) {
         let mut projects = self.home_projects();
         projects.sort_by_key(|p| self.home.pictures.card(&p.path).is_some_and(|c| c.missing.is_some()));
         let at = projects.iter().position(|p| Some(&p.path) == self.home.hero.picked.as_ref()).unwrap_or(0);
         let paths = self.home.recent.clone();
-        self.home.pictures.frame(ctx, &paths, projects.get(at).map(|p| p.path.as_path()));
+        self.home.pictures.frame(ctx, &paths, projects.get(at).map(|p| p.path.as_path()), stage::pixels(area, ctx.pixels_per_point()));
         self.home.forget_temporary();
         (projects, at)
     }
 
-    /// Start the launch once Set Up is closed, and end it at a click or key. Behind What's New there
-    /// is none: Home would be empty for as long as somebody reads.
+    /// Start the launch once no window is over Home, and end it at a click or key.
     fn home_clock(&mut self, ctx: &egui::Context, now: f64) {
-        let (covered, reading) = (self.set_up.open.is_some(), self.whats_new.open.is_some());
+        let (set_up, reading) = (self.set_up.open.is_some(), self.whats_new.open.is_some());
         let hero = &mut self.home.hero;
         if ctx.input(|i| !i.events.is_empty()) {
             hero.touched = now;
         }
-        match hero.launch {
-            Launch::Wanted if reading => hero.launch = Launch::Over,
-            Launch::Wanted if !covered => {
-                (hero.launch, hero.touched) = (Launch::Since(now), now);
-                // The splash or Set Up was over what was drawn before: the film is still to come.
-                hero.scenes.clear();
-            }
-            Launch::Since(_) if hero.stopped.is_none() && ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))) => {
+        // A key held since it closed a window, or since the start, is not one pressed now.
+        let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. });
+        if hero.stopped.is_none() {
+            if let Some(next) = hero.launch.next(now, set_up, reading) {
+                if matches!(next, Launch::Since(_)) {
+                    // What was drawn before had a window or the splash over it: the film is still to come.
+                    (hero.touched, hero.film) = (now, None);
+                    hero.scenes.clear();
+                }
+                hero.launch = next;
+            } else if matches!(hero.launch, Launch::Since(_) | Launch::Dims(_)) && ctx.input(|i| i.pointer.any_pressed() || i.events.iter().any(pressed)) {
                 (hero.launch, hero.film) = (Launch::Over, None);
                 hero.pulse = hero.pulse.min(now + 0.3);
             }
-            _ => {}
         }
         if hero.touched == 0.0 {
             hero.touched = now;
@@ -234,7 +237,7 @@ impl Shell {
     fn home_scene(&mut self, ctx: &egui::Context, now: f64, new: bool, picked: Option<&Project>) {
         let home = &mut self.home;
         let card = picked.and_then(|p| home.pictures.card(&p.path)).filter(|c| c.missing.is_none());
-        let of = if new { Some(Of::New) } else { picked.zip(card.and_then(|c| c.stage)).map(|(p, made)| Of::Project(p.path.clone(), made)) };
+        let of = if new { Some(Of::New) } else { picked.zip(card.and_then(|c| c.big)).map(|(p, big)| Of::Project(p.path.clone(), big)) };
         if let Some(of) = &of {
             home.hero.stages.want(ctx, of, home.pictures.dir());
             if home.hero.stages.get(of).is_none() && home.hero.stages.reading() {
@@ -288,7 +291,7 @@ impl Shell {
     /// Paint one of the scenes over `area`.
     fn home_scene_at(&mut self, ctx: &egui::Context, p: &Painter, area: Rect, scene: usize, now: f64, light: Option<f32>) {
         let home = &mut self.home;
-        let rect = stage::cover(vec2(1600.0, 1000.0), area, vec2(0.75, 0.40));
+        let rect = stage::cover(stage::SHAPE, area, vec2(0.75, 0.40));
         match &home.hero.scenes[scene].0 {
             Scene::Empty => stage::studio(p, area),
             Scene::Quick(path) => {
@@ -297,9 +300,7 @@ impl Shell {
                 // A sheet is small and stays clear of the shade: it is a picture of a few symbols.
                 let (middle, part, round) = if cutout { (stage::MIDDLE, vec2(0.62, 0.58), 0.0) } else { (vec2(0.72, 0.40), vec2(0.30, 0.34), 14.0) };
                 let room = Rect::from_center_size(rect.min + rect.size() * middle, rect.size() * part);
-                let size = texture.size_vec2();
-                let at = Rect::from_center_size(room.center(), size * (room.width() / size.x).min(room.height() / size.y));
-                rounded(p, texture, at, round);
+                rounded(p, texture, sharp(texture.size_vec2(), room, ctx.pixels_per_point()), round);
             }
             Scene::Big(of) => {
                 let Some(stage) = home.hero.stages.get(of) else { return };
@@ -522,7 +523,12 @@ impl Shell {
         let (left, bottom) = (page.left(), page.strip - 76.0 + up);
         let row = bottom - BIG;
         let line = row - 20.0 - said.size().y;
-        ui.painter().galley(pos2(left, line - 14.0 - name.size().y), name, TEXT);
+        let top = line - 14.0 - name.size().y;
+        ui.painter().galley(pos2(left, top), name, TEXT);
+        if let Some(making) = self.home_making(p) {
+            let making = paragraph(ui, &making, 14.0, wide);
+            ui.painter().galley(pos2(left, top - 10.0 - making.size().y), making, QUIET);
+        }
         ui.painter().galley(pos2(left, line), said, QUIET);
         if let Some(e) = &self.home.error {
             error(ui, e, pos2(left, bottom + 6.0), wide);
@@ -543,6 +549,13 @@ impl Shell {
             }
         }
         None
+    }
+
+    /// What to say while a big picture is being made, with `p` picked.
+    fn home_making(&self, p: Option<&Project>) -> Option<String> {
+        let (path, done) = self.home.pictures.progress()?;
+        let of = if p.is_some_and(|p| p.path == path) { "your board".into() } else { path.file_stem()?.to_string_lossy() };
+        Some(format!("Making a picture of {of}{}", done.map_or(String::new(), |d| format!(", {d}%"))))
     }
 
     /// Open the project at `path` with its board or schematic in front.
@@ -678,6 +691,11 @@ fn button(ui: &mut Ui, at: Pos2, text: &str, help: &str, kind: Kind) -> Response
     }
     line(ui, rect.left() + pad, rect.center().y, text, FontId::proportional(size), ink, rect.width());
     resp.on_hover_text(help)
+}
+
+/// Where a picture of `size` pixels goes in `room`: as large as fits, but never stretched.
+fn sharp(size: Vec2, room: Rect, pixels_per_point: f32) -> Rect {
+    Rect::from_center_size(room.center(), size * (room.width() / size.x).min(room.height() / size.y).min(1.0 / pixels_per_point))
 }
 
 /// The picture of a sheet is paper: toned down a little here, with round corners.
