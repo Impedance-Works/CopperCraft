@@ -922,23 +922,25 @@ mod gap_tests {
         let wire_project = |end: Point| {
             let mut p = Project::new("demo");
             p.sheets.push(split_sheet(vec![
-                split_part(1, "R1", vec![split_pin("1", pt(0, 0), false)]),
-                split_part(2, "R2", vec![split_pin("1", pt(mm(10.0), mm(1.0)), false)]),
+                split_part(1, "QZ1", vec![split_pin("1", pt(0, 0), false)]),
+                split_part(2, "QZ2", vec![split_pin("1", pt(mm(10.0), mm(1.0)), false)]),
                 (3, Kind::Wire { points: vec![pt(0, 0), end], style: Default::default() }),
             ]));
             p
         };
-        let kicad = singleton_kicad(&[("R1", "1"), ("R2", "1")]);
+        let kicad = singleton_kicad(&[("QZ1", "1"), ("QZ2", "1")]);
         let p = wire_project(pt(mm(10.0), mm(1.0)));
         let s = split_causes(&p, &our_nets(&p), &kicad);
         assert_eq!((s.groups, s.wire_port, s.endpoint_mismatch, s.other), (1, 1, 0, 0), "{s}");
         let text = s.to_string();
-        for name in ["R1", "R2", "n", "/"] {
+        assert_eq!(text, "split singletons: 1 groups (endpoint mismatch 0, wire/port 1, name merge 0, bus 0, no-connect 0, other 0)");
+        for name in ["QZ1", "QZ2"] {
             assert!(!text.contains(name), "{name}: {text}");
         }
         let p = wire_project(pt(mm(10.0), mm(1.0) - 10_000));
         let s = split_causes(&p, &our_nets(&p), &kicad);
         assert_eq!((s.groups, s.wire_port, s.endpoint_mismatch, s.other), (1, 0, 1, 0), "{s}");
+        assert_eq!(s.to_string(), "split singletons: 1 groups (endpoint mismatch 1, wire/port 0, name merge 0, bus 0, no-connect 0, other 0)");
     }
 
     #[test]
