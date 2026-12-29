@@ -2,8 +2,14 @@
 //! one canonical JSON line per setting, sorted by file, object and name, so the same settings always
 //! give the same bytes.
 
+use super::custom;
+use super::form;
+use super::own::is_own;
+use super::rules::copper;
+use super::settings;
 use coppercraft_model::impedance::ImpedanceProfile;
-use coppercraft_model::pcb::Board;
+use coppercraft_model::pcb::{Board, Rule, RuleKind};
+use coppercraft_model::rules::RuleSet;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -94,20 +100,36 @@ impl Extra {
     }
 
     /// Take the settings of `board`, which is saved as `file`, that the KiCad files cannot hold:
-    /// for now its impedance profiles. Returns what went in. Other entries stay as they are.
+    /// its impedance profiles and the rules newly authored here that KiCad cannot express. Returns
+    /// what went in. Other entries stay as they are.
     pub fn take(&mut self, board: &Board, file: &str) -> Vec<String> {
+        let mut held = vec![];
         if board.impedance.is_empty() {
             let key = (file.to_string(), ON_BOARD.to_string(), IMPEDANCE.to_string());
             // One that could not be read is not one that was taken away here.
             if self.entries.get(&key).is_some_and(|e| serde_json::from_value::<Vec<ImpedanceProfile>>(e.value.clone()).is_ok()) {
                 self.entries.remove(&key);
             }
-            return vec![];
+        } else if let Ok(value) = serde_json::to_value(&board.impedance) {
+            self.set(ON_BOARD, file, IMPEDANCE, value);
+            let names: Vec<&str> = board.impedance.iter().map(|p| p.name.as_str()).collect();
+            held.push(format!("{file}: impedance profiles {}", names.join(", ")));
         }
-        let Ok(value) = serde_json::to_value(&board.impedance) else { return vec![] };
-        self.set(ON_BOARD, file, IMPEDANCE, value);
-        let names: Vec<&str> = board.impedance.iter().map(|p| p.name.as_str()).collect();
-        vec![format!("{file}: impedance profiles {}", names.join(", "))]
+        let rules = unsupported(board);
+        let key = (file.to_string(), ON_BOARD.to_string(), RULES.to_string());
+        if rules.is_empty() {
+            // One that could not be read is not one that was taken away here.
+            if self.entries.get(&key).is_some_and(|e| stored_rules(&e.value).is_ok()) {
+                self.entries.remove(&key);
+            }
+        } else if let Some(value) = rules_value(&rules) {
+            self.set(ON_BOARD, file, RULES, value);
+            for (_, r) in &rules {
+                let name = if r.name().is_empty() { r.kind().to_string() } else { r.name().to_string() };
+                held.push(format!("{file}: rule {name} ({}) is kept in the .ccset file, as KiCad cannot express it", r.kind()));
+            }
+        }
+        held
     }
 
     /// Put the settings back into `board`, which was read from `file`. Returns one line for each
@@ -115,6 +137,29 @@ impl Extra {
     pub fn put_into(&self, board: &mut Board, file: &str) -> Vec<String> {
         let mut unused = vec![];
         for e in self.entries.values() {
+            if e.file == file && e.on == ON_BOARD && e.what == RULES {
+                let rules = match stored_rules(&e.value) {
+                    Ok(rules) => rules,
+                    Err(()) => {
+                        unused.push(format!("the setting `{}` of {} on {} cannot be read; it is kept in the file", e.what, e.file, e.on));
+                        continue;
+                    }
+                };
+                for (at, rule) in rules {
+                    if let Some(i) = board.rules.iter().position(|r| same_rule(r, &rule)) {
+                        if board.rules[i] != rule {
+                            let name = if rule.name().is_empty() { rule.kind().to_string() } else { rule.name().to_string() };
+                            unused.push(format!("the rule {name} of {} on {} is also in the KiCad files with another definition; the KiCad one is kept and the one in the .ccset file is not put back", e.file, e.on));
+                        }
+                        continue;
+                    }
+                    // The place it had among the board's rules, as far as the rules the KiCad files
+                    // hold leave room for it.
+                    let at = at.min(board.rules.len());
+                    board.rules.insert(at, rule);
+                }
+                continue;
+            }
             let why = if e.file != file || e.on != ON_BOARD {
                 "matches nothing in the KiCad files"
             } else if e.what != IMPEDANCE {
@@ -136,6 +181,85 @@ impl Extra {
 
 const ON_BOARD: &str = "board";
 const IMPEDANCE: &str = "impedance";
+const RULES: &str = "rules";
+
+/// The rules of `board` that KiCad cannot express and that were not just a new board's defaults.
+fn unsupported(board: &Board) -> Vec<(usize, Rule)> {
+    let names = form::Names { copper: copper(board), renamed: vec![] };
+    board.rules.iter().enumerate()
+        .filter(|(_, r)| !is_own(r, &[board]) && !is_default(r))
+        .filter(|(_, r)| !kicad_can_say(r, board, &names))
+        .map(|(at, r)| (at, r.clone()))
+        .collect()
+}
+
+/// Whether `r` is one of the rules a new board starts with, left as it was but for the place that
+/// rules added above or below it gave it.
+fn is_default(r: &Rule) -> bool {
+    let mine: Vec<(&str, &str)> = r.props().iter().filter(|(k, _)| !k.eq_ignore_ascii_case("PRIORITY") && !k.eq_ignore_ascii_case("UNIQUEID")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    [RuleSet::starter(), RuleSet::altium_defaults()].iter().any(|set| set.rules.iter().any(|d| {
+        let theirs: Vec<(&str, &str)> = d.props().iter().filter(|(k, _)| !k.eq_ignore_ascii_case("PRIORITY") && !k.eq_ignore_ascii_case("UNIQUEID")).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        theirs == mine
+    }))
+}
+
+/// Whether one of the checks the project settings turn on and off is the rule of `kind`.
+fn is_check(kind: &RuleKind) -> bool {
+    crate::project::rules::CHECKS.iter().any(|(_, kinds)| kinds.contains(kind))
+}
+
+/// Whether the KiCad files have a place for `r`: the settings, the board setup, or a custom rule.
+fn kicad_can_say(r: &Rule, board: &Board, names: &form::Names) -> bool {
+    if is_own(r, &[board]) {
+        return true;
+    }
+    let entries = form::entries(std::iter::once(r), names);
+    if entries.is_empty() {
+        return true;
+    }
+    let whole = entries.iter().any(|e| e.scopes[0].is_empty() && e.scopes[1].is_empty());
+    if whole && (is_check(&r.kind()) || matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)) {
+        return true;
+    }
+    if entries.iter().any(|e| settings::fits(e)) {
+        return true;
+    }
+    custom::written(&entries, names, &|n| n.to_string(), None).is_ok()
+}
+
+/// The value the rules entry holds: each rule with the place it had among the board's rules.
+fn rules_value(rules: &[(usize, Rule)]) -> Option<Value> {
+    let mut out = Vec::with_capacity(rules.len());
+    for (at, r) in rules {
+        out.push(serde_json::json!({"at": at, "rule": serde_json::to_value(r).ok()?}));
+    }
+    Some(Value::Array(out))
+}
+
+/// The rules an entry holds, or why it cannot be read. A plain list of rules from an older file is
+/// read too.
+fn stored_rules(v: &Value) -> Result<Vec<(usize, Rule)>, ()> {
+    if let Ok(rules) = serde_json::from_value::<Vec<Rule>>(v.clone()) {
+        return Ok(rules.into_iter().enumerate().collect());
+    }
+    let list = v.as_array().ok_or(())?;
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let at = item.get("at").and_then(Value::as_u64).ok_or(())? as usize;
+        let rule = serde_json::from_value::<Rule>(item.get("rule").cloned().ok_or(())?).map_err(|_| ())?;
+        out.push((at, rule));
+    }
+    Ok(out)
+}
+
+/// Whether a rule the KiCad files hold is the one `r`: by its name, or its id when it has no name.
+fn same_rule(a: &Rule, b: &Rule) -> bool {
+    let (an, bn) = (a.name(), b.name());
+    if !an.is_empty() && !bn.is_empty() {
+        return an.eq_ignore_ascii_case(bn);
+    }
+    !a.unique_id().is_empty() && a.unique_id().eq_ignore_ascii_case(b.unique_id())
+}
 
 /// Check a header's format tag, naming a newer version in plain words.
 fn check_format(found: &str, path: &str) -> Result<(), String> {
@@ -372,5 +496,71 @@ mod tests {
         assert!(odd.take(&b, "Demo.kicad_pcb").is_empty());
         assert_eq!(odd.get("board", "Demo.kicad_pcb", "impedance"), Some(&json!("cannot read")));
         assert_eq!(odd.get("keep-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!(0)));
+    }
+
+    fn unsupported() -> Rule {
+        let mut r = Rule::new(RuleKind::Height, "Tall", 1);
+        r.set("MAXHEIGHT", "5mm");
+        r
+    }
+
+    #[test]
+    fn unsupported_rules_round_trip_with_unknown_settings_kept() {
+        let d = dir("rules");
+        let file = d.0.join("Demo.ccset");
+        let mut b = Board::new(Id(1), "Main");
+        let tall = unsupported();
+        b.rules.push(tall.clone());
+        let mut e = Extra::default();
+        e.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!({"keep": true}));
+        let said = e.take(&b, "Demo.kicad_pcb");
+        assert!(said.len() == 1 && said[0].contains("Tall") && said[0].contains("kept"), "{said:?}");
+        assert_eq!(e.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+        save(&e, &file);
+        let first = std::fs::read_to_string(&file).unwrap();
+
+        let mut reopened = Extra::read(&file).unwrap();
+        let mut q = Board::new(Id(2), "Main");
+        let warned = reopened.put_into(&mut q, "Demo.kicad_pcb");
+        assert!(warned.iter().any(|w| w.contains("mystery") && w.contains("matches nothing")), "{warned:?}");
+        assert_eq!(q.rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+        assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&tall));
+        let again = reopened.put_into(&mut q, "Demo.kicad_pcb");
+        assert_eq!(q.rules.iter().filter(|r| r.name() == "Tall").count(), 1, "no duplicate: {again:?}");
+        assert_eq!(reopened.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+
+        let said = reopened.take(&q, "Demo.kicad_pcb");
+        assert!(said.len() == 1 && said[0].contains("Tall"), "{said:?}");
+        save(&reopened, &file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), first, "save twice changes nothing");
+    }
+
+    #[test]
+    fn supported_rules_are_not_put_in_the_ccset() {
+        let mut b = Board::new(Id(1), "Main");
+        let mut r = Rule::new(RuleKind::Clearance, "Supply", 1);
+        r.set_scope1("InNetClass('Power')");
+        r.set_gap("0.3mm");
+        b.rules.push(r);
+        let mut e = Extra::default();
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(e.text(), None, "a board of defaults and supported rules needs no settings file");
+    }
+
+    #[test]
+    fn a_rule_changed_in_kicad_is_not_overwritten() {
+        let mut b = Board::new(Id(1), "Main");
+        b.rules.push(unsupported());
+        let mut e = Extra::default();
+        e.take(&b, "Demo.kicad_pcb");
+
+        let mut q = Board::new(Id(2), "Main");
+        let mut native = Rule::new(RuleKind::Height, "Tall", 1);
+        native.set("MAXHEIGHT", "9mm");
+        q.rules.push(native.clone());
+        let warned = e.put_into(&mut q, "Demo.kicad_pcb");
+        assert!(warned.iter().any(|w| w.contains("Tall") && w.contains("another definition")), "{warned:?}");
+        assert_eq!(q.rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+        assert_eq!(q.rules.iter().find(|r| r.name() == "Tall"), Some(&native));
     }
 }

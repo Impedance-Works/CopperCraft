@@ -12,7 +12,7 @@ mod small;
 use case::Case;
 use common::*;
 use coppercraft_kicad::project::import_project;
-use coppercraft_kicad::save::{Saved, save_into};
+use coppercraft_kicad::save::{Extra, Saved, save_into};
 use coppercraft_model::pcb::{Board, FabSpec, Layer, NetClass, Rule, RuleKind, StackKind, StackLayer};
 use ruled::{DRU, PRO, four};
 use std::collections::BTreeSet;
@@ -675,4 +675,55 @@ fn a_net_taken_out_of_a_pattern_is_told() {
         class.nets.retain(|n| n != "GND");
     }).unwrap();
     assert!(o.saved.warnings.iter().any(|w| w.starts_with("net class Power: its pattern * ")), "{:?}", o.saved.warnings);
+}
+
+/// A rule KiCad cannot express is named, kept in the .ccset file with the other settings, and put
+/// back exactly when the project is opened again. Saving twice changes nothing.
+#[test]
+fn an_unsupported_rule_survives_the_ccset_and_a_save_again() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+    tall.set("MAXHEIGHT", "5mm");
+    c.board().rules.insert(0, tall);
+    let wanted = c.board().rules.clone();
+    let file = "small.kicad_pcb";
+
+    let mut extra = Extra::default();
+    extra.set("gone-uuid", file, "mystery", serde_json::json!({"keep": true}));
+    let held = extra.take(c.board(), file);
+    assert!(held.len() == 1 && held[0].contains("rule Tall") && held[0].contains("kept"), "{held:?}");
+    let first = extra.text().unwrap();
+    assert!(first.contains("\"what\":\"mystery\"") && first.contains("\"what\":\"rules\""), "{first}");
+
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.changed.is_empty(), "only the .ccset changes: {:?}", saved.changed);
+    for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
+        let (a, b) = (std::fs::read(c.from.with_extension(ext)).unwrap(), std::fs::read(to.join("small").with_extension(ext)).unwrap());
+        assert_eq!(a, b, "the KiCad {ext} text changed");
+    }
+    assert!(saved.unwritten.iter().any(|u| u.object.contains("Tall")), "{:?}", saved.unwritten);
+    let set = to.join("small.ccset");
+    std::fs::write(&set, &first).unwrap();
+
+    let mut reopened = import_project(&to.join(file)).unwrap();
+    let on_disk = Extra::read(&set).unwrap();
+    let warned = on_disk.put_into(&mut reopened.project.boards[0], file);
+    assert!(warned.iter().any(|w| w.contains("mystery") && w.contains("matches nothing")), "{warned:?}");
+    assert_eq!(reopened.project.boards[0].rules, wanted, "the rule and the board's other rules come back as they were");
+    assert_eq!(reopened.project.boards[0].rules.iter().filter(|r| r.name() == "Tall").count(), 1);
+    let again = on_disk.put_into(&mut reopened.project.boards[0], file);
+    assert_eq!(reopened.project.boards[0].rules.iter().filter(|r| r.name() == "Tall").count(), 1, "a second open does not duplicate it: {again:?}");
+
+    let held = on_disk.take(&reopened.project.boards[0], file);
+    assert!(held.len() == 1 && held[0].contains("rule Tall"), "{held:?}");
+    assert_eq!(on_disk.text().as_deref(), Some(first.as_str()), "saving again writes the same .ccset");
+    let to_again = c.dir.join("out-again");
+    let saved = save_into(&reopened.project, &to.join(file), &reopened.read, &to_again).unwrap();
+    assert!(saved.changed.is_empty(), "saving again changes no KiCad text: {:?}", saved.changed);
+    for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
+        let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
+        assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
+    }
+    std::fs::remove_dir_all(&c.dir).unwrap();
 }

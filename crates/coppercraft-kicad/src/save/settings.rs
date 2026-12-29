@@ -70,6 +70,12 @@ fn places(kind: &RuleKind) -> &'static [(&'static str, Place)] {
     }
 }
 
+/// Whether the settings have a place for the rule of this entry: a whole-board or net-class rule
+/// of a kind they hold.
+pub(super) fn fits(e: &Entry) -> bool {
+    e.class().is_some() && !places(&e.kind).is_empty()
+}
+
 /// The values the settings have for a rule of this scope.
 fn slots(e: &Entry) -> impl Iterator<Item = (&'static str, Slot)> {
     let class = e.class().map(str::to_string);

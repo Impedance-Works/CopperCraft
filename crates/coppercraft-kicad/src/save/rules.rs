@@ -63,7 +63,7 @@ pub(super) struct Plan<'a> {
 }
 
 /// The copper layers of a board, top to bottom, by KiCad's names and by ours.
-fn copper(b: &Board) -> Vec<(String, String)> {
+pub(super) fn copper(b: &Board) -> Vec<(String, String)> {
     LayerMap::new(b).copper.into_iter().map(|(_, k, _, user)| { let user = user.unwrap_or_else(|| k.clone()); (k, user) }).collect()
 }
 
