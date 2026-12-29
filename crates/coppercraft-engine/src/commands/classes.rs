@@ -129,7 +129,7 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
         if Shared::same(b, old) {
             continue;
         }
-        if !(b.component_classes.is_empty() && b.pad_classes.is_empty()) && names(b) != names(old) {
+        if !b.pad_classes.is_empty() || (!b.component_classes.is_empty() && names(b) != names(old)) {
             b.follow_components(old);
         }
         if !b.polygon_classes.is_empty() && b.polygon_names() != old.polygon_names() {

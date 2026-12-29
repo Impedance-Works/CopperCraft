@@ -1,7 +1,7 @@
 //! The classes a part, pad or pour is in, and keeping their members right across an edit.
 
 use crate::Id;
-use crate::pcb::{Board, Kind};
+use crate::pcb::{Board, Component, Kind};
 use std::collections::{HashMap, HashSet};
 
 impl Board {
@@ -22,12 +22,46 @@ impl Board {
         self.polygon_classes.iter().filter(|c| c.polygons.iter().any(|m| m.eq_ignore_ascii_case(name))).map(|c| c.name.clone()).collect()
     }
 
+    /// Rename the members of the pad classes from `renamed` (old, new) pairs, all at once so two
+    /// names may swap. A member with no pair stays. A member whose old name has several new names
+    /// (pads that share a name, only one renamed) takes each of them, once, where it stood.
+    pub fn rename_pad_classes(&mut self, renamed: &[(String, String)]) {
+        for class in &mut self.pad_classes {
+            if !class.pads.iter().any(|m| renamed.iter().any(|(old, _)| old.eq_ignore_ascii_case(m))) {
+                continue;
+            }
+            let mut kept: Vec<String> = vec![];
+            for m in class.pads.drain(..) {
+                let mut mapped: Vec<String> = renamed.iter().filter(|(old, _)| old.eq_ignore_ascii_case(&m)).map(|(_, new)| new.clone()).collect();
+                if mapped.is_empty() {
+                    if !kept.iter().any(|k| k.eq_ignore_ascii_case(&m)) {
+                        kept.push(m);
+                    }
+                    continue;
+                }
+                // A name another pad still has stays where it was; the renamed ones go after it.
+                if let Some(k) = mapped.iter().position(|n| n == &m) {
+                    mapped.remove(k);
+                    mapped.insert(0, m);
+                }
+                for n in mapped {
+                    if !kept.iter().any(|k| k.eq_ignore_ascii_case(&n)) {
+                        kept.push(n);
+                    }
+                }
+            }
+            class.pads = kept;
+        }
+    }
+
     /// Keep the component and pad classes on their parts across an edit: `before` is this board
     /// as it was. A part given a new designator keeps its classes (all renames at once, so two
     /// parts may swap), and a part that is gone leaves them unless another part now has its
     /// designator. When two parts shared a designator (a copy pasted with its designators kept)
-    /// and one is renamed, the member stays with the one that still has it. Only classes that held
-    /// such a part change, and their members keep their order.
+    /// and one is renamed, the member stays with the one that still has it. A renamed pad stays in
+    /// its pad classes too, matched by its item id within its part; when only one of several pads
+    /// with a name is renamed, the old member stays and the new one is added. Only classes that
+    /// held such a part change, and their members keep their order.
     pub fn follow_components(&mut self, before: &Board) {
         if self.component_classes.is_empty() && self.pad_classes.is_empty() {
             return;
@@ -37,11 +71,53 @@ impl Board {
         for class in &mut self.component_classes {
             follow(&mut class.components, |m| renamed.get(&m.to_lowercase()).cloned());
         }
-        for class in &mut self.pad_classes {
-            follow(&mut class.pads, |m| {
-                let (to, pad) = renamed.iter().find_map(|(d, to)| Some((to, pad_part(m, d)?)))?;
-                Some(to.as_ref().map(|d| format!("{d}-{pad}")))
-            });
+        if self.pad_classes.is_empty() {
+            return;
+        }
+        let mut pairs: Vec<(String, String)> = vec![];
+        {
+            let parts: HashMap<Id, &Component> = self.components.iter().map(|c| (c.id, &**c)).collect();
+            let pads = |c: &Component| -> Vec<(Id, String)> {
+                c.footprint.items.iter().filter_map(|i| match &i.kind { Kind::Pad(p) => Some((i.id, p.name.clone())), _ => None }).collect()
+            };
+            for old in &before.components {
+                let Some(new) = parts.get(&old.id) else { continue };
+                let (old_pads, new_pads) = (pads(old), pads(new));
+                if old.designator == new.designator && !old_pads.iter().any(|(id, name)| new_pads.iter().any(|(nid, new_name)| nid == id && new_name != name)) {
+                    continue;
+                }
+                for (id, name) in &old_pads {
+                    let old_name = format!("{}-{name}", old.designator);
+                    if let Some((_, new_name)) = new_pads.iter().find(|(nid, _)| nid == id) {
+                        pairs.push((old_name.clone(), format!("{}-{new_name}", new.designator)));
+                    }
+                    if old.designator == new.designator && new_pads.iter().any(|(_, new_name)| new_name == name) {
+                        pairs.push((old_name.clone(), old_name));
+                    }
+                }
+            }
+        }
+        let mut gone: HashSet<String> = HashSet::new();
+        for class in &self.pad_classes {
+            for m in &class.pads {
+                if pairs.iter().any(|(old, _)| old.eq_ignore_ascii_case(m)) {
+                    continue;
+                }
+                if let Some((to, pad)) = renamed.iter().find_map(|(d, to)| Some((to, pad_part(m, d)?))) {
+                    match to {
+                        Some(d) => pairs.push((m.clone(), format!("{d}-{pad}"))),
+                        None => {
+                            gone.insert(m.to_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        self.rename_pad_classes(&pairs);
+        if !gone.is_empty() {
+            for class in &mut self.pad_classes {
+                class.pads.retain(|m| !gone.contains(&m.to_lowercase()));
+            }
         }
     }
 
