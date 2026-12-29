@@ -269,7 +269,7 @@ fn ring_double_area(ring: &[Point]) -> i128 {
     }).sum()
 }
 
-fn plane_with_aligned_cutouts() -> Board {
+fn plane_with_cutouts(cutouts: Vec<Vec<Point>>) -> Board {
     let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = Board { id: Id(50), name: "Main".into(), ..Default::default() };
     b.stack.layers = vec![
@@ -284,9 +284,13 @@ fn plane_with_aligned_cutouts() -> Board {
     if let Kind::Pour(p) = &mut plane.kind {
         p.settings.min_width = Some(0);
     }
-    let cutout = |id, x| item(id, None, Kind::Region { layer: Layer::Plane(1), polygon: Polygon::new(square(x, 8.0, 6.0, 4.0)), kind: RegionKind::Cutout });
-    b.items = vec![plane, cutout(201, 4.0), cutout(202, 14.0)].into_iter().map(Into::into).collect();
+    let cutout = |(k, outline): (usize, Vec<Point>)| item(201 + k as u64, None, Kind::Region { layer: Layer::Plane(1), polygon: Polygon::new(outline), kind: RegionKind::Cutout });
+    b.items = std::iter::once(plane).chain(cutouts.into_iter().enumerate().map(cutout)).map(Into::into).collect();
     b
+}
+
+fn plane_with_aligned_cutouts() -> Board {
+    plane_with_cutouts(vec![square(4.0, 8.0, 6.0, 4.0), square(14.0, 8.0, 6.0, 4.0)])
 }
 
 /// The plane fill of `path`, each filled polygon with its corners in board coordinates.
@@ -302,24 +306,11 @@ fn plane_fills(path: &std::path::Path) -> Vec<Vec<Point>> {
     }).collect()
 }
 
-/// `fills` is the plane with its two aligned rectangular cutouts: one fill, the right copper, and
-/// no slit running along or across another edge. `slack` is twice the allowed area difference in
-/// square nanometres, zero for the exact fill we write and a little for KiCad's refill.
-fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
-    assert_eq!(fills.len(), 1, "{what} should remain one connected fill");
-    let ring = &fills[0];
-    let inside = mm(38.0) as i128 * mm(28.0) as i128;
-    let cutout = mm(6.0) as i128 * mm(4.0) as i128;
-    let area = ring_double_area(ring).abs();
-    let want = 2 * (inside - 2 * cutout);
-    assert!((area - want).abs() <= slack, "{what} must keep its copper and both holes: double area {area}, wanted {want}");
-    for hole in [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))] {
-        assert!(!ring_contains(ring, hole), "{what} fills the cutout at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
-    }
-    for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))] {
-        assert!(ring_contains(ring, copper), "{what} is missing the copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
-    }
+/// No edge of `ring` has zero length, two edges cross, or one runs along another.
+fn check_ring_edges(ring: &[Point], what: &str) {
+    let ring = if ring.len() > 1 && ring.first() == ring.last() { &ring[..ring.len() - 1] } else { ring };
     let edges: Vec<[Point; 2]> = (0..ring.len()).map(|i| [ring[i], ring[(i + 1) % ring.len()]]).collect();
+    assert!(edges.iter().all(|e| e[0] != e[1]), "{what} has a zero-length edge: {edges:?}");
     let mut bad = None;
     'edges: for i in 0..edges.len() {
         for j in i + 1..edges.len() {
@@ -340,12 +331,69 @@ fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
     assert!(bad.is_none(), "{what} lets a slit run along or across another edge: {bad:?}");
 }
 
+/// `fills` is the plane with its two aligned rectangular cutouts: one fill, the right copper, and
+/// no slit running along or across another edge. `slack` is twice the allowed area difference in
+/// square nanometres, zero for the exact fill we write and a little for KiCad's refill.
+fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
+    assert_eq!(fills.len(), 1, "{what} should remain one connected fill");
+    let ring = &fills[0];
+    let inside = mm(38.0) as i128 * mm(28.0) as i128;
+    let cutout = mm(6.0) as i128 * mm(4.0) as i128;
+    let area = ring_double_area(ring).abs();
+    let want = 2 * (inside - 2 * cutout);
+    assert!((area - want).abs() <= slack, "{what} must keep its copper and both holes: double area {area}, wanted {want}");
+    for hole in [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))] {
+        assert!(!ring_contains(ring, hole), "{what} fills the cutout at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
+    }
+    for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))] {
+        assert!(ring_contains(ring, copper), "{what} is missing the copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
+    }
+    check_ring_edges(ring, what);
+}
+
 #[test]
 fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
     let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
     let fills = plane_fills(&files.boards[0]);
     std::fs::remove_dir_all(dir).ok();
     check_aligned_cutout_fill(&fills, "the exported plane ring", 0);
+}
+
+/// Two cutouts that touch at their corners leave both holes and all the copper around them, with
+/// no zero-length edge and no slit running along or across another edge.
+#[test]
+fn exported_plane_with_touching_holes_keeps_its_copper_and_has_no_slit() {
+    let b = plane_with_cutouts(vec![square(4.0, 8.0, 6.0, 4.0), square(10.0, 12.0, 6.0, 4.0)]);
+    let (dir, files) = write(b, "rings-touching");
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    assert_eq!(fills.len(), 1, "the plane with touching holes should remain one connected fill");
+    let ring = &fills[0];
+    let inside = mm(38.0) as i128 * mm(28.0) as i128;
+    let cutout = mm(6.0) as i128 * mm(4.0) as i128;
+    let area = ring_double_area(ring).abs();
+    let want = 2 * (inside - 2 * cutout);
+    assert_eq!(area, want, "the touching holes must keep the plane's copper and both holes");
+    for hole in [pt(mm(7.0), mm(10.0)), pt(mm(13.0), mm(14.0))] {
+        assert!(!ring_contains(ring, hole), "the plane fills the touching hole at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
+    }
+    for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(11.0)), pt(mm(25.0), mm(10.0))] {
+        assert!(ring_contains(ring, copper), "the plane is missing copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
+    }
+    check_ring_edges(ring, "the exported plane with touching holes");
+}
+
+/// A cutout with a repeated vertex pours and exports without a panic or a zero-length edge, with
+/// the same copper and holes as a clean cutout.
+#[test]
+fn exported_plane_with_a_duplicate_cutout_vertex_has_no_zero_length_edge() {
+    let mut duplicated = square(4.0, 8.0, 6.0, 4.0);
+    duplicated.insert(2, duplicated[1]);
+    let b = plane_with_cutouts(vec![duplicated, square(14.0, 8.0, 6.0, 4.0)]);
+    let (dir, files) = write(b, "rings-duplicate");
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    check_aligned_cutout_fill(&fills, "the exported plane with a duplicate cutout vertex", 0);
 }
 
 /// KiCad finds nothing wrong with the exported plane before or after its own refill, and the refill
