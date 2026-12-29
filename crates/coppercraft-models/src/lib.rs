@@ -225,7 +225,9 @@ impl Models for StepModels<'_> {
                 }
             }
         }
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(todo.len());
+        // What is only looked at leaves half the cores to the rest of the computer.
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let threads = (if self.display { cores / 2 } else { cores }).min(todo.len());
         if threads < 2 {
             return;
         }

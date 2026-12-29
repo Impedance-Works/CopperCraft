@@ -531,7 +531,7 @@ fn a_kicad_part_that_names_no_model_has_no_invented_body() {
 
 #[test]
 fn a_studio_picture_shows_the_board_its_tracks_and_its_chip() {
-    use crate::studio::{Shot, take};
+    use crate::studio::{Shot, Studio, take};
     let b = usb_board();
     let scene = build(&b, &NoModels);
     let small = |s: Shot| Shot { width: 240, height: 150, rays: 4, ..s };
@@ -547,6 +547,27 @@ fn a_studio_picture_shows_the_board_its_tracks_and_its_chip() {
     let lit = stage.tracks.iter().filter(|t| **t > 100).count();
     assert!(lit > 20 && lit < stage.tracks.len() / 20, "{lit} pixels are tracks");
     assert!(stage.tracks[..240 * 10].iter().all(|t| *t == 0), "no tracks on the table");
+
+    // One that was stopped goes on from any row, with the same picture.
+    let studio = Studio::new(&scene, &b).unwrap();
+    let tall = Shot { width: 160, height: 400, rays: 2, ..Shot::STAGE };
+    let rows = |first, until: f32| {
+        let (mut rows, last) = (vec![], std::sync::Mutex::new(0.0f32));
+        let whole = studio.take(&tall, first, &|k| {
+            let mut last = last.lock().unwrap();
+            *last = last.max(k);
+            k <= until
+        }, |s| {
+            rows.extend(s.rgba);
+            true
+        });
+        (rows, whole, last.into_inner().unwrap())
+    };
+    let (all, whole, last) = rows(0, 1.0);
+    assert!(whole && last == 1.0 && all.len() == 160 * 400 * 4);
+    assert!(rows(230, 1.0).0 == all[160 * 230 * 4..]);
+    let (some, whole, _) = rows(0, 0.8);
+    assert!(!whole && !some.is_empty() && all.starts_with(&some));
 
     let card = take(&scene, &b, &small(Shot::CARD)).unwrap();
     assert_eq!(at(&card, 0.01, 0.01)[3], 0, "clear around the board");
