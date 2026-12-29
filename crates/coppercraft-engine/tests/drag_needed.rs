@@ -313,6 +313,53 @@ fn a_nudged_pair_keeps_its_clearance() {
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
 }
 
+/// A small non-USB board: net A joins two pads through three tracks, the middle one dragged onto
+/// another net's track in its way. The ids of the path tracks, and the obstacle.
+fn obstacle_between_connected_segments() -> (Session, [u64; 3], u64) {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    for (at, name) in [(["10mm", "5mm"], "A1"), (["20mm", "15mm"], "A2")] {
+        s.run("pcb.place.pad", json!({"board": 0, "at": at, "size": ["0.6mm", "0.6mm"], "shape": "round", "name": name, "net": "A"})).unwrap();
+    }
+    let line = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "5mm"], ["10mm", "10mm"], ["20mm", "10mm"], ["20mm", "15mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    let ids: Vec<u64> = line["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 3, "{line}");
+    let obstacle = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["12mm", "11.2mm"], ["18mm", "11.2mm"]], "width": "0.2mm", "net": "B"})).unwrap()["ids"][0].as_u64().unwrap();
+    (s, [ids[0], ids[1], ids[2]], obstacle)
+}
+
+/// A Push Obstacles drag on a synthetic board with an obstacle and adjacent connected segments
+/// shows the same geometry live and after the drop, leaves DRC clear and connected, replays the
+/// same and undoes in one step (#1199).
+#[test]
+fn a_synthetic_push_obstacles_drag_replay_matches_its_preview_drc_and_undo() {
+    let (mut s, path, obstacle) = obstacle_between_connected_segments();
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the fixture starts routed");
+    let kind = |boards: &[Board], id: u64| boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| i.kind.clone());
+    let before = s.project.boards.clone();
+    let args = json!({"items": [{"in": "board", "board": 0, "id": path[1]}], "dx": 0, "dy": "1mm", "mode": "shove"});
+    let shown = s.preview("pcb.drag", args.clone()).unwrap();
+    let r = s.run("pcb.drag", args.clone()).unwrap();
+    assert_eq!(r["moved"], json!(1), "{r}");
+    assert!(shown.boards == s.project.boards, "the live drag and the committed drag are different boards: {r}");
+    let after = &s.project.boards;
+    let middle = kind(after, path[1]);
+    assert!(matches!(&middle, Some(Kind::Track { a, b, .. }) if a.y == 11_000_000 && b.y == 11_000_000 && a.x.min(b.x) == 10_000_000 && a.x.max(b.x) == 20_000_000), "{middle:?}");
+    assert_ne!(kind(after, path[0]), kind(&before, path[0]), "the adjacent connected segment did not stretch: {r}");
+    assert_ne!(kind(after, path[2]), kind(&before, path[2]), "the adjacent connected segment did not shrink: {r}");
+    assert_ne!(kind(after, obstacle), kind(&before, obstacle), "the obstacle in the way was not pushed: {r}");
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the drag opened a connection: {r}");
+    assert!(faults(&s).is_empty(), "the drag left DRC faults: {:?}: {r}", faults(&s));
+    let done = s.project.boards.clone();
+    let (mut again, same_path, same_obstacle) = obstacle_between_connected_segments();
+    assert_eq!((same_path, same_obstacle), (path, obstacle));
+    again.run("pcb.drag", args).unwrap();
+    assert!(again.project.boards == done, "replaying the same drag from the fixture gave another board: {r}");
+    s.undo();
+    assert!(s.project.boards == before, "one undo step restores the board");
+}
+
 /// A Push Obstacles drag replayed from the same fixture shows the same board in the live drag and
 /// after the drop, keeps every connection and leaves DRC clear (#1199).
 #[test]
