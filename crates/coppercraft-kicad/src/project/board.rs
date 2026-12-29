@@ -316,9 +316,9 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         cx.notes.note("parts have the same designator; give each its own (Tools > Annotation)", &d);
     }
     out.net_names = cx.nets.names();
-    let stripped = cx.stripped(&read.ends);
     let mut items = std::mem::take(&mut cx.items);
     items.extend(std::mem::take(&mut cx.pours).in_order());
+    let stripped = cx.stripped(&read.ends, &items);
     let mut board = Board {
         id, name: src.name.into(), file: format!("{}.ccpcb", src.name), stack, layer_pairs: layers::PAIRS.to_vec(),
         outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, pad_classes, rules,

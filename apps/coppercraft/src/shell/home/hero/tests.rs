@@ -86,8 +86,8 @@ fn a_picked_project_opens_at_the_document_asked_for() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The studio pictures are made once, a project that was only opened keeps them, and they go
-/// when it leaves the list.
+/// The big picture is made once, a project that was only opened keeps it, and it goes when it
+/// leaves the list.
 #[test]
 fn a_big_picture_is_made_once_and_goes_with_the_project() {
     let (dir, ctx, mut shell, paths) = home("stage", &["One"]);
@@ -117,64 +117,32 @@ fn a_big_picture_is_made_once_and_goes_with_the_project() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A window with more pixels gets a new big picture once it kept its size, a smaller one keeps it,
-/// and while one is made the page says so.
+/// A window with more pixels gets a new big picture once it kept its size, and a smaller one keeps
+/// it.
 #[test]
 fn a_big_picture_grows_with_the_window() {
     let (dir, ctx, mut shell, paths) = home("grows", &["One"]);
     let at = pictures::stage_file(&dir.join("data/pictures"), &paths[0]);
-    let mut said = vec![];
     for (time, most, wide) in [(1.0, 96, 96), (3.0, 192, 192), (5.0, 200, 192), (7.0, 96, 192)] {
         shell.home.pictures.wide = Some((96, most));
         frame(&ctx, &mut shell, time, vec![]);
-        let projects = shell.home_projects();
-        said.extend(shell.home_making(projects.first()));
         settle(&ctx, &mut shell, time);
         assert_eq!(image::image_dimensions(&at).unwrap(), (wide, wide * 5 / 8), "at most {most}");
     }
-    assert!(!said.is_empty() && said.iter().all(|s| s.starts_with("Making a picture of your board")), "{said:?}");
-    assert!(shell.home_making(None).is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A rough picture is there first. After a stop the sharp one goes on where it was, and is the same
-/// as one made at once.
+/// A project with a board gets a card, a `.jpg` of the asked width and its `-lit.png`.
 #[test]
-fn a_stopped_picture_goes_on() {
-    use crate::shell::home::big::{Told, make, rows_file};
-    let (dir, _, _, paths) = home("goes-on", &["One"]);
-    let of = paths[0].metadata().unwrap().modified().ok();
-    let go = |to: &str, until: f32| {
-        let (rough, saved, from) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(1.0f32));
-        let to = dir.join(to);
-        std::fs::create_dir_all(&to).unwrap();
-        let told = Told {
-            rough: &|| _ = rough.fetch_add(1, Ordering::SeqCst),
-            saved: &|| _ = saved.fetch_add(1, Ordering::SeqCst),
-            go_on: &|done| {
-                let mut from = from.lock().unwrap();
-                *from = from.min(done);
-                done <= until
-            },
-        };
-        let ended = make(&to, &paths[0], 1008, of, &told).unwrap();
-        let wide = image::image_dimensions(pictures::stage_file(&to, &paths[0])).unwrap().0;
-        (ended == pictures::Ended::Done, wide, rough.into_inner(), saved.into_inner() > 0, from.into_inner().unwrap())
-    };
-    // Stopped at the small one, after the rough one: that is still to come.
-    let (done, wide, rough, saved, _) = go("one", 0.3);
-    assert!(!done && wide == 400 && rough == 1 && !saved, "{done} {wide} {rough} {saved}");
-    let (done, wide, rough, saved, _) = go("one", 0.9);
-    assert!(!done && wide == 400 && rough == 1 && saved, "{done} {wide} {rough} {saved}");
-    assert!(rows_file(&dir.join("one"), &paths[0]).exists());
-    let (done, wide, rough, _, from) = go("one", 1.0);
-    assert!(done && wide == 1008 && rough == 0 && from > 0.2, "{done} {wide} {rough} {from}");
-    assert!(!rows_file(&dir.join("one"), &paths[0]).exists());
-    assert!(go("other", 1.0).0);
-    for at in [pictures::stage_file, pictures::lit_file] {
-        let [one, other] = ["one", "other"].map(|to| std::fs::read(at(&dir.join(to), &paths[0])).unwrap());
-        assert!(one == other, "it is another picture");
-    }
+fn a_board_gets_a_card_and_both_pictures() {
+    let (dir, ctx, mut shell, paths) = home("board-card", &["One"]);
+    let pictures = dir.join("data/pictures");
+    shell.home.pictures.wide = Some((96, 96));
+    settle(&ctx, &mut shell, 1.0);
+    let card = shell.home.pictures.card(&paths[0]).unwrap();
+    assert!(card.texture.is_some() && card.cutout && card.big.is_some());
+    assert_eq!(image::image_dimensions(pictures::stage_file(&pictures, &paths[0])).unwrap(), (96, 60));
+    assert!(pictures::lit_file(&pictures, &paths[0]).is_file());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

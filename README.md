@@ -23,19 +23,21 @@
 
 Free, with no account and no licence key. Opens KiCad and Altium projects.
 
-| System | Download 0.2.2 |
+| System | Download |
 |---|---|
-| **Windows**, 64-bit | **[Installer (.exe)](https://github.com/Impedance-Works/CopperCraft/releases/download/v0.2.2/CopperCraft-0.2.2-windows-x64-Setup.exe)** |
-| **Mac**, Apple silicon and Intel | **[App (.zip)](https://github.com/Impedance-Works/CopperCraft/releases/download/v0.2.2/CopperCraft-0.2.2-macos-universal.zip)** |
-| **Linux**, 64-bit Debian and Ubuntu | **[Package (.deb)](https://github.com/Impedance-Works/CopperCraft/releases/download/v0.2.2/CopperCraft-0.2.2-linux-amd64.deb)** |
+| **Windows**, 64-bit | **[Installer (.exe)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-windows-x64-Setup.exe)** |
+| **Mac**, Apple silicon and Intel | **[App (.zip)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-macos-universal.zip)** |
+| **Linux**, 64-bit Debian and Ubuntu | **[Package (.deb)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-amd64.deb)** |
+| **Linux**, 64-bit Fedora, Arch and others | **[AppImage](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-x86_64.AppImage)** |
 
 <details>
-<summary>If Windows or your Mac shows a warning</summary>
+<summary>If it does not open, or shows a warning</summary>
 
 The alpha is not signed with Microsoft or Apple yet.
 
 - **Windows:** choose **More info**, then **Run anyway**.
 - **Mac:** unzip it and move the app to Applications. If it is blocked, open **System Settings > Privacy & Security** and choose **Open Anyway**.
+- **AppImage:** first allow it to run: `chmod +x CopperCraft-linux-x86_64.AppImage`. It needs glibc 2.39, so a system from 2024 or later.
 
 Only download it from this page. The [release](../../releases/latest) has checksums.
 
@@ -114,13 +116,13 @@ cargo build --release
 
 A script is a list of commands such as `{"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}}`. `coppercraft-cli commands --json` lists all of them, each with an example.
 
-To design with an agent, add the MCP server to Claude Code and describe the board you want. It comes with the app. On Linux:
+To design with an agent, add the MCP server, which comes with the app, and describe the board you want. This finds Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI and opencode on your computer, shows what it will change and asks first:
 
 ```sh
-claude mcp add coppercraft -s project -- coppercraft-cli mcp
+coppercraft-cli mcp setup
 ```
 
-On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to.
+On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to. For another tool, `mcp setup --print` shows the settings to copy.
 
 The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
 

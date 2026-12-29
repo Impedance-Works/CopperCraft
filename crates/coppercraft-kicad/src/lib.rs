@@ -18,6 +18,7 @@ mod labels;
 pub use labels::kicad_names;
 mod layers;
 pub mod models;
+mod netcopper;
 mod netdiff;
 mod pcb;
 mod pro;
@@ -31,7 +32,7 @@ pub mod wks;
 
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Component, Kind, Layer, Pad};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
 
@@ -147,6 +148,42 @@ pub fn kicad_net_names(project: &Project) -> HashMap<String, String> {
     Sheets::draw(project, "project", "project", &HashMap::new(), &HashMap::new()).names
 }
 
+/// `names` also under the boards' spelling of a net, where only its capitals differ from the
+/// schematic's.
+fn respelled(names: &mut HashMap<String, String>, project: &Project, nets: &coppercraft_connect::Netlist) {
+    let ours: HashSet<&str> = nets.nets.iter().map(|n| n.name.as_str()).collect();
+    let mut folded: HashMap<String, Vec<&str>> = HashMap::new();
+    ours.iter().for_each(|n| folded.entry(n.to_lowercase()).or_default().push(n));
+    for net in project.boards.iter().flat_map(|b| &b.nets).filter(|n| !ours.contains(n.name.as_str())) {
+        if let Some([theirs]) = folded.get(&net.name.to_lowercase()).map(Vec::as_slice) {
+            let name = names.get(*theirs).cloned().unwrap_or_else(|| theirs.to_string());
+            names.insert(net.name.clone(), name);
+        }
+    }
+}
+
+/// `names` with no two nets of a board under one name, which KiCad would take for one net. The
+/// schematic's net keeps the name; one the board alone still has gets its own, or a number after it.
+fn kept_apart(names: &mut HashMap<String, String>, project: &Project, nets: &coppercraft_connect::Netlist) {
+    let ours: HashSet<&str> = nets.nets.iter().map(|n| n.name.as_str()).collect();
+    for b in &project.boards {
+        let (drawn, stale): (Vec<&str>, Vec<&str>) = b.nets.iter().map(|n| n.name.as_str()).partition(|n| ours.contains(n));
+        let called = |names: &HashMap<String, String>, n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
+        let mut taken: HashSet<String> = drawn.iter().map(|n| called(names, n)).collect();
+        for net in stale {
+            let name = called(names, net);
+            if taken.insert(name.clone()) {
+                continue;
+            }
+            let own = std::iter::once(net.to_string()).chain((2..).map(|k| format!("{name}_{k}"))).find(|n| !taken.contains(n));
+            if let Some(own) = own {
+                taken.insert(own.clone());
+                names.insert(net.to_string(), own);
+            }
+        }
+    }
+}
+
 /// The sheets of a project as they are written.
 struct Sheets<'a> {
     plan: sch::Plan<'a>,
@@ -156,6 +193,8 @@ struct Sheets<'a> {
     /// Where each part is in the hierarchy, by its unique id and by its designator.
     paths: HashMap<String, String>,
     refs: HashMap<String, String>,
+    /// The fields of the symbol at each path.
+    fields: HashMap<String, Vec<(String, String)>>,
     /// KiCad's name for each net it calls something else.
     names: HashMap<String, String>,
 }
@@ -171,6 +210,8 @@ impl<'a> Sheets<'a> {
         let mut pwr = 0u32;
         let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
         let mut files: Vec<(String, String)> = vec![];
+        let mut fields = HashMap::new();
+        let mut under = labels::UnderPorts::new();
         let mut ctx = sch::Ctx {
             project,
             name,
@@ -183,8 +224,11 @@ impl<'a> Sheets<'a> {
             pwr_count: &mut pwr,
             paths: &mut paths,
             refs: &mut refs,
+            fields: &mut fields,
             entangled: &entangled,
             plain: &plain,
+            nets: &nets,
+            under: &mut under,
         };
         if plan.root_sheet.is_none() {
             files.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
@@ -192,10 +236,14 @@ impl<'a> Sheets<'a> {
         for si in 0..project.sheets.len() {
             files.push((plan.sheets[si].file.clone(), sch::render_sheet(&mut ctx, si).text));
         }
-        if nets.nets.iter().any(|n| entangled.contains_key(&n.name)) && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
-            labels::as_written(&mut names, &nets, &entangled, &written);
+        if !nets.nets.is_empty() && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
+            labels::as_written(&mut names, &nets, &written);
         }
-        Sheets { plan, files, symlib, paths, refs, names }
+        labels::named_by_ports(&mut names, &plan.design, &nets, &under);
+        labels::automatic_look_alikes(&mut names, &plan.design, &nets);
+        respelled(&mut names, project, &nets);
+        kept_apart(&mut names, project, &nets);
+        Sheets { plan, files, symlib, paths, refs, fields, names }
     }
 }
 
@@ -251,7 +299,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
+    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -276,7 +324,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(c, &|p| pcb::no_pad(b, &rings[bi], c.id, p.at, Some(&p.name)))).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, models: &models, rings: &rings[bi] };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn, &kicad_names).to_text())?;
         files.boards.push(p);

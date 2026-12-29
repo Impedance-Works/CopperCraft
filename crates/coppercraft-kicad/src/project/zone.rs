@@ -297,7 +297,8 @@ impl Cx<'_> {
             }
         }
         if no("footprints") {
-            self.notes.note("a rule area that keeps out footprints does not keep them out here", who);
+            let what = if kinds.is_empty() { "a rule area that keeps out only footprints is not in this design: it stays where it is in the KiCad files, and a new export leaves it out" } else { "a rule area that keeps out footprints does not keep them out here" };
+            self.notes.note(what, who);
         }
         if zone.find("placement").is_some_and(|p| child_text(p, "enabled") == Some("yes")) {
             self.notes.note("a rule area that places a sheet's parts together does not here", who);

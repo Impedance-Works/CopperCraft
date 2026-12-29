@@ -99,14 +99,14 @@ impl<'a> BoardItems<'a> {
             Kind::Pad(p) => out.push(free_pad(lm, nets, p, it.net, i + 1, s, &(self.removed)(it.id, p.at, None))),
             Kind::Fill { layer, a, b: e, angle } => {
                 let p: Vec<_> = fill_corners(*a, *e, *angle).iter().map(|&q| frame_pt(q)).collect();
-                out.push(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s));
+                out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
             }
             Kind::Region { layer, polygon, kind } => {
                 match kind {
                     RegionKind::Copper | RegionKind::Teardrop => {
                         // Holes are cut out of the fill: filling them in could short nets.
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
-                        out.push(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s));
+                        out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
                     }
                     RegionKind::Cutout | RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &bridged(polygon), lm.kept_out(it.id, *kind), s)),
                     RegionKind::BoardCutout => {
@@ -116,7 +116,7 @@ impl<'a> BoardItems<'a> {
                 }
             }
             Kind::Text(t) => {
-                let l = lm.name(t.layer, false);
+                let l = lm.text_name(t.layer, false);
                 let (at, angle, effects) = text_effects(t.at, t.height, t.stroke, t.angle, t.mirror);
                 let (x, y) = frame_pt(at);
                 out.push(
@@ -140,6 +140,11 @@ impl<'a> BoardItems<'a> {
         }
         out
     }
+}
+
+/// A copper shape with its net, without which KiCad calls a pour of that net too close to it.
+fn netted(shape: Node, net: i64, copper: bool) -> Node {
+    if net != 0 && copper { shape.child(node("net").int(net)) } else { shape }
 }
 
 /// A pad on the board by itself (a mounting hole) is a one-pad footprint in KiCad.

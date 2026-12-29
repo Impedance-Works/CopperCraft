@@ -183,10 +183,7 @@ fn children() -> Project {
 
 #[test]
 fn kicad_reads_the_same_netlist() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_the_same_netlist", "kicad-cli") };
     let designs = [
         ("flat", flat()),
         ("flat-scope", scoped(flat(), "Flat")),
@@ -200,10 +197,7 @@ fn kicad_reads_the_same_netlist() {
 
 #[test]
 fn kicad_reads_the_examples_netlists() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_the_examples_netlists", "kicad-cli") };
     let examples = [
         ("led-board", include_str!("../../../examples/led-board/design.json")),
         ("rp2040-min", include_str!("../../../examples/rp2040-min/design.json")),
@@ -428,10 +422,7 @@ fn kicad_reads_repeated_sheets_with_their_channel_names() {
         std::fs::remove_dir_all(&dir).ok();
         assert!(files.warnings.is_empty(), "{tag}: {:?}", files.warnings);
     }
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_repeated_sheets_with_their_channel_names", "kicad-cli") };
     let wrong: String = designs.iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -462,7 +453,7 @@ fn a_repeated_sheets_label_stays_as_drawn_in_global_scope() {
     assert!(root.find_all("symbol").any(|s| s.find_all("property").any(|f| f.arg(0) == Some("Value") && f.arg(1) == Some("GND"))), "{text}");
     match kicad_cli() {
         Some(cli) => assert_eq!(differences(&cli, &p, "repeated-label"), None),
-        None => eprintln!("kicad-cli not found, skipping"),
+        None => coppercraft_skips::skip("a_repeated_sheets_label_stays_as_drawn_in_global_scope", "kicad-cli"),
     }
 }
 
@@ -563,10 +554,7 @@ fn kicad_reads_shared_pins_and_leaves_masked_parts_out() {
         }
         std::fs::remove_dir_all(&dir).ok();
     }
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_shared_pins_and_leaves_masked_parts_out", "kicad-cli") };
     let wrong: String = [("shared", &shared), ("masked", &masked)].iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -844,6 +832,244 @@ fn a_design_read_from_kicad_goes_out_with_the_names_it_came_with() {
         }
         wrong += &cli.as_ref().and_then(|c| differences(c, &back, tag)).unwrap_or_default();
         wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+// ---- review of #55: the nets of the written board beside KiCad's netlist ----
+
+/// `p` with a board that has a part for each designator, its pads on the nets of our netlist.
+fn with_board(mut p: Project) -> Project {
+    use coppercraft_model::pcb::{self, Board, Footprint, Layer, Net, NetId, Pad, PadShape};
+    let nl = coppercraft_connect::netlist(&p);
+    let mut parts: std::collections::BTreeMap<String, Vec<(String, usize)>> = Default::default();
+    for (k, n) in nl.nets.iter().enumerate() {
+        n.pins.iter().for_each(|x| parts.entry(x.designator.clone()).or_default().push((x.pin.clone(), k)));
+    }
+    let pad = |name: &str, x: usize, net: usize| pcb::Item { id: Id(0), origin: None, net: Some(NetId(net as u32)), kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(2.0 * x as f64), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
+    let comps = parts.iter().enumerate().map(|(i, (d, pins))| pcb::Component {
+        part: Default::default(), id: Id(1000 + i as u64), origin: None, designator: d.clone(),
+        placement: coppercraft_model::geom::BoardPlacement::from_xf(Placement { at: pt(0, mm(5.0 * i as f64)), rotation: 0.0, mirror: false }),
+        footprint: Footprint { name: "R_0805".into(), description: String::new(), items: pins.iter().enumerate().map(|(x, (n, k))| pad(n, x, *k)).collect(), bodies: vec![] },
+        params: vec![], unique_id: format!("uid-{d}"), locked: false,
+    }.into()).collect();
+    p.boards = vec![Board { id: Id(900), nets: nl.nets.iter().map(|n| Net { name: n.name.clone() }).collect(), components: comps, ..Default::default() }.into()];
+    p
+}
+
+/// Pins whose net on the board is not the one KiCad's netlist has, nets of ours that share a name
+/// on the board, and what KiCad's own parity check says.
+fn board_against_kicad(cli: &Path, p: &Project, tag: &str) -> String {
+    let dir = temp_dir(tag);
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let theirs = netlist(cli, &files.root_sheet, &dir.join("demo.net"));
+    let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
+    let mut out = String::new();
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    root.find_all("net").for_each(|n| *seen.entry(n.arg(1).unwrap_or("").into()).or_default() += 1);
+    for (n, k) in seen.iter().filter(|x| *x.1 > 1) {
+        out += &format!("  MERGED {k} board nets are called {n}\n");
+    }
+    let mut pads = std::collections::BTreeMap::new();
+    for f in root.find_all("footprint") {
+        let d = f.find_all("property").find(|x| x.arg(0) == Some("Reference")).and_then(|x| x.arg(1)).unwrap_or("").to_string();
+        for pad in f.find_all("pad") {
+            pads.insert((d.clone(), pad.arg(0).unwrap_or("").to_string()), pad.find("net").and_then(|n| n.arg(1)).unwrap_or("").to_string());
+        }
+    }
+    for (name, pins) in &theirs {
+        for pin in pins.iter().filter(|x| !x.0.starts_with('#')) {
+            match pads.get(pin) {
+                Some(b) if b != name => out += &format!("  {}.{} is {b} on the board and {name} in KiCad\n", pin.0, pin.1),
+                _ => {}
+            }
+        }
+    }
+    let report = dir.join("drc.json");
+    run(cli, &["pcb", "drc", "--format", "json", "--schematic-parity", "--severity-all", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+    let json: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    for v in json["schematic_parity"].as_array().unwrap().iter().filter(|v| v["description"].as_str().is_some_and(|d| d.contains("doesn't match"))) {
+        out += &format!("  parity: {}\n", v["description"].as_str().unwrap_or(""));
+    }
+    // What the export warns of is known to differ.
+    if !files.warnings.is_empty() {
+        out.clear();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    if out.is_empty() { out } else { format!("{tag}\n{out}") }
+}
+
+/// Two parts joined by a wire with no label, their pins called `a` and `b`.
+fn pin_names(a: &str, b: &str) -> Project {
+    let mut d = Draw::new(1, "A");
+    d.pair("R1", "R2", 100.0);
+    d.r("R3", 100.0, 40.0);
+    for i in &mut d.0.items {
+        if let Kind::Component(c) = &mut i.kind {
+            c.symbol.pins[0].name = a.into();
+            c.symbol.pins[1].name = b.into();
+        }
+    }
+    project(vec![d])
+}
+
+/// One child used twice, its port `port` under the labels `above` on the sheet that holds the two
+/// uses, in Global scope; `deep` puts that sheet below the top one.
+fn under_labels(port: &str, above: [&str; 2], deep: bool) -> Project {
+    let mut child = Draw::new(3, "Ch");
+    child.r("R10", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, port);
+    let mut holds = Draw::new(if deep { 2 } else { 1 }, if deep { "Mid" } else { "Top" });
+    for (k, label) in above.iter().enumerate() {
+        let y = 100.0 - 60.0 * k as f64;
+        holds.r(&format!("R{}", k + 1), 100.0, y).wire(&[(105.08, y), (150.0, y)]).label(120.0, y, label);
+        symbol(&mut holds, &format!("Ch{k}"), "Ch", y, &[port]);
+    }
+    let mut sheets = vec![holds, child];
+    if deep {
+        let mut top = Draw::new(1, "Top");
+        symbol(&mut top, "Mid", "Mid", 100.0, &[]);
+        sheets.insert(0, top);
+    }
+    scoped(project(sheets), "Global")
+}
+
+/// The names KiCad gives a net that a sheet calls one thing and its parent another, and a net with
+/// no name where a power port has KiCad's name for it, as experiments with kicad-cli found them.
+#[test]
+fn nets_named_twice_have_kicads_name() {
+    let mut power = Draw::new(1, "A");
+    power.pair("R1", "R2", 100.0).pair("R3", "R4", 60.0).power(120.0, 60.0, "Net-(R1-Pad2)");
+    let mut designs = vec![("power".to_string(), project(vec![power]), "Net-(R1-Pad2)_1", "R1")];
+    for (port, above, deep, want) in [("SIG", ["ZIG1", "ZIG2"], false, "SIG"), ("ZZZ", ["ZIG", "ZIG"], false, "ZZZ"), ("ZZZ", ["ZIG", "ZIG"], true, "ZIG"), ("SIG", ["AIG1", "AIG2"], true, "AIG1"), ("AAA", ["ZIG1", "ZIG2"], true, "AAA")] {
+        designs.push((format!("under-{port}-{}-{deep}", above[0]), under_labels(port, above, deep), want, "R1"));
+    }
+    for (tag, p, want, part) in [("repeated", scoped(repeated(), "Global"), "SIG", "R1"), ("nested", scoped(nested(), "Global"), "SIG", "R6.1")] {
+        designs.push((tag.to_string(), p, want, part));
+    }
+    let mut wrong = String::new();
+    for (tag, p, want, part) in &designs {
+        let nl = coppercraft_connect::netlist(p);
+        let net = nl.net_of(part, "2").unwrap();
+        let name = coppercraft_kicad::kicad_net_names(p).get(net).cloned().unwrap_or_else(|| net.to_string());
+        if name != *want {
+            wrong += &format!("{tag}: {net} is {name}, not {want}\n");
+        }
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        if !files.warnings.is_empty() {
+            wrong += &format!("{tag}: {:?}\n", files.warnings);
+        }
+        wrong += &kicad_cli().and_then(|c| differences(&c, p, tag)).unwrap_or_default();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    if kicad_cli().is_none() {
+        coppercraft_skips::skip("nets_named_twice_have_kicads_name", "kicad-cli");
+    }
+}
+
+fn odd_designs() -> Vec<(String, Project)> {
+    let mut out: Vec<(String, Project)> = vec![];
+    for (k, n) in ["A/B", "~{RST}", "D+", "Q'", "\"q\"", "a b", "{x}", "<5V>", "µA", "", "~", "A\\B", "a:b", "R\\S\\T\\", "${X}", "*", "a|b", "(x)", "1/2"].into_iter().enumerate() {
+        out.push((format!("pin-{k}[{n}]"), pin_names("X", n)));
+        let mut d = Draw::new(1, "A");
+        d.pair("R1", "R2", 100.0).label(120.0, 100.0, n).pair("R3", "R4", 60.0);
+        if !n.is_empty() {
+            out.push((format!("label-{k}[{n}]"), project(vec![d])));
+        }
+    }
+    out.push(("same-pin-names".into(), pin_names("OUT", "OUT")));
+    let one = |f: &dyn Fn(&mut Draw)| { let mut d = Draw::new(1, "A"); f(&mut d); project(vec![d]) };
+    out.push(("label-like-auto".into(), one(&|d| { d.pair("R1", "R2", 100.0).pair("R3", "R4", 60.0).label(120.0, 60.0, "Net-(R1-Pad2)"); })));
+    out.push(("label-like-ours".into(), one(&|d| { d.pair("R1", "R2", 100.0).pair("R3", "R4", 60.0).label(120.0, 60.0, "NetR1_2"); })));
+    out.push(("label-like-path".into(), one(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "/SDA").pair("R3", "R4", 60.0).label(120.0, 60.0, "SDA"); })));
+    out.push(("power-like-auto".into(), one(&|d| { d.pair("R1", "R2", 100.0).pair("R3", "R4", 60.0).power(120.0, 60.0, "Net-(R1-Pad2)"); })));
+    out.push(("two-names".into(), one(&|d| { d.pair("R1", "R2", 100.0).label(112.0, 100.0, "B").label(118.0, 100.0, "A").pair("R3", "R4", 60.0).label(120.0, 60.0, "C"); })));
+    out.push(("power-and-label".into(), one(&|d| { d.pair("R1", "R2", 100.0).label(112.0, 100.0, "AAA").power(120.0, 100.0, "VCC").pair("R3", "R4", 60.0).power(120.0, 60.0, "GND"); })));
+    out.push(("two-powers".into(), one(&|d| { d.pair("R1", "R2", 100.0).power(112.0, 100.0, "VDD").power(120.0, 100.0, "VCC"); })));
+    out.push(("case".into(), one(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "clk").pair("R3", "R4", 60.0).label(120.0, 60.0, "CLK"); })));
+    out.push(("natural-order".into(), one(&|d| { d.pair("R10", "R2", 100.0).pair("R9", "R11", 60.0); })));
+    for (t, p) in [("flat", flat()), ("spelled", spelled()), ("children", children()), ("twice", twice()), ("repeated", repeated()), ("nested", nested()), ("two-tops", two_tops())] {
+        for s in ["", "Global", "Flat", "Hierarchical", "Strict Hierarchical"] {
+            out.push((format!("{t}-{s}"), if s.is_empty() { p.clone() } else { scoped(p.clone(), s) }));
+        }
+    }
+    for (port, above) in [("SIG", ["AIG1", "AIG2"]), ("SIG", ["ZIG1", "ZIG2"]), ("ZZZ", ["ZIG", "ZIG"]), ("AAA", ["ZIG1", "ZIG2"])] {
+        for deep in [false, true] {
+            out.push((format!("under-{port}-{}-{deep}", above[0]), under_labels(port, above, deep)));
+        }
+    }
+    out.extend(kept_labels().into_iter().map(|(t, p)| (t.to_string(), p)));
+    out.extend(renamed().into_iter().map(|(t, p, _)| (format!("renamed-{t}"), p)));
+    out
+}
+
+#[test]
+fn review_the_boards_nets_are_kicads() {
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("review_the_boards_nets_are_kicads", "kicad-cli") };
+    // REVIEW_ONLY=a,b keeps the designs whose names start so: all of them take half an hour.
+    let only = std::env::var("REVIEW_ONLY").unwrap_or_default();
+    let all: Vec<_> = odd_designs().into_iter().filter(|(t, _)| only.split(',').any(|o| t.starts_with(o))).collect();
+    let wrong: Vec<String> = all.iter().map(|(t, p)| board_against_kicad(&cli, &with_board(p.clone()), &t.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"))).filter(|w| !w.is_empty()).collect();
+    assert!(wrong.is_empty(), "{} of {} designs\n{}", wrong.len(), all.len(), wrong.concat());
+}
+
+fn board_net_names(p: &Project, tag: &str) -> Vec<String> {
+    let dir = temp_dir(tag);
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    root.find_all("net").skip(1).map(|n| n.arg(1).unwrap_or("").to_string()).collect()
+}
+
+/// Two nets of the board stay two nets, whatever the schematic calls them.
+#[test]
+fn review_two_board_nets_never_get_one_name() {
+    use coppercraft_model::pcb::Net;
+    let mut wrong = String::new();
+    let mut check = |tag: &str, p: Project, more: &[&str]| {
+        let mut p = with_board(p);
+        p.boards[0].nets.extend(more.iter().map(|n| Net { name: n.to_string() }));
+        let ours: Vec<String> = p.boards[0].nets.iter().map(|n| n.name.clone()).collect();
+        let names = board_net_names(&p, tag);
+        if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
+            wrong += &format!("{tag}: {ours:?} became {names:?}\n");
+        }
+    };
+    let pair = |label: Option<&str>| { let mut d = Draw::new(1, "A"); d.pair("R1", "R2", 100.0); if let Some(l) = label { d.label(120.0, 100.0, l); } project(vec![d]) };
+    check("case-label", pair(Some("CLK")), &["clk"]);
+    check("case-two", pair(Some("CLK")), &["clk", "Clk"]);
+    check("case-auto", pair(None), &["NETR1_2"]);
+    check("stale-auto", pair(None), &["Net-(R1-Pad2)"]);
+    check("stale-path", pair(Some("SDA")), &["/SDA"]);
+    let two = || { let mut d = Draw::new(1, "A"); d.pair("R1", "R2", 100.0).label(112.0, 100.0, "B").label(118.0, 100.0, "A"); project(vec![d]) };
+    check("joined-in-sheet", two(), &["A", "B"].into_iter().filter(|n| coppercraft_connect::netlist(&two()).get(n).is_none()).collect::<Vec<_>>());
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Parts not numbered yet: each board net keeps a name of its own.
+#[test]
+fn review_unnumbered_parts_nets_stay_apart() {
+    let mut wrong = String::new();
+    let mut d = Draw::new(1, "A");
+    d.pair("R?", "C1", 100.0).pair("R?", "C2", 60.0).pair("R?", "R?", 20.0).label(120.0, 100.0, "X");
+    let one = project(vec![d]);
+    let mut d = Draw::new(1, "A");
+    d.pair("R?", "R?", 100.0).pair("R?", "R?", 60.0).ground(120.0, 100.0);
+    let two = project(vec![d]);
+    let mut d = Draw::new(1, "A");
+    d.pair("R?", "C1", 100.0).ground(120.0, 100.0).r("R?", 100.0, 60.0).label(105.08, 60.0, "SIG");
+    let three = project(vec![d]);
+    for (tag, p) in [("un-one", one), ("un-two", two), ("un-three", three)] {
+        let nl = coppercraft_connect::netlist(&p);
+        let ours: Vec<_> = nl.nets.iter().map(|n| (n.name.clone(), n.pins.len())).collect();
+        let k = coppercraft_kicad::kicad_net_names(&p);
+        let names: Vec<String> = ours.iter().map(|(n, _)| k.get(n).cloned().unwrap_or(n.clone())).collect();
+        eprintln!("{tag}: {ours:?} -> {names:?}");
+        if names.iter().collect::<BTreeSet<_>>().len() != names.len() || ours.iter().zip(&names).any(|((o, _), n)| o == "GND" && n != "GND") {
+            wrong += &format!("{tag}: {ours:?} -> {names:?}\n");
+        }
     }
     assert!(wrong.is_empty(), "{wrong}");
 }

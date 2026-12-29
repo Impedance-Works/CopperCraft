@@ -1,152 +1,158 @@
-//! Makes the big picture of a board: a rough one within moments when there is none, then the sharp
-//! one from the top down. The rows that are done go to a file as they come (`-big.part`), so that
-//! after a stop, or when the app is started again, it goes on from there.
+//! Makes the big picture of a board: the flat bare board from straight above over the studio
+//! backdrop, with a soft shadow under it, and its tracks as light for Home to run along.
 
-use super::pictures::{Ended, beside, current, date, file, first_board, lit_file, put, save, stage_file};
-use coppercraft_3d::studio::{Shot, Strip, Studio};
-use image::imageops::{FilterType, resize};
-use std::fs::File;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use super::pictures::{Ended, colours, first_board, lit_file, put, stage_file};
+use coppercraft_model::geom::{Point, Rect};
+use coppercraft_model::pcb;
+use coppercraft_render::bare::{self, Bare};
+use image::imageops::{self, FilterType, resize};
+use image::{GrayImage, Luma, Rgb, RgbImage};
+use std::path::Path;
 
-/// Whom to tell how it goes.
-pub(super) struct Told<'a> {
-    /// There is a rough picture to show.
-    pub rough: &'a (dyn Fn() + Sync),
-    /// More of the picture was saved.
-    pub saved: &'a (dyn Fn() + Sync),
-    /// How much is done, from 0 to 1. False stops it.
-    pub go_on: &'a (dyn Fn(f32) -> bool + Sync),
-}
-
-/// The rows of a picture that are done, in memory and in a file.
-struct Rows {
-    /// Red, green, blue and track of each pixel.
-    data: Vec<u8>,
-    file: Option<File>,
-}
-
-impl Rows {
-    /// Those in the file `at`, if it is of this very picture.
-    fn open(at: &Path, shot: &Shot, of: Option<SystemTime>) -> Rows {
-        let of = of.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
-        // The first number goes up when the studio changes: half a picture is of no use then.
-        let head: Vec<u8> = [2, shot.width as u128, shot.height as u128, u128::from(shot.rays), of].iter().flat_map(|n| n.to_le_bytes()).collect();
-        let mut data = std::fs::read(at).ok().and_then(|d| d.strip_prefix(&head[..]).map(<[u8]>::to_vec)).unwrap_or_default();
-        data.truncate(data.len().min(shot.width * shot.height * 4) / (shot.width * 4) * (shot.width * 4));
-        let file = || {
-            let mut file = File::options().create(true).append(true).open(at)?;
-            file.set_len(if data.is_empty() { 0 } else { (head.len() + data.len()) as u64 })?;
-            if data.is_empty() {
-                file.write_all(&head)?;
-            }
-            std::io::Result::Ok(file)
-        };
-        // Without the file it only cannot go on later.
-        let file = file().ok();
-        Rows { data, file }
-    }
-
-    /// Whether they were saved too.
-    fn add(&mut self, strip: &Strip) -> bool {
-        let old = self.data.len();
-        self.data.extend(strip.rgba.chunks_exact(4).zip(&strip.tracks).flat_map(|(p, track)| [p[0], p[1], p[2], *track]));
-        let saved = self.file.as_mut().is_some_and(|f| f.write_all(&self.data[old..]).is_ok());
-        if !saved {
-            self.file = None;
-        }
-        saved
-    }
-}
-
-/// Where the rows of the big picture of `path` are kept until it is done.
-pub(super) fn rows_file(dir: &Path, path: &Path) -> PathBuf {
-    beside(dir, path, "-big.part")
-}
-
-/// Take the studio pictures of the board of the project at `path`, whose files are `of` that date, the
-/// big one `wide` pixels across. On half the processor, so the rest of the computer stays quick.
-pub(super) fn make(dir: &Path, path: &Path, wide: usize, of: Option<SystemTime>, told: &Told) -> Option<Ended> {
+/// Take the flat picture of the board of the project at `path`, `wide` pixels across, and its
+/// tracks. On half the processor, so the rest of the computer stays quick.
+pub(super) fn make(dir: &Path, path: &Path, wide: usize) -> Option<Ended> {
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|n| format!("home-picture {n}")).build().ok()?;
     pool.install(|| {
-        let studio = {
-            let project = coppercraft_model::file::open(path).ok()?;
-            let board = first_board(&project)?;
-            Studio::new(&coppercraft_3d::build(board, &coppercraft_models::StepModels::for_display(&project)), board)?
-        };
-        let to = stage_file(dir, path);
-        let shot = |width: usize, rays| Shot { width, height: width * Shot::STAGE.height / Shot::STAGE.width, rays, ..Shot::STAGE };
-        let sharp = shot(wide, 8);
-        let mut rows = Rows::open(&rows_file(dir, path), &sharp, of);
-        // A window that grew needs nothing but the sharp one.
-        let begins = rows.data.is_empty() && !current(&to, path);
-        let mut shots = vec![];
-        if begins {
-            // An older picture, sharp, does better than a rough new one.
-            if !to.exists() && wide > 1000 {
-                shots.push(shot(wide * 2 / 5 / 16 * 16, 4));
-            }
-            shots.push(Shot::CARD);
-        }
-        // A ray of the card, which is all board, takes about twice as long.
-        let work = |s: &Shot| (s.width * s.height) as f32 * s.rays as f32 * if s.clear { 2.0 } else { 1.0 };
-        let all = shots.iter().chain([&sharp]).map(work).sum::<f32>();
-        let mut before = 0.0;
-        for shot in &shots {
-            let mut whole = Strip { rgba: vec![], tracks: vec![] };
-            let done = studio.take(shot, 0, &|k| (told.go_on)((before + k * work(shot)) / all), |mut s| {
-                whole.rgba.append(&mut s.rgba);
-                whole.tracks.append(&mut s.tracks);
-                true
-            });
-            if !done {
-                return Some(Ended::Stopped);
-            }
-            before += work(shot);
-            let (w, h) = (shot.width as u32, shot.height as u32);
-            let written = if shot.clear {
-                let at = file(dir, path);
-                image::RgbaImage::from_raw(w, h, whole.rgba).is_some_and(|card| save(&at, &card).is_ok() && date(&at, of).is_ok())
-            } else {
-                let data: Vec<u8> = whole.rgba.chunks_exact(4).zip(&whole.tracks).flat_map(|(p, t)| [p[0], p[1], p[2], *t]).collect();
-                // Dated before the project: after a stop there is more to make.
-                write(dir, path, shot, &data, studio.chip(shot)).is_some() && date(&to, of.map(|t| t - Duration::from_secs(3))).is_ok()
-            };
-            if !written {
-                return Some(Ended::Unsaved);
-            }
-            (told.rough)();
-        }
-        let first = rows.data.len() / (sharp.width * 4);
-        let done = studio.take(&sharp, first, &|k| (told.go_on)((before + k * work(&sharp)) / all), |s| {
-            if rows.add(&s) {
-                (told.saved)();
-            }
-            true
-        });
-        if !done {
-            return Some(Ended::Stopped);
-        }
-        let chip = studio.chip(&sharp);
-        drop(studio);
-        if write(dir, path, &sharp, &rows.data, chip).is_none() {
+        let project = coppercraft_model::file::open(path).ok()?;
+        let board = first_board(&project)?;
+        let (width, height) = (wide as u32, (wide * 5 / 8) as u32);
+        let room = ((width as f32 * 0.52).floor() as u32, (height as f32 * 0.58).floor() as u32);
+        let bare = bare::draw(board, &colours(board), room.0.max(1), room.1.max(1))?;
+        let left = (width as f32 * 0.68 - bare.width as f32 / 2.0).round() as i64;
+        let top = (height as f32 * 0.455 - bare.height as f32 / 2.0).round() as i64;
+        let at = (left, top);
+        let picture = compose(&bare, at, width, height);
+        let lit = tracks(&bare, at, width, height);
+        let (fx, fy) = chip(board);
+        let chip = ((left as f32 + fx * bare.width as f32) / width as f32, (top as f32 + fy * bare.height as f32) / height as f32);
+        if write(dir, path, &picture, &lit, chip).is_none() {
             return Some(Ended::Unsaved);
         }
-        let _ = std::fs::remove_file(rows_file(dir, path));
         Some(Ended::Done)
     })
 }
 
+/// The studio backdrop `width` by `height`, blended across its nine colours.
+fn backdrop(width: u32, height: u32) -> RgbImage {
+    let mut image = RgbImage::new(width, height);
+    for (x, y, p) in image.enumerate_pixels_mut() {
+        let u = (x as f32 + 0.5) / width as f32 * 2.0;
+        let v = (y as f32 + 0.5) / height as f32 * 2.0;
+        let (ix, iy) = ((u.floor() as usize).min(1), (v.floor() as usize).min(1));
+        let (fu, fv) = (u - ix as f32, v - iy as f32);
+        let at = |gx: usize, gy: usize| super::stage::STUDIO[gy * 3 + gx];
+        let (a, b, c, d) = (at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1));
+        *p = if fu + fv <= 1.0 { tint([a, b, c], [1.0 - fu - fv, fu, fv]) } else { tint([b, c, d], [1.0 - fv, 1.0 - fu, fu + fv - 1.0]) };
+    }
+    image
+}
+
+fn tint(colours: [[u8; 3]; 3], weights: [f32; 3]) -> Rgb<u8> {
+    let channel = |i: usize| (0..3).map(|j| f32::from(colours[j][i]) * weights[j]).sum::<f32>().round().clamp(0.0, 255.0) as u8;
+    Rgb([channel(0), channel(1), channel(2)])
+}
+
+/// Lay the board over the backdrop, with its shadow moved down and blurred under it.
+fn compose(bare: &Bare, (x0, y0): (i64, i64), width: u32, height: u32) -> RgbImage {
+    let mut out = backdrop(width, height);
+    let bw = bare.width as usize;
+    let dy = (width as f32 * 0.008).round() as i64;
+    let mut mask = GrayImage::new(width, height);
+    for (i, alpha) in bare.rgba.chunks_exact(4).map(|p| p[3]).enumerate() {
+        let (x, y) = (x0 + (i % bw) as i64, y0 + (i / bw) as i64 + dy);
+        if (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y) {
+            mask.put_pixel(x as u32, y as u32, Luma([alpha]));
+        }
+    }
+    let small = resize(&mask, (width / 4).max(1), (height / 4).max(1), FilterType::Triangle);
+    let shadow = resize(&imageops::fast_blur(&small, 3.0), width, height, FilterType::Triangle);
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let k = 0.45 * f32::from(shadow.get_pixel(x, y).0[0]) / 255.0;
+        let dark = |v: u8| (f32::from(v) * (1.0 - k)).round() as u8;
+        *p = Rgb([dark(p[0]), dark(p[1]), dark(p[2])]);
+    }
+    for (i, px) in bare.rgba.chunks_exact(4).enumerate() {
+        let a = f32::from(px[3]) / 255.0;
+        let (x, y) = (x0 + (i % bw) as i64, y0 + (i / bw) as i64);
+        if a > 0.0 && (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y) {
+            let p = out.get_pixel_mut(x as u32, y as u32);
+            let over = |b: u8, c: u8| (f32::from(b) * (1.0 - a) + f32::from(c) * a).round() as u8;
+            *p = Rgb([over(p[0], px[0]), over(p[1], px[1]), over(p[2], px[2])]);
+        }
+    }
+    out
+}
+
+/// The tracks of `bare` where it lies on the picture, as light.
+fn tracks(bare: &Bare, (x0, y0): (i64, i64), width: u32, height: u32) -> GrayImage {
+    let mut lit = GrayImage::new(width, height);
+    let bw = bare.width as usize;
+    for (i, &t) in bare.tracks.iter().enumerate() {
+        let (x, y) = (x0 + (i % bw) as i64, y0 + (i / bw) as i64);
+        if (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y) {
+            lit.put_pixel(x as u32, y as u32, Luma([t]));
+        }
+    }
+    lit
+}
+
+/// Where the light starts, as parts of the board's outline box from its top left: the middle of the
+/// largest top-side part whose designator starts with U, by the bounds of its pads, or the board's
+/// middle.
+fn chip(board: &pcb::Board) -> (f32, f32) {
+    let r = coppercraft_render::outline_extent(board);
+    let mut best: Option<(Point, i128)> = None;
+    for c in board.components.iter().filter(|c| !c.bottom() && c.designator.starts_with('U')) {
+        let mut pads = Rect::EMPTY;
+        for i in &c.footprint.items {
+            if let pcb::Kind::Pad(p) = &i.kind {
+                let at = c.placement.apply(p.at);
+                pads = pads.union(Rect::new(at, at).inflate(p.size.x.max(p.size.y) / 2));
+            }
+        }
+        if pads.is_empty() {
+            continue;
+        }
+        let area = i128::from(pads.width()) * i128::from(pads.height());
+        if best.is_none_or(|(_, most)| area > most) {
+            best = Some((pads.centre(), area));
+        }
+    }
+    let at = best.map_or(r.centre(), |(middle, _)| middle);
+    let part = |v: i64, lo: i64, hi: i64| if hi > lo { ((v - lo) as f32 / (hi - lo) as f32).clamp(0.0, 1.0) } else { 0.5 };
+    (part(at.x, r.min.x, r.max.x), 1.0 - part(at.y, r.min.y, r.max.y))
+}
+
 /// Write a big picture and its tracks, the picture last: it being there says the tracks are.
-fn write(dir: &Path, path: &Path, shot: &Shot, data: &[u8], chip: (f32, f32)) -> Option<()> {
-    let (w, h) = (shot.width as u32, shot.height as u32);
-    let lit = image::GrayImage::from_raw(w, h, data.iter().skip(3).step_by(4).copied().collect())?;
+fn write(dir: &Path, path: &Path, picture: &RgbImage, lit: &GrayImage, chip: (f32, f32)) -> Option<()> {
+    let (w, h) = picture.dimensions();
     let small = w.min(super::stage::GLOW);
-    let mut lit = resize(&lit, small, (h * small / w).max(1), FilterType::Triangle);
+    let mut lit = resize(lit, small, (h * small / w).max(1), FilterType::Triangle);
     super::stage::note_chip(&mut lit, chip);
-    let rgb = image::RgbImage::from_raw(w, h, data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect())?;
     put(&lit_file(dir, path), |f| lit.write_with_encoder(image::codecs::png::PngEncoder::new(f))).ok()?;
-    put(&stage_file(dir, path), |f| rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90))).ok()
+    put(&stage_file(dir, path), |f| picture.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90))).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The backdrop blends its nine colours between them.
+    #[test]
+    fn the_backdrop_blends_its_nine_colours() {
+        let colours = [[10, 20, 30], [40, 50, 60], [70, 80, 90]];
+        assert_eq!(tint(colours, [1.0, 0.0, 0.0]), Rgb([10, 20, 30]));
+        assert_eq!(tint(colours, [0.0, 0.5, 0.5]), Rgb([55, 65, 75]));
+    }
+
+    /// The tracks land where the board lies on the picture.
+    #[test]
+    fn the_tracks_land_where_the_board_lies() {
+        let bare = Bare { width: 2, height: 1, rgba: vec![0; 8], tracks: vec![200, 0] };
+        let lit = tracks(&bare, (3, 2), 8, 5);
+        assert_eq!(lit.get_pixel(3, 2).0[0], 200);
+        assert_eq!(lit.get_pixel(4, 2).0[0], 0);
+    }
 }
