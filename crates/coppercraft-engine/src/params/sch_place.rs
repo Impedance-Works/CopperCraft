@@ -242,6 +242,57 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("offset", Kind::Length, true, "Distance from the symbol's top along a side, or from its left edge on top or bottom."),
             p("io", Kind::Choice(&["unspecified", "output", "input", "bidirectional", "off_sheet"]), false, "Entry direction; default \"unspecified\"."),
         ] }),
+        "sch.place.bus" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("points", Kind::Points, true, "Bus corners [x, y]; at least two."),
+            p("width", Kind::Any, false, "Line width: Smallest, Small, Medium or Large, or \"default\"; default Large."),
+            p("color", Kind::Any, false, "Bus color as \"#RRGGBB\"; default the sheet's bus color."),
+        ] }),
+        "sch.place.bus_entry" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "First end on the wire [x, y]."),
+            p("dir", Kind::Choice(&["down_right", "up_right", "down_left", "up_left"]), false, "Direction to the bus; default \"down_right\"."),
+        ] }),
+        "sch.place.text" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Text position [x, y]."),
+            p("text", Kind::Text, true, "Text string to place."),
+            p("size", Kind::Length, false, "Text height; default 1.8mm."),
+            p("angle", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
+            p("font", Kind::Text, false, "\"stroke\" or a bundled family such as Inter, JetBrains Mono or Liberation Sans; default \"stroke\"."),
+            p("bold", Kind::Yes, false, "Bold text; default false."),
+            p("italic", Kind::Yes, false, "Italic text; default false."),
+        ] }),
+        "sch.place.add_sheet_from_file" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Top left corner of the sheet symbol [x, y]."),
+            p("path", Kind::Text, true, "Path to a .ccsch file or a project whose first sheet is used, relative to the project folder if not absolute."),
+        ] }),
+        "sch.place.device_sheet_symbol" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, false, "Top left corner of the sheet symbol [x, y]; needed when `name` is given."),
+            p("name", Kind::Text, false, "Device sheet name; default none (the result lists the device sheets found)."),
+            p("folder", Kind::Text, false, "Folder to search for device sheets; default the Device Sheets folder beside the project and the configured folders."),
+        ] }),
+        "sch.place.harness_connector" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("at", Kind::Point, true, "Top left corner [x, y]."),
+            p("type", Kind::Text, true, "Harness type name, such as \"SPI\"."),
+            p("side", Kind::Choice(&["left", "right", "top", "bottom"]), false, "Side the signal harness leaves from; default \"right\"."),
+            p("size", Kind::Point, false, "Connector size [width, height]; default fits the entries."),
+            p("entries", Kind::Any, false, "List of signal names; default the type's signals (an unknown type needs them)."),
+        ] }),
+        "sch.place.harness_entry" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("id", Kind::Whole, true, "Harness connector item id."),
+            p("name", Kind::Text, true, "Entry name."),
+            p("offset", Kind::Length, false, "Distance down the entry edge from the connector's top, or from the left edge; default the next free slot."),
+        ] }),
+        "sch.place.signal_harness" => Some(const { &[
+            p("sheet", Kind::Whole, true, "Sheet index."),
+            p("points", Kind::Points, true, "Signal harness corners [x, y]; at least two."),
+            p("name", Kind::Text, false, "Name of the harness, like a net label; default empty."),
+        ] }),
         _ => None,
     }
 }
