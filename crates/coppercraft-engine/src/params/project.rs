@@ -76,6 +76,48 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("b", Kind::Text, true, "Folder or file of the second KiCad project."),
         ] }),
         "project.variant.list" => Some(&[]),
+        "project.variant.add" => Some(const { &[
+            p("name", Kind::Text, true, "Variant name, such as \"Lite\"."),
+            p("from", Kind::Any, false, "Variant name or index to copy; default a variant with every part fitted."),
+            p("active", Kind::Yes, false, "Make it the active variant; default false."),
+        ] }),
+        "project.variant.rename" => Some(const { &[
+            p("variant", Kind::Any, true, "Variant name or index."),
+            p("name", Kind::Text, true, "New variant name."),
+        ] }),
+        "project.variant.remove" => Some(const { &[
+            p("variant", Kind::Any, true, "Variant name or index."),
+        ] }),
+        "project.variant.fit" => Some(const { &[
+            p("variant", Kind::Any, false, "Variant name or index; default the active variant."),
+            p("designators", Kind::Any, true, "Designator or list of designators, or [{\"part\": key}], such as \"R5\" or [\"R1\", \"R2\"]."),
+            p("fitted", Kind::Yes, true, "True to fit the parts, false to leave them off."),
+        ] }),
+        "project.variant.exclude" => Some(const { &[
+            p("designators", Kind::Any, true, "Designator or list of designators, or [{\"part\": key}]."),
+        ] }),
+        "project.variant.set_active" => Some(const { &[
+            p("variant", Kind::Any, false, "Variant name or index, or null for the base design; default the base design."),
+        ] }),
+        "project.variant.set_param" => Some(const { &[
+            p("variant", Kind::Any, false, "Variant name or index; default the active variant."),
+            p("designator", Kind::Any, true, "Part designator or {\"part\": key}."),
+            p("name", Kind::Text, true, "Parameter name, such as Value or MPN."),
+            p("value", Kind::Text, false, "Parameter value; default empty, which removes the override."),
+        ] }),
+        "project.variant.alternate" => Some(const { &[
+            p("variant", Kind::Any, false, "Variant name or index; default the active variant."),
+            p("designator", Kind::Any, true, "Part designator or {\"part\": key}."),
+            p("part", Kind::Text, true, "Library part id to fit, or \"\" for the part itself."),
+            p("confirm_footprint", Kind::Yes, false, "Confirm a part with a different footprint; default false."),
+        ] }),
+        "project.variant.update" => Some(const { &[
+            p("changes", Kind::Any, true, "List of changes, each with a command id and its params."),
+        ] }),
+        "project.change_orders" => Some(const { &[
+            p("limit", Kind::Whole, false, "Most change orders to list; default 20."),
+            p("number", Kind::Whole, false, "Change order number to show in full; default none, listing them all."),
+        ] }),
         _ => None,
     }
 }
