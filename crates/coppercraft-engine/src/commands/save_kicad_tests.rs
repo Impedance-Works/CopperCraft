@@ -227,3 +227,18 @@ fn a_design_that_did_not_come_from_kicad_is_refused() {
     let e = save_kicad(&mut s).unwrap_err().to_string();
     assert!(e.contains("export.kicad"), "{e}");
 }
+
+#[test]
+fn unwritten_objects_are_named_by_kind() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    let one = &r["unwritten"][0];
+    let kind = one["kind"].as_str().unwrap_or_else(|| panic!("{r}"));
+    assert!(kind.contains("board"), "{r}");
+    let g = &r["unwritten_by_kind"][0];
+    assert_eq!((g["kind"].as_str(), g["count"].as_u64()), (Some(kind), Some(1)), "{r}");
+    assert_eq!(g["files"], json!(["small.kicad_pcb"]), "{r}");
+    assert!(g["examples"].as_array().is_some_and(|a| !a.is_empty()), "{r}");
+}
