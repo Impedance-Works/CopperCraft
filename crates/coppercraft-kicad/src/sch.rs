@@ -2,17 +2,17 @@
 
 use crate::sexpr::{Node, node};
 use crate::fields::{Field, TEXT_MM, field};
-use crate::labels::{self, Written};
+use crate::labels::{self, UnderPorts, Written};
 use crate::symbols::{SymLib, justify_str, power_points_down, shape_nodes, text_node};
 use crate::util::*;
 use coppercraft_connect::channels::{Design, LeftOff, Repeat, expand, left_off, port_name, repeat_port, symbol_name};
-use coppercraft_connect::{NetScope, child_sheet, entry_point, hierarchical, net_scope, port_ends, repeat_net};
+use coppercraft_connect::{NetScope, Netlist, child_sheet, entry_point, hierarchical, net_scope, port_ends, repeat_net};
 use coppercraft_model::contact::{CONTACT_REACH, ROUNDING};
 use coppercraft_model::geom::{Coord, Placement, Point, distance_to_segment, mm as to_nm};
 use coppercraft_model::sch::{Component, Kind, LabelPlace, LabelRoom, PortIo, PowerPort, Shape, Sheet, SheetEntry, SheetSymbol, Side, junction_points, masked};
 use coppercraft_model::sch_look;
 use coppercraft_model::{Id, Project, param};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Where a model sheet's items land on a KiCad page: shifted to be non-negative, then Y flipped.
 #[derive(Debug, Clone, Copy)]
@@ -357,6 +357,11 @@ pub struct Ctx<'a> {
     pub paths: &'a mut HashMap<String, String>,
     /// The same by designator, for a board part whose unique id is no schematic part's.
     pub refs: &'a mut HashMap<String, String>,
+    /// The fields of each symbol, by its instance's path, which the board's footprint has too.
+    pub fields: &'a mut HashMap<String, Vec<(String, String)>>,
+    pub nets: &'a Netlist,
+    /// The nets named by a port and, on the sheet above it, by another label.
+    pub under: &'a mut UnderPorts,
     /// Net names whose labels all stay global ([`labels::entangled`]).
     pub entangled: &'a HashMap<String, bool>,
     /// Names whose labels are all plain ([`labels::plain_names`]).
@@ -523,7 +528,11 @@ fn part_node(ctx: &mut Ctx, w: &Writing, id: Id, c: &Component, room: &LabelRoom
         LeftOff::All => Fit::NotFitted,
         _ => Fit::Fitted,
     };
-    component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit)
+    let (n, sym) = component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit);
+    for (path, _) in refs.iter().filter(|_| named.is_some()) {
+        ctx.fields.entry(format!("{path}/{}", uuid(&seed))).or_insert_with(|| crate::fields::of_symbol(&n));
+    }
+    (n, sym)
 }
 
 /// Where a power port's net name goes: past its symbol, which is smaller than ours, on the side ours
@@ -653,7 +662,7 @@ fn channel_slots(sheet: &Sheet, drawn: &Sheet) -> (HashMap<Id, Vec<Point>>, Vec<
 /// The sheet symbol drawn as item `id`: one KiCad sheet for each channel of a `Repeat`, the first
 /// where it is drawn. A net label on each entry joins the channels to what the drawn one is wired
 /// to: the bus member of its channel for `Repeat(SIG)`, one made-up name for an entry they share.
-fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<Node> {
+fn symbol_nodes(ctx: &mut Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<Node> {
     let plan = ctx.plan;
     let d = &plan.design;
     let first = w.uses[0].compiled;
@@ -670,7 +679,6 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
         let page = |u: &Use| copies(d, u.compiled, id).get(m).and_then(|c| c.2).map_or(0, |c| plan.page[c]);
         let pages: Vec<(&str, u32)> = w.uses.iter().map(|u| (u.path.as_str(), page(u))).collect();
         out.push(sheet_symbol_node(ctx.name, &w.pg, &seed, &name, &file, &placed, &pages));
-        let Some(r) = repeat else { continue };
         for (e, pin) in ss.entries.iter().zip(&placed.entries) {
             let q = entry_point(&placed, pin);
             let (angle, away) = match e.side {
@@ -680,6 +688,16 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
                 Side::Bottom => (270.0, Point { x: 0, y: -1 }),
             };
             let seed = format!("{seed}/net/{}", e.name);
+            // A port is a global label in its sheet. Under another label of a sheet that is not the
+            // top one, KiCad no longer joins it to its namesakes unless its name is up here too.
+            if !local_labels
+                && let Some(child) = child
+                && let Some(port) = under_port(ctx, first, child, &e.name)
+                && ctx.plan.root_sheet != Some(w.si)
+            {
+                out.push(label_node(false, &port, w.pg.p(q), angle, &format!("{seed}/port")));
+            }
+            let Some(r) = repeat else { continue };
             if repeat_port(&e.name).is_some() {
                 // With no bus to take a member of, the channel's port is joined to nothing here.
                 if let Some(member) = repeat_net(&d.project.sheets[first], ss, e, r) {
@@ -700,6 +718,30 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
         }
     }
     out
+}
+
+/// The name of the port in `child` of the entry `entry` of a symbol on sheet `si`, where that
+/// sheet's own labels call its net something else: noted in `ctx.under`.
+fn under_port(ctx: &mut Ctx, si: usize, child: usize, entry: &str) -> Option<String> {
+    let port = repeat_port(entry).unwrap_or(entry);
+    if coppercraft_connect::expand(port).len() > 1 {
+        return None;
+    }
+    let sheets = &ctx.plan.design.project.sheets;
+    let net = sheets[child].items.iter().find_map(|i| if let Kind::Port(p) = &i.kind { (p.name == port).then(|| ctx.nets.items.get(&(child, i.id)))? } else { None })?;
+    let above: BTreeSet<&String> = (sheets[si].items.iter())
+        .filter_map(|i| if let Kind::NetLabel(l) = &i.kind { (ctx.nets.items.get(&(si, i.id)) == Some(net) && l.text != port).then_some(&l.text) } else { None })
+        .collect();
+    if above.is_empty() {
+        return None;
+    }
+    let under = ctx.under.entry(net.clone()).or_default();
+    under.ports.insert(port.to_string());
+    if ctx.plan.root_sheet != Some(si) {
+        under.deep = true;
+        under.above.extend(above.into_iter().cloned());
+    }
+    Some(port.to_string())
 }
 
 /// A rendered sheet file and the symbols its `lib_symbols` carried.

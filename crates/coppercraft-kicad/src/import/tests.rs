@@ -461,11 +461,12 @@ fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
     let p = parse_footprint(&pad("\"*.Cu\"")).unwrap();
     assert_eq!(added(&p.footprint), [Layer::MultiLayer; 2]);
     assert!(!p.warnings.iter().any(|w| w.contains("every copper layer")), "{:?}", p.warnings);
-    // KiCad has no all-layers graphic: written back, each shape is drawn on each copper layer.
+    // KiCad has no all-layers graphic: written back, each shape is on each copper layer, as a
+    // further shape of the pad it touches.
     let lm = crate::layers::LayerMap::new(&Board::default());
     let text = crate::pcb::footprint_file(&lm, &p.footprint, "TAB", &Default::default(), &|_| vec![]).to_text();
     for l in ["F.Cu", "B.Cu"] {
-        assert_eq!(text.matches(&format!("(layer \"{l}\")")).count(), if l == "F.Cu" { 3 } else { 2 }, "{text}");
+        assert_eq!(text.matches(&format!("(layers \"{l}\")")).count(), 2, "{text}");
     }
     // Copper on the front alone stays there; the outer two layers have no name here but every layer.
     assert_eq!(added(&parse_footprint(&pad("\"F.Cu\"")).unwrap().footprint), [Layer::Copper(0); 2]);

@@ -388,6 +388,11 @@ fn custom(n: &Node, copper: &[(String, String)]) -> Result<Vec<(Rule, Stands)>, 
     let mut out = vec![];
     for c in n.find_all("constraint") {
         let of = c.arg(0).unwrap_or("");
+        // Our own export says a clearance for holes too: copper is kept from them by the same rule here.
+        let same = |o: &&Node| o.arg(0) == Some("clearance") && child_text(o, "min") == child_text(c, "min");
+        if of == "hole_clearance" && n.find_all("constraint").any(|o| same(&o)) {
+            continue;
+        }
         // The kinds, each with the key of its least, preferred and largest value.
         let kinds: &[(RuleKind, [&[&str]; 3])] = match of {
             "clearance" => &[(RuleKind::Clearance, [&["GAP", "GENERICCLEARANCE"], &[], &[]])],

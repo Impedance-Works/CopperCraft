@@ -5,7 +5,7 @@ use super::graphic::{Frame, edges};
 use super::layers::names;
 use super::nets::unescaped;
 use super::outline::ring;
-use super::pad::margins;
+use super::pad::{margins, more_of_a_pad};
 use super::text::hidden;
 use super::unused::point;
 use crate::import::{child_text, model_or_why, num};
@@ -106,7 +106,7 @@ impl Cx<'_> {
             let Some(head) = c.head() else { continue };
             let uuid = child_text(c, "uuid").unwrap_or("").to_string();
             match head {
-                "pad" => items.extend(self.pad(c, frame, around, who)),
+                "pad" => items.extend(self.pad(c, frame, around, who, more_of_a_pad(c, n))),
                 "zone" => items.extend(self.zone(c, Some(frame), who)),
                 "property" | "fp_text" => items.extend(self.field(c, head == "property", frame, &uuid, who)),
                 "model" => models.push((c, who.to_string())),

@@ -4,8 +4,8 @@ use super::common::{out_text, run};
 use super::raster::{Raster, differences, layers, raster};
 use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::sexpr::Node;
-use coppercraft_model::geom::{Point, Polygon, Rect, pt};
-use coppercraft_model::pcb::{Board, Kind, Layer, RuleKind};
+use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment, pt};
+use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RuleKind};
 use coppercraft_shapes::Place;
 use std::collections::HashMap;
 use std::path::Path;
@@ -53,16 +53,30 @@ fn texts(board: &Board, wide: &HashMap<String, f64>) -> Vec<(Layer, Polygon)> {
 /// Whether `p` is in a text's box on the layer the file called `what` is of.
 fn in_text(texts: &[(Layer, Polygon)], what: &str, p: Point) -> bool {
     texts.iter().any(|(l, ring)| {
-        let on = match l {
+        let on = match *l {
             Layer::TopOverlay => "Legend Top",
             Layer::BottomOverlay => "Legend Bottom",
             Layer::TopSolder => "Mask Top",
             Layer::BottomSolder => "Mask Bottom",
             Layer::Copper(0) => "Copper Top",
             Layer::Copper(_) => "Copper",
+            Layer::OUTLINE_MARKS => "Profile",
             _ => return false,
         };
         what.starts_with(on) && ring.contains(p)
+    })
+}
+
+/// Whether `p` is on the board's edge itself or that of a cutout. A text's box hides no difference
+/// there, so an edge lost under a mark in the profile is still seen.
+fn on_edge(board: &Board, p: Point) -> bool {
+    let near = |a, b| distance_to_segment(p, a, b) <= 150_000.0;
+    board.outline.iter().chain(board.cutouts.iter().flatten()).any(|e| match e {
+        Edge::Line { a, b } => near(*a, *b),
+        Edge::Arc { arc } => {
+            let at = |i: u32| Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * f64::from(i) / 72.0);
+            (0..72).any(|i| near(at(i), at(i + 1)))
+        }
     })
 }
 
@@ -195,7 +209,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let Some(pair) = Pair::of(k, o) else { continue };
         let min = pair.area.min;
         let mut at: Vec<_> = differences(&pair.kicad, &pair.ours).iter().map(|(x, y)| (pt(min.x + *x as i64 * PIXEL, min.y + *y as i64 * PIXEL), pair.kicad.bits[y * pair.kicad.width + x])).collect();
-        at.retain(|(p, _)| !in_text(&letters, what, *p));
+        at.retain(|(p, _)| !in_text(&letters, what, *p) || what.starts_with("Profile") && on_edge(design, *p));
         // Slivers of mask that KiCad takes away, and the silk of ours that stands on them.
         if let Some(least) = sliver {
             let side = what.rsplit(' ').next().unwrap();
