@@ -31,7 +31,7 @@ pub mod wks;
 
 use coppercraft_model::Project;
 use coppercraft_model::pcb::{Footprint, Kind, Layer, Pad};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
 
@@ -159,6 +159,34 @@ fn respelled(names: &mut HashMap<String, String>, project: &Project, nets: &copp
     }
 }
 
+/// Takes back the names that would give two nets of a board one name, which KiCad would take as
+/// one net, and says which.
+fn apart(names: &mut HashMap<String, String>, project: &Project, nets: &coppercraft_connect::Netlist) -> Vec<String> {
+    let mut warnings = vec![];
+    loop {
+        let mut back = vec![];
+        for board in &project.boards {
+            let mut by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+            board.nets.iter().for_each(|n| _ = by.entry(names.get(&n.name).unwrap_or(&n.name)).or_default().insert(&n.name));
+            for (name, all) in by.into_iter().filter(|(_, all)| all.len() > 1) {
+                let renamed = all.iter().filter(|n| names.contains_key(**n));
+                // The schematic's own net goes before one only the board has.
+                let mut own = renamed.clone().filter(|n| nets.get(n).is_some());
+                let keep = own.next().filter(|_| own.next().is_none() && !all.contains(name));
+                let lose: Vec<String> = renamed.filter(|n| Some(*n) != keep).map(|n| n.to_string()).collect();
+                if !lose.is_empty() {
+                    warnings.push(format!("board nets {} would be one net, {name}, in KiCad: {} keeps the board's name, which KiCad may call different from the schematic's", all.into_iter().collect::<Vec<_>>().join(" and "), lose.join(" and ")));
+                    back.extend(lose);
+                }
+            }
+        }
+        if back.is_empty() {
+            return warnings;
+        }
+        back.iter().for_each(|n| _ = names.remove(n));
+    }
+}
+
 /// The sheets of a project as they are written.
 struct Sheets<'a> {
     plan: sch::Plan<'a>,
@@ -170,8 +198,9 @@ struct Sheets<'a> {
     refs: HashMap<String, String>,
     /// The fields of the symbol at each path.
     fields: HashMap<String, Vec<(String, String)>>,
-    /// KiCad's name for each net it calls something else.
+    /// KiCad's name for each net it calls something else, and the names it could not be given.
     names: HashMap<String, String>,
+    apart: Vec<String>,
 }
 
 impl<'a> Sheets<'a> {
@@ -212,7 +241,8 @@ impl<'a> Sheets<'a> {
             labels::as_written(&mut names, &nets, &written);
         }
         respelled(&mut names, project, &nets);
-        Sheets { plan, files, symlib, paths, refs, fields, names }
+        let apart = apart(&mut names, project, &nets);
+        Sheets { plan, files, symlib, paths, refs, fields, names, apart }
     }
 }
 
@@ -268,7 +298,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
+    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names, apart } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -278,6 +308,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
     files.warnings.extend(netdiff::warnings(project, &kicad_names));
+    files.warnings.extend(apart);
     files.warnings.extend(pictures_left_out(project));
     files.warnings.extend(models.missing(project));
 
