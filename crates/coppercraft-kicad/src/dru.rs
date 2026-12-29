@@ -73,7 +73,7 @@ fn constraints(r: &Rule, b: &Board) -> Option<Vec<String>> {
         (!inner.is_empty()).then(|| format!("(constraint {name} {})", inner.join(" ")))
     };
     let list: Vec<Option<String>> = match r.kind() {
-        RuleKind::Clearance => vec![c("clearance", &[("min", len(r, "GAP"))])],
+        RuleKind::Clearance => vec![c("clearance", &[("min", len(r, "GAP"))]), c("hole_clearance", &[("min", len(r, "GAP"))])],
         RuleKind::Width => vec![c("track_width", &[("min", len(r, "MINLIMIT")), ("opt", len(r, "PREFEREDWIDTH")), ("max", len(r, "MAXLIMIT"))])],
         RuleKind::RoutingVias => vec![
             c("via_diameter", &[("min", len(r, "MINWIDTH")), ("max", len(r, "MAXWIDTH"))]),

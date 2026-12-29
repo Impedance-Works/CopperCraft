@@ -123,8 +123,7 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str, names_of: &Hash
     lost.map_or(whole, |v| Some(v.max(whole.unwrap_or(least))))
 }
 
-/// KiCad's own limits, where a board says nothing of them.
-const HOLE_CLEARANCE_MM: f64 = 0.25;
+/// KiCad's own limit, where a board says nothing of it.
 const ANNULAR_NM: i64 = 100_000;
 
 /// The least ring to ask of KiCad for a limit of `limit` nm: a via or pad a nanometre or two under
@@ -142,10 +141,8 @@ pub(crate) fn ring_limit(b: &Board, limit: i64) -> i64 {
 /// The design rules of KiCad's that the board has no rule for, or has in another form. Left at
 /// KiCad's own values, its check holds the board to limits it was never drawn to.
 fn unruled(b: &Board, clearance: f64, rules: &mut Value) {
-    let enabled = |kind: RuleKind| b.rules.iter().filter(move |r| r.enabled() && r.kind() == kind);
-    // Holes are kept from copper as far as copper is: the least gap any rule asks for.
-    let gap = enabled(RuleKind::Clearance).filter_map(|r| r.length("GAP").map(|l| mm(l.0))).fold(f64::INFINITY, f64::min);
-    rules["min_hole_clearance"] = json!(gap.min(clearance).min(HOLE_CLEARANCE_MM));
+    // Holes are kept from copper as far as copper is. A scoped rule's own gap is in the custom rules.
+    rules["min_hole_clearance"] = json!(clearance);
     let ring = coppercraft_model::rules::board_wide(&b.rules, &RuleKind::MinimumAnnularRing).and_then(|r| r.length("MINIMUMRING")).map(|l| l.0);
     let asked = ring.unwrap_or(ANNULAR_NM);
     let limit = ring_limit(b, asked);
