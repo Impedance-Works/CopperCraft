@@ -23,6 +23,8 @@ pub struct Over {
     pub backup: PathBuf,
     /// The files written over the originals, at their places in the project.
     pub files: Vec<PathBuf>,
+    /// The files taken away from the project's folder, at their places in the project.
+    pub removed: Vec<PathBuf>,
 }
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -263,7 +265,7 @@ pub fn save_over_with_sidecar(project: &Project, source: &Path, read: &Fingerpri
         writes.push((at, bytes));
     }
     if writes.is_empty() {
-        return Ok(Over { saved, backup: PathBuf::new(), files: vec![] });
+        return Ok(Over { saved, backup: PathBuf::new(), files: vec![], removed: vec![] });
     }
     same_source(&root, read)?;
     same_sidecar(&root, sidecar)?;
@@ -275,14 +277,15 @@ pub fn save_over_with_sidecar(project: &Project, source: &Path, read: &Fingerpri
     if let Err(e) = same_sidecar(&root, sidecar).and_then(|()| still_the_same(&root, &before)) {
         return Err(naming(e, &backup));
     }
-    let files: Vec<PathBuf> = writes.iter().map(|(at, _)| at.clone()).collect();
+    let files: Vec<PathBuf> = writes.iter().filter(|(_, bytes)| bytes.is_some()).map(|(at, _)| at.clone()).collect();
+    let removed: Vec<PathBuf> = writes.iter().filter(|(_, bytes)| bytes.is_none()).map(|(at, _)| at.clone()).collect();
     file::write_all(&writes).map_err(|e| match &e {
         file::Error::Partly { .. } if backup.as_os_str().is_empty() => format!("{e}. No original files were replaced, so there is no backup"),
         file::Error::Partly { .. } => format!("{e}. The files as they were are in {}", backup.display()),
         _ if backup.as_os_str().is_empty() => format!("{e}. The old files are back as they were"),
         _ => format!("{e}. The old files are back as they were. A copy of them as they were is in {}", backup.display()),
     })?;
-    Ok(Over { saved, backup, files })
+    Ok(Over { saved, backup, files, removed })
 }
 
 #[cfg(test)]

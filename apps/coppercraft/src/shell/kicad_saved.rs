@@ -16,6 +16,7 @@ const STAYS: f64 = 8.0;
 pub struct Card {
     name: String,
     written: Vec<String>,
+    removed: Vec<String>,
     settings: Vec<String>,
     unwritten: Vec<(String, usize)>,
     warnings: Vec<String>,
@@ -34,6 +35,7 @@ impl Card {
         Card {
             name: name.into(),
             written: strings("written"),
+            removed: strings("removed"),
             settings: strings("settings"),
             unwritten,
             warnings: strings("warnings"),
@@ -114,10 +116,19 @@ fn draw(ui: &mut Ui, card: &Card) -> Option<Act> {
                 }
             });
         });
-        if card.written.is_empty() {
+        if card.written.is_empty() && card.removed.is_empty() {
             ui.add(egui::Label::new(RichText::new("No file needed a change.").size(t.font_label).color(t.text)).selectable(false).wrap());
         } else {
-            files(ui, &card.written);
+            if !card.written.is_empty() {
+                files(ui, &card.written);
+            }
+            if !card.removed.is_empty() {
+                if !card.written.is_empty() {
+                    ui.add_space(4.0);
+                }
+                ui.add(egui::Label::new(RichText::new("Removed").font(super::eco::view::bold(ui, t.font_label)).color(t.text)).selectable(false));
+                files(ui, &card.removed);
+            }
         }
         if !card.warnings.is_empty() {
             ui.add_space(4.0);
@@ -260,6 +271,7 @@ mod tests {
         let card = Card::from_answer("small", &answer());
         assert_eq!(card.name, "small");
         assert_eq!(card.written, strings(&["small.kicad_pcb", "small.kicad_sch", "small.ccset", "other.txt"]));
+        assert!(card.removed.is_empty());
         assert_eq!(card.settings, strings(&["impedance 50R", "grid"]));
         assert_eq!(card.unwritten, vec![
             ("A board that was added here is not in the KiCad files, which hold the one they had".to_string(), 2),
@@ -269,7 +281,7 @@ mod tests {
 
         let card = Card::from_answer("small", &json!({}));
         assert_eq!(card.name, "small");
-        assert!(card.written.is_empty() && card.settings.is_empty() && card.unwritten.is_empty() && card.warnings.is_empty() && card.backup.is_none());
+        assert!(card.written.is_empty() && card.removed.is_empty() && card.settings.is_empty() && card.unwritten.is_empty() && card.warnings.is_empty() && card.backup.is_none());
     }
 
     #[test]
@@ -335,6 +347,35 @@ mod tests {
             assert!(seen.iter().any(|t| t == "No file needed a change."), "{seen:?}");
             assert!(!seen.iter().any(|t| t.contains(".kicad_pcb") || t == "Not in the KiCad files" || t == "Show Backup"), "{seen:?}");
         }
+    }
+
+    #[test]
+    fn removed_files_are_shown_apart_from_written_ones() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let answer = json!({"written": ["small.kicad_pcb"], "removed": ["small.ccset"], "unwritten_by_kind": []});
+        let card = Card::from_answer("small", &answer);
+        assert_eq!(card.written, strings(&["small.kicad_pcb"]));
+        assert_eq!(card.removed, strings(&["small.ccset"]));
+        shell.kicad_saved = Some(card);
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        assert!(seen.iter().any(|t| t == "Removed"), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "small.ccset"), "{seen:?}");
+
+        let answer = json!({"written": [], "removed": ["small.ccset"], "unwritten_by_kind": []});
+        shell.kicad_saved = Some(Card::from_answer("small", &answer));
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        assert!(seen.iter().any(|t| t == "Removed") && seen.iter().any(|t| t == "small.ccset"), "{seen:?}");
+        assert!(!seen.iter().any(|t| t == "No file needed a change."), "{seen:?}");
+
+        let written: Vec<String> = (0..FILES_SHOWN + 1).map(|i| format!("file{i}.txt")).collect();
+        let answer = json!({"written": written, "removed": ["small.ccset"], "unwritten_by_kind": []});
+        let card = Card::from_answer("small", &answer);
+        assert_eq!(card.written.len(), FILES_SHOWN + 1);
+        assert_eq!(card.removed.len(), 1);
+        shell.kicad_saved = Some(card);
+        let seen = paint(&ctx, &mut shell, 1.0, vec![]);
+        assert_eq!(seen.iter().filter(|t| *t == "and 1 more").count(), 1, "{seen:?}");
     }
 
     #[test]

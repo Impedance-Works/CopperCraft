@@ -333,6 +333,24 @@ fn a_refusal_after_the_backup_keeps_it_named_beside_the_older_one() {
 }
 
 #[test]
+fn a_removed_sidecar_is_reported_apart_from_written_files() {
+    let (dir, from, mut project, read) = bench("removed-sidecar");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let set = root.join("small.ccset");
+    let old = sidecar_setting("mine", 1);
+    std::fs::write(&set, &old).unwrap();
+    let was = fingerprint(&old);
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), None)];
+    let r = save_over_with_sidecar(&project, &from, &read, &store, &also, Some(("small.ccset", Some(was.as_str())))).unwrap();
+    assert_eq!(r.files, [root.join("small.kicad_pcb")]);
+    assert_eq!(r.removed, [set.clone()]);
+    assert!(!set.exists(), "the removed sidecar stayed");
+    assert_eq!(std::fs::read(r.backup.join("small.ccset")).unwrap(), old, "the removed sidecar was not backed up");
+}
+
+#[test]
 fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
     let (dir, from, mut project, read) = bench("removed");
     move_text(&mut project);

@@ -302,6 +302,43 @@ fn save_kicad_preserves_an_invalid_utf8_settings_file_byte_for_byte() {
 }
 
 #[test]
+fn saving_removes_a_bare_canonical_sidecar_and_reports_it_as_removed() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let bare = b"{\"format\":\"ccset 1\"}\n".to_vec();
+    std::fs::write(&set, &bare).unwrap();
+    let (mut s, imported) = import(&from, &store);
+    assert!(s.project.kicad.as_ref().unwrap().settings.is_some(), "{imported}");
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"]), (&json!([]), &json!(["small.ccset"])), "{r}");
+    assert!(!set.exists(), "the bare canonical sidecar stayed: {r}");
+    let backup = PathBuf::from(r["backup"].as_str().unwrap());
+    assert_eq!(std::fs::read(backup.join("small.ccset")).unwrap(), bare, "{r}");
+    assert!(s.project.kicad.as_ref().unwrap().settings.is_none(), "the project still expects the removed sidecar");
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"], &r["backup"]), (&json!([]), &json!([]), &Value::Null), "saving again: {r}");
+    assert!(!set.exists(), "saving again put the bare canonical sidecar back: {r}");
+}
+
+#[test]
+fn an_untouched_unsupported_sidecar_stays_untouched_and_is_not_reported() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let kept = b"{\"format\": \"ccset 1\", \"future\": {\"keep\": true}}\n\n";
+    std::fs::write(&set, kept).unwrap();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"]), (&json!(["small.kicad_pcb"]), &json!([])), "{r}");
+    assert_eq!(std::fs::read(&set).unwrap(), kept, "the unsupported sidecar changed: {r}");
+    let backup = PathBuf::from(r["backup"].as_str().unwrap());
+    assert!(!backup.join("small.ccset").exists(), "the untouched sidecar was backed up as changed: {r}");
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"], &r["backup"]), (&json!([]), &json!([]), &Value::Null), "saving again: {r}");
+    assert_eq!(std::fs::read(&set).unwrap(), kept, "saving again changed the unsupported sidecar: {r}");
+}
+
+#[test]
 fn saving_into_the_kicad_files_clears_unsaved_changes() {
     let (_dir, from, store) = bench();
     let (mut s, _) = import(&from, &store);
