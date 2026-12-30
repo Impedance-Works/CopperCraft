@@ -5,14 +5,13 @@
 
 use super::jobs::Job;
 use crate::view::BoardCache;
-use coppercraft_drc::Rat;
 use coppercraft_model::pcb;
 
-/// The ratsnest kept by the shell: the board it is of, and its lines.
-pub(super) type Rats = Option<(pcb::Board, Vec<Rat>, bool)>;
+/// The ratsnest kept by the shell: the board it is of, its lines, and what a drag reuses.
+pub(super) type Rats = coppercraft_drc::LiveRats;
 
 /// What the thread sends back: the cache, and the ratsnest when it is shown.
-type Built = (BoardCache, Rats);
+type Built = (BoardCache, Option<Rats>);
 
 /// Boards of at least this [`weight`] open in the background: about a fifth of a second of work.
 const HEAVY: usize = 60_000;
@@ -95,7 +94,7 @@ impl BoardOpen {
                 Ok((built, lines)) => {
                     *cache = built;
                     if let (Some(rats), Some(lines)) = (rats, lines) {
-                        *rats = Some(lines);
+                        *rats = lines;
                     }
                     true
                 }
@@ -112,10 +111,10 @@ impl BoardOpen {
         let work = move |_: &super::jobs::Worker<Built>| {
             // The ratsnest is one long sum on one core: work it out beside the cache.
             let (built, lines) = std::thread::scope(|scope| {
-                let lines = scope.spawn(|| whole.as_ref().map(coppercraft_drc::ratsnest));
+                let lines = scope.spawn(|| whole.as_ref().map(Rats::of));
                 (BoardCache::build(key, &drawn), lines.join().ok().flatten())
             });
-            (built, whole.zip(lines).map(|(b, l)| (b, l, false)))
+            (built, lines)
         };
         self.job = Some((key, Job::start(&format!("Opening {}", board.name), ctx, work)));
         None
@@ -170,13 +169,13 @@ mod tests {
         // A light board is ready in the same frame.
         let mut open = BoardOpen::default();
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), Some(true));
-        assert!(!open.busy(&ctx) && rats.is_none(), "the canvas works a light board's ratsnest out itself");
+        assert!(!open.busy(&ctx) && rats.lines().is_none(), "the canvas works a light board's ratsnest out itself");
         // Made heavy, it is not ready at once, and the window keeps running until it is.
         let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, ..Default::default() });
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
         assert!(open.busy(&ctx));
         assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b) && !open.busy(&ctx));
-        assert_eq!(rats.as_ref().map(|r| (r.0 == b, r.1.len())), Some((true, coppercraft_drc::ratsnest(&b).len())));
+        assert_eq!(rats.lines_of(&b), Some(&coppercraft_drc::ratsnest(&b)[..]));
         // An edit to the board on screen is drawn in its own frame.
         let mut edited = b.clone();
         edited.items.pop();
@@ -191,7 +190,7 @@ mod tests {
     #[test]
     fn a_board_left_while_it_opens_is_not_waited_for() {
         let (b, ctx) = (board(), egui::Context::default());
-        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), None, BoardOpen { heavy: 0, ..Default::default() });
+        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), Default::default(), BoardOpen { heavy: 0, ..Default::default() });
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
         // Some frames in 3D: the 2D canvas is not drawn, so nothing takes the result.
         for _ in 0..3 {
@@ -204,7 +203,7 @@ mod tests {
     #[test]
     fn going_back_to_a_board_reuses_it_unless_it_changed_meanwhile() {
         let (b, ctx) = (board(), egui::Context::default());
-        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), None, BoardOpen { heavy: 0, ..Default::default() });
+        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), Default::default(), BoardOpen { heavy: 0, ..Default::default() });
         wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b);
         // Some frames on a sheet, which is edited: the project's edit count (the key) goes up.
         for _ in 0..3 {

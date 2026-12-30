@@ -57,15 +57,10 @@ pub(super) fn erc_target(project: &Project, violation: &serde_json::Value) -> Op
     })
 }
 
-/// The ratsnest of `b`, worked out again only when the board differs from the cached one. `before`
+/// The ratsnest of `b`, worked out again only where the board differs from the cached one. `before`
 /// is the board as it was at the start of the drag that `b` shows.
 pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: Option<&pcb::Board>) -> &'a [Rat] {
-    // Until something has moved, the drag shows the board the cached lines are of.
-    let before = before.filter(|old| *old != b);
-    if cache.as_ref().is_none_or(|c| c.2 != before.is_some() || c.0 != *b) {
-        *cache = Some((b.clone(), before.map_or_else(|| coppercraft_drc::ratsnest(b), |old| coppercraft_drc::ratsnest_in_drag(b, old)), before.is_some()));
-    }
-    &cache.as_ref().unwrap().1
+    cache.update(b, before)
 }
 
 /// Thin lines for the unrouted connections.
@@ -735,11 +730,13 @@ mod tests {
     fn a_drag_that_has_moved_nothing_keeps_the_ratsnest() {
         let mut s = Shell::new(&egui::Context::default(), None).session;
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
-        let id = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300})).unwrap()["id"].clone();
+        // Only the nets of what moved are worked out again, so the via is on the line's net.
+        s.project.boards[0].nets.push(pcb::Net { name: "A".into() });
+        let id = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300, "net": "A"})).unwrap()["id"].clone();
         let [still, moved] = [0, 700].map(|dx| s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": 0})).unwrap().boards[0].clone());
         let b = &s.project.boards[0];
         // A line that is not on the board, to tell the cached lines from new ones.
-        let mut cache = Some(((**b).clone(), vec![Rat { net: pcb::NetId(1), a: Point::ZERO, b: Point::ZERO }], false));
+        let mut cache = coppercraft_drc::LiveRats::given(b, vec![Rat { net: pcb::NetId(0), a: Point::ZERO, b: Point::ZERO }]);
         assert_eq!(rats(&mut cache, &still, Some(b)).len(), 1);
         assert_eq!(rats(&mut cache, &moved, Some(b)).len(), 0);
     }

@@ -12,6 +12,7 @@ mod words;
 mod sheet_draw;
 mod layers;
 mod board_draw;
+mod reuse;
 mod find;
 
 pub use palette::{ColorSet, DRAWN_BLUE, USER_COLORS, UserColors, on_board, palette};
@@ -692,7 +693,7 @@ type Entry = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i64; 
 
 /// Board-space geometry tessellated once: a polygon's points with its triangles (pours, regions,
 /// the board shape), or with no triangles a polyline (an arc).
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Tess {
     pts: Vec<Point>,
     tris: Vec<u32>,
@@ -701,6 +702,7 @@ pub struct Tess {
 }
 
 /// A patch of a fill: its bounds, and its own run of the points and of the triangles.
+#[derive(PartialEq)]
 struct Tile {
     bounds: coppercraft_model::geom::Rect,
     pts: std::ops::Range<usize>,
@@ -850,7 +852,7 @@ impl BoardCache {
         if self.fits(key, b) {
             return false;
         }
-        *self = Self::build(key, b);
+        *self = Self::build_from(std::mem::take(self), key, b);
         true
     }
 
@@ -867,15 +869,27 @@ impl BoardCache {
     /// The cache of `b`. Cutting its copper into triangles is most of the work and is spread
     /// over the cores; nothing here touches the window, so it can run on any thread.
     pub fn build(key: u64, b: &pcb::Board) -> Self {
+        Self::build_from(Self::default(), key, b)
+    }
+
+    /// [`Self::build`], taking from `old` the triangles of what `b` draws as `old` did.
+    fn build_from(old: Self, key: u64, b: &pcb::Board) -> Self {
         let special = show_special();
-        let prims = primitives(b, special);
+        let old = match old.source {
+            Some((board, was)) if was == special && board.flip() == b.flip() => reuse::Old { board, prims: old.prims, tess: old.tess },
+            _ => reuse::Old::default(),
+        };
+        let (prims, kept) = reuse::primitives(old, b, special);
         let mut cache = Self { key: Some(key), owners: owners(b, prims.len()), prims, source: Some((b.clone(), special)), ..Self::default() };
-        cache.fill(b);
+        cache.fill(b, kept);
         cache
     }
 
-    fn fill(&mut self, b: &pcb::Board) {
-        self.tess = par::map(&self.prims, |(_, k, _)| match k {
+    fn fill(&mut self, b: &pcb::Board, kept: Vec<reuse::Kept>) {
+        // Only what has no triangles yet is spread over the cores, so that a drag step, which
+        // cuts next to nothing, starts no threads.
+        let wanted: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].is_none()).collect();
+        let cut = par::map(&wanted, |&i| match &self.prims[i].1 {
             pcb::Kind::Arc { arc, .. } => Some(Tess::lines(arc.flatten(2_540))),
             pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon]).tiled()),
             // A cutout or keepout keeps its hatch lines here, as pairs of points.
@@ -885,6 +899,10 @@ impl BoardCache {
             pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
             _ => None,
         });
+        self.tess = kept.into_iter().map(Option::flatten).collect();
+        for (i, tess) in wanted.into_iter().zip(cut) {
+            self.tess[i] = tess;
+        }
         self.across = vec![0; self.prims.len()];
         self.heavy = budget::heavy(self.prims.iter().zip(&self.tess).map(|((_, k, _), t)| (k, t.as_ref())));
         let entries: Vec<Entry> = self
