@@ -366,7 +366,7 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
-        if self.poly_drop() {
+        if self.poly_drop() || self.tune_drop() {
             return;
         }
         self.st.selected_entry = None;
@@ -668,6 +668,7 @@ impl Shell {
         self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
         self.draw_selection(p, &xf, hover, tol);
         self.poly_draw(p, &xf, hover, tol);
+        self.tune_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);

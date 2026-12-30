@@ -37,6 +37,7 @@ mod key_toast;
 mod leaving;
 mod lining;
 mod poly_grips;
+mod tune_grips;
 mod keys;
 mod msgs;
 mod msgs_panel;
@@ -486,6 +487,7 @@ pub struct Shell {
     bar: tool_bar::State,
     lining: lining::State,
     poly: poly_grips::State,
+    tune: tune_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
     two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
@@ -644,6 +646,7 @@ impl Shell {
             bar: Default::default(),
             lining: Default::default(),
             poly: Default::default(),
+            tune: Default::default(),
             two: Default::default(),
             net_hl: None,
             hover_net: None,

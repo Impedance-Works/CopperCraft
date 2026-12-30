@@ -147,7 +147,7 @@ pub struct Straightened {
     /// The straight track, one for each piece when the pattern went round a bend.
     pub tracks: Vec<Id>,
     /// Where each of them runs.
-    pub(super) lines: Vec<(Point, Point)>,
+    pub lines: Vec<(Point, Point)>,
     /// Tracks in line with it that became part of it, nearest first, before and after.
     pub(super) leads: [Vec<Id>; 2],
 }
