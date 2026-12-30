@@ -184,13 +184,18 @@ pub fn out_text(o: &std::process::Output) -> String {
     format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-/// A KiCad DRC report is a JSON object with a `violations` array.
+/// A KiCad DRC report is a JSON object with `violations`, `unconnected_items` and
+/// `schematic_parity` arrays.
 fn drc_report_json(text: &str) -> Result<serde_json::Value, String> {
     let json: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if json.get("violations").is_some_and(serde_json::Value::is_array) {
+    let bad: Vec<&str> = ["violations", "unconnected_items", "schematic_parity"]
+        .into_iter()
+        .filter(|list| !json.get(*list).is_some_and(serde_json::Value::is_array))
+        .collect();
+    if bad.is_empty() {
         Ok(json)
     } else {
-        Err("expected a JSON object with a violations array".into())
+        Err(format!("expected a JSON object with violations, unconnected_items and schematic_parity arrays (missing or wrong: {})", bad.join(", ")))
     }
 }
 
@@ -218,7 +223,8 @@ fn final_drc_report(report: &Path, output: &str) -> serde_json::Value {
 
 /// KiCad's design check of `board`, requiring a fresh complete report from a successful run that
 /// loaded it. kicad-cli 10 can hang while quitting after writing the report, so once the report is
-/// whole the child is given a short time to exit and then stopped and reaped.
+/// whole the child is given a short time to exit and then stopped and reaped, except a `--save-board`
+/// run, which must exit cleanly so the board save finishes.
 pub fn drc_report(cli: &Path, board: &Path, report: &Path, flags: &[&str]) -> serde_json::Value {
     drc_report_within(cli, board, report, flags, std::time::Duration::from_secs(120))
 }
@@ -259,7 +265,8 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
         let read = |p: &Path| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         format!("{}\n{}", read(&stdout_path), read(&stderr_path))
     };
-    let grace = if flags.contains(&"--save-board") { std::time::Duration::from_secs(1) } else { std::time::Duration::from_millis(300) };
+    let save_board = flags.contains(&"--save-board");
+    let grace = std::time::Duration::from_secs(1);
     let started = std::time::Instant::now();
     let mut whole_at: Option<std::time::Instant> = None;
     let status = loop {
@@ -282,28 +289,27 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
             }
             Err(_) => whole_at = None,
         }
-        if whole_at.is_some_and(|at| at.elapsed() >= grace) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let text = output();
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(!text.contains("Failed to load"), "kicad-cli pcb drc could not load {}: {text}", board.display());
-            return (final_drc_report(report, &text), text);
-        }
         if started.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
             let text = output();
             let _ = std::fs::remove_dir_all(&dir);
             assert!(!text.contains("Failed to load"), "kicad-cli pcb drc could not load {}: {text}", board.display());
-            let json = match read_drc_report(report) {
-                Ok(json) => json,
+            match read_drc_report(report) {
+                Ok(_) => panic!("kicad-cli pcb drc timed out on {} after {:.1}s with a complete report {} and no clean exit: {text}", board.display(), timeout.as_secs_f64(), report.display()),
                 Err(detail) => {
                     let detail = detail.map(|e| format!(" (incomplete report {}: {e})", report.display())).unwrap_or_else(|| format!(" (no report {})", report.display()));
                     panic!("kicad-cli pcb drc timed out on {} after {:.1}s without a complete report{}: {text}", board.display(), timeout.as_secs_f64(), detail)
                 }
-            };
-            return (json, text);
+            }
+        }
+        if !save_board && whole_at.is_some_and(|at| at.elapsed() >= grace) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let text = output();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(!text.contains("Failed to load"), "kicad-cli pcb drc could not load {}: {text}", board.display());
+            return (final_drc_report(report, &text), text);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
