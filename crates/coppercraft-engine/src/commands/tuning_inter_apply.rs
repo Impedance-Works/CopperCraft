@@ -131,7 +131,6 @@ impl Want {
         let pair = if kind == "pair" {
             Some(
                 pair_field
-                    .clone()
                     .ok_or_else(|| Error::Refused("the inter-pair pair suggestion is missing its `pair` name (nothing was changed)".into()))?,
             )
         } else {
@@ -169,7 +168,7 @@ fn fresh_label(fresh: &Value) -> String {
     }
 }
 
-fn stale_detail(want: &Want, detail: String) -> Error {
+fn stale_detail(want: &Want, detail: &str) -> Error {
     Error::Refused(format!(
         "the inter-pair suggestion for rule {} ({}) is stale: {detail}. The board or rules changed since it was made; ask for pcb.tuning.suggest again (nothing was changed)",
         want.rule,
@@ -253,7 +252,7 @@ impl Fresh {
             .get("net")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| stale_detail(want, "the fresh suggestion has no net".into()))?
+            .ok_or_else(|| stale_detail(want, "the fresh suggestion has no net"))?
             .to_string();
         let net_id = v.get("net_id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
         let partner = v.get("partner").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
@@ -263,13 +262,13 @@ impl Fresh {
         let track = v
             .get("track")
             .and_then(Value::as_u64)
-            .ok_or_else(|| stale_detail(want, "the fresh suggestion has no track to lengthen (it may have no room or need skew tuning)".into()))?;
-        let target_v = v.get("target").filter(|x| !x.is_null()).ok_or_else(|| stale_detail(want, "the fresh suggestion has no target".into()))?;
-        let target = parse_len(target_v, "target").map_err(|e| stale_detail(want, e.to_string()))?;
-        let amount_v = v.get("amount").filter(|x| !x.is_null()).ok_or_else(|| stale_detail(want, "the fresh suggestion has no amount".into()))?;
-        let amount = parse_len(amount_v, "amount").map_err(|e| stale_detail(want, e.to_string()))?;
-        let range_v = v.get("range").filter(|x| !x.is_null()).ok_or_else(|| stale_detail(want, "the fresh suggestion has no range".into()))?;
-        let range = parse_range(range_v).map_err(|e| stale_detail(want, e.to_string()))?;
+            .ok_or_else(|| stale_detail(want, "the fresh suggestion has no track to lengthen (it may have no room or need skew tuning)"))?;
+        let target_v = v.get("target").filter(|x| !x.is_null()).ok_or_else(|| stale_detail(want, "the fresh suggestion has no target"))?;
+        let target = parse_len(target_v, "target").map_err(|e| stale_detail(want, &e.to_string()))?;
+        let amount_v = v.get("amount").filter(|x| !x.is_null()).ok_or_else(|| stale_detail(want, "the fresh suggestion has no amount"))?;
+        let amount = parse_len(amount_v, "amount").map_err(|e| stale_detail(want, &e.to_string()))?;
+        let range_v = v.get("range").filter(|x| !x.is_null()).ok_or_else(|| stale_detail(want, "the fresh suggestion has no range"))?;
+        let range = parse_range(range_v).map_err(|e| stale_detail(want, &e.to_string()))?;
         Ok(Fresh { kind, rule, pair, net, net_id, partner, partner_id, layer, current, track, target, amount, range })
     }
 }
@@ -425,7 +424,7 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
     let list = suggestion_value
         .get("suggestions")
         .and_then(Value::as_array)
-        .ok_or_else(|| stale_detail(&want, "pcb.tuning.suggest returned no suggestion list".into()))?;
+        .ok_or_else(|| stale_detail(&want, "pcb.tuning.suggest returned no suggestion list"))?;
     let candidate = find_candidate(list, &want).ok_or_else(|| no_fresh(&want))?;
     if let Some(reason) = candidate.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty()) {
         return Err(blocked(&want, candidate, reason));
@@ -435,10 +434,10 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
 
     let (net_id, partner_id, before) = {
         let b = board_ref(s, board)?;
-        let net_id = b.net(&fresh.net).ok_or_else(|| stale_detail(&want, format!("no net {} is on board {board} now", fresh.net)))?;
+        let net_id = b.net(&fresh.net).ok_or_else(|| stale_detail(&want, &format!("no net {} is on board {board} now", fresh.net)))?;
         let partner_id = if want.kind == "pair" {
-            let partner_name = fresh.partner.as_deref().or(want.partner.as_deref()).ok_or_else(|| stale_detail(&want, "the fresh pair suggestion has no partner net".into()))?;
-            Some(b.net(partner_name).ok_or_else(|| stale_detail(&want, format!("no partner net {partner_name} is on board {board} now")))?)
+            let partner_name = fresh.partner.as_deref().or(want.partner.as_deref()).ok_or_else(|| stale_detail(&want, "the fresh pair suggestion has no partner net"))?;
+            Some(b.net(partner_name).ok_or_else(|| stale_detail(&want, &format!("no partner net {partner_name} is on board {board} now")))?)
         } else {
             None
         };
@@ -522,7 +521,7 @@ fn fixable(v: &Value) -> bool {
     })
 }
 
-fn malformed_report(group: &str, detail: String) -> Error {
+fn malformed_report(group: &str, detail: &str) -> Error {
     Error::Refused(format!(
         "could not fix group {group}: pcb.tuning.suggest returned a malformed suggestion report: {detail} (nothing was changed; ask for pcb.tuning.suggest again, then try Fix All again)"
     ))
@@ -554,7 +553,7 @@ fn next_fixable<'a>(group: &str, report: &'a Value) -> Result<Option<&'a Value>>
     let list = report
         .get("suggestions")
         .and_then(Value::as_array)
-        .ok_or_else(|| malformed_report(group, "no `suggestions` list".into()))?;
+        .ok_or_else(|| malformed_report(group, "no `suggestions` list"))?;
     let mut picked = None;
     let mut blocked = None;
     let mut malformed: Vec<usize> = vec![];
@@ -579,7 +578,7 @@ fn next_fixable<'a>(group: &str, report: &'a Value) -> Result<Option<&'a Value>>
         } else {
             format!("suggestions {} are", malformed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
         };
-        return Err(malformed_report(group, format!("{what} not actionable and none gives a reason")));
+        return Err(malformed_report(group, &format!("{what} not actionable and none gives a reason")));
     }
     if let Some(reason) = blocked {
         return Err(Error::Refused(format!(
@@ -592,7 +591,7 @@ fn next_fixable<'a>(group: &str, report: &'a Value) -> Result<Option<&'a Value>>
     if list.is_empty() {
         return Ok(None);
     }
-    Err(malformed_report(group, format!("{} suggestion(s) are not actionable and none gives a reason", list.len())))
+    Err(malformed_report(group, &format!("{} suggestion(s) are not actionable and none gives a reason", list.len())))
 }
 
 /// Fix All for one inter MatchedLengths group rule: recompute `pcb.tuning.suggest` after every
@@ -664,10 +663,8 @@ fn finish(s: &Session, board: usize, want: &Want, fresh: &Fresh, tuned_result: &
         )));
     }
     let mut expected_names = vec![fresh.net.clone()];
-    if want.kind == "pair" {
-        if let Some(partner) = &fresh.partner {
-            expected_names.push(partner.clone());
-        }
+    if want.kind == "pair" && let Some(partner) = &fresh.partner {
+        expected_names.push(partner.clone());
     }
     for name in &expected_names {
         if !tuned.iter().any(|t| t.get("net").and_then(Value::as_str) == Some(name.as_str())) {
