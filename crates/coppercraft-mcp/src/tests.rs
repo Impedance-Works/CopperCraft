@@ -228,3 +228,148 @@ fn only_the_listed_tools_are_marked_read_only() {
         assert_eq!((&h["readOnlyHint"], &h["destructiveHint"], &h["idempotentHint"]), (&json!(false), &json!(true), &json!(false)), "{name}");
     }
 }
+
+/// Everyday requests land on the command a person means, first.
+#[test]
+fn everyday_requests_find_the_right_command() {
+    let mut s = server(None, false).unwrap();
+    let cases: &[(&str, &str)] = &[
+        ("route", "pcb.route"),
+        ("track", "pcb.place.line"),
+        ("vias", "pcb.place.via"),
+        ("fanout", "pcb.fanout"),
+        ("connect wire", "sch.place.wire"),
+        ("add component", "sch.place.part"),
+        ("add sheet", "sch.sheet.add"),
+        ("add board", "pcb.board.add"),
+        ("polygon pour", "pcb.pour.add"),
+        ("design rule check", "pcb.drc"),
+        ("electrical rules check", "sch.erc"),
+        ("bom", "reports.bill_of_materials"),
+        ("gerber files", "export.gerbers"),
+        ("export kicad", "export.kicad"),
+        ("import kicad", "project.import_kicad"),
+        ("tidy silkscreen", "pcb.silk.tidy"),
+        ("power port", "sch.place.power_port"),
+        ("net label", "sch.place.net_label"),
+        ("mounting screw", "pcb.place.hole"),
+        ("length tuning", "pcb.route.tune_length"),
+        ("differential pair", "pcb.route.diff_pair"),
+        ("layer stack", "pcb.stackup"),
+        ("measure distance", "reports.measure_distance"),
+        ("pick and place", "reports.pick_place"),
+        ("nc drill", "export.nc_drill"),
+        ("check design for fabrication", "design.check"),
+        ("update pcb from schematic", "pcb.update_from_schematic"),
+        ("import altium project", "project.import_altium"),
+        ("board cutouts", "pcb.board.cutout"),
+        ("save project", "project.save"),
+        ("autoroute", "pcb.route"),
+        ("place components automatically", "pcb.arrange.by_sheet"),
+        ("order the board", "design.check"),
+        ("simulate the circuit", "sch.erc"),
+    ];
+    let mut wrong = vec![];
+    for (i, (query, expected)) in cases.iter().enumerate() {
+        let found = text(&call(&mut s, i as i64 + 1, "find_commands", json!({"query": query})));
+        if found["matches"][0]["id"] != *expected {
+            let ids: Vec<&str> = found["matches"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).take(4).collect();
+            wrong.push(format!("{query}: {ids:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What CopperCraft does not do is said outright, with the nearest thing; other requests carry no such note.
+#[test]
+fn a_request_for_what_is_not_there_gets_an_honest_answer() {
+    let mut s = server(None, false).unwrap();
+    for (i, (query, words)) in [("autoroute", "no autorouter"), ("order the pcb", "does not order"), ("auto place the parts", "does not work out"), ("spice", "no circuit simulator")].iter().enumerate() {
+        let found = text(&call(&mut s, i as i64 + 1, "find_commands", json!({"query": query})));
+        assert!(found["note"].as_str().is_some_and(|n| n.contains(words)), "{query}: {found}");
+    }
+    for query in ["route", "pour order", "place part", "set net order", "change the pour order on the board", "layer order of the board"] {
+        let found = text(&call(&mut s, 20, "find_commands", json!({"query": query})));
+        assert!(found["note"].is_null(), "{query}: {}", found["note"]);
+    }
+}
+
+/// List replies carry one line per match; a single match or a command's own id adds its full help.
+#[test]
+fn find_commands_replies_are_short_and_expand_on_request() {
+    let mut s = server(None, false).unwrap();
+    let found = text(&call(&mut s, 1, "find_commands", json!({"query": "import kicad"})));
+    assert!(found.to_string().len() < 3000, "reply is {} bytes", found.to_string().len());
+    let m = &found["matches"][0];
+    assert!(m["about"].is_string() && m["help"].is_null() && m["params"].is_null(), "{m}");
+    assert!(found["total"].as_u64().unwrap() > 1);
+    for query in ["pcb.route", "pcb_route"] {
+        let one = text(&call(&mut s, 2, "find_commands", json!({"query": query})));
+        let m = &one["matches"][0];
+        assert_eq!((&one["total"], &m["id"]), (&json!(1), &json!("pcb.route")));
+        assert!(m["help"].is_string() && m["example"].is_object() && m["params"]["properties"]["from"].is_object(), "{m}");
+    }
+}
+
+/// With only the core tools listed, a command's own tool still runs, as set-ups made before expect; its
+/// refusals are the command's own, with the nearest right name.
+#[test]
+fn a_command_tool_answers_in_core_mode_and_names_the_right_parameter() {
+    let mut s = server(None, true).unwrap();
+    call(&mut s, 1, "sch_sheet_add", json!({"name": "Main"}));
+    for (id, name, args, meant) in [
+        (2, "sch_place_wire", json!({"sheet": 0, "pionts": [[0, 0], ["100mil", 0]]}), "\"points\""),
+        (3, "call_command", json!({"id": "sch.sheet.add", "params": {"nmae": "Two"}}), "did you mean \"name\""),
+    ] {
+        let r = rpc(&mut s, id, "tools/call", json!({"name": name, "arguments": args}));
+        assert!(r["isError"] == true && r["content"][0]["text"].as_str().is_some_and(|t| t.contains(meant)), "{r}");
+    }
+}
+
+/// The schema a client may check against takes every call of the worked examples and benchmarks.
+#[test]
+fn the_worked_scripts_match_the_listed_schemas() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let defs = CoppercraftTools::new(coppercraft_engine::session()).list();
+    let mut steps = 0;
+    for dir in ["examples", "bench/specs"] {
+        for folder in std::fs::read_dir(root.join(dir)).unwrap() {
+            for name in ["design.json", "reference.json", "golden.json"] {
+                let Ok(text) = std::fs::read_to_string(folder.as_ref().unwrap().path().join(name)) else { continue };
+                let value: Value = serde_json::from_str(&text).unwrap();
+                for step in value.as_array().into_iter().flatten() {
+                    let Some(id) = step["command"].as_str() else { continue };
+                    let params = step.get("params").cloned().unwrap_or(json!({}));
+                    solidcraft_mcp_server::check_arguments(&defs, &tool_name(id), &params).unwrap_or_else(|e| panic!("{dir}: {e}"));
+                    steps += 1;
+                }
+            }
+        }
+    }
+    assert!(steps > 50, "only {steps} steps read");
+}
+
+/// A client may check a call against the listed schema before sending it: every command's own example
+/// passes, and a value that is null, or documented as taking null, is listed as taking it.
+#[test]
+fn every_example_matches_its_listed_schema() {
+    let mut server = CoppercraftTools::new(coppercraft_engine::session());
+    let defs = server.list();
+    let mut wrong = vec![];
+    for c in server.session.commands() {
+        let (name, example) = (tool_name(c.id), (c.example)());
+        if let Err(e) = solidcraft_mcp_server::check_arguments(&defs, &name, &example) {
+            wrong.push(e);
+        }
+        let def = defs.iter().find(|d| d["name"] == name.as_str()).unwrap();
+        for (key, property) in def["inputSchema"]["properties"].as_object().into_iter().flatten() {
+            let takes_null = property["type"].as_array().is_some_and(|t| t.iter().any(|t| t == "null"));
+            let null_given = example.get(key).is_some_and(Value::is_null);
+            let null_documented = property["description"].as_str().is_some_and(|d| d.contains("or null"));
+            if (null_given || null_documented) && !takes_null {
+                wrong.push(format!("{name}: `{key}` takes null, the schema does not say so"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

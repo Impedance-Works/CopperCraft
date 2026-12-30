@@ -204,7 +204,6 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, a: P, b: P, text: String, layer: Option<LayerArg>, height: Option<Len>, margin: Option<Len>, frame: Option<bool> }
         let a: A = params("pcb.place.text_frame", v)?;
         let r = Rect::new(a.a.pt(), a.b.pt());

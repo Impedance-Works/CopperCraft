@@ -15,7 +15,6 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct A {
     #[serde(default)]
     board: usize,
@@ -101,7 +100,6 @@ cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer 
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.table.list", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
@@ -113,7 +111,6 @@ cmd!(PCB_TABLE_MOVE, "pcb.table.move", "Move Table", "Move a drill or layer stac
     example: json!({"board": 0, "id": 120, "at": ["50mm", "30mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64, at: Option<P>, dx: Option<Len>, dy: Option<Len>, layer: Option<LayerArg> }
         let a: A = params("pcb.table.move", v)?;
         let i = find(s, a.board, a.id)?;
@@ -142,7 +139,6 @@ cmd!(PCB_TABLE_DELETE, "pcb.table.delete", "Delete Table", "Delete a drill or la
     example: json!({"board": 0, "id": 120}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64 }
         let a: A = params("pcb.table.delete", v)?;
         let i = find(s, a.board, a.id)?;

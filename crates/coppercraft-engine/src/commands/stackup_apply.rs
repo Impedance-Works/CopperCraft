@@ -315,7 +315,6 @@ cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stacku
     example: json!({"fab": "JLCPCB", "layers": 4}),
     run: |_s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { fab: Option<String>, layers: Option<usize>, thickness: Option<super::Len>, outer_copper: Option<Value>, #[serde(default)] search: String, limit: Option<usize> }
         let a: A = params("pcb.stackup.presets", v)?;
         let c = cat::catalogue();
@@ -354,7 +353,6 @@ fn plan_json(b: &pcb::Board, s: &Stackup, p: &Plan) -> Value {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Pick {
     #[serde(default)]
     board: usize,

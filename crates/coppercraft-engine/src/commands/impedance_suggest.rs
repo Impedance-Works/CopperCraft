@@ -129,7 +129,6 @@ cmd!(PCB_IMPEDANCE_SUGGEST, "pcb.impedance.suggest", "Suggest Impedance Profiles
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.impedance.suggest", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {} (the project has {})", a.board, s.project.boards.len())))?;
