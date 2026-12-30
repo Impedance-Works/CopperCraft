@@ -19,7 +19,7 @@ title = "Save back into your KiCad files"
 [[release.item]]
 title = "Save into your KiCad files"
 topic = "Boards you have or import"
-about = "Open a KiCad 10 project, edit it here and press Save. Only what you changed is written into your KiCad files, after a backup, so you can keep using them in KiCad. The first Save asks whether you want that or a CopperCraft project."
+about = "Open a KiCad 10 project, edit it here and press Save. The first Save asks where the design goes: only what you changed into your KiCad files, after a backup, or a new CopperCraft project. If something can't be saved to KiCad, it says what and leaves your files alone."
 
 [[release.item]]
 title = "Convert an imported project"

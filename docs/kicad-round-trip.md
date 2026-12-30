@@ -24,7 +24,7 @@ A KiCad file says its version in its first lines, and each kind of file counts o
 
 A save does not write our model out. It imports the originals again as a reference, compares each object of the design with its twin there, and edits only the fields that differ. So an approximation made at import (a trapezoid pad shown as a rectangle, say) never reaches the file: both sides have it, so there is no difference to write.
 
-The project remembers its originals with a hash of each file (`KicadLink`, in the `.ccprj`). A file that changed since it was read is not patched; the message offers importing again or keeping the design as new files. Before files are replaced, the old ones are copied to `altium-originals/kicad-backups` in the app's data folder, which is never tidied.
+The project remembers its originals with a hash of each file (`KicadLink`, in the `.ccprj`). A file that changed since it was read is not patched; the message offers importing again or keeping the design as new files. Before files are replaced, the old versions of the files that change are copied to `altium-originals/kicad-backups` in the app's data folder, which is never tidied.
 
 ## Objects and ids
 
@@ -75,7 +75,7 @@ Nothing is dropped silently.
 3. An edit made here that KiCad has no place for is reported by the save as not written, by object, and stays in the `.ccprj`.
 4. If the nets KiCad would see after the save are not the nets here, the save is refused.
 
-`project.save_kicad` (File > Save to KiCad Files) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it, and so does a project whose imported board was removed or replaced, since another board would be written over the original. Boards added beside the imported one, and their settings, are reported as unwritten and keep the project unsaved. What KiCad has no place for (impedance profiles, for one) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
+`project.save_kicad` (File > Save to KiCad Files) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it, and so does a project whose imported board was replaced or is no longer its first board, since another board would be written over the original. A board removed outright is reported as unwritten instead. Boards added beside the imported one, and their settings, are reported as unwritten and keep a project with no `.ccprj` marked as unsaved. What KiCad has no place for (impedance profiles, for one) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
 
 ## Saving in the app
 
@@ -86,13 +86,13 @@ The first Save of a project opened from KiCad files asks where the design goes. 
 
 Save As opens the CopperCraft project save dialog directly, writes a CopperCraft project where you pick and leaves the KiCad files alone; it does not answer the Save question. Exports do not answer it either and write where they are told: the export window shows the folder and files and says what it overwrites. File > Export > KiCad Project writes a new KiCad project into a new or empty folder, starting from the KiCad originals or the copies kept with the project, so the originals stay as they are. Choose the KiCad files' own folder and it overwrites them with no backup; the button then says Overwrite and Export. File > Save to KiCad Files is the explicit way to write only your changes into the originals after a backup.
 
-A design with things KiCad's files do not hold stays marked as not saved after a save into them, because only a `.ccprj` keeps those.
+A project with no `.ccprj` and things KiCad's files do not hold stays marked as not saved after a save into them; saving it as a `.ccprj` keeps those.
 
 While the project is open the app looks at the KiCad files every two seconds. When another program changed one it offers to reload, to save a copy, or to leave it. Until then a save into them is refused, so no one's work is written over.
 
 ## Going on without the KiCad files
 
-`project.save` puts a copy of the KiCad files it was read from into one text file, `<project>.cckicad`, beside the `.ccprj`. It holds the project, sheets, board, rules, drawing sheet, the two library tables, and the symbol and footprint files those tables name inside the project's folder. 3D models are not in it. So `export.kicad` into a new or empty folder still starts from the original files after the folder they came from has moved or gone.
+`project.save` puts a copy of the KiCad files it was read from into one text file, `<project>.cckicad`, beside the `.ccprj`. It holds the project, sheets, board, rules, drawing sheet, the three library tables (symbol, footprint and design block), and the symbol, footprint and design block files those tables name inside the project's folder. 3D models are not in it. So `export.kicad` into a new or empty folder still starts from the original files after the folder they came from has moved or gone.
 
 ## Slices
 
