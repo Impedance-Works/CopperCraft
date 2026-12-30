@@ -254,7 +254,10 @@ fn a_check_changes_no_file_of_the_clone_and_nothing_in_the_repository() {
     let before = (files(&w.root), w.objects());
     let c = w.check(&["LOOK"]);
     assert_eq!(c["ready"], true, "{c}");
-    assert!(before == (files(&w.root), w.objects()), "a check wrote a file");
+    let after = files(&w.root);
+    let changed: Vec<&PathBuf> = before.0.keys().chain(after.keys()).filter(|p| before.0.get(*p) != after.get(*p)).collect();
+    assert!(changed.is_empty(), "a check changed {changed:?}");
+    assert_eq!(before.1, w.objects());
 }
 
 #[test]

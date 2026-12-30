@@ -373,3 +373,38 @@ fn every_example_matches_its_listed_schema() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The first guide stays short enough to read whole, the others short enough to read one at a time,
+/// and every guide is named in the first, by its own name.
+#[test]
+fn the_guides_are_short_and_the_first_one_names_the_rest() {
+    let first = guide("workflow").unwrap();
+    assert!(first.len() < 10_000, "workflow is {} bytes; move detail to a topic guide", first.len());
+    for (name, body) in SKILLS {
+        assert!(body.len() < 32_768, "{name} is {} bytes; split it", body.len());
+        assert!(*name == "workflow" || first.contains(&format!("`{name}`")), "workflow does not name `{name}`");
+    }
+    let next = first.split("## Read next").nth(1).unwrap();
+    for named in next.split('`').skip(1).step_by(2) {
+        assert!(guide(named).is_some(), "workflow names `{named}`, which is not a guide");
+    }
+}
+
+#[test]
+fn skill_reference_gives_a_section_or_searches() {
+    let mut t = CoppercraftTools::new(coppercraft_engine::session());
+    let mut ask = |args: Value| {
+        let r = t.call("skill_reference", &args);
+        (r["isError"] == true, text(&r).as_str().unwrap().to_string())
+    };
+    let (_, listed) = ask(json!({}));
+    assert!(listed.contains("- routing: ") && listed.contains(" KB)"), "{listed}");
+    let (_, all) = ask(json!({"topic": "routing"}));
+    let (failed, part) = ask(json!({"topic": "routing", "section": "fanout"}));
+    assert!(!failed && part.starts_with("## Fanout") && part.len() < all.len() / 3, "{part}");
+    let (failed, said) = ask(json!({"topic": "routing", "section": "soup"}));
+    assert!(failed && said.contains("Differential pairs"), "{said}");
+    let (failed, found) = ask(json!({"search": "Teardrops"}));
+    assert!(!failed && found.contains("[copper > Stitching and teardrops]") && found.contains("pcb.teardrops") && found.len() < 10_000, "{found}");
+    assert!(ask(json!({"search": "zebra crossing"})).1.starts_with("no guide"));
+}
