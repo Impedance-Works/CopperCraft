@@ -4,11 +4,12 @@
 //! use from the others carries a field with that use's name (or its channel ending, `.2`).
 
 use crate::labels::{as_drawn, escaped};
+use crate::util::Unique;
 use coppercraft_connect::channels::Design;
 use coppercraft_connect::{Netlist, PinRef, entry_point, hierarchical, netlist_of};
 use coppercraft_model::contact::{ROUNDING, harness_entry_point, harness_entry_side};
 use coppercraft_model::geom::{Point, distance_to_segment};
-use coppercraft_model::sch::{Kind, Side};
+use coppercraft_model::sch::{Kind, PinType, Side};
 use coppercraft_model::{Id, Project};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -77,7 +78,7 @@ fn net_at<'a>(design: &Design, ours: &'a Netlist, pins: &HashMap<&PinRef, &'a st
 
 /// One label text for the net names that the uses of a sheet have at one place, when they agree
 /// or differ only in their channel endings.
-fn shared_text(names: &[(&str, &str)]) -> Option<String> {
+fn shared_text(names: &[(&str, &str)], channel: &str) -> Option<String> {
     let (first, suffix) = *names.first()?;
     if names.iter().all(|n| n.0 == first) {
         return Some(escaped(first));
@@ -89,7 +90,7 @@ fn shared_text(names: &[(&str, &str)]) -> Option<String> {
         let (head, tail) = (&first[..at], &first[at + suffix.len()..]);
         // KiCad reads `\${` as those characters, not as a variable.
         let fits = !head.ends_with('\\') && names.iter().all(|(n, s)| !s.is_empty() && *n == format!("{head}{s}{tail}"));
-        fits.then(|| format!("{}${{{CHANNEL}}}{}", escaped(head), escaped(tail)))
+        fits.then(|| format!("{}${{{channel}}}{}", escaped(head), escaped(tail)))
     })
 }
 
@@ -119,10 +120,18 @@ fn above(design: &Design) -> Vec<Vec<Symbol>> {
 }
 
 /// Put field `name` where each use of a sheet finds its own value: on the nearest symbol above it
-/// that no use with another value is below. None when some use has no such symbol.
+/// that no use with another value is below. None when some use has no such symbol or a symbol
+/// already has another value under that field name.
 fn place(fields: &mut HashMap<Symbol, Vec<(String, String)>>, above: &[Vec<Symbol>], name: &str, values: &[(usize, String)]) -> Option<()> {
     let own = |k: usize, value: &str| above[k].iter().find(|s| values.iter().all(|(u, v)| v == value || !above[*u].contains(s)));
     let found: Vec<_> = values.iter().map(|(k, v)| Some((*own(*k, v)?, v))).collect::<Option<_>>()?;
+    for (symbol, value) in &found {
+        if let Some((_, held)) = fields.get(symbol).and_then(|on| on.iter().find(|f| f.0 == name)) {
+            if held.as_str() != value.as_str() {
+                return None;
+            }
+        }
+    }
     for (symbol, value) in found {
         let on = fields.entry(symbol).or_default();
         if !on.iter().any(|f| f.0 == name) {
@@ -132,19 +141,180 @@ fn place(fields: &mut HashMap<Symbol, Vec<(String, String)>>, above: &[Vec<Symbo
     Some(())
 }
 
-/// The names typed as labels that are not on the net of that name, though a net has it: an
-/// automatic name that someone has also typed. A global label of it would join the two.
-fn taken<'a>(design: &'a Design, ours: &Netlist) -> BTreeSet<&'a str> {
-    let mut typed: BTreeMap<&str, bool> = BTreeMap::new();
-    for (k, sheet) in design.project.sheets.iter().enumerate() {
-        for i in &sheet.items {
-            if let Kind::NetLabel(l) = &i.kind {
-                *typed.entry(&l.text).or_default() |= ours.items.get(&(k, i.id)).is_some_and(|net| *net == l.text);
+/// Names for the global labels that join harness nets. A net keeps its own name when no other net
+/// or typed name has that name as KiCad writes it; else it gets its name with `_harness` after it.
+/// Every label is shared by all entries on its net and takes no existing net, typed name or other
+/// label after KiCad's escaping.
+struct Free {
+    claims: HashMap<String, BTreeSet<Option<String>>>,
+    names: Unique,
+    labels: BTreeMap<String, String>,
+    next_variable: usize,
+}
+
+/// Claim a final escaped name for `net`, or for no net when it is on none.
+fn claim(claims: &mut HashMap<String, BTreeSet<Option<String>>>, names: &mut Unique, name: &str, net: Option<&str>) {
+    let name = escaped(name);
+    names.reserve(&name);
+    claims.entry(name).or_default().insert(net.map(str::to_string));
+}
+
+/// Note a typed name and the net it is on.
+fn note(claims: &mut HashMap<String, BTreeSet<Option<String>>>, names: &mut Unique, name: &str, net: Option<&str>) {
+    claim(claims, names, name, net);
+    for member in coppercraft_connect::expand(name) {
+        claim(claims, names, &member, net);
+    }
+}
+
+impl Free {
+    fn new(design: &Design, ours: &Netlist) -> Free {
+        let pins = pin_nets(ours);
+        let mut claims = HashMap::new();
+        let mut names = Unique::default();
+        for net in &ours.nets {
+            claim(&mut claims, &mut names, &net.name, Some(&net.name));
+        }
+        for p in &design.project.params {
+            names.reserve(&p.name);
+        }
+        for (k, sheet) in design.project.sheets.iter().enumerate() {
+            for p in &sheet.params {
+                names.reserve(&p.name);
+            }
+            for i in &sheet.items {
+                match &i.kind {
+                    Kind::NetLabel(l) => note(&mut claims, &mut names, &l.text, ours.items.get(&(k, i.id)).map(String::as_str)),
+                    Kind::Port(p) => note(&mut claims, &mut names, &p.name, ours.items.get(&(k, i.id)).map(String::as_str)),
+                    Kind::PowerPort(p) => note(&mut claims, &mut names, &p.net, ours.items.get(&(k, i.id)).map(String::as_str)),
+                    Kind::SheetSymbol(ss) => {
+                        for (e, entry) in ss.entries.iter().enumerate() {
+                            note(&mut claims, &mut names, &entry.name, ours.entries.get(&(k, i.id, e)).and_then(|x| x.1.as_deref()));
+                        }
+                    }
+                    Kind::Component(c) => {
+                        for p in c.symbol.pins.iter().filter(|p| (p.part == 0 || p.part == c.part) && p.hidden && p.electrical == PinType::Power) {
+                            let net = pins.get(&PinRef { designator: c.designator.clone(), pin: p.number.clone() }).copied();
+                            note(&mut claims, &mut names, &p.name, net);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Free { claims, names, labels: BTreeMap::new(), next_variable: 0 }
+    }
+
+    /// Whether `net` can use its own name: no other net or typed name has it as KiCad writes it.
+    fn own(&self, net: &str) -> bool {
+        self.claims.get(&escaped(net)).is_none_or(|nets| nets.iter().all(|n| n.as_deref() == Some(net)))
+    }
+
+    /// `base`, or `base_2`, `base_3`, ... when taken, as KiCad writes each.
+    fn fresh(&mut self, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        loop {
+            let final_name = escaped(&name);
+            if !self.names.contains(&final_name) {
+                self.names.reserve(&final_name);
+                return name;
+            }
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+    }
+
+    /// The label of net `net`, one for all its entries.
+    fn label(&mut self, net: &str) -> String {
+        if let Some(name) = self.labels.get(net) {
+            return name.clone();
+        }
+        let name = if self.own(net) {
+            net.to_string()
+        } else {
+            self.fresh(&format!("{net}_harness"))
+        };
+        self.names.reserve(&escaped(&name));
+        self.claims.entry(escaped(&name)).or_default().insert(Some(net.to_string()));
+        self.labels.insert(net.to_string(), name.clone());
+        name
+    }
+
+    /// A variable name no net, typed name or label has.
+    fn variable(&mut self) -> String {
+        loop {
+            self.next_variable += 1;
+            let name = format!("Net{}", self.next_variable);
+            let text = format!("${{{name}}}");
+            if !self.names.contains(&name) && !self.names.contains(&text) {
+                self.names.reserve(&name);
+                self.names.reserve(&text);
+                return name;
             }
         }
     }
-    let nets = |name: &str| ours.nets.iter().filter(|n| n.name == name).count();
-    typed.into_iter().filter(|&(name, own)| nets(name) > usize::from(own)).map(|t| t.0).collect()
+}
+
+/// How one place of a sheet is labelled in KiCad: by its net name, by its channel ending, or by a
+/// variable with one field name of its own on the sheet symbols above.
+struct Naming<'a> {
+    design: &'a Design,
+    split: BTreeSet<String>,
+    free: Free,
+    above: Vec<Vec<Symbol>>,
+    variables: HashMap<Vec<(usize, String)>, String>,
+    channels: HashMap<Vec<(usize, String)>, String>,
+}
+
+impl<'a> Naming<'a> {
+    fn new(design: &'a Design, ours: &Netlist, split: BTreeSet<String>) -> Naming<'a> {
+        Naming { design, split, free: Free::new(design, ours), above: above(design), variables: HashMap::new(), channels: HashMap::new() }
+    }
+
+    fn text(&mut self, uses: &[usize], found: &[Option<&str>], fields: &mut HashMap<Symbol, Vec<(String, String)>>, unused: impl Fn(usize) -> String) -> Option<String> {
+        if !found.iter().flatten().any(|n| self.split.contains(*n)) {
+            return None;
+        }
+        let written: Vec<Option<String>> = found.iter().map(|n| n.map(|n| self.free.label(n))).collect();
+        let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, self.design.instances[k].suffix.as_str()))).collect();
+        let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, self.design.instances[k].suffix.clone())).collect();
+        let by_ending = if names.len() == uses.len() {
+            if let Some(field) = self.channels.get(&endings).cloned() {
+                shared_text(&names, &field).filter(|t| !t.contains("${") || place(fields, &self.above, &field, &endings).is_some())
+            } else {
+                match shared_text(&names, CHANNEL) {
+                    Some(t) if !t.contains("${") => Some(t),
+                    Some(_) => {
+                        let field = self.free.fresh(CHANNEL);
+                        let text = shared_text(&names, &field);
+                        if place(fields, &self.above, &field, &endings).is_some() {
+                            self.channels.insert(endings.clone(), field);
+                            text
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                }
+            }
+        } else {
+            None
+        };
+        by_ending.or_else(|| {
+            // A use with nothing there gets a name of its own.
+            let values: Vec<(usize, String)> = uses.iter().zip(&written).map(|(&k, n)| (k, n.clone().unwrap_or_else(|| self.free.fresh(&unused(k))))).collect();
+            let name = match self.variables.get(&values) {
+                Some(name) => name.clone(),
+                None => {
+                    let name = self.free.variable();
+                    self.variables.insert(values.clone(), name.clone());
+                    name
+                }
+            };
+            place(fields, &self.above, &name, &values).map(|()| format!("${{{name}}}"))
+        })
+    }
 }
 
 /// The labels that join in KiCad what only harnesses join here.
@@ -153,13 +323,10 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
     if !has_harness(drawn) {
         return out;
     }
-    out.nets = split(design, ours);
-    let taken = taken(design, ours);
-    let free = |n: &str| if taken.contains(n) { format!("{n}_harness") } else { n.to_string() };
-    let (pins, above) = (pin_nets(ours), above(design));
-    let hz = (!out.nets.is_empty()).then(|| coppercraft_connect::harness::analyse(&design.project, hierarchical(&design.project)));
-    // The variable of each list of names, so entries with the same nets share one.
-    let mut variables: HashMap<Vec<(usize, String)>, String> = HashMap::new();
+    let split = split(design, ours);
+    let hz = (!split.is_empty()).then(|| coppercraft_connect::harness::analyse(&design.project, hierarchical(&design.project)));
+    let pins = pin_nets(ours);
+    let mut naming = Naming::new(design, ours, split);
     for (si, sheet) in drawn.sheets.iter().enumerate() {
         let uses: Vec<usize> = design.uses(si).collect();
         for item in &sheet.items {
@@ -173,21 +340,7 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
             for e in &c.entries {
                 let q = harness_entry_point(c, e);
                 let found: Vec<Option<&str>> = uses.iter().map(|&k| net_at(design, ours, &pins, k, q)).collect();
-                if !found.iter().flatten().any(|n| out.nets.contains(*n)) {
-                    continue;
-                }
-                let written: Vec<Option<String>> = found.iter().map(|n| n.map(free)).collect();
-                let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, design.instances[k].suffix.as_str()))).collect();
-                let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, design.instances[k].suffix.clone())).collect();
-                let by_ending = shared_text(&names).filter(|t| names.len() == uses.len() && (!t.contains("${") || place(&mut out.fields, &above, CHANNEL, &endings).is_some()));
-                let text = by_ending.or_else(|| {
-                    // A use with nothing there gets a name of its own.
-                    let values: Vec<(usize, String)> = uses.iter().zip(&written).map(|(&k, n)| (k, n.clone().unwrap_or_else(|| format!("unused-{si}-{}-{k}", e.name)))).collect();
-                    let next = format!("Net{}", variables.len() + 1);
-                    let name = variables.entry(values.clone()).or_insert(next).clone();
-                    place(&mut out.fields, &above, &name, &values).map(|()| format!("${{{name}}}"))
-                });
-                if let Some(text) = text {
+                if let Some(text) = naming.text(&uses, &found, &mut out.fields, |k| format!("unused-{si}-{}-{k}", e.name)) {
                     out.labels.entry(si).or_default().push((q, angle, text));
                 }
             }
@@ -202,26 +355,12 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
                 }
                 ours.items.get(&(k, item.id)).map(String::as_str)
             }).collect();
-            if !found.iter().flatten().any(|n| out.nets.contains(*n)) {
-                continue;
+            if let Some(text) = naming.text(&uses, &found, &mut out.fields, |k| format!("unused-{si}-{}-{k}", l.text)) {
+                out.labels.entry(si).or_default().push((l.at, as_drawn(l, false).angle, text));
             }
-            let written: Vec<Option<String>> = found.iter().map(|n| n.map(free)).collect();
-            let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, design.instances[k].suffix.as_str()))).collect();
-            let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, design.instances[k].suffix.clone())).collect();
-            let by_ending = shared_text(&names).filter(|t| names.len() == uses.len() && (!t.contains("${") || place(&mut out.fields, &above, CHANNEL, &endings).is_some()));
-            let text = by_ending.or_else(|| {
-                let values: Vec<(usize, String)> = uses.iter().zip(&written).map(|(&k, n)| (k, n.clone().unwrap_or_else(|| format!("unused-{si}-{}-{k}", l.text)))).collect();
-                let next = format!("Net{}", variables.len() + 1);
-                let name = variables.entry(values.clone()).or_insert(next).clone();
-                place(&mut out.fields, &above, &name, &values).map(|()| format!("${{{name}}}"))
-            });
-            let Some(text) = text else { continue };
-            if !text.contains("${") && text == escaped(&l.text) {
-                continue;
-            }
-            out.labels.entry(si).or_default().push((l.at, as_drawn(l, false).angle, text));
         }
     }
+    out.nets = naming.split;
     out
 }
 
