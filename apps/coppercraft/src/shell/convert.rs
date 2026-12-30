@@ -644,6 +644,22 @@ mod tests {
         frame(ctx, w, vec![]).1
     }
 
+    fn shell_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| shell.convert_window(ui.ctx()));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    fn shell_click(ctx: &egui::Context, shell: &mut Shell, text: &str) {
+        shell_frame(ctx, shell, vec![]);
+        let seen = shell_frame(ctx, shell, vec![]);
+        let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("missing {text:?} in {seen:?}")).1.center();
+        for events in fake::click(at) {
+            shell_frame(ctx, shell, events);
+        }
+    }
+
     #[test]
     fn the_file_lists_are_right_for_a_small_project() {
         let dir = temp("lists-kicad");
@@ -1034,6 +1050,54 @@ mod tests {
         }
         assert_eq!(got, Some(Act::Close));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn convert_reopens_after_cancel_and_finishes_without_touching_the_source() {
+        let root = temp("cancel-reopen");
+        let src = root.join("Demo");
+        std::fs::create_dir_all(&src).unwrap();
+        let files = ["Demo.PrjPcb", "Main.SchDoc", "Board.PcbDoc"];
+        for f in files {
+            std::fs::write(src.join(f), format!("original {f}")).unwrap();
+        }
+        let before: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(src.join(f)).unwrap()).collect();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: src.join("Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        shell.rebuild_docs();
+        shell.convert_open();
+        assert!(shell.convert.window.is_some(), "the window opened");
+        shell_click(&ctx, &mut shell, "Cancel");
+        assert!(shell.convert.window.is_none(), "Cancel closes the Convert window");
+        assert!(!shell.job_running(), "cancelling leaves no task running");
+        let new = root.join("Demo-coppercraft");
+        assert!(!new.exists(), "cancelling writes no new project");
+        assert!(shell.session.path.is_none(), "no CopperCraft project is open yet");
+        assert!(shell.offered(), "the project still offers to convert");
+        for (f, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(src.join(f)).unwrap(), old, "{f} is untouched after Cancel");
+        }
+        shell.convert_open();
+        let win = shell.convert.window.as_ref().expect("Convert reopens after Cancel");
+        assert_eq!(win.folder, new, "the reopened window starts from the default new folder");
+        assert!(win.can_convert(), "the new folder is still empty");
+        assert!(win.error.is_none(), "the reopened window has no stale error");
+        shell_click(&ctx, &mut shell, "Convert");
+        finish(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "the window closed: {:?}", shell.convert.window.as_ref().map(|w| w.error.clone()));
+        let expected = new.join("Demo.ccprj");
+        assert!(expected.is_file(), "the new project was written");
+        assert_eq!(shell.session.path.as_deref(), Some(expected.as_path()), "the new project is open");
+        assert!(!shell.session.dirty, "the converted project is saved");
+        assert!(!shell.offered(), "the converted project no longer offers to convert");
+        for (f, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(src.join(f)).unwrap(), old, "{f} is untouched after Convert");
+        }
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
