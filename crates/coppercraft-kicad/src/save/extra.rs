@@ -159,14 +159,24 @@ impl Extra {
 
     /// The bytes the file is to hold; None when there is to be no file.
     pub fn bytes(&self) -> Option<Vec<u8>> {
-        if self.verbatim || self.untouched() {
+        if self.verbatim {
+            return self.original.clone();
+        }
+        let bare_header = self.header_text().into_bytes();
+        // A file holding only the canonical header is empty, so it goes too; a header-only file
+        // with unknown keys or its own formatting is kept as it was.
+        let empty = self.entries.is_empty() && self.header.is_empty();
+        if self.untouched() {
+            if empty && self.original.as_deref() == Some(bare_header.as_slice()) {
+                return None;
+            }
             return self.original.clone();
         }
         if self.entries.is_empty() {
             // A file that had settings before and now has none is removed, unless it holds keys
             // this version does not know: then its header is kept rather than losing them.
             if self.original.is_some() && !self.header.is_empty() {
-                return Some(self.header_text().into_bytes());
+                return Some(bare_header);
             }
             return None;
         }
