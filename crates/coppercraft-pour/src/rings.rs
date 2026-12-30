@@ -34,7 +34,7 @@ fn gap(geo: &Geo, a: Point, b: Point) -> f64 {
     match geo {
         Geo::Cap(c, d, r) => (segment_distance(a, b, *c, *d) - r).max(0.0),
         Geo::Poly(rings) => {
-            if rings.iter().filter(|r| Polygon::new(r.to_vec()).contains(a)).count() == 1 {
+            if rings.iter().filter(|r| ring_contains(r, a)).count() == 1 {
                 return 0.0;
             }
             rings.iter().flat_map(|r| (0..r.len()).map(|i| segment_distance(a, b, r[i], r[(i + 1) % r.len()]))).fold(f64::MAX, f64::min)
@@ -51,6 +51,8 @@ fn around(geo: &Geo) -> Rect {
 struct Near<'a> {
     cu: &'a [Cu],
     copper: Vec<RectGrid>,
+    /// Holes of large fills, indexed by copper piece and hole bounds.
+    voids: HashMap<usize, RectGrid>,
     /// The pours' outlines and nets, the one that takes its area first at the front.
     pours: Vec<Vec<(Polygon, Option<NetId>)>>,
 }
@@ -58,8 +60,17 @@ struct Near<'a> {
 impl Near<'_> {
     fn of<'a>(board: &Board, layers: &Copper, cu: &'a [Cu]) -> Near<'a> {
         let mut copper: Vec<RectGrid> = layers.0.iter().map(|_| RectGrid::new(CELL)).collect();
+        let mut voids = HashMap::new();
         for (i, c) in cu.iter().enumerate().filter(|(_, c)| c.net.is_some() && !c.drilled && matches!(c.role, Role::Copper | Role::Pad | Role::Via)) {
             copper[c.layer].insert(i, around(&c.geo));
+            if matches!(layers.0[c.layer], Layer::Plane(_))
+                && let Geo::Poly(rings) = &c.geo
+                && rings.len() > 8
+                && c.item.is_some_and(|j| matches!(board.items[j].kind, Kind::Pour(_)))
+            {
+                let entries = rings.iter().skip(1).enumerate().map(|(j, h)| (j, h.iter().copied().collect()));
+                voids.insert(i, RectGrid::from_entries(CELL, entries.collect()));
+            }
         }
         let mut pours = vec![vec![]; layers.count()];
         let items: HashMap<Id, &Item> = board.items.iter().map(|it| (it.id, &**it)).collect();
@@ -68,7 +79,7 @@ impl Near<'_> {
                 pours[pos].push((Polygon::new(p.outline.clone()), p.net.or(it.net)));
             }
         }
-        Near { cu, copper, pours }
+        Near { cu, copper, voids, pours }
     }
 
     /// A plane has no pad flash of its own. A ring in an empty part of the plane
@@ -81,7 +92,10 @@ impl Near<'_> {
             }
             let Geo::Poly(rings) = &fill.geo else { return false };
             rings.split_first().is_some_and(|(outer, holes)| {
-                ring_contains(outer, c.at) && !holes.iter().any(|h| ring_contains(h, c.at))
+                ring_contains(outer, c.at) && !match self.voids.get(&i) {
+                    Some(grid) => grid.candidates_at(c.at).any(|j| ring_contains(&holes[j], c.at)),
+                    None => holes.iter().any(|h| ring_contains(h, c.at)),
+                }
             })
         })
     }
@@ -100,9 +114,12 @@ impl Near<'_> {
             if o.net != c.net || (o.item, o.footprint_item) == (c.item, c.footprint_item) {
                 return false;
             }
-            let far = gap(&o.geo, c.at, c.at);
             let poured = o.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_)));
-            far + SURE <= half && if poured { !lands } else { far + SURE > hole }
+            if poured && lands {
+                return false;
+            }
+            let far = gap(&o.geo, c.at, c.at);
+            far + SURE <= half && (poured || far + SURE > hole)
         })
     }
 }
@@ -152,7 +169,7 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             let far = gap(&c.geo, a, b);
             if c.net.is_some() && net == c.net {
                 match how {
-                    plane::Join::Direct => {}
+                    plane::Join::Direct => close |= matches!(layers.0[c.layer], Layer::Plane(_)) && far <= ROUGH,
                     plane::Join::Relief { .. } => close |= far <= ROUGH,
                     plane::Join::Clear(clearance) => close |= far <= ROUGH || far + ROUGH < clearance,
                 }

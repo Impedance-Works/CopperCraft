@@ -194,6 +194,26 @@ fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
 }
 
 #[test]
+fn direct_rings_stay_inside_the_fill_even_with_many_antipads() {
+    let mut b = board(true);
+    b.components.clear();
+    b.items = [
+        pour(200, "ground", Layer::Plane(1), GND, square(5.0, 1.0, 50.0, 38.0), None, Some(PourConnect::Direct)),
+        // The barrel is in the plane, but its ring crosses the left edge.
+        via(1, GND, 5.3, 5.0, TOP, BOTTOM),
+        via(2, GND, 15.0, 5.0, TOP, BOTTOM),
+    ].map(Into::into).to_vec();
+    for n in 0..12 {
+        b.items.push(via(10 + n, SIG, 8.0 + n as f64 * 3.0, 25.0, TOP, BOTTOM).into());
+    }
+    let (kept, warnings) = rings(b);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(kept[0], Some(vec!["In2.Cu".into()]));
+    assert_eq!(kept[1], Some(vec!["In1.Cu".into(), "In2.Cu".into()]));
+    assert!(kept[2..].iter().all(|k| k == &kept[0]));
+}
+
+#[test]
 fn an_empty_plane_gains_no_pad_or_via_flashes() {
     let mut b = board(true);
     b.items.retain(|it| !matches!(&it.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))));
