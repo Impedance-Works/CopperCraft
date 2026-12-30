@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 mod edit;
 mod output;
 mod part;
+mod passed_on;
 mod pcb;
 mod pcb_place;
 mod pcb_tools;
@@ -14,6 +15,7 @@ mod sch;
 mod sch_place;
 
 /// One parameter a command takes.
+#[derive(Clone, Copy)]
 pub struct Param {
     pub name: &'static str,
     pub kind: Kind,
@@ -114,7 +116,8 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("italic", Kind::Yes, false, "Italic TrueType text; default false."),
             p("justify", Kind::Choice(&["bottom_left", "bottom_centre", "bottom_right", "middle_left", "middle_centre", "middle_right", "top_left", "top_centre", "top_right"]), false, "Which point of the text sits on at; default \"bottom_left\"."),
         ] }),
-        _ => edit::stated(id)
+        _ => passed_on::stated_here(id)
+            .or_else(|| edit::stated(id))
             .or_else(|| output::stated(id))
             .or_else(|| part::stated(id))
             .or_else(|| pcb::stated(id))
@@ -180,7 +183,54 @@ mod tests {
         ("pcb.place.dimension.datum_dimension", "origin"),
         ("pcb.place.dimension.ordinate_dimension", "base"),
         ("pcb.place.dimension.ordinate_dimension", "datum"),
+        // Read and not used, as the types these commands share with others have them.
+        ("edit.select.lasso_select", "a"),
+        ("edit.select.lasso_select", "b"),
+        ("edit.select.lasso_select", "at"),
+        ("edit.select.lasso_select", "item"),
+        ("edit.select.lasso_select", "layer"),
+        ("edit.select.lasso_select", "scope"),
+        ("edit.select.lasso_select", "designators"),
+        ("edit.select.lasso_select", "tolerance"),
+        ("edit.move.bring_to_front_of", "item"),
+        ("edit.move.bring_to_front_of", "board"),
+        ("edit.move.send_to_back_of", "item"),
+        ("edit.move.send_to_back_of", "board"),
+        ("part.supplier.create", "library"),
+        ("part.supplier.create", "file"),
+        ("part.supplier.create", "replace"),
     ];
+
+    /// Names a command reads for itself, or in the type of another command it hands them to: each with
+    /// the params that take it there.
+    fn elsewhere() -> Vec<(&'static str, &'static str, Value)> {
+        let to = |id, names: &[&'static str], with: Value| names.iter().map(move |n| (id, *n, with.clone())).collect::<Vec<_>>();
+        [
+            to("reports.export_xlsx", &["path"], json!({})),
+            to("export.pdf.bom", &["path"], json!({})),
+            to("reports.export_csv", &["path", "report"], json!({})),
+            to("reports.export_csv", &["units", "absolute"], json!({"report": "pick_place"})),
+            to("part.pads.set", &["part", "pads"], json!({})),
+            to("edit.select.lasso_select", &["sheet"], json!({"sheet": 0})),
+            to("edit.move.bring_to_front_of", &["items", "of"], json!({})),
+            to("edit.move.send_to_back_of", &["items", "of"], json!({})),
+            to("part.supplier.create", &["package", "category", "lcsc", "out"], json!({})),
+        ]
+        .concat()
+    }
+
+    /// A session in which every example gets as far as reading its options, and the params to try.
+    fn ready() -> (Session, fn(&str, Value) -> Value) {
+        let mut s = crate::session();
+        s.run("part.new", json!({"id": "RES-0603-WIDE"})).unwrap();
+        (s, |id, mut given| {
+            // The example's part is already in the starter library.
+            if id == "part.supplier.create" {
+                given["id"] = json!("NOT-YET-THERE");
+            }
+            given
+        })
+    }
 
     /// What `id` answers to `given` with an option it cannot have, and the names its type reads.
     fn asked(s: &mut Session, id: &str, mut given: Value) -> (String, Vec<&'static str>) {
@@ -196,8 +246,9 @@ mod tests {
     /// The names in a list are those the command's own type reads, no more and no fewer.
     #[test]
     fn a_list_names_what_the_command_reads() {
-        let (mut s, mut wrong) = (crate::session(), vec![]);
+        let ((mut s, fix), mut wrong, elsewhere) = (ready(), vec![], elsewhere());
         for (id, example, list) in listed(&s) {
+            let example = fix(id, example);
             let (said, mut read) = asked(&mut s, id, example.clone());
             if !said.contains("no_such_option") {
                 wrong.push(format!("{id} takes an option it does not know: {said}"));
@@ -207,7 +258,20 @@ mod tests {
             names.sort_unstable();
             read.sort_unstable();
             if !read.is_empty() {
+                for (_, name, with) in elsewhere.iter().filter(|e| e.0 == id) {
+                    let mut given = example.clone();
+                    given.as_object_mut().unwrap().extend(with.as_object().unwrap().clone());
+                    given[*name] = given.get(*name).cloned().unwrap_or(json!([[[{}]]]));
+                    let (said, more) = asked(&mut s, id, given);
+                    if said.contains(&format!("no option \"{name}\"")) {
+                        wrong.push(format!("{id} does not read {name}: {said}"));
+                    }
+                    read.extend(more);
+                    read.push(name);
+                }
                 read.retain(|name| !SPELLINGS.contains(&(id, *name)));
+                read.sort_unstable();
+                read.dedup();
                 if names != read {
                     wrong.push(format!("{id} lists {names:?} and reads {read:?}"));
                 }
@@ -229,10 +293,10 @@ mod tests {
     /// A required one is refused by the command when it is left out, and no other is asked for.
     #[test]
     fn a_list_says_which_are_required() {
-        let (mut s, mut wrong) = (crate::session(), vec![]);
+        let ((mut s, fix), mut wrong) = (ready(), vec![]);
         for (id, example, list) in listed(&s) {
             for p in list {
-                let mut given = example.clone();
+                let mut given = fix(id, example.clone());
                 given.as_object_mut().unwrap().remove(p.name);
                 let (said, _) = asked(&mut s, id, given);
                 if said.contains(&format!("missing field `{}`", p.name)) != p.required {
@@ -282,6 +346,6 @@ mod tests {
     fn commands_without_a_list() {
         let s = crate::session();
         let without = s.commands().iter().filter(|c| stated(c.id).is_none()).count();
-        assert_eq!(without, 8, "state the parameters of new commands in params.rs; this number may only go down");
+        assert_eq!(without, 0, "state the parameters of new commands in params.rs");
     }
 }
