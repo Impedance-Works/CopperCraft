@@ -19,12 +19,62 @@ title = "Save back into your KiCad files"
 [[release.item]]
 title = "Save into your KiCad files"
 topic = "Boards you have or import"
-about = "File > Save on a project opened from KiCad files asks the first time where the design goes. Choose to save only what you changed into the KiCad files after a backup, or to make a CopperCraft project in Convert. Press Continue to go ahead. Nothing is written before that. The question is asked once for each project while it is open. Opening it again asks again. Cancel or Esc writes nothing. The project stays unsaved and the next Save asks again. A refused save leaves the original files unchanged and keeps your unsaved work. If the first Save is refused, the next Save asks again. A backup may have been made before the refusal and may remain. Save As and exports do not answer the question. Save As writes a CopperCraft project where you pick and leaves the KiCad files alone. Export > KiCad Project lists its folder and files. It copies to a new folder or overwrites the KiCad files' own folder without a backup."
+about = "Open a KiCad 10 project, edit it here and press Save. Only what you changed is written into your KiCad files, after a backup, so you can keep using them in KiCad. The first Save asks whether you want that or a CopperCraft project."
+
+[[release.item]]
+title = "Convert an imported project"
+topic = "Boards you have or import"
+about = "Projects opened from KiCad or Altium now offer Convert in the Projects panel. It makes a CopperCraft project in a new folder, shows which files it writes, and leaves the originals alone."
+
+[[release.item]]
+title = "Better export to KiCad"
+topic = "Boards you have or import"
+about = "Export > KiCad Project lists the files before it writes them. Buses, harnesses, repeated sheets, net names, keepouts, internal planes and slotted pads now come out in KiCad as they are here."
 
 [[release.item]]
 title = "COMMENTS field in KiCad exports"
 topic = "Boards you have or import"
 about = "A project parameter named Comments is now written to KiCad exports as the text variable COMMENTS, so a drawing sheet that uses it shows the value. Thanks to sarthakshetty94 for this."
+
+[[release.item]]
+title = "Length tuning you can change later"
+topic = "While you design"
+about = "Bumps added to match a length are now one pattern. Click it to change its shape, size or target length in Properties, drag it, delete it, or turn it into plain tracks. Auto size works out how big the bumps must be."
+
+[[release.item]]
+title = "Tuning around corners"
+topic = "While you design"
+about = "A tuning pattern can run across a bend in the track, on one side or both, with rounded, mitered or square corners."
+
+[[release.item]]
+title = "Tuning suggestions"
+topic = "While you design"
+about = "The tuning tool shows which nets are too short for their rule and where the bumps would fit. Apply one, or press Fix All."
+
+[[release.item]]
+title = "Differential pairs route as one"
+topic = "While you design"
+about = "Route both tracks of a pair together, change layers with a pair of vias, and let the tool find its own way. Other tracks and pairs move aside while you draw."
+
+[[release.item]]
+title = "Clearer checks on pairs"
+topic = "Board and fabrication"
+about = "The design rule check says how far apart a pair runs, where, and where its tracks are too thin."
+
+[[release.item]]
+title = "Altium tuning patterns"
+topic = "Altium in and out"
+about = "Length tuning in Altium boards opens as patterns you can edit, and is written back as patterns."
+
+[[release.item]]
+title = "Raspberry Pi Compute Module 5"
+topic = "Parts"
+about = "The library has the Compute Module 5 connectors, for making your own carrier board."
+
+[[release.item]]
+title = "Teardrops go with their track"
+topic = "While you design"
+about = "Deleting a track also deletes its teardrops, and renaming a pad keeps its net."
 
 [[release]]
 version = "0.2.3"
