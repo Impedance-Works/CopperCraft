@@ -210,16 +210,20 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
         Ok(json!({"exploded": out}))
     });
 
-/// Grow the selection to whole unions: selecting one member selects them all.
+/// The selections that select together with `sel`: its union or length tuning pattern, or just
+/// `sel` itself when it is in neither.
+pub(crate) fn group_of(s: &Session, sel: Sel) -> Vec<Sel> {
+    let Sel::Board { board, id } = sel else { return vec![sel] };
+    let Some(b) = s.project.boards.get(board) else { return vec![sel] };
+    let mut out = vec![sel];
+    out.extend(b.select_group(Id(id)).into_iter().map(|m| Sel::Board { board, id: m.0 }));
+    out
+}
+
+/// Grow the selection to whole unions and length tuning patterns: selecting one member selects
+/// them all.
 pub(crate) fn expand_unions(s: &mut Session) {
-    let mut add = vec![];
-    for x in &s.selection {
-        let Sel::Board { board, id } = *x else { continue };
-        let Some(b) = s.project.boards.get(board) else { continue };
-        for u in b.unions.iter().filter(|u| u.members.iter().any(|m| m.0 == id)) {
-            add.extend(u.members.iter().map(|m| Sel::Board { board, id: m.0 }));
-        }
-    }
+    let add: Vec<Sel> = s.selection.iter().flat_map(|x| group_of(s, *x)).collect();
     for x in add {
         if !s.selection.contains(&x) {
             s.selection.push(x);
