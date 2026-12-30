@@ -16,7 +16,6 @@ mod shape;
 
 pub use bend::{RunTuned, tune_run};
 pub use fit::{tune_fitted, tune_fitted_with};
-pub use intra::{IntraSuggestion, suggest_intra};
 pub use runs::{NoRoom, RouteDirection, Run, RunSelector, select_run, select_run_directed};
 pub use shape::{Corners, Path, Piece};
 

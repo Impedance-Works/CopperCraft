@@ -301,7 +301,7 @@ fn new_faults(before: &[Fault], after: &[Fault]) -> Vec<Fault> {
 #[test]
 fn new_faults_finds_a_new_clearance_fault_when_the_total_is_the_same() {
     use coppercraft_model::tuning::{Lane, Tuning};
-    let track = |id: u64, net: usize, x0: i64, x1: i64, y: i64| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(x0, y), b: pt(x1, y), width: 200_000 } };
+    let track = |id: u64, net: u32, x0: i64, x1: i64, y: i64| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(x0, y), b: pt(x1, y), width: 200_000 } };
     let board = |lane: Item, neighbour: Item| -> (Board, Tuning) {
         let mut b = Board { nets: vec![Net { name: "A".into() }, Net { name: "B".into() }, Net { name: "C".into() }], ..Default::default() };
         let id = lane.id;
