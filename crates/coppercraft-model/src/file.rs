@@ -134,6 +134,16 @@ pub const LOGO_FILE: &str = "logo.png";
 /// Where pictures placed on sheets are saved, next to the `.ccprj`.
 pub const IMAGE_DIR: &str = "images";
 
+/// The path of a 3D model's file from the `.ccprj`, as a save writes it.
+pub fn model_path(model: &Model) -> String {
+    format!("models/{}.step", model.sha256())
+}
+
+/// The path of a picture's file from the `.ccprj`, as a save writes it.
+pub fn image_path(hash: &str) -> String {
+    format!("{IMAGE_DIR}/{hash}.png")
+}
+
 pub(crate) fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -598,7 +608,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
         head.line("board", &r)?;
     }
     for m in &project.models {
-        let path = format!("models/{}.step", m.sha256());
+        let path = model_path(m);
         head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone(), kicad: m.kicad.clone() })?;
         if m.missing() {
             missing.insert(path);
@@ -624,7 +634,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     let used: std::collections::BTreeSet<&str> = project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
     for (hash, png) in project.images.iter() {
         if used.contains(hash.as_str()) {
-            files.insert(format!("{IMAGE_DIR}/{hash}.png"), png.clone());
+            files.insert(image_path(hash), png.clone());
         }
     }
     for l in keeps.images_with(files.keys().filter(|f| f.starts_with("images/") && f.ends_with(".png")).chain(lost.keys().filter(|f| *f != LOGO_FILE)).cloned()) {
