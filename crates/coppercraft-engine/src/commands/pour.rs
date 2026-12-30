@@ -806,6 +806,27 @@ mod tests {
         assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty(), "{why}");
     }
 
+    /// The window counts the out-of-date pours itself, so its edits do not work them out for
+    /// their replies. A command about pours still says them, and so does a script anywhere.
+    #[test]
+    fn only_an_edit_whose_owner_watches_the_pours_leaves_them_unnamed() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "net": "GND", "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let pour = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": 0, "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]})).unwrap()["id"].clone();
+        s.refill_pours = false;
+        for (watches, named) in [(false, json!([pour])), (true, json!([]))] {
+            s.watches_pours = watches;
+            let r = s.run("pcb.place.via", json!({"board": 0, "net": "VCC", "at": ["20mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+            assert_eq!(r["stale_pours"], named, "watches {watches}");
+            assert_eq!(coppercraft_pour::stale(&s.project.boards[0]).len(), 1);
+            assert_eq!(s.run("pcb.pour.set", json!({"board": 0, "id": pour, "order": 1})).unwrap()["stale_pours"], json!([pour]), "a command about pours");
+            s.undo();
+            s.undo();
+        }
+    }
+
     /// A plane follows a split that is added, moved, reshaped or deleted, in the app as in a
     /// script, where the split was and where it is; the splits it does not reach are not filled
     /// again (#839).

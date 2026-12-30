@@ -220,6 +220,10 @@ pub struct Session {
     /// a board it can export. The app turns this off: there a fill changes only when the user
     /// repours, and those commands list what they put out of date in `stale_pours`.
     pub refill_pours: bool,
+    /// The owner counts the out-of-date pours itself, in the background (the app's status bar), so
+    /// where fills wait for the user an edit of the copper does not stop to work them out for its
+    /// reply: its `stale_pours` is empty. Off but for the app's own edits, never for an agent's.
+    pub watches_pours: bool,
     /// Folders searched for device sheets besides `Device Sheets` beside the project (Altium's
     /// Device Sheets preference; `preferences.device_sheets` sets it, the app from its preferences).
     pub device_sheet_folders: Vec<std::path::PathBuf>,
@@ -298,7 +302,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -635,6 +639,11 @@ impl Session {
 
     pub fn commands(&self) -> &[&'static Command] {
         &self.registry
+    }
+
+    /// Whether an edit's reply is to name the pours it leaves out of date ([`Self::watches_pours`]).
+    pub fn lists_stale_pours(&self) -> bool {
+        self.refill_pours || !self.watches_pours
     }
 
     pub fn command(&self, id: &str) -> Option<&'static Command> {

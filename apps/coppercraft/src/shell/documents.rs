@@ -69,7 +69,7 @@ impl Shell {
         self.pn.fpm = None;
         self.pn.forget_tree();
         self.bom = Default::default();
-        self.session.refill_pours = false;
+        (self.session.refill_pours, self.session.watches_pours) = (false, true);
         self.session.device_sheet_folders = prefs::device_sheet_folders();
         self.session.altium_originals = originals();
         self.session.find_originals();

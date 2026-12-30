@@ -1,5 +1,5 @@
-//! The selection as Properties shows it: worked out once, kept until the selection, the design or
-//! the units change, and the commands its fields run.
+//! The selection as Properties shows it: worked out once, kept until the selection, the design,
+//! the units or the layer names change, and the commands its fields run.
 
 use super::super::panels::{arrays, dimprops, trust_badge};
 use super::super::blocked_pours::Warning;
@@ -70,6 +70,8 @@ pub(super) struct Key {
     mm: bool,
     active: usize,
     selection: Vec<Sel>,
+    /// The layer bar, whose names the rows use: a board still being opened has not filled it yet.
+    layers: Vec<(coppercraft_model::pcb::Layer, &'static str)>,
 }
 
 #[derive(Default)]
@@ -137,12 +139,13 @@ impl Shell {
     /// The view of the selection, worked out again only when it could have changed.
     fn view(&mut self) -> Option<Box<View>> {
         let (edits, project, mm, active) = (self.session.edits, self.session.project_replacement(), self.units_mm, self.active);
+        let layers: Vec<_> = self.layers.iter().map(|l| (l.id, l.name)).collect();
         let old = self.pn.props.take();
-        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection;
+        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers;
         if old.as_ref().is_some_and(|v| v.key.as_ref().is_some_and(same)) {
             return old;
         }
-        let key = Key { edits, project, mm, active, selection: self.session.selection.clone() };
+        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers };
         let mut v = match *key.selection.first()? {
             Sel::Sheet { .. } => self.sheet_view(&key.selection)?,
             s => self.board_view(s.board()?, &key.selection)?,

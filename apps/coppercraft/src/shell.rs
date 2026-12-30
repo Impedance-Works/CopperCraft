@@ -335,7 +335,7 @@ fn default_layers() -> Vec<Layer> {
 
 /// Make the layer tabs `tabs`, keeping each layer's visibility and the current layer when it
 /// is still there. Names are interned: a session sees a few dozen at most.
-fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Layer, String)>, copper: usize) {
+fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Layer, String)>, copper: usize) -> bool {
     static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let mut intern = |s: String| match names.iter().find(|n| **n == s) {
@@ -351,10 +351,12 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
         .into_iter()
         .map(|(id, name)| Layer { name: intern(name), id, color: view::layer_color(id, copper), visible: layers.iter().find(|l| l.id == id).is_none_or(|l| l.visible) })
         .collect();
-    if new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color))) {
+    let changed = new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color)));
+    if changed {
         *active = new.iter().position(|l| Some(l.id) == current).unwrap_or(0);
         *layers = new;
     }
+    changed
 }
 
 /// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
@@ -561,7 +563,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s.altium_originals = originals(); s },
+            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.watches_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s.altium_originals = originals(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),

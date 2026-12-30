@@ -506,3 +506,18 @@ fn polygon_pours_have_their_actions_in_properties_and_shelve_shelves_them() {
     assert!(board.items.iter().all(|i| i.id.0 != POUR), "the pour left the board");
     assert!(board.shelved.iter().any(|i| i.id.0 == POUR), "the pour is on the shelf");
 }
+
+#[test]
+fn a_layer_is_named_once_the_boards_layers_are_read() {
+    let mut s = shell(DocKind::Pcb);
+    s.session.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Signal 2", "GND", "Bottom Layer"]})).unwrap();
+    let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(3), a: pt(MM, MM), b: pt(9 * MM, MM), width: 200_000 };
+    s.session.project.boards[0].items.push(pcb::Item { id: Id(TRACK[0]), origin: None, net: None, kind }.into());
+    // Selected while the board is still being opened, so the layer bar has not read its stack yet.
+    pick(&mut s, &TRACK[..1]);
+    words(&mut s);
+    let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+    crate::shell::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+    let shown = words(&mut s);
+    assert!(has(&shown, "Bottom Layer") && !has(&shown, "Copper(3)"), "{shown:?}");
+}

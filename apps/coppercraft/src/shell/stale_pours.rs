@@ -156,4 +156,56 @@ mod tests {
         let left: Vec<u64> = coppercraft_pour::stale(&s.session.project.boards[0]).iter().map(|i| i.0).collect();
         assert_eq!(left, old.iter().map(|i| i.0).filter(|i| *i != bottom).collect::<Vec<_>>());
     }
+
+    fn count(ctx: &egui::Context, s: &mut Shell) -> Option<String> {
+        bar(ctx, s, vec![]).into_iter().map(|t| t.0).find(|t| t.starts_with("Pours"))
+    }
+
+    fn via(x: &str) -> serde_json::Value {
+        json!({"board": 0, "at": [x, "20mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"})
+    }
+
+    #[test]
+    fn the_windows_edit_leaves_the_check_to_the_status_bar_and_an_agent_is_still_told() {
+        let ctx = egui::Context::default();
+        let (mut s, _) = board(&ctx);
+        s.jobs.wait_not_at_all();
+        let pour = s.session.project.boards[0].items.iter().find(|i| matches!(i.kind, pcb::Kind::Pour(_))).unwrap().id.0;
+        let route = |from: &str, to: &str| json!({"board": 0, "from": [from, "20mm"], "to_points": [[to, "20mm"]]});
+
+        assert_eq!(s.engine("pcb.place.via", via("30mm")).unwrap()["stale_pours"], json!([]));
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"), "after a via");
+        s.dispatch("edit.undo");
+        assert_eq!(count(&ctx, &mut s), None, "after an undo");
+        s.dispatch("edit.redo");
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"), "after a redo");
+        s.dispatch("edit.undo");
+        assert_eq!(s.engine("pcb.route.interactive", route("20mm", "25mm")).unwrap()["stale_pours"], json!([]));
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 1"), "after a route");
+        s.dispatch("edit.undo");
+
+        let mut ask = |method: &str, p: serde_json::Value| s.control_request(method, &p, false).unwrap();
+        let said = ask("command.run", json!({"id": "pcb.place.via", "params": via("30mm")}));
+        assert_eq!(said["stale_pours"], json!([pour]));
+        ask("command.run", json!({"id": "edit.undo"}));
+        let said = ask("command.script", json!({"steps": [{"command": "pcb.route.interactive", "params": route("20mm", "25mm")}]}));
+        assert_eq!(said["results"][0]["stale_pours"], json!([pour]));
+        assert!(s.session.watches_pours, "the window's own edits still skip it");
+    }
+
+    #[test]
+    fn the_count_is_right_after_two_quick_edits() {
+        let ctx = egui::Context::default();
+        let (mut s, _) = board(&ctx);
+        s.session.run("pcb.pour.add", json!({"board": 0, "layer": 1, "net": "GND", "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]})).unwrap();
+        s.jobs.wait_not_at_all();
+        assert_eq!(count(&ctx, &mut s), None);
+        let line = |layer: u8, y: &str| json!({"board": 0, "layer": layer, "points": [["5mm", y], ["15mm", y]], "width": "0.25mm", "net": "VCC"});
+        s.engine("pcb.place.line", line(0, "20mm")).unwrap();
+        // One frame, which starts counting the board with only the first edit.
+        ctx.run_ui(Default::default(), |ui| s.status_bar(ui)).textures_delta.clear();
+        assert!(s.stale_pours.job.is_some());
+        s.engine("pcb.place.line", line(1, "25mm")).unwrap();
+        assert_eq!(count(&ctx, &mut s).as_deref(), Some("Pours out of date: 2"));
+    }
 }

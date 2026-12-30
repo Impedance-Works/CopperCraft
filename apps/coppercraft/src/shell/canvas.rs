@@ -145,7 +145,10 @@ impl Shell {
                         }
                         if ready == Some(true) {
                             let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
-                            sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                            if sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count()) {
+                                // Panels already drawn this frame named the layers as they were.
+                                ui.ctx().request_repaint();
+                            }
                             recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
                             self.layer_views.open(&mut self.layers, left, board);
                         }

@@ -202,6 +202,15 @@ impl Shell {
         });
     }
 
+    /// Run an agent's commands on the window's session, answering as they do without a window:
+    /// an agent has no status bar, so their replies name the pours left out of date.
+    fn for_agent<T>(&mut self, run: impl FnOnce(&mut Session) -> T) -> T {
+        let watched = std::mem::replace(&mut self.session.watches_pours, false);
+        let out = run(&mut self.session);
+        self.session.watches_pours = watched;
+        out
+    }
+
     /// Carry out one request. `turn`: it is part of the Agents panel's current request.
     pub(super) fn control_request(&mut self, method: &str, p: &Value, turn: bool) -> Result<Value, String> {
         match method {
@@ -213,10 +222,12 @@ impl Shell {
                 // An agent's check puts the same marks in the Projects panel.
                 let board = (id == "pcb.drc").then(|| params["board"].as_u64().unwrap_or(0) as usize);
                 let check = (board.is_some() || id == "sch.erc").then(|| super::panels::Seen::of(&self.session));
-                let r = guard_unsaved(&self.session, id, &mut params).and_then(|had| {
-                    let r = if turn { self.session.in_turn(|s| s.run(id, params)) } else { self.session.run(id, params) };
-                    autosave_again(&self.session, had);
-                    r
+                let r = self.for_agent(|session| {
+                    guard_unsaved(session, id, &mut params).and_then(|had| {
+                        let r = if turn { session.in_turn(|s| s.run(id, params)) } else { session.run(id, params) };
+                        autosave_again(session, had);
+                        r
+                    })
                 });
                 self.refresh_project_references(previous_generation, previous_replacement);
                 self.libraries_changed(id);
@@ -242,7 +253,7 @@ impl Shell {
                     had |= guard_unsaved(s, id, params)?;
                     Ok(())
                 };
-                let r = if turn { self.session.in_turn(|s| s.run_script_checked(&p["steps"], check)) } else { self.session.run_script_checked(&p["steps"], check) };
+                let r = self.for_agent(|session| if turn { session.in_turn(|s| s.run_script_checked(&p["steps"], check)) } else { session.run_script_checked(&p["steps"], check) });
                 autosave_again(&self.session, had);
                 // A failing script can still have replaced the project in an earlier step.
                 self.refresh_project_references(previous_generation, previous_replacement);

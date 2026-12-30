@@ -100,7 +100,7 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
     let net = r.net();
     let ch = r.commit();
     let ids: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
-    let refill = s.refill_pours;
+    let (refill, listed) = (s.refill_pours, s.lists_stale_pours());
     let b = board_mut(s, board)?;
     let was = b.clone();
     let new = ch.apply(b, &mut ids.into_iter());
@@ -108,7 +108,7 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
     let own: Vec<Id> = b.items.iter().filter(|i| i.net == net && new.contains(&i.id)).map(|i| i.id).collect();
     let old = if replace { super::routeclean::auto::replaced(s, board, &own)? } else { Default::default() };
     let b = board_mut(s, board)?;
-    let pours = repour_crossed(b, &was, refill)?;
+    let pours = repour_crossed(b, &was, refill, listed)?;
     let net = net.and_then(|n| b.net_name(n));
     Ok(json!({
         "replaced": old.ids,
@@ -126,17 +126,21 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
 /// Put a tuned net's meanders on the board and repour what they cross; the result for one net.
 fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> Result<Value> {
     let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
-    let refill = s.refill_pours;
+    let (refill, listed) = (s.refill_pours, s.lists_stale_pours());
     let b = board_mut(s, board)?;
     let was = b.clone();
     let new = t.apply(b, &mut ids.into_iter());
-    let pours = repour_crossed(b, &was, refill)?;
+    let pours = repour_crossed(b, &was, refill, listed)?;
     Ok(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
 /// The out-of-date pours that what was done since `was` changed the surroundings of, repoured when
 /// `refill` says so, else named in `stale`. One out of date for its own reasons is in neither list.
-fn repour_crossed(b: &mut pcb::Board, was: &pcb::Board, refill: bool) -> Result<super::pour::Touched> {
+/// Nothing is worked out when no reply is to name them (`listed`, [`Session::lists_stale_pours`]).
+fn repour_crossed(b: &mut pcb::Board, was: &pcb::Board, refill: bool, listed: bool) -> Result<super::pour::Touched> {
+    if !listed {
+        return Ok(Default::default());
+    }
     let new = coppercraft_pour::stale_since(b, was);
     let mut ids = coppercraft_pour::pour_ids(b);
     ids.retain(|id| new.contains(id));
@@ -475,7 +479,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         if fanned.is_empty() {
             return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, skipped.iter().map(|x| format!("{} ({})", x["pad"].as_str().unwrap_or(""), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))));
         }
-        let pours = repour_crossed(&mut work, &was, s.refill_pours)?;
+        let pours = repour_crossed(&mut work, &was, s.refill_pours, s.lists_stale_pours())?;
         *board_mut(s, a.board)? = work;
         Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
@@ -561,10 +565,10 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
                 ties.extend(t.ties.iter().map(|x| json!({"pad": x.pad, "at": [x.at.x, x.at.y], "net": name(x.net), "length": x.length, "vias": x.vias.len()})));
             }
         }
-        let refill = s.refill_pours;
+        let (refill, listed) = (s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         *b = work;
-        let pours = repour_crossed(b, &was, refill)?;
+        let pours = repour_crossed(b, &was, refill, listed)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
         let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();
