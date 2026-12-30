@@ -82,20 +82,20 @@ fn open(was: &Board, now: &Board, pair: &Pair, way: &Way, changed: &HashSet<Id>)
 pub fn check_pair(was: &Board, now: &Board, pair: &Pair, out: &PairProposal, new: &[Id]) -> Checked {
     let moved = out.pos.moved.iter().flat_map(|m| m.ids());
     let way = Way { from: (out.starts, out.start_layer), to: (out.ends, out.layer), finished: out.finished };
-    check(was, now, pair, &way, new.iter().copied().chain(moved).collect())
+    check(was, now, pair, &way, &new.iter().copied().chain(moved).collect())
 }
 
 /// The same for a pair that found its way from pad to pad by itself, with all that was laid for it.
 pub fn check_route(was: &Board, now: &Board, r: &PairRoute, new: &[Id]) -> Checked {
     let ends = |f: fn(&[Point]) -> Option<&Point>| ([&r.pos, &r.neg].map(|p| f(p).copied().unwrap_or_default()), r.layer);
-    check(was, now, &r.pair, &Way { from: ends(<[Point]>::first), to: ends(<[Point]>::last), finished: true }, new.iter().copied().collect())
+    check(was, now, &r.pair, &Way { from: ends(<[Point]>::first), to: ends(<[Point]>::last), finished: true }, &new.iter().copied().collect())
 }
 
-fn check(was: &Board, now: &Board, pair: &Pair, way: &Way, changed: HashSet<Id>) -> Checked {
+fn check(was: &Board, now: &Board, pair: &Pair, way: &Way, changed: &HashSet<Id>) -> Checked {
     if changed.is_empty() {
         return Checked::default();
     }
-    let (faults, sizes): (Vec<_>, Vec<_>) = found(was, now, &changed).into_iter().partition(|v| wrong(v.kind) == Some(true));
+    let (faults, sizes): (Vec<_>, Vec<_>) = found(was, now, changed).into_iter().partition(|v| wrong(v.kind) == Some(true));
     // One line for each kind: a wide track is off its rule in every piece.
     let mut kinds: Vec<(Kind, String, usize)> = vec![];
     for v in sizes {
@@ -105,5 +105,5 @@ fn check(was: &Board, now: &Board, pair: &Pair, way: &Way, changed: HashSet<Id>)
         }
     }
     let sizes = kinds.into_iter().map(|(_, m, more)| if more > 0 { format!("{m}, and {more} more like it") } else { m }).collect();
-    Checked { faults, open: open(was, now, pair, way, &changed), sizes }
+    Checked { faults, open: open(was, now, pair, way, changed), sizes }
 }

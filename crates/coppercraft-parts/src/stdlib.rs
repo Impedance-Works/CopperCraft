@@ -35,8 +35,8 @@ pub struct Family {
 
 // ---- helpers
 
-fn ipc_fp(kind: &str, dims: Value) -> (Footprint, Value) {
-    ipc::generate(kind, &dims).unwrap_or_else(|e| panic!("standard library: {kind} {dims}: {e}"))
+fn ipc_fp(kind: &str, dims: &Value) -> (Footprint, Value) {
+    ipc::generate(kind, dims).unwrap_or_else(|e| panic!("standard library: {kind} {dims}: {e}"))
 }
 
 /// A part with its parameters (`Value` first when given) and the record of how its footprint was made.
@@ -61,7 +61,7 @@ fn with_mpn(mut p: Part, mpn: &str, manufacturer: &str) -> Part {
 
 /// The record for a footprint from one of the parametric generators. `note` says where its
 /// numbers came from.
-fn generator(name: &str, params: Value, note: &str) -> Value {
+fn generator(name: &str, params: &Value, note: &str) -> Value {
     json!({"generator": name, "params": params, "note": note})
 }
 
@@ -90,7 +90,7 @@ fn chips(sizes: &[&str]) -> impl Iterator<Item = (&'static str, &'static str, &'
 }
 
 fn chip_fp(size: &str) -> (Footprint, Value) {
-    ipc_fp("chip", json!({"size": size}))
+    ipc_fp("chip", &json!({"size": size}))
 }
 
 // ---- passives
@@ -256,7 +256,7 @@ pub fn headers() -> Vec<Part> {
     for pitch in ["2.54", "1.27"] {
         for rows in [1, 2] {
             for cols in 1..=40 {
-                let fp = ipc_fp("header", json!({"pitch": pitch.parse::<f64>().unwrap(), "rows": rows, "cols": cols}));
+                let fp = ipc_fp("header", &json!({"pitch": pitch.parse::<f64>().unwrap_or_default(), "rows": rows, "cols": cols}));
                 let p = make(&format!("HDR-{rows}x{cols:02}-{pitch}"), "J", &format!("Pin header, {rows} x {cols}, {pitch} mm pitch, vertical, through hole"), &[("Package", &format!("{rows}x{cols:02} {pitch} mm"))], generate::pin_header(rows, cols).symbol, fp);
                 v.push(match mpn::mpn_for(&format!("HDR-{rows}x{cols:02}-{pitch}"), "").filter(|_| pitch == "2.54") {
                     Some((m, n)) => with_mpn(p, &n, m),
@@ -301,7 +301,7 @@ pub fn usb() -> Vec<Part> {
 /// A 24 MHz crystal in the 3.2 x 2.5 mm four-pad package (1 and 3 the crystal, 2 and 4 the lid).
 pub fn crystals() -> Vec<Part> {
     let mut p = generate::crystal_3225();
-    p.footprint_source = Some(generator("crystal_3225", json!({}), "source not recorded, unverified; pads match KiCad's Crystal_SMD_3225-4Pin_3.2x2.5mm footprint"));
+    p.footprint_source = Some(generator("crystal_3225", &json!({}), "source not recorded, unverified; pads match KiCad's Crystal_SMD_3225-4Pin_3.2x2.5mm footprint"));
     p.footprint.name = "Crystal_SMD_3225_4Pad".into();
     p.description = "Crystal, 24 MHz, 18 pF load, 3.2 x 2.5 mm, 4 pad SMD: 1 and 3 crystal, 2 and 4 lid".into();
     p.params = vec![Param { name: "Value".into(), value: "24M".into() }, Param { name: "Load".into(), value: "18pF".into() }, Param { name: "Package".into(), value: "3225".into() }];

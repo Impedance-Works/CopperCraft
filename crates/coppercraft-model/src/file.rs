@@ -1075,13 +1075,13 @@ pub type Library<'a> = Option<(&'a Path, &'a str)>;
 
 /// [`save_own`], with the project's `library`: all of the files are written, or none.
 pub fn save_own_with(project: &Project, path: &Path, trash: Trash, library: Library) -> Result<Saved, Error> {
-    write_project(project, path, Over::Own(trash), library)
+    write_project(project, path, &Over::Own(trash), library)
 }
 
 /// [`save`] into a folder that only holds a copy of `project`, as an autosave is: what the project
 /// no longer has is removed from it for good.
 pub fn save_mirror(project: &Project, path: &Path) -> Result<PathBuf, Error> {
-    write_project(project, path, Over::Mirror, None).map(|s| s.file)
+    write_project(project, path, &Over::Mirror, None).map(|s| s.file)
 }
 
 /// [`save`] over a project that is not this one: its documents are removed, and none of its file names are taken over (sheets are matched by id, which two
@@ -1092,7 +1092,7 @@ pub fn save_replacing(project: &Project, path: &Path) -> Result<PathBuf, Error> 
 
 /// [`save_replacing`], with the project's `library`: all of the files are written, or none.
 pub fn save_replacing_with(project: &Project, path: &Path, library: Library) -> Result<Saved, Error> {
-    write_project(project, path, Over::Other, library)
+    write_project(project, path, &Over::Other, library)
 }
 
 /// What a save writes over.
@@ -1104,7 +1104,7 @@ enum Over<'a> {
     Other,
 }
 
-fn write_project(project: &Project, path: &Path, over: Over, library: Library) -> Result<Saved, Error> {
+fn write_project(project: &Project, path: &Path, over: &Over, library: Library) -> Result<Saved, Error> {
     let library = library.map(|(path, text)| Change::write(path.to_path_buf(), text.as_bytes()));
     let header = match target(project, path)? {
         Target::Lone(doc) => return Ok(Saved { file: save_lone(project, &doc, library)?, left: project.left.clone(), warnings: vec![] }),
@@ -1152,7 +1152,7 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
     let (left, more) = match over {
-        Over::Own(trash) => removed::settle(project, &header, &prev, &written, trash),
+        Over::Own(trash) => removed::settle(project, &header, &prev, &written, *trash),
         _ => Default::default(),
     };
     warnings.extend(more);

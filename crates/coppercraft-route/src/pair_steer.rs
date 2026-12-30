@@ -383,7 +383,7 @@ impl InteractivePair {
                     return Head { run, blocked: self.r.keys(&found.blockers), reached: found.reached, lands: into.is_some(), end: into.map_or(end, |_| target), ..Default::default() };
                 }
                 if into.is_none() {
-                    let head = self.shorten(run.clone(), &base, (&lane, &placed), &found);
+                    let head = self.shorten(&run, &base, (&lane, &placed), &found);
                     if head.end.distance(target) < last.end.distance(target) {
                         last = head;
                     } else if last.blocked.is_empty() {
@@ -483,7 +483,7 @@ impl InteractivePair {
 
     /// The longest start of the head that is clear, when all of it is not.
     /// At the least it is `base`, where the head sets off.
-    fn shorten(&self, run: Run, base: &[Point], (lane, placed): (&Lane, &[Vec<Point>; 2]), found: &search::Found) -> Head {
+    fn shorten(&self, run: &Run, base: &[Point], (lane, placed): (&Lane, &[Vec<Point>; 2]), found: &search::Found) -> Head {
         let (mut full, set_off) = (run.centre.clone(), base.len() - 1);
         // Straight on, the point it sets off from is no corner; the head may still end there.
         if full.get(set_off) != base.last() {
@@ -494,7 +494,7 @@ impl InteractivePair {
             if let Some(&next) = full.get(k + 1).filter(|_| t > 0.0) {
                 c.push(along(full[k], unit(full[k], next), full[k].distance(next) * t));
             }
-            Run { centre: search::dedup(c), tail: None, ..run.clone() }
+            Run { centre: search::dedup(c), tail: None, ..(*run).clone() }
         };
         let fits = |r: &Run| turns(&r.centre) && self.check(r, lane, placed);
         let head = |r: Run| Head { end: *r.centre.last().unwrap_or(&self.st.end), run: r, blocked: self.r.keys(&found.blockers), ..Default::default() };
