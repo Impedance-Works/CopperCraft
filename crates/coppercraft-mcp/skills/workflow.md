@@ -442,8 +442,15 @@ A project imported by an older version keeps the pin's own name: import it again
    meets its own MatchedLengths limit, requiring positive progress and refusing unresolved rules or no room. Each edit
    reuses `pcb.route.tune_length` on the exact track, from/to range, net and target, must reach the target without
    overshooting its tolerance, keeps clearance and refuses any edit that adds a new DRC error; a refused step changes
-   nothing, and Fix All is one undo step. `applied` lists what was made and `patterns` holds the new pattern ids;
-   other modes are not available yet.
+   nothing, and Fix All is one undo step. `applied` lists what was made and `patterns` holds the new pattern ids.
+   `pcb.tuning.apply {"board": 0, "mode": "inter", "suggestion": <suggestion>}` applies a pair or single-net inter
+   suggestion from pcb.tuning.suggest as it came (or the same suggestion fields flat) as an editable pattern, in one
+   undo step. It is revalidated against fresh inter suggestions for the same rule: kind, pair, nets, track, target,
+   range and amount must still match, so a stale suggestion, changed board or changed rule is refused with the fix
+   and changes nothing; a split pair, a pair over its own limit or no room is refused too. It reuses
+   `pcb.route.tune_length` on the fresh track and range, growing both lanes of a pair equally while keeping skew and
+   gap and reaching the target without a new DRC error; `"all"` is for intra mode only. The result names `rule`
+   (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step changes nothing.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
    along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again

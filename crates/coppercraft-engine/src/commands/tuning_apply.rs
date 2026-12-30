@@ -9,6 +9,7 @@
 //! without overshooting its tolerance and introduces no new DRC error.
 
 use super::nettools::board_ref;
+use super::tuning_inter_apply;
 use super::Len;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_drc::{ItemRef, Kind, Violation};
@@ -18,7 +19,7 @@ use coppercraft_model::Id;
 use coppercraft_route::{IntraSuggestion, Pair, TuneOptions, group_limits, pattern::NEAR, suggest_intra};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PCB_TUNING_APPLY]
@@ -121,7 +122,7 @@ struct Args {
     #[serde(default)]
     board: usize,
     mode: Option<String>,
-    pair: String,
+    pair: Option<String>,
     #[serde(default)]
     all: bool,
     net_id: Option<u32>,
@@ -129,27 +130,21 @@ struct Args {
     range: Option<[PtArg; 2]>,
     amount: Option<Len>,
     position: Option<PtArg>,
-    suggestion: Option<IdentityInput>,
-    #[serde(default, rename = "kind")]
-    _kind: Option<Value>,
-    #[serde(default, rename = "net")]
-    _net: Option<Value>,
-    #[serde(default, rename = "partner")]
-    _partner: Option<Value>,
-    #[serde(default, rename = "partner_id")]
-    _partner_id: Option<Value>,
-    #[serde(default, rename = "current")]
-    _current: Option<Value>,
-    #[serde(default, rename = "layer")]
-    _layer: Option<Value>,
-    #[serde(default, rename = "target")]
-    _target: Option<Value>,
-    #[serde(default, rename = "room")]
-    _room: Option<Value>,
-    #[serde(default, rename = "distance")]
-    _distance: Option<Value>,
-    #[serde(default, rename = "reason")]
-    _reason: Option<Value>,
+    suggestion: Option<Value>,
+    rule: Option<Value>,
+    group: Option<Value>,
+    kind: Option<Value>,
+    net: Option<Value>,
+    partner: Option<Value>,
+    partner_id: Option<Value>,
+    current: Option<Value>,
+    layer: Option<Value>,
+    target: Option<Value>,
+    room: Option<Value>,
+    distance: Option<Value>,
+    reason: Option<Value>,
+    shorter_net: Option<Value>,
+    shorter_net_id: Option<Value>,
 }
 
 impl Args {
@@ -159,7 +154,8 @@ impl Args {
             if flat {
                 return Err(Error::Refused("give the suggestion identity once: either `suggestion` or `net_id`, `track`, `range`, `amount` and `position`, not both".into()));
             }
-            return s.resolve("`suggestion`").map(Some);
+            let parsed: IdentityInput = serde_json::from_value(s.clone()).map_err(|e| Error::Refused(format!("the `suggestion` is not an intra suggestion object: {e}")))?;
+            return parsed.resolve("`suggestion`").map(Some);
         }
         if !flat {
             return Ok(None);
@@ -184,6 +180,49 @@ impl Args {
             _reason: None,
         };
         flat.resolve("the flat suggestion fields").map(Some)
+    }
+
+    fn inter_suggestion(&self) -> Value {
+        if let Some(s) = &self.suggestion {
+            return s.clone();
+        }
+        let mut m = serde_json::Map::new();
+        let put = |m: &mut serde_json::Map<String, Value>, key: &str, value: Option<&Value>| {
+            if let Some(v) = value {
+                m.insert(key.to_string(), v.clone());
+            }
+        };
+        put(&mut m, "rule", self.rule.as_ref());
+        put(&mut m, "group", self.group.as_ref());
+        put(&mut m, "kind", self.kind.as_ref());
+        if let Some(pair) = &self.pair {
+            m.insert("pair".into(), json!(pair));
+        }
+        put(&mut m, "net", self.net.as_ref());
+        if let Some(v) = self.net_id {
+            m.insert("net_id".into(), json!(v));
+        }
+        put(&mut m, "partner", self.partner.as_ref());
+        put(&mut m, "partner_id", self.partner_id.as_ref());
+        put(&mut m, "current", self.current.as_ref());
+        if let Some(v) = self.track {
+            m.insert("track".into(), json!(v));
+        }
+        put(&mut m, "layer", self.layer.as_ref());
+        put(&mut m, "target", self.target.as_ref());
+        if let Some(v) = self.amount {
+            m.insert("amount".into(), json!(v.0));
+        }
+        if let Some(r) = self.range {
+            let (a, b) = (r[0].pt(), r[1].pt());
+            m.insert("range".into(), json!([[a.x, a.y], [b.x, b.y]]));
+        }
+        put(&mut m, "room", self.room.as_ref());
+        put(&mut m, "distance", self.distance.as_ref());
+        put(&mut m, "reason", self.reason.as_ref());
+        put(&mut m, "shorter_net", self.shorter_net.as_ref());
+        put(&mut m, "shorter_net_id", self.shorter_net_id.as_ref());
+        Value::Object(m)
     }
 }
 
@@ -245,7 +284,7 @@ fn no_room(pair: &Pair, fresh: &[IntraSuggestion]) -> Error {
     Error::Refused(format!("no room to apply an intra-pair suggestion for pair {}: {why}. Nothing was changed; route more straight track or clear space for bumps, then ask for suggestions again", pair.name))
 }
 
-fn kind_name(kind: Kind) -> String {
+pub(super) fn kind_name(kind: Kind) -> String {
     serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| format!("{kind:?}"))
 }
 
@@ -282,7 +321,7 @@ fn fault_key(b: &Board, v: &Violation) -> String {
     }
 }
 
-fn faults(b: &Board) -> Vec<(String, Violation)> {
+pub(super) fn faults(b: &Board) -> Vec<(String, Violation)> {
     coppercraft_drc::check(b)
         .into_iter()
         .filter(|v| v.kind.severity() == "error")
@@ -290,22 +329,25 @@ fn faults(b: &Board) -> Vec<(String, Violation)> {
         .collect()
 }
 
-fn new_faults(before: &[(String, Violation)], after: &[(String, Violation)]) -> Vec<Violation> {
+pub(super) fn new_faults(before: &[(String, Violation)], after: &[(String, Violation)]) -> Vec<Violation> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (key, _) in before {
         *seen.entry(key.clone()).or_default() += 1;
     }
+    let broken_pair_keys: HashSet<&str> = before.iter().filter(|(_, v)| v.kind == Kind::DiffPair).map(|(key, _)| key.as_str()).collect();
     let mut out = vec![];
     for (key, v) in after {
-        // A pair rule that is already broken can report each new bump piece too; that is not a
-        // new kind of fault, and the board was not clean before.
-        if v.kind == Kind::DiffPair && before.iter().any(|(k, old)| old.kind == Kind::DiffPair && k == key) {
+        if let Some(n) = seen.get_mut(key) && *n > 0 {
+            *n -= 1;
             continue;
         }
-        match seen.get_mut(key) {
-            Some(n) if *n > 0 => *n -= 1,
-            _ => out.push(v.clone()),
+        // A pair rule that is already broken can report each new bump piece too; that is not a
+        // new kind of fault, and the board was not clean before. Only extra reports of that same
+        // broken pair rule are excused; anything else after is still new.
+        if v.kind == Kind::DiffPair && broken_pair_keys.contains(key.as_str()) {
+            continue;
         }
+        out.push(v.clone());
     }
     out
 }
@@ -445,21 +487,33 @@ fn fix_all(s: &mut Session, board: usize, pair: &Pair) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Length Tuning Suggestion", "Apply a within-pair (intra) length tuning suggestion as an editable length tuning pattern, in one undo step. `pair` is the differential pair (or one of its nets). Give the suggestion's exact identity with `net_id`, `track`, `range`, `amount` and `position` (or all five in a `suggestion` object, or the suggestion from pcb.tuning.suggest as it came; a partial identity is refused): it is checked against fresh suggestions from the board as it is now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the first suggestion for the pair is applied. With `all: true` (Fix All) suggestions are applied one by one, recomputing each site and target after every edit, until the pair meets its own MatchedLengths limit; each edit must add length and reach its target without overshooting its tolerance, and unresolved rules or no room are refused. Each edit reuses pcb.route.tune_length on the exact track, from/to range, net and target, keeping the bumps clear of other copper and refusing any edit that would add a new DRC error. Nothing is changed when a step is refused, and Fix All is one undo step. `applied` lists each pattern, net, length and target; `patterns` holds their ids. `mode` is \"intra\" (the default); other modes are not available yet.", edits: true,
+cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Length Tuning Suggestion", "Apply a length tuning suggestion as an editable length tuning pattern, in one undo step. `mode` is \"intra\" (the default: within-pair skew) or \"inter\" (inter-pair and single-net growth for a MatchedLengths group rule). In intra mode `pair` is the differential pair (or one of its nets); give the suggestion's exact identity with `net_id`, `track`, `range`, `amount` and `position` (or all five in a `suggestion` object, or the suggestion from pcb.tuning.suggest in intra mode as it came; a partial identity is refused): it is checked against fresh suggestions from the board as it is now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the first suggestion for the pair is applied. With `all: true` (Fix All, intra mode) suggestions are applied one by one, recomputing each site and target after every edit, until the pair meets its own MatchedLengths limit; each edit must add length and reach its target without overshooting its tolerance, and unresolved rules or no room are refused. In inter mode give the full pair or single-net suggestion from pcb.tuning.suggest (as it came, or in `suggestion`); it is revalidated against fresh inter suggestions for its rule (kind, pair, nets, track, target, range and amount must still match) and refused as stale with no change when the board or rules changed, or refused with no room, a split pair or a pair over its own limit; `all` is for intra mode only. Each edit reuses pcb.route.tune_length on the exact track, from/to range, net or pair and target, keeping the bumps clear of other copper and refusing any edit that would add a new DRC error; inter pair tuning must grow both lanes equally and keep skew and gap. Nothing is changed when a step is refused, and each apply is one undo step. In intra mode `applied` lists each pattern, net, length and target; in both modes `patterns` holds the new ids, and inter mode returns the suggestion's `rule`/`group`, `kind`, `pair`, `net`, `before`, `after`, `target` and `tuned`.", edits: true,
     example: json!({"board": 0, "mode": "intra", "pair": "D", "all": true}),
     run: |s, v| {
         let a: Args = params("pcb.tuning.apply", v)?;
-        if let Some(mode) = a.mode.as_deref().map(str::trim)
-            && !mode.eq_ignore_ascii_case("intra")
-        {
-            return Err(Error::Refused(format!("mode \"{mode}\" is not available in pcb.tuning.apply: give \"intra\" for within-pair skew suggestions (other modes come later)")));
+        let mode = match a.mode.as_deref().map(str::trim) {
+            None => "intra",
+            Some(m) if m.eq_ignore_ascii_case("intra") => "intra",
+            Some(m) if m.eq_ignore_ascii_case("inter") => "inter",
+            Some(m) => {
+                return Err(Error::Refused(format!(
+                    "mode \"{m}\" is not available in pcb.tuning.apply: give \"intra\" (within-pair skew suggestions) or \"inter\" (inter-pair and single-net MatchedLengths suggestions)"
+                )));
+            }
+        };
+        if mode == "inter" {
+            if a.all {
+                return Err(Error::Refused("`all: true` (Fix All) is for mode \"intra\"; in mode \"inter\" apply one suggestion from pcb.tuning.suggest at a time".into()));
+            }
+            let suggestion = a.inter_suggestion();
+            return tuning_inter_apply::apply(s, a.board, &suggestion);
         }
         let id = a.identity()?;
         if id.is_some() && a.all {
             return Err(Error::Refused("give either one suggestion's identity or `all: true` to fix the whole pair, not both".into()));
         }
         let b = board_ref(s, a.board)?;
-        let pair = pair_of(b, &a.pair)?;
+        let pair = pair_of(b, a.pair.as_deref().unwrap_or(""))?;
         let (board, name) = (a.board, pair.name.clone());
         if a.all {
             let applied = fix_all(s, board, &pair)?;
@@ -525,6 +579,37 @@ mod tests {
         };
         let other_rule_later = Violation { message: other_rule.message.replace("0.050mm", "0.100mm"), ..other_rule.clone() };
         assert_ne!(fault_key(&b, &other_rule), fault_key(&b, &other_rule_later));
+    }
+
+    #[test]
+    fn an_existing_diff_pair_fault_does_not_hide_a_new_fault_elsewhere() {
+        let b = two_net_board();
+        let pair = Violation {
+            kind: Kind::DiffPair,
+            message: "DiffPairsRouting: pair D: A and B are 0.100 mm apart; the gap must be at least 0.200 mm".into(),
+            at: pt(500_000, 0),
+            items: vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(2))],
+        };
+        let pair_again = Violation { at: pt(600_000, 0), ..pair.clone() };
+        let pair_extra = Violation { at: pt(700_000, 0), ..pair.clone() };
+        let pair_elsewhere = Violation { items: vec![ItemRef::Item(Id(2))], ..pair.clone() };
+        let net_len = Violation {
+            kind: Kind::NetLength,
+            message: "Length (Max): net B is 2.000 mm long, 1.000 mm over the 1.000 mm maximum; shorten it".into(),
+            at: pt(500_000, 0),
+            items: vec![ItemRef::Item(Id(2))],
+        };
+        let pair_key = fault_key(&b, &pair);
+        let elsewhere_key = fault_key(&b, &pair_elsewhere);
+        let len_key = fault_key(&b, &net_len);
+        assert_ne!(pair_key, elsewhere_key);
+        let before = vec![(pair_key.clone(), pair)];
+        let after = vec![(pair_key.clone(), pair_again), (pair_key, pair_extra), (elsewhere_key, pair_elsewhere), (len_key, net_len)];
+        let added = new_faults(&before, &after);
+        let kinds: Vec<Kind> = added.iter().map(|v| v.kind).collect();
+        assert_eq!(kinds, vec![Kind::DiffPair, Kind::NetLength]);
+        assert_eq!(added[0].items, vec![ItemRef::Item(Id(2))]);
+        assert_eq!(added[1].items, vec![ItemRef::Item(Id(2))]);
     }
 
     #[test]

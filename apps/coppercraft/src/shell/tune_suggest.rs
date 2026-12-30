@@ -1,8 +1,7 @@
 //! A focused, opt-in preview of `pcb.tuning.suggest` inside the PCB tuning tool: intra-pair skew
 //! sites and inter-pair or single-net runs are drawn from the report JSON, Tab cycles the viable
-//! runs, Enter applies the selected intra-pair suggestion, Esc dismisses the preview and the
-//! read-only report never changes the board. The selected suggestion is exposed for the Enter and
-//! Fix All workers.
+//! runs, Enter applies the selected suggestion, Esc dismisses the preview and the read-only report
+//! never changes the board. The selected suggestion is exposed for the Enter and Fix All workers.
 
 use super::Shell;
 use super::prop_rows;
@@ -21,6 +20,7 @@ const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
 const SHORT: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x30);
 const MEANDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
 const GUIDE: Color32 = Color32::from_rgb(0x80, 0xC8, 0xFF);
+const MAX_GROUP_FIX_ALL_STEPS: usize = 64;
 
 /// Which `pcb.tuning.suggest` report a tuning tool reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -387,7 +387,7 @@ impl Shell {
     }
 
     /// Keys the suggestion preview owns: Tab cycles viable runs, Enter applies the selected
-    /// intra-pair suggestion, Esc dismisses the preview.
+    /// suggestion, Esc dismisses the preview.
     pub(super) fn tune_suggest_key(&mut self, key: &str) -> bool {
         let key = key.trim().to_ascii_uppercase();
         match key.as_str() {
@@ -417,30 +417,61 @@ impl Shell {
         PatternParams { style: t.style, corners: t.corners, amplitude: mixed(&t.amplitude), spacing: mixed(&t.gap) }
     }
 
-    /// The current intra pair's full identity for `pcb.tuning.apply`, when the selected viable
-    /// suggestion is an intra one. Inter and partial identities are not applied yet.
+    /// The selected viable suggestion's full identity for `pcb.tuning.apply`: intra suggestions
+    /// use their pair and skew site, while inter pair and single-net suggestions carry the report
+    /// fields so the command revalidates them against fresh suggestions.
     fn tune_suggest_selected_identity(&self) -> Option<(String, Value)> {
         let (board, mode) = self.tune_suggest_context()?;
-        if mode != ReportMode::Intra {
-            return None;
-        }
         let s = self.selected_tuning_suggestion()?;
-        if s.kind != SuggestionKind::Intra {
+        if mode == ReportMode::Intra {
+            if s.kind != SuggestionKind::Intra {
+                return None;
+            }
+            let (track, range, amount, position) = (s.track?, s.range?, s.amount?, s.position?);
+            let pair = s.pair.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| s.net.clone());
+            let params = json!({
+                "board": board,
+                "mode": "intra",
+                "pair": pair.as_str(),
+                "net_id": s.net_id.0,
+                "track": track,
+                "range": [[range.0.x, range.0.y], [range.1.x, range.1.y]],
+                "amount": amount,
+                "position": [position.x, position.y],
+            });
+            return Some((format!("pair {pair}"), params));
+        }
+        if s.kind == SuggestionKind::Intra {
             return None;
         }
-        let (track, range, amount, position) = (s.track?, s.range?, s.amount?, s.position?);
-        let pair = s.pair.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| s.net.clone());
-        let params = json!({
-            "board": board,
-            "mode": "intra",
-            "pair": pair.as_str(),
+        let kind = match s.kind {
+            SuggestionKind::Pair => "pair",
+            SuggestionKind::Net => "net",
+            SuggestionKind::Intra => return None,
+        };
+        let pair = s.pair.as_deref();
+        let label = match kind {
+            "pair" => format!("pair {}", pair.unwrap_or("?")),
+            _ => format!("net {}", s.net),
+        };
+        let suggestion = json!({
+            "rule": s.rule,
+            "kind": kind,
+            "pair": pair,
+            "net": s.net,
             "net_id": s.net_id.0,
-            "track": track,
-            "range": [[range.0.x, range.0.y], [range.1.x, range.1.y]],
-            "amount": amount,
-            "position": [position.x, position.y],
+            "partner": s.partner,
+            "partner_id": s.partner_id.map(|id| id.0),
+            "target": s.target,
+            "amount": s.amount,
+            "track": s.track,
+            "layer": s.layer,
+            "range": s.range.map(|(a, b)| json!([[a.x, a.y], [b.x, b.y]])),
+            "room": s.room,
+            "distance": s.distance,
+            "reason": s.reason,
         });
-        Some((pair, params))
+        Some((label, json!({"board": board, "mode": "inter", "suggestion": suggestion})))
     }
 
     /// The pair the preview's Fix All works on: the selected viable intra suggestion's pair,
@@ -463,6 +494,29 @@ impl Shell {
         (s.kind == SuggestionKind::Intra).then(|| s.pair.clone().filter(|p| !p.trim().is_empty()).unwrap_or_else(|| s.net.clone()))
     }
 
+    /// The MatchedLengths group rule the preview's Fix All works on in inter mode: the selected
+    /// viable suggestion's rule, else the first reported inter suggestion's rule.
+    fn tune_suggest_current_group(&self) -> Option<String> {
+        let (_, mode) = self.tune_suggest_context()?;
+        if mode != ReportMode::Inter {
+            return None;
+        }
+        if let Tool::Tune(t) = &self.tool
+            && t.start.is_some()
+        {
+            return None;
+        }
+        let key = self.tune_suggest_current_key()?;
+        if self.tune_suggest.key != Some(key) {
+            return None;
+        }
+        let s = self
+            .selected_tuning_suggestion()
+            .or_else(|| self.tune_suggest.suggestions.iter().find(|s| s.viable() && s.kind != SuggestionKind::Intra).cloned())
+            .or_else(|| self.tune_suggest.suggestions.iter().find(|s| s.kind != SuggestionKind::Intra).cloned())?;
+        (s.kind != SuggestionKind::Intra).then(|| s.rule.clone().filter(|r| !r.trim().is_empty())).flatten()
+    }
+
     fn tune_suggest_after_apply(&mut self) {
         if self.tune_suggest.show {
             self.tune_suggest_reload(false);
@@ -472,11 +526,12 @@ impl Shell {
     }
 
     fn tune_suggest_apply_selected(&mut self) -> bool {
-        let Some((pair, params)) = self.tune_suggest_selected_identity() else { return false };
+        let Some((label, params)) = self.tune_suggest_selected_identity() else { return false };
         match self.session.run("pcb.tuning.apply", params) {
             Ok(v) => {
                 let n = v["patterns"].as_array().map_or(0, Vec::len);
-                self.messages.push(format!("Tuning: applied the suggestion for pair {pair} ({n} pattern{})", if n == 1 { "" } else { "s" }));
+                let rule = v["rule"].as_str().map(|r| format!(" in group {r}")).unwrap_or_default();
+                self.messages.push(format!("Tuning: applied the suggestion for {label}{rule} ({n} pattern{})", if n == 1 { "" } else { "s" }));
                 self.tune_suggest_after_apply();
             }
             Err(e) => self.messages.push(format!("Tuning: {e}")),
@@ -486,14 +541,70 @@ impl Shell {
 
     fn tune_suggest_fix_all(&mut self) -> bool {
         let Some((board, mode)) = self.tune_suggest_context() else { return false };
-        if mode != ReportMode::Intra {
-            return false;
+        if mode == ReportMode::Inter {
+            let Some(group) = self.tune_suggest_current_group() else { return false };
+            return self.tune_suggest_fix_all_group(board, &group);
         }
         let Some(pair) = self.tune_suggest_current_pair() else { return false };
         match self.session.run("pcb.tuning.apply", json!({"board": board, "mode": "intra", "pair": pair.as_str(), "all": true})) {
             Ok(v) => {
                 let n = v["applied"].as_array().map_or(0, Vec::len);
                 self.messages.push(format!("Tuning: fixed pair {pair} ({n} pattern{})", if n == 1 { "" } else { "s" }));
+                self.tune_suggest_after_apply();
+            }
+            Err(e) => self.messages.push(format!("Tuning: {e}")),
+        }
+        true
+    }
+
+    /// Fix All in inter mode: apply fresh viable suggestions for the group one by one through
+    /// `pcb.tuning.apply`, recomputing the report after each edit, as one undo step. A refused
+    /// edit rolls back earlier edits so a failed Fix All changes nothing.
+    fn tune_suggest_fix_all_group(&mut self, board: usize, group: &str) -> bool {
+        let mut applied = 0usize;
+        let mut patterns = 0usize;
+        self.session.begin_turn(&format!("Tuning: fix group {group}"));
+        let outcome: Result<(), String> = self.session.in_turn(|s| {
+            loop {
+                if applied >= MAX_GROUP_FIX_ALL_STEPS {
+                    return Err(format!(
+                        "fixing group {group} took more than {MAX_GROUP_FIX_ALL_STEPS} edits without matching it: nothing was changed; tune it in smaller steps with pcb.route.tune_length or raise the tolerance"
+                    ));
+                }
+                let report = s
+                    .run("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
+                    .map_err(|e| e.to_string())?;
+                let list = report.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
+                let Some(suggestion) = list.iter().find_map(|v| TuneSuggestion::parse(v).filter(TuneSuggestion::viable).map(|_| v.clone())) else {
+                    if let Some(reason) = list.iter().filter_map(TuneSuggestion::parse).find_map(|s| s.reason) {
+                        return Err(format!("could not fix group {group}: {reason}"));
+                    }
+                    break;
+                };
+                let r = s
+                    .run("pcb.tuning.apply", json!({"board": board, "mode": "inter", "suggestion": suggestion}))
+                    .map_err(|e| e.to_string())?;
+                applied += 1;
+                patterns += r["patterns"].as_array().map_or(0, Vec::len);
+            }
+            Ok(())
+        });
+        if outcome.is_err() && applied > 0 {
+            self.session.in_turn(|s| {
+                for _ in 0..applied {
+                    let _ = s.run("edit.undo", json!({}));
+                }
+            });
+        }
+        self.session.end_turn();
+        match outcome {
+            Ok(()) if applied == 0 => self.messages.push(format!("Tuning: group {group} already matches; nothing to apply")),
+            Ok(()) => {
+                self.messages.push(format!(
+                    "Tuning: fixed group {group} ({applied} suggestion{}, {patterns} pattern{})",
+                    if applied == 1 { "" } else { "s" },
+                    if patterns == 1 { "" } else { "s" }
+                ));
                 self.tune_suggest_after_apply();
             }
             Err(e) => self.messages.push(format!("Tuning: {e}")),
@@ -585,11 +696,12 @@ impl Shell {
         let selected = self.tune_suggest.selected.and_then(|i| self.tune_suggest.viable.get(i).copied());
         let viable = suggestions.iter().filter(|s| s.viable()).count();
         let current_pair = self.tune_suggest_current_pair();
+        let current_group = self.tune_suggest_current_group();
         let mut toggled = None;
         let mut fix_all = false;
         prop_rows::section(ui, |ui| {
             prop_rows::heading(ui, "Suggestions");
-            toggled = prop_rows::toggle(ui, "Preview suggestions", "Show pcb.tuning.suggest runs and skew sites before committing. Nothing on the board changes. Tab cycles viable runs; Enter applies the selected intra suggestion; Esc dismisses.", show);
+            toggled = prop_rows::toggle(ui, "Preview suggestions", "Show pcb.tuning.suggest runs and skew sites before committing. Nothing on the board changes. Tab cycles viable runs; Enter applies the selected suggestion; Esc dismisses.", show);
             if !show {
                 prop_rows::note(ui, "Off until you turn it on.");
                 return;
@@ -605,6 +717,8 @@ impl Shell {
             prop_rows::note(ui, &format!("{viable} viable of {}. Tab cycles viable runs; Esc dismisses.", suggestions.len()));
             if let Some(pair) = &current_pair {
                 fix_all = prop_rows::button(ui, "Fix All", 13.0).on_hover_text(format!("Apply every intra-pair suggestion for pair {pair} as one undo step")).clicked();
+            } else if let Some(group) = &current_group {
+                fix_all = prop_rows::button(ui, "Fix All", 13.0).on_hover_text(format!("Apply every suggestion for group {group} as one undo step")).clicked();
             }
             let ink = Tokens::get().text;
             for (i, s) in suggestions.iter().enumerate() {
@@ -742,8 +856,7 @@ impl Shell {
             text += &format!("\nNearer: {r}");
         }
         let total = self.tune_suggest.viable.len().max(1);
-        let apply = if s.kind == SuggestionKind::Intra { " · Enter apply" } else { "" };
-        text += &format!("\nSuggestion {} of {total} · Tab next{apply} · Esc dismiss", vi + 1);
+        text += &format!("\nSuggestion {} of {total} · Tab next · Enter apply · Esc dismiss", vi + 1);
         let col = if pv.error.is_some() { SHORT } else { MEANDER };
         hud(p, xf.p(anchor) + vec2(16.0, 14.0), &text, col, pv.error.as_deref());
     }
@@ -864,6 +977,28 @@ mod tests {
         line(&mut s, 0, pt(0, 0), pt(mm(30.0), 0), width);
         line(&mut s, 1, pt(0, mm(5.0)), pt(mm(28.0), mm(5.0)), width);
         line(&mut s, 2, pt(0, mm(10.0)), pt(mm(32.0), mm(10.0)), width);
+        s
+    }
+
+    fn inter_pair_shell(ctx: &egui::Context) -> Shell {
+        let mut s = shell(ctx);
+        {
+            let b = &mut s.session.project.boards[0];
+            b.nets = vec![Net { name: "A_P".into() }, Net { name: "A_N".into() }, Net { name: "B_P".into() }, Net { name: "B_N".into() }];
+            b.pairs = vec![
+                DiffPair { name: "A".into(), positive: "A_P".into(), negative: "A_N".into() },
+                DiffPair { name: "B".into(), positive: "B_P".into(), negative: "B_N".into() },
+            ];
+            b.items.clear();
+            b.rules.retain(|r| r.kind() != RuleKind::MatchedLengths);
+            b.rules.push(matched("Bus", 10, "InNet('A_P') or InNet('A_N') or InNet('B_P') or InNet('B_N')", "0.3mm", false));
+        }
+        let width = mm(0.254);
+        let gap = 508_000;
+        line(&mut s, 0, pt(0, mm(5.0)), pt(mm(20.0), mm(5.0)), width);
+        line(&mut s, 1, pt(0, mm(5.0) + gap), pt(mm(20.0) - 150_000, mm(5.0) + gap), width);
+        line(&mut s, 2, pt(0, mm(14.0)), pt(mm(22.0), mm(14.0)), width);
+        line(&mut s, 3, pt(0, mm(14.0) + gap), pt(mm(22.0), mm(14.0) + gap), width);
         s
     }
 
@@ -1023,6 +1158,51 @@ mod tests {
         assert!(s.messages.last().is_some_and(|m| m.contains("fixed pair D")), "{:?}", s.messages.last());
         s.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.session.project, before, "one undo restores the board");
+    }
+
+    #[test]
+    fn enter_applies_the_selected_inter_pair_and_group_fix_all_runs_through_session() {
+        let ctx = egui::Context::default();
+        let mut s = inter_pair_shell(&ctx);
+        s.tune_tool("pcb.route.tune_length");
+        s.tune_suggest_opt_in(true);
+        let selected = s.selected_tuning_suggestion().expect("an inter pair suggestion");
+        assert_eq!(selected.kind, SuggestionKind::Pair);
+        assert_eq!(selected.pair.as_deref(), Some("A"));
+        assert_eq!(s.tune_suggest_current_group().as_deref(), Some("Bus"), "Fix All works on the current inter group");
+        let partner = selected.partner_id.expect("a pair suggestion names its partner");
+        let before = s.session.project.clone();
+        let before_len = coppercraft_drc::net_length(&before.boards[0], selected.net_id);
+        let before_partner = coppercraft_drc::net_length(&before.boards[0], partner);
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+
+        press(&ctx, &mut s, UiKey::Enter);
+
+        assert_eq!(s.session.edits, edits + 1, "Enter applies through Session::run: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), undo + 1, "applying is one undo step: {:?}", s.messages.last());
+        assert_eq!(s.session.project.boards[0].tunings.len(), 1, "Enter made an editable pair pattern: {:?}", s.messages.last());
+        let b = &s.session.project.boards[0];
+        let after_len = coppercraft_drc::net_length(b, selected.net_id);
+        let after_partner = coppercraft_drc::net_length(b, partner);
+        assert!(after_len > before_len && after_partner > before_partner, "both pair lanes grow: {after_len}/{after_partner} vs {before_len}/{before_partner}");
+        assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion");
+        assert!(s.messages.last().is_some_and(|m| m.contains("applied the suggestion") && m.contains("pair A")), "{:?}", s.messages.last());
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo restores the board");
+
+        s.tune_suggest_opt_in(true);
+        assert_eq!(s.tune_suggest_current_group().as_deref(), Some("Bus"));
+        let before_fix = s.session.project.clone();
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+
+        assert!(s.tune_suggest_fix_all(), "Fix All runs for the current group");
+
+        assert!(s.session.edits > edits, "Fix All applies through Session::run");
+        assert_eq!(s.session.undo.len(), undo + 1, "group Fix All is one undo step");
+        assert!(!s.session.project.boards[0].tunings.is_empty(), "Fix All made editable tuning patterns");
+        assert!(s.messages.last().is_some_and(|m| m.contains("fixed group Bus")), "{:?}", s.messages.last());
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before_fix, "one undo restores the board");
     }
 
     #[test]

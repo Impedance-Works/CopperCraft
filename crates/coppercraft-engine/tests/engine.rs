@@ -105,6 +105,7 @@ mod tuning_apply;
 mod tuning_auto;
 mod tuning_bends;
 mod tuning_group_rounding;
+mod tuning_inter;
 mod tuning_limits;
 mod tuning_patterns;
 mod tuning_redraw;
