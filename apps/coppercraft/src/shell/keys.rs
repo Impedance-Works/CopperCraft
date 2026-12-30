@@ -752,6 +752,7 @@ impl Shell {
         use super::tools::Tool;
         let drawing = match &self.tool {
             Tool::Wire { points, .. } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
+            Tool::Pair => self.live_pair.is_some(),
             _ => false,
         };
         if drawing {

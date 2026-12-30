@@ -1,5 +1,5 @@
-//! Differential pair routing: click a pad of the pair, then a pad of the pair on the other part.
-//! It runs `pcb.route.diff_pair`; length tuning is shell/tune_tool.rs.
+//! Auto Route Pair: click a pad of the pair, then a pad of the pair on the other part, and
+//! `pcb.route.auto_route.pair` finds the way. Steering a pair is shell/live_pair.rs; length tuning is shell/tune_tool.rs.
 
 use super::prop_rows as rows;
 use super::tools::{Click, Tool};
@@ -69,6 +69,12 @@ impl Shell {
             | "pcb.route.differential_pair"
             | "pcb.place.interactive_differential_pair_routing"
             | "pcb.tools.interactive_differential_pair_routing" => {
+                self.opts.resume();
+                self.pair_commit();
+                self.tool = Tool::Pair;
+                true
+            }
+            "pcb.route.auto_route.pair" => {
                 self.tool = Tool::DiffPair { from: None };
                 true
             }
@@ -86,7 +92,7 @@ impl Shell {
         }
         let Some(b) = self.session.project.boards.get(board) else { return true };
         let Some((des, centre, net)) = pad_under(b, at, tol) else {
-            self.messages.push("Differential Pair Routing: click a pad of the pair (D+ or D-)".into());
+            self.messages.push("Auto Route Pair: click a pad of the pair (D+ or D-)".into());
             return true;
         };
         let pair = net.and_then(|n| {
@@ -99,7 +105,7 @@ impl Shell {
                 Some(keys) => keys,
                 None => "Interactive Routing".into(),
             };
-            self.messages.push(format!("Differential Pair Routing: {des}'s pad is on {n}, which is not in a pair (name the nets D+/D-, X_P/X_N or XP/XN). {route} routes a single track"));
+            self.messages.push(format!("Auto Route Pair: {des}'s pad is on {n}, which is not in a pair (name the nets D+/D-, X_P/X_N or XP/XN). {route} routes a single track"));
             return true;
         };
         match from {
@@ -107,15 +113,15 @@ impl Shell {
                 let on = self.route_from(at, tol).and_then(|s| s.2);
                 self.route_layer_current(on);
                 if let Some(hint) = self.pair_hint(&pair.name) {
-                    self.messages.push(format!("Differential Pair Routing: {hint} (click the pair's pads on the other part)"));
+                    self.messages.push(format!("Auto Route Pair: {hint} (click the pair's pads on the other part)"));
                 }
                 self.tool = Tool::DiffPair { from: Some((des, pair.name, centre)) };
             }
             Some((d0, _, _)) if d0 == des => {
-                self.messages.push(format!("Differential Pair Routing: click the pair's pads on the other part, not {des} again"));
+                self.messages.push(format!("Auto Route Pair: click the pair's pads on the other part, not {des} again"));
             }
             Some((_, name, _)) if name != pair.name => {
-                self.messages.push(format!("Differential Pair Routing: {des} is on pair {}, click a pad of {name}", pair.name));
+                self.messages.push(format!("Auto Route Pair: {des} is on pair {}, click a pad of {name}", pair.name));
             }
             Some((d0, p0, _)) => {
                 let mut p = json!({"board": board, "from": d0, "to": des, "pair": p0});
@@ -127,7 +133,7 @@ impl Shell {
                 if let Some(pcb::Layer::Copper(n)) = now.filter(|l| through && coppercraft_model::copper::plane(b, *l).is_none()) {
                     p["layer"] = json!(n);
                 }
-                self.engine_job("pcb.route.diff_pair", p, |shell, routed| {
+                self.engine_job("pcb.route.auto_route.pair", p, |shell, routed| {
                     if routed.is_some() {
                         shell.tool = Tool::DiffPair { from: None };
                     }
@@ -174,7 +180,7 @@ impl Shell {
             None => "The copper layer the pair is routed on".into(),
         };
         let t = Tokens::get();
-        tool_rows::panel(ui, "Differential Pair Routing", next, |ui| {
+        tool_rows::panel(ui, "Auto Route Pair", next, |ui| {
             rows::section(ui, |ui| {
                 rows::say(ui, "Pair", "The differential pair being routed", name.as_deref().unwrap_or("Pick a pad"), t.text);
                 if let Some(r) = rules {
@@ -254,7 +260,7 @@ mod tests {
         let start = pad_at(&s, "R1", "2");
         let incomplete = pad_at(&s, "R2", "1");
         let wrong_pair = pad_at(&s, "R5", "2");
-        assert!(s.pair_tool("pcb.route.diff_pair"));
+        assert!(s.pair_tool("pcb.route.auto_route.pair"));
         assert!(s.pair_tool_click(start, Click::Left, 100_000));
         let chosen = Tool::DiffPair { from: Some(("R1".into(), "USB_D".into(), start)) };
         assert!(s.tool == chosen);
@@ -281,7 +287,7 @@ mod tests {
         }
         let first = coppercraft_route::pairs(board).into_iter().find(|p| p.pos == neg || p.neg == neg).unwrap();
         assert_eq!(first.name, "AUX");
-        let error = s.session.run("pcb.route.diff_pair", json!({"board": 0, "from": "R1", "to": "R2", "pair": "USB_D"})).unwrap_err();
+        let error = s.session.run("pcb.route.auto_route.pair", json!({"board": 0, "from": "R1", "to": "R2", "pair": "USB_D"})).unwrap_err();
         assert!(s.pair_tool_click(incomplete, Click::Left, 100_000));
         assert_eq!(s.messages.items.last().unwrap().text, error.to_string());
         assert!(s.tool == chosen, "the selected pair and its start pad stay fixed");
@@ -306,7 +312,7 @@ mod tests {
         };
         place(&mut s, &[("R1", "10mm"), ("R2", "20mm"), ("R5", "30mm")]);
         let start = pad_at(&s, "R1", "2");
-        assert!(s.pair_tool("pcb.route.diff_pair"));
+        assert!(s.pair_tool("pcb.route.auto_route.pair"));
         assert!(s.pair_tool_click(start, Click::Left, 100_000));
         let said = &s.messages.items.last().unwrap().text;
         assert!(said.contains(&hint) && said.contains("click the pair's pads on the other part"), "{said}");
@@ -334,7 +340,7 @@ mod tests {
                 _ => None,
             }).unwrap()
         };
-        assert!(s.pair_tool("pcb.route.diff_pair"));
+        assert!(s.pair_tool("pcb.route.auto_route.pair"));
         assert!(s.pair_tool_click(start, Click::Left, 100_000));
         let said = &s.messages.items.last().unwrap().text;
         assert!(said.ends_with("Ctrl+W routes a single track"), "{said}");

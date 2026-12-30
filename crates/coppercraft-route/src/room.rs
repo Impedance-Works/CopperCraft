@@ -55,13 +55,14 @@ pub fn extent(kind: &pcb::Kind) -> Option<Rect> {
     }
 }
 
-/// Part `c` with only its copper in `look`: some have pads all over the board. None when it has none there.
-fn part(c: &Shared<pcb::Component>, look: &Rect) -> Option<Shared<pcb::Component>> {
+/// Part `c` with only its copper that `on` and `look` pick: some have pads all over the board. None when it has none there.
+fn part(c: &Shared<pcb::Component>, on: &dyn Fn(pcb::Layer) -> bool, look: &dyn Fn(Rect) -> bool) -> Option<Shared<pcb::Component>> {
     let near = |r: Rect| {
+        // A box that holds it however the part is turned.
         let mid = c.placement.apply(coppercraft_geom::pt(i64::midpoint(r.min.x, r.max.x), i64::midpoint(r.min.y, r.max.y)));
-        Rect::new(mid, mid).inflate((r.max.x - r.min.x + r.max.y - r.min.y) / 2 + 1).intersects(look)
+        look(Rect::new(mid, mid).inflate((r.max.x - r.min.x + r.max.y - r.min.y) / 2 + 1))
     };
-    let copper = c.footprint.items.iter().filter(|i| matters(&i.kind, pcb::Layer::is_copper));
+    let copper = c.footprint.items.iter().filter(|i| matters(&i.kind, on));
     // One box round all of it first, as most parts are far off.
     if copper.clone().map(|i| extent(&i.kind)).reduce(|a, b| Some(a?.union(b?)))?.is_some_and(|all| !near(all)) {
         return None;
@@ -74,6 +75,15 @@ fn part(c: &Shared<pcb::Component>, look: &Rect) -> Option<Shared<pcb::Component
     }))
 }
 
+/// `board` with only what could be in the way of copper: on the layers `on` for free items and `parts` for
+/// those of parts, and where `look` says so of the box round it. The items keep their order.
+pub(crate) fn around(board: &Board, on: &dyn Fn(pcb::Layer) -> bool, parts: &dyn Fn(pcb::Layer) -> bool, look: &dyn Fn(Rect) -> bool) -> Board {
+    let mut few = board.bare();
+    few.items = board.items.iter().filter(|i| matters(&i.kind, on) && extent(&i.kind).is_none_or(look)).cloned().collect();
+    few.components = board.components.iter().filter_map(|c| part(c, parts, look)).collect();
+    few
+}
+
 impl Room {
     /// The room round `lines` on `layer` of `board`.
     pub fn new(board: &Board, layer: pcb::Layer, lines: &Lines) -> Option<Room> {
@@ -81,9 +91,7 @@ impl Room {
         // A little more than the lines, as the next place asked for is near.
         let area = bounds(lines)?.inflate(1_000_000);
         let look = area.inflate(reach + 1_000);
-        let mut few = board.bare();
-        few.items = board.items.iter().filter(|i| matters(&i.kind, |l| l == layer || l == pcb::Layer::MultiLayer) && extent(&i.kind).is_none_or(|r| r.intersects(&look))).cloned().collect();
-        few.components = board.components.iter().filter_map(|c| part(c, &look)).collect();
+        let few = around(board, &|l| l == layer || l == pcb::Layer::MultiLayer, &pcb::Layer::is_copper, &|r| r.intersects(&look));
         Some(Room { ix: Index::new(&few), board: few, area })
     }
 

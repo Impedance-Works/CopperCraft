@@ -17,7 +17,7 @@ const ATTEMPTS: usize = 3;
 /// How deep a push may chain into further pushes.
 pub(crate) const DEPTH: usize = 3;
 
-fn length(p: &[Point]) -> f64 {
+pub(crate) fn length(p: &[Point]) -> f64 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
@@ -136,7 +136,7 @@ impl InteractiveRoute {
     }
 
     /// True when the line of item `it` (a track on our layer) crosses a head path.
-    fn crosses(&self, it: usize, path: &[Point]) -> bool {
+    pub(crate) fn crosses(&self, it: usize, path: &[Point]) -> bool {
         let pcb::Kind::Track { layer, .. } = self.board.items[it].kind else { return false };
         if self.ix.world.layer_pos(layer) != Some(self.layer) {
             return false;
@@ -205,12 +205,17 @@ impl InteractiveRoute {
         (items, pts)
     }
 
+    /// Whether an obstacle is a pad, a footprint's or a free one.
+    pub(crate) fn is_pad(&self, o: &crate::index::Ob) -> bool {
+        o.key.as_ref().is_some_and(crate::is_pad) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)))
+    }
+
     /// Whether a pad of `net`, a footprint's or a free one, is at `p` on layer `lp`.
     fn pad_at(&self, lp: usize, p: Point, net: Option<pcb::NetId>) -> bool {
         let probe = Shape::capsule(p, p, 0);
         self.ix.near(lp, Rect::new(p, p)).any(|i| {
             let o = &self.ix.obs[i];
-            let pad = matches!(o.key, Some(coppercraft_drc::ItemRef::Pad { .. })) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)));
+            let pad = self.is_pad(o);
             o.net == net && pad && distance(&probe, &o.shape).0 <= 0.0
         })
     }
@@ -221,17 +226,29 @@ impl InteractiveRoute {
 
     /// True when other copper of the net, besides `gone`, is joined to the line `old` and would not
     /// be at the same place on `new`: a branch, via, arc or pad at its middle or at a corner.
-    fn parts_company(&self, lp: usize, width: Coord, net: Option<pcb::NetId>, old: &[Point], new: &[Point], gone: &HashSet<usize>) -> bool {
+    /// What was pushed before (`done` and earlier) counts where it is now.
+    fn parts_company(&self, lp: usize, width: Coord, net: Option<pcb::NetId>, [old, new]: [&[Point]; 2], gone: &HashSet<usize>, done: &Pushed) -> bool {
         let touches = |line: &[Point], s: &Shape| line.windows(2).any(|w| distance(&Shape::capsule(w[0], w[1], width), s).0 <= 0.0);
         let off = |line: &[Point], p: Point| line.windows(2).map(|w| p.distance(closest(p, w[0], w[1]))).fold(f64::MAX, f64::min);
         let bounds = old.iter().fold(Rect::EMPTY, |mut r, &p| {
             r.add(p);
             r
         }).inflate(width / 2);
+        // `None` for what goes along with the line itself.
+        let now = |s: usize| self.moved.list.iter().chain(&done.list).find(|(items, _)| items.contains(&s)).map(|(_, m)| match m {
+            Moved::Line { width, path, .. } => path.windows(2).map(|w| Shape::capsule(w[0], w[1], *width)).collect(),
+            Moved::Via { at, .. } => match &self.board.items[s].kind {
+                pcb::Kind::Via(v) => vec![Shape::capsule(*at, *at, v.diameter)],
+                _ => vec![],
+            },
+        });
         self.ix.near(lp, bounds).any(|i| {
             let o = &self.ix.obs[i];
-            if o.net != net || o.src.is_some_and(|s| gone.contains(&s)) || !touches(old, &o.shape) {
+            if o.net != net || !touches(old, &o.shape) {
                 return false;
+            }
+            if let Some(s) = o.src.filter(|s| gone.contains(s)) {
+                return now(s).is_some_and(|shapes: Vec<Shape>| !shapes.iter().any(|s| touches(new, s)));
             }
             // Where a track, arc or via meets the line, it must still meet it after the push.
             let at = o.src.map_or(vec![], |s| match &self.board.items[s].kind {
@@ -258,7 +275,7 @@ impl InteractiveRoute {
             repair(&f, &pts, false, self.slack(width)).ok_or(it)?
         };
         let gone = mine.iter().chain(&done.items).chain(&self.moved.items).copied().collect();
-        if self.parts_company(lp, width, net, &pts, &path, &gone) {
+        if self.parts_company(lp, width, net, [&pts, &path], &gone, done) {
             return Err(it);
         }
         let mut seen = mine.clone();
@@ -292,22 +309,14 @@ impl InteractiveRoute {
         out
     }
 
-    /// True when via `v` sits in a pad of its net, or has on it an arc or a track of its net that
-    /// is not one of `lines`: moving it would leave those behind.
-    fn holds_more(&self, v: &pcb::Via, net: Option<pcb::NetId>, span: &std::ops::RangeInclusive<usize>, lines: &HashSet<usize>) -> bool {
-        let in_pad = span.clone().any(|l| self.pad_at(l, v.at, net));
-        let reach = v.diameter as f64 / 2.0;
-        let on = |l: pcb::Layer| self.ix.world.layer_pos(l).is_some_and(|l| span.contains(&l));
-        in_pad || self.board.items.iter().enumerate().any(|(i, item)| {
-            item.net == net && !lines.contains(&i) && match &item.kind {
-                pcb::Kind::Track { layer, a, b, .. } => on(*layer) && v.at.distance(closest(v.at, *a, *b)) <= reach,
-                pcb::Kind::Arc { layer, arc, .. } => {
-                    let d = v.at - arc.centre;
-                    let beside = arc.covers((d.y as f64).atan2(d.x as f64).to_degrees()) && (arc.centre.distance(v.at) - arc.radius as f64).abs() <= reach;
-                    on(*layer) && (beside || [arc.start_point(), arc.end_point()].iter().any(|p| v.at.distance(*p) <= reach))
-                }
-                _ => false,
-            }
+    /// True when copper of its net that is not one of `lines` touches the via `it`: a pad,
+    /// another via, an arc, a track, a fill or a region. Moving it would leave those behind.
+    fn holds_more(&self, it: usize, v: &pcb::Via, span: &std::ops::RangeInclusive<usize>, lines: &HashSet<usize>) -> bool {
+        let (net, copper) = (self.board.items[it].net, Shape::capsule(v.at, v.at, v.diameter));
+        let near = span.clone().flat_map(|l| self.ix.near(l, copper.bbox)).map(|i| &self.ix.obs[i]);
+        near.filter(|o| o.net == net && o.src.is_none_or(|s| s != it && !lines.contains(&s))).any(|o| {
+            let joins = o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Fill { .. } | pcb::Kind::Region { .. }));
+            (joins || self.is_pad(o)) && distance(&copper, &o.shape).0 <= 0.0
         })
     }
 
@@ -321,27 +330,24 @@ impl InteractiveRoute {
             (Some(x), Some(y)) => x.min(y)..=x.max(y),
             _ => 0..=n - 1,
         };
-        // The lines that end on the via, each oriented to finish there.
-        let conns: Vec<(Vec<usize>, Vec<Point>)> = self
-            .ends
-            .iter()
-            .filter(|((_, p), _)| *p == v.at)
-            .flat_map(|(_, items)| items.iter().copied())
-            .filter(|&i| self.board.items[i].net == net)
-            .map(|i| {
-                let (items, mut pts) = self.line(i);
-                if pts.first() == Some(&v.at) {
-                    pts.reverse();
-                }
-                (items, pts)
-            })
-            .collect();
-        if conns.iter().any(|(items, _)| items.iter().any(|i| done.items.contains(i))) {
+        // The lines that end on the via, in board order, each oriented to finish there.
+        let mut ending: Vec<usize> = self.ends.iter().filter(|((_, p), _)| *p == v.at).flat_map(|(_, items)| items.iter().copied()).collect();
+        ending.sort_unstable();
+        ending.dedup();
+        let conns: Vec<(Vec<usize>, Vec<Point>)> = ending.into_iter().filter(|&i| self.board.items[i].net == net).map(|i| {
+            let (items, mut pts) = self.line(i);
+            if pts.first() == Some(&v.at) {
+                pts.reverse();
+            }
+            (items, pts)
+        }).collect();
+        // What was pushed before is no longer where the board has it.
+        if conns.iter().any(|(items, _)| items.iter().any(|i| done.items.contains(i) || self.moved.items.contains(i))) {
             return Err(it);
         }
         // Only the lines ending on its centre follow a via, so one holding anything else stays.
         let lines: HashSet<usize> = conns.iter().flat_map(|c| c.0.iter().copied()).collect();
-        if self.holds_more(v, net, &span, &lines) {
+        if self.holds_more(it, v, &span, &lines) {
             return Err(it);
         }
         // Ahead of a drag, else away from our nearest copper first.
@@ -360,6 +366,11 @@ impl InteractiveRoute {
         for d in dirs.into_iter().take(3) {
             'step: for k in 1..=24 {
                 let at = v.at + d * (k * step);
+                // Past the edge there is room, but no board.
+                let way = Shape::capsule(v.at, at, 0);
+                if self.ix.world.edges.iter().any(|&(a, b)| distance(&way, &Shape::capsule(a, b, 0)).0 <= 0.0) {
+                    break;
+                }
                 if !span.clone().all(|l| Field::new(&self.ix, l, v.diameter, &info, net, &skip, walls).clear(at, at)) {
                     continue;
                 }
@@ -378,7 +389,7 @@ impl InteractiveRoute {
                     let f = Field::new(&self.ix, lp, width, &ci, net, &skip, walls);
                     let Some(path) = repair(&f, &ended, true, self.slack(width)) else { continue 'step };
                     // The end at the via goes with it (`holds_more` covers that); the rest must stay joined.
-                    if self.parts_company(lp, width, net, pts, &path, &gone) {
+                    if self.parts_company(lp, width, net, [pts, &path], &gone, done) {
                         continue 'step;
                     }
                     moves.push((items.clone(), lp, layer, width, ci, path));
@@ -399,7 +410,7 @@ impl InteractiveRoute {
     }
 }
 
-fn closest(p: Point, a: Point, b: Point) -> Point {
+pub(crate) fn closest(p: Point, a: Point, b: Point) -> Point {
     let d = b - a;
     let len2 = (d.x as f64).powi(2) + (d.y as f64).powi(2);
     if len2 == 0.0 {

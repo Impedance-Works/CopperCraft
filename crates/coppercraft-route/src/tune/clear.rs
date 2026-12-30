@@ -2,7 +2,7 @@
 
 use super::shape::CHORD;
 use super::{Path, Piece, Seg, off_line, own, straight, touching};
-use crate::index::{Field, Gaps, Index, Key, Ob};
+use crate::index::{Field, Index, Key, Ob};
 use coppercraft_drc::world::{Info, Shape, distance};
 use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::pcb::{Board, NetId};
@@ -53,7 +53,6 @@ pub(super) struct Was {
     pub meets: bool,
     /// What the rules say about the track, once looked up.
     pub info: OnceCell<Info>,
-    pub gaps: Gaps,
 }
 
 /// [`clear`], but where the copper that `was` there was too close to something, the path may be
@@ -71,9 +70,7 @@ fn keeps(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, Option<usize>)
     let info = was.info.get_or_init(|| ix.world.info(board, ObjectKind::Track, Some(net), Some(s.layer), None));
     let moving = |o: &Ob| skip.is_some() && o.src == skip;
     let field = || {
-        let mut f = Field::new(ix, s.layer, s.width - 2 * ROUNDING, info, Some(net), &moving, &[]);
-        f.gaps = was.gaps.clone();
-        f
+        Field::new(ix, s.layer, s.width - 2 * ROUNDING, info, Some(net), &moving, &[])
     };
     let f = field();
     let mine = own(s, net);

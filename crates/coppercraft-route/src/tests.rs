@@ -564,7 +564,7 @@ fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
         let id = Id(next_id(b));
         b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind }.into());
     };
-    for what in ["a pad under it", "an end off its centre", "an arc on it"] {
+    for what in ["a pad under it", "an end off its centre", "a fill under it", "an arc on it"] {
         let mut b = board();
         pad(&mut b, 1, p(15.0, 14.0), 1.0);
         via(&mut b, 1, p(15.0, 10.4));
@@ -573,6 +573,7 @@ fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
             // On the bottom, so only the via is in the head's way.
             "a pad under it" => bottom(&mut b, Kind::Pad(Pad { name: "1".into(), at: p(15.0, 10.5), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) })),
             "an end off its centre" => bottom(&mut b, Kind::Track { layer: Layer::Copper(1), a: p(15.15, 10.5), b: p(18.0, 10.5), width: mm(0.25) }),
+            "a fill under it" => bottom(&mut b, Kind::Fill { layer: Layer::Copper(1), a: p(14.5, 10.2), b: p(18.0, 12.0), angle: 0.0 }),
             _ => bottom(&mut b, Kind::Arc { layer: Layer::Copper(1), arc: coppercraft_geom::Arc { centre: p(17.0, 10.4), radius: mm(2.0), start: 180.0, sweep: -90.0 }, width: mm(0.25) }),
         }
         let mut r = route(&b, Mode::Shove);
@@ -628,9 +629,8 @@ fn a_via_line_with_a_branch_at_its_middle_stays_put() {
 
 /// Six copper layers whose second, third and fifth are planes: as an import lists them, and as a
 /// board made here does, where a plane is a numbered copper layer of kind plane.
-fn planes(imported: bool) -> Board {
+pub(crate) fn planes(mut b: Board, imported: bool) -> Board {
     use pcb::{LayerStack, StackKind, StackLayer};
-    let mut b = board();
     let row = |i: u8| {
         let plane = [1, 2, 4].iter().position(|p| *p == i);
         let layer = if let (true, Some(k)) = (imported, plane) { Layer::Plane(k as u8) } else { Layer::Copper(i) };
@@ -645,7 +645,7 @@ fn planes(imported: bool) -> Board {
 #[test]
 fn a_route_never_goes_on_an_internal_plane() {
     for imported in [true, false] {
-        let b = planes(imported);
+        let b = planes(board(), imported);
         let mut r = route(&b, Mode::Walkaround);
         for (x, to) in [(8.0, 3), (12.0, 5), (16.0, 0)] {
             r.move_to(p(x, 10.0));

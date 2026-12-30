@@ -8,10 +8,21 @@
 //! [`InteractiveRoute::commit`] glosses the result and returns the [`Changes`] to apply.
 //! Units are integer nanometres, Y up.
 
+mod gate;
 mod holes;
 mod index;
 mod join;
+mod live_pair;
 mod pair;
+mod pair_ends;
+mod pair_find;
+mod pair_lead;
+mod pair_map;
+mod pair_path;
+mod pair_shape;
+mod pair_steer;
+mod pair_style;
+mod pair_vias;
 mod pairck;
 mod push;
 mod room;
@@ -21,9 +32,22 @@ mod stitch;
 mod tune;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
+mod pair_grid_tests;
+#[cfg(test)]
+mod pair_tests;
+#[cfg(test)]
+mod pair_via_tests;
+#[cfg(test)]
+mod pair_work_tests;
 
 pub use coppercraft_drc::ItemRef;
+pub use gate::{Checked, check_pair, check_route};
 pub use join::{Tie, Ties, join_duplicates};
+pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
+pub use pair_find::Hop;
 pub use pairck::pair_geometry;
 pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
@@ -56,6 +80,8 @@ pub enum Mode {
     Walkaround,
     /// Push other nets' tracks and vias aside; pads, footprint copper and the board edge stay put.
     Shove,
+    /// Hug around obstacles, and push them aside only where there is no way around.
+    HugPush,
 }
 
 /// How corners are drawn.
@@ -136,7 +162,7 @@ pub struct NewVia {
 }
 
 /// Existing copper the route pushed aside.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Moved {
     /// These tracks (one connected line, in order) become this path, with the same layer, width
@@ -273,6 +299,8 @@ pub struct InteractiveRoute {
     /// Fixed copper: layer, width when it was fixed, and the piece.
     fixed: Vec<(usize, Coord, Piece)>,
     vias: Vec<NewVia>,
+    /// Holes of the pair this route is part of, which are not on the board yet.
+    pair_holes: Vec<coppercraft_drc::world::Drill>,
     /// Pushes kept by `fix`.
     moved: Pushed,
     head: Head,
@@ -362,7 +390,7 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
     }
 
     pub fn net(&self) -> Option<NetId> {
@@ -593,10 +621,19 @@ impl InteractiveRoute {
     }
 
     fn plan(&self, p: Point) -> Head {
-        let corner = self.opts.corner;
         if self.opts.mode == Mode::Shove {
             return self.plan_shove(p);
         }
+        let around = self.plan_mode(p);
+        if self.opts.mode != Mode::HugPush || around.reached {
+            return around;
+        }
+        let pushed = self.plan_shove(p);
+        if pushed.reached || pushed.end.distance(p) < around.end.distance(p) { pushed } else { around }
+    }
+
+    fn plan_mode(&self, p: Point) -> Head {
+        let corner = self.opts.corner;
         let walls = self.walls_of(&self.moved);
         let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
@@ -616,7 +653,7 @@ impl InteractiveRoute {
     fn head_from(&self, f: &Field, found: search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
         let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
-            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4))
+            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()
         };

@@ -7,7 +7,7 @@ use coppercraft_drc::ItemRef;
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer};
-use coppercraft_model::{Id, Project};
+use coppercraft_model::{Id, Project, Shared};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -318,4 +318,161 @@ fn a_nudged_pair_keeps_its_clearance() {
     assert_eq!([47, 54].map(|i| net(&s, i).unwrap()), ["USB_D+", "USB_D-"]);
     group(&mut s, &[47, 54], (-50_000, 0), "shove").unwrap();
     assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+}
+
+/// A small non-USB board: net A joins two pads through three tracks; the ids of the path tracks.
+fn connected_path_between_pads() -> (Session, [u64; 3]) {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    for (at, name) in [(["10mm", "5mm"], "A1"), (["20mm", "15mm"], "A2")] {
+        s.run("pcb.place.pad", json!({"board": 0, "at": at, "size": ["0.6mm", "0.6mm"], "shape": "round", "name": name, "net": "A"})).unwrap();
+    }
+    let line = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "5mm"], ["10mm", "10mm"], ["20mm", "10mm"], ["20mm", "15mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    let ids: Vec<u64> = line["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+    assert_eq!(ids.len(), 3, "{line}");
+    (s, [ids[0], ids[1], ids[2]])
+}
+
+/// The connected path whose middle track is dragged onto another net's track in its way. The ids
+/// of the path tracks, and the obstacle.
+fn obstacle_between_connected_segments() -> (Session, [u64; 3], u64) {
+    let (mut s, path) = connected_path_between_pads();
+    let obstacle = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["8mm", "11mm"], ["18mm", "12mm"]], "width": "0.2mm", "net": "B"})).unwrap()["ids"][0].as_u64().unwrap();
+    (s, path, obstacle)
+}
+
+/// The same connected path with an obstacle of two connected tracks in its way. The ids of the path
+/// tracks, and of the two obstacle tracks.
+fn connected_obstacles_between_connected_segments() -> (Session, [u64; 3], [u64; 2]) {
+    let (mut s, path) = connected_path_between_pads();
+    let ids = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["8mm", "11mm"], ["13mm", "11.5mm"], ["18mm", "12mm"]], "width": "0.2mm", "net": "B"})).unwrap()["ids"].clone();
+    (s, path, [ids[0].as_u64().unwrap(), ids[1].as_u64().unwrap()])
+}
+
+/// A via on net B with a track on each copper layer ending on it, and a net A track to drag across
+/// the via. The id of the dragged track.
+fn via_between_connected_obstacles() -> (Session, u64) {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.place.via", json!({"board": 0, "at": ["15mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "B"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["15mm", "10mm"], ["18mm", "11mm"]], "width": "0.2mm", "net": "B"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["15mm", "10mm"], ["18mm", "9mm"]], "width": "0.2mm", "net": "B"})).unwrap();
+    let drag = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["9mm", "9mm"], ["9mm", "11mm"]], "width": "0.2mm", "net": "A"})).unwrap()["ids"][0].as_u64().unwrap();
+    (s, drag)
+}
+
+/// A Push Obstacles drag on a synthetic board with an obstacle and adjacent connected segments
+/// shows the same geometry live and after the drop, leaves DRC clear and connected, replays the
+/// same and undoes in one step (#1199).
+#[test]
+fn a_synthetic_push_obstacles_drag_replay_matches_its_preview_drc_and_undo() {
+    let (mut s, path, obstacle) = obstacle_between_connected_segments();
+    assert!(faults(&s).is_empty(), "{:?}", faults(&s));
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the fixture starts routed");
+    let kind = |boards: &[Shared<Board>], id: u64| boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| i.kind.clone());
+    let before = s.project.boards.clone();
+    let args = json!({"items": [{"in": "board", "board": 0, "id": path[1]}], "dx": 0, "dy": "1mm", "mode": "shove"});
+    let shown = s.preview("pcb.drag", args.clone()).unwrap();
+    let r = s.run("pcb.drag", args.clone()).unwrap();
+    assert_eq!(r["moved"], json!(1), "{r}");
+    assert!(shown.boards == s.project.boards, "the live drag and the committed drag are different boards: {r}");
+    let after = &s.project.boards;
+    let middle = kind(after, path[1]);
+    assert!(matches!(&middle, Some(Kind::Track { a, b, .. }) if a.y == 11_000_000 && b.y == 11_000_000 && a.x.min(b.x) == 10_000_000 && a.x.max(b.x) == 20_000_000), "{middle:?}");
+    assert_ne!(kind(after, path[0]), kind(&before, path[0]), "the adjacent connected segment did not stretch: {r}");
+    assert_ne!(kind(after, path[2]), kind(&before, path[2]), "the adjacent connected segment did not shrink: {r}");
+    assert_ne!(kind(after, obstacle), kind(&before, obstacle), "the obstacle in the way was not pushed: {r}");
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the drag opened a connection: {r}");
+    assert!(faults(&s).is_empty(), "the drag left DRC faults: {:?}: {r}", faults(&s));
+    let done = s.project.boards.clone();
+    let (mut again, same_path, same_obstacle) = obstacle_between_connected_segments();
+    assert_eq!((same_path, same_obstacle), (path, obstacle));
+    again.run("pcb.drag", args).unwrap();
+    assert!(again.project.boards == done, "replaying the same drag from the fixture gave another board: {r}");
+    s.undo();
+    assert!(s.project.boards == before, "one undo step restores the board");
+}
+
+/// A Push Obstacles drag replayed from the same fixture shows the same board in the live drag and
+/// after the drop, keeps every connection and leaves DRC clear (#1199).
+#[test]
+fn a_push_obstacles_drag_replay_matches_its_preview_and_stays_connected_and_clean() {
+    let [(mut s, ids, d), _] = two_nets();
+    assert!(faults(&s).is_empty());
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the fixture starts routed");
+    let items: Vec<Value> = ids.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+    let args = json!({"items": items, "dx": d.0, "dy": d.1, "mode": "shove"});
+    let before = s.project.boards.clone();
+    let shown = s.preview("pcb.drag", args.clone()).unwrap();
+    let r = s.run("pcb.drag", args.clone()).unwrap();
+    assert_eq!(r["moved"], json!(ids.len()), "{r}");
+    assert!(shown.boards == s.project.boards, "the live drag and the committed drag are different boards: {r}");
+    assert!(coppercraft_drc::ratsnest(&s.project.boards[0]).is_empty(), "the drag opened a connection: {r}");
+    assert!(faults(&s).is_empty(), "the drag left DRC faults: {:?}: {r}", faults(&s));
+    let done = s.project.boards.clone();
+    let mut again = hub();
+    again.run("pcb.drag", args).unwrap();
+    assert!(again.project.boards == done, "replaying the same drag from the fixture gave another board: {r}");
+    s.undo();
+    assert!(s.project.boards == before, "one undo step restores the board");
+}
+
+/// Canonical saved bytes of the board, as a save writes its `.ccpcb`.
+fn saved_board(s: &Session) -> Vec<u8> {
+    coppercraft_model::file::write_board(&s.project.boards[0]).unwrap().into_bytes()
+}
+
+/// Run one shove drag from `base` on a fresh identical board; return its report and saved bytes.
+fn replay_drag(base: &Project, ids: &[u64], d: (i64, i64)) -> (Value, Vec<u8>) {
+    let mut s = session(base);
+    let r = group(&mut s, ids, d, "shove").unwrap_or_else(|why| panic!("a shove drag by {d:?} was refused: {why}"));
+    (r, saved_board(&s))
+}
+
+/// Check one drag moves something, changes the board, and two fresh replays save identical bytes.
+fn same_saved_board(base: &Project, ids: &[u64], d: (i64, i64), what: &str) -> Value {
+    let before = coppercraft_model::file::write_board(&base.boards[0]).unwrap().into_bytes();
+    let (r, a) = replay_drag(base, ids, d);
+    assert!(r["moved"].as_u64().is_some_and(|n| n > 0), "{what}: a drag by {d:?} moved nothing: {r}");
+    assert_ne!(a, before, "{what}: a drag by {d:?} left the saved board unchanged: {r}");
+    let (again, b) = replay_drag(base, ids, d);
+    assert_eq!(r["moved"], again["moved"], "{what}: two replays of a drag by {d:?} moved differently: {r} / {again}");
+    assert_eq!(a, b, "{what}: two replays of a drag by {d:?} saved different boards");
+    r
+}
+
+/// A deterministic set of diverse shove drags, each on a fresh identical board: connected obstacles
+/// of one or two tracks, a via with connected tracks on two layers, and the example fixtures. Each
+/// drag succeeds, moves something, and two replays save the same canonical bytes (#1199).
+#[test]
+fn synthetic_shove_drags_replay_to_the_same_saved_board() {
+    let (obstacle, path, _) = obstacle_between_connected_segments();
+    let obstacle_base = obstacle.project;
+    let (connected, connected_path, _) = connected_obstacles_between_connected_segments();
+    let connected_base = connected.project;
+    let (via, drag) = via_between_connected_obstacles();
+    let via_base = via.project;
+
+    for k in 0..=25 {
+        let dy = 900_000 + k * 10_000;
+        let r = same_saved_board(&obstacle_base, &path, (0, dy), "connected path and one obstacle");
+        assert!(r["pushed"].as_u64().is_some_and(|n| n > 0), "connected path drag by 0,{dy} pushed nothing: {r}");
+        let r = same_saved_board(&connected_base, &connected_path, (0, dy), "connected path and connected obstacles");
+        assert!(r["pushed"].as_u64().is_some_and(|n| n > 0), "connected obstacles drag by 0,{dy} pushed nothing: {r}");
+    }
+    for k in 0..=14 {
+        let dx = 5_480_000 + k * 10_000;
+        let r = same_saved_board(&via_base, &[drag], (dx, 0), "via with connected tracks on two layers");
+        assert!(r["pushed"].as_u64().is_some_and(|n| n > 0), "via drag by {dx},0 pushed nothing: {r}");
+    }
+    for (s, ids, d) in two_nets() {
+        let base = s.project;
+        same_saved_board(&base, &ids, d, "two nets");
+        same_saved_board(&base, &ids, (d.0 / 20, d.1 / 20), "two nets a little");
+    }
+    let (vias, ids) = two_vias(["15mm", "15.7mm"], ["20mm", "15mm"]);
+    let vias_base = vias.project;
+    for dy in [-500_000, -1_000_000] {
+        same_saved_board(&vias_base, &ids, (0, dy), "dragged vias");
+    }
 }

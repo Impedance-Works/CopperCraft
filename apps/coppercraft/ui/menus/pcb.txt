@@ -466,6 +466,7 @@ Route
     Net Class...                                pcb.route.auto_route.net_class
     Connection                                  pcb.route.auto_route.connection
     Component                                   pcb.route.auto_route.component
+    Pair                                        pcb.route.auto_route.pair
     Area                                        pcb.route.auto_route.area
     Room                                        pcb.route.auto_route.room
     Stop                                        pcb.route.auto_route.stop

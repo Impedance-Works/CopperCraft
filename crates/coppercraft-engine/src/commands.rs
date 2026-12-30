@@ -176,6 +176,7 @@ mod recover;
 mod history;
 mod save_as;
 pub(crate) mod add_existing;
+pub mod pcb_pair;
 pub mod pcb_route;
 mod ipc2581;
 mod step;
@@ -302,7 +303,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
-    v.extend(pcb_route::all());
+    v.extend(pcb_route::all().into_iter().chain(pcb_pair::all()));
     v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(drc_report::all());
