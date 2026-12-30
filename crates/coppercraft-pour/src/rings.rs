@@ -96,7 +96,8 @@ impl Near<'_> {
 /// can go.
 pub fn rings_on_planes(board: &Board) -> Rings {
     let (layers, mut out) = (Copper::of(board), Rings::default());
-    let plane = |pos: usize| matches!(layers.0[pos], Layer::Plane(_));
+    let on_plane: Vec<bool> = layers.0.iter().map(|&l| matches!(l, Layer::Plane(_)) || coppercraft_model::copper::plane(board, l).is_some()).collect();
+    let plane = |pos: usize| on_plane.get(pos).copied().unwrap_or(false);
     if !(0..layers.count()).any(plane) {
         return out;
     }

@@ -165,6 +165,34 @@ fn a_plane_ring_follows_the_planes_clearance_and_connection_rules() {
     assert_eq!(warnings, Vec::<String>::new());
 }
 
+/// A plane listed on a numbered copper layer with kind Plane, as older saves and some Altium
+/// stacks name their inner plane layers: antipad rules must still clear its rings.
+#[test]
+fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = Board { id: Id(52), name: "Numbered plane".into(), ..Default::default() };
+    b.stack.layers = vec![layer(TOP, "Top", StackKind::Signal), layer(INNER, "Copper", StackKind::Plane), layer(BOTTOM, "Bottom", StackKind::Signal)];
+    b.nets = ["GND", "SIG"].map(|n| Net { name: n.into() }).to_vec();
+    let edge = square(0.0, 0.0, 40.0, 40.0);
+    b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+    let mut clearance = Rule::new(RuleKind::Clearance, "Clearance", 1);
+    clearance.set("GAP", "10mil");
+    let mut plane_clearance = Rule::new(RuleKind::PlaneClearance, "PlaneClearance", 1);
+    plane_clearance.set("CLEARANCE", "20mil");
+    let mut no_connect = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+    no_connect.set("PLANECONNECTSTYLE", "NoConnect");
+    b.rules = vec![clearance, plane_clearance, no_connect];
+    let via = |id: u64, net: Option<NetId>, x: f64| item(id, net, Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: BOTTOM, mask: Default::default() }));
+    b.items = [
+        pour(200, "plane", INNER, GND, square(1.0, 1.0, 38.0, 38.0), None, Some(PourConnect::None)),
+        via(7, SIG, 5.0),
+        via(8, GND, 15.0),
+    ].map(Into::into).to_vec();
+    let (kept, warnings) = rings(b);
+    assert_eq!(kept, vec![Some(vec![]), Some(vec![])], "each via loses its ring on the numbered plane layer");
+    assert_eq!(warnings, Vec::<String>::new());
+}
+
 #[test]
 fn a_ring_its_net_needs_stays_and_is_warned_of() {
     let (kept, warnings) = rings(needed());

@@ -297,7 +297,7 @@ pub(crate) fn hole_reach(board: &Board) -> Coord {
     }
     for it in &board.items {
         let Kind::Pour(p) = &it.kind else { continue };
-        if !matches!(p.layer, Layer::Plane(_)) {
+        if !matches!(p.layer, Layer::Plane(_)) && coppercraft_model::copper::plane(board, p.layer).is_none() {
             continue;
         }
         if let Some(c) = p.settings.clearance {
