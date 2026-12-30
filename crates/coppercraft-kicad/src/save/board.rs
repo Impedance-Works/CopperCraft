@@ -214,9 +214,15 @@ fn pour_hatch(n: &Node) -> Vec<String> {
     out
 }
 
-/// The points of a `(pts ..)` ring, without repeats at the join.
+/// The points of the one `(pts ..)` ring of a fill polygon, without repeats at the join.
+/// None when the polygon is missing its ring, has more than one, or is not a polygon.
 fn ring_points(n: &Node) -> Option<Vec<String>> {
-    let Node::List(v) = n.find("pts")? else { return None };
+    let mut all = n.find_all("pts");
+    let pts = all.next()?;
+    if all.next().is_some() {
+        return None;
+    }
+    let Node::List(v) = pts else { return None };
     let mut out: Vec<String> = vec![];
     for c in v.iter().skip(1) {
         if c.head() != Some("xy") {
@@ -230,19 +236,50 @@ fn ring_points(n: &Node) -> Option<Vec<String>> {
     if out.len() > 1 && out.first() == out.last() {
         out.pop();
     }
-    Some(out)
+    (out.len() >= 3).then_some(out)
+}
+
+/// The least rotation of a ring, so equal rings written from another corner have one form.
+fn least_rotation(ring: &[String]) -> Vec<String> {
+    let n = ring.len();
+    let (mut i, mut j, mut k) = (0, 1, 0);
+    while i < n && j < n && k < n {
+        match ring[(i + k) % n].cmp(&ring[(j + k) % n]) {
+            std::cmp::Ordering::Equal => k += 1,
+            std::cmp::Ordering::Greater => {
+                i += k + 1;
+                if i <= j {
+                    i = j + 1;
+                }
+                k = 0;
+            }
+            std::cmp::Ordering::Less => {
+                j += k + 1;
+                if j <= i {
+                    j = i + 1;
+                }
+                k = 0;
+            }
+        }
+    }
+    let start = i.min(j);
+    ring[start..].iter().chain(ring[..start].iter()).cloned().collect()
+}
+
+/// A ring in one form, whichever corner and direction it was written from.
+fn canonical_ring(ring: &[String]) -> Vec<String> {
+    let forward = least_rotation(ring);
+    let reversed: Vec<String> = ring.iter().rev().cloned().collect();
+    let backward = least_rotation(&reversed);
+    if forward <= backward { forward } else { backward }
 }
 
 /// Whether two rings trace the same polygon, from another corner or the other way round.
 fn same_ring(a: &[String], b: &[String]) -> bool {
-    if a.len() != b.len() {
+    if a.len() != b.len() || a.is_empty() {
         return false;
     }
-    if a.is_empty() {
-        return true;
-    }
-    let n = a.len();
-    (0..n).any(|start| (0..n).all(|k| a[k] == b[(start + k) % n]) || (0..n).all(|k| a[k] == b[(start + n - k) % n]))
+    a == b || canonical_ring(a) == canonical_ring(b)
 }
 
 /// Whether two poured fill polygons hold the same copper, though KiCad and our geometry may start
@@ -253,7 +290,7 @@ fn filled_polygon_matches(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> 
     }
     let (Node::List(m), Node::List(r)) = (model, raw) else { return false };
     let (Some(a), Some(b)) = (ring_points(model), ring_points(raw)) else { return false };
-    if m.iter().filter(|c| c.head() == Some("pts")).count() != r.iter().filter(|c| c.head() == Some("pts")).count() || !same_ring(&a, &b) {
+    if !same_ring(&a, &b) {
         return false;
     }
     let mut heads: Vec<&str> = vec![];
@@ -455,13 +492,14 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
         }
     }
     let groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, group)| group).collect();
-    let candidates: Vec<Vec<usize>> = candidate_groups(&groups, nodes.len(), |at, i| shape_matches_with(&rendered[at], &nodes[i].to_node(), true))?;
+    let raw_nodes: Vec<Node> = nodes.iter().map(|n| n.to_node()).collect();
+    let candidates: Vec<Vec<usize>> = candidate_groups(&groups, raw_nodes.len(), |at, i| shape_matches_with(&rendered[at], &raw_nodes[i], true))?;
     for (group, found) in groups.iter().zip(&candidates) {
         let model = &rendered[group[0]];
         let ordinary_pour = model.head() == Some("zone") && !zone_keepout(model) && !zone_teardrop(model);
         if ordinary_pour && found.len() > 1 {
-            let hatch = pour_hatch(&nodes[found[0]].to_node());
-            if found.iter().any(|&i| pour_hatch(&nodes[i].to_node()) != hatch) {
+            let hatch = pour_hatch(&raw_nodes[found[0]]);
+            if found.iter().any(|&i| pour_hatch(&raw_nodes[i]) != hatch) {
                 return None;
             }
         }
@@ -1356,5 +1394,61 @@ mod tests {
             allowed,
             "(zone (layer \"F.Cu\") (keepout (tracks allowed) (tracks allowed)))"
         ));
+    }
+
+    /// Fill polygons match when their one ring is the same from another corner or direction, and
+    /// empty, short, repeated or malformed rings never match.
+    #[test]
+    fn filled_polygon_rings_match_by_shape_and_reject_malformed() {
+        let same = |a: &str, b: &str| {
+            let (a, b) = (crate::sexpr::parse(a).unwrap(), crate::sexpr::parse(b).unwrap());
+            filled_polygon_matches(&a, &b, false) && filled_polygon_matches(&a, &b, true)
+        };
+        let fill = |pts: &str| format!("(filled_polygon (layer \"F.Cu\") {pts})");
+        let ring = |pts: &str| format!("(pts {pts})");
+        let base = ring("(xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)");
+        assert!(same(&fill(&base), &fill(&base)));
+        assert!(same(&fill(&base), &fill(&ring("(xy 1 0) (xy 1 1) (xy 0 1) (xy 0 0)"))), "rotated");
+        assert!(same(&fill(&base), &fill(&ring("(xy 0 0) (xy 0 1) (xy 1 1) (xy 1 0)"))), "reversed");
+        assert!(same(&fill(&base), &fill(&ring("(xy 1 1) (xy 1 0) (xy 0 0) (xy 0 1)"))), "rotated and reversed");
+        assert!(!same(&fill(&base), &fill(&ring("(xy 0 0) (xy 1 0) (xy 0 1) (xy 1 1)"))), "a different order");
+        for malformed in [
+            "(pts)".to_string(),
+            "(pts (xy 0 0))".to_string(),
+            "(pts (xy 0 0) (xy 1 0))".to_string(),
+            format!("{base} {base}"),
+            format!("{base} {}", ring("(xy 2 2) (xy 3 2) (xy 3 3)")),
+            "(pts (xy 0 0) (xy 1 0) (arc 1 1))".to_string(),
+        ] {
+            assert!(!same(&fill(&malformed), &fill(&malformed)), "malformed ring {malformed} never matches");
+        }
+        assert!(!same(&fill(&base), "(filled_polygon (layer \"F.Cu\"))"), "a missing ring never matches");
+    }
+
+    #[test]
+    fn canonical_rings_handle_periodic_corners_and_empty_rings() {
+        let ring = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let square = ring(&["a", "b", "c", "d"]);
+        assert!(same_ring(&square, &ring(&["c", "d", "a", "b"])));
+        assert!(same_ring(&square, &ring(&["a", "d", "c", "b"])));
+        assert!(!same_ring(&square, &ring(&["a", "b", "d", "c"])));
+        let repeated = ring(&["a", "b", "a", "b"]);
+        assert!(same_ring(&repeated, &ring(&["b", "a", "b", "a"])));
+        assert!(!same_ring(&[], &[]));
+    }
+
+    /// Duplicate pours match fill rings from another corner or direction across raw hatch, while
+    /// ordinary shape matching still compares hatch.
+    #[test]
+    fn duplicate_pour_matching_uses_canonical_fill_rings() {
+        let zone = |pts: &str, hatch: &str| {
+            crate::sexpr::parse(&format!(
+                "(zone (layer \"F.Cu\") (hatch {hatch}) (min_thickness 0.2) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon (layer \"F.Cu\") (pts {pts})))"
+            )).unwrap()
+        };
+        let model = zone("(xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)", "edge 0.5");
+        let raw = zone("(xy 1 1) (xy 0 1) (xy 0 0) (xy 1 0)", "full 0.25");
+        assert!(shape_matches_with(&model, &raw, true), "duplicate pour fill rings match across raw hatch");
+        assert!(!shape_matches_with(&model, &raw, false), "ordinary shape matching still compares hatch");
     }
 }
