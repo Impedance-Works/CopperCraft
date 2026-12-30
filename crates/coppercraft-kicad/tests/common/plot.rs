@@ -68,10 +68,14 @@ fn in_text(texts: &[(Layer, Polygon)], what: &str, p: Point) -> bool {
     })
 }
 
+/// How wide the strip along the board's outline and cutouts is in which a difference is on the
+/// edge: 0.15 mm.
+const BOUNDARY_STRIP: f64 = 150_000.0;
+
 /// Whether `p` is on the board's edge itself or that of a cutout. A text's box hides no difference
 /// there, so an edge lost under a mark in the profile is still seen.
 fn on_edge(board: &Board, p: Point) -> bool {
-    let near = |a, b| distance_to_segment(p, a, b) <= 150_000.0;
+    let near = |a, b| distance_to_segment(p, a, b) <= BOUNDARY_STRIP;
     board.outline.iter().chain(board.cutouts.iter().flatten()).any(|e| match e {
         Edge::Line { a, b } => near(*a, *b),
         Edge::Arc { arc } => {
@@ -79,6 +83,20 @@ fn on_edge(board: &Board, p: Point) -> bool {
             (0..72).any(|i| near(at(i), at(i + 1)))
         }
     })
+}
+
+/// Count missing pixels within the board's boundary strips and away from them in its interior.
+/// Only pixels KiCad has and ours lacks count, as in [`Apart::missing`].
+pub fn missing_by_edge_or_interior(board: &Board, at: &[(Point, bool)]) -> (usize, usize) {
+    let (mut edge, mut interior) = (0, 0);
+    for (p, kicad) in at.iter().filter(|(_, kicad)| *kicad) {
+        if on_edge(board, *p) {
+            edge += 1;
+        } else {
+            interior += 1;
+        }
+    }
+    (edge, interior)
 }
 
 type Holes = Vec<(bool, i64, Vec<(i64, i64)>)>;
@@ -124,6 +142,10 @@ pub struct Apart {
     pub missing: usize,
     /// Pixels ours has and KiCad does not: copper or ink extra in ours.
     pub extra: usize,
+    /// For a copper plane layer, missing pixels within the board's boundary strips.
+    pub missing_edge: usize,
+    /// For a copper plane layer, missing pixels in the board's interior.
+    pub missing_interior: usize,
     /// For a copper layer, whether the design's stack makes it a plane or a signal layer.
     pub kind: Option<CopperKind>,
     pub some: String,
@@ -165,6 +187,8 @@ pub struct CopperLayerDiff {
     pub what: String,
     pub missing: usize,
     pub extra: usize,
+    pub missing_edge: usize,
+    pub missing_interior: usize,
     pub kind: Option<CopperKind>,
 }
 
@@ -174,6 +198,8 @@ pub struct CopperSummary {
     pub layers: Vec<CopperLayerDiff>,
     pub plane_missing: usize,
     pub plane_extra: usize,
+    pub plane_missing_edge: usize,
+    pub plane_missing_interior: usize,
     pub signal_missing: usize,
     pub signal_extra: usize,
     pub unknown_missing: usize,
@@ -189,6 +215,8 @@ impl CopperSummary {
                 Some(CopperKind::Plane) => {
                     out.plane_missing += a.missing;
                     out.plane_extra += a.extra;
+                    out.plane_missing_edge += a.missing_edge;
+                    out.plane_missing_interior += a.missing_interior;
                 }
                 Some(CopperKind::Signal) => {
                     out.signal_missing += a.missing;
@@ -199,7 +227,14 @@ impl CopperSummary {
                     out.unknown_extra += a.extra;
                 }
             }
-            out.layers.push(CopperLayerDiff { what: a.what.clone(), missing: a.missing, extra: a.extra, kind: a.kind });
+            out.layers.push(CopperLayerDiff {
+                what: a.what.clone(),
+                missing: a.missing,
+                extra: a.extra,
+                missing_edge: a.missing_edge,
+                missing_interior: a.missing_interior,
+                kind: a.kind,
+            });
         }
         out
     }
@@ -210,11 +245,21 @@ impl fmt::Display for CopperSummary {
         write!(f, "copper differences by layer:")?;
         for l in &self.layers {
             write!(f, " {} {} missing {} extra {}", l.what, l.kind.map_or("unknown", CopperKind::name), l.missing, l.extra)?;
+            if l.kind == Some(CopperKind::Plane) {
+                write!(f, " edge missing {} interior missing {}", l.missing_edge, l.missing_interior)?;
+            }
         }
         write!(
             f,
-            "; plane missing {} extra {}; signal missing {} extra {}; unknown missing {} extra {}",
-            self.plane_missing, self.plane_extra, self.signal_missing, self.signal_extra, self.unknown_missing, self.unknown_extra
+            "; plane missing {} extra {}; signal missing {} extra {}; unknown missing {} extra {}; plane edge missing {} interior missing {}",
+            self.plane_missing,
+            self.plane_extra,
+            self.signal_missing,
+            self.signal_extra,
+            self.unknown_missing,
+            self.unknown_extra,
+            self.plane_missing_edge,
+            self.plane_missing_interior
         )
     }
 }
@@ -298,7 +343,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     let letters = texts(design, &wide);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
-        out.push(Apart { what: format!("{what} of {}", drilled.len()), n, missing: 0, extra: 0, kind: None, some, at: vec![] });
+        out.push(Apart { what: format!("{what} of {}", drilled.len()), n, missing: 0, extra: 0, missing_edge: 0, missing_interior: 0, kind: None, some, at: vec![] });
     }
     let ours_of = |what: &str| ours.iter().find(|((w, _), _)| w == what).map(|(_, l)| l);
     // Only a board that says so has them, and then we warn of it.
@@ -311,7 +356,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     for ((what, file), k) in &theirs {
         seen.insert(what.clone());
         let Some(o) = ours_of(what) else {
-            out.push(Apart { what: what.clone(), n: usize::MAX, missing: 0, extra: 0, kind: kind_of(what), some: format!("we have no {file}"), at: vec![] });
+            out.push(Apart { what: what.clone(), n: usize::MAX, missing: 0, extra: 0, missing_edge: 0, missing_interior: 0, kind: kind_of(what), some: format!("we have no {file}"), at: vec![] });
             continue;
         };
         let pair = Pair::of(k, o);
@@ -329,11 +374,13 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         }
         let say = |(p, k): &(Point, bool)| format!("{:.2},{:.2} {}", p.x as f64 / 1e6, -p.y as f64 / 1e6, if *k { "KiCad" } else { "ours" });
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
-        out.push(Apart { what: what.clone(), n: at.len(), missing: counts.missing, extra: counts.extra, kind: kind_of(what), some: some.join("; "), at });
+        let kind = kind_of(what);
+        let (missing_edge, missing_interior) = if kind == Some(CopperKind::Plane) { missing_by_edge_or_interior(design, &at) } else { (0, 0) };
+        out.push(Apart { what: what.clone(), n: at.len(), missing: counts.missing, extra: counts.extra, missing_edge, missing_interior, kind, some: some.join("; "), at });
     }
     for ((what, file), _) in &ours {
         if !seen.contains(what) {
-            out.push(Apart { what: what.clone(), n: usize::MAX, missing: 0, extra: 0, kind: kind_of(what), some: format!("KiCad has no {file}"), at: vec![] });
+            out.push(Apart { what: what.clone(), n: usize::MAX, missing: 0, extra: 0, missing_edge: 0, missing_interior: 0, kind: kind_of(what), some: format!("KiCad has no {file}"), at: vec![] });
         }
     }
     out

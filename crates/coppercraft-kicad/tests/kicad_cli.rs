@@ -712,15 +712,81 @@ fn synthetic_copper_layers_carry_plane_and_signal_masks() {
     assert_eq!(plot::copper_kinds(&board), vec![plot::CopperKind::Signal, plot::CopperKind::Plane, plot::CopperKind::Signal]);
     assert_eq!(plot::copper_kinds(&Board::default()), vec![plot::CopperKind::Signal, plot::CopperKind::Signal]);
     let apart = vec![
-        plot::Apart { what: "Copper Top".into(), n: 1, missing: 1, extra: 0, kind: Some(plot::CopperKind::Signal), some: String::new(), at: vec![] },
-        plot::Apart { what: "Copper Inner 2".into(), n: 3, missing: 2, extra: 1, kind: Some(plot::CopperKind::Plane), some: String::new(), at: vec![] },
-        plot::Apart { what: "Copper Bottom".into(), n: 0, missing: 0, extra: 0, kind: Some(plot::CopperKind::Signal), some: String::new(), at: vec![] },
+        plot::Apart { what: "Copper Top".into(), n: 1, missing: 1, extra: 0, missing_edge: 0, missing_interior: 0, kind: Some(plot::CopperKind::Signal), some: String::new(), at: vec![] },
+        plot::Apart { what: "Copper Inner 2".into(), n: 3, missing: 2, extra: 1, missing_edge: 1, missing_interior: 1, kind: Some(plot::CopperKind::Plane), some: String::new(), at: vec![] },
+        plot::Apart { what: "Copper Bottom".into(), n: 0, missing: 0, extra: 0, missing_edge: 0, missing_interior: 0, kind: Some(plot::CopperKind::Signal), some: String::new(), at: vec![] },
     ];
     let summary = plot::CopperSummary::of(&apart);
     assert_eq!((summary.plane_missing, summary.plane_extra), (2, 1));
+    assert_eq!((summary.plane_missing_edge, summary.plane_missing_interior), (1, 1));
     assert_eq!((summary.signal_missing, summary.signal_extra), (1, 0));
     assert_eq!((summary.unknown_missing, summary.unknown_extra), (0, 0));
     assert_eq!(summary.layers.len(), 3);
     let text = summary.to_string();
-    assert!(text.contains("Copper Inner 2 plane missing 2 extra 1") && text.contains("Copper Top signal missing 1 extra 0"), "{text}");
+    assert!(
+        text.contains("Copper Inner 2 plane missing 2 extra 1 edge missing 1 interior missing 1")
+            && text.contains("Copper Top signal missing 1 extra 0")
+            && text.contains("plane edge missing 1 interior missing 1"),
+        "{text}"
+    );
+}
+
+/// Synthetic boundary strips: missing pixels within the board's edge or cutout strips count apart
+/// from interior ones, and all seven plane layers of a synthetic stack are totalled.
+#[test]
+fn synthetic_plane_missing_pixels_split_edge_and_interior() {
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{Board, Edge, Layer, LayerStack, StackKind, StackLayer};
+    let edge = |a: (f64, f64), b: (f64, f64)| Edge::Line { a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)) };
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| vec![edge((x0, y0), (x1, y0)), edge((x1, y0), (x1, y1)), edge((x1, y1), (x0, y1)), edge((x0, y1), (x0, y0))];
+    let board = Board {
+        id: Id(1),
+        name: "synthetic".into(),
+        outline: square(0.0, 0.0, 40.0, 40.0),
+        cutouts: vec![square(10.0, 10.0, 20.0, 20.0)],
+        stack: LayerStack {
+            layers: (0..9)
+                .map(|i| StackLayer {
+                    layer: Some(Layer::Copper(i)),
+                    name: format!("L{i}"),
+                    kind: if (1..=7).contains(&i) { StackKind::Plane } else { StackKind::Signal },
+                    thickness: mm(0.035),
+                    material: String::new(),
+                    dielectric_constant: None,
+                    ply: None,
+                    altium: None,
+                })
+                .collect(),
+        },
+        ..Default::default()
+    };
+    let kinds = plot::copper_kinds(&board);
+    assert_eq!(kinds.iter().filter(|k| **k == plot::CopperKind::Plane).count(), 7);
+    let at = vec![(pt(mm(0.05), mm(20.0)), true), (pt(mm(19.95), mm(15.0)), true), (pt(mm(30.0), mm(30.0)), true), (pt(mm(30.05), mm(30.05)), false)];
+    assert_eq!(plot::missing_by_edge_or_interior(&board, &at), (2, 1));
+    let keys = raster::copper_keys(kinds.len());
+    let apart: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            let plane = *kind == plot::CopperKind::Plane;
+            plot::Apart {
+                what: keys[i].clone(),
+                n: if plane { 3 } else { 0 },
+                missing: if plane { 3 } else { 0 },
+                extra: 0,
+                missing_edge: if plane { 2 } else { 0 },
+                missing_interior: if plane { 1 } else { 0 },
+                kind: Some(*kind),
+                some: String::new(),
+                at: vec![],
+            }
+        })
+        .collect();
+    let summary = plot::CopperSummary::of(&apart);
+    assert_eq!((summary.plane_missing, summary.plane_missing_edge, summary.plane_missing_interior), (21, 14, 7));
+    assert_eq!(summary.layers.iter().filter(|l| l.kind == Some(plot::CopperKind::Plane)).count(), 7);
+    let text = summary.to_string();
+    assert!(text.contains("plane missing 21 extra 0") && text.contains("plane edge missing 14 interior missing 7"), "{text}");
 }
