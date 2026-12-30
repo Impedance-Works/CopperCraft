@@ -51,11 +51,14 @@ fn all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn move_text(p: &mut Project) {
+    let mut moved = 0;
     for item in &mut p.boards[0].items {
         if let Kind::Text(t) = &mut item.kind {
             t.at = t.at + pt(1_000_000, 0);
+            moved += 1;
         }
     }
+    assert!(moved > 0, "the small board has text to edit");
 }
 
 /// Put a copper line drawn in a part on a net, which KiCad's footprints have no place for.
@@ -359,6 +362,7 @@ fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
     let path = notes.clone();
     during_save(move || std::fs::write(&path, "changed while saving").unwrap());
     let before = all(&root);
+    assert!(before.contains_key("notes.txt"), "the file to remove is there before saving");
     let store = dir.0.join("store");
     let also = [("notes.txt".to_string(), None)];
     let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
@@ -370,7 +374,70 @@ fn a_file_to_remove_that_changes_while_saving_is_not_removed() {
     assert_eq!(after.get("notes.txt"), expected.get("notes.txt"), "the changed file to remove stays");
     assert_eq!(after, expected, "the changed file stays and nothing else is written");
     let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
-    assert_eq!(std::fs::read(backup.join("notes.txt")).unwrap().as_slice(), before["notes.txt"].as_slice());
+    assert_eq!(
+        all(&backup),
+        BTreeMap::from([
+            ("notes.txt".to_string(), before["notes.txt"].clone()),
+            ("small.kicad_pcb".to_string(), before["small.kicad_pcb"].clone()),
+        ]),
+        "the backup holds the old bytes of both edits the save had staged",
+    );
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_partial_rollback_without_originals_does_not_point_at_an_empty_backup() {
+    let (dir, from, project, read) = bench("no-originals");
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [
+        ("new".to_string(), Some(b"one".to_vec())),
+        ("new/inner".to_string(), Some(b"two".to_vec())),
+    ];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
+    assert!(!store.exists(), "there were no originals, so no backup folder was made");
+    assert!(e.contains("there is no backup") && !e.contains("The files as they were are in"), "no empty backup path is named: {e}");
+    let after = all(&root);
+    for (name, old) in &before {
+        assert_eq!(after.get(name), Some(old), "{name} stays as it was");
+    }
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_partial_rollback_with_originals_names_the_backup_that_holds_them() {
+    let (dir, from, mut project, read) = bench("partial-backup");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [
+        ("notes.txt".to_string(), None),
+        ("new".to_string(), Some(b"one".to_vec())),
+        ("new/inner".to_string(), Some(b"two".to_vec())),
+    ];
+    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
+    assert!(e.contains("save again"), "the recovery instruction says what to do next: {e}");
+    assert!(e.contains("The files as they were are in") && !e.contains("there is no backup") && !e.contains("old files are back as they were"), "a partial rollback names its backup and does not claim everything is back: {e}");
+    let backups: Vec<PathBuf> = std::fs::read_dir(&store).unwrap().flatten().map(|entry| entry.path()).collect();
+    assert_eq!(backups.len(), 1, "one backup folder was made: {backups:?}");
+    let backup = &backups[0];
+    assert!(backup.is_dir() && e.contains(&backup.display().to_string()), "the message names the real backup folder: {e}");
+    assert_eq!(
+        all(backup),
+        BTreeMap::from([
+            ("notes.txt".to_string(), before["notes.txt"].clone()),
+            ("small.kicad_pcb".to_string(), before["small.kicad_pcb"].clone()),
+        ]),
+        "the backup holds the old bytes of every replaced or removed file",
+    );
+    let after = all(&root);
+    for (name, old) in &before {
+        assert_eq!(after.get(name), Some(old), "{name} stays as it was");
+    }
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 
