@@ -69,6 +69,37 @@ fn an_edited_sheet_symbol_changes_alone() {
 }
 
 #[test]
+fn sheet_pin_sides_and_port_orientation_round_trip() {
+    let dir = temp_dir("sheet-orient");
+    let from = project(&dir.join("old"));
+    for (n, side) in [Side::Right, Side::Top, Side::Bottom].into_iter().enumerate() {
+        let offset = mm(5.08);
+        let e = edited(&from, &dir.join(format!("side{n}")), |p| {
+            let entry = &mut symbol(p, "One").entries[0];
+            entry.side = side;
+            entry.offset = offset;
+        }).unwrap_or_else(|e| panic!("{side:?}: {e}"));
+        assert!(e.saved.unwritten.is_empty(), "{side:?}: {:?}", e.saved.unwritten);
+        let back = import_project(&e.pro).unwrap().project;
+        let got = back.sheets.iter().flat_map(|s| s.items.iter()).find_map(|i| if let Kind::SheetSymbol(s) = &i.kind && s.name == "One" { s.entries.first().cloned() } else { None }).unwrap();
+        assert_eq!((got.side, got.offset, got.name.as_str()), (side, offset, "IN"), "{side:?}");
+        same_nets(&format!("{side:?}"), &e);
+    }
+    let e = edited(&from, &dir.join("port"), |p| {
+        let Kind::Port(port) = &mut find(p, 1, |k| matches!(k, Kind::Port(_))).kind else { unreachable!() };
+        port.at = port.at + pt(mm(2.54), 0);
+        port.vertical = true;
+    }).unwrap();
+    assert!(e.saved.unwritten.is_empty(), "{:?}", e.saved.unwritten);
+    let edited_port = e.now.sheets.iter().flat_map(|s| s.items.iter()).find_map(|i| if let Kind::Port(p) = &i.kind { Some((p.at, p.vertical)) } else { None }).unwrap();
+    let back = import_project(&e.pro).unwrap().project;
+    let got = back.sheets.iter().flat_map(|s| s.items.iter()).find_map(|i| if let Kind::Port(p) = &i.kind { Some((p.at, p.vertical)) } else { None }).unwrap();
+    assert_eq!(got, edited_port);
+    same_nets("port orientation", &e);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_designator_is_written_for_its_channel() {
     let dir = temp_dir("channel");
     let from = project(&dir.join("old"));
