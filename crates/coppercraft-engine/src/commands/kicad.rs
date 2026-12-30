@@ -15,14 +15,12 @@ pub fn all() -> Vec<&'static Command> {
 fn model_file(dir: &Path, file: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> String {
     let own = file.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
     if own.is_none() && file.starts_with("${") {
-        if let Some((name, rest)) = file.strip_prefix("${").and_then(|p| p.split_once('}')) {
-            if name != "KIPRJMOD" && !stock_model(file) {
-                if let Some(folder) = env(name).filter(|f| f.is_dir()) {
-                    let rest = rest.trim_start_matches(['/', '\\']).replace('\\', "/");
-                    let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-                    if inside {
-                        return folder.join(rest).to_string_lossy().into_owned();
-                    }
+        if let Some((name, rest)) = file.strip_prefix("${").and_then(|p| p.split_once('}')) && name != "KIPRJMOD" && !stock_model(file) {
+            if let Some(folder) = env(name).filter(|f| f.is_dir()) {
+                let rest = rest.trim_start_matches(['/', '\\']).replace('\\', "/");
+                let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+                if inside {
+                    return folder.join(rest).to_string_lossy().into_owned();
                 }
             }
         }
@@ -192,7 +190,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             }
         };
         enum Made {
-            New(coppercraft_kicad::Files),
+            New(Box<coppercraft_kicad::Files>),
             Kept(coppercraft_kicad::save::Saved),
         }
         let sidecars = coppercraft_kicad::settings_names(&project, &name);
@@ -210,7 +208,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
                     Err(e) => extra.push(e),
                 }
             }
-            coppercraft_kicad::write_project(&project, out, &name).map(Made::New).map_err(|e| format!("could not write the KiCad project to {}: {e}", dir.display()))
+            coppercraft_kicad::write_project(&project, out, &name).map(|f| Made::New(Box::new(f))).map_err(|e| format!("could not write the KiCad project to {}: {e}", dir.display()))
         })?;
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut out = match made {
