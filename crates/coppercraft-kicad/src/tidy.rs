@@ -184,13 +184,15 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Joined> {
         }
     }
     let mut out: Vec<Joined> = vec![];
+    let mut seen = Seen::new();
     for (edge, [a, b]) in kept {
         let ends = match &edge {
             Edge::Line { .. } => joined_ends(&mut corners, [a, b]),
             Edge::Arc { arc } if arc.is_circle() => [a, b],
             Edge::Arc { .. } => joined_ends(&mut corners, [a, b]),
         };
-        if !out.iter().any(|o| same_edge(&edge, ends, &o.edge, o.ends)) {
+        if !seen.has(&out, &edge, ends) {
+            seen.add(out.len(), &edge, ends);
             out.push(Joined { edge, ends });
         }
     }
@@ -206,6 +208,65 @@ fn same_edge(a: &Edge, [a0, a1]: [Point; 2], b: &Edge, [b0, b1]: [Point; 2]) -> 
                 && (x.is_circle() && y.is_circle() || near(x.mid_point(), y.mid_point()))
         }
         _ => false,
+    }
+}
+
+struct Seen {
+    ends: HashMap<(Coord, Coord), Vec<usize>>,
+    circles: HashMap<(Coord, Coord, Coord), Vec<usize>>,
+}
+
+impl Seen {
+    fn new() -> Seen {
+        Seen { ends: HashMap::new(), circles: HashMap::new() }
+    }
+
+    fn around(p: Point) -> impl Iterator<Item = (Coord, Coord)> {
+        let (x, y) = cell(p, SAME);
+        (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)))
+    }
+
+    fn around_circle(centre: Point, radius: Coord) -> impl Iterator<Item = (Coord, Coord, Coord)> {
+        let (x, y) = cell(centre, SAME);
+        let r = radius.div_euclid(SAME);
+        (-1..=1).flat_map(move |i| (-1..=1).flat_map(move |j| (-1..=1).map(move |k| (x + i, y + j, r + k))))
+    }
+
+    fn matches(out: &[Joined], i: usize, edge: &Edge, ends: [Point; 2]) -> bool {
+        let o = &out[i];
+        same_edge(edge, ends, &o.edge, o.ends)
+    }
+
+    fn by_ends(&self, out: &[Joined], edge: &Edge, ends: [Point; 2]) -> bool {
+        ends.iter().any(|p| Self::around(*p).filter_map(|k| self.ends.get(&k)).flatten().any(|&i| Self::matches(out, i, edge, ends)))
+    }
+
+    fn by_circles(&self, out: &[Joined], edge: &Edge, centre: Point, radius: Coord, ends: [Point; 2]) -> bool {
+        Self::around_circle(centre, radius).filter_map(|k| self.circles.get(&k)).flatten().any(|&i| Self::matches(out, i, edge, ends))
+    }
+
+    fn has(&self, out: &[Joined], edge: &Edge, ends: [Point; 2]) -> bool {
+        match edge {
+            Edge::Arc { arc } if arc.is_circle() => self.by_circles(out, edge, arc.centre, arc.radius, ends) || self.by_ends(out, edge, ends),
+            Edge::Arc { arc } => self.by_ends(out, edge, ends) || self.by_circles(out, edge, arc.centre, arc.radius, ends),
+            Edge::Line { .. } => self.by_ends(out, edge, ends),
+        }
+    }
+
+    fn add(&mut self, i: usize, edge: &Edge, ends: [Point; 2]) {
+        match edge {
+            Edge::Arc { arc } if arc.is_circle() => {
+                let (x, y) = cell(arc.centre, SAME);
+                self.circles.entry((x, y, arc.radius.div_euclid(SAME))).or_default().push(i);
+            }
+            _ => {
+                let (ka, kb) = (cell(ends[0], SAME), cell(ends[1], SAME));
+                self.ends.entry(ka).or_default().push(i);
+                if kb != ka {
+                    self.ends.entry(kb).or_default().push(i);
+                }
+            }
+        }
     }
 }
 
@@ -579,5 +640,56 @@ mod tests {
         let short = Edge::Line { a: Point::ZERO, b: at(100, 0) };
         assert!(super::joined_edges(std::slice::from_ref(&short)).is_empty());
         assert!(edge_node(&short, 50_000, "s").to_text().contains("Edge.Cuts"));
+    }
+
+    #[test]
+    fn duplicate_edges_keep_their_first_order_and_collapsed_ends() {
+        let a = Edge::Line { a: at(1_000, 0), b: at(1_000_000, 0) };
+        let a_again = Edge::Line { a: at(1_000_000, 0), b: at(0, 0) };
+        let b = Edge::Line { a: at(0, 1_000_000), b: at(1_000_000, 1_000_000) };
+        let short = Edge::Line { a: at(5_000_000, 5_000_000), b: at(5_000_100, 5_000_000) };
+        let collapsed = Edge::Line { a: at(6_000_000, 6_000_000), b: at(6_000_000, 6_000_000) };
+        let joined = super::joined_edges(&[a.clone(), a_again, b.clone(), short, collapsed, b.clone()]);
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined[0].edge, a);
+        assert_eq!(joined[0].ends, [at(1_000, 0), at(1_000_000, 0)]);
+        assert_eq!(joined[1].edge, b);
+    }
+
+    #[test]
+    fn opposite_and_close_ended_arcs_stay_distinct_and_uncollapsed() {
+        let centre = at(0, 0);
+        let r = 10_000_000;
+        let short = Edge::Arc { arc: Arc::from_angles(centre, r, 0.0, 30.0) };
+        let rest = Edge::Arc { arc: Arc { centre, radius: r, start: 30.0, sweep: 330.0 } };
+        let back = Edge::Arc { arc: Arc { centre, radius: r, start: 360.0, sweep: -330.0 } };
+        let joined = super::joined_edges(&[short.clone(), rest.clone(), back]);
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined[0].edge, short);
+        assert_eq!(joined[1].edge, rest);
+
+        let major = Arc { centre, radius: 1_000_000, start: 0.0, sweep: 359.99 };
+        let edge = Edge::Arc { arc: major };
+        let ends = [major.start_point(), major.end_point()];
+        assert!(super::near(ends[0], ends[1]));
+        let joined = super::joined_edges(std::slice::from_ref(&edge));
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].edge, edge);
+        assert_eq!(joined[0].ends, ends);
+        assert_ne!(joined[0].ends[0], joined[0].ends[1]);
+    }
+
+    #[test]
+    fn circles_are_known_by_centre_and_radius() {
+        let circle = |centre: Point, radius: i64| Edge::Arc { arc: Arc { centre, radius, start: 0.0, sweep: 360.0 } };
+        let one = circle(at(0, 0), 1_000_000);
+        let copy = circle(at(0, 0), 1_000_000);
+        let wider = circle(at(0, 0), 1_002_000);
+        let moved = circle(at(10_000_000, 0), 1_000_000);
+        let joined = super::joined_edges(&[one.clone(), copy, wider.clone(), moved.clone()]);
+        assert_eq!(joined.len(), 3);
+        assert_eq!(joined[0].edge, one);
+        assert_eq!(joined[1].edge, wider);
+        assert_eq!(joined[2].edge, moved);
     }
 }
