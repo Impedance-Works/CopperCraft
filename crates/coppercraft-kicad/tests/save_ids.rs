@@ -117,6 +117,7 @@ const NAMED_REGION: u32 = 303;
 const CUSTOM_REGION: u32 = 304;
 const COINCIDENT_CUSTOM_REGION: u32 = 305;
 const COINCIDENT_POUR: u32 = 306;
+const AMBIGUOUS_KEEPOUT: u32 = 307;
 
 /// The small board with two coincident objects of one KiCad id and shape, each with its own unknown field.
 fn duplicate_source(id: u32, first: &str, second: &str) -> String {
@@ -279,6 +280,28 @@ fn coincident_pours_source(id: u32, hatch: [&str; 2]) -> String {
     out
 }
 
+/// Two coincident keepout zones with one id, shape and kept-out kinds, differing only in raw
+/// settings our model does not keep.
+fn ambiguous_keepout_source(id: u32) -> String {
+    let raw = |which: u32, extra: &str| {
+        let (name, hatch, clearance, thickness, thickness_line, footprints, fill) = match which {
+            0 => ("Zone one", "edge 0.25", "0.3", "0.35", "\t\t(filled_areas_thickness yes)\n", "allowed", "(fill\n\t\t\t(thermal_gap 0.4)\n\t\t\t(thermal_bridge_width 0.6)\n\t\t)\n"),
+            _ => ("Zone two", "edge 0.1", "0.1", "0.15", "", "not_allowed", "(fill\n\t\t\t(thermal_gap 0.2)\n\t\t\t(thermal_bridge_width 0.3)\n\t\t)\n"),
+        };
+        format!(
+            "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"{name}\")\n\t\t(hatch {hatch})\n\t\t(connect_pads\n\t\t\t(clearance {clearance})\n\t\t)\n\t\t(min_thickness {thickness})\n{thickness_line}\t\t(keepout\n\t\t\t(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints {footprints})\n\t\t)\n\t\t{fill}\t\t{extra}\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 108) (xy 122 108) (xy 122 110) (xy 120 110)\n\t\t\t)\n\t\t)\n\t)\n",
+            uid(id)
+        )
+    };
+    let nodes = [raw(0, "(mystery \"one\")"), raw(1, "(mystery \"two\")")].concat();
+    let board = small::board();
+    let end = board.rfind("\n)\n").expect("the board's closing paren");
+    assert_eq!(&board[end..], "\n)\n", "the board ends with its closing paren");
+    let out = format!("{}\n{nodes})\n", &board[..end]);
+    assert_eq!(objects(&out, id).len(), 2, "{id}: two ambiguous keepout zones selected by uid");
+    out
+}
+
 /// Import, edit, save and open the result again, then save that too.
 fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
     let dir = temp_dir("ids-again");
@@ -292,7 +315,7 @@ fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) ->
     for item in imported {
         match (id, &item.kind) {
             (DUP_TRACK, Kind::Track { a, b, .. }) => assert_ne!(a, b, "{id}: a valid track"),
-            (DUP_REGION | UNNAMED_REGION | NAMED_REGION | CUSTOM_REGION | COINCIDENT_CUSTOM_REGION, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
+            (DUP_REGION | UNNAMED_REGION | NAMED_REGION | CUSTOM_REGION | COINCIDENT_CUSTOM_REGION | AMBIGUOUS_KEEPOUT, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
             (COINCIDENT_POUR, Kind::Pour(p)) => assert!(p.outline.len() >= 3, "{id}: a valid pour"),
             (_, kind) => panic!("{id}: duplicate parsed as {kind:?}"),
         }
@@ -627,6 +650,55 @@ fn coincident_regions_with_different_raw_settings_move_together() {
     let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
     assert_eq!(kinds.len(), 2, "{id}");
     assert!(kinds.iter().all(|k| *k == want), "{id}: both coincident regions moved alike");
+}
+
+/// Coincident keepout zones that share an id and shape but differ in unsupported raw settings are
+/// ambiguous; moving both together keeps every raw setting exactly and saving again is byte exact.
+#[test]
+fn ambiguous_keepout_zones_keep_unsupported_settings_after_move() {
+    let id = AMBIGUOUS_KEEPOUT;
+    let read = ambiguous_keepout_source(id);
+    let want = std::cell::RefCell::new(None);
+    let edit = |p: &mut Project| {
+        let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+        assert_eq!(targets.len(), 2, "two ambiguous keepout zones");
+        let mut expected = p.boards[0].items[targets[0]].clone();
+        shift(&mut expected);
+        *want.borrow_mut() = Some(expected.kind.clone());
+        for at in targets {
+            shift(&mut p.boards[0].items[at]);
+        }
+    };
+    let (s, text, again, s2, stable) = save_again(&read, id, 2, &edit);
+    let want = want.borrow_mut().take().expect("the expected shape");
+    assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+    assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+    assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+    let before = objects(&read, id);
+    let after = objects(&text, id);
+    assert_eq!((before.len(), after.len()), (2, 2), "{id}");
+    for head in ["name", "hatch", "connect_pads", "min_thickness", "fill", "mystery"] {
+        assert_eq!(unknowns(&text, id, head), unknowns(&read, id, head), "{id}: raw {head} kept exact");
+    }
+    for head in ["tracks", "vias", "pads", "copperpour", "footprints"] {
+        assert_eq!(keepout_fields(&text, id, head), keepout_fields(&read, id, head), "{id}: keepout {head} kept exact");
+    }
+    assert_eq!(unknowns(&read, id, "name"), vec!["(name \"Zone one\")".to_string(), "(name \"Zone two\")".to_string()], "{id}: distinct raw names");
+    assert_eq!(unknowns(&read, id, "hatch"), vec!["(hatch edge 0.25)".to_string(), "(hatch edge 0.1)".to_string()], "{id}: distinct raw hatch fields");
+    assert_eq!(unknowns(&read, id, "min_thickness"), vec!["(min_thickness 0.35)".to_string(), "(min_thickness 0.15)".to_string()], "{id}: distinct raw thickness fields");
+    assert_eq!(keepout_fields(&read, id, "footprints"), vec!["(footprints allowed)".to_string(), "(footprints not_allowed)".to_string()], "{id}: distinct raw keepout fields");
+    assert!(after[0].contains("(filled_areas_thickness yes)") && !after[1].contains("(filled_areas_thickness"), "{id}: raw filled_areas_thickness kept on one zone only");
+    assert!(after[0].contains("(thermal_gap 0.4)") && after[1].contains("(thermal_gap 0.2)"), "{id}: distinct raw fill settings kept");
+    assert!(after[0].contains("(clearance 0.3)") && after[1].contains("(clearance 0.1)"), "{id}: distinct raw clearances kept");
+    for at in 0..2 {
+        assert!(after[at].contains("(xy 121 108)") && after[at].contains("(xy 123 110)"), "{id}: {}", after[at]);
+        assert_ne!(after[at], before[at], "{id}");
+    }
+    let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+    assert_eq!(kinds.len(), 2, "{id}");
+    assert!(kinds.iter().all(|k| *k == want), "{id}: both ambiguous keepouts moved alike");
 }
 
 #[test]
