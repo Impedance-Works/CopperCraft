@@ -337,6 +337,15 @@ fn inter_rule(s: &mut Session, nets: &[&str], tolerance: &str) {
     s.run("rules.set", json!({"board": 0, "name": "Bus", "kind": "MatchedLengths", "scope1": scope, "values": {"TOLERANCE": tolerance}})).unwrap();
 }
 
+fn inter_pair_skew(s: &mut Session, pair: &str) {
+    let name = format!("{pair} skew");
+    let mut r = Rule::new(RuleKind::MatchedLengths, &name, 0);
+    r.set_scope1(&format!("InDifferentialPair('{pair}')"));
+    r.set_values(&RuleValues::MatchedLengths(MatchedLengths { within_pair: Some(true), ..Default::default() }));
+    r.set("TOLERANCE", "0.01mm");
+    s.project.boards[0].rules.push(r);
+}
+
 fn inter_pair_with_target() -> (Session, Value) {
     let mut s = inter_session();
     inter_pair(&mut s, "A", "A_P", "A_N", mm(20.0), mm(20.0) - 150_000);
@@ -634,6 +643,54 @@ fn inter_group_fix_all_failure_after_success_restores_state_and_redo_history() {
     assert_eq!(s.dirty, dirty, "dirty state unchanged");
     let after = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
     assert_eq!(after, report, "refused Fix All leaves fresh suggestion state unchanged");
+}
+
+#[test]
+fn inter_group_fix_all_refuses_mixed_blocked_and_viable_reports_and_rolls_back() {
+    let mut blocked_first = vec![];
+    for pair in ["A", "B"] {
+        let mut s = inter_three_pairs();
+        inter_pair_skew(&mut s, pair);
+        s.run(
+            "rules.set",
+            json!({
+                "board": 0,
+                "name": "Dummy",
+                "kind": "Length",
+                "scope1": "InNet('C_P')",
+                "values": {"MAXLIMIT": "50mm"}
+            }),
+        )
+        .unwrap();
+        s.undo();
+        let first_id = s.project.boards[0].items.first().map(|i| i.id.0).unwrap();
+        s.selection = vec![coppercraft_engine::Sel::Board { board: 0, id: first_id }];
+        let report = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
+        let list = report["suggestions"].as_array().unwrap();
+        let blocked_at = list.iter().position(|v| v["reason"].is_string()).unwrap_or_else(|| panic!("no blocked suggestion for pair {pair}: {report}"));
+        let viable_at = list.iter().position(|v| v["reason"].is_null() && v["track"].is_number()).unwrap_or_else(|| panic!("no viable sibling for pair {pair}: {report}"));
+        blocked_first.push(blocked_at < viable_at);
+
+        let before = s.project.clone();
+        let edits = s.edits;
+        let undo: Vec<String> = s.undo.iter().map(|(name, ..)| name.clone()).collect();
+        let redo: Vec<_> = s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let selection = s.selection.clone();
+        let dirty = s.dirty;
+        assert!(!redo.is_empty(), "the test has redo history to lose");
+
+        let e = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true})).unwrap_err().to_string();
+        assert!(e.contains("own MatchedLengths limit") && e.contains("nothing was changed"), "{e}");
+        assert_eq!(s.project, before, "rollback restores the mixed-report Fix All state for pair {pair}");
+        assert_eq!(s.edits, edits, "a refused mixed-report Fix All adds no edit");
+        assert_eq!(s.undo.iter().map(|(name, ..)| name.clone()).collect::<Vec<_>>(), undo, "undo history unchanged");
+        assert_eq!(s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
+        assert_eq!(s.selection, selection, "selection unchanged");
+        assert_eq!(s.dirty, dirty, "dirty state unchanged");
+        let after = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
+        assert_eq!(after, report, "refused mixed-report Fix All leaves fresh suggestion state unchanged");
+    }
+    assert!(blocked_first.contains(&true) && blocked_first.contains(&false), "both mixed report orders are covered: {blocked_first:?}");
 }
 
 #[test]

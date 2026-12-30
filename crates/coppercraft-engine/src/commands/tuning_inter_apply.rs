@@ -528,21 +528,66 @@ fn malformed_report(group: &str, detail: String) -> Error {
     ))
 }
 
+enum ReportEntry<'a> {
+    Viable,
+    Blocked(&'a str),
+    Malformed,
+}
+
+fn report_entry(v: &Value) -> ReportEntry<'_> {
+    if !v.is_object() {
+        return ReportEntry::Malformed;
+    }
+    match v.get("reason") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(r)) if !r.is_empty() => return ReportEntry::Blocked(r),
+        Some(Value::String(_)) => {}
+        Some(_) => return ReportEntry::Malformed,
+    }
+    if fixable(v) { ReportEntry::Viable } else { ReportEntry::Malformed }
+}
+
 /// The next fresh suggestion Fix All should apply, or `None` when the group is already matched.
-/// A missing or non-list `suggestions` field, or a non-empty list with no actionable entry and no
-/// reason, is a malformed report and is refused instead of looking like a matched group.
+/// The whole list is checked before picking: any malformed entry makes the report malformed, and
+/// any blocking reason refuses before a viable sibling is applied. An empty list means matched.
 fn next_fixable<'a>(group: &str, report: &'a Value) -> Result<Option<&'a Value>> {
     let list = report
         .get("suggestions")
         .and_then(Value::as_array)
         .ok_or_else(|| malformed_report(group, "no `suggestions` list".into()))?;
-    if let Some(suggestion) = list.iter().find(|v| fixable(v)) {
-        return Ok(Some(suggestion));
+    let mut picked = None;
+    let mut blocked = None;
+    let mut malformed: Vec<usize> = vec![];
+    for (i, v) in list.iter().enumerate() {
+        match report_entry(v) {
+            ReportEntry::Viable => {
+                if picked.is_none() {
+                    picked = Some(v);
+                }
+            }
+            ReportEntry::Blocked(reason) => {
+                if blocked.is_none() {
+                    blocked = Some(reason);
+                }
+            }
+            ReportEntry::Malformed => malformed.push(i + 1),
+        }
     }
-    if let Some(reason) = list.iter().find_map(|v| v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty())) {
+    if !malformed.is_empty() {
+        let what = if malformed.len() == 1 {
+            format!("suggestion {} is", malformed[0])
+        } else {
+            format!("suggestions {} are", malformed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
+        };
+        return Err(malformed_report(group, format!("{what} not actionable and none gives a reason")));
+    }
+    if let Some(reason) = blocked {
         return Err(Error::Refused(format!(
             "could not fix group {group}: {reason} (nothing was changed; resolve it or tune in smaller steps with pcb.route.tune_length, then try Fix All again)"
         )));
+    }
+    if picked.is_some() {
+        return Ok(picked);
     }
     if list.is_empty() {
         return Ok(None);
@@ -1098,6 +1143,28 @@ mod tests {
         let report = json!({"suggestions": [{"kind": "net", "net": "A", "net_id": 1, "track": 2, "target": 3, "range": [[0, 0], [1, 1]]}]});
         let picked = next_fixable("Bus", &report).unwrap().expect("an actionable suggestion is still picked");
         assert_eq!(picked["net"], json!("A"));
+    }
+
+    #[test]
+    fn fix_all_next_suggestion_refuses_mixed_reports_in_either_order() {
+        let viable = json!({"kind": "net", "net": "A", "net_id": 1, "track": 2, "target": 3, "range": [[0, 0], [1, 1]]});
+        let blocked = json!({"kind": "pair", "reason": "pair A is over its own MatchedLengths limit"});
+        let malformed = json!(42);
+
+        for report in [json!({"suggestions": [viable.clone(), blocked.clone()]}), json!({"suggestions": [blocked.clone(), viable.clone()]})] {
+            let e = next_fixable("Bus", &report).unwrap_err().to_string();
+            assert!(e.contains("Bus") && e.contains("own MatchedLengths limit") && e.contains("nothing was changed"), "{e}");
+        }
+        for report in [json!({"suggestions": [viable.clone(), malformed.clone()]}), json!({"suggestions": [malformed.clone(), viable.clone()]})] {
+            let e = next_fixable("Bus", &report).unwrap_err().to_string();
+            assert!(e.contains("Bus") && e.contains("malformed") && e.contains("not actionable") && e.contains("nothing was changed"), "{e}");
+        }
+        for report in [json!({"suggestions": [blocked.clone(), malformed.clone()]}), json!({"suggestions": [malformed, blocked]})] {
+            let e = next_fixable("Bus", &report).unwrap_err().to_string();
+            assert!(e.contains("Bus") && e.contains("malformed") && e.contains("not actionable") && e.contains("nothing was changed"), "{e}");
+        }
+
+        assert!(next_fixable("Bus", &json!({"suggestions": []})).unwrap().is_none(), "an empty report still means the group is matched");
     }
 
     fn group_report(s: &mut Session) -> Value {
