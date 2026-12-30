@@ -170,7 +170,7 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             if c.net.is_some() && net == c.net {
                 match how {
                     plane::Join::Direct => close |= matches!(layers.0[c.layer], Layer::Plane(_)) && far <= ROUGH,
-                    plane::Join::Relief { .. } => close |= far <= ROUGH,
+                    plane::Join::Relief { .. } => {},
                     plane::Join::Clear(clearance) => close |= far <= ROUGH || far + ROUGH < clearance,
                 }
             } else {

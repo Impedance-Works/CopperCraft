@@ -308,7 +308,7 @@ fn same_net_via_and_pad_plane_connections_survive_refill() {
         let before = faults(&cli, &dir, &files.boards[0], false);
         let after = faults(&cli, &dir, &files.boards[0], true);
         std::fs::remove_dir_all(dir).ok();
-        assert!(before.is_empty(), "{style} before a refill: {before:#?}");
+        assert!(before.is_empty(), "{style} before a refill: {before:#?}, after: {after:#?}");
         assert!(after.is_empty(), "{style} after a refill: {after:#?}");
     }
 }
