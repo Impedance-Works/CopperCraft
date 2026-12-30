@@ -1,12 +1,13 @@
 //! One KiCad object and the pieces it is here: what was done to them, written into its node.
 
+use super::board::{KEEPOUT_PERMISSIONS, keepout_forbids};
 use super::merge::{merge, place, points_but, set_point, with, without};
 use super::shift::{alike, moved};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::{pts, uuid};
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
-use coppercraft_model::pcb::{Item, Kind, Layer, Text, TextFont};
+use coppercraft_model::pcb::{Item, KeptOut, Kind, Layer, RegionKind, Text, TextFont};
 use std::collections::{HashMap, HashSet};
 
 /// A piece of a KiCad object as it was read, and as it is now.
@@ -17,13 +18,19 @@ pub(super) trait Writer {
     fn nodes(&self, now: bool, it: &Item) -> Vec<Node>;
     /// The net of an item, and the layers it has no pad on.
     fn links(&self, now: bool, it: &Item) -> (String, Vec<coppercraft_model::pcb::Layer>);
+    /// The copper kinds a rule area keeps out, when it is one.
+    fn kept(&self, _now: bool, _it: &Item) -> Option<Vec<KeptOut>> {
+        None
+    }
     /// A point as the file has it.
     fn point(&self, p: Point) -> (f64, f64);
     /// How far a move of `d` is in the file, in nanometres. The corners of zones are the board's own.
     fn delta(&self, d: Point, zone: bool) -> (i64, i64);
 
     fn same(&self, was: &Item, now: &Item) -> bool {
-        alike(&was.kind, &now.kind) && self.links(false, was) == self.links(true, now)
+        alike(&was.kind, &now.kind)
+            && self.links(false, was) == self.links(true, now)
+            && keepout_state(self, false, was) == keepout_state(self, true, now)
     }
 
     fn node(&self, now: bool, it: &Item) -> Option<Node> {
@@ -109,6 +116,92 @@ impl Log {
     }
 }
 
+/// The four permissions a KiCad keepout writes, in field order: tracks, vias, pads, copperpour.
+fn keepout_fields(kept: &[KeptOut]) -> [bool; 4] {
+    [
+        kept.contains(&KeptOut::Track),
+        kept.contains(&KeptOut::Via),
+        kept.contains(&KeptOut::SmdPad) || kept.contains(&KeptOut::ThroughPad),
+        kept.contains(&KeptOut::Copper),
+    ]
+}
+
+/// The permissions of `it` as the four fields, when it is a rule area.
+fn keepout_state<W: Writer + ?Sized>(w: &W, now: bool, it: &Item) -> Option<[bool; 4]> {
+    w.kept(now, it).as_deref().map(keepout_fields)
+}
+
+/// Whether a rule area's permissions are the same as they were.
+fn same_keepout(w: &dyn Writer, was: &Item, now: &Item) -> bool {
+    keepout_state(w, false, was) == keepout_state(w, true, now)
+}
+
+/// Whether KiCad can write the rule area's `kept` kinds so that they read back the same.
+fn keepout_writable(it: &Item, kept: &[KeptOut]) -> bool {
+    // KiCad has one setting for both sorts of pad.
+    if kept.contains(&KeptOut::SmdPad) != kept.contains(&KeptOut::ThroughPad) {
+        return false;
+    }
+    match &it.kind {
+        Kind::Region { kind: RegionKind::KeepOut, .. } => !kept.is_empty() && !(kept.len() == 1 && kept[0] == KeptOut::Copper),
+        _ => true,
+    }
+}
+
+/// The permission fields of the raw `keepout` that change from `was` to `now`, or None when the
+/// change cannot be written safely.
+fn keepout_updates(raw: &Node, was: &[KeptOut], now: &[KeptOut], it: &Item) -> Option<Vec<(&'static str, bool)>> {
+    if !keepout_writable(it, now) {
+        return None;
+    }
+    let (before, after) = (keepout_fields(was), keepout_fields(now));
+    let mut out = Vec::new();
+    for (i, kind) in KEEPOUT_PERMISSIONS.into_iter().enumerate() {
+        if before[i] == after[i] {
+            continue;
+        }
+        keepout_forbids(raw, kind)?;
+        out.push((kind, after[i]));
+    }
+    Some(out)
+}
+
+/// Write the changed permissions into `old`, the raw keepout node, keeping unsupported fields such
+/// as footprints and placement, omitted defaults and unrelated fields.
+fn write_keepout<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &[KeptOut], now: &[KeptOut], it: &Item) -> bool {
+    let Some(updates) = keepout_updates(&old.to_node(), was, now, it) else { return false };
+    for (kind, forbid) in updates {
+        let field = node(kind).atom(if forbid { "not_allowed" } else { "allowed" });
+        let there: Vec<Ref> = old.find_all(kind).collect();
+        if there.is_empty() {
+            e.append(old, &field);
+        } else {
+            for at in there {
+                e.replace(at, &field);
+            }
+        }
+    }
+    true
+}
+
+/// The raw keepout `raw` with its changed permissions written, or as it is when they cannot be.
+fn keepout_written(raw: Node, was: &[KeptOut], now: &[KeptOut], it: &Item) -> Node {
+    let Some(updates) = keepout_updates(&raw, was, now, it) else { return raw };
+    let Node::List(mut v) = raw else { return raw };
+    for (kind, forbid) in updates {
+        let field = node(kind).atom(if forbid { "not_allowed" } else { "allowed" });
+        let mut found = false;
+        for c in v.iter_mut().filter(|c| c.head() == Some(kind)) {
+            *c = field.clone();
+            found = true;
+        }
+        if !found {
+            v.push(field);
+        }
+    }
+    Node::List(v)
+}
+
 /// The text `n` in the outline font of `t`, where it has one.
 pub(super) fn faced(n: Node, t: &Text) -> Node {
     let TextFont::TrueType { family, bold, italic } = &t.font else { return n };
@@ -127,7 +220,7 @@ pub(super) fn object<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces
     if pieces.iter().all(|(_, now)| now.is_none()) {
         return remove(e, old, log);
     }
-    let linked = |(was, now): &Piece| now.is_some_and(|n| w.links(false, was) == w.links(true, n));
+    let linked = |(was, now): &Piece| now.is_some_and(|n| w.links(false, was) == w.links(true, n) && same_keepout(w, was, n));
     if let Some(d) = moved(pieces).filter(|_| pieces.iter().all(linked)) {
         let (dx, dy) = w.delta(d, old.head() == "zone");
         // The shape of a pad is in the pad's own frame, and goes along with it.
@@ -204,13 +297,20 @@ fn like(n: Node, head: &str) -> Node {
 }
 
 /// The node that takes the place of `old`, with its id and lock.
-fn instead(new: Node, old: Ref) -> Node {
+fn instead(w: &dyn Writer, new: Node, old: Ref, was: &Item, now: &Item) -> Node {
     let new = match old.value("uuid") {
         Some(u) => super::merge::identified(new, &u),
         None => new,
     };
     let new = match old.find("keepout").filter(|_| new.find("keepout").is_some()) {
-        Some(k) => with(new, k.to_node()),
+        Some(k) => {
+            let raw = k.to_node();
+            let merged = match (w.kept(false, was), w.kept(true, now)) {
+                (Some(a), Some(b)) => keepout_written(raw, &a, &b, now),
+                _ => raw,
+            };
+            with(new, merged)
+        }
         None => new,
     };
     if old.flag("locked") { with(new, node("locked").atom("yes")) } else { new }
@@ -234,7 +334,14 @@ fn one<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, was: &Item, now: &It
         "pad" => pad(e, old, &a, &b),
         "zone" => {
             let (a, b) = unsmoothed(old, without(a, &["priority"]), without(b, &["priority"]));
-            merge(e, old, &a, &b);
+            if let Some(ok) = old.find("keepout").filter(|_| b.find("keepout").is_some()) {
+                if let (Some(a_kept), Some(b_kept)) = (w.kept(false, was), w.kept(true, now)) {
+                    write_keepout(e, ok, &a_kept, &b_kept, now);
+                }
+                merge(e, old, &without(a, &["keepout"]), &without(b, &["keepout"]));
+            } else {
+                merge(e, old, &a, &b);
+            }
         }
         "via" => {
             if a.find("size") != b.find("size") {
@@ -375,7 +482,17 @@ fn every_layer<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Pi
     if !nodes.iter().all(|(a, b)| a.head() == Some("zone") && b.head() == Some("zone") && bare(a) == was && bare(b) == new && a.find("layer") == b.find("layer")) {
         return false;
     }
-    let (was, mut new) = unsmoothed(old, was, new);
+    let (mut was, mut new) = unsmoothed(old, was, new);
+    if old.find("keepout").is_some() && new.find("keepout").is_some() {
+        if let Some((was_item, Some(now_item))) = pieces.first().copied()
+            && let (Some(a), Some(b)) = (w.kept(false, was_item), w.kept(true, now_item))
+            && let Some(ok) = old.find("keepout")
+        {
+            write_keepout(e, ok, &a, &b, now_item);
+        }
+        was = without(was, &["keepout"]);
+        new = without(new, &["keepout"]);
+    }
     let filled = nodes.iter().any(|(_, b)| b.find("filled_polygon").is_some()) && old.find("fill").is_some_and(|f| f.arg(0).is_none_or(Ref::is_list));
     if filled && let Some(Node::List(mut f)) = new.find("fill").cloned() {
         f.insert(1, Node::Atom("yes".into()));
@@ -436,13 +553,13 @@ fn corners<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Piece]
 /// Write each piece that is left as an object of its own, the first in the place of the old one.
 fn apart<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Piece], log: &mut Log) {
     let mut first = true;
-    for now in pieces.iter().filter_map(|(_, now)| *now) {
+    for (was, now) in pieces.iter().filter_map(|(was, now)| Some((*was, (*now)?))) {
         for n in w.nodes(true, now) {
             if std::mem::take(&mut first) {
                 log.place(now.id, old.value("uuid").unwrap_or_default().into_owned());
-                e.replace(old, &instead(n, old));
+                e.replace(old, &instead(w, n, old, was, now));
             } else {
-                let n = log.named(instead(n, old), now.id);
+                let n = log.named(instead(w, n, old, was, now), now.id);
                 e.insert_after(old, &n);
             }
         }

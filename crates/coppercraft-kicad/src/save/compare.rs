@@ -647,7 +647,12 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         r.say(told::UNIONS, "unions", "which objects are in a union is not the same in KiCad's groups");
     }
     let kinds = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
-        let mut all: Vec<(Id, String)> = b.keepout_kinds.iter().filter_map(|k| Some((map(&k.id)?, format!("{:?}", k.kinds)))).collect();
+        let mut all: Vec<(Id, Vec<String>)> = b.keepout_kinds.iter().filter_map(|k| {
+            let mut kinds: Vec<String> = k.kinds.iter().map(|x| format!("{x:?}")).collect();
+            kinds.sort();
+            kinds.dedup();
+            Some((map(&k.id)?, kinds))
+        }).collect();
         all.sort();
         all
     };

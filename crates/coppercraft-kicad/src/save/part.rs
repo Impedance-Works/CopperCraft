@@ -10,7 +10,7 @@ use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::ties::{TIED, tied};
 use crate::util::norm_angle;
 use coppercraft_model::geom::{BoardPlacement, Point};
-use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, Kind, Layer, PICK_AND_PLACE, Pad};
+use coppercraft_model::pcb::{COMPONENT_KIND, Component, Item, KeptOut, Kind, Layer, PICK_AND_PLACE, Pad};
 use coppercraft_model::{Id, Param};
 use coppercraft_model::sch::PartType;
 use std::collections::{HashMap, HashSet};
@@ -52,6 +52,10 @@ impl Writer for OnPart<'_> {
         let (b, c) = (self.s.board(now), self.parts[usize::from(now)]);
         let removed = if let Kind::Pad(p) = &it.kind { b.stripped_layers(c.id, Some(&p.name)) } else { &[] };
         (net_of(b, it), removed.to_vec())
+    }
+
+    fn kept(&self, now: bool, it: &Item) -> Option<Vec<KeptOut>> {
+        self.s.kept(now, it)
     }
 
     fn point(&self, p: Point) -> (f64, f64) {

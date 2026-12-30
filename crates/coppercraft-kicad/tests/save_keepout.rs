@@ -7,8 +7,10 @@ mod small;
 
 use common::*;
 use coppercraft_kicad::project::import_project;
-use coppercraft_kicad::save::save_into;
-use coppercraft_model::pcb::{Kind, RegionKind};
+use coppercraft_kicad::save::{Saved, save_into};
+use coppercraft_kicad::sexpr::Doc;
+use coppercraft_model::pcb::{KeptOut, Kind, RegionKind};
+use coppercraft_model::{Id, Project};
 
 fn zone(n: u32, tracks: &str, footprints: &str) -> String {
     format!(
@@ -46,4 +48,110 @@ fn a_moved_rule_area_keeps_its_footprint_setting() {
         assert!(saved.contains(&zone(901, "allowed", "not_allowed")), "{saved}");
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+fn rule_area(n: u32, keepout: &str) -> String {
+    format!(
+        "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"Rule {n}\")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0)\n\t\t)\n\t\t(min_thickness 0.25)\n\t\t(keepout\n{keepout}\t\t)\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 120) (xy 124 120) (xy 124 124) (xy 120 124)\n\t\t\t)\n\t\t)\n\t)\n",
+        small::uid(n)
+    )
+}
+
+fn keepout_id(p: &Project, n: u32) -> Id {
+    p.boards[0]
+        .items
+        .iter()
+        .find_map(|it| match &it.kind {
+            Kind::Region { kind: RegionKind::KeepOut, .. } if it.origin.as_ref().is_some_and(|o| o.stream == small::uid(n)) => Some(it.id),
+            _ => None,
+        })
+        .expect("the imported keepout")
+}
+
+fn keepout_kinds(p: &Project, n: u32) -> Vec<KeptOut> {
+    let id = keepout_id(p, n);
+    p.boards[0].keepout_kinds.iter().find(|k| k.id == id).map(|k| k.kinds.clone()).unwrap_or_default()
+}
+
+fn keepout_fields(text: &str, n: u32, head: &str) -> Vec<String> {
+    let uid = small::uid(n);
+    let doc = Doc::parse(text).unwrap();
+    let mut out = vec![];
+    for o in doc.root().lists().filter(|o| o.value("uuid").as_deref() == Some(&*uid)) {
+        if let Some(k) = o.find("keepout") {
+            out.extend(k.find_all(head).map(|f| f.raw().to_string()));
+        }
+    }
+    out
+}
+
+fn assert_fields(text: &str, n: u32, head: &str, want: &[&str]) {
+    assert_eq!(keepout_fields(text, n, head), want.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "keepout {head}");
+}
+
+fn save_keepout_edit(n: u32, keepout: &str, edit: &dyn Fn(&mut Project, Id)) -> (Saved, String, Project, Saved, String) {
+    let dir = temp_dir(&format!("keepout-perm-{n}"));
+    let from = small::project(&dir);
+    let board = std::fs::read_to_string(&from.with_extension("kicad_pcb")).unwrap();
+    let end = board.rfind(')').unwrap();
+    let read = format!("{}{})\n", &board[..end], rule_area(n, keepout));
+    std::fs::write(from.with_extension("kicad_pcb"), &read).unwrap();
+    let imported = import_project(&from).unwrap();
+    let id = keepout_id(&imported.project, n);
+    let mut p = imported.project;
+    edit(&mut p, id);
+    let to = dir.join("out");
+    let s = save_into(&p, &from, &imported.read, &to).unwrap();
+    assert_eq!(std::fs::read_to_string(from.with_extension("kicad_pcb")).unwrap(), read, "the source was written");
+    let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
+    let again = import_project(&to.join("small.kicad_pro")).unwrap();
+    let to2 = dir.join("again");
+    let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
+    let stable = std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (s, text, again.project, s2, stable)
+}
+
+#[test]
+fn a_permission_only_edit_keeps_raw_keepout_fields() {
+    let keepout = "\t\t\t(tracks not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let (s, text, again, s2, stable) = save_keepout_edit(902, keepout, &|p, id| {
+        let entry = p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id).expect("its keepout kinds");
+        assert_eq!(entry.kinds, vec![KeptOut::Track]);
+        entry.kinds = vec![KeptOut::Track, KeptOut::Via];
+    });
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(stable, text, "a second save writes the same bytes");
+    assert_fields(&text, 902, "tracks", &["(tracks not_allowed)"]);
+    assert_fields(&text, 902, "vias", &["(vias not_allowed)"]);
+    assert_fields(&text, 902, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, 902, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, 902, "mystery", &["(mystery \"inside\")"]);
+    assert_fields(&text, 902, "pads", &[]);
+    assert_fields(&text, 902, "copperpour", &[]);
+    let reopened = keepout_kinds(&again, 902);
+    assert_eq!(reopened.len(), 2, "{reopened:?}");
+    assert!(reopened.contains(&KeptOut::Track) && reopened.contains(&KeptOut::Via), "{reopened:?}");
+}
+
+#[test]
+fn an_unrepresentable_keepout_edit_is_refused_without_changing_the_file() {
+    let keepout = "\t\t\t(tracks not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n";
+    let (s, text, _again, s2, stable) = save_keepout_edit(903, keepout, &|p, id| {
+        let entry = p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id).expect("its keepout kinds");
+        assert_eq!(entry.kinds, vec![KeptOut::Track]);
+        // KiCad has one setting for both sorts of pad, so a keepout for SMD pads alone cannot be written.
+        entry.kinds = vec![KeptOut::SmdPad];
+    });
+    assert!(s.unwritten.iter().any(|u| u.object == "keepouts"), "{:?}", s.unwritten);
+    assert!(s.changed.is_empty(), "{:?}", s.changed);
+    assert_fields(&text, 903, "tracks", &["(tracks not_allowed)"]);
+    assert_fields(&text, 903, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, 903, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, 903, "pads", &[]);
+    assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{:?} {:?}", s2.changed, s2.unwritten);
+    assert_eq!(stable, text);
 }

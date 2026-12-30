@@ -10,7 +10,7 @@ pub(super) use crate::project::outline::same_edge;
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
 use crate::util::{mm, sanitize};
 use coppercraft_model::geom::{BoardPlacement, Point};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, Pour, RegionKind};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, KeptOut, Kind, Layer, Pour, RegionKind};
 use coppercraft_model::{Id, Origin};
 use std::collections::{HashMap, HashSet};
 
@@ -150,11 +150,11 @@ fn zone_teardrop(n: &Node) -> bool {
 /// Keepout restrictions stored in the model. A permission that the file leaves out is `allowed`, as
 /// KiCad and our reader take it. Footprints are not in the model: the writer's default is only a
 /// guess, so the raw file's setting is left alone.
-const KEEPOUT_PERMISSIONS: [&str; 4] = ["tracks", "vias", "pads", "copperpour"];
+pub(super) const KEEPOUT_PERMISSIONS: [&'static str; 4] = ["tracks", "vias", "pads", "copperpour"];
 
 /// Whether a keepout forbids `kind`: `Some(true)` for `not_allowed`, `Some(false)` for `allowed` or
 /// a field left out, and `None` when a field is malformed or duplicated with different values.
-fn keepout_forbids(keepout: &Node, kind: &str) -> Option<bool> {
+pub(super) fn keepout_forbids(keepout: &Node, kind: &str) -> Option<bool> {
     let mut forbids = None;
     for p in keepout.find_all(kind) {
         let Node::List(v) = p else { return None };
@@ -734,6 +734,15 @@ impl<'a> Sides<'a> {
         &self.names[usize::from(now)]
     }
 
+    /// The copper kinds `it` keeps out, when it is a rule area.
+    pub fn kept(&self, now: bool, it: &Item) -> Option<Vec<KeptOut>> {
+        let Kind::Region { kind, .. } = &it.kind else { return None };
+        match kind {
+            RegionKind::KeepOut | RegionKind::Cutout => Some(self.lm(now).kept_out(it.id, *kind).to_vec()),
+            _ => None,
+        }
+    }
+
     /// The nodes as KiCad 10 writes them, copper that is drawn with its net.
     pub fn ten(&self, now: bool, it: &Item, nodes: Vec<Node>) -> Vec<Node> {
         let net = it.net.and_then(|n| self.names(now).get(n.0 as usize));
@@ -781,6 +790,10 @@ impl Writer for OnBoard<'_> {
     fn links(&self, now: bool, it: &Item) -> (String, Vec<Layer>) {
         let b = self.s.board(now);
         (net_of(b, it), b.stripped_layers(it.id, None).to_vec())
+    }
+
+    fn kept(&self, now: bool, it: &Item) -> Option<Vec<KeptOut>> {
+        self.s.kept(now, it)
     }
 
     fn point(&self, p: Point) -> (f64, f64) {
