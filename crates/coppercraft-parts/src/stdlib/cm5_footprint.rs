@@ -798,8 +798,8 @@ mod tests {
         for &x in &HOLE_X {
             for &y in &HOLE_Y {
                 // A 0.2 mm track: its near edge is 3.04 mm from the hole centre inside, 3.06 mm outside.
-                cm5_add_track(&mut inside, id, x, y, 3.14);
-                cm5_add_track(&mut outside, id, x, y, 3.16);
+                cm5_add_track(&mut inside, id, x, y, HOLE_KEEPOUT_RADIUS + 0.09);
+                cm5_add_track(&mut outside, id, x, y, HOLE_KEEPOUT_RADIUS + 0.11);
                 id += 1;
             }
         }
