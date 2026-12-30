@@ -389,9 +389,9 @@ U_PADS = [("31", "30"), ("2", "1"), ("4", "3"), ("7", "6"), ("9", "8")]
 # Route each side's pairs from the corner pins outward so an earlier pair never fences in a later one.
 for k in (4, 3, 1, 2, 0):
     j, d = f"J{k + 1}", f"D{k + 1}"
-    cmd("pcb.route.diff_pair", board=0, **{"from": j, "to": [f"{d}.3", f"{d}.1"]})
+    cmd("pcb.route.auto_route.pair", board=0, **{"from": j, "to": [f"{d}.3", f"{d}.1"]})
     p, n = U_PADS[k]
-    cmd("pcb.route.diff_pair", board=0, **{"from": [f"{d}.4", f"{d}.6"], "to": [f"U1.{p}", f"U1.{n}"]})
+    cmd("pcb.route.auto_route.pair", board=0, **{"from": [f"{d}.4", f"{d}.6"], "to": [f"U1.{p}", f"U1.{n}"]})
 # Skew: bring the shorter net of each pair up to its partner.
 for p in PAIRS:
     cmd("pcb.route.tune_length", board=0, pair=p, amplitude="0.5mm")

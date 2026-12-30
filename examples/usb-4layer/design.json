@@ -52,7 +52,7 @@
   {"command": "rules.set", "params": {"name": "Clearance", "values": {"GAP": "0.15mm", "GENERICCLEARANCE": "0.15mm"}}},
   {"command": "rules.set", "params": {"name": "DiffPairsRouting", "values": {"MINLIMIT": "0.15mm", "MOSTFREQGAP": "0.15mm", "MAXLIMIT": "0.15mm"}}},
   {"command": "rules.set", "params": {"name": "USB lengths", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.1mm"}}},
-  {"command": "pcb.route.diff_pair", "params": {"from": "J1", "to": "U1"}},
+  {"command": "pcb.route.auto_route.pair", "params": {"from": "J1", "to": "U1"}},
   {"command": "pcb.route.tune_length", "params": {"pair": "USB_D", "amplitude": "0.6mm"}},
   {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "VBUS", "width": "0.4mm", "points": [["11.6mm", "6.86mm"], ["11.6mm", "9.2mm"]]}},
   {"command": "pcb.place.via", "params": {"board": 0, "at": ["11.6mm", "9.2mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VBUS"}},
