@@ -158,6 +158,8 @@ pub fn rings_on_planes(board: &Board) -> Rings {
         let hole = Cu { role: Role::Hole(true), ..c.clone() };
         let mut plans: Vec<(usize, plane::Join)> = vec![];
         let mut relief = false;
+        // Our own files draw rings on a numbered copper layer, so one that joins the fill stays.
+        let bare = matches!(layers.0[c.layer], Layer::Plane(_));
         let mut radius = f64::MAX;
         let (mut close, mut touches) = (false, false);
         grid.any_candidate(around(&c.geo).inflate(reach.ceil() as Coord + 1_000), |i, _| {
@@ -177,10 +179,10 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             }
             if c.net.is_some() && net == c.net {
                 match how {
-                    plane::Join::Direct => close |= matches!(layers.0[c.layer], Layer::Plane(_)) && far <= ROUGH,
+                    plane::Join::Direct => close |= bare && far <= ROUGH,
                     plane::Join::Relief { .. } => {
-                        relief |= far <= ROUGH;
-                        close |= far <= ROUGH;
+                        relief |= bare && far <= ROUGH;
+                        close |= bare && far <= ROUGH;
                     }
                     plane::Join::Clear(clearance) => close |= far <= ROUGH || far + ROUGH < clearance,
                 }
@@ -195,7 +197,7 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             }
             touches
         });
-        if !close && !matches!(layers.0[c.layer], Layer::Plane(_)) {
+        if !close && !bare {
             continue;
         }
         let Some((item, part)) = book.source(c) else { continue };
