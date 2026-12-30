@@ -698,12 +698,14 @@ fn partial_move_of_ambiguous_regions_with_different_settings_is_refused() {
 /// persisted field of both copies must come back; only the derived `poured` hash may differ.
 fn coincident_pours_roundtrip(read: &str, id: u32, hatch: &str, before_shift: &dyn Fn(&mut Project, &[usize])) {
     let want = std::cell::RefCell::new(None);
+    let want_nets = std::cell::RefCell::new(None);
     let edit = |p: &mut Project| {
         let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
         assert_eq!(targets.len(), 2, "two coincident pours");
         let mut expected = p.boards[0].items[targets[0]].clone();
         shift(&mut expected);
         *want.borrow_mut() = Some(expected.kind.clone());
+        *want_nets.borrow_mut() = Some(targets.iter().map(|&at| p.boards[0].items[at].net).collect::<Vec<_>>());
         before_shift(p, &targets);
         for at in targets {
             shift(&mut p.boards[0].items[at]);
@@ -711,6 +713,7 @@ fn coincident_pours_roundtrip(read: &str, id: u32, hatch: &str, before_shift: &d
     };
     let (s, text, again, s2, stable) = save_again(read, id, 2, &edit);
     let want = want.borrow_mut().take().expect("the expected shape");
+    let want_nets = want_nets.borrow_mut().take().expect("the expected nets");
     assert!(s.unwritten.is_empty(), "{id} {hatch}: {:?}", s.unwritten);
     assert_eq!(s.changed, ["small.kicad_pcb"], "{id} {hatch}");
     assert!(s2.changed.is_empty(), "{id} {hatch}: {:?}", s2.changed);
@@ -741,6 +744,9 @@ fn coincident_pours_roundtrip(read: &str, id: u32, hatch: &str, before_shift: &d
     let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| reopened(&it.kind)).collect();
     let expected = reopened(&want);
     assert_eq!(kinds, vec![expected.clone(), expected], "{id} {hatch}: both coincident pours moved alike");
+    assert!(want_nets.iter().all(|net| net.is_some()), "{id} {hatch}: both pours have a net before saving");
+    let nets: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.net).collect();
+    assert_eq!(nets, want_nets, "{id} {hatch}: both coincident pours keep their net");
 }
 
 /// Coincident ordinary pours with one id and the same hatch, default or not, move together, each
@@ -795,20 +801,21 @@ fn coincident_pours_with_different_hatch_are_protected() {
     assert_eq!(object(&text, id), object(&read, id));
 }
 
-/// Partial or unequal edits to coincident ordinary pours with the same hatch are refused as a
-/// whole, leaving the file and its raw hatch as they were.
-#[test]
-fn partial_or_unequal_pour_edits_with_the_same_hatch_are_refused() {
+/// Partial or unequal edits to coincident ordinary pours are refused as a whole, leaving the file
+/// and its raw hatch as they were.
+fn partial_or_unequal_pour_edits_are_refused(read: &str, hatch: &str, before_shift: &dyn Fn(&mut Project, &[usize])) {
     let id = COINCIDENT_POUR;
-    let read = coincident_pours_source(id, ["edge 0.25", "edge 0.25"]);
     let cases: [(&str, &dyn Fn(&mut Project)); 2] = [
         ("partial", &|p| {
-            let at = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).next().unwrap();
-            shift(&mut p.boards[0].items[at]);
+            let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+            assert_eq!(targets.len(), 2, "two coincident pours");
+            before_shift(p, &targets);
+            shift(&mut p.boards[0].items[targets[0]]);
         }),
         ("unequal", &|p| {
             let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
             assert_eq!(targets.len(), 2, "two coincident pours");
+            before_shift(p, &targets);
             for &at in &targets {
                 shift(&mut p.boards[0].items[at]);
             }
@@ -816,7 +823,7 @@ fn partial_or_unequal_pour_edits_with_the_same_hatch_are_refused() {
         }),
     ];
     for (what, edit) in cases {
-        let (s, text, again, s2, stable) = save_again(&read, id, 2, edit);
+        let (s, text, again, s2, stable) = save_again(read, id, 2, edit);
         assert!(told(&s).contains("polygon"), "polygon {what}: {}", told(&s));
         assert_eq!(s.unwritten.len(), 1, "polygon {what}: one refusal for the group: {:?}", s.unwritten);
         assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "polygon {what}: {}", s.unwritten[0].kind);
@@ -825,9 +832,34 @@ fn partial_or_unequal_pour_edits_with_the_same_hatch_are_refused() {
         assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "polygon {what}: {:?} {:?}", s2.changed, s2.unwritten);
         let reopened: Vec<&Item> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| &**it).collect();
         assert_eq!(reopened.len(), 2, "polygon {what}: both pours reopen");
-        assert_eq!(unknowns(&text, id, "hatch"), vec!["(hatch edge 0.25)".to_string(), "(hatch edge 0.25)".to_string()], "polygon {what}: raw hatch fields stay exact");
-        assert_eq!(object(&text, id), object(&read, id), "polygon {what}");
+        let raw_hatch = format!("(hatch {hatch})");
+        assert_eq!(unknowns(&text, id, "hatch"), vec![raw_hatch.clone(), raw_hatch], "polygon {what}: raw hatch fields stay exact");
+        assert_eq!(object(&text, id), object(read, id), "polygon {what}");
     }
+}
+
+/// Partial or unequal edits to coincident ordinary pours with the same hatch are refused as a
+/// whole, leaving the file and its raw hatch as they were.
+#[test]
+fn partial_or_unequal_pour_edits_with_the_same_hatch_are_refused() {
+    let id = COINCIDENT_POUR;
+    let read = coincident_pours_source(id, ["edge 0.25", "edge 0.25"]);
+    partial_or_unequal_pour_edits_are_refused(&read, "edge 0.25", &|_, _| {});
+}
+
+/// Partial or unequal edits to coincident ordinary pours with different derived fill hashes are
+/// refused as a whole, even though the hash is not stored in the KiCad file.
+#[test]
+fn partial_or_unequal_pour_edits_with_different_derived_hashes_are_refused() {
+    let id = COINCIDENT_POUR;
+    let read = coincident_pours_source(id, ["edge 0.25", "edge 0.25"]);
+    partial_or_unequal_pour_edits_are_refused(&read, "edge 0.25", &|p, targets| {
+        for (k, &at) in targets.iter().enumerate() {
+            if let Kind::Pour(pour) = &mut p.boards[0].items[at].kind {
+                pour.poured = [11, 22][k];
+            }
+        }
+    });
 }
 
 /// A group with two equal parts and one of another place moves together and reopens as the same
