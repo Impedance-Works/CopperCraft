@@ -194,6 +194,18 @@ fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
 }
 
 #[test]
+fn an_empty_plane_gains_no_pad_or_via_flashes() {
+    let mut b = board(true);
+    b.items.retain(|it| !matches!(&it.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))));
+    let (kept, warnings) = rings(b);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(kept.len(), 13);
+    // The last via ends on the inner signal layer. All through holes keep that signal layer.
+    assert!(kept[..12].iter().all(|v| v.as_deref() == Some(&["In2.Cu".to_string()][..])), "{kept:?}");
+    assert_eq!(kept[12], Some(vec!["In2.Cu".into(), "In3.Cu".into()]));
+}
+
+#[test]
 fn a_ring_its_net_needs_stays_and_is_warned_of() {
     let (kept, warnings) = rings(needed());
     // Pads 24 and 25 follow the nine before them; then come the vias.

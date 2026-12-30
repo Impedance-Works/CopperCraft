@@ -2,7 +2,7 @@
 //! planes, as KiCad does. Our planes have none: they clear the hole, not the ring round it.
 
 use super::*;
-use coppercraft_geom::{RectGrid, segment_distance};
+use coppercraft_geom::{RectGrid, ring_contains, segment_distance};
 use coppercraft_model::geom::Rect;
 use coppercraft_model::pcb::NetId;
 use flat::Geo;
@@ -13,7 +13,7 @@ pub type Holed = (Id, Point);
 
 #[derive(Default)]
 pub struct Rings {
-    /// The planes each can lose its ring on: those it touches or comes nearer than the clearance.
+    /// The planes where a ring would add copper or violate clearance and can safely go.
     pub off: HashMap<Holed, Vec<Layer>>,
     /// Those that touch a plane, but whose rings join copper of their own net.
     pub kept: Vec<Holed>,
@@ -69,6 +69,21 @@ impl Near<'_> {
             }
         }
         Near { cu, copper, pours }
+    }
+
+    /// A plane has no pad flash of its own. A ring in an empty part of the plane
+    /// would add copper even when the nearest fill is well beyond the clearance.
+    fn covers_hole(&self, board: &Board, c: &Cu) -> bool {
+        self.copper[c.layer].candidates_at(c.at).any(|i| {
+            let fill = &self.cu[i];
+            if fill.net != c.net || !fill.item.is_some_and(|j| matches!(board.items[j].kind, Kind::Pour(_))) {
+                return false;
+            }
+            let Geo::Poly(rings) = &fill.geo else { return false };
+            rings.split_first().is_some_and(|(outer, holes)| {
+                ring_contains(outer, c.at) && !holes.iter().any(|h| ring_contains(h, c.at))
+            })
+        })
     }
 
     /// Whether some copper of its own net on layer `at` meets the ring `c` but maybe not its hole,
@@ -152,7 +167,7 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             }
             touches
         });
-        if !close {
+        if !close && !matches!(layers.0[c.layer], Layer::Plane(_)) {
             continue;
         }
         let Some((item, part)) = book.source(c) else { continue };
@@ -167,6 +182,9 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             continue;
         }
         let near = near.get_or_insert_with(|| Near::of(board, &layers, &cu));
+        if !close && near.covers_hole(board, c) {
+            continue;
+        }
         // The rings at a hole's two ends stay. KiCad looks at every other layer when it refills.
         if stays.contains(&key) || !(first + 1..last).contains(&c.layer) || (first + 1..last).any(|l| near.needs(board, c, hole as f64 / 2.0, l)) {
             out.off.remove(&key);
