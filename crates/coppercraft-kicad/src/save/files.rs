@@ -129,10 +129,16 @@ impl Copy<'_> {
             if read.iter().any(|(p, _)| p == Path::new(table)) {
                 continue;
             }
-            match std::fs::read(root.join(table)) {
-                Ok(bytes) => read.push((table.into(), bytes)),
+            let at = root.join(table);
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.file_type().is_symlink() => link_warning(&root, Path::new(table), out),
+                Ok(m) if m.file_type().is_file() => match std::fs::read(&at) {
+                    Ok(bytes) => read.push((table.into(), bytes)),
+                    Err(e) => return Err(failed(&at, &e)),
+                },
+                Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(failed(&root.join(table), &e)),
+                Err(e) => return Err(failed(&at, &e)),
             }
         }
         let table = |name: &str| read.iter().find(|(p, _)| p == Path::new(name)).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
@@ -219,8 +225,13 @@ fn add_file(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>) -> Result
     Ok(())
 }
 
-fn link_warning(inner: &Path, out: &mut Saved) {
-    out.warnings.push(format!("{} is a link to a folder, so it is not in the copy; copy it too if the project needs it", inner.display()));
+fn link_warning(root: &Path, inner: &Path, out: &mut Saved) {
+    let said = match std::fs::metadata(root.join(inner)) {
+        Ok(m) if m.is_dir() => format!("{} is a link to a folder, so it is not in the copy; copy it too if the project needs it", inner.display()),
+        Ok(_) => format!("{} is a link to a file, so it is not in the copy; copy the file itself into the project's folder if the project needs it", inner.display()),
+        Err(_) => format!("{} is a link, so it is not in the copy; copy the file or folder itself into the project's folder if the project needs it", inner.display()),
+    };
+    out.warnings.push(said);
 }
 
 /// Add the files under `root/p` that `keep` accepts, skipping links.
@@ -233,8 +244,8 @@ fn collect_dir(root: &Path, p: &Path, keep: &dyn Fn(&Path) -> bool, read: &mut V
         let kind = f.file_type().map_err(|e| failed(&f.path(), &e))?;
         if kind.is_symlink() {
             // A link to a folder can lead back to where it is.
-            if f.path().is_dir() {
-                link_warning(&inner, out);
+            if f.path().is_dir() || keep(&inner) {
+                link_warning(root, &inner, out);
             }
         } else if kind.is_dir() {
             collect_dir(root, &inner, keep, read, out)?;
@@ -248,6 +259,7 @@ fn collect_dir(root: &Path, p: &Path, keep: &dyn Fn(&Path) -> bool, read: &mut V
 /// Read the file `p` of the project in `root`, or what is in that folder.
 fn gather(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
     if linked(root, p) {
+        link_warning(root, p, out);
         return Ok(());
     }
     let from = root.join(p);
@@ -263,6 +275,7 @@ fn gather(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut S
 /// Read the library files that a symbol or footprint table names at `p`.
 fn library_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
     if linked(root, p) {
+        link_warning(root, p, out);
         return Ok(());
     }
     let from = root.join(p);
@@ -284,8 +297,8 @@ fn design_block_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, 
         let inner = p.join(f.file_name());
         let kind = f.file_type().map_err(|e| failed(&f.path(), &e))?;
         if kind.is_symlink() {
-            if f.path().is_dir() {
-                link_warning(&inner, out);
+            if f.path().is_dir() || design_block_member(p, &inner) {
+                link_warning(root, &inner, out);
             }
         } else if kind.is_file() && design_block_member(p, &inner) {
             add_file(root, &inner, read)?;
@@ -297,6 +310,7 @@ fn design_block_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, 
 /// Read the design block files at `p`: a block library folder, a block folder, or a member file.
 fn design_blocks_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>, out: &mut Saved) -> Result<(), String> {
     if linked(root, p) {
+        link_warning(root, p, out);
         return Ok(());
     }
     let from = root.join(p);
@@ -322,8 +336,8 @@ fn design_blocks_copy(root: &Path, p: &Path, read: &mut Vec<(PathBuf, Vec<u8>)>,
         let inner = p.join(f.file_name());
         let kind = f.file_type().map_err(|e| failed(&f.path(), &e))?;
         if kind.is_symlink() {
-            if f.path().is_dir() {
-                link_warning(&inner, out);
+            if f.path().is_dir() || kicad_block_dir(&inner) {
+                link_warning(root, &inner, out);
             }
         } else if kind.is_dir() && kicad_block_dir(&inner) {
             design_block_copy(root, &inner, read, out)?;

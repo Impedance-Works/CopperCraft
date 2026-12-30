@@ -48,10 +48,15 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
+const TABLES: [&str; 3] = ["sym-lib-table", "fp-lib-table", "design-block-lib-table"];
+
+fn linked_table(root: &Path, name: &str) -> String {
+    format!("nothing was written: {} is a link, and links are not followed, so the kept KiCad files cannot include it; copy the table itself into the project's folder and save again", root.join(name).display())
+}
+
 /// Add the project's own files that are directly in `root`.
 fn beside(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
     const EXTENSIONS: [&str; 4] = ["kicad_pro", "kicad_dru", "kicad_wks", "kicad_prl"];
-    const NAMES: [&str; 3] = ["sym-lib-table", "fp-lib-table", "design-block-lib-table"];
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -63,11 +68,18 @@ fn beside(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
         let name = entry.file_name();
         let name = Path::new(&name);
         let kind = entry.file_type().map_err(|e| format!("nothing was written: {}: {e}", entry.path().display()))?;
+        let table = TABLES.iter().find(|k| name == Path::new(**k)).copied();
+        if kind.is_symlink() {
+            if let Some(table) = table {
+                return Err(linked_table(root, table));
+            }
+            continue;
+        }
         if !kind.is_file() {
             continue;
         }
         let extension = name.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)));
-        if extension || NAMES.iter().any(|k| name == Path::new(*k)) {
+        if extension || table.is_some() {
             held.insert(relative(name)?);
         }
     }
@@ -177,18 +189,28 @@ fn design_blocks(root: &Path, at: &Path, held: &mut BTreeSet<String>) -> Result<
 
 /// Add the libraries within `root` that the project's library tables name.
 fn libraries(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
-    let table = |name: &str| {
+    let table = |name: &str| -> Result<Option<String>, String> {
         let path = root.join(name);
         match std::fs::symlink_metadata(&path) {
-            Ok(kind) if !kind.file_type().is_symlink() => std::fs::read(&path).ok(),
-            _ => None,
+            Ok(kind) if kind.file_type().is_symlink() => Err(linked_table(root, name)),
+            Ok(kind) if kind.file_type().is_file() => std::fs::read(&path)
+                .map(|b| Some(String::from_utf8_lossy(&b).into_owned()))
+                .map_err(|e| format!("nothing was written: {}: {e}", path.display())),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("nothing was written: {}: {e}", path.display())),
         }
-    }.map(|b| String::from_utf8_lossy(&b).into_owned());
-    let tables: Vec<String> = ["sym-lib-table", "fp-lib-table"].iter().filter_map(|t| table(t)).collect();
+    };
+    let mut tables: Vec<String> = vec![];
+    for name in ["sym-lib-table", "fp-lib-table"] {
+        if let Some(text) = table(name)? {
+            tables.push(text);
+        }
+    }
     for lib in named(&tables, root).0 {
         library_files(root, &lib, held)?;
     }
-    if let Some(blocks) = table("design-block-lib-table") {
+    if let Some(blocks) = table("design-block-lib-table")? {
         for lib in named(&[blocks], root).0 {
             design_blocks(root, &lib, held)?;
         }
@@ -196,8 +218,33 @@ fn libraries(root: &Path, held: &mut BTreeSet<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// The files of the KiCad project `source` that are kept, with their fingerprints: the same
+/// complete membership and hashes `pack` writes, derived from the source through the same safe
+/// enumerator. Nothing is written.
+pub fn manifest(source: &Path, read: &Fingerprints) -> Result<Fingerprints, String> {
+    Ok(collect(source, read, None)?.into_iter().map(|(path, (hash, _))| (path, hash)).collect())
+}
+
 /// Keep the files of the KiCad project `source`, as `read` has them, in the one file `to`.
 pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String> {
+    let files = collect(source, read, Some(to))?;
+    write_packed(&files, to)
+}
+
+/// Keep the files of the KiCad project `source`, as `read` has them, in `to`, writing it only when
+/// its files differ from the source's complete manifest. True when `to` was written; false when
+/// the archive already held exactly those files, so it is kept byte for byte without replacement.
+pub fn pack_if_changed(source: &Path, read: &Fingerprints, to: &Path) -> Result<bool, String> {
+    let files = collect(source, read, Some(to))?;
+    let held: Fingerprints = files.iter().map(|(path, (hash, _))| (path.clone(), hash.clone())).collect();
+    if kept_fingerprints(to).as_ref() == Some(&held) {
+        return Ok(false);
+    }
+    write_packed(&files, to)?;
+    Ok(true)
+}
+
+fn collect(source: &Path, read: &Fingerprints, skip: Option<&Path>) -> Result<BTreeMap<String, (String, Vec<u8>)>, String> {
     let (root, pro) = root_of(source)?;
     let mut expected: BTreeMap<String, String> = BTreeMap::new();
     for (path, hash) in read {
@@ -215,12 +262,12 @@ pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String>
         paths.insert(name.clone());
     }
     libraries(&root, &mut paths)?;
-    let to_abs = std::path::absolute(to).ok();
+    let skip_abs = skip.and_then(|to| std::path::absolute(to).ok());
     let mut files: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
     let (mut changed, mut gone, mut new) = (vec![], vec![], vec![]);
     for path in paths {
         let from = root.join(&path);
-        if to_abs.as_ref().is_some_and(|t| std::path::absolute(&from).ok().as_ref() == Some(t)) {
+        if skip_abs.as_ref().is_some_and(|t| std::path::absolute(&from).ok().as_ref() == Some(t)) {
             continue;
         }
         let bytes = match std::fs::read(&from) {
@@ -247,8 +294,12 @@ pub fn pack(source: &Path, read: &Fingerprints, to: &Path) -> Result<(), String>
     if !changed.is_empty() || !gone.is_empty() || !new.is_empty() {
         return Err(done_since(&changed, &gone, &new));
     }
+    Ok(files)
+}
+
+fn write_packed(files: &BTreeMap<String, (String, Vec<u8>)>, to: &Path) -> Result<(), String> {
     let mut text = format!("{{\"format\":\"{FORMAT}\"}}\n");
-    for (path, (hash, bytes)) in &files {
+    for (path, (hash, bytes)) in files {
         let line = match std::str::from_utf8(bytes) {
             Ok(body) => json!({ "path": path, "fingerprint": hash, "text": body }),
             Err(_) => json!({ "path": path, "fingerprint": hash, "hex": true, "text": hex(bytes) }),
@@ -610,6 +661,32 @@ mod tests {
         pack(&from, &read, &again).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&kept).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_tables_refuse_an_incomplete_archive() {
+        use std::os::unix::fs::symlink;
+        for table in ["sym-lib-table", "fp-lib-table", "design-block-lib-table"] {
+            let dir = temp(&format!("linked-table-{table}"));
+            let src = dir.join("project");
+            std::fs::create_dir_all(&src).unwrap();
+            let (pro, table_text): (&[u8], &[u8]) = (b"{}\n", b"(library_table)\n");
+            std::fs::write(src.join("p.kicad_pro"), pro).unwrap();
+            let outside = dir.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let real = outside.join(table);
+            std::fs::write(&real, table_text).unwrap();
+            symlink(&real, src.join(table)).unwrap();
+            let mut read = BTreeMap::new();
+            read.insert("p.kicad_pro".to_string(), fingerprint(pro));
+            let kept = dir.join("kept");
+            std::fs::write(&kept, b"old\n").unwrap();
+            let e = pack(&src.join("p.kicad_pro"), &read, &kept).unwrap_err();
+            assert!(e.starts_with("nothing was written") && e.contains(table) && e.contains("link"), "{table}: {e}");
+            assert_eq!(std::fs::read(&kept).unwrap(), b"old\n", "{table}: an incomplete archive was written");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

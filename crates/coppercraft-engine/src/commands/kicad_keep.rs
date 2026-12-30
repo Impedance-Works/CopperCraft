@@ -129,27 +129,65 @@ pub(crate) fn originals(s: &Session, dir: &Path) -> Result<Option<Originals>, St
     }
 }
 
+/// Whether an archived file that was not read into the link is a project file that has since gone:
+/// a sheet or board outside a design block, or this project's `.kicad_dru` once its board is read.
+fn stale_member(file: &str, link: &KicadLink, files: &Fingerprints) -> bool {
+    if files.contains_key(file) {
+        return false;
+    }
+    let path = Path::new(file);
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false; };
+    let in_block = path.components().rev().skip(1).any(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase().ends_with(".kicad_block"));
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let stem = link.path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty());
+    match ext.as_str() {
+        "kicad_sch" | "kicad_pcb" => !in_block,
+        "kicad_dru" => stem.is_some_and(|s| {
+            let board = format!("{s}.kicad_pcb");
+            name == format!("{s}.kicad_dru") && link.files.keys().any(|f| Path::new(f.as_str()).file_name().and_then(|n| n.to_str()) == Some(board.as_str()))
+        }),
+        _ => false,
+    }
+}
+
 fn holds(path: &Path, link: &KicadLink) -> bool {
     let Some(held) = coppercraft_kicad::save::kept_fingerprints(path) else { return false; };
     let Ok(files) = expected(link) else { return false; };
     let Ok(name) = sidecar(link) else { return false; };
-    files.iter().all(|(file, print)| held.get(file) == Some(print)) && (link.settings.is_some() || !held.contains_key(&name))
+    if !files.iter().all(|(file, print)| held.get(file) == Some(print))
+        || (link.settings.is_none() && held.contains_key(&name))
+        || held.keys().any(|file| stale_member(file, link, &files))
+    {
+        return false;
+    }
+    if !link.path.is_file() || link.path.parent().is_none_or(|p| !p.is_dir()) {
+        return true;
+    }
+    if !link.differs(&link.path).is_empty() {
+        return true;
+    }
+    coppercraft_kicad::save::manifest(&link.path, &files).is_ok_and(|source| source == held)
+}
+
+fn not_refreshed(to: &Path, why: String) -> String {
+    if to.is_file() {
+        format!("the kept KiCad files beside this project are out of date and could not be refreshed ({why}): the old copy is kept, and an export to KiCad will be written new; save again once the KiCad files can be read, or import the project again (project.import_kicad)")
+    } else {
+        format!("the KiCad files were not kept with this project ({why}): an export to KiCad will be written new")
+    }
 }
 
 /// Keep the KiCad files beside the project's `.ccprj`, and say what was not kept when none could be.
 pub(crate) fn keep(s: &Session) -> Option<String> {
     let to = kept_path(s)?;
     let link = s.project.kicad.as_ref()?;
-    if holds(&to, link) {
-        return None;
-    }
-    let refreshed = actual(link).and_then(|files| coppercraft_kicad::save::pack(&link.path, &files, &to));
-    match refreshed {
-        Ok(()) => None,
-        Err(e) if to.is_file() => Some(format!(
-            "the kept KiCad files beside this project are out of date and could not be refreshed ({e}): the old copy is kept, and an export to KiCad will be written new; save again once the KiCad files can be read, or import the project again (project.import_kicad)"
-        )),
-        Err(e) => Some(format!("the KiCad files were not kept with this project ({e}): an export to KiCad will be written new")),
+    match actual(link) {
+        Ok(files) => match coppercraft_kicad::save::pack_if_changed(&link.path, &files, &to) {
+            Ok(_) => None,
+            Err(why) => Some(not_refreshed(&to, why)),
+        },
+        Err(_) if holds(&to, link) => None,
+        Err(why) => Some(not_refreshed(&to, why)),
     }
 }
 
@@ -832,6 +870,182 @@ mod tests {
         }
         assert!(!out.join("libs/blocks.kicad_blocks/amp.kicad_block/notes.txt").exists(), "unrelated file in a block folder was kept");
         assert!(!out.join("notes.txt").exists(), "unrelated project file was kept");
+    }
+
+
+    #[test]
+    fn an_unchanged_save_keeps_the_kept_archive_byte_for_byte() {
+        let dir = scratch("unchanged-save");
+        let from = small::project(&dir.0);
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        let was = std::fs::read(&kept).unwrap();
+        #[cfg(unix)]
+        let witness = {
+            use std::os::unix::fs::MetadataExt;
+            let witness = dir.0.join("witness.cckicad");
+            std::fs::hard_link(&kept, &witness).unwrap();
+            assert_eq!(std::fs::metadata(&kept).unwrap().ino(), std::fs::metadata(&witness).unwrap().ino());
+            witness
+        };
+        let r = s.run("project.save", json!({})).unwrap();
+        assert!(!r["warnings"].to_string().contains("KiCad"), "{r}");
+        assert_eq!(std::fs::read(&kept).unwrap(), was, "unchanged kept bytes stay");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let now = std::fs::metadata(&kept).unwrap();
+            assert_eq!(now.ino(), std::fs::metadata(&witness).unwrap().ino(), "the unchanged archive was replaced");
+            assert_eq!(now.nlink(), 2, "the unchanged archive was replaced");
+        }
+    }
+
+    #[test]
+    fn an_added_library_file_refreshes_the_kept_archive() {
+        let dir = scratch("library-added");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        let extra = root.join("own.pretty/two.kicad_mod");
+        let bytes = b"(footprint \"two\" (version 20260206) (generator \"pcbnew\") (layer \"F.Cu\"))\n";
+        std::fs::write(&extra, bytes).unwrap();
+        let print = fingerprint(bytes);
+        assert!(!std::fs::read_to_string(&kept).unwrap().contains("own.pretty/two.kicad_mod"));
+        assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()), "a new library file makes the archive stale");
+        let r = s.run("project.save", json!({})).unwrap();
+        assert!(!r["warnings"].to_string().contains("out of date"), "{r}");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert!(text.contains("own.pretty/two.kicad_mod") && text.contains(&print), "added library file was not kept");
+        assert!(super::holds(&kept, s.project.kicad.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn changed_and_removed_library_files_refresh_the_kept_archive() {
+        let dir = scratch("library-refresh");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        let lib = root.join("own.pretty/one.kicad_mod");
+        let was = fingerprint(&std::fs::read(&lib).unwrap());
+        let now_bytes = b"(footprint \"one\" (version 20260206) (generator \"pcbnew\") (layer \"B.Cu\"))\n";
+        let now = fingerprint(now_bytes);
+        assert!(std::fs::read_to_string(&kept).unwrap().contains(&was));
+
+        std::fs::write(&lib, now_bytes).unwrap();
+        assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()), "a changed library file makes the archive stale");
+        let r = s.run("project.save", json!({})).unwrap();
+        assert!(!r["warnings"].to_string().contains("out of date"), "{r}");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert!(text.contains(&now) && !text.contains(&was), "changed library content was not refreshed");
+        assert!(super::holds(&kept, s.project.kicad.as_ref().unwrap()));
+
+        std::fs::remove_file(&lib).unwrap();
+        assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()), "a removed library file makes the archive stale");
+        let r = s.run("project.save", json!({})).unwrap();
+        assert!(!r["warnings"].to_string().contains("out of date"), "{r}");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert!(!text.contains("own.pretty/one.kicad_mod"), "removed library file was kept");
+    }
+
+    #[test]
+    fn a_reimport_after_removing_kicad_dru_refreshes_the_kept_archive() {
+        let dir = scratch("removed-dru");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let mut s = import(&from);
+        let ours = save_project(&mut s, &dir.0);
+        let kept = ours.with_extension("cckicad");
+        assert!(std::fs::read_to_string(&kept).unwrap().contains("small.kicad_dru"));
+
+        std::fs::remove_file(root.join("small.kicad_dru")).unwrap();
+        let mut again = import(&from);
+        assert!(!super::holds(&kept, again.project.kicad.as_ref().unwrap()), "an archive with a removed .kicad_dru is stale");
+        let r = again.run("project.save", json!({"path": &ours, "overwrite": true})).unwrap();
+        assert!(!r["warnings"].to_string().contains("out of date"), "{r}");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        assert!(!text.contains("small.kicad_dru"), "the removed .kicad_dru stayed in the archive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_table_refuses_a_refresh_without_replacing_the_valid_archive() {
+        use std::os::unix::fs::symlink;
+        for table in ["sym-lib-table", "fp-lib-table", "design-block-lib-table"] {
+            let dir = scratch(&format!("linked-table-refresh-{table}"));
+            let from = small::project(&dir.0);
+            let root = from.parent().unwrap();
+            let mut s = import(&from);
+            let ours = save_project(&mut s, &dir.0);
+            let kept = ours.with_extension("cckicad");
+            let was = std::fs::read(&kept).unwrap();
+            assert!(super::holds(&kept, s.project.kicad.as_ref().unwrap()), "{table}: the archive starts current");
+
+            let extra = root.join("own.pretty/two.kicad_mod");
+            let bytes = b"(footprint \"two\" (version 20260206) (generator \"pcbnew\") (layer \"F.Cu\"))\n";
+            std::fs::write(&extra, bytes).unwrap();
+            let at = root.join(table);
+            let _ = std::fs::remove_file(&at);
+            let outside = dir.0.join(format!("outside-{table}"));
+            std::fs::write(&outside, b"(library_table)\n").unwrap();
+            symlink(&outside, &at).unwrap();
+
+            assert!(!super::holds(&kept, s.project.kicad.as_ref().unwrap()), "{table}: the added library file makes the archive stale");
+            let r = s.run("project.save", json!({})).unwrap();
+            let warning = r["warnings"].to_string();
+            assert!(
+                warning.contains("out of date") && warning.contains(table) && warning.contains("link") && warning.contains("old copy is kept"),
+                "{table}: {warning}"
+            );
+            assert_eq!(std::fs::read(&kept).unwrap(), was, "{table}: the valid archive was replaced by an incomplete one");
+        }
+    }
+
+    #[test]
+    fn a_refresh_after_removing_the_board_or_a_sheet_keeps_design_blocks() {
+        let blocks: [(&str, &[u8]); 3] = [
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch", b"(kicad_sch (version 20260306) (uuid \"block-sch\"))\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.kicad_pcb", b"(kicad_pcb (version 20260206) (uuid \"block-pcb\"))\n"),
+            ("libs/blocks.kicad_blocks/amp.kicad_block/amp.json", b"{\"description\":\"amp\"}\n"),
+        ];
+        for removed in ["small.kicad_pcb", "sub/below.kicad_sch"] {
+            let dir = scratch(&format!("removed-refresh-{}", removed.replace('/', "-")));
+            let from = small::project(&dir.0);
+            let root = from.parent().unwrap();
+            std::fs::write(
+                root.join("design-block-lib-table"),
+                "(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\")))\n",
+            )
+            .unwrap();
+            for &(name, body) in &blocks {
+                let at = root.join(name);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, body).unwrap();
+            }
+            let mut s = import(&from);
+            let ours = save_project(&mut s, &dir.0);
+            let kept = ours.with_extension("cckicad");
+            let held = coppercraft_kicad::save::kept_fingerprints(&kept).unwrap();
+            for &(name, body) in &blocks {
+                assert_eq!(held.get(name).cloned(), Some(fingerprint(body)), "{removed}: design block {name} is not in the first archive");
+            }
+
+            std::fs::remove_file(root.join(removed)).unwrap();
+            let mut again = import(&from);
+            assert!(!super::holds(&kept, again.project.kicad.as_ref().unwrap()), "{removed}: an archive with the removed file is stale");
+            let r = again.run("project.save", json!({"path": &ours, "overwrite": true})).unwrap();
+            assert!(!r["warnings"].to_string().contains("out of date"), "{removed}: {r}");
+            let held = coppercraft_kicad::save::kept_fingerprints(&kept).unwrap();
+            assert!(!held.contains_key(removed), "{removed}: the removed file stayed in the archive");
+            for &(name, body) in &blocks {
+                assert_eq!(held.get(name).cloned(), Some(fingerprint(body)), "{removed}: design block {name} was lost or changed");
+            }
+            assert!(super::holds(&kept, again.project.kicad.as_ref().unwrap()), "{removed}: the refreshed archive is not current");
+        }
     }
 
     #[test]
