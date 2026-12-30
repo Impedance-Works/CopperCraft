@@ -156,13 +156,29 @@ fn walking_goes_around_stop_stops_and_push_pushes() {
     assert_gap(&walk);
     let stop = go(Mode::Stop);
     assert!(!stop.reached && stop.end.x < mm(12.0) && stop.end.x > mm(11.0) && !stop.blocked.is_empty(), "{:?}", stop.end);
-    // Across the end of the X track there is something to push.
+    // An X track from pads above crosses the straight way to the target; the pair must push it.
     let mut b = board();
-    track(&mut b, 2, p(9.0, 9.3), p(20.0, 9.3));
+    for at in [p(10.0, 13.0), p(20.0, 13.0)] {
+        pad(&mut b, 2, at, 0);
+    }
+    let way = [p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)];
+    let mut obstacle = vec![];
+    for w in way.windows(2) {
+        obstacle.push(Id(b.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1));
+        track(&mut b, 2, w[0], w[1]);
+    }
     let mut r = steer(&b, SteerOptions { mode: Mode::Shove, ..Default::default() });
     let push = r.move_to(p(22.0, 10.0));
-    assert!(push.reached && !push.pos.moved.is_empty() || !push.pos.tracks.is_empty());
-    assert_eq!(breaks(&applied(&b, &push)), Vec::<String>::new());
+    assert!(push.reached && push.end == p(22.0, 10.0), "{:?}", push.end);
+    assert_gap(&push);
+    let moved: Vec<Id> = push.pos.moved.iter().flat_map(|m| m.ids()).collect();
+    assert!(obstacle.iter().all(|id| moved.contains(id)), "not pushed: {:?}", push.pos.moved);
+    let done = applied(&b, &push);
+    let middle = obstacle[2];
+    let was = b.items.iter().find(|i| i.id == middle).map(|i| &i.kind);
+    let now = done.items.iter().find(|i| i.id == middle).map(|i| &i.kind);
+    assert_ne!(was, now, "the obstacle's crossing piece stayed put");
+    assert_eq!(breaks(&done), Vec::<String>::new());
     let through = go(Mode::Ignore);
     assert!(through.reached && !through.blocked.is_empty());
 }
