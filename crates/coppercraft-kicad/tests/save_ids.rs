@@ -774,7 +774,7 @@ fn partial_or_unequal_pour_edits_with_the_same_hatch_are_refused() {
         ("unequal", &|p| {
             let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
             assert_eq!(targets.len(), 2, "two coincident pours");
-            for at in targets {
+            for &at in &targets {
                 shift(&mut p.boards[0].items[at]);
             }
             shift(&mut p.boards[0].items[targets[1]]);
