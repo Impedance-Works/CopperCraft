@@ -206,7 +206,7 @@ fn plans<'a>(board: &Board, (flat, ix): (&'a Board, &'a Index), t: &Tuning, host
             let net = flat.items.iter().find(|i| i.id == track).and_then(|i| i.net).ok_or_else(|| format!("tuning pattern {id} is not on a net"))?;
             let s = segs(flat, ix, net).into_iter().find(|s| s.id == track).ok_or_else(|| format!("tuning pattern {id} is not on a copper layer"))?;
             let mate = least_gap(&ix.world, flat, net, s.layer);
-            tracks.push(Track { frame: Frame::new(s.a, s.b), s, net, off: 0.0, partner: None, was: Was { lines: std::mem::take(&mut was[piece]), mate, meets, ..Was::default() }, piece });
+            tracks.push(Track { frame: Frame::new(s.a, s.b), s, net, off: 0.0, partner: None, was: Was { lines: std::mem::take(&mut was[piece]), mate, meets, trombone: want.settings.style == TuningStyle::Trombone, ..Was::default() }, piece });
         }
         let frame = Frame::new(tracks[0].s.a, tracks[0].s.b);
         if let [a, b] = &mut tracks[..] {
