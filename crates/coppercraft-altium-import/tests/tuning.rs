@@ -1266,6 +1266,18 @@ fn public_oak_tuning() {
         let back = import(&case_file).unwrap();
         assert_eq!(back.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "{lanes}-lane: reimport tuning warnings after bump-height change");
         let again = back.project;
+        // The file keeps the fill Altium poured, so a polygon the new bumps reach is named for a repour.
+        // Every fault there is has to be with one of those, and none may be left once it is poured again.
+        let again_b = &again.boards[0];
+        let asked: String = report.warnings.iter().filter(|w| w.contains("repour in Altium")).map(String::as_str).collect();
+        for v in coppercraft_drc::check(again_b).iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)) {
+            let poured = |r: &coppercraft_drc::ItemRef| matches!(r, coppercraft_drc::ItemRef::Item(id) if again_b.items.iter().any(|i| i.id == *id && matches!(&i.kind, Kind::Pour(p) if asked.contains(&p.name))));
+            assert!(v.items.iter().any(poured), "{lanes}-lane: a fault that no repour was asked for: {}", v.message);
+        }
+        let mut poured = coppercraft_engine::session();
+        poured.project = again;
+        poured.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        let again = poured.project;
         let again_b = &again.boards[0];
         assert!(clearance(again_b) <= before_clearance, "{lanes}-lane: reimport after a bump-height change added a clearance fault");
         assert_eq!(oak_patterns(again_b, &d), counts, "{lanes}-lane: reimported patterns after bump-height change");

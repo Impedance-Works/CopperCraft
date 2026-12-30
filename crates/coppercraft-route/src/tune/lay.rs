@@ -41,8 +41,11 @@ impl Laying<'_> {
         let frame = &self.plans[0].frame;
         let [first, last] = if frame.local(t.s.a).0 <= frame.local(t.s.b).0 { self.ends } else { [self.ends[1], self.ends[0]] };
         let most = old.base.len() - 1;
-        let (i, a) = first.map_or((0, old.base[0].a), |e| self.at(e, k, 0));
-        let (j, b) = last.map_or((most, old.base[most].b), |e| self.at(e, k, 1));
+        // An end that is where it was to within rounding has not moved.
+        let or_old = |at: (usize, Point), was: (usize, Point)| if at.0 == was.0 && at.1.distance(was.1) < SAME { was } else { at };
+        let (start, end) = ((0, old.base[0].a), (most, old.base[most].b));
+        let (i, a) = first.map_or(start, |e| or_old(self.at(e, k, 0), start));
+        let (j, b) = last.map_or(end, |e| or_old(self.at(e, k, 1), end));
         let drawn = |i: usize| self.plans.iter().zip(self.best).find(|(p, _)| p.tracks[k].piece == i).and_then(|(_, d)| Some(d.as_ref()?.paths[k].clone()));
         let mut path: Path = (i..=j).flat_map(|i| drawn(i).unwrap_or_else(|| vec![Piece::Line(host.lines[i].0, host.lines[i].1)])).collect();
         let from = cut(&mut path, a, true);
