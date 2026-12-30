@@ -63,6 +63,16 @@ pub fn sanitize(s: &str) -> String {
 pub struct Unique(HashSet<String>);
 
 impl Unique {
+    /// Reserve a name that is already used, so `take` will not hand it out.
+    pub fn reserve(&mut self, name: &str) {
+        self.0.insert(name.to_lowercase());
+    }
+
+    /// Whether `name` has been taken or reserved.
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.contains(&name.to_lowercase())
+    }
+
     pub fn take(&mut self, base: &str) -> String {
         let mut name = base.to_string();
         let mut n = 2;
