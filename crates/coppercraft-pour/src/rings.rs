@@ -224,13 +224,17 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             }
         } else {
             let layer = layers.0[c.layer];
-            out.off.entry(key).or_default().push(layer);
+            let joins = relief && !touches && near.covers_hole(board, c);
             // Round, concentric holes only. Leave room for flattening at the edge.
             let diameter = (2.0 * (radius - ROUGH)) as Coord;
-            if relief && !touches && diameter > hole && matches!(c.geo, Geo::Cap(a, b, _) if a == b)
-                && !matches!(&item.kind, Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| h.slot.is_some()))
-                && near.covers_hole(board, c)
-            {
+            let round = diameter > hole && matches!(c.geo, Geo::Cap(a, b, _) if a == b)
+                && !matches!(&item.kind, Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| h.slot.is_some()));
+            // With no flash at all KiCad would see the hole cut off from its own plane.
+            if joins && !round {
+                continue;
+            }
+            out.off.entry(key).or_default().push(layer);
+            if joins {
                 out.thermal.entry(key).or_default().push((layer, diameter));
             }
         }
