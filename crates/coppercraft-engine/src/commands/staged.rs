@@ -170,7 +170,16 @@ fn clear_staged(swaps: &[Swap]) {
 fn move_to_vacant(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut file = tempfile::TempPath::try_from_path(from)?;
     file.disable_cleanup(true);
-    file.persist_noclobber(to).map_err(|e| e.error)
+    file.persist_noclobber(to).or_else(|e| move_without_the_system(e.error, from, to))
+}
+
+/// Some drives, such as an exFAT stick on a Mac, cannot move a file only when its place is vacant.
+/// There, look first and then move it. `refused` is what the first try said.
+fn move_without_the_system(refused: std::io::Error, from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(to) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && refused.kind() != std::io::ErrorKind::AlreadyExists => std::fs::rename(from, to),
+        _ => Err(refused),
+    }
 }
 
 /// Remove the new files copied so far, and the one that failed.
@@ -357,6 +366,20 @@ mod tests {
         let trash = file.parent().unwrap().join("trash");
         std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
         std::fs::rename(file, trash.join(file.file_name().unwrap())).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_drive_without_exclusive_moves_still_gets_the_file_and_keeps_another_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("there"));
+        let unsupported = || std::io::Error::from(std::io::ErrorKind::Unsupported);
+        std::fs::write(&from, "ours").unwrap();
+        super::move_without_the_system(unsupported(), &from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"ours");
+        assert!(!from.exists());
+        std::fs::write(&from, "newer").unwrap();
+        assert!(super::move_without_the_system(unsupported(), &from, &to).is_err());
+        assert_eq!((std::fs::read(&to).unwrap(), std::fs::read(&from).unwrap()), (b"ours".to_vec(), b"newer".to_vec()));
     }
 
     #[test]
