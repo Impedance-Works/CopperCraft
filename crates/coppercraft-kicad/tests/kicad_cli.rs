@@ -780,15 +780,11 @@ fn synthetic_pad(id: u64, x: f64, y: f64, hole: coppercraft_model::pcb::Hole) ->
     .into()
 }
 
-/// Synthetic missing plane pixels: near via and pad drill holes, on the outer perimeter or a
-/// cutout, and in the interior are exclusive and sum to all missing pixels; all seven plane
-/// layers of a synthetic stack are totalled.
-#[test]
-fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
+fn synthetic_plane_board() -> coppercraft_model::pcb::Board {
     use coppercraft_model::Id;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{Board, Hole, Layer, LayerStack, StackKind, StackLayer};
-    let board = Board {
+    Board {
         id: Id(1),
         name: "synthetic".into(),
         outline: synthetic_square(0.0, 0.0, 40.0, 40.0),
@@ -814,7 +810,16 @@ fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
             synthetic_pad(4, 30.0, 25.0, Hole { diameter: mm(0.4), slot: Some(mm(1.6)), plated: true }),
         ],
         ..Default::default()
-    };
+    }
+}
+
+/// Synthetic missing plane pixels: near via and pad drill holes, on the outer perimeter or a
+/// cutout, and in the interior are exclusive and sum to all missing pixels; all seven plane
+/// layers of a synthetic stack are totalled.
+#[test]
+fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
+    use coppercraft_model::geom::{mm, pt};
+    let board = synthetic_plane_board();
     let kinds = plot::copper_kinds(&board);
     assert_eq!(kinds.iter().filter(|k| **k == plot::CopperKind::Plane).count(), 7);
     let at = vec![
@@ -928,4 +933,75 @@ fn indexed_plane_missing_categories_match_full_scan() {
     assert_eq!(indexed, scanning);
     assert_eq!(indexed.total(), at.iter().filter(|(_, kicad)| *kicad).count());
     assert!(indexed.drill > 0 && indexed.edge > 0 && indexed.interior > 0, "{indexed:?}");
+}
+
+/// Synthetic differences on non-plane layers keep their full missing and extra counts without
+/// plane causes, while plane layers still use the indexed classified causes and total every
+/// missing pixel.
+#[test]
+fn synthetic_non_plane_differences_keep_full_layer_counts() {
+    use coppercraft_model::geom::{mm, pt};
+    use raster::DifferenceCounts;
+    let board = synthetic_plane_board();
+    let kinds = plot::copper_kinds(&board);
+    let at = vec![
+        (pt(mm(30.5), mm(10.0)), true),
+        (pt(mm(30.5), mm(15.0)), true),
+        (pt(mm(31.0), mm(25.0)), true),
+        (pt(mm(0.05), mm(30.0)), true),
+        (pt(mm(0.05), mm(20.0)), true),
+        (pt(mm(19.95), mm(15.0)), true),
+        (pt(mm(30.0), mm(30.0)), true),
+        (pt(mm(30.1), mm(10.0)), false),
+    ];
+    let mut counts = DifferenceCounts::default();
+    for (_, kicad) in &at {
+        counts.add(*kicad);
+    }
+    assert_eq!((counts.missing, counts.extra), (7, 1));
+    for kind in [Some(plot::CopperKind::Signal), None] {
+        let missing = plot::missing_plane_by_kind(&board, kind, &at, counts);
+        assert_eq!(missing, plot::MissingPlane::default());
+    }
+    let indexed = plot::missing_plane_by_kind(&board, Some(plot::CopperKind::Plane), &at, counts);
+    let scanning = plot::missing_plane_by_cause_full_scan(&board, &at);
+    assert_eq!(indexed, plot::MissingPlane { drill: 4, edge: 2, interior: 1 });
+    assert_eq!(indexed, scanning);
+    assert_eq!(indexed.total(), counts.missing);
+
+    let keys = raster::copper_keys(kinds.len());
+    let apart: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            let plane = *kind == plot::CopperKind::Plane;
+            let missing = if plane { indexed } else { plot::MissingPlane::default() };
+            plot::Apart {
+                what: keys[i].clone(),
+                n: at.len(),
+                missing: counts.missing,
+                extra: counts.extra,
+                missing_drill: missing.drill,
+                missing_edge: missing.edge,
+                missing_interior: missing.interior,
+                kind: Some(*kind),
+                some: String::new(),
+                at: vec![],
+            }
+        })
+        .collect();
+    let summary = plot::CopperSummary::of(&apart);
+    assert_eq!((summary.plane_missing, summary.plane_extra), (49, 7));
+    assert_eq!((summary.plane_missing_drill, summary.plane_missing_edge, summary.plane_missing_interior), (28, 14, 7));
+    assert_eq!(summary.plane_missing_drill + summary.plane_missing_edge + summary.plane_missing_interior, summary.plane_missing);
+    assert_eq!((summary.signal_missing, summary.signal_extra), (14, 2));
+    let signals: Vec<_> = summary.layers.iter().filter(|l| l.kind == Some(plot::CopperKind::Signal)).map(|l| (l.missing, l.extra)).collect();
+    assert_eq!(signals, vec![(7, 1), (7, 1)]);
+    let text = summary.to_string();
+    assert!(
+        text.contains("Copper Top signal missing 7 extra 1")
+            && text.contains("Copper Inner 2 plane missing 7 extra 1 drill missing 4 edge missing 2 interior missing 1")
+            && text.contains("plane missing 49 extra 7; signal missing 14 extra 2"),
+        "{text}"
+    );
 }

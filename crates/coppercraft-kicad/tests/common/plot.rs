@@ -150,6 +150,17 @@ impl<'a> Causes<'a> {
     fn missing(&self, at: &[(Point, bool)]) -> MissingPlane {
         count_missing(at, |p| self.near_drill(p), |p| self.on_edge(p))
     }
+
+    /// Missing pixels by cause for a layer of `kind`. Only plane layers have causes, and there they
+    /// total every missing pixel in `counts`; other layers can differ too and keep no plane causes.
+    fn missing_for(&self, kind: Option<CopperKind>, at: &[(Point, bool)], counts: DifferenceCounts) -> MissingPlane {
+        if kind != Some(CopperKind::Plane) {
+            return MissingPlane::default();
+        }
+        let missing = self.missing(at);
+        debug_assert_eq!(missing.total(), counts.missing);
+        missing
+    }
 }
 
 /// Missing plane pixels by likely cause: near a via or pad drill hole, on the board's outer
@@ -192,6 +203,13 @@ pub fn missing_plane_by_cause(board: &Board, at: &[(Point, bool)]) -> MissingPla
 pub fn missing_plane_by_cause_full_scan(board: &Board, at: &[(Point, bool)]) -> MissingPlane {
     let holes = drills(board);
     count_missing(at, |p| near_drill(&holes, p), |p| on_edge(board, p))
+}
+
+/// Missing pixels by cause for a layer of `kind`, checking the causes total the full missing count
+/// on planes and leaving every other layer without plane causes.
+pub fn missing_plane_by_kind(board: &Board, kind: Option<CopperKind>, at: &[(Point, bool)], counts: DifferenceCounts) -> MissingPlane {
+    let holes = drills(board);
+    Causes::of(board, &holes).missing_for(kind, at, counts)
 }
 
 type Holes = Vec<(bool, i64, Vec<(i64, i64)>)>;
@@ -479,8 +497,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let say = |(p, k): &(Point, bool)| format!("{:.2},{:.2} {}", p.x as f64 / 1e6, -p.y as f64 / 1e6, if *k { "KiCad" } else { "ours" });
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
         let kind = kind_of(what);
-        let missing = if kind == Some(CopperKind::Plane) { causes.missing(&at) } else { MissingPlane::default() };
-        debug_assert_eq!(missing.total(), counts.missing);
+        let missing = causes.missing_for(kind, &at, counts);
         out.push(Apart {
             what: what.clone(),
             n: at.len(),
