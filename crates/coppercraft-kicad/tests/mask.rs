@@ -191,6 +191,18 @@ fn a_via_opening_of_another_size_is_warned_about() {
     assert!(warnings.len() == 1 && warnings[0].contains("2 vias (the first at 6, 40 mm)"), "{warnings:?}");
 }
 
+/// A via whose opening ends inside its hole bares no copper: KiCad must not open the board's size.
+#[test]
+fn a_via_opened_no_further_than_its_hole_is_written_covered() {
+    let mut p = project();
+    if let Kind::Via(v) = &mut p.boards[0].items[1].kind {
+        v.mask.expansion = Some(mm(-0.2));
+    }
+    let (board, warnings) = board_node(&p, "via-shut");
+    assert_eq!(board.find_all("via").filter(|v| v.find("tenting").is_some()).count(), 4);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
 /// The openings of one layer of a Gerber: where, how wide and how high, in thousandths of a millimetre.
 fn openings(gerber: &str) -> Vec<[i64; 4]> {
     let um = |mm: f64| (mm * 1e3).round() as i64;
