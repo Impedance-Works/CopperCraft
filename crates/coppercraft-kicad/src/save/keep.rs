@@ -811,6 +811,27 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn non_utf8_paths_are_refused_as_kept_paths() {
+        #[cfg(unix)]
+        let name = {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'p', 0xff])
+        };
+        #[cfg(windows)]
+        let name = {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xD800])
+        };
+        let path = Path::new(&name);
+        assert!(path.to_str().is_none());
+        let e = relative(path).unwrap_err();
+        assert!(e.starts_with("nothing was written") && e.contains("not UTF-8") && e.contains("rename it"), "{e}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack() {
@@ -827,9 +848,17 @@ mod tests {
         for (slug, body) in [(b"part\xff".to_vec(), &b"(kicad_sch first)\n"[..]), (b"part\xfe".to_vec(), &b"(kicad_sch second)\n"[..])] {
             let slug = OsString::from_vec(slug);
             let block = lib.join(Path::new(&slug).with_extension("kicad_block"));
-            std::fs::create_dir_all(&block).unwrap();
             let file = block.join(Path::new(&slug).with_extension("kicad_sch"));
-            std::fs::write(&file, body).unwrap();
+            let setup = std::fs::create_dir_all(&block).and_then(|()| std::fs::write(&file, body));
+            if let Err(e) = setup {
+                let eilseq = if cfg!(target_vendor = "apple") { 92 } else if cfg!(any(target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd", target_os = "netbsd")) { 86 } else if cfg!(any(target_os = "solaris", target_os = "illumos")) { 88 } else { 84 };
+                if e.raw_os_error() != Some(eilseq) {
+                    panic!("creating non-UTF-8 design block fixture in {}: {e}", lib.display());
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+                coppercraft_skips::skip("non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack", "a filesystem that accepts non-UTF-8 file names");
+                return;
+            }
             made.insert(file, body.to_vec());
         }
         let i = import_project(&from).unwrap();
