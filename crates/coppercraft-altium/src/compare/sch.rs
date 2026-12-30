@@ -227,7 +227,7 @@ fn pictures(data: &[u8]) -> Option<Vec<Rec>> {
         let packed = b.get(2 + n + 4..).filter(|z| z.len() == rd_u32(b, 2 + n) as usize)?;
         let mut rec = Rec { kind: "Picture".into(), name: decode_cp1252(b.get(2..2 + n)?), ..Rec::default() };
         rec.put("file name", Value::Text(rec.name.clone()));
-        contents(&mut rec, packed, zlib_decompress(packed));
+        contents(&mut rec, packed, zlib_decompress(packed).as_deref());
         out.push(rec);
     }
     Some(out)

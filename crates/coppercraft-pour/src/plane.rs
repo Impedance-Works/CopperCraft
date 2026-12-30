@@ -284,10 +284,10 @@ pub(crate) fn hole_reach(board: &Board) -> Coord {
     widen(&mut out, join(None, None, 0.0, false));
     widen(&mut out, join(None, None, 0.0, true));
     for r in of_kind(&board.rules, &RuleKind::PlaneClearance) {
-        if let RuleValues::PlaneClearance(v) = r.values() {
-            if let Some(l) = v.clearance {
-                out = out.max(l.0);
-            }
+        if let RuleValues::PlaneClearance(v) = r.values()
+            && let Some(l) = v.clearance
+        {
+            out = out.max(l.0);
         }
     }
     for r in of_kind(&board.rules, &RuleKind::PlaneConnect) {

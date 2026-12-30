@@ -55,19 +55,11 @@ fn across(a: Point, b: Point, p: Point) -> (f64, f64) {
     ((dx * py - dy * px).abs() / len, (dx * px + dy * py) / len)
 }
 
-/// Warnings for one pair: tracks off the DiffPairsRouting width, coupled runs off its gap, and
-/// vias of one net with no via of the other beside them. Ties under a connector with two pads on
-/// a pair net (USB-C) are not layer changes, and the short stubs into pads are left out.
-///
-/// Of `w` it asks only the rules, so [`World::rules_only`] will do: make one for all the pairs.
-pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
-    let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
-    let (np, nn) = (name(pair.pos), name(pair.neg));
-    let spots = pads(board, [pair.pos, pair.neg]);
-    let at_pad = |n: NetId, p: Point| spots.iter().any(|s| s.net == n && s.at.distance(p) <= s.reach);
-    let mut out = vec![];
+/// The pair's straight tracks by net and layer, and how much copper of each width and layer is
+/// off the rule's width.
+type PairTracks = (BTreeMap<(usize, Layer), Vec<Seg>>, BTreeMap<(NetId, Layer, Coord), f64>);
 
-    // Tracks per net and layer.
+fn tracks_of_pair(w: &World, board: &Board, pair: &Pair) -> PairTracks {
     let mut segs: BTreeMap<(usize, Layer), Vec<Seg>> = BTreeMap::new();
     let mut off_width: BTreeMap<(NetId, Layer, Coord), f64> = BTreeMap::new();
     for it in board.items.iter() {
@@ -86,26 +78,51 @@ pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
             segs.entry((if n == pair.pos { 0 } else { 1 }, layer)).or_default().push((a, b, width));
         }
     }
-    for ((n, layer, width), len) in off_width {
-        let ((wlo, whi), _) = limits(w, board, pair, w.layer_pos(layer).unwrap_or(0));
-        let want = if wlo == whi { format!("{:.3} mm", to_mm(wlo)) } else { format!("{:.3} to {:.3} mm", to_mm(wlo), to_mm(whi)) };
-        out.push(format!("{} has {:.2} mm of {:.3} mm track on {}; DiffPairsRouting asks {want}", name(n), len / 1e6, to_mm(width), layer_name(board, layer)));
-    }
+    (segs, off_width)
+}
 
-    // Coupled runs: each straight piece of the positive net against the nearest parallel piece
-    // of the negative net on its layer, where the two overlap.
-    let mut off_gap: BTreeMap<(Layer, Coord), f64> = BTreeMap::new();
-    // Runs wider than the rule's gap (length-tuning bumps) are uncoupled length, as in Altium:
-    // they count against MaxUncoupledLength, not as a coupled run at the wrong gap.
-    let mut wide: BTreeMap<(Layer, Coord), f64> = BTreeMap::new();
-    let mut uncoupled = 0.0;
-    let mut limit: Option<Coord> = None;
+/// The nearest parallel piece of the other net and their overlap, where they overlap.
+fn best_neighbour(a: Point, b: Point, wa: Coord, len: f64, ns: &[Seg], neg: NetId, spots: &[PadSpot]) -> Option<(f64, f64)> {
+    let at_pad = |p: Point| spots.iter().any(|s| s.net == neg && s.at.distance(p) <= s.reach);
+    let mut best: Option<(f64, f64)> = None;
+    for &(c, d, wc) in ns {
+        if at_pad(c) || at_pad(d) {
+            continue;
+        }
+        let ((dc, tc), (dd, td)) = (across(a, b, c), across(a, b, d));
+        if (dc - dd).abs() > 0.02 * c.distance(d).max(1.0) {
+            continue; // not parallel
+        }
+        let overlap = (tc.max(td).min(len) - tc.min(td).max(0.0)).max(0.0);
+        if overlap < 1.0 {
+            continue;
+        }
+        let gap = (dc + dd) / 2.0 - (wa + wc) as f64 / 2.0;
+        if best.is_none_or(|(g, _)| gap < g) {
+            best = Some((gap, overlap));
+        }
+    }
+    best
+}
+
+struct Coupled {
+    off_gap: BTreeMap<(Layer, Coord), f64>,
+    wide: BTreeMap<(Layer, Coord), f64>,
+    uncoupled: f64,
+    limit: Option<Coord>,
+}
+
+/// Coupled runs: each straight piece of the positive net against the nearest parallel piece
+/// of the negative net on its layer, where the two overlap.
+fn coupled_runs(w: &World, board: &Board, pair: &Pair, segs: &BTreeMap<(usize, Layer), Vec<Seg>>, spots: &[PadSpot]) -> Coupled {
+    let at_pad = |n: NetId, p: Point| spots.iter().any(|s| s.net == n && s.at.distance(p) <= s.reach);
+    let mut out = Coupled { off_gap: BTreeMap::new(), wide: BTreeMap::new(), uncoupled: 0.0, limit: None };
     for (&(_, layer), ps) in segs.iter().filter(|((k, _), _)| *k == 0) {
         let Some(ns) = segs.get(&(1, layer)) else { continue };
         let l = w.layer_pos(layer).unwrap_or(0);
         let (_, (glo, ghi)) = limits(w, board, pair, l);
         let cap = max_uncoupled(w, board, pair, l);
-        limit = match (limit, cap) {
+        out.limit = match (out.limit, cap) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -117,38 +134,65 @@ pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
             if len < 1.0 {
                 continue;
             }
-            let mut best: Option<(f64, f64)> = None;
-            for &(c, d, wc) in ns {
-                if at_pad(pair.neg, c) || at_pad(pair.neg, d) {
-                    continue;
-                }
-                let ((dc, tc), (dd, td)) = (across(a, b, c), across(a, b, d));
-                if (dc - dd).abs() > 0.02 * c.distance(d).max(1.0) {
-                    continue; // not parallel
-                }
-                let overlap = (tc.max(td).min(len) - tc.min(td).max(0.0)).max(0.0);
-                if overlap < 1.0 {
-                    continue;
-                }
-                let gap = (dc + dd) / 2.0 - (wa + wc) as f64 / 2.0;
-                if best.is_none_or(|(g, _)| gap < g) {
-                    best = Some((gap, overlap));
-                }
-            }
-            let Some((gap, overlap)) = best else { continue };
+            let Some((gap, overlap)) = best_neighbour(a, b, wa, len, ns, pair.neg, spots) else { continue };
             // Far apart is a meander bump or two separate runs, not a coupled run at the wrong gap.
             if gap > 2.5 * ghi.max(mm(0.1)) as f64 {
                 continue;
             }
             let g = gap.round() as Coord;
             if g > ghi + SLACK && cap.is_some() {
-                uncoupled += overlap;
-                *wide.entry((layer, (g + 5_000) / 10_000 * 10_000)).or_default() += overlap;
+                out.uncoupled += overlap;
+                *out.wide.entry((layer, (g + 5_000) / 10_000 * 10_000)).or_default() += overlap;
             } else if g < glo - SLACK || g > ghi + SLACK {
-                *off_gap.entry((layer, (g + 5_000) / 10_000 * 10_000)).or_default() += overlap;
+                *out.off_gap.entry((layer, (g + 5_000) / 10_000 * 10_000)).or_default() += overlap;
             }
         }
     }
+    out
+}
+
+/// Layer changes: every via of one net wants a via of the other beside it.
+fn via_warnings(board: &Board, pair: &Pair, spots: &[PadSpot], np: &str, nn: &str) -> Vec<String> {
+    let mut out = vec![];
+    let vias = |n: NetId| -> Vec<(Point, Coord)> { board.items.iter().filter(|i| i.net == Some(n)).filter_map(|i| match &i.kind { pcb::Kind::Via(v) => Some((v.at, v.diameter)), _ => None }).collect() };
+    let (vp, vn) = (vias(pair.pos), vias(pair.neg));
+    let tie = |n: NetId, p: Point| spots.iter().any(|s| s.net == n && s.dup && s.at.distance(p) <= mm(4.0) as f64);
+    for (mine, other, n, mine_name, o) in [(&vp, &vn, pair.pos, np, nn), (&vn, &vp, pair.neg, nn, np)] {
+        for &(at, dia) in mine.iter() {
+            if tie(n, at) {
+                continue;
+            }
+            let near = (3 * dia).max(mm(1.5)) as f64;
+            if !other.iter().any(|(q, _)| q.distance(at) <= near) {
+                out.push(format!("{mine_name} changes layer at ({:.2}, {:.2}) mm through a via with no {o} via beside it; take the pair through a via pair (pcb.route.diff_pair with `layer`)", to_mm(at.x), to_mm(at.y)));
+            }
+        }
+    }
+    out
+}
+
+/// Warnings for one pair: tracks off the DiffPairsRouting width, coupled runs off its gap, and
+/// vias of one net with no via of the other beside them. Ties under a connector with two pads on
+/// a pair net (USB-C) are not layer changes, and the short stubs into pads are left out.
+///
+/// Of `w` it asks only the rules, so [`World::rules_only`] will do: make one for all the pairs.
+pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
+    let name = |n: NetId| board.net_name(n).unwrap_or("?").to_string();
+    let (np, nn) = (name(pair.pos), name(pair.neg));
+    let spots = pads(board, [pair.pos, pair.neg]);
+    let mut out = vec![];
+
+    // Tracks per net and layer.
+    let (segs, off_width) = tracks_of_pair(w, board, pair);
+    for ((n, layer, width), len) in off_width {
+        let ((wlo, whi), _) = limits(w, board, pair, w.layer_pos(layer).unwrap_or(0));
+        let want = if wlo == whi { format!("{:.3} mm", to_mm(wlo)) } else { format!("{:.3} to {:.3} mm", to_mm(wlo), to_mm(whi)) };
+        out.push(format!("{} has {:.2} mm of {:.3} mm track on {}; DiffPairsRouting asks {want}", name(n), len / 1e6, to_mm(width), layer_name(board, layer)));
+    }
+
+    // Runs wider than the rule's gap (length-tuning bumps) are uncoupled length, as in Altium:
+    // they count against MaxUncoupledLength, not as a coupled run at the wrong gap.
+    let Coupled { mut off_gap, wide, uncoupled, limit } = coupled_runs(w, board, pair, &segs, &spots);
     if limit.is_some_and(|m| uncoupled > (m + SLACK) as f64) {
         off_gap.extend(wide);
     }
@@ -158,20 +202,6 @@ pub fn pair_geometry(w: &World, board: &Board, pair: &Pair) -> Vec<String> {
         out.push(format!("{np}/{nn} run {:.2} mm side by side at a {:.3} mm gap on {}; DiffPairsRouting asks {want}", len / 1e6, to_mm(g), layer_name(board, layer)));
     }
 
-    // Layer changes: every via of one net wants a via of the other beside it.
-    let vias = |n: NetId| -> Vec<(Point, Coord)> { board.items.iter().filter(|i| i.net == Some(n)).filter_map(|i| match &i.kind { pcb::Kind::Via(v) => Some((v.at, v.diameter)), _ => None }).collect() };
-    let (vp, vn) = (vias(pair.pos), vias(pair.neg));
-    let tie = |n: NetId, p: Point| spots.iter().any(|s| s.net == n && s.dup && s.at.distance(p) <= mm(4.0) as f64);
-    for (mine, other, n, o) in [(&vp, &vn, pair.pos, &nn), (&vn, &vp, pair.neg, &np)] {
-        for &(at, dia) in mine.iter() {
-            if tie(n, at) {
-                continue;
-            }
-            let near = (3 * dia).max(mm(1.5)) as f64;
-            if !other.iter().any(|(q, _)| q.distance(at) <= near) {
-                out.push(format!("{} changes layer at ({:.2}, {:.2}) mm through a via with no {o} via beside it; take the pair through a via pair (pcb.route.diff_pair with `layer`)", name(n), to_mm(at.x), to_mm(at.y)));
-            }
-        }
-    }
+    out.extend(via_warnings(board, pair, &spots, &np, &nn));
     out
 }
