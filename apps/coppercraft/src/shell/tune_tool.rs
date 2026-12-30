@@ -20,7 +20,7 @@ use crate::view::{self, on_board};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Board, NetId};
-use coppercraft_model::tuning::{Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
+use coppercraft_model::tuning::{TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
 use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
@@ -140,6 +140,8 @@ pub struct Start {
     pub tolerance: Option<Coord>,
     /// Where the target came from ("MatchedLengths USB", "partner D-", "typed").
     pub source: String,
+    /// Whether the target is typed, from a rule or another net.
+    pub from: TargetFrom,
     pub before: Coord,
     /// The pair (name, partner net) for pair and skew tuning.
     pub pair: Option<(String, NetId)>,
@@ -338,6 +340,7 @@ struct Target {
     source: String,
     /// The pair (name, partner net), for pair and skew tuning.
     pair: Option<(String, NetId)>,
+    from: TargetFrom,
 }
 
 /// The length a net is tuned to: typed, else the longest under its MatchedLengths rule, else its
@@ -354,28 +357,31 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
     let group = groups.iter().find_map(|g| Some((g, g.net(net)?)));
     let known = |g: &coppercraft_drc::LengthGroup, n: &coppercraft_drc::GroupNet| n.target.clone().map_err(|e| format!("MatchedLengths {} matches nets by delay, which is not known on this board: {e}; or type a Target in Properties (Tab)", g.rule));
     let pair_tol = pair.as_ref().and_then(|p| coppercraft_route::pair_rules(b, p, None).tolerance);
-    let t = |length, tolerance, source: String| Target { length, tolerance, source, pair: partner.clone() };
+    let t = |length, tolerance, source: String, from: TargetFrom| Target { length, tolerance, source, pair: partner.clone(), from };
     if mode == Mode::Skew
         && let Some((_, other)) = partner.clone()
     {
         // A rule in delay units says how long this net must be to take as long as its partner.
         let timed = groups.iter().filter(|g| g.by_delay && g.pair.is_some()).find_map(|g| Some((g, g.net(net)?)));
-        let (length, tol) = match timed {
-            Some((g, n)) => (known(g, n)?, n.tolerance),
-            None => (coppercraft_drc::net_length(b, other), pair_tol),
+        let (length, tol, from) = match timed {
+            Some((g, n)) => (known(g, n)?, n.tolerance, TargetFrom::Rules),
+            None => (coppercraft_drc::net_length(b, other), pair_tol, TargetFrom::Net),
         };
-        return Ok(t(length, tol, format!("partner {}", b.net_name(other).unwrap_or("?"))));
+        return Ok(t(length, tol, format!("partner {}", b.net_name(other).unwrap_or("?")), from));
     }
     if !typed.trim().is_empty() {
         let t = len(typed).ok_or_else(|| format!("target {typed} is not a length (type 25mm or 1000mil)"))?;
+        if t < 0 {
+            return Err(format!("target {typed} is negative: a length cannot be less than 0 (type 25mm or 1000mil)"));
+        }
         let tol = group.and_then(|(_, n)| n.tolerance).or(pair_tol);
-        return Ok(Target { length: t, tolerance: tol, source: "typed".into(), pair: partner });
+        return Ok(Target { length: t, tolerance: tol, source: "typed".into(), pair: partner, from: TargetFrom::Manual });
     }
     if let Some((g, n)) = group {
-        return Ok(t(known(g, n)?, n.tolerance, format!("MatchedLengths {}", g.rule)));
+        return Ok(t(known(g, n)?, n.tolerance, format!("MatchedLengths {}", g.rule), TargetFrom::Rules));
     }
     match &partner {
-        Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_drc::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")))),
+        Some((_, other)) if mode == Mode::Single => Ok(t(coppercraft_drc::net_length(b, *other), pair_tol, format!("partner {}", b.net_name(*other).unwrap_or("?")), TargetFrom::Net)),
         Some(_) => Err(format!("no MatchedLengths rule covers {name}: type a Target in Properties (Tab) for the pair to reach")),
         None => Err(format!("no MatchedLengths rule covers {name} and it has no pair partner: type a Target in Properties (Tab)")),
     }
@@ -431,6 +437,24 @@ fn mm(c: Coord) -> String {
     format!("{:.3}", c as f64 / 1e6)
 }
 
+fn length(c: Coord, units_mm: bool) -> String {
+    super::panels::len_text(c, units_mm)
+}
+
+fn difference(after: Coord, target: Coord) -> Coord {
+    after.saturating_sub(target)
+}
+
+fn within_target(after: Coord, target: Coord, tolerance: Option<Coord>) -> bool {
+    tolerance.map_or(after == target, |tol| after.abs_diff(target) <= tol.max(0) as u64)
+}
+
+/// A net at or past a rule target needs no bumps: below it within rounding, or already longer
+/// than requested. Mirrors the engine's `needs_length` for `TargetFrom::Rules`.
+fn rule_no_bumps(len: Coord, target: Coord) -> bool {
+    len >= target || target.abs_diff(len) <= coppercraft_route::pattern::NEAR as u64
+}
+
 /// What the commit command made for a preview: each lane's copper and the lengths it reached.
 fn preview_result(b: &Board, mode: Mode, s: &Start, r: &serde_json::Value, width: Coord, side: Option<i8>) -> Preview {
     let mut ids: Vec<u64> = vec![];
@@ -475,12 +499,16 @@ fn tune_params(b: &Board, t: &Tune, s: &Start, at: Point, side: Option<i8>) -> s
         "from": [s.at.x, s.at.y], "to": [at.x, at.y], "style": t.style.name(),
         "corners": tuning_corners_name(t.corners), "miter": t.miter, "single_side": t.single_side,
     });
-    match (&s.pair, t.mode) {
-        (Some((pn, _)), Mode::Pair) => params["pair"] = json!(pn),
-        (Some((_, other)), Mode::Skew) => {
+    if s.from == TargetFrom::Rules {
+        params["target_from"] = json!("rules");
+    }
+    match (&s.pair, t.mode, s.from) {
+        (Some((pn, _)), Mode::Pair, _) => params["pair"] = json!(pn),
+        (Some((_, other)), Mode::Skew | Mode::Single, TargetFrom::Net) => {
             params["match_to"] = json!(b.net_name(*other));
             if let Some(o) = params.as_object_mut() {
                 o.remove("target");
+                o.remove("target_from");
             }
         }
         _ => {}
@@ -609,6 +637,7 @@ impl Shell {
         if click != Click::Left {
             return true;
         }
+        let units_mm = self.units_mm;
         let mut t = (**t).clone();
         let b = &self.session.project.boards[board];
         match t.start.clone() {
@@ -629,7 +658,7 @@ impl Shell {
                 };
                 match target_for(b, net, &t.target, t.mode) {
                     Err(e) => self.messages.push(format!("{}: {e}", t.name())),
-                    Ok(Target { length: target, tolerance, source, pair }) => {
+                    Ok(Target { length: target, tolerance, source, pair, from }) => {
                         let before = coppercraft_drc::net_length(b, net);
                         let name = b.net_name(net).unwrap_or("?").to_string();
                         if t.mode == Mode::Pair
@@ -637,15 +666,15 @@ impl Shell {
                             && coppercraft_drc::net_length(b, *other) >= target
                         {
                             let o = b.net_name(*other).unwrap_or("?");
-                            self.messages.push(format!("{}: {o} is already {} mm, not shorter than the {} mm target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), mm(coppercraft_drc::net_length(b, *other)), mm(target)));
+                            self.messages.push(format!("{}: {o} is already {}, not shorter than the {} target ({source}); pair tuning lengthens both nets of {pn}, so type a longer Target, or even them with Interactive Skew Tuning", t.name(), length(coppercraft_drc::net_length(b, *other), units_mm), length(target, units_mm)));
                             return true;
                         }
                         if before >= target {
                             let fix = if t.mode == Mode::Pair { "type a longer Target" } else { "click the shorter net" };
-                            self.messages.push(format!("{}: {name} is already {} mm, not shorter than its {} mm target ({source}); {fix}", t.name(), mm(before), mm(target)));
+                            self.messages.push(format!("{}: {name} is already {}, not shorter than its {} target ({source}); {fix}", t.name(), length(before, units_mm), length(target, units_mm)));
                             return true;
                         }
-                        t.start = Some(Start { board, track, net, at, target, tolerance, source, before, pair });
+                        t.start = Some(Start { board, track, net, at, target, tolerance, source, from, before, pair });
                         *t.preview.borrow_mut() = None;
                     }
                 }
@@ -654,16 +683,42 @@ impl Shell {
                 let side = self.tune_preview(&t, at).and_then(|p| p.side);
                 let params = tune_params(b, &t, &s, at, side);
                 let (name, tolerance) = (t.name(), s.tolerance);
+                let (target, source) = (s.target, s.source.clone());
+                let mut actuals = vec![(b.net_name(s.net).unwrap_or("?").to_string(), coppercraft_drc::net_length(b, s.net))];
+                if t.mode == Mode::Pair
+                    && let Some((_, other)) = &s.pair
+                {
+                    actuals.push((b.net_name(*other).unwrap_or("?").to_string(), coppercraft_drc::net_length(b, *other)));
+                }
                 self.engine_job("pcb.route.tune_length", params, move |shell, r| {
                     let Some(r) = r else { return };
                     let mut said = vec![];
+                    let mut tuned = false;
                     for d in r["tuned"].as_array().into_iter().flatten() {
+                        tuned = true;
                         let (after, target) = (d["after"].as_i64().unwrap_or(0), d["target"].as_i64().unwrap_or(0));
-                        let within = tolerance.map_or(after == target, |tol| (target - after).abs() <= tol);
-                        said.push(format!("{} is {} mm, {} the {} mm target", d["net"].as_str().unwrap_or("?"), mm(after), if within { "on" } else { "short of" }, mm(target)));
+                        let on = within_target(after, target, tolerance);
+                        said.push(format!("{} is {}, {} the {} target", d["net"].as_str().unwrap_or("?"), length(after, units_mm), if on { "on" } else { "short of" }, length(target, units_mm)));
+                    }
+                    if !tuned {
+                        let target_text = length(target, units_mm);
+                        let mut parts = vec![];
+                        for (net, actual) in &actuals {
+                            let actual_text = length(*actual, units_mm);
+                            parts.push(if *actual > target {
+                                format!("{net} is {actual_text}, already longer than the {target_text} target ({source})")
+                            } else if *actual == target {
+                                format!("{net} is {actual_text}, on the {target_text} target ({source})")
+                            } else if target.abs_diff(*actual) <= coppercraft_route::pattern::NEAR as u64 {
+                                format!("{net} is {actual_text}, at the {target_text} target within rounding ({source})")
+                            } else {
+                                format!("{net} is {actual_text}, short of the {target_text} target ({source})")
+                            });
+                        }
+                        said.push(format!("{}; no bumps needed", parts.join("; ")));
                     }
                     if let Some(m) = r["pair"]["mismatch"].as_i64() {
-                        said.push(format!("{} differ by {} mm", r["pair"]["pair"].as_str().unwrap_or("the pair"), mm(m)));
+                        said.push(format!("{} differ by {}", r["pair"]["pair"].as_str().unwrap_or("the pair"), length(m, units_mm)));
                     }
                     shell.messages.push(format!("{name}: {}", said.join("; ")));
                 });
@@ -702,22 +757,6 @@ impl Shell {
         let cross = (e.x - a.x) as f64 * (at.y - a.y) as f64 - (e.y - a.y) as f64 * (at.x - a.x) as f64;
         let off = cross / a.distance(e).max(1.0);
         let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
-        let params = tune_params(b, t, s, at, side);
-        let mut copy = self.session.clone();
-        let v = match copy.run("pcb.route.tune_length", params) {
-            Ok(r) => {
-                let after_board = copy.project.boards.get(s.board)?;
-                preview_result(after_board, t.mode, s, &r, width, side)
-            }
-            Err(e) => Preview {
-                width,
-                after: s.before,
-                partner: if t.mode == Mode::Pair { s.pair.as_ref().map(|(_, other)| coppercraft_drc::net_length(b, *other)) } else { None },
-                side,
-                error: Some(e.to_string()),
-                ..Default::default()
-            },
-        };
         let key = PreviewKey {
             start: (s.board, s.track, s.at),
             at,
@@ -730,6 +769,32 @@ impl Shell {
             target: t.target.clone(),
             amplitude: t.amplitude.clone(),
             gap: t.gap.clone(),
+        };
+        // A rule target already met (within rounding, or already longer) is left alone when
+        // committed; do the same here.
+        let current = coppercraft_drc::net_length(b, s.net);
+        let partner_now = s.pair.as_ref().filter(|_| t.mode == Mode::Pair).map(|(_, other)| coppercraft_drc::net_length(b, *other));
+        let longest = partner_now.map_or(current, |other| current.max(other));
+        if s.from == TargetFrom::Rules && rule_no_bumps(longest, s.target) {
+            let v = Preview { width, after: current, partner: partner_now, side, ..Default::default() };
+            *t.preview.borrow_mut() = Some((key, v.clone()));
+            return Some(v);
+        }
+        let params = tune_params(b, t, s, at, side);
+        let mut copy = self.session.clone();
+        let v = match copy.run("pcb.route.tune_length", params) {
+            Ok(r) => {
+                let after_board = copy.project.boards.get(s.board)?;
+                preview_result(after_board, t.mode, s, &r, width, side)
+            }
+            Err(e) => Preview {
+                width,
+                after: s.before,
+                partner: partner_now,
+                side,
+                error: Some(e.to_string()),
+                ..Default::default()
+            },
         };
         *t.preview.borrow_mut() = Some((key, v.clone()));
         Some(v)
@@ -782,13 +847,14 @@ impl Shell {
             p.add(egui::Shape::line(path.iter().map(|q| xf.p(*q)).collect(), Stroke::new(xf.len(v.width).max(1.5), on_board(MEANDER))));
         }
         p.circle_stroke(xf.p(s.at), 4.0, Stroke::new(1.5, on_board(MEANDER)));
-        let diff = v.after - s.target;
-        let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
+        let diff = difference(v.after, s.target);
+        let ok = within_target(v.after, s.target, s.tolerance);
         let col = if ok { OK } else { SHORT };
         let name = b.net_name(s.net).unwrap_or("?");
-        let mut text = format!("{name}  {} / {} mm  {}{}", mm(v.after), mm(s.target), if diff >= 0 { "+" } else { "" }, mm(diff));
+        let units_mm = self.units_mm;
+        let mut text = format!("{name}  {} / {}  {}{}", length(v.after, units_mm), length(s.target, units_mm), if diff >= 0 { "+" } else { "" }, length(diff, units_mm));
         if let (Some(l), Some((_, other))) = (v.partner, &s.pair) {
-            text += &format!("\n{}  {} mm", b.net_name(*other).unwrap_or("?"), mm(l));
+            text += &format!("\n{}  {}", b.net_name(*other).unwrap_or("?"), length(l, units_mm));
         }
         let font = FontId::monospace(12.0);
         let galley = p.layout_no_wrap(text, font, col);
@@ -834,8 +900,8 @@ impl Shell {
                 && let Some(b) = self.session.project.boards.get(s.board)
             {
                 let (after, partner) = t.preview.borrow().as_ref().map_or((s.before, None), |(_, v)| (v.after, v.partner));
-                let diff = after - s.target;
-                let ok = s.tolerance.map_or(diff == 0, |tol| diff.abs() <= tol);
+                let diff = difference(after, s.target);
+                let ok = within_target(after, s.target, s.tolerance);
                 let ink = Tokens::get().text;
                 rows::section(ui, |ui| {
                     rows::say(ui, "Net", "", b.net_name(s.net).unwrap_or("?"), ink);
@@ -902,7 +968,7 @@ impl Shell {
                     && let Some(b) = self.session.project.boards.get(s.board)
                     && let Ok(x) = target_for(b, s.net, &t.target, t.mode)
                 {
-                    (s.target, s.tolerance, s.source) = (x.length, x.tolerance, x.source);
+                    (s.target, s.tolerance, s.source, s.from) = (x.length, x.tolerance, x.source, x.from);
                 }
             }
         }
@@ -1078,7 +1144,7 @@ mod tests {
     use super::super::popout::fake;
     use super::*;
     use coppercraft_model::geom::{mm as nm, pt};
-    use coppercraft_model::tuning::{Lane, Straight, TargetFrom};
+    use coppercraft_model::tuning::{Lane, Straight};
 
     fn shell_board() -> Shell {
         let mut s = Shell::new(&egui::Context::default(), None);
@@ -1166,6 +1232,8 @@ mod tests {
         let e = target_for(&b, NetId(0), "12x", Mode::Single).unwrap_err();
         assert!(e.contains("not a length"), "{e}");
         assert_eq!(target_for(&b, NetId(0), "12mm", Mode::Single).unwrap().length, nm(12.0));
+        let e = target_for(&b, NetId(0), "-1mm", Mode::Single).unwrap_err();
+        assert!(e.contains("negative"), "{e}");
         for m in [Mode::Pair, Mode::Skew] {
             assert!(target_for(&b, NetId(0), "", m).unwrap_err().contains("not in a differential pair"));
         }
@@ -1842,5 +1910,263 @@ mod tests {
         assert_eq!(*s.session.project.boards[0], before);
         let Tool::Tune(t) = &s.tool else { panic!("tuning tool stays") };
         assert!(t.edit.is_none(), "edit dropped");
+    }
+
+    const GROUP_TARGET: i64 = 12_000_001;
+
+    fn group_shell() -> (Shell, NetId) {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        for (name, y, length) in [("LONG", 2_000_000, GROUP_TARGET), ("D+", 5_000_000, GROUP_TARGET - 1)] {
+            for x in [5_000_000, 5_000_000 + length] {
+                s.session.run("pcb.place.pad", json!({"board": 0, "at": [x, y], "size": ["0.5mm", "0.1mm"], "shape": "rect", "name": name, "net": name})).unwrap();
+            }
+            s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[5_000_000, y], [5_000_000 + length, y]], "width": "0.254mm", "net": name})).unwrap();
+        }
+        let names: Vec<String> = s.session.project.boards[0].nets.iter().map(|net| format!("InNet('{}')", net.name)).collect();
+        s.session.run("rules.set", json!({"name": "Group", "kind": "MatchedLengths", "scope1": names.join(" or "), "values": {"TOLERANCE": "0.01mm"}})).unwrap();
+        let dplus = s.session.project.boards[0].net("D+").unwrap();
+        (s, dplus)
+    }
+
+    fn pair_shell() -> (Shell, NetId, NetId) {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb).expect("the new project has a board");
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        for (name, y, length) in [("LONG", 2_000_000, GROUP_TARGET), ("D+", 5_000_000, GROUP_TARGET - 1), ("D-", 6_000_000, GROUP_TARGET - 1)] {
+            for x in [5_000_000, 5_000_000 + length] {
+                s.session.run("pcb.place.pad", json!({"board": 0, "at": [x, y], "size": ["0.5mm", "0.1mm"], "shape": "rect", "name": name, "net": name})).unwrap();
+            }
+            s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[5_000_000, y], [5_000_000 + length, y]], "width": "0.254mm", "net": name})).unwrap();
+        }
+        s.session.run("pcb.diff_pair.set", json!({"board": 0, "name": "D", "positive": "D+", "negative": "D-"})).unwrap();
+        let names: Vec<String> = s.session.project.boards[0].nets.iter().map(|net| format!("InNet('{}')", net.name)).collect();
+        s.session.run("rules.set", json!({"name": "Group", "kind": "MatchedLengths", "scope1": names.join(" or "), "values": {"TOLERANCE": "0.01mm"}})).unwrap();
+        let pos = s.session.project.boards[0].net("D+").unwrap();
+        let neg = s.session.project.boards[0].net("D-").unwrap();
+        (s, pos, neg)
+    }
+
+    #[test]
+    fn skew_tuning_commits_the_delay_matched_target_from_the_rules() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb).expect("the new project has a board");
+        s.units_mm = true;
+        {
+            let b = &mut s.session.project.boards[0];
+            b.items.clear();
+            b.nets = vec![pcb::Net { name: "D+".into() }, pcb::Net { name: "D-".into() }];
+            let copper = |n, kind| pcb::StackLayer { layer: Some(pcb::Layer::Copper(n)), name: format!("L{n}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+            let core = || pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 200_000, material: String::new(), dielectric_constant: Some(4.2), ply: None, altium: None };
+            b.stack = pcb::LayerStack { layers: vec![copper(0, pcb::StackKind::Signal), core(), copper(1, pcb::StackKind::Signal), core(), copper(2, pcb::StackKind::Plane), core(), copper(3, pcb::StackKind::Signal)] };
+            let mut rule = pcb::Rule::new(pcb::RuleKind::MatchedLengths, "Skew", 1);
+            rule.set_scope1("InAnyDifferentialPair");
+            for (k, v) in [("TOLERANCE", "1mil"), ("USEDELAYUNITS", "TRUE"), ("DELAYTOLERANCE", "1"), ("CHECKNETSINDIFFPAIR", "TRUE")] {
+                rule.set(k, v);
+            }
+            b.rules.push(rule);
+            for (id, net, layer, a, e) in [
+                (1, 0, 1, pt(0, nm(5.0)), pt(nm(10.0), nm(5.0))),
+                (2, 1, 0, pt(0, 0), pt(nm(10.0), 0)),
+            ] {
+                b.items.push(pcb::Item { id: coppercraft_model::Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(layer), a, b: e, width: nm(0.2) } }.into());
+            }
+        }
+        let b = &s.session.project.boards[0];
+        let (before, partner) = (coppercraft_drc::net_length(b, NetId(1)), coppercraft_drc::net_length(b, NetId(0)));
+        let expected = target_for(b, NetId(1), "", Mode::Skew).unwrap();
+        assert_eq!(expected.from, TargetFrom::Rules);
+        assert!(before < expected.length && expected.length != partner, "before {before}, target {}, partner {partner}", expected.length);
+        s.tool = Tool::Tune(Box::new(Tune { amplitude: "0.2mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Skew) }));
+        let tol = nm(0.5);
+        assert!(s.tune_click(pt(nm(1.0), 0), Click::Left, tol));
+        assert!(s.tune_click(pt(nm(9.0), 0), Click::Left, tol));
+        let b = &s.session.project.boards[0];
+        let pattern = b.tunings.last().expect("the click makes a tuning pattern");
+        assert_eq!(pattern.settings.target, Some(expected.length));
+        assert_eq!(pattern.settings.target_from, TargetFrom::Rules);
+        let after = coppercraft_drc::net_length(b, NetId(1));
+        assert!((after - expected.length).abs() <= 1000, "after {after}, target {}, partner {partner}", expected.length);
+        let last = s.messages.last().cloned().unwrap_or_default();
+        assert!(last.contains(&format!("the {} target", length(expected.length, true))), "{last}");
+    }
+
+    #[test]
+    fn a_typed_target_stays_manual_and_reaches_a_length_within_rounding() {
+        let (mut s, dplus) = group_shell();
+        let target = format!("{GROUP_TARGET}nm");
+        let typed = target_for(&s.session.project.boards[0], dplus, &target, Mode::Single).unwrap();
+        assert_eq!((typed.length, typed.from), (GROUP_TARGET, TargetFrom::Manual));
+        s.tool = Tool::Tune(Box::new(Tune { target, amplitude: "0.6mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Single) }));
+        let tol = nm(0.5);
+        assert!(s.tune_click(pt(6_000_000, 5_000_000), Click::Left, tol));
+        let at = pt(11_000_000, 5_000_000);
+        let preview_after = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let preview = s.tune_preview(t, at).expect("the typed target has a preview");
+            assert!(!preview.paths.is_empty(), "{preview:?}");
+            assert!(preview.error.is_none(), "{preview:?}");
+            assert!(preview.after > GROUP_TARGET - 1 && (preview.after - GROUP_TARGET).abs() <= 1000, "{} for {GROUP_TARGET}", preview.after);
+            preview.after
+        };
+        assert!(s.tune_click(at, Click::Left, tol));
+        let b = &s.session.project.boards[0];
+        let pattern = b.tunings.last().expect("the typed target makes a tuning pattern");
+        assert_eq!(pattern.settings.target, Some(GROUP_TARGET));
+        assert_eq!(pattern.settings.target_from, TargetFrom::Manual);
+        let len = coppercraft_drc::net_length(b, dplus);
+        assert_eq!(len, preview_after, "the preview matches the committed length");
+        assert!(len > GROUP_TARGET - 1 && (len - GROUP_TARGET).abs() <= 1000, "{len} for {GROUP_TARGET}");
+    }
+
+    #[test]
+    fn a_rule_target_within_rounding_previews_and_commits_without_bumps() {
+        let (mut s, dplus) = group_shell();
+        s.units_mm = true;
+        s.session.reset_history();
+        let edits = s.session.edits;
+        let before = coppercraft_drc::net_length(&s.session.project.boards[0], dplus);
+        s.tool = Tool::Tune(Box::new(Tune { amplitude: "0.6mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Single) }));
+        let tol = nm(0.5);
+        assert!(s.tune_click(pt(6_000_000, 5_000_000), Click::Left, tol));
+        let at = pt(11_000_000, 5_000_000);
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let preview = s.tune_preview(t, at).expect("the rule target has a preview");
+            assert!(preview.paths.is_empty(), "{preview:?}");
+            assert_eq!(preview.after, before);
+            assert!(preview.error.is_none(), "{preview:?}");
+        }
+        assert!(s.tune_click(at, Click::Left, tol));
+        let b = &s.session.project.boards[0];
+        assert_eq!(coppercraft_drc::net_length(b, dplus), before);
+        assert!(b.tunings.is_empty(), "a rule target within rounding leaves the board alone");
+        let last = s.messages.last().cloned().unwrap_or_default();
+        assert!(!last.trim_end().ends_with(':'), "the success message is not empty: {last}");
+        assert!(last.contains("within rounding"), "{last}");
+        assert!(last.contains("no bumps needed"), "{last}");
+        assert!(last.contains(&length(before, true)), "{last}");
+        assert!(last.contains(&length(GROUP_TARGET, true)), "{last}");
+        assert!(!s.session.dirty);
+        assert_eq!(s.session.edits, edits);
+        assert!(s.session.history().0.is_empty());
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert!(t.start.is_none(), "the no-op does not leave the start marker behind");
+        assert!(t.preview.borrow().is_none(), "the no-op does not leave a stale preview");
+    }
+
+    #[test]
+    fn an_overshot_rule_target_is_reported_as_longer_in_the_current_units() {
+        let (mut s, dplus) = group_shell();
+        s.units_mm = false;
+        s.session.reset_history();
+        let edits = s.session.edits;
+        let before = coppercraft_drc::net_length(&s.session.project.boards[0], dplus);
+        let target = GROUP_TARGET - 5_000_000;
+        s.tool = Tool::Tune(Box::new(Tune { amplitude: "0.6mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Single) }));
+        let tol = nm(0.5);
+        assert!(s.tune_click(pt(6_000_000, 5_000_000), Click::Left, tol));
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("the tuning tool is active") };
+            let start = t.start.as_mut().expect("the click started tuning");
+            start.target = target;
+            *t.preview.borrow_mut() = None;
+        }
+        let at = pt(11_000_000, 5_000_000);
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let preview = s.tune_preview(t, at).expect("the overshot rule target has a preview");
+            assert!(preview.paths.is_empty(), "{preview:?}");
+            assert_eq!(preview.after, before);
+            assert!(preview.error.is_none(), "{preview:?}");
+        }
+        assert!(s.tune_click(at, Click::Left, tol));
+        let b = &s.session.project.boards[0];
+        assert_eq!(coppercraft_drc::net_length(b, dplus), before);
+        assert!(b.tunings.is_empty());
+        let last = s.messages.last().cloned().unwrap_or_default();
+        assert!(last.contains("longer than"), "{last}");
+        assert!(!last.contains("within rounding"), "{last}");
+        assert!(last.contains("no bumps needed"), "{last}");
+        assert!(last.contains(&length(before, false)), "{last}");
+        assert!(last.contains(&length(target, false)), "{last}");
+        assert!(last.contains("mil") && !last.contains(" mm"), "{last}");
+        assert!(!s.session.dirty);
+        assert_eq!(s.session.edits, edits);
+        assert!(s.session.history().0.is_empty());
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert!(t.start.is_none() && t.preview.borrow().is_none());
+    }
+
+    #[test]
+    fn a_paired_rule_target_within_rounding_previews_and_commits_without_bumps() {
+        let (mut s, pos, neg) = pair_shell();
+        s.units_mm = true;
+        s.session.reset_history();
+        let edits = s.session.edits;
+        let before_pos = coppercraft_drc::net_length(&s.session.project.boards[0], pos);
+        let before_neg = coppercraft_drc::net_length(&s.session.project.boards[0], neg);
+        s.tool = Tool::Tune(Box::new(Tune { amplitude: "0.6mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Pair) }));
+        let tol = nm(0.5);
+        assert!(s.tune_click(pt(6_000_000, 5_000_000), Click::Left, tol));
+        let at = pt(11_000_000, 5_000_000);
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let preview = s.tune_preview(t, at).expect("the paired rule target has a preview");
+            assert!(preview.paths.is_empty(), "{preview:?}");
+            assert_eq!(preview.after, before_pos);
+            assert_eq!(preview.partner, Some(before_neg));
+            assert!(preview.error.is_none(), "{preview:?}");
+        }
+        assert!(s.tune_click(at, Click::Left, tol));
+        let b = &s.session.project.boards[0];
+        assert_eq!(coppercraft_drc::net_length(b, pos), before_pos);
+        assert_eq!(coppercraft_drc::net_length(b, neg), before_neg);
+        assert!(b.tunings.is_empty());
+        let last = s.messages.last().cloned().unwrap_or_default();
+        assert!(last.contains("within rounding"), "{last}");
+        assert!(last.contains("no bumps needed"), "{last}");
+        assert!(last.contains("D+") && last.contains("D-"), "{last}");
+        assert!(last.contains(&length(GROUP_TARGET, true)), "{last}");
+        assert!(!s.session.dirty);
+        assert_eq!(s.session.edits, edits);
+        assert!(s.session.history().0.is_empty());
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert!(t.start.is_none() && t.preview.borrow().is_none());
+
+        let target = GROUP_TARGET - 5_000_000;
+        s.tool = Tool::Tune(Box::new(Tune { amplitude: "0.6mm".into(), gap: "0.15mm".into(), ..Tune::new(Mode::Pair) }));
+        assert!(s.tune_click(pt(6_000_000, 5_000_000), Click::Left, tol));
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("the tuning tool is active") };
+            let start = t.start.as_mut().expect("the click started tuning");
+            start.target = target;
+            *t.preview.borrow_mut() = None;
+        }
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let preview = s.tune_preview(t, at).expect("the overshot pair target has a preview");
+            assert!(preview.paths.is_empty(), "{preview:?}");
+            assert_eq!(preview.after, before_pos);
+            assert_eq!(preview.partner, Some(before_neg));
+            assert!(preview.error.is_none(), "{preview:?}");
+        }
+        assert!(s.tune_click(at, Click::Left, tol));
+        let b = &s.session.project.boards[0];
+        assert_eq!(coppercraft_drc::net_length(b, pos), before_pos);
+        assert_eq!(coppercraft_drc::net_length(b, neg), before_neg);
+        assert!(b.tunings.is_empty());
+        let last = s.messages.last().cloned().unwrap_or_default();
+        assert!(last.contains("longer than"), "{last}");
+        assert!(!last.contains("within rounding"), "{last}");
+        assert!(last.contains("no bumps needed"), "{last}");
+        assert!(last.contains(&length(before_pos, true)), "{last}");
+        assert!(last.contains(&length(target, true)), "{last}");
+        assert!(!s.session.dirty);
+        assert_eq!(s.session.edits, edits);
+        assert!(s.session.history().0.is_empty());
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert!(t.start.is_none() && t.preview.borrow().is_none());
     }
 }
