@@ -11,6 +11,10 @@ fn near(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= SAME && (a.y - b.y).abs() <= SAME
 }
 
+fn cell(p: Point, by: Coord) -> (Coord, Coord) {
+    (p.x.div_euclid(by), p.y.div_euclid(by))
+}
+
 /// The two ends of a line or arc drawn on a courtyard layer; none for a full circle.
 fn courtyard_ends(kind: &Kind) -> Option<(Layer, [Point; 2])> {
     let (layer, ends) = match kind {
@@ -21,10 +25,48 @@ fn courtyard_ends(kind: &Kind) -> Option<(Layer, [Point; 2])> {
     matches!(layer, Layer::COURTYARD | Layer::BOTTOM_COURTYARD).then_some((layer, ends))
 }
 
+#[derive(Hash, PartialEq, Eq)]
+enum CourtyardShape {
+    Line(Layer, Point, Point, Coord),
+    Circle(Layer, Point, Coord, Coord),
+}
+
+fn courtyard_shape(kind: &Kind) -> Option<CourtyardShape> {
+    match kind {
+        Kind::Track { layer, a, b, width } if layer.is_courtyard() => {
+            let (a, b) = if (a.x, a.y) <= (b.x, b.y) { (*a, *b) } else { (*b, *a) };
+            Some(CourtyardShape::Line(*layer, a, b, *width))
+        }
+        Kind::Arc { layer, arc, width } if layer.is_courtyard() && arc.is_circle() => Some(CourtyardShape::Circle(*layer, arc.centre, arc.radius, *width)),
+        _ => None,
+    }
+}
+
+/// The courtyard lines and circles beyond the first with the same geometry and stroke width on the
+/// same layer. Front and back are apart, and shapes other than lines and full circles are left alone.
+pub(crate) fn courtyard_duplicates(items: &[Item]) -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    let mut out = HashSet::new();
+    for (i, it) in items.iter().enumerate() {
+        if let Some(shape) = courtyard_shape(&it.kind)
+            && !seen.insert(shape)
+        {
+            out.insert(i);
+        }
+    }
+    out
+}
+
 /// The lines and arcs (by index) on a courtyard layer that are no part of a closed loop, such as
 /// a crosshair at the part's centre. KiCad calls a courtyard with any of them malformed.
 pub(crate) fn open_courtyard(items: &[Item]) -> HashSet<usize> {
-    let mut left: Vec<_> = items.iter().enumerate().filter_map(|(i, it)| courtyard_ends(&it.kind).map(|e| (i, e))).collect();
+    let repeated = courtyard_duplicates(items);
+    let mut left: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !repeated.contains(i))
+        .filter_map(|(i, it)| courtyard_ends(&it.kind).map(|e| (i, e)))
+        .collect();
     let mut open = HashSet::new();
     loop {
         // An end nothing else meets, or a line too short to be a side.
@@ -39,6 +81,29 @@ pub(crate) fn open_courtyard(items: &[Item]) -> HashSet<usize> {
         left.retain(|x| !found.contains(&x.0));
         open.extend(found);
     }
+}
+
+/// The ends of the courtyard lines and arcs that [`open_courtyard`] keeps, each moved onto the
+/// first end on the same layer within [`SAME`] of it, so KiCad sees the very same point where
+/// they meet. An arc's ends come from its centre and angles and can miss the lines it was drawn
+/// to by a few nanometres. Lines come first, so arcs move onto them.
+pub(crate) fn courtyard_joins(items: &[Item], open: &HashSet<usize>) -> HashMap<usize, [Point; 2]> {
+    let mut out = HashMap::new();
+    let mut known = [Grid::new(SAME), Grid::new(SAME)];
+    for arcs in [false, true] {
+        for (i, it) in items.iter().enumerate() {
+            if open.contains(&i) || matches!(&it.kind, Kind::Arc { .. }) != arcs {
+                continue;
+            }
+            let Some((layer, [a, b])) = courtyard_ends(&it.kind) else { continue };
+            let k = usize::from(layer == Layer::BOTTOM_COURTYARD);
+            let ends = joined_ends(&mut known[k], [a, b]);
+            if ends != [a, b] {
+                out.insert(i, ends);
+            }
+        }
+    }
+    out
 }
 
 /// `edges` without the pieces too short to cut, their neighbours joined across the gap.
@@ -62,14 +127,44 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Edge> {
         }
         p
     };
-    edges
+    let mut joined: Vec<_> = edges
         .iter()
         .filter(|e| !tiny(e))
         .map(|e| match e {
             Edge::Line { a, b } => Edge::Line { a: moved(*a), b: moved(*b) },
             arc => arc.clone(),
         })
-        .collect()
+        .collect();
+    // Some imported outlines walk out along an arc and immediately retrace
+    // it before continuing along a straight cut. This spur encloses no area.
+    // Require both adjacent lines and the same curve, not just opposing ends.
+    let mut i = 0;
+    while i + 3 < joined.len() {
+        if let [Edge::Line { b: before, .. }, Edge::Arc { arc: out }, Edge::Arc { arc: back }, Edge::Line { a: after, .. }] = &mut joined[i..i + 4]
+            && !out.is_circle() && !back.is_circle()
+            && out.sweep * back.sweep < 0.0
+            && out.centre.distance(back.centre) <= ROUNDING as f64
+            && (out.radius - back.radius).abs() <= ROUNDING
+            && near(*before, out.start_point()) && near(*after, back.end_point())
+            && near(*before, *after)
+            && near(out.end_point(), back.start_point())
+            && near(out.mid_point(), back.mid_point())
+        {
+            *after = *before;
+            joined.drain(i + 1..i + 3);
+        }
+        i += 1;
+    }
+    joined
+}
+
+fn joined_ends(corners: &mut Grid, [a, b]: [Point; 2]) -> [Point; 2] {
+    if near(a, b) {
+        return [a, b];
+    }
+    let ja = corners.join(a, SAME);
+    let jb = corners.join(b, SAME);
+    if ja == jb { [a, b] } else { [ja, jb] }
 }
 
 /// Whether `pad`'s paste margin takes the whole opening away, which KiCad wants said by leaving
@@ -80,6 +175,45 @@ pub(crate) fn no_paste(pad: &Pad) -> bool {
 
 /// How far a worked-out arc end may be from the point it was drawn to.
 const ROUNDING: Coord = 100;
+
+struct Grid {
+    cell: Coord,
+    at: HashMap<(Coord, Coord), Vec<Point>>,
+}
+
+impl Grid {
+    fn new(cell: Coord) -> Grid {
+        Grid { cell, at: HashMap::new() }
+    }
+
+    fn key(&self, p: Point) -> (Coord, Coord) {
+        cell(p, self.cell)
+    }
+
+    fn add(&mut self, p: Point) {
+        self.at.entry(self.key(p)).or_default().push(p);
+    }
+
+    /// The point already here within `by` of `p`, nearest first.
+    fn find(&self, p: Point, by: Coord) -> Option<Point> {
+        let close = |q: &Point| (p.x - q.x).abs() <= by && (p.y - q.y).abs() <= by;
+        let (x, y) = self.key(p);
+        (-1..=1)
+            .flat_map(|i| (-1..=1).map(move |j| (x + i, y + j)))
+            .filter_map(|c| self.at.get(&c))
+            .flatten()
+            .filter(|q| close(q))
+            .min_by_key(|q| (q.x - p.x).abs() + (q.y - p.y).abs())
+            .copied()
+    }
+
+    fn join(&mut self, p: Point, by: Coord) -> Point {
+        self.find(p, by).unwrap_or_else(|| {
+            self.add(p);
+            p
+        })
+    }
+}
 
 /// The points a board's tracks, vias and pads are at, for arc ends to be moved onto: KiCad joins
 /// an arc only where the ends are the very same point.
@@ -164,8 +298,13 @@ mod tests {
 
     /// `kind` as a part's item.
     fn in_part(imported: bool, kind: Kind) -> String {
+        in_part_items(imported, vec![kind])
+    }
+
+    fn in_part_items(imported: bool, kinds: Vec<Kind>) -> String {
         let frame = Frame::placed(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
-        footprint_items(&map(imported), &frame, None, &[item(kind)], "s", &|_| Default::default()).0.iter().map(|n| n.to_text()).collect()
+        let items: Vec<_> = kinds.into_iter().map(item).collect();
+        footprint_items(&map(imported), &frame, None, &items, "s", &|_| Default::default()).0.iter().map(|n| n.to_text()).collect()
     }
 
     fn pad(paste: Option<i64>) -> Pad {
@@ -178,6 +317,150 @@ mod tests {
         let line = || Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width: 50_000 };
         assert!(in_part(false, line()).contains("F.Fab"));
         assert!(in_part(true, line()).contains("F.CrtYd"));
+    }
+
+    #[test]
+    fn a_courtyard_arc_joins_the_lines_it_meets() {
+        let arc = Arc::from_angles(at(0, 0), 2_000_000, 37.0, 111.0);
+        let near = |p: Point, by: i64| at(p.x + by, p.y - by);
+        let (a, b) = (near(arc.start_point(), 30), near(arc.end_point(), -20));
+        let c = at(500_000, 500_000);
+        let kinds = || vec![
+            Kind::Arc { layer: Layer::COURTYARD, arc, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: b, b: c, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: c, b: a, width: 50_000 },
+        ];
+        let items: Vec<_> = kinds().into_iter().map(item).collect();
+        let open = super::open_courtyard(&items);
+        assert!(open.is_empty());
+        assert_eq!(super::courtyard_joins(&items, &open).get(&0).copied(), Some([a, b]));
+        let joined = in_part_items(false, kinds());
+        let at = |p: Point| format!("{} {}", mm(p.x), -mm(p.y));
+        for p in [a, b, c] {
+            assert_eq!(joined.matches(&at(p)).count(), 2, "{} in {joined}", at(p));
+        }
+        // Saving over KiCad's own files writes what is there.
+        let saved = in_part_items(true, kinds());
+        assert_eq!(saved.matches(&at(a)).count(), 1, "{saved}");
+        assert_eq!(saved.matches(&at(arc.start_point())).count(), 1, "{saved}");
+    }
+
+    #[test]
+    fn courtyard_joins_keep_both_layers_apart() {
+        let arc = Arc::from_angles(at(0, 0), 2_000_000, 37.0, 111.0);
+        let near = |p: Point, by: i64| at(p.x + by, p.y - by);
+        let top = (near(arc.start_point(), 30), near(arc.end_point(), -20));
+        let bottom = (near(arc.start_point(), 10), near(arc.end_point(), -10));
+        let c = at(500_000, 500_000);
+        let kinds = || vec![
+            Kind::Arc { layer: Layer::COURTYARD, arc, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: top.1, b: c, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: c, b: top.0, width: 50_000 },
+            Kind::Arc { layer: Layer::BOTTOM_COURTYARD, arc, width: 50_000 },
+            Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: bottom.1, b: c, width: 50_000 },
+            Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: c, b: bottom.0, width: 50_000 },
+        ];
+        let items: Vec<_> = kinds().into_iter().map(item).collect();
+        let open = super::open_courtyard(&items);
+        assert!(open.is_empty());
+        let joins = super::courtyard_joins(&items, &open);
+        assert_eq!(joins.get(&0).copied(), Some([top.0, top.1]));
+        assert_eq!(joins.get(&3).copied(), Some([bottom.0, bottom.1]));
+    }
+
+    #[test]
+    fn short_courtyard_segments_and_near_full_arcs_keep_both_ends() {
+        let almost = Arc { centre: at(0, 0), radius: 1_000_000, start: 37.0, sweep: 359.99 };
+        let (sa, sb) = (at(500_000, 500_000), at(500_500, 500_250));
+        let kinds = || vec![
+            Kind::Arc { layer: Layer::COURTYARD, arc: almost, width: 50_000 },
+            Kind::Track { layer: Layer::COURTYARD, a: sa, b: sb, width: 50_000 },
+        ];
+        let items: Vec<_> = kinds().into_iter().map(item).collect();
+        let joins = super::courtyard_joins(&items, &std::collections::HashSet::new());
+        assert!(joins.is_empty(), "{joins:?}");
+        let joined = in_part_items(false, kinds());
+        for p in [almost.start_point(), almost.end_point(), sa, sb] {
+            let text = format!("{} {}", mm(p.x), -mm(p.y));
+            assert_eq!(joined.matches(&text).count(), 1, "{text} in {joined}");
+        }
+    }
+
+    fn courtyard_square(layer: Layer) -> Vec<Kind> {
+        let c = [at(0, 0), at(2_000_000, 0), at(2_000_000, 2_000_000), at(0, 2_000_000)];
+        (0..4).map(|i| Kind::Track { layer, a: c[i], b: c[(i + 1) % 4], width: 50_000 }).collect()
+    }
+
+    fn circle(layer: Layer, radius: i64, start: f64) -> Kind {
+        Kind::Arc { layer, arc: Arc::from_angles(at(0, 0), radius, start, start + 360.0), width: 50_000 }
+    }
+
+    #[test]
+    fn repeated_courtyard_lines_are_written_once_in_a_new_file_only() {
+        let mut kinds = courtyard_square(Layer::COURTYARD);
+        let mut reversed = courtyard_square(Layer::COURTYARD);
+        for k in &mut reversed {
+            if let Kind::Track { a, b, .. } = k {
+                std::mem::swap(a, b);
+            }
+        }
+        kinds.extend(reversed);
+        kinds.extend(courtyard_square(Layer::BOTTOM_COURTYARD));
+        let new = in_part_items(false, kinds.clone());
+        assert_eq!(new.matches("(fp_line").count(), 8, "{new}");
+        assert_eq!(new.matches("F.CrtYd").count(), 4, "{new}");
+        assert_eq!(new.matches("B.CrtYd").count(), 4, "{new}");
+        let saved = in_part_items(true, kinds);
+        assert_eq!(saved.matches("(fp_line").count(), 12, "{saved}");
+    }
+
+    #[test]
+    fn repeated_courtyard_circles_keep_other_layers_sizes_and_shapes() {
+        let kinds = || vec![
+            circle(Layer::COURTYARD, 2_000_000, 0.0),
+            circle(Layer::COURTYARD, 2_000_000, 90.0),
+            circle(Layer::COURTYARD, 3_000_000, 0.0),
+            circle(Layer::BOTTOM_COURTYARD, 2_000_000, 0.0),
+            Kind::Arc { layer: Layer::COURTYARD, arc: Arc::from_angles(at(0, 0), 2_000_000, 0.0, 90.0), width: 50_000 },
+            Kind::Arc { layer: Layer::COURTYARD, arc: Arc::from_angles(at(0, 0), 2_000_000, 0.0, 90.0), width: 50_000 },
+            Kind::Fill { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 1_000_000), angle: 0.0 },
+            Kind::Fill { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 1_000_000), angle: 0.0 },
+        ];
+        let new = in_part_items(false, kinds());
+        assert_eq!(new.matches("(fp_circle").count(), 3, "{new}");
+        assert_eq!(new.matches("(fp_arc").count(), 2, "{new}");
+        assert_eq!(new.matches("(fp_poly").count(), 2, "{new}");
+        let saved = in_part_items(true, kinds());
+        assert_eq!(saved.matches("(fp_circle").count(), 4, "{saved}");
+        assert_eq!(saved.matches("(fp_arc").count(), 2, "{saved}");
+        assert_eq!(saved.matches("(fp_poly").count(), 2, "{saved}");
+    }
+
+    #[test]
+    fn repeated_courtyard_lines_and_circles_keep_different_stroke_widths() {
+        let line = |width| Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width };
+        let ring = |width| Kind::Arc { layer: Layer::COURTYARD, arc: Arc::from_angles(at(0, 0), 2_000_000, 0.0, 360.0), width };
+        let kinds = vec![line(50_000), line(80_000), ring(50_000), ring(80_000)];
+        let items: Vec<_> = kinds.iter().cloned().map(item).collect();
+        let repeated = super::courtyard_duplicates(&items);
+        assert!(repeated.is_empty(), "{repeated:?}");
+        let new = in_part_items(false, kinds);
+        assert_eq!(new.matches("(fp_line").count(), 2, "{new}");
+        assert_eq!(new.matches("(fp_circle").count(), 2, "{new}");
+        assert_eq!(new.matches("(width 0.05)").count(), 2, "{new}");
+        assert_eq!(new.matches("(width 0.08)").count(), 2, "{new}");
+    }
+
+    #[test]
+    fn a_repeated_open_courtyard_line_is_open_once() {
+        let line = || Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width: 50_000 };
+        let items: Vec<_> = [line(), line()].into_iter().map(item).collect();
+        let open = super::open_courtyard(&items);
+        assert!(open.contains(&0));
+        assert!(!open.contains(&1));
+        let new = in_part_items(false, vec![line(), line()]);
+        assert_eq!(new.matches("(fp_line").count(), 1, "{new}");
+        assert!(new.contains("F.Fab") && !new.contains("F.CrtYd"), "{new}");
     }
 
     #[test]
@@ -221,6 +504,22 @@ mod tests {
         let joined = format!("(start {} {})", mm(1_000_000), -mm(40));
         assert!(on_board(false, &b, 0).contains(&joined));
         assert!(!on_board(true, &b, 0).contains(&joined));
+    }
+
+    #[test]
+    fn retraced_outline_arc_is_removed_but_a_round_hole_stays() {
+        let arc = |start, sweep| Edge::Arc { arc: Arc { centre: Point::ZERO, radius: 100_000, start, sweep } };
+        let mut edges = [
+            Edge::Line { a: at(200_000, 0), b: at(100_000, 0) },
+            arc(0.0, 180.0),
+            arc(180.0, -180.0),
+            Edge::Line { a: at(100_000, 3), b: at(100_000, -50_000) },
+        ];
+        let fixed = super::joined_edges(&edges);
+        assert_eq!(fixed.len(), 2);
+        assert!(matches!(fixed[1], Edge::Line { a, .. } if a == at(100_000, 0)));
+        edges[2] = arc(180.0, 180.0);
+        assert_eq!(super::joined_edges(&edges).len(), 4);
     }
 
     /// A save writes each edge by itself; only a new file leaves out what is too short to cut.

@@ -3,9 +3,9 @@
 //! uses have different nets there, the label is a variable, and the sheet symbol that tells one
 //! use from the others carries a field with that use's name (or its channel ending, `.2`).
 
-use crate::labels::escaped;
+use crate::labels::{as_drawn, escaped};
 use coppercraft_connect::channels::Design;
-use coppercraft_connect::{Netlist, PinRef, entry_point, netlist_of};
+use coppercraft_connect::{Netlist, PinRef, entry_point, hierarchical, netlist_of};
 use coppercraft_model::contact::{ROUNDING, harness_entry_point, harness_entry_side};
 use coppercraft_model::geom::{Point, distance_to_segment};
 use coppercraft_model::sch::{Kind, Side};
@@ -157,6 +157,7 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
     let taken = taken(design, ours);
     let free = |n: &str| if taken.contains(n) { format!("{n}_harness") } else { n.to_string() };
     let (pins, above) = (pin_nets(ours), above(design));
+    let hz = (!out.nets.is_empty()).then(|| coppercraft_connect::harness::analyse(&design.project, hierarchical(&design.project)));
     // The variable of each list of names, so entries with the same nets share one.
     let mut variables: HashMap<Vec<(usize, String)>, String> = HashMap::new();
     for (si, sheet) in drawn.sheets.iter().enumerate() {
@@ -190,6 +191,35 @@ pub fn bridges(design: &Design, ours: &Netlist, drawn: &Project) -> Bridges {
                     out.labels.entry(si).or_default().push((q, angle, text));
                 }
             }
+        }
+        let Some(hz) = &hz else { continue };
+        for item in &sheet.items {
+            let Kind::NetLabel(l) = &item.kind else { continue };
+            let found: Vec<Option<&str>> = uses.iter().map(|&k| {
+                let ii = design.project.sheets[k].items.iter().position(|i| i.id == item.id)?;
+                if !hz.signal_of.contains_key(&(k, ii)) {
+                    return None;
+                }
+                ours.items.get(&(k, item.id)).map(String::as_str)
+            }).collect();
+            if !found.iter().flatten().any(|n| out.nets.contains(*n)) {
+                continue;
+            }
+            let written: Vec<Option<String>> = found.iter().map(|n| n.map(free)).collect();
+            let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, design.instances[k].suffix.as_str()))).collect();
+            let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, design.instances[k].suffix.clone())).collect();
+            let by_ending = shared_text(&names).filter(|t| names.len() == uses.len() && (!t.contains("${") || place(&mut out.fields, &above, CHANNEL, &endings).is_some()));
+            let text = by_ending.or_else(|| {
+                let values: Vec<(usize, String)> = uses.iter().zip(&written).map(|(&k, n)| (k, n.clone().unwrap_or_else(|| format!("unused-{si}-{}-{k}", l.text)))).collect();
+                let next = format!("Net{}", variables.len() + 1);
+                let name = variables.entry(values.clone()).or_insert(next).clone();
+                place(&mut out.fields, &above, &name, &values).map(|()| format!("${{{name}}}"))
+            });
+            let Some(text) = text else { continue };
+            if !text.contains("${") && text == escaped(&l.text) {
+                continue;
+            }
+            out.labels.entry(si).or_default().push((l.at, as_drawn(l, false).angle, text));
         }
     }
     out

@@ -215,6 +215,11 @@ fn line_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), [a, b]: [Point; 2], 
 
 /// The same for an arc, or a circle when it goes all the way round.
 fn arc_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, w: Coord, layer: &str, seed: &str) -> Node {
+    arc_node_at(of, place, arc, [arc.start_point(), arc.end_point()], w, layer, seed)
+}
+
+/// The same, with its ends moved onto the corners its neighbours end on.
+fn arc_node_at(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, ends: [Point; 2], w: Coord, layer: &str, seed: &str) -> Node {
     let shape = if arc.is_circle() {
         let edge = Point { x: arc.centre.x + arc.radius, y: arc.centre.y };
         node(&format!("{of}_circle"))
@@ -223,8 +228,7 @@ fn arc_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, w: Coord, 
             .child(stroke(w))
             .child(node("fill").atom("no"))
     } else {
-        let [a, m, e] = tx(arc);
-        node(&format!("{of}_arc")).child(xyn("start", place(a))).child(xyn("mid", place(m))).child(xyn("end", place(e))).child(stroke(w))
+        node(&format!("{of}_arc")).child(xyn("start", place(ends[0]))).child(xyn("mid", place(arc.mid_point()))).child(xyn("end", place(ends[1]))).child(stroke(w))
     };
     shape.child(node("layer").str(layer)).child(node("uuid").str(&uuid(seed)))
 }
@@ -310,9 +314,14 @@ pub fn footprint_items(
     let mut out = vec![];
     let mut has_hole = false;
     let items = drawn(lm, items);
+    let repeated = if lm.tidy() { tidy::courtyard_duplicates(&items) } else { Default::default() };
     let open = if lm.tidy() { tidy::open_courtyard(&items) } else { Default::default() };
+    let courtyard = if lm.tidy() { tidy::courtyard_joins(&items, &open) } else { Default::default() };
     let joined = if lm.tidy() { netcopper::of_pads(&items) } else { vec![None; items.len()] };
     for (i, it) in items.iter().enumerate() {
+        if repeated.contains(&i) {
+            continue;
+        }
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
         let drawn_on = |l: Layer| if open.contains(&i) { lm.name(l, fl).replace("CrtYd", "Fab") } else { lm.name(l, fl) };
@@ -321,8 +330,14 @@ pub fn footprint_items(
             continue;
         }
         match &it.kind {
-            Kind::Track { layer, a, b, width } => out.push(line_node("fp", &|p| frame.pt(p), [*a, *b], *width, &drawn_on(*layer), &s)),
-            Kind::Arc { layer, arc, width } => out.push(arc_node("fp", &|p| frame.pt(p), arc, *width, &drawn_on(*layer), &s)),
+            Kind::Track { layer, a, b, width } => {
+                let [a, b] = courtyard.get(&i).copied().unwrap_or([*a, *b]);
+                out.push(line_node("fp", &|p| frame.pt(p), [a, b], *width, &drawn_on(*layer), &s));
+            }
+            Kind::Arc { layer, arc, width } => {
+                let ends = courtyard.get(&i).copied().unwrap_or([arc.start_point(), arc.end_point()]);
+                out.push(arc_node_at("fp", &|p| frame.pt(p), arc, ends, *width, &drawn_on(*layer), &s));
+            }
             Kind::Pad(p) => {
                 has_hole |= p.hole.is_some();
                 out.push(pad_node(lm, frame, nets, p, it.net, &s, &removed(p)));
@@ -768,8 +783,13 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         }
         n = n.child(footprint);
     }
-    n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
-    for (k, cut) in b.cutouts.iter().enumerate() {
+    let mut perimeter = b.outline.clone();
+    let shape = std::cell::LazyCell::new(|| coppercraft_model::planning::shape(b));
+    let holes: Vec<_> = b.cutouts.iter().enumerate()
+        .filter(|(_, cut)| !crate::slots::splice(&mut perimeter, &shape, cut))
+        .collect();
+    n = n.children(edge_nodes(&perimeter, &format!("pcb/{bi}/edge")));
+    for (k, cut) in holes {
         n = n.children(edge_nodes(cut, &format!("pcb/{bi}/cut/{k}")));
     }
     for (i, it) in drawn(&lm, &b.items).iter().enumerate() {

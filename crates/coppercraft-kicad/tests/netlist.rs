@@ -872,6 +872,54 @@ fn harness_labels_survive_kicad_and_come_back() {
     }
 }
 
+#[test]
+fn dotted_harness_signal_joins_in_compiler_and_survives_kicad_reimport() {
+    let mut top = Draw::new(1, "Top");
+    top.connector(150.0, 100.0, sch::Side::Right);
+    top.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).label(120.0, 95.0, "SCK");
+    top.add(item(top.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(180.0), mm(90.0))], name: String::new() }));
+    let symbol = sch::SheetSymbol {
+        at: pt(mm(180.0), mm(110.0)),
+        size: pt(mm(30.0), mm(20.0)),
+        name: "Child".into(),
+        file: "Child.SchDoc".into(),
+        entries: vec![sch::SheetEntry { name: "SPI0".into(), side: sch::Side::Left, offset: mm(20.0), io: PortIo::Bidirectional, ..Default::default() }],
+        ..Default::default()
+    };
+    top.add(item(top.next(), Kind::SheetSymbol(symbol)));
+    top.r("R3", 100.0, 60.0).wire(&[(90.0, 60.0), (94.92, 60.0)]).port(80.0, 60.0, "OTHER");
+    let mut child = Draw::new(2, "Child");
+    child.port(40.0, 110.0, "SPI0");
+    child.add(item(child.next(), Kind::SignalHarness { points: vec![pt(mm(50.0), mm(110.0)), pt(mm(100.0), mm(110.0))], name: String::new() }));
+    child.connector(100.0, 120.0, sch::Side::Left);
+    child.r("R2", 140.0, 80.0).wire(&[(120.0, 80.0), (134.92, 80.0)]).label(125.0, 80.0, "SPI0.SCK");
+    child.r("R4", 140.0, 60.0).wire(&[(120.0, 60.0), (134.92, 60.0)]).port(110.0, 60.0, "OTHER");
+    let mut p = scoped(project(vec![top, child]), "Hierarchical");
+    p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
+
+    let n = coppercraft_connect::netlist(&p);
+    assert!(n.net_of("R1", "2").is_some(), "{n:#?}");
+    assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
+    assert_eq!(n.net_of("R1", "2"), Some("SCK"), "{n:#?}");
+    assert!(n.net_of("R3", "1").is_some(), "{n:#?}");
+    assert!(n.net_of("R4", "1").is_some(), "{n:#?}");
+    assert_ne!(n.net_of("R3", "1"), n.net_of("R4", "1"), "{n:#?}");
+    let label = p.sheets[1].items.iter().position(|i| matches!(&i.kind, Kind::NetLabel(l) if l.text == "SPI0.SCK")).unwrap();
+    let connector = p.sheets[0].items.iter().position(|i| matches!(&i.kind, Kind::HarnessConnector(_))).unwrap();
+    let h = coppercraft_connect::harness::analyse(&p, true);
+    assert_eq!(h.group_of.get(&(1, label)), h.group_of.get(&(0, connector)), "{h:#?}");
+    assert_eq!(h.signal_of.get(&(1, label)).map(String::as_str), Some("SCK"));
+
+    let dir = temp_dir("dotted_harness_signal");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
+    let reimported = groups(&back.project);
+    let back_nets = coppercraft_connect::netlist(&back.project);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_ne!(back_nets.net_of("R3", "1"), back_nets.net_of("R4", "1"), "{back_nets:#?}");
+    assert_eq!(reimported, groups(&p), "dotted harness signal split on KiCad export: {:?}", files.warnings);
+}
+
 /// Designs whose labels must stay where they are, or stay global, for KiCad to have our nets.
 fn kept_labels() -> Vec<(&'static str, Project)> {
     let two = |a: &dyn Fn(&mut Draw), b: &dyn Fn(&mut Draw)| {
