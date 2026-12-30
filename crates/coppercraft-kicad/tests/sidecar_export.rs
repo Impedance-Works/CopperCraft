@@ -213,7 +213,9 @@ fn re_export_keeps_design_block_table_and_unknown_sidecar_bytes_through_preview(
 
     let preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
     assert_eq!(preview["removed"], json!([]), "the preview would remove a kept table or sidecar: {preview}");
-    let list = |r: &serde_json::Value, name: &str| r["list"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap_or_else(|| panic!("{name} is missing from the export manifest: {r}"));
+    fn list<'a>(r: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+        r["list"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap_or_else(|| panic!("{name} is missing from the export manifest: {r}"))
+    }
     assert_eq!(list(&preview, "design-block-lib-table")["replaces"], json!(true), "{preview}");
     assert_eq!(list(&preview, "Demo.ccset")["replaces"], json!(true), "{preview}");
     assert_eq!(std::fs::read_to_string(&table).unwrap(), table_text, "the preview changed the design block table");
@@ -404,6 +406,7 @@ fn export_refuses_a_linked_sidecar_before_writing_anything() {
     assert!(e.contains("Demo.ccset") && e.contains("link to a file elsewhere") && e.contains("nothing was written"), "{e}");
     assert_eq!(std::fs::read_to_string(&there).unwrap(), held, "the linked sidecar's target changed");
     assert!(out.join("Demo.ccset").is_symlink(), "the linked sidecar was replaced");
+    assert_eq!(std::fs::canonicalize(out.join("Demo.ccset")).unwrap(), std::fs::canonicalize(&there).unwrap(), "the linked sidecar no longer points at its target");
     let names: Vec<String> = std::fs::read_dir(&out).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["Demo.ccset".to_string()], "the export wrote files before refusing the sidecar: {names:?}");
     let _ = std::fs::remove_dir_all(&root);
@@ -438,6 +441,7 @@ fn write_project_refuses_linked_and_unsupported_sidecars_before_writing() {
         assert!(e.contains("Demo.ccset") && e.contains("link to a file elsewhere") && e.contains("nothing was written"), "{e}");
         assert_eq!(std::fs::read_to_string(&there).unwrap(), held, "the linked sidecar's target changed");
         assert!(linked_dir.join("Demo.ccset").is_symlink(), "the linked sidecar was replaced");
+        assert_eq!(std::fs::canonicalize(linked_dir.join("Demo.ccset")).unwrap(), std::fs::canonicalize(&there).unwrap(), "the linked sidecar no longer points at its target");
         let names: Vec<String> = std::fs::read_dir(&linked_dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["Demo.ccset".to_string()], "write_project wrote files before refusing the sidecar: {names:?}");
     }
