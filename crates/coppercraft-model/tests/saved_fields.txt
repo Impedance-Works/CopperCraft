@@ -256,6 +256,7 @@ KeptOut::SmdPad
 KeptOut::ThroughPad
 KeptOut::Track
 KeptOut::Via
+KicadLink.board:Option<Id> skip_serializing_if=Option::is_none
 KicadLink.elsewhere:bool skip_serializing_if=std::ops::Not::not
 KicadLink.files:BTreeMap<String,String>
 KicadLink.path:PathBuf

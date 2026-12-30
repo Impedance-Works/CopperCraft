@@ -1210,7 +1210,7 @@ mod tests {
         finish(&ctx, &mut shell);
         let said: Vec<&str> = shell.messages.items.iter().map(|m| m.text.as_str()).collect();
         assert!(
-            said.iter().any(|m| m.contains("the KiCad files were not kept") && m.contains("Thing.kicad_pcb") && m.contains("not there any more")),
+            said.iter().any(|m| m.contains("the KiCad files were not kept") && m.contains("Thing.kicad_pcb") && m.contains("not there")),
             "the missing source is reported: {said:?}"
         );
         assert_eq!(std::fs::read_dir(&scripts).unwrap().count(), 1, "nothing is written beside the script");

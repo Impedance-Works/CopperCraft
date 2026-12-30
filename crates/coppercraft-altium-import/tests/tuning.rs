@@ -496,9 +496,9 @@ fn imported_paired_pattern_redraws_undoes_reopens_and_writes_back() {
     assert_ne!(new_pair, old_pair);
     let kept = redrawn.items.iter().map(|i| &**i).find(|i| i.id == spare.id).expect("the untouched track stays");
     assert_eq!(kept, &spare);
-    assert_eq!(e.undo().as_deref(), Some("Length Tuning Properties"));
+    assert_eq!(e.undo().as_deref(), Some("Tuning Pattern Properties"));
     assert_eq!(e.project.boards[0], before);
-    assert_eq!(e.redo().as_deref(), Some("Length Tuning Properties"));
+    assert_eq!(e.redo().as_deref(), Some("Tuning Pattern Properties"));
     assert_eq!(e.project.boards[0], redrawn);
     let dir = f.0.parent().unwrap().join("native-redraw");
     std::fs::create_dir_all(&dir).unwrap();

@@ -59,7 +59,7 @@ impl Nets {
         out
     }
 
-    fn named(&mut self, name: &str) -> Option<NetId> {
+    pub fn named(&mut self, name: &str) -> Option<NetId> {
         if name.is_empty() || self.own && name.starts_with("unconnected-(") {
             return None;
         }

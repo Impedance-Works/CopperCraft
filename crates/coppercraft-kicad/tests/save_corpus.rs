@@ -223,6 +223,8 @@ enum When {
     IdTwice,
     /// A part has an opening in the board.
     Opening,
+    /// The project has no custom rules: all its rules are values and checks of the board setup.
+    SetupRules,
 }
 
 const PAD: &str = "A pad is not the same in the KiCad file";
@@ -232,7 +234,7 @@ const PIECE: &str = "A piece of an object was deleted here, and KiCad still has 
 const PART: &str = "A part is not the same in the KiCad file";
 const FITTED: &str = "Whether a part is fitted is not the same in the KiCad file";
 const UNIONS: &str = "The unions are not the same as the groups in the KiCad file";
-const CAUSES: [Cause; 14] = [
+const CAUSES: [Cause; 15] = [
     (&["pad sizes"], &[PAD], &["size", "expansion", "angle"], When::Always, "a pad with a shape of its own in KiCad keeps its size"),
     (&["pads"], &[PAD], &["angle", "shape"], When::Always, "a pad with a shape of its own in KiCad keeps it and its angle"),
     (&["pad sizes", "pads"], &[REGION], &["shape"], When::Always, "KiCad works out the openings of a pad from the pad"),
@@ -247,6 +249,7 @@ const CAUSES: [Cause; 14] = [
     (&["every other object deleted", "the first of each kind deleted"], &[REGION_LEFT, PIECE, "Keepouts do not keep out the same things in the KiCad file"], &[], When::IdTwice, "an id is used twice in the file"),
     (&["part objects moved"], &[PAD, REGION], &["place", "shape"], When::IdTwice, "an id is used twice in the file"),
     (&["pads"], &[PAD], &["angle", "name", "shape"], When::IdTwice, "an id is used twice in the file"),
+    (&["every other rule deleted"], &["The KiCad files have a design rule that is not here"], &[], When::SetupRules, "the board setup has a value for each of its rules always"),
 ];
 
 /// The known cause of a `kind` with what is said of it after `edit`.
@@ -261,7 +264,8 @@ fn when(board: &Path, p: &Project) -> Vec<When> {
     let mut ids = std::collections::HashSet::new();
     let twice = text.split("(uuid \"").skip(1).filter_map(|t| t.split('"').next()).any(|u| !ids.insert(u));
     let opening = p.boards[0].components.iter().flat_map(|c| &c.footprint.items).any(|i| matches!(i.kind, Kind::Region { kind: RegionKind::BoardCutout, .. }));
-    [(When::Always, true), (When::IdTwice, twice), (When::Opening, opening)].into_iter().filter(|w| w.1).map(|w| w.0).collect()
+    let custom = std::fs::read_to_string(board.with_extension("kicad_dru")).is_ok_and(|t| t.contains("(rule "));
+    [(When::Always, true), (When::SetupRules, !custom), (When::IdTwice, twice), (When::Opening, opening)].into_iter().filter(|w| w.1).map(|w| w.0).collect()
 }
 
 /// Make each edit on the board `b`, save it, and look at what the file has then.

@@ -320,8 +320,8 @@ impl Cx<'_> {
             _ => {}
         }
         self.keepout_rules.used.insert(rule.index);
-        let net_name = crate::project::nets::unescaped(&rule.net);
-        let net = self.nets.list.iter().position(|n| n.name == net_name).map(|i| NetId(i as u32));
+        // KiCad 10 names a net only on its copper, so one with none is known by this rule alone.
+        let net = self.nets.named(&rule.net);
         if net.is_none() {
             self.notes.note("a keepout rule names a net that is not on the board, so its keepout covers every net", name);
         }
