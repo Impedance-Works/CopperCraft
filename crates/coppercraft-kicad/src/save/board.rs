@@ -147,16 +147,55 @@ fn zone_teardrop(n: &Node) -> bool {
     n.head() == Some("zone") && n.find("attr").is_some_and(|a| a.find("teardrop").is_some())
 }
 
+/// Keepout restrictions stored in the model. A permission that the file leaves out is `allowed`, as
+/// KiCad and our reader take it. Footprints are not in the model: the writer's default is only a
+/// guess, so the raw file's setting is left alone.
+const KEEPOUT_PERMISSIONS: [&str; 4] = ["tracks", "vias", "pads", "copperpour"];
+
+/// Whether a keepout forbids `kind`: `Some(true)` for `not_allowed`, `Some(false)` for `allowed` or
+/// a field left out, and `None` when a field is malformed or duplicated with different values.
+fn keepout_forbids(keepout: &Node, kind: &str) -> Option<bool> {
+    let mut forbids = None;
+    for p in keepout.find_all(kind) {
+        let Node::List(v) = p else { return None };
+        if v.len() != 2 {
+            return None;
+        }
+        let value = match p.arg(0) {
+            Some("allowed") => false,
+            Some("not_allowed") => true,
+            _ => return None,
+        };
+        if forbids.is_some_and(|f| f != value) {
+            return None;
+        }
+        forbids = Some(value);
+    }
+    Some(forbids.unwrap_or(false))
+}
+
+/// Whether two keepout fields forbid the same kinds. A malformed or conflicting permission cannot
+/// match anything: do not guess whether it allows or forbids.
+fn keepout_permissions_match(model: &Node, raw: &Node) -> bool {
+    KEEPOUT_PERMISSIONS.iter().all(|kind| match (keepout_forbids(model, kind), keepout_forbids(raw, kind)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    })
+}
+
 /// Whether two `keepout` fields match. The footprints flag is not kept in our model, so its raw
 /// value stays as written and is not compared; every copper kind that is kept out still is.
 fn keepout_matches(model: &Node, raw: &Node) -> bool {
     if model.head() != Some("keepout") || raw.head() != Some("keepout") {
         return false;
     }
+    if !keepout_permissions_match(model, raw) {
+        return false;
+    }
     let Node::List(m) = model else { return false };
     for c in m.iter().skip(1) {
         let Some(h) = c.head() else { return false };
-        if h == "footprints" {
+        if h == "footprints" || KEEPOUT_PERMISSIONS.contains(&h) {
             continue;
         }
         let model_children: Vec<&Node> = m.iter().filter(|n| n.head() == Some(h)).collect();
@@ -191,6 +230,10 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
             if zone && (rule_area != zone_keepout(raw) || teardrop != zone_teardrop(raw)) {
                 return false;
             }
+            let keepout = model.head() == Some("keepout") && raw.head() == Some("keepout");
+            if keepout && !keepout_permissions_match(model, raw) {
+                return false;
+            }
             let mut heads: Vec<String> = vec![];
             for h in m.iter().filter_map(|c| c.head()).filter(|h| !NOT_SHAPE.contains(h)) {
                 if !heads.iter().any(|k| k == h) {
@@ -206,6 +249,9 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                     continue;
                 }
                 if zone && (rule_area || teardrop) && matches!(h.as_str(), "min_thickness" | "connect_pads" | "filled_areas_thickness") {
+                    continue;
+                }
+                if keepout && (KEEPOUT_PERMISSIONS.contains(&h.as_str()) || h == "footprints") {
                     continue;
                 }
                 let model_children: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h.as_str())).collect();
@@ -1148,5 +1194,81 @@ mod tests {
         let raw_tear = "(zone (layer \"F.Cu\") (hatch full 0.25) (min_thickness 0.35) (attr (teardrop (type padvia))) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
         assert!(same(teardrop, raw_tear));
         assert!(!same(teardrop, &raw_tear.replace("(attr (teardrop (type padvia)))", "")));
+    }
+
+    /// A keepout's permission left out is the default `allowed`, and a permission that differs still
+    /// tells two zones apart. Unsupported fields, such as footprints, stay as the raw file has them.
+    #[test]
+    fn keepout_permissions_match_defaults_and_keep_differences() {
+        let same = |a: &str, b: &str| shape_matches(&crate::sexpr::parse(a).unwrap(), &crate::sexpr::parse(b).unwrap());
+        for (model, raw) in [
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout (tracks not_allowed)))",
+            ),
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed)))",
+            ),
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout))",
+            ),
+        ] {
+            assert!(same(model, raw), "{model} matches {raw}");
+        }
+        for (model, raw) in [
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed)))",
+            ),
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout))",
+            ),
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed) (vias not_allowed)))",
+            ),
+            (
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed)))",
+                "(zone (layer \"F.Cu\") (keepout (tracks allowed) (pads not_allowed)))",
+            ),
+        ] {
+            assert!(!same(model, raw), "{model} differs from {raw}");
+        }
+        // Footprints and placement are not in the model, so the raw file keeps their setting.
+        assert!(same(
+            "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints not_allowed)))",
+            "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (footprints allowed) (placement (enabled yes))))"
+        ));
+    }
+
+    /// Unknown permission values, missing or extra tokens, and duplicate fields that disagree are
+    /// malformed: do not guess whether they allow or forbid, so they never match a keepout.
+    #[test]
+    fn keepout_malformed_permissions_do_not_match() {
+        let same = |a: &str, b: &str| shape_matches(&crate::sexpr::parse(a).unwrap(), &crate::sexpr::parse(b).unwrap());
+        let allowed = "(zone (layer \"F.Cu\") (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed)))";
+        let forbids = "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed)))";
+        for malformed in [
+            "(zone (layer \"F.Cu\") (keepout (tracks maybe)))",
+            "(zone (layer \"F.Cu\") (keepout (tracks)))",
+            "(zone (layer \"F.Cu\") (keepout (tracks allowed extra)))",
+            "(zone (layer \"F.Cu\") (keepout (tracks allowed) (tracks not_allowed)))",
+            "(zone (layer \"F.Cu\") (keepout (tracks not_allowed) (tracks allowed)))",
+        ] {
+            assert!(!same(allowed, malformed), "{allowed} differs from {malformed}");
+            assert!(!same(forbids, malformed), "{forbids} differs from {malformed}");
+        }
+        assert!(!same(
+            "(zone (layer \"F.Cu\") (keepout (tracks maybe)))",
+            "(zone (layer \"F.Cu\") (keepout (tracks maybe)))"
+        ));
+        // Repeated fields that agree with each other keep their clear meaning.
+        assert!(same(
+            allowed,
+            "(zone (layer \"F.Cu\") (keepout (tracks allowed) (tracks allowed)))"
+        ));
     }
 }
