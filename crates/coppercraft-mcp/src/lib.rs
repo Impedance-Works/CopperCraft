@@ -15,6 +15,7 @@ use solidcraft_mcp_server::{Effect, Info, Server, Tools, image_result, object, s
 use std::path::Path;
 
 pub mod attach;
+mod find;
 /// Headless pictures of boards and sheets (shared with the PDF outputs).
 pub use coppercraft_render as render;
 #[cfg(test)]
@@ -40,11 +41,11 @@ const INSTRUCTIONS: &str = "CopperCraft is a PCB design tool (schematic, board, 
 Start with `skill_reference {\"topic\": \"workflow\"}`: the order of steps and a complete worked board. \
 Before drawing a schematic, board, symbol, footprint or library part read the short guide of that name. Lengths are nanometres or \
 strings with units (\"0.25mm\", \"10mil\"), points are [x, y] with Y up, pins are \"R1.2\". `find_commands {query}` finds \
-commands and their example params and `call_command {id, params}` runs one; unless the server runs with `--core`, each command is \
-also its own tool (`pcb.route` is `pcb_route`). `run_script {steps}` runs many in order. Check your work: the command `pcb.drc` \
+commands by what you want to do and `call_command {id, params}` runs one; `find_commands` with a command's id gives its parameters; \
+if the server runs with `--all`, each command is also its own tool (`pcb.route` is `pcb_route`). `run_script {steps}` runs many in order. Check your work: the command `pcb.drc` \
 returns violations as JSON, `screenshot {doc: \"board:0\"}` or `{doc: \"sheet:0\"}` returns a picture. Save with the command `project.save`.";
 
-/// The tools the server lists in `--core` mode (every command stays reachable through them).
+/// The tools the server lists unless it is asked for all (every command stays reachable through them).
 pub const CORE_TOOLS: &[&str] = &["find_commands", "call_command", "run_script", "screenshot", "skill_reference"];
 
 /// The MCP tool name of a command id.
@@ -72,9 +73,6 @@ pub fn schema_from_example(example: &Value) -> Value {
     json!({"type": "object", "properties": props, "additionalProperties": true})
 }
 
-fn input_schema(c: &Command) -> Value {
-    stated(c.id).map(schema).unwrap_or_else(|| schema_from_example(&(c.example)()))
-}
 
 fn effect(c: &Command) -> Effect {
     use coppercraft_engine::Effect as Of;
@@ -106,6 +104,15 @@ impl CoppercraftTools {
         CoppercraftTools { session, core_only: false, attached: None }
     }
 
+    fn input_schema(&self, c: &Command) -> Value {
+        let mut out = stated(c.id).map(schema).unwrap_or_else(|| schema_from_example(&(c.example)()));
+        // The open window, not the command, takes this one.
+        if self.attached.is_some() && c.drops_unsaved() {
+            out["properties"]["discard_unsaved"] = json!({"type": "boolean", "description": "Lose the window's unsaved changes; only when the user says they can go."});
+        }
+        out
+    }
+
     fn command_for_tool(&self, name: &str) -> Option<&'static Command> {
         self.session.commands().iter().copied().find(|c| tool_name(c.id) == name)
     }
@@ -123,30 +130,37 @@ impl CoppercraftTools {
     }
 
     fn find_commands(&self, a: &Value) -> Value {
-        let query = a["query"].as_str().unwrap_or("").to_ascii_lowercase();
-        let words: Vec<&str> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-        if words.is_empty() {
+        let query = a["query"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        if !query.chars().any(char::is_alphanumeric) {
             return text_result("`query` needs at least one word, e.g. \"route\" or \"power port\"", true);
         }
         let limit = a["limit"].as_u64().map_or(10, |n| n.clamp(1, 50) as usize);
-        let mut ranked: Vec<(u32, &Command)> = self
-            .session
-            .commands()
-            .iter()
-            .map(|c| {
-                let (id, title, help) = (c.id.to_ascii_lowercase(), c.title.to_ascii_lowercase(), c.help.to_ascii_lowercase());
-                let score = words.iter().map(|w| if id.contains(w) { 4 } else if title.contains(w) { 3 } else if help.contains(w) { 1 } else { 0 }).sum();
-                (score, *c)
-            })
-            .filter(|(s, _)| *s > 0)
-            .collect();
-        ranked.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then(a.id.cmp(b.id)));
+        let commands = self.session.commands();
+        // A command's own id (or tool name) asks for everything about that one.
+        let named = commands.iter().copied().find(|c| c.id == query || tool_name(c.id) == query);
+        let (ranked, note) = named.map_or_else(|| find::ranked(commands, &query), |c| (vec![c], None));
         let total = ranked.len();
-        let matches: Vec<Value> =
-            ranked.iter().take(limit).map(|(_, c)| json!({"id": c.id, "title": c.title, "help": c.help, "example": (c.example)(), "params": input_schema(c), "edits": c.edits})).collect();
+        let matches: Vec<Value> = ranked
+            .iter()
+            .take(limit)
+            .map(|c| {
+                let mut m = json!({"id": c.id, "title": c.title, "about": find::about(c.help), "edits": c.edits});
+                if total == 1 {
+                    m["help"] = json!(c.help);
+                    m["example"] = (c.example)();
+                    m["params"] = self.input_schema(c);
+                }
+                m
+            })
+            .collect();
         let mut reply = json!({"matches": matches, "total": total});
+        if let Some(note) = note {
+            reply["note"] = json!(note);
+        }
         if total == 0 {
-            reply["hint"] = json!("no command matched: try a part of an id such as \"route\", \"wire\", \"drc\" or \"gerber\"");
+            reply["hint"] = json!("no command matched: try other words, or a part of an id such as \"route\", \"wire\", \"drc\" or \"gerber\"");
+        } else if total > 1 {
+            reply["hint"] = json!("ask again with one id as the query for its full help and parameters");
         }
         text_result(reply.to_string(), false)
     }
@@ -271,10 +285,10 @@ impl Tools for CoppercraftTools {
 
     fn list(&mut self) -> Vec<Value> {
         let mut tools = vec![
-            tool("find_commands", "Find Commands", "Find CopperCraft commands by words (id, title or help); each match has its id, help and example params to send to call_command.",
+            tool("find_commands", "Find Commands", "Find CopperCraft commands by what you want to do (\"power port\", \"order the board\"): one line for each match. Ask with a command id as the query for its full help, parameters and an example to send to call_command.",
                 object(json!({"query": string("Words to look for, e.g. \"route\", \"power port\", \"gerber\""), "limit": {"type": "integer", "description": "Most matches (default 10)"}}), &["query"]), Effect::ReadOnly),
             tool("call_command", "Call Command", "Run one CopperCraft command by id (\"pcb.route\") with its params object. A failed command changes nothing.",
-                object(json!({"id": string("Command id, e.g. \"sch.place.part\""), "params": {"type": "object", "description": "The command's params (see find_commands for an example)"}}), &["id"]), Effect::Files),
+                object(json!({"id": string("Command id, e.g. \"sch.place.part\""), "params": {"type": "object", "description": "The command's params (find_commands with the id as query lists them)"}}), &["id"]), Effect::Files),
             tool("run_script", "Run Script", "Run several commands in order: steps is an array of {command, params}. Stops at the first failure and names the step; earlier steps stay applied. `checks` in the reply lists each sch.erc, pcb.drc or design.check step that found errors or warnings.",
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
             tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Y up; the reply also lists component positions).",
@@ -283,9 +297,19 @@ impl Tools for CoppercraftTools {
                 object(json!({"topic": string("\"workflow\", \"units\", \"schematic\", \"board\", \"symbol\", \"footprint\" or \"library\"")}), &[]), Effect::ReadOnly),
         ];
         if !self.core_only {
-            tools.extend(self.session.commands().iter().map(|c| tool(&tool_name(c.id), c.title, &describe(c), input_schema(c), effect(c))));
+            tools.extend(self.session.commands().iter().map(|c| tool(&tool_name(c.id), c.title, &describe(c), self.input_schema(c), effect(c))));
         }
         tools
+    }
+
+    /// What a call's arguments are checked against before it runs. A command's own tool is checked by the
+    /// command alone, which refuses an unknown name with the nearest right one and takes other spellings;
+    /// so it also answers when only the core tools are listed.
+    fn definition(&mut self, name: &str) -> Option<Value> {
+        match self.command_for_tool(name) {
+            Some(c) => Some(tool(name, c.title, "", json!({"type": "object", "additionalProperties": true}), effect(c))),
+            None => self.list().into_iter().find(|t| t["name"] == name),
+        }
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Value {

@@ -38,9 +38,9 @@ const HELP: &str = concat!("coppercraft-cli <command>
         exits 1 when anything differs
   merge-driver <base> <ours> <theirs>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
-  mcp [--project <project>] [--core] [--attach [--port <port>]]
-        serve MCP over stdio for agents (--core lists only the five core tools). Without a
-        window by default; --attach drives the open CopperCraft window instead, so you watch
+  mcp [--project <project>] [--all] [--attach [--port <port>]]
+        serve MCP over stdio for agents. It lists five tools, and every command runs through
+        them; --all lists each command as its own tool too. Without a window by default; --attach drives the open CopperCraft window instead, so you watch
         each command land and can undo it there (--port picks the window, default the last one)
   mcp setup [--print] [--remove] [--yes] [--tool <name>]...
         add that server to the AI tools on this computer (Claude Code, Claude Desktop, Codex,
@@ -330,7 +330,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "mcp" if args.get(1).is_some_and(|a| a == "setup") => setup::main(args.split_off(2)),
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);
-            let core = args.iter().any(|a| a == "--core");
+            // The core tools unless every command is asked for. `--core`, the old way to say so, is still taken.
+            let core = !args.iter().any(|a| a == "--all");
             if args.iter().any(|a| a == "--attach") {
                 if project.is_some() {
                     return Err("--attach drives the project open in the window; open it there (File > Open) instead of --project".into());

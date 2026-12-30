@@ -44,7 +44,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("at", Kind::Point, true, "Point [x, y] inside the region to name."),
             p("name", Kind::Text, false, "New region name, such as \"Flex\"; default keep the current name."),
-            p("layer_stack", Kind::Choice(&["Board Layer Stack"]), false, "Layer stack name; default keep the current one."),
+            p("layer_stack", Kind::Text, false, "Layer stack name; default keep the current one."),
         ] }),
         "pcb.board.regions" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

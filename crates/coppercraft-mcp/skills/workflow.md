@@ -15,7 +15,7 @@ Short rules for each kind of document are guides of their own: read `schematic`,
 It shows each change and asks first; `--print` only shows the settings to copy, `--remove` takes them out again, `--tool <name>` picks one.
 
 By hand, for one project in Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj`
-(add `--core` to list only the five core tools: find_commands, call_command, run_script, screenshot, skill_reference. Use it unless the client loads tools on demand, as Claude Code does: every command still runs through `call_command`).
+(it lists five tools: find_commands, call_command, run_script, screenshot, skill_reference, and every command runs through `call_command`; add `--all` to list each command as its own tool too).
 
 To work in the user's open CopperCraft window instead, use `coppercraft-cli mcp --attach` (no `--project`):
 every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the

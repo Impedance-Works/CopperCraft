@@ -8,6 +8,28 @@ const NAMES: &str = include_str!("../../../apps/coppercraft/ui/search_names.txt"
 const SMALL: &[&str] = &["a", "an", "the", "to", "of", "in", "on", "my", "for", "and", "all", "with", "how", "do", "i"];
 const ENDINGS: &[&str] = &["ally", "ing", "es", "s"];
 
+/// Requests for what CopperCraft does not do: the words that make one (all of a set), what to say,
+/// and the nearest commands, best first.
+const NOT_DONE: &[(&[&str], &str, &[&str])] = &[
+    (&["autoroute", "autorouter", "auto route", "auto router", "route automatically", "route everything"],
+        "CopperCraft has no autorouter. pcb.route routes one connection at a time, pad to pad, around or shoving other copper; run it for each unrouted connection that pcb.drc lists.",
+        &["pcb.route", "pcb.fanout", "pcb.drc"]),
+    (&["autoplace", "auto place", "place automatically", "place components automatically", "automatic placement"],
+        "CopperCraft does not work out the best place for each part. pcb.arrange.by_sheet and pcb.arrange.within_rectangle set parts down in groups to start from; move them from there with edit.move.",
+        &["pcb.arrange.by_sheet", "pcb.arrange.within_rectangle", "edit.move"]),
+    (&["order board", "order pcb", "order boards", "order pcbs", "buy board", "buy pcb"],
+        "CopperCraft does not order boards or send anything to a maker. Run design.check, then write the files to upload: export.gerbers, or project.add_template with a fab's export set and outjob.run.",
+        &["design.check", "export.gerbers", "project.add_template", "outjob.run"]),
+    (&["simulate", "simulation", "spice"],
+        "CopperCraft has no circuit simulator. sch.erc checks the schematic's connections, not what the circuit does.",
+        &["sch.erc"]),
+];
+
+fn not_done(query_words: &[&str]) -> Option<(&'static str, &'static [&'static str])> {
+    let asked = |phrase: &&str| words(phrase).all(|w| query_words.contains(&w));
+    NOT_DONE.iter().find(|(phrases, _, _)| phrases.iter().any(asked)).map(|(_, note, near)| (*note, *near))
+}
+
 fn other_names(command: &str) -> &'static str {
     NAMES.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(" = ")).find(|(c, _)| *c == command).map_or("", |(_, words)| words)
 }
@@ -53,8 +75,8 @@ pub(crate) fn about(help: &str) -> &str {
 }
 
 /// The commands `query` finds, best first: more matched query words, then more points, then the
-/// shorter id, then by id.
-pub(crate) fn ranked<'a>(commands: &[&'a Command], query: &str) -> Vec<&'a Command> {
+/// project's own, then the shorter id, then by id. For something CopperCraft does not do, also what to say about it.
+pub(crate) fn ranked<'a>(commands: &[&'a Command], query: &str) -> (Vec<&'a Command>, Option<&'static str>) {
     let lower = query.to_ascii_lowercase();
     let query_words: Vec<&str> = words(&lower).filter(|w| !SMALL.contains(w)).collect();
     let mut scored: Vec<(usize, u32, &'a Command)> = commands
@@ -75,6 +97,13 @@ pub(crate) fn ranked<'a>(commands: &[&'a Command], query: &str) -> Vec<&'a Comma
             (matched > 0).then_some((matched, points, *c))
         })
         .collect();
-    scored.sort_by(|(ma, pa, a), (mb, pb, b)| mb.cmp(ma).then(pb.cmp(pa)).then(a.id.len().cmp(&b.id.len())).then(a.id.cmp(b.id)));
-    scored.into_iter().map(|(_, _, c)| c).collect()
+    // Of two as good, the one for the whole project comes before the one for a part of it.
+    let part = |c: &Command| !c.id.starts_with("project.");
+    scored.sort_by(|(ma, pa, a), (mb, pb, b)| mb.cmp(ma).then(pb.cmp(pa)).then(part(a).cmp(&part(b))).then(a.id.len().cmp(&b.id.len())).then(a.id.cmp(b.id)));
+    let mut found: Vec<&'a Command> = scored.into_iter().map(|(_, _, c)| c).collect();
+    let Some((note, near)) = not_done(&query_words) else { return (found, None) };
+    // The nearest things we do have come first, whatever the words of the query matched.
+    let first: Vec<&'a Command> = near.iter().filter_map(|id| commands.iter().copied().find(|c| c.id == *id)).collect();
+    found.retain(|c| !near.contains(&c.id));
+    (first.into_iter().chain(found).collect(), Some(note))
 }

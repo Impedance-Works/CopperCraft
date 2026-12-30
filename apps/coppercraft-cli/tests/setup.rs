@@ -70,7 +70,7 @@ fn each_tool_gets_the_server_and_gives_it_back() {
     let (ok, said) = home.setup(&["--yes"]);
     assert!(ok && !said.contains("Gemini") && !said.contains("VS Code"), "{said}");
     assert_eq!(home.read("claude.calls"), format!("mcp remove --scope user coppercraft\nmcp add --scope user coppercraft -- {CLI} mcp\n"));
-    assert_eq!(home.read("codex.calls"), format!("mcp remove coppercraft\nmcp add coppercraft -- {CLI} mcp --core\n"));
+    assert_eq!(home.read("codex.calls"), format!("mcp remove coppercraft\nmcp add coppercraft -- {CLI} mcp\n"));
     let cursor = home.read(".cursor/mcp.json");
     assert!(cursor.contains("// my own") && cursor.contains("\"other\": {\"command\": \"x\"}") && cursor.contains(CLI), "{cursor}");
     assert!(home.read(".config/opencode/opencode.jsonc").contains("\"type\": \"local\""));
