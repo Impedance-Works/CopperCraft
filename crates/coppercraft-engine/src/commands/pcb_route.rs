@@ -506,6 +506,14 @@ fn group_goal(groups: &[coppercraft_drc::LengthGroup], pr: &coppercraft_route::P
     Ok(goals.collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0))
 }
 
+/// Whether a net or pair shorter than `target` still needs tuning. A target from the rules moves
+/// with the longest net of its group, which rounding to nanometres can put a nanometre or two above
+/// a net already on it; one within [`coppercraft_route::pattern::NEAR`] of that target is left as
+/// it is. A target given explicitly is always reached.
+fn needs_length(len: Coord, target: Coord, from: TargetFrom) -> bool {
+    len < target && (from != TargetFrom::Rules || target - len > coppercraft_route::pattern::NEAR)
+}
+
 /// A pair's skew as the tuning commands report it.
 fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     let mut out = json!(coppercraft_route::skew(b, pr));
@@ -574,6 +582,10 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             together = Some((pr, target));
         }
         if let Some((pr, (target, from))) = together {
+            let longest = coppercraft_drc::net_length(b, pr.pos).max(coppercraft_drc::net_length(b, pr.neg));
+            if from == TargetFrom::Rules && !needs_length(longest, target, from) {
+                return Ok(json!({"tuned": [], "pair": pair_skew(&s.project.boards[a.board], &pr)}));
+            }
             let t = coppercraft_route::tune_pair_with(b, pr.pos, pr.neg, &opts(target), &form).map_err(Error::Refused)?;
             let done = apply_tuned(s, a.board, &t, &opts(target), &form, (from, size))?;
             return Ok(json!({"tuned": done, "pair": pair_skew(&s.project.boards[a.board], &pr)}));
@@ -595,7 +607,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                             let timed = timed_goal(&groups, &pr, n)?;
                             let goal = timed.unwrap_or(lp.max(ln)).max(group);
                             let from = if timed.is_some() || group > lp.max(ln) { TargetFrom::Rules } else { TargetFrom::Net };
-                            jobs.extend((len(n) < goal).then_some((n, goal, from)));
+                            jobs.extend(needs_length(len(n), goal, from).then_some((n, goal, from)));
                         }
                     }
                 }
@@ -614,7 +626,9 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
                         (None, None) => return Err(Error::Refused(format!("give a `target` length or a net to `match_to` for {n} (or put it under a MatchedLengths rule)"))),
                     },
                 };
-                jobs.push((net, target, from));
+                if from != TargetFrom::Rules || needs_length(len(net), target, from) {
+                    jobs.push((net, target, from));
+                }
             }
             (None, None) => return Err(Error::Refused("give the `net` (with `target` or `match_to`) or the `pair` to tune".into())),
         }

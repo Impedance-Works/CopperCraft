@@ -156,6 +156,10 @@ fn patterns_are_read_and_an_untouched_board_comes_back_byte_for_byte() {
     let (files, report) = render(&p, &f.0).unwrap();
     assert_eq!(files[0].1, std::fs::read(&f.0).unwrap());
     assert_eq!(report.deleted.len(), 0);
+    // The pattern holds on to its tracks; those in another union say so themselves.
+    assert_eq!(b.own_settings, []);
+    let f = board("union", |d| assert!(d.tracks_mut()[0].set_union_index(8)));
+    assert_eq!(read(&f).0.boards[0].own_settings.len(), 1);
 }
 
 /// A track that is not where the record has it, one too many, and one too few.

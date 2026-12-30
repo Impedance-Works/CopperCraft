@@ -204,7 +204,7 @@ const READ_ONLY: &[&str] = &[
     "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users",
     "part_get", "part_item_copy",
     "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_impedance_suggest", "pcb_pour_list", "pcb_stackup_presets", "pcb_stackup_preview", "pcb_table_list",
-    "pcb_tools_net_length_report", "pcb_tuning_list", "project_altium_changes", "project_change_orders", "project_compare_kicad", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
+    "pcb_tools_net_length_report", "pcb_tuning_list", "pcb_tuning_suggest", "project_altium_changes", "project_change_orders", "project_compare_kicad", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",
     "reports_measure_selected_objects", "reports_net_connectivity", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
     "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status", "reports_silkscreen_cut",

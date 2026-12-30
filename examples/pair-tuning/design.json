@@ -1,0 +1,22 @@
+[
+  {"command": "pcb.board.add", "params": {"name": "Pair Tuning"}},
+  {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["3mm", "6.254mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "1", "net": "A_P"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["12.820395mm", "10.179605mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "2", "net": "A_P"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["3mm", "5.746mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "1", "net": "A_N"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["13.179605mm", "9.820395mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "2", "net": "A_N"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["3mm", "15mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "1", "net": "B_P"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["16mm", "15mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "2", "net": "B_P"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["3mm", "15.508mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "1", "net": "B_N"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["16mm", "15.508mm"], "size": ["0.3mm", "0.3mm"], "shape": "round", "name": "2", "net": "B_N"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["3mm", "6.254mm"], ["8.894790mm", "6.254mm"]], "width": "0.254mm", "net": "A_P"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["8.894790mm", "6.254mm"], ["12.820395mm", "10.179605mm"]], "width": "0.254mm", "net": "A_P"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["3mm", "5.746mm"], ["9.105210mm", "5.746mm"]], "width": "0.254mm", "net": "A_N"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["9.105210mm", "5.746mm"], ["13.179605mm", "9.820395mm"]], "width": "0.254mm", "net": "A_N"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["3mm", "15mm"], ["16mm", "15mm"]], "width": "0.254mm", "net": "B_P"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["3mm", "15.508mm"], ["16mm", "15.508mm"]], "width": "0.254mm", "net": "B_N"}},
+  {"command": "pcb.diff_pair.set", "params": {"board": 0, "name": "A", "positive": "A_P", "negative": "A_N"}},
+  {"command": "pcb.diff_pair.set", "params": {"board": 0, "name": "B", "positive": "B_P", "negative": "B_N"}},
+  {"command": "rules.set", "params": {"board": 0, "name": "A skew", "kind": "MatchedLengths", "scope1": "InDifferentialPair('A')", "values": {"TOLERANCE": "0.05mm", "CHECKNETSINDIFFPAIR": "true"}}},
+  {"command": "rules.set", "params": {"board": 0, "name": "Bus", "kind": "MatchedLengths", "scope1": "InNet('A_P') or InNet('A_N') or InNet('B_P') or InNet('B_N')", "values": {"TOLERANCE": "0.1mm", "CHECKNETSINDIFFPAIR": "false"}}}
+]

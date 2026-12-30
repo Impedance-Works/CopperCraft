@@ -441,7 +441,8 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
 /// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`].
 pub(crate) const BOARD_REV: u32 = crate::TUNING_REV;
-/// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file.
+/// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
+/// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
 /// The [`BOARD_REV`] from which a polygon has its smallest island, and one on no net its dead copper
 /// removed.

@@ -371,6 +371,9 @@ impl Shell {
         }
         self.st.selected_entry = None;
         self.st.part_text = None;
+        if self.tune_suggest_dismiss() {
+            return;
+        }
         use super::board_edit::Edit;
         self.opts.resume();
         if self.opts.carry != 0 {
