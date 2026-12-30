@@ -115,6 +115,30 @@ fn an_interactive_track_still_tunes_to_an_explicit_target() {
 }
 
 #[test]
+fn a_rule_derived_target_within_rounding_is_unchanged_but_a_typed_one_tunes() {
+    let mut f = group();
+    let long = f.s.project.boards[0].net("LONG").unwrap();
+    let before = f.s.project.boards[0].clone();
+    let report = f.s.run("pcb.route.tune_length", json!({"board": 0, "item": f.pos_track, "target": TARGET, "target_from": "rules"})).unwrap();
+    assert_eq!(report["tuned"].as_array().unwrap().len(), 0, "{report}");
+    assert_eq!(&*f.s.project.boards[0], &*before);
+    assert_eq!(coppercraft_drc::net_length(&f.s.project.boards[0], long), TARGET);
+
+    let mut f = group();
+    let report = f.s.run("pcb.route.tune_length", json!({"board": 0, "item": f.pos_track, "target": TARGET, "amplitude": "0.6mm", "target_from": "manual"})).unwrap();
+    let tuned = &report["tuned"][0];
+    assert_eq!(tuned["net"], json!("D+"));
+    assert!(tuned["bumps"].as_u64().unwrap() > 0, "{report}");
+    let id = coppercraft_model::Id(tuned["patterns"][0].as_u64().unwrap());
+    let b = &f.s.project.boards[0];
+    let pattern = b.tuning(id).unwrap();
+    assert_eq!(pattern.settings.target, Some(TARGET));
+    assert_eq!(pattern.settings.target_from, coppercraft_model::tuning::TargetFrom::Manual);
+    let len = coppercraft_drc::net_length(b, f.pos);
+    assert!(len > TARGET - 1 && (len - TARGET).abs() <= 1000, "{len} for {TARGET}");
+}
+
+#[test]
 fn several_paths_on_a_net_reach_an_explicit_target_after_gain_rounding() {
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Two paths rounding"})).unwrap();
@@ -140,4 +164,77 @@ fn several_paths_on_a_net_reach_an_explicit_target_after_gain_rounding() {
     let len = coppercraft_drc::net_length(board, net);
     assert!(len >= target && len - target <= 1000, "{len} for {target}");
     assert_eq!(tuned["short"], json!(0), "{report}");
+}
+
+#[test]
+fn a_rule_target_already_met_or_overshot_is_a_clean_no_op() {
+    let mut f = group();
+    let overshot = TARGET - 5_000_000;
+    f.s.reset_history();
+    let edits = f.s.edits;
+    let before = f.s.project.boards[0].clone();
+    let asks = [
+        json!({"board": 0, "net": "D+", "target": TARGET, "target_from": "rules"}),
+        json!({"board": 0, "item": f.pos_track, "target": TARGET, "target_from": "rules"}),
+        json!({"board": 0, "item": f.pos_track, "pair": "D", "target": TARGET, "target_from": "rules"}),
+        json!({"board": 0, "net": "D+", "target": overshot, "target_from": "rules"}),
+        json!({"board": 0, "item": f.pos_track, "target": overshot, "target_from": "rules"}),
+        json!({"board": 0, "pair": "D", "target": overshot, "target_from": "rules"}),
+        json!({"board": 0, "item": f.pos_track, "pair": "D", "target": overshot, "target_from": "rules"}),
+    ];
+    for ask in asks {
+        let report = f.s.run("pcb.route.tune_length", ask.clone()).unwrap_or_else(|e| panic!("{ask}: {e}"));
+        assert_eq!(report["tuned"].as_array().unwrap().len(), 0, "{ask}: {report}");
+        assert_eq!(&*f.s.project.boards[0], &before, "{ask}");
+        assert!(!f.s.dirty, "{ask} dirtied the board");
+        assert_eq!(f.s.edits, edits, "{ask} added history");
+        assert!(f.s.history().0.is_empty(), "{ask} kept history: {:?}", f.s.history().0);
+    }
+}
+
+#[test]
+fn negative_targets_are_refused_without_touching_the_board_or_history() {
+    let mut f = group();
+    f.s.reset_history();
+    let edits = f.s.edits;
+    let before = f.s.project.boards[0].clone();
+    for ask in [
+        json!({"board": 0, "net": "D+", "target": -1}),
+        json!({"board": 0, "item": f.pos_track, "target": "-1mm"}),
+        json!({"board": 0, "pair": "D", "target": -1}),
+        json!({"board": 0, "item": f.pos_track, "pair": "D", "target": -1}),
+        json!({"board": 0, "item": f.pos_track, "target": -1, "target_from": "rules"}),
+    ] {
+        let e = f.s.run("pcb.route.tune_length", ask.clone()).unwrap_err().to_string();
+        assert!(e.contains("negative"), "{ask}: {e}");
+        assert_eq!(&*f.s.project.boards[0], &before, "{ask}");
+        assert!(!f.s.dirty, "{ask}");
+        assert_eq!(f.s.edits, edits, "{ask}");
+        assert!(f.s.history().0.is_empty(), "{ask}");
+    }
+}
+
+#[test]
+fn contradictory_target_from_arguments_are_refused() {
+    let mut f = group();
+    let before = f.s.project.boards[0].clone();
+    let base = json!({"board": 0, "item": f.pos_track});
+    let cases = [
+        (json!({"target": TARGET, "match_to": "LONG"}), "not both"),
+        (json!({"target_from": "manual"}), "needs a `target`"),
+        (json!({"target_from": "manual", "match_to": "LONG"}), "needs a `target`"),
+        (json!({"target_from": "net"}), "needs a net in `match_to`"),
+        (json!({"target_from": "net", "target": TARGET}), "needs a net in `match_to`"),
+        (json!({"target_from": "rules", "match_to": "LONG"}), "not `match_to`"),
+        (json!({"pair": "D", "match_to": "LONG", "target_from": "net"}), "cannot be given together"),
+    ];
+    for (extra, want) in cases {
+        let mut ask = base.clone();
+        for (k, v) in extra.as_object().unwrap() {
+            ask[k] = v.clone();
+        }
+        let e = f.s.run("pcb.route.tune_length", ask).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+        assert_eq!(&*f.s.project.boards[0], &*before);
+    }
 }
