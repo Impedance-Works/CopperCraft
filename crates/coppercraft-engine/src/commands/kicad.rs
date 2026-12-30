@@ -95,7 +95,7 @@ pub(super) fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
 /// Put what the settings file beside `source` holds into the design, and say what it could not.
 fn kept_settings(imp: &mut coppercraft_kicad::project::Imported, source: &Path, link: &mut coppercraft_model::KicadLink) {
     let path = coppercraft_kicad::save::settings_of(source);
-    link.settings = super::save_kicad::settings_print(&path);
+    link.settings = super::save_kicad::settings_print(&path).unwrap_or_default();
     let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
     match coppercraft_kicad::save::Extra::read(&path) {
         Ok(extra) => {

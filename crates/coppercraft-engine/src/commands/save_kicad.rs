@@ -14,8 +14,12 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The fingerprint of the settings file at `path`, when there is one.
-pub(super) fn settings_print(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| fingerprint(&b))
+pub(super) fn settings_print(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(fingerprint(&bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The KiCad project file to write into: the one given, else the one the link names.
@@ -41,7 +45,9 @@ fn target(s: &Session, link: &KicadLink, given: Option<PathBuf>) -> Result<PathB
 fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<Vec<u8>>, Vec<String>, Vec<String>)> {
     let path = settings_of(source);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let now = settings_print(&path);
+    let now = settings_print(&path).map_err(|e| Error::Refused(format!(
+        "nothing was written: the KiCad settings file {name} could not be read ({e}); check that it is a readable file and not a folder, or import the project again (project.import_kicad) and save"
+    )))?;
     if now != link.settings {
         let what = match (&link.settings, &now) {
             (Some(_), None) => "was deleted",

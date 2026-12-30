@@ -212,7 +212,7 @@ fn the_settings_file_keeps_what_it_does_not_know_and_stops_when_changed() {
     s2.run("pcb.impedance.profile", json!({"name": "90R", "target": 90})).unwrap();
     let held = files(&from);
     let e = save_kicad(&mut s2).unwrap_err().to_string();
-    assert!(e.contains("small.ccset") && e.contains("nothing was written"), "{e}");
+    assert!(e.contains("small.ccset") && e.contains("nothing was written") && e.contains("was changed") && e.contains("import the project again"), "{e}");
     assert_eq!(files(&from), held);
 
     rewrite(&set, "small.kicad_pcb", "gone.kicad_pcb");
@@ -220,6 +220,89 @@ fn the_settings_file_keeps_what_it_does_not_know_and_stops_when_changed() {
     assert!(s.project.boards[0].impedance.is_empty());
     let warned = r["warnings"].to_string();
     assert!(warned.contains("matches nothing"), "{r}");
+}
+
+#[test]
+fn unreadable_sidecars_are_refused_clearly_and_write_nothing() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::remove_file(&set).unwrap();
+    std::fs::create_dir(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("could not be read") && e.contains("import the project again"), "{e}");
+    assert!(!e.contains("was deleted"), "an unreadable sidecar was mistaken for a deleted one: {e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::create_dir(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("could not be read") && e.contains("import the project again"), "{e}");
+    assert!(!e.contains("was added"), "an unreadable sidecar was mistaken for a newly added one: {e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+}
+
+#[test]
+fn deleted_and_newly_added_sidecars_are_refused_differently() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::remove_file(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was deleted") && e.contains("import the project again"), "{e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was added") && e.contains("import the project again"), "{e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+}
+
+#[test]
+fn unreadable_settings_after_a_successful_save_keep_backups_and_dirty_until_restored() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let (mut s, _) = import(&from, &store);
+    s.run("pcb.impedance.profile", json!({"name": "50R", "target": 50})).unwrap();
+    edit(&mut s);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb", "small.ccset"]), "{r}");
+    let set_bytes = std::fs::read(&set).unwrap();
+    let backups = store.join(KICAD_BACKUPS);
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1, "the first save should leave one backup");
+
+    edit(&mut s);
+    assert!(s.dirty);
+    std::fs::remove_file(&set).unwrap();
+    std::fs::create_dir(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("could not be read") && e.contains("import the project again"), "{e}");
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1, "a refused save made another backup");
+    assert_eq!(files(&from), before, "a refused save changed files");
+    assert!(s.dirty, "a refused save cleared unsaved changes");
+
+    std::fs::remove_dir(&set).unwrap();
+    std::fs::write(&set, set_bytes).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2, "the retry should make its own backup");
+    assert!(!s.dirty, "the retried save did not clear unsaved changes");
 }
 
 #[test]
