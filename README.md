@@ -43,6 +43,8 @@ Only download it from this page. The [release](../../releases/latest) has checks
 
 </details>
 
+Installed copies check for updates. We count those checks to know how many copies are in use each day, by system and version. Only the totals are kept. Your address is never stored, and the scrambled mark that stops a copy counting twice in a day is deleted when the day ends.
+
 > [!NOTE]
 > **CopperCraft is an open alpha, so expect bugs.** Work on a copy of your project, and check the fab files before you order a board.
 > To hear about new versions: **Watch > Custom > Releases**.
