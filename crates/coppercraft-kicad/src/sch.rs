@@ -200,7 +200,7 @@ pub fn plan<'a>(project: &'a Project, name: &str) -> Plan<'a> {
             SheetOut { file, uses: vec![], entry_names: HashSet::new() }
         })
         .collect();
-    let synth_children = if root_sheet.is_none() { tops.clone() } else { vec![] };
+    let synth_children = if root_sheet.is_none() { tops } else { vec![] };
     // Walk the tree from the root: each compiled sheet is one instance of its drawn sheet.
     let root_path = format!("/{root_uuid}");
     let mut stack: Vec<(usize, String)> = match root_sheet {
