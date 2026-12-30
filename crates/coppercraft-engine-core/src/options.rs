@@ -6,6 +6,7 @@
 use serde::Deserializer;
 use serde::de::{DeserializeOwned, Visitor};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -252,8 +253,22 @@ fn fields<T: DeserializeOwned>() -> Vec<&'static str> {
     out
 }
 
+thread_local! {
+    /// The fields of the types read since [`fields_read`] began, while it runs.
+    static READ: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, and say which options the params types it read have. For tests that hold a written
+/// list of a command's parameters to the command.
+pub fn fields_read<R>(f: impl FnOnce() -> R) -> (R, Vec<&'static str>) {
+    READ.set(Some(vec![]));
+    let out = f();
+    (out, READ.take().unwrap_or_default())
+}
+
 /// The options in `v` that `T` does not read. `v` must be one that `T` accepts.
 pub fn unknown<T: DeserializeOwned>(v: &Value) -> Vec<Unknown> {
+    READ.with_borrow_mut(|r| if let Some(r) = r { r.extend(fields::<T>()) });
     if v.as_object().is_none_or(|o| o.is_empty()) { return vec![] }
     let mut p = Probe { root: v, fields: fields::<T>(), seen: Default::default(), found: vec![] };
     p.walk::<T>(v, &mut vec![]);

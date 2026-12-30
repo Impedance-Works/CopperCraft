@@ -25,7 +25,6 @@ fn axis(d: Option<&str>) -> crate::Result<f64> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Many {
     #[serde(default)]
     board: usize,
@@ -63,7 +62,6 @@ cmd!(PCB_PLACE_COORDINATE, "pcb.place.coordinate", "Coordinate", "Mark a point w
     example: json!({"board": 0, "at": ["12mm", "5mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, at: P, origin: Option<P> }
         let (a, look): (A, _) = split("pcb.place.coordinate", v)?;
         let d = Dimension::new(DimKind::Coordinate, mech1(), vec![a.at.pt(), a.origin.as_ref().map_or(pt(0, 0), |o| o.pt())]);

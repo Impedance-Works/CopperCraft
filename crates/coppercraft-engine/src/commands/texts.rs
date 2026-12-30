@@ -121,7 +121,6 @@ cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `it
     example: json!({"items": [{"in": "part", "board": 0, "id": 12, "item": 3}, {"in": "board", "board": 0, "id": 40}], "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { items: Option<Vec<Sel>>, height: Option<Len>, stroke: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, x: Option<Len>, y: Option<Len>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, autoposition: Option<bool> }
         let a: A = params("pcb.text.set", v)?;
         if let Some((name, _)) = [("height", a.height), ("stroke", a.stroke)].iter().find(|x| x.1.is_some_and(|l| l.0 <= 0)) {

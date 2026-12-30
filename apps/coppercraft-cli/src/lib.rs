@@ -192,7 +192,17 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "commands" => {
             let s = coppercraft_engine::session();
             if json_out {
-                let all: Vec<Value> = s.commands().iter().map(|c| json!({"id": c.id, "title": c.title, "help": c.help, "edits": c.edits, "example": (c.example)()})).collect();
+                let all: Vec<Value> = s
+                    .commands()
+                    .iter()
+                    .map(|c| {
+                        let mut o = json!({"id": c.id, "title": c.title, "help": c.help, "edits": c.edits, "example": (c.example)()});
+                        if let Some(p) = coppercraft_engine::params::stated(c.id) {
+                            o["params"] = coppercraft_engine::params::schema(p);
+                        }
+                        o
+                    })
+                    .collect();
                 println!("{}", serde_json::to_string_pretty(&all).unwrap());
             } else {
                 for c in s.commands() {

@@ -96,7 +96,6 @@ cmd!(SCH_ERC_SET_OPTIONS, "sch.erc.set_options", "Set ERC Options", "Change seve
     example: json!({"levels": {"single_pin_net": "Warning", "off_grid": "No Report"}, "matrix": [{"a": "Input Pin", "b": "Unconnected", "level": "Error"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] levels: BTreeMap<String, String>, #[serde(default)] matrix: Vec<Cell> }
         let a: A = params("sch.erc.set_options", v)?;
         if a.levels.is_empty() && a.matrix.is_empty() {
