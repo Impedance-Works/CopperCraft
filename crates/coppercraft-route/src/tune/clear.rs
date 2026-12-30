@@ -51,8 +51,6 @@ pub(super) struct Was {
     /// Bumps may touch the copper of their own net that the old copper touched. That can be a
     /// short cut, so the length has to be checked after.
     pub meets: bool,
-    /// A trombone's legs may touch same-net copper at the joint they start or end on.
-    pub trombone: bool,
     /// What the rules say about the track, once looked up.
     pub info: OnceCell<Info>,
     pub gaps: Gaps,
@@ -104,27 +102,15 @@ fn keeps(board: &Board, ix: &Index, (s, net, skip): (&Seg, NetId, Option<usize>)
 
 /// Whether the copper `was` came as close to obstacle `k` as the line `at` does, no further from
 /// `at` than a track width. Copper of another net it touched excuses nothing. Its straight part
-/// does not excuse touching copper of its own net, but right at its ends, at a trombone's joint
-/// or when it [`Was::meets`].
+/// does not excuse touching copper of its own net, but right at its ends or when it [`Was::meets`].
 fn no_worse(ix: &Index, s: &Seg, net: NetId, at: (Point, Point), k: Key, was: &Was) -> bool {
     let Key::Ob(k) = k else { return false };
     let o = &ix.obs[k];
     let new = Shape::capsule(at.0, at.1, s.width);
-    let (d, hit) = distance(&new, &o.shape);
+    let d = distance(&new, &o.shape).0;
     // Near a bend a bump may meet the next piece where the two meet anyway.
     let at_end = was.meets || [s.a, s.b].iter().any(|e| at.0.distance(*e).max(at.1.distance(*e)) <= s.width as f64);
-    // A trombone leg that starts or ends at a joint, and the arc rounding it onto straight track
-    // there, may meet the same-net copper the old track met at that joint. The contact itself must
-    // stay at the joint, and an arc's chord must be local, so a long chord passing near it cannot
-    // touch the same-net copper further along.
-    let end = |e: Point| Shape::capsule(e, e, s.width);
-    let at_joint = was.trombone && o.net == Some(net) && [s.a, s.b].iter().any(|e| {
-        distance(&end(*e), &o.shape).0 <= ROUNDING as f64
-            && distance(&end(*e), &new).0 <= ROUNDING as f64
-            && hit.distance(*e) <= s.width as f64
-            && (at.0.distance(*e).min(at.1.distance(*e)) <= ROUNDING as f64 || at.0.distance(*e).max(at.1.distance(*e)) <= 2.0 * s.width as f64)
-    });
-    let had: Vec<(Shape, f64)> = was.lines.iter().filter(|(a, b)| o.net != Some(net) || d > 0.0 || at_end || at_joint || off_line(s, *a) || off_line(s, *b)).map(|&(a, b)| Shape::capsule(a, b, s.width)).map(|old| { let d = distance(&old, &o.shape).0; (old, d) }).collect();
+    let had: Vec<(Shape, f64)> = was.lines.iter().filter(|(a, b)| o.net != Some(net) || d > 0.0 || at_end || off_line(s, *a) || off_line(s, *b)).map(|&(a, b)| Shape::capsule(a, b, s.width)).map(|old| { let d = distance(&old, &o.shape).0; (old, d) }).collect();
     let touches = |d: f64| d <= 0.0 && o.net != Some(net);
     !touches(d) && !had.iter().any(|h| touches(h.1)) && had.iter().any(|(old, h)| *h <= d + ROUNDING as f64 && distance(old, &new).0 < s.width as f64)
 }

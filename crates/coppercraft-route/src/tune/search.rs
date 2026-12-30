@@ -254,9 +254,26 @@ impl Plan<'_> {
         if way.grow || best.as_ref().is_some_and(|d| d.full) {
             return best;
         }
+        // A trombone fills the span, so centring it alone leaves both legs at the
+        // joints. Leave straight leads when a pad or the next bend blocks a leg.
+        if row.p.style == Style::Trombone {
+            let room = (zone.1 - zone.0 - row.p.u) / 2.0 - row.p.inset(way.bend, row.p.amp);
+            for lead in [row.p.u, 2.0 * row.p.u, room] {
+                if lead <= 0.0 || lead > room {
+                    continue;
+                }
+                let inner = (zone.0 + lead, zone.1 - lead);
+                let got = Row::new(self, way, need, inner, true).search(all, over(&best));
+                best = better(best, got);
+                if best.as_ref().is_some_and(|d| d.full) {
+                    break;
+                }
+            }
+            return best;
+        }
         let floor = over(&best);
         best = better(best, Row::new(self, way, need, zone, true).search(all, floor));
-        if best.as_ref().is_some_and(|d| d.full) || row.p.style == Style::Trombone {
+        if best.as_ref().is_some_and(|d| d.full) {
             return best;
         }
         let inset = row.p.inset(way.bend, row.p.amp);
