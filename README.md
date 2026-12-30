@@ -43,7 +43,7 @@ Only download it from this page. The [release](../../releases/latest) has checks
 
 </details>
 
-Installed copies check for updates. We count those checks to know how many copies are in use each day, by system and version. Only the totals are kept. Your address is never stored, and the scrambled mark that stops a copy counting twice in a day is deleted when the day ends.
+Installed copies check for updates. We count those checks to know how many copies are in use each day, and keep the daily totals by system and version. Your address is not stored. So that a copy counts once, a code made from your address with a secret key is held until the day ends, then deleted. Our host can restore deleted data for up to 30 days; without the key, the code does not lead back to an address.
 
 > [!NOTE]
 > **CopperCraft is an open alpha, so expect bugs.** Work on a copy of your project, and check the fab files before you order a board.
