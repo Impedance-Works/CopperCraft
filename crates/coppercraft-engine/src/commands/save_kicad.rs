@@ -2,7 +2,7 @@
 //! Save and the autosave write CopperCraft's files and nothing else.
 
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_kicad::save::{Extra, Saved, grouped, native_rules, save_over_with_sidecar, settings_of};
+use coppercraft_kicad::save::{Extra, Saved, Taken, grouped, native_rules, save_over_with_sidecar, settings_of};
 use coppercraft_model::KicadLink;
 use coppercraft_model::altium_link::{KICAD_BACKUPS, fingerprint};
 use coppercraft_model::pcb::Board;
@@ -102,7 +102,7 @@ fn imported_board(s: &Session, link: &KicadLink, source: &Path) -> Result<Option
 /// What goes into the settings file beside `source`, the lines that say what was kept, and the
 /// warnings for rules that failed, were invalid, or conflict. `imported` is the board from the
 /// KiCad files, when it is still here; settings of other boards are not merged into the original.
-fn settings(link: &KicadLink, source: &Path, imported: Option<&Board>) -> Result<(String, Option<Vec<u8>>, Vec<String>, Vec<String>)> {
+fn settings(link: &KicadLink, source: &Path, imported: Option<&Board>) -> Result<(String, Option<Vec<u8>>, Taken)> {
     let path = settings_of(source);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let now = settings_print(&path).map_err(|e| Error::Refused(format!(
@@ -119,18 +119,18 @@ fn settings(link: &KicadLink, source: &Path, imported: Option<&Board>) -> Result
     let mut extra = Extra::read(&path).map_err(Error::Refused)?;
     let mut warnings = extra.warnings.clone();
     let board = board_file(source);
-    let (held, more) = if let Some(b) = imported {
-        let taken = extra.take_for_save(b, &board, || {
+    let mut taken = if let Some(b) = imported {
+        extra.take_for_save(b, &board, || {
             native_rules(source)
                 .map(|rules| rules.into_iter().next().unwrap_or_default())
                 .map_err(|e| format!("nothing was written: the KiCad files could not be read to keep unused settings in {name} ({e}); import the project again (project.import_kicad) and save"))
-        }).map_err(Error::Refused)?;
-        (taken.held, taken.warnings)
+        }).map_err(Error::Refused)?
     } else {
-        (Vec::new(), Vec::new())
+        Taken::default()
     };
-    warnings.extend(more);
-    Ok((name, extra.bytes(), held, warnings))
+    warnings.append(&mut taken.warnings);
+    taken.warnings = warnings;
+    Ok((name, extra.bytes(), taken))
 }
 
 fn answer(saved: Saved, backup: &Path, written: &[PathBuf], removed: &[PathBuf], held: Vec<String>) -> Value {
@@ -165,14 +165,16 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
         return Err(Error::Refused(format!("nothing was written: the board imported from {} is board {at} here, not board 0 ({first}), so the save would pair the wrong board with the KiCad original; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)", source.display())));
     }
     let board = imported.and_then(|at| s.project.boards.get(at).map(|b| &**b));
-    let (name, text, held, setting_warnings) = settings(&link, &source, board)?;
+    let (name, text, taken) = settings(&link, &source, board)?;
     let print = text.as_deref().map(fingerprint);
-    let over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text)], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
+    let mut over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text)], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
     let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
+    // What the settings file beside the KiCad files holds is saved.
+    over.saved.unwritten.retain(|u| !taken.objects.contains(&u.object));
     let unwritten = !over.saved.unwritten.is_empty();
-    let mut out = answer(over.saved, &over.backup, &over.files, &over.removed, held);
+    let mut out = answer(over.saved, &over.backup, &over.files, &over.removed, taken.held);
     let mut now = if moved { link.moved_to(&source) } else { link.clone() };
-    let mut warnings = setting_warnings;
+    let mut warnings = taken.warnings;
     let mut read_back = true;
     if !over.files.is_empty() || !over.removed.is_empty() {
         now.settings = print;
@@ -202,7 +204,7 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(PROJECT_SAVE_KICAD, "project.save_kicad", "Save to KiCad Files", "Write the design back into the KiCad 10 project it was imported from (project.import_kicad), over those files; Save (project.save) never does this. Only the files that change are written, all of them or none, and what was not edited keeps its text. The files as they were are copied first to a folder outside the project, named in `backup`. Refused, with nothing written, when the KiCad files or the `.ccset` file beside them changed since they were read, when the board imported from them is no longer in the project (so a replacement board cannot overwrite the original), or when a net would change. Boards added beside the imported one, with their settings, are listed in `unwritten` and leave the project with unsaved changes. `written` lists the files written, `removed` the files taken away (such as a `.ccset` file left with nothing to hold), `unwritten` what of the design KiCad's files do not say, `unwritten_by_kind` those grouped by kind with the most frequent first, `taken_out` what was deleted here and so from the board, and `settings` what was kept in the `.ccset` file because KiCad has no place for it. A project opened from its .ccprj is saved too, so that it knows what the KiCad files now hold. `source` is the .kicad_pro, needed when the design's project does not say where that is (it is not in the project's folder).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_KICAD, "project.save_kicad", "Save to KiCad Files", "Write the design back into the KiCad 10 project it was imported from (project.import_kicad), over those files; Save (project.save) never does this. Only the files that change are written, all of them or none, and what was not edited keeps its text. The files as they were are copied first to a folder outside the project, named in `backup`. Refused, with nothing written, when the KiCad files or the `.ccset` file beside them changed since they were read, when the board imported from them is no longer in the project (so a replacement board cannot overwrite the original), or when a net would change. Boards added beside the imported one, with their settings, are listed in `unwritten` and leave the project with unsaved changes. `written` lists the files written, `removed` the files taken away (such as a `.ccset` file left with nothing to hold), `unwritten` what of the design is in none of these files, `unwritten_by_kind` those grouped by kind with the most frequent first, `taken_out` what was deleted here and so from the board, and `settings` what was kept in the `.ccset` file because KiCad has no place for it. A project opened from its .ccprj is saved too, so that it knows what the KiCad files now hold. `source` is the .kicad_pro, needed when the design's project does not say where that is (it is not in the project's folder).", edits: false, effect: Files,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]

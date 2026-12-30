@@ -37,6 +37,8 @@ pub fn native_rules(source: &Path) -> Result<Vec<Vec<Rule>>, String> {
 pub struct Taken {
     /// One line for each setting taken or kept in the sidecar.
     pub held: Vec<String>,
+    /// The same settings by the names [`super::Unwritten::object`] has for them.
+    pub objects: Vec<String>,
     /// One warning for each rule that failed, was invalid, or conflicts, once each.
     pub warnings: Vec<String>,
 }
@@ -276,6 +278,7 @@ impl Extra {
             return Taken::default();
         }
         let mut held = vec![];
+        let mut objects = vec![];
         let mut warnings = vec![];
         if board.impedance.is_empty() {
             let key = (file.to_string(), ON_BOARD.to_string(), IMPEDANCE.to_string());
@@ -287,6 +290,7 @@ impl Extra {
             self.set(ON_BOARD, file, IMPEDANCE, value);
             let names: Vec<&str> = board.impedance.iter().map(|p| p.name.as_str()).collect();
             held.push(format!("{file}: impedance profiles {}", names.join(", ")));
+            objects.push(format!("{ON_BOARD} {IMPEDANCE}"));
         }
         let rules = unsupported(board);
         let key = (file.to_string(), ON_BOARD.to_string(), RULES.to_string());
@@ -420,6 +424,7 @@ impl Extra {
                 }
                 let name = rule_name(rule);
                 held.push(format!("{file}: rule {name} ({}) is kept in the .ccset file, as KiCad cannot express it", rule.kind()));
+                objects.push(format!("rule {name}"));
             }
             for (_, stored_rule) in &conflicts {
                 let name = rule_name(stored_rule);
@@ -440,7 +445,7 @@ impl Extra {
                 origins.insert((file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule), origin);
             }
         }
-        Taken { held, warnings }
+        Taken { held, objects, warnings }
     }
 
     /// Put the settings back into `board`, which was read from `file`. Returns one line for each
