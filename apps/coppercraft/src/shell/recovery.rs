@@ -397,7 +397,8 @@ impl Shell {
         if !super::native_menu::close_swallowed() {
             self.hold_close(ctx);
         }
-        if self.job_writing() || self.pn.fp_save.is_some() {
+        // The Save and Convert windows ask on: this question comes back if they are cancelled.
+        if self.job_writing() || self.pn.fp_save.is_some() || self.ask_save.open || self.convert.window.is_some() {
             return;
         }
         let choice = if let Some(tabs) = self.closing_tabs() {

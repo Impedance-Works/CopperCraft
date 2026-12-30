@@ -156,6 +156,7 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let Some(link) = s.project.kicad.clone() else {
         return Err(Error::Refused("this design was not imported from KiCad, so it has no KiCad files to save into; export.kicad writes new ones".into()));
     };
+    s.told = None;
     let moved = given.is_some();
     let source = target(s, &link, given)?;
     let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the KiCad files in".into()))?.join(KICAD_BACKUPS);
@@ -184,6 +185,7 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
                 (now.files, now.written) = (imp.read, true);
                 let steps = s.undo.iter_mut().chain(&mut s.redo).map(|step| &mut step.1);
                 steps.chain([&mut s.project]).for_each(|p| new.tell(p));
+                s.told = Some(std::sync::Arc::new(move |p| new.tell(p)));
             }
             Err(e) => {
                 read_back = false;

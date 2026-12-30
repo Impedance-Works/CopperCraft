@@ -97,6 +97,8 @@ impl Shell {
                     let same = (here.project_replacement(), &here.path) == (seen.replacement, &seen.path);
                     if same && ["project.save", "project.save_as"].contains(&command.id) {
                         here.take_save(session);
+                    } else if same && command.id == "project.save_kicad" && result.is_ok() {
+                        here.take_kicad_save(session);
                     } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
                         && now.files == found.files && *now != found

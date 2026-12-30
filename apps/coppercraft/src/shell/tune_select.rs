@@ -24,6 +24,14 @@ impl Shell {
     pub(super) fn tune_select_props(&mut self, ui: &mut egui::Ui) -> bool {
         let now = self.tune_one().map(|(board, _, t)| (board, t.id.0, t.settings.clone()));
         let picked = self.tune.picked.take();
+        // A change still in its box or slider is kept when something else is picked.
+        if let Some(p) = &picked
+            && now.as_ref().is_none_or(|n| (n.0, n.1) != (p.edit.board, p.edit.id))
+            && p.edit.settings != p.was
+            && self.session.project.boards.get(p.edit.board).and_then(|b| b.tuning(Id(p.edit.id))).is_some_and(|t| t.settings == p.was)
+        {
+            self.tune_keep_edit(&p.edit);
+        }
         let Some((board, id, was)) = now else { return false };
         let kept = picked.filter(|p| (p.edit.board, p.edit.id) == (board, id) && p.was == was);
         let mut edit = kept.map_or_else(|| Edit::new(board, id, was.clone()), |p| p.edit);
@@ -87,6 +95,20 @@ mod tests {
         properties_frame(&ctx, &mut s, vec![]);
         assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.size, TuningSize::Manual, "it stays selected: {:?}", s.messages.last());
         assert_eq!(s.session.undo.len(), 2);
+    }
+
+    #[test]
+    fn a_change_still_in_its_box_is_kept_when_something_else_is_picked() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        properties_frame(&ctx, &mut s, vec![]);
+        s.tune.picked.as_mut().unwrap().edit.settings.corners = TuningCorners::Square;
+        s.session.selection.clear();
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.corners, TuningCorners::Square, "{:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), 1);
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.session.undo.len(), 1, "once");
     }
 
     #[test]

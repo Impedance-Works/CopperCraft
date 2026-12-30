@@ -370,7 +370,7 @@ impl Shell {
 
     /// Whether Tab belongs to the suggestion preview rather than pausing the tool.
     pub(super) fn tune_suggest_takes_tab(&self) -> bool {
-        matches!(&self.tool, Tool::Tune(t) if t.start.is_none()) && self.tune_suggest.show
+        matches!(&self.tool, Tool::Tune(t) if t.start.is_none() && t.edit.is_none()) && self.tune_suggest.show
     }
 
     /// Consume Tab for the suggestion preview when it is opted in. True when it did.
@@ -402,18 +402,6 @@ impl Shell {
             "ESC" | "ESCAPE" => self.tune_suggest_dismiss(),
             _ => false,
         }
-    }
-
-    /// Parameter set `pcb.route.tune_length` consumes for this suggestion. Intra suggestions use
-    /// the same defaults `pcb.tuning.apply` passes (style, corners, auto size), so the preview is
-    /// the copper the Apply will place; other kinds follow the tuning tool's pattern settings.
-    fn tune_suggest_params(&self, kind: SuggestionKind) -> PatternParams {
-        if kind == SuggestionKind::Intra {
-            return PatternParams::default();
-        }
-        let Tool::Tune(t) = &self.tool else { return PatternParams::default() };
-        let mixed = |v: &str| super::tools::len(v).filter(|_| !v.trim().is_empty());
-        PatternParams { style: t.style, corners: t.corners.into(), amplitude: mixed(&t.amplitude), spacing: mixed(&t.gap) }
     }
 
     /// The selected viable suggestion's full identity for `pcb.tuning.apply`: intra suggestions
@@ -481,7 +469,7 @@ impl Shell {
             return None;
         }
         if let Tool::Tune(t) = &self.tool
-            && t.start.is_some()
+            && (t.start.is_some() || t.edit.is_some())
         {
             return None;
         }
@@ -501,7 +489,7 @@ impl Shell {
             return None;
         }
         if let Tool::Tune(t) = &self.tool
-            && t.start.is_some()
+            && (t.start.is_some() || t.edit.is_some())
         {
             return None;
         }
@@ -613,7 +601,7 @@ impl Shell {
 
     /// Esc dismisses the preview before the tool itself. True when it dismissed it.
     pub(super) fn tune_suggest_dismiss(&mut self) -> bool {
-        if !matches!(&self.tool, Tool::Tune(t) if t.start.is_none()) || !self.tune_suggest.show || self.tune_suggest.dismissed {
+        if !self.tune_suggest_takes_tab() || self.tune_suggest.dismissed {
             return false;
         }
         if self.tune_suggest.selected.is_none() && self.tune_suggest.suggestions.is_empty() && self.tune_suggest.error.is_none() {
@@ -633,7 +621,7 @@ impl Shell {
             return None;
         }
         if let Tool::Tune(t) = &self.tool
-            && t.start.is_some()
+            && (t.start.is_some() || t.edit.is_some())
         {
             return None;
         }
@@ -719,7 +707,7 @@ impl Shell {
             return;
         }
         let Tool::Tune(t) = &self.tool else { return };
-        if t.start.is_some() {
+        if t.start.is_some() || t.edit.is_some() {
             return;
         }
         let Some(key) = self.tune_suggest_current_key() else { return };
@@ -767,7 +755,8 @@ impl Shell {
                 p.circle_stroke(xf.p(q), 3.0, Stroke::new(1.0, on_board(col)));
             }
         }
-        let params = self.tune_suggest_params(s.kind);
+        // As `pcb.tuning.apply` passes them, so the preview is the copper that Apply places.
+        let params = PatternParams::default();
         let preview_key = PreviewKey {
             revision: key,
             selected: vi,
@@ -1145,8 +1134,7 @@ pub(super) mod tests {
         assert_eq!(selected.kind, SuggestionKind::Intra);
         let site = selected.position.expect("the skew site position");
         assert!(selected.range.is_some() && selected.amount.is_some() && selected.layer.is_some());
-        let params = s.tune_suggest_params(selected.kind);
-        assert_eq!(params, PatternParams::default(), "intra preview uses the defaults pcb.tuning.apply consumes");
+        let params = PatternParams::default();
         let b = &s.session.project.boards[0];
         let pv = pattern_preview(b, &selected, params);
         assert!(pv.error.is_none(), "{:?}", pv.error);

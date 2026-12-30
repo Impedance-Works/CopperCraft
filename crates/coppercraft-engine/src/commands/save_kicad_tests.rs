@@ -889,3 +889,23 @@ fn a_part_with_another_designator_is_written_once() {
         assert_eq!(place(&from), there);
     }
 }
+
+#[test]
+fn an_edit_made_while_a_save_runs_is_in_the_next_one() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    let at = s.project.boards[0].components[0].placement.at;
+    let line = |y: i64| json!({"board": 0, "layer": "top", "net": "GND", "points": [[at.x, at.y + y * 1_000_000], [at.x + 3_000_000, at.y + y * 1_000_000]], "width": "0.25mm"});
+    let tracks = || std::fs::read_to_string(from.with_extension("kicad_pcb")).unwrap().matches("\n\t(segment").count();
+    let before = tracks();
+    s.run("pcb.place.line", line(5)).unwrap();
+    s.keep_ids();
+    let mut copy = s.clone();
+    copy.run("project.save_kicad", json!({})).unwrap();
+    s.run("pcb.place.line", line(7)).unwrap();
+    s.take_kicad_save(copy);
+    assert!(s.dirty);
+    assert_eq!(tracks(), before + 1);
+    save_twice(&mut s, &from, "both lines");
+    assert_eq!(tracks(), before + 2);
+}

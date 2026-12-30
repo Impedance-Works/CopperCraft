@@ -153,6 +153,9 @@ pub const UNDO_LIMIT: usize = 64;
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
 pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire"];
 
+/// Tells a design what a save called the things it wrote.
+pub type Tell = std::sync::Arc<dyn Fn(&mut Project) + Send + Sync>;
+
 /// A copy is cheap (documents are shared until one changes): a slow command can run on a copy, off
 /// the window's thread, and the copy takes the session's place when it is done.
 #[derive(Clone)]
@@ -200,6 +203,8 @@ pub struct Session {
     /// What the libraries written since a save began did to the paths of its models, for [`Session::take_save`].
     pub moved_models: Vec<MovedModels>,
     pub same_files: SameFiles,
+    /// What the last save into KiCad files tells the design, for [`Session::take_kicad_save`].
+    pub told: Option<Tell>,
     /// The footprints of the loaded library files that no part names (`footprint.*` commands).
     pub footprints: Vec<Alone>,
     /// What each open footprint (`footprint.open`) was when it was opened or last saved, by its
@@ -302,7 +307,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -850,6 +855,20 @@ impl Session {
         self.move_history();
         self.dirty = true;
         self.refresh_stamp();
+    }
+
+    /// Take what `saved`, a copy of this session, wrote into the KiCad files while the design here went
+    /// on changing: the next save finds the files as it left them.
+    pub fn take_kicad_save(&mut self, saved: Session) {
+        self.project.kicad.clone_from(&saved.project.kicad);
+        if let Some(tell) = &saved.told {
+            self.undo.iter_mut().chain(&mut self.redo).for_each(|step| tell(&mut step.1));
+            tell(&mut self.project);
+        }
+        if self.path.is_some() {
+            self.take_save(saved);
+        }
+        self.dirty = true;
     }
 
     /// Start a new history, as after opening a file.
