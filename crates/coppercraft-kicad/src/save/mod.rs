@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 
 pub use extra::{Entry, Extra, Taken, native_rules, settings_of};
 pub use keep::{kept_fingerprints, pack, unpack};
-pub use over::{Over, save_over};
+pub use over::{Over, save_over, save_over_with_sidecar};
 pub use told::{Group, Unwritten, grouped};
 
 /// What a test does to a text.
@@ -177,9 +177,9 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
             let taken = extra.take_for_save(b, &file, || Ok(a.rules.clone())).map_err(|e| format!("nothing was written: {e}"))?;
             out.warnings.extend(taken.warnings);
         }
-        if let Some(text) = extra.text() {
-            if !std::fs::read(&sidecar).is_ok_and(|bytes| bytes.as_slice() == text.as_bytes()) {
-                changed.push((sidecar.clone(), text));
+        if let Some(bytes) = extra.bytes() {
+            if !std::fs::read(&sidecar).is_ok_and(|current| current.as_slice() == bytes.as_slice()) {
+                changed.push((sidecar.clone(), String::from_utf8_lossy(&bytes).into_owned()));
             }
             if !files.iter().any(|p| p == &sidecar) {
                 files.push(sidecar);

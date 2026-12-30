@@ -143,6 +143,23 @@ fn backup(store: &Path, originals: &[(PathBuf, Vec<u8>)]) -> Result<PathBuf, Str
     Ok(dir)
 }
 
+/// Refuse when `sidecar`, the settings file beside the project, is not as the save read it: changed,
+/// added or deleted since. `was` is its fingerprint then, None when there was no file.
+fn same_sidecar(root: &Path, sidecar: Option<(&str, Option<&str>)>) -> Result<(), String> {
+    let Some((name, was)) = sidecar else { return Ok(()) };
+    let at = place(root, &inside(name)?)?;
+    let now = original(&at)?.as_deref().map(fingerprint);
+    if was == now.as_deref() {
+        return Ok(());
+    }
+    let what = match (was, now.as_deref()) {
+        (None, Some(_)) => "was added",
+        (Some(_), None) => "was deleted",
+        _ => "was changed",
+    };
+    Err(format!("nothing was written: {name} {what} on disk since it was read; save again, and if it was changed in KiCad import the project again first"))
+}
+
 /// Refuse when the files in the project's folder no longer have the fingerprints they had when
 /// imported, as the save would lose what was done in KiCad since.
 fn same_source(root: &Path, read: &Fingerprints) -> Result<(), String> {
@@ -201,15 +218,27 @@ fn naming(said: String, backup: &Path) -> String {
 }
 
 /// Save `project` back into the KiCad project `source` it was imported from, writing the changed
-/// files over the originals in their folder. The save is made in a temporary folder first, so its
-/// checks run before anything is touched; the originals of the files that change are copied into a
-/// new dated folder in `store` first. Only files that changed are written, all of them or none.
-/// `also` is written with them: files of the same folder by their names, and None takes one away.
-/// Before writing it checks the source against `read` and each file it would write or remove against
-/// what it found, and checks the source again after copying the originals; if any differs, it
-/// refuses before writing any of them, and names the backup if one was made.
+/// files over the originals in their folder. [`save_over_with_sidecar`] with no settings file to
+/// check.
 pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)]) -> Result<Over, String> {
+    save_over_with_sidecar(project, source, read, store, also, None)
+}
+
+/// [`save_over`], with `sidecar` the name of the settings file beside the project and its
+/// fingerprint when the save read it (None when there was none). A sidecar that was changed, added
+/// or deleted since is refused before the originals are backed up or written, so what is new in it
+/// is not overwritten.
+///
+/// The save is made in a temporary folder first, so its checks run before anything is touched; the
+/// originals of the files that change are copied into a new dated folder in `store` first. Only files
+/// that changed are written, all of them or none. `also` is written with them: files of the same
+/// folder by their names, and None takes one away. Before writing it checks the source against
+/// `read`, the sidecar against its fingerprint, and each file it would write or remove against what
+/// it found, and checks the source and sidecar again after copying the originals; if any differs,
+/// it refuses before writing any of them, and names the backup if one was made.
+pub fn save_over_with_sidecar(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)], sidecar: Option<(&str, Option<&str>)>) -> Result<Over, String> {
     let root = root_of(source)?;
+    same_sidecar(&root, sidecar)?;
     let temp = temp()?;
     let saved = save_into(project, source, read, &temp.0)?;
     let mut new: Vec<(String, Option<Vec<u8>>)> = vec![];
@@ -237,12 +266,13 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
         return Ok(Over { saved, backup: PathBuf::new(), files: vec![] });
     }
     same_source(&root, read)?;
+    same_sidecar(&root, sidecar)?;
     let backup = if originals.is_empty() { PathBuf::new() } else { backup(store, &originals)? };
-    if let Err(e) = same_source(&root, read) {
+    if let Err(e) = same_source(&root, read).and_then(|()| same_sidecar(&root, sidecar)) {
         return Err(naming(e, &backup));
     }
     during();
-    if let Err(e) = still_the_same(&root, &before) {
+    if let Err(e) = same_sidecar(&root, sidecar).and_then(|()| still_the_same(&root, &before)) {
         return Err(naming(e, &backup));
     }
     let files: Vec<PathBuf> = writes.iter().map(|(at, _)| at.clone()).collect();

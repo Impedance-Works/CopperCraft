@@ -326,7 +326,7 @@ fn offline_export_does_not_read_the_source_and_keeps_an_unused_rule_dormant() {
 }
 
 #[test]
-fn export_refuses_an_unsupported_sidecar_before_writing_anything() {
+fn export_keeps_an_unsupported_sidecar_verbatim_and_warns() {
     let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-unsupported-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let out = root.join("kicad");
@@ -337,11 +337,13 @@ fn export_refuses_an_unsupported_sidecar_before_writing_anything() {
     let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
     s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
-    let e = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap_err().to_string();
-    assert!(e.contains("Demo.ccset") && e.contains("newer CopperCraft") && e.contains("nothing was written"), "{e}");
-    assert_eq!(std::fs::read_to_string(&set).unwrap(), bad, "the refused sidecar changed");
-    let names: Vec<String> = std::fs::read_dir(&out).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, vec!["Demo.ccset".to_string()], "the export wrote files before refusing the sidecar: {names:?}");
+    let r = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("Demo.ccset") && warnings.contains("newer CopperCraft") && warnings.contains("cannot be merged"), "{r}");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), bad, "the unsupported sidecar changed");
+    assert!(out.join("Demo.kicad_pro").is_file(), "the export stopped at the unsupported sidecar: {r}");
+    let sidecar = r["list"].as_array().unwrap().iter().find(|f| f["name"] == "Demo.ccset").unwrap_or_else(|| panic!("the kept sidecar is missing from the manifest: {r}"));
+    assert_eq!(sidecar["replaces"], json!(true), "{r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -369,7 +371,7 @@ fn export_refuses_a_linked_sidecar_before_writing_anything() {
 }
 
 #[test]
-fn write_project_refuses_linked_and_unsupported_sidecars_before_writing() {
+fn write_project_refuses_a_linked_sidecar_and_keeps_an_unsupported_one_verbatim() {
     let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-direct-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut s = coppercraft_engine::session();
@@ -379,11 +381,10 @@ fn write_project_refuses_linked_and_unsupported_sidecars_before_writing() {
     std::fs::create_dir_all(&bad_dir).unwrap();
     let bad = "{\"format\":\"ccset 2\"}\n";
     std::fs::write(bad_dir.join("Demo.ccset"), bad).unwrap();
-    let e = coppercraft_kicad::write_project(&s.project, &bad_dir, "Demo").unwrap_err().to_string();
-    assert!(e.contains("Demo.ccset") && e.contains("newer CopperCraft") && e.contains("nothing was written"), "{e}");
-    assert_eq!(std::fs::read_to_string(bad_dir.join("Demo.ccset")).unwrap(), bad);
-    let names: Vec<String> = std::fs::read_dir(&bad_dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, vec!["Demo.ccset".to_string()], "write_project wrote files before refusing the sidecar: {names:?}");
+    let made = coppercraft_kicad::write_project(&s.project, &bad_dir, "Demo").unwrap();
+    assert!(made.warnings.iter().any(|w| w.contains("Demo.ccset") && w.contains("newer CopperCraft") && w.contains("cannot be merged")), "{:?}", made.warnings);
+    assert_eq!(std::fs::read_to_string(bad_dir.join("Demo.ccset")).unwrap(), bad, "the unsupported sidecar changed");
+    assert!(bad_dir.join("Demo.kicad_pro").is_file(), "write_project stopped at the unsupported sidecar: {:?}", made.warnings);
 
     #[cfg(unix)]
     {
@@ -400,6 +401,41 @@ fn write_project_refuses_linked_and_unsupported_sidecars_before_writing() {
         let names: Vec<String> = std::fs::read_dir(&linked_dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["Demo.ccset".to_string()], "write_project wrote files before refusing the sidecar: {names:?}");
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn export_keeps_malformed_header_only_and_formatted_sidecars_verbatim() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-verbatim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+
+    let malformed_dir = root.join("malformed");
+    std::fs::create_dir_all(&malformed_dir).unwrap();
+    let malformed = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"Demo.kicad_pcb\",\"what\":\"value\",\"value\":}\n";
+    std::fs::write(malformed_dir.join("Demo.ccset"), malformed).unwrap();
+    let r = s.run("export.kicad", json!({"dir": &malformed_dir, "name": "Demo"})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("Demo.ccset") && warnings.contains("kept verbatim") && warnings.contains("cannot be merged"), "{r}");
+    assert_eq!(std::fs::read_to_string(malformed_dir.join("Demo.ccset")).unwrap(), malformed, "the malformed sidecar changed");
+
+    let untouched_dir = root.join("untouched");
+    std::fs::create_dir_all(&untouched_dir).unwrap();
+    let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
+    std::fs::write(untouched_dir.join("Demo.ccset"), header_only).unwrap();
+    let mut plain = coppercraft_engine::session();
+    plain.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    let r = plain.run("export.kicad", json!({"dir": &untouched_dir, "name": "Demo"})).unwrap();
+    assert_eq!(std::fs::read_to_string(untouched_dir.join("Demo.ccset")).unwrap(), header_only, "a header-only formatted sidecar changed: {r}");
+
+    let formatted_dir = root.join("formatted");
+    std::fs::create_dir_all(&formatted_dir).unwrap();
+    let formatted = "{\"format\": \"ccset 1\", \"future\": [1, 2]}\n\n{\"on\": \"gone-uuid\", \"file\": \"Demo.kicad_pcb\", \"what\": \"mystery\", \"value\": {\"x\": 1}, \"note\": \"keep\"}\n";
+    std::fs::write(formatted_dir.join("Demo.ccset"), formatted).unwrap();
+    let r = plain.run("export.kicad", json!({"dir": &formatted_dir, "name": "Demo"})).unwrap();
+    assert_eq!(std::fs::read_to_string(formatted_dir.join("Demo.ccset")).unwrap(), formatted, "an unchanged formatted sidecar changed: {r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

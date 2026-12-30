@@ -1,6 +1,7 @@
 //! What a KiCad project has no place for, kept in `<project>.ccset` beside it: a header line, then
 //! one canonical JSON line per setting, sorted by file, object and name, so the same settings always
-//! give the same bytes.
+//! give the same bytes. An unchanged file keeps every byte it was read with, including keys this
+//! version does not know, and a file this version cannot read is kept verbatim with a warning.
 
 use super::custom;
 use super::form;
@@ -50,6 +51,8 @@ pub struct Entry {
     /// The setting's name.
     pub what: String,
     pub value: Value,
+    /// Keys on the line that this version does not know, kept when the file is written again.
+    extra: BTreeMap<String, Value>,
 }
 
 /// Where a rule kept in the sidecar last came from when it was put into a board.
@@ -68,6 +71,14 @@ pub struct Extra {
     pub warnings: Vec<String>,
     /// What `put_into` saw of the board's own rules, by file, object, setting and rule.
     origins: RefCell<BTreeMap<(String, String, String, String), Origin>>,
+    /// The bytes the file had when it was read, so an unchanged file keeps every byte.
+    original: Option<Vec<u8>>,
+    /// The entries and header keys as they were read, to tell whether anything changed.
+    entries_before: BTreeMap<(String, String, String), Entry>,
+    header: BTreeMap<String, Value>,
+    header_before: BTreeMap<String, Value>,
+    /// The file could not be read, so it is kept verbatim and settings are not merged into it.
+    verbatim: bool,
 }
 
 impl PartialEq for Extra {
@@ -77,8 +88,8 @@ impl PartialEq for Extra {
 }
 
 impl Extra {
-    /// The settings in the file at `path`, refusing a link and a file this version cannot read,
-    /// before anything is written.
+    /// The settings in the file at `path`, refusing a link before anything is written. A file this
+    /// version cannot read is kept verbatim with a warning.
     pub fn read_checked(path: &Path) -> Result<Extra, String> {
         match std::fs::symlink_metadata(path) {
             Ok(m) if m.is_symlink() => return Err(format!("nothing was written: {} is a link to a file elsewhere; put the file itself there, or write a copy with export.kicad", path.display())),
@@ -89,44 +100,101 @@ impl Extra {
         Extra::read(path).map_err(|e| format!("nothing was written: {e}"))
     }
 
-    /// The settings in the file at `path`: none when there is no file.
+    /// The settings in the file at `path`: none when there is no file. A file this version cannot
+    /// read is kept verbatim with a warning, so nothing in it is lost.
     pub fn read(path: &Path) -> Result<Extra, String> {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Extra::default()),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        let text = String::from_utf8_lossy(&bytes);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
-        let Some((at, first)) = lines.next() else { return Err(format!("{name}: the file is empty; delete it or restore it from a backup")) };
-        let head: Value = serde_json::from_str(first).map_err(|e| format!("{name}:{}: {e}", at + 1))?;
-        let tag = head.get("format").and_then(Value::as_str).ok_or_else(|| format!("{name}: not a CopperCraft settings file (there is no format)"))?;
-        check_format(tag, &name)?;
-        let mut out = Extra::default();
-        for (at, line) in lines {
-            let value: Value = serde_json::from_str(line).map_err(|e| format!("{name}:{}: {e}", at + 1))?;
-            let field = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("{name}:{}: the line has no `{key}`", at + 1));
-            let entry = Entry { on: field("on")?, file: field("file")?, what: field("what")?, value: value.get("value").cloned().ok_or_else(|| format!("{name}:{}: the line has no `value`", at + 1))? };
-            let key = (entry.file.clone(), entry.on.clone(), entry.what.clone());
-            if let Some(old) = out.entries.insert(key, entry) {
-                out.warnings.push(format!("{name}: the setting `{}` of {} on {} is there twice; the last is kept", old.what, old.file, old.on));
+        let mut out = Extra { original: Some(bytes.clone()), ..Extra::default() };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Ok(out.unreadable(format!("{name}: the file is not text")));
+        };
+        match parse(text, &name) {
+            Ok((header, entries, warnings)) => {
+                out.header_before = header.clone();
+                out.header = header;
+                out.entries_before = entries.clone();
+                out.entries = entries;
+                out.warnings = warnings;
+                Ok(out)
             }
+            Err(why) => Ok(out.unreadable(why)),
         }
-        Ok(out)
+    }
+
+    /// Keep the file as it was when it cannot be read, and say why merging into it was not done.
+    fn unreadable(mut self, why: String) -> Extra {
+        self.entries.clear();
+        self.entries_before.clear();
+        self.header.clear();
+        self.header_before.clear();
+        self.verbatim = true;
+        let line = format!("{why}; the settings file is kept verbatim and new settings cannot be merged into it");
+        say_once(&mut self.warnings, line);
+        self
+    }
+
+    /// Whether the entries and header are as they were read.
+    fn untouched(&self) -> bool {
+        self.original.is_some() && self.entries == self.entries_before && self.header == self.header_before
+    }
+
+    /// The header line as it is written, with any keys this version does not know.
+    fn header_text(&self) -> String {
+        let quoted = |s: &str| Value::from(s).to_string();
+        let mut line = format!("{{\"format\":\"{FORMAT}\"");
+        for (key, value) in &self.header {
+            line.push(',');
+            line.push_str(&quoted(key));
+            line.push(':');
+            line.push_str(&value.to_string());
+        }
+        line.push_str("}\n");
+        line
+    }
+
+    /// The bytes the file is to hold; None when there is to be no file.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        if self.verbatim || self.untouched() {
+            return self.original.clone();
+        }
+        if self.entries.is_empty() {
+            // A file that had settings before and now has none is removed, unless it holds keys
+            // this version does not know: then its header is kept rather than losing them.
+            if self.original.is_some() && !self.header.is_empty() {
+                return Some(self.header_text().into_bytes());
+            }
+            return None;
+        }
+        let quoted = |s: &str| Value::from(s).to_string();
+        let line = |e: &Entry| {
+            let mut line = format!("{{\"on\":{},\"file\":{},\"what\":{},\"value\":{}", quoted(&e.on), quoted(&e.file), quoted(&e.what), e.value);
+            for (key, value) in &e.extra {
+                line.push(',');
+                line.push_str(&quoted(key));
+                line.push(':');
+                line.push_str(&value.to_string());
+            }
+            line.push_str("}\n");
+            line
+        };
+        Some(format!("{}{}", self.header_text(), self.entries.values().map(line).collect::<String>()).into_bytes())
     }
 
     /// What the file is to hold; None when there is to be no file.
     pub fn text(&self) -> Option<String> {
-        let quoted = |s: &str| Value::from(s).to_string();
-        let line = |e: &Entry| format!("{{\"on\":{},\"file\":{},\"what\":{},\"value\":{}}}\n", quoted(&e.on), quoted(&e.file), quoted(&e.what), e.value);
-        (!self.entries.is_empty()).then(|| format!("{{\"format\":\"{FORMAT}\"}}\n{}", self.entries.values().map(line).collect::<String>()))
+        self.bytes().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// Put a setting in, replacing one with the same object, file and name.
     pub fn set(&mut self, on: &str, file: &str, what: &str, value: impl Into<Value>) {
         let key = (file.to_string(), on.to_string(), what.to_string());
-        self.entries.insert(key, Entry { on: on.to_string(), file: file.to_string(), what: what.to_string(), value: value.into() });
+        let extra = self.entries.get(&key).map(|e| e.extra.clone()).unwrap_or_default();
+        self.entries.insert(key, Entry { on: on.to_string(), file: file.to_string(), what: what.to_string(), value: value.into(), extra });
     }
 
     /// A setting's value.
@@ -193,6 +261,9 @@ impl Extra {
     }
 
     fn take_against(&mut self, board: &Board, file: &str, native: Option<&[Rule]>) -> Taken {
+        if self.verbatim {
+            return Taken::default();
+        }
         let mut held = vec![];
         let mut warnings = vec![];
         if board.impedance.is_empty() {
@@ -588,6 +659,36 @@ fn same_rule(a: &Rule, b: &Rule) -> bool {
     !a.unique_id().is_empty() && a.unique_id().eq_ignore_ascii_case(b.unique_id())
 }
 
+/// The header keys beyond `format`, the entries and any warnings of a settings file.
+fn parse(text: &str, name: &str) -> Result<(BTreeMap<String, Value>, BTreeMap<(String, String, String), Entry>, Vec<String>), String> {
+    let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
+    let Some((at, first)) = lines.next() else { return Err(format!("{name}: the file is empty; delete it or restore it from a backup")) };
+    let head: Value = serde_json::from_str(first).map_err(|e| format!("{name}:{}: {e}", at + 1))?;
+    let obj = head.as_object().ok_or_else(|| format!("{name}:{}: the header is not a JSON object", at + 1))?;
+    let tag = obj.get("format").and_then(Value::as_str).ok_or_else(|| format!("{name}: not a CopperCraft settings file (there is no format)"))?;
+    check_format(tag, name)?;
+    let header: BTreeMap<String, Value> = obj.iter().filter(|(k, _)| k.as_str() != "format").map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut entries: BTreeMap<(String, String, String), Entry> = BTreeMap::new();
+    let mut warnings = vec![];
+    for (at, line) in lines {
+        let value: Value = serde_json::from_str(line).map_err(|e| format!("{name}:{}: {e}", at + 1))?;
+        let field = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("{name}:{}: the line has no `{key}`", at + 1));
+        let extra: BTreeMap<String, Value> = value.as_object().map(|map| map.iter().filter(|(k, _)| !matches!(k.as_str(), "on" | "file" | "what" | "value")).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+        let entry = Entry {
+            on: field("on")?,
+            file: field("file")?,
+            what: field("what")?,
+            value: value.get("value").cloned().ok_or_else(|| format!("{name}:{}: the line has no `value`", at + 1))?,
+            extra,
+        };
+        let key = (entry.file.clone(), entry.on.clone(), entry.what.clone());
+        if let Some(old) = entries.insert(key, entry) {
+            warnings.push(format!("{name}: the setting `{}` of {} on {} is there twice; the last is kept", old.what, old.file, old.on));
+        }
+    }
+    Ok((header, entries, warnings))
+}
+
 /// Check a header's format tag, naming a newer version in plain words.
 fn check_format(found: &str, path: &str) -> Result<(), String> {
     let (kind, ver) = found.split_once(' ').unwrap_or((found, ""));
@@ -670,12 +771,75 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_file_is_refused_with_a_plain_message() {
+    fn a_newer_file_is_kept_verbatim_with_a_warning() {
         let d = dir("newer");
         let file = d.0.join("Demo.ccset");
-        std::fs::write(&file, "{\"format\":\"ccset 2\"}\n").unwrap();
-        let e = Extra::read(&file).unwrap_err();
-        assert!(e.contains("newer CopperCraft") && e.contains("update CopperCraft") && e.contains("ccset 2"), "{e}");
+        let text = "{\"format\":\"ccset 2\"}\n{\"on\":\"board\",\"file\":\"Demo.kicad_pcb\",\"what\":\"future\",\"value\":{\"keep\":true}}\n";
+        std::fs::write(&file, text).unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        assert!(e.warnings.iter().any(|w| w.contains("newer CopperCraft") && w.contains("update CopperCraft") && w.contains("ccset 2") && w.contains("cannot be merged") && w.contains("kept verbatim")), "{:?}", e.warnings);
+        assert_eq!(e.text().as_deref(), Some(text));
+        assert_eq!(e.get("board", "Demo.kicad_pcb", "future"), None);
+        let mut b = Board::new(Id(1), "Main");
+        b.impedance = profiles();
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(e.text().as_deref(), Some(text), "the kept sidecar changed");
+    }
+
+    #[test]
+    fn unchanged_files_keep_every_byte_and_header_only_files_stay() {
+        let d = dir("bytes");
+        let file = d.0.join("Header.ccset");
+        let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
+        std::fs::write(&file, header_only).unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        assert_eq!(e.text().as_deref(), Some(header_only), "header-only file or formatting changed");
+        let mut b = Board::new(Id(1), "Main");
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(e.text().as_deref(), Some(header_only));
+
+        let file = d.0.join("Format.ccset");
+        let text = "{\"format\":\"ccset 1\",\"future\":1}\n\n{\"on\":\"gone-uuid\",\"file\":\"Demo.kicad_pcb\",\"what\":\"mystery\",\"value\":{\"x\":1},\"note\":\"keep\"}\n";
+        std::fs::write(&file, text).unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        assert_eq!(e.text().as_deref(), Some(text));
+        b.impedance = profiles();
+        let said = e.take(&b, "Demo.kicad_pcb");
+        assert!(said.len() == 1, "{said:?}");
+        let written = e.text().unwrap();
+        let head: Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
+        assert_eq!(head.get("format"), Some(&json!("ccset 1")));
+        assert_eq!(head.get("future"), Some(&json!(1)), "unknown header key lost");
+        let mystery = written.lines().find(|l| l.contains("\"mystery\"")).unwrap();
+        let line: Value = serde_json::from_str(mystery).unwrap();
+        assert_eq!(line.get("note"), Some(&json!("keep")), "unknown entry key lost: {mystery}");
+        assert_eq!(line.get("value"), Some(&json!({"x": 1})));
+        save(&e, &file);
+        let back = Extra::read(&file).unwrap();
+        assert_eq!(back.get("gone-uuid", "Demo.kicad_pcb", "mystery"), Some(&json!({"x": 1})));
+        assert_eq!(back.get("board", "Demo.kicad_pcb", "impedance"), Some(&serde_json::to_value(&b.impedance).unwrap()));
+
+        let mut edited = Extra::read(&file).unwrap();
+        edited.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!({"x": 2}));
+        let written = edited.text().unwrap();
+        let line: Value = serde_json::from_str(written.lines().find(|l| l.contains("\"mystery\"")).unwrap()).unwrap();
+        assert_eq!(line.get("note"), Some(&json!("keep")), "unknown entry key lost when editing the entry: {written}");
+        assert_eq!(line.get("value"), Some(&json!({"x": 2})));
+    }
+
+    #[test]
+    fn malformed_and_empty_files_are_kept_verbatim_with_a_warning() {
+        let d = dir("malformed");
+        for (name, text) in [("Bad.ccset", "{\"format\":\"ccset 1\"}\n{\"on\":\"u1\",\"file\":\"a\",\"what\":\"w\",\"value\":}\n"), ("Empty.ccset", "")] {
+            let file = d.0.join(name);
+            std::fs::write(&file, text).unwrap();
+            let mut e = Extra::read(&file).unwrap();
+            assert!(e.warnings.iter().any(|w| w.contains("kept verbatim") && w.contains("cannot be merged")), "{name}: {:?}", e.warnings);
+            let mut b = Board::new(Id(1), "Main");
+            b.impedance = profiles();
+            e.take(&b, "a.kicad_pcb");
+            assert_eq!(e.text().as_deref(), Some(text), "{name} changed");
+        }
     }
 
     #[test]

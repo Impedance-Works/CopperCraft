@@ -2,7 +2,7 @@
 //! Save and the autosave write CopperCraft's files and nothing else.
 
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_kicad::save::{Extra, Saved, grouped, native_rules, save_over, settings_of};
+use coppercraft_kicad::save::{Extra, Saved, grouped, native_rules, save_over_with_sidecar, settings_of};
 use coppercraft_model::KicadLink;
 use coppercraft_model::altium_link::{KICAD_BACKUPS, fingerprint};
 use serde::Deserialize;
@@ -41,8 +41,14 @@ fn target(s: &Session, link: &KicadLink, given: Option<PathBuf>) -> Result<PathB
 fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<String>, Vec<String>, Vec<String>)> {
     let path = settings_of(source);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    if settings_print(&path) != link.settings {
-        return Err(Error::Refused(format!("nothing was written: {name} was changed since it was read, so the save would lose what is new in it; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)")));
+    let now = settings_print(&path);
+    if now != link.settings {
+        let what = match (&link.settings, &now) {
+            (Some(_), None) => "was deleted",
+            (None, Some(_)) => "was added",
+            _ => "was changed",
+        };
+        return Err(Error::Refused(format!("nothing was written: {name} {what} since it was read, so the save would lose what is new in it; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)")));
     }
     let mut extra = Extra::read(&path).map_err(Error::Refused)?;
     let mut warnings = extra.warnings.clone();
@@ -88,7 +94,7 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the KiCad files in".into()))?.join(KICAD_BACKUPS);
     let (name, text, held, setting_warnings) = settings(s, &link, &source)?;
     let print = text.as_ref().map(|t| fingerprint(t.as_bytes()));
-    let over = save_over(&s.project, &source, &link.files, &store, &[(name, text.map(String::into_bytes))]).map_err(Error::Refused)?;
+    let over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text.map(String::into_bytes))], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
     let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
     let unwritten = !over.saved.unwritten.is_empty();
     let mut out = answer(over.saved, &over.backup, &over.files, held);

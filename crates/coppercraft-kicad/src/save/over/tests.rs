@@ -163,6 +163,97 @@ fn a_file_that_appears_while_saving_is_not_replaced() {
     assert!(!last_temp().exists(), "the temporary folder is gone");
 }
 
+fn sidecar_setting(what: &str, value: u8) -> Vec<u8> {
+    format!("{{\"format\":\"ccset 1\"}}\n{{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"{what}\",\"value\":{value}}}\n").into_bytes()
+}
+
+#[test]
+fn a_sidecar_changed_since_it_was_read_is_not_overwritten() {
+    let (dir, from, mut project, read) = bench("sidecar-changed");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let set = root.join("small.ccset");
+    let old = sidecar_setting("mine", 1);
+    let newer = sidecar_setting("theirs", 2);
+    std::fs::write(&set, &old).unwrap();
+    let was = fingerprint(&old);
+    std::fs::write(&set, &newer).unwrap();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), Some(sidecar_setting("mine", 3)))];
+    let e = save_over_with_sidecar(&project, &from, &read, &store, &also, Some(("small.ccset", Some(was.as_str())))).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was changed"), "{e}");
+    assert_eq!(all(&root), before, "the newer sidecar and every other file stay as they are");
+    assert!(!store.exists(), "no backup is made before the refusal");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_sidecar_added_since_it_was_read_is_not_overwritten() {
+    let (dir, from, mut project, read) = bench("sidecar-added");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let set = root.join("small.ccset");
+    std::fs::write(&set, sidecar_setting("theirs", 2)).unwrap();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), Some(sidecar_setting("mine", 3)))];
+    let e = save_over_with_sidecar(&project, &from, &read, &store, &also, Some(("small.ccset", None))).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was added"), "{e}");
+    assert_eq!(all(&root), before, "the added sidecar and every other file stay as they are");
+    assert!(!store.exists(), "no backup is made before the refusal");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_sidecar_deleted_since_it_was_read_is_not_recreated() {
+    let (dir, from, mut project, read) = bench("sidecar-deleted");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let set = root.join("small.ccset");
+    let old = sidecar_setting("mine", 1);
+    std::fs::write(&set, &old).unwrap();
+    let was = fingerprint(&old);
+    std::fs::remove_file(&set).unwrap();
+    let before = all(&root);
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), Some(sidecar_setting("mine", 3)))];
+    let e = save_over_with_sidecar(&project, &from, &read, &store, &also, Some(("small.ccset", Some(was.as_str())))).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was deleted"), "{e}");
+    assert_eq!(all(&root), before, "the deleted sidecar stays deleted and every other file is unchanged");
+    assert!(!store.exists(), "no backup is made before the refusal");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
+#[test]
+fn a_sidecar_that_changes_while_saving_is_not_replaced() {
+    let (dir, from, mut project, read) = bench("sidecar-during");
+    move_text(&mut project);
+    let root = from.parent().unwrap().to_path_buf();
+    let set = root.join("small.ccset");
+    let old = sidecar_setting("mine", 1);
+    let newer = sidecar_setting("theirs", 2);
+    std::fs::write(&set, &old).unwrap();
+    let was = fingerprint(&old);
+    let path = set.clone();
+    let theirs = newer.clone();
+    during_save(move || std::fs::write(&path, &theirs).unwrap());
+    let before = all(&root);
+    let mut expected = before.clone();
+    expected.remove("small.ccset");
+    let store = dir.0.join("store");
+    let also = [("small.ccset".to_string(), Some(sidecar_setting("mine", 3)))];
+    let e = save_over_with_sidecar(&project, &from, &read, &store, &also, Some(("small.ccset", Some(was.as_str())))).unwrap_err();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was changed"), "{e}");
+    let mut after = all(&root);
+    assert_eq!(after.remove("small.ccset"), Some(newer), "the change made during the save stays");
+    assert_eq!(after, expected, "the project edit is not written and nothing else changed");
+    let backup = std::fs::read_dir(&store).unwrap().flatten().next().unwrap().path();
+    assert!(e.contains(&backup.display().to_string()), "the refusal names the backup it left: {e}");
+    assert_eq!(std::fs::read(backup.join("small.ccset")).unwrap(), old, "the backup holds the old sidecar");
+    assert!(!last_temp().exists(), "the temporary folder is gone");
+}
+
 #[test]
 fn a_source_that_changes_while_saving_is_not_replaced() {
     let (dir, from, mut project, read) = bench("changes");

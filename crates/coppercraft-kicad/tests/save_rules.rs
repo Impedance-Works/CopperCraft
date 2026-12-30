@@ -909,3 +909,44 @@ fn unreadable_rules_stay_unchanged_and_a_new_rule_is_reported_not_saved() {
     }
     std::fs::remove_dir_all(&c.dir).unwrap();
 }
+
+/// A save keeps an unchanged or unreadable sidecar byte for byte, and keeps unknown header and
+/// entry keys when it edits the sidecar.
+#[test]
+fn save_into_keeps_sidecar_bytes_and_unknown_keys_when_editing() {
+    let c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let sidecar = c.from.with_extension("ccset");
+    let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
+    std::fs::write(&sidecar, header_only).unwrap();
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    assert_eq!(std::fs::read_to_string(to.join("small.ccset")).unwrap(), header_only, "a header-only formatted sidecar changed");
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+
+    let malformed = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"rules\",\"value\":}\n";
+    std::fs::write(&sidecar, malformed).unwrap();
+    let to_again = c.dir.join("out-again");
+    let saved = save_into(&c.p, &c.from, &c.read, &to_again).unwrap();
+    assert!(saved.warnings.iter().any(|w| w.contains("small.ccset") && w.contains("kept verbatim") && w.contains("cannot be merged")), "{:?}", saved.warnings);
+    assert_eq!(std::fs::read_to_string(to_again.join("small.ccset")).unwrap(), malformed, "a malformed sidecar changed");
+    std::fs::remove_dir_all(&c.dir).unwrap();
+
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+    tall.set("MAXHEIGHT", "5mm");
+    c.board().rules.push(tall);
+    let sidecar = c.from.with_extension("ccset");
+    let with_unknowns = "{\"format\":\"ccset 1\",\"future\":{\"keep\":true}}\n{\"on\":\"gone-uuid\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":{\"x\":1},\"note\":\"keep\"}\n";
+    std::fs::write(&sidecar, with_unknowns).unwrap();
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    assert!(saved.changed.iter().any(|f| f == "small.ccset"), "{:?}", saved.changed);
+    let written = std::fs::read_to_string(to.join("small.ccset")).unwrap();
+    let head: serde_json::Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
+    assert_eq!(head.get("future"), Some(&serde_json::json!({"keep": true})), "an unknown header key was lost: {written}");
+    let mystery: serde_json::Value = serde_json::from_str(written.lines().find(|l| l.contains("\"mystery\"")).unwrap()).unwrap();
+    assert_eq!(mystery.get("note"), Some(&serde_json::json!("keep")), "an unknown entry key was lost: {written}");
+    assert!(written.contains("\"what\":\"rules\""), "the new rule was not saved: {written}");
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
