@@ -183,6 +183,48 @@ fn walking_goes_around_stop_stops_and_push_pushes() {
     assert!(through.reached && !through.blocked.is_empty());
 }
 
+/// A live pair routed in stop mode names the X track in its way and leaves its geometry alone;
+/// switching that same pair to shove pushes the line clear of both traces and reaches the target.
+#[test]
+fn a_pair_that_switches_from_stop_to_shove_pushes_the_obstacle_clear_of_both_traces() {
+    fn tracks_on(b: &Board, net: u32) -> Vec<(Point, Point)> {
+        let mut v: Vec<(Point, Point)> = b.items.iter().filter(|i| i.net == Some(NetId(net))).filter_map(|i| match &i.kind {
+            Kind::Track { a, b, .. } => Some(if (a.x, a.y) <= (b.x, b.y) { (*a, *b) } else { (*b, *a) }),
+            _ => None,
+        }).collect();
+        v.sort_by_key(|(a, b)| (a.x, a.y, b.x, b.y));
+        v
+    }
+    let mut b = board();
+    for at in [p(10.0, 13.0), p(20.0, 13.0)] {
+        pad(&mut b, 2, at, 0);
+    }
+    let way = [p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)];
+    for w in way.windows(2) {
+        track(&mut b, 2, w[0], w[1]);
+    }
+    let obstacle = tracks_on(&b, 2);
+    let mut r = steer(&b, SteerOptions { mode: Mode::Stop, ..Default::default() });
+    r.move_to(p(8.0, 10.0));
+    assert!(r.fix());
+    let stopped = r.move_to(p(22.0, 10.0));
+    assert!(!stopped.reached && stopped.end.x < mm(11.0) && !stopped.blocked.is_empty(), "{:?}", stopped.end);
+    assert!(stopped.pos.moved.is_empty() && stopped.neg.moved.is_empty(), "{:?}", stopped.pos.moved);
+    assert_eq!(tracks_on(&applied(&b, &stopped), 2), obstacle, "stop mode changed the obstacle");
+    r.set_mode(Mode::Shove);
+    let pushed = r.move_to(p(22.0, 10.0));
+    assert!(pushed.reached && pushed.end == p(22.0, 10.0), "{:?}", pushed.blocked);
+    assert_gap(&pushed);
+    let done = applied(&b, &pushed);
+    assert_ne!(tracks_on(&done, 2), obstacle, "shove mode left the obstacle where it was");
+    for net in [0, 1] {
+        let laid = tracks_on(&done, net);
+        assert!(!laid.is_empty(), "trace on net {net} was not laid");
+        assert!(laid.iter().any(|(a, b)| a.x.max(b.x) > mm(20.0)), "trace on net {net} stopped short of the far side of the obstacle: {laid:?}");
+    }
+    assert_eq!(breaks(&done), Vec::<String>::new());
+}
+
 #[test]
 fn a_layer_change_drops_two_vias_and_carries_on_at_the_new_sizes() {
     let mut b = board();
