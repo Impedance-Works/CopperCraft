@@ -61,9 +61,8 @@ pub fn raster(layer: &Layer, area: Rect, pixel: i64) -> Raster {
     Raster { width: w, bits }
 }
 
-/// Where two pictures differ over a square of three pixels: more than the rounding of an edge. Each
-/// result is its position and whether `a` has the pixel on there.
-pub fn differing(a: &Raster, b: &Raster) -> Vec<(usize, usize, bool)> {
+/// Where two pictures differ over a square of three pixels: more than the rounding of an edge.
+pub fn differences(a: &Raster, b: &Raster) -> Vec<(usize, usize)> {
     let w = a.width;
     let off: Vec<bool> = a.bits.iter().zip(&b.bits).map(|(a, b)| a != b).collect();
     let h = off.len() / w;
@@ -71,50 +70,11 @@ pub fn differing(a: &Raster, b: &Raster) -> Vec<(usize, usize, bool)> {
     for y in 1..h.saturating_sub(1) {
         for x in 1..w - 1 {
             if off[y * w + x] && (0..9).all(|k| off[(y + k / 3 - 1) * w + x + k % 3 - 1]) {
-                out.push((x, y, a.bits[y * w + x]));
+                out.push((x, y));
             }
         }
     }
     out
-}
-
-/// Where two pictures differ over a square of three pixels: more than the rounding of an edge.
-pub fn differences(a: &Raster, b: &Raster) -> Vec<(usize, usize)> {
-    differing(a, b).into_iter().map(|(x, y, _)| (x, y)).collect()
-}
-
-/// Missing and extra pixels between a reference picture and another, beyond edge rounding.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct DifferenceCounts {
-    /// Pixels the reference has and the other picture lacks.
-    pub missing: usize,
-    /// Pixels the other picture has and the reference lacks.
-    pub extra: usize,
-}
-
-impl DifferenceCounts {
-    /// Count one differing pixel, saying whether the reference has it.
-    pub fn add(&mut self, reference: bool) {
-        if reference {
-            self.missing += 1;
-        } else {
-            self.extra += 1;
-        }
-    }
-}
-
-/// The differing pixels of `reference` and `other` beyond edge rounding, counted by side.
-pub fn difference_counts(reference: &Raster, other: &Raster) -> DifferenceCounts {
-    let mut counts = DifferenceCounts::default();
-    for (_, _, reference) in differing(reference, other) {
-        counts.add(reference);
-    }
-    counts
-}
-
-/// The keys [`layers`] gives the copper layers of a board with `count` copper layers, top to bottom.
-pub fn copper_keys(count: usize) -> Vec<String> {
-    (0..count).map(|i| if i == 0 { "Copper Top".to_string() } else if i + 1 == count { "Copper Bottom".to_string() } else { format!("Copper Inner {}", i + 1) }).collect()
 }
 
 /// The files in `dir` that are layers of the board, each by what it is.

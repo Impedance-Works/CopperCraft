@@ -413,7 +413,7 @@ impl Shell {
         }
         let Tool::Tune(t) = &self.tool else { return PatternParams::default() };
         let mixed = |v: &str| super::tools::len(v).filter(|_| !v.trim().is_empty());
-        PatternParams { style: t.style, corners: t.corners, amplitude: mixed(&t.amplitude), spacing: mixed(&t.gap) }
+        PatternParams { style: t.style, corners: t.corners.into(), amplitude: mixed(&t.amplitude), spacing: mixed(&t.gap) }
     }
 
     /// The selected viable suggestion's full identity for `pcb.tuning.apply`: intra suggestions
