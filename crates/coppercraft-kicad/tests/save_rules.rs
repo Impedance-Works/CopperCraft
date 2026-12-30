@@ -112,9 +112,8 @@ fn accepted(to: &std::path::Path) {
         return;
     };
     let report = to.join("drc.json");
-    let o = run(&cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), to.join("small.kicad_pcb").to_str().unwrap()]);
-    let said = out_text(&o);
-    assert!(o.status.success() && report.is_file() && !said.to_lowercase().contains("error"), "{said}\n{}", std::fs::read_to_string(to.join("small.kicad_dru")).unwrap());
+    let (_, said) = drc_report_output(&cli, &to.join("small.kicad_pcb"), &report, &["--severity-all"]);
+    assert!(!said.to_lowercase().contains("error"), "{said}\n{}", std::fs::read_to_string(to.join("small.kicad_dru")).unwrap());
 }
 
 fn none() -> (Vec<String>, Vec<String>) {
@@ -632,9 +631,7 @@ fn broken(cli: &std::path::Path, texts: Texts, rules: &[&str], edit: &dyn Fn(&mu
     save_into(&c.p, &c.from, &c.read, &to).unwrap();
     let found = |dir: &std::path::Path| {
         let report = c.dir.join("drc.json");
-        let _ = std::fs::remove_file(&report);
-        run(cli, &["pcb", "drc", "--format", "json", "--severity-all", "-o", report.to_str().unwrap(), dir.join("small.kicad_pcb").to_str().unwrap()]);
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        let v = drc_report(cli, &dir.join("small.kicad_pcb"), &report, &["--severity-all"]);
         rules.iter().map(|r| v["violations"].as_array().unwrap().iter().filter(|x| x["description"].as_str().is_some_and(|d| d.contains(r))).count()).collect()
     };
     let out = [found(c.from.parent().unwrap()), found(&to)];
