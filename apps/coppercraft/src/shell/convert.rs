@@ -753,14 +753,14 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    fn panel_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+    pub(super) fn panel_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 500.0))), events, focused: true, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| shell.pn_projects(ui));
         out.textures_delta.clear();
         out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))) } else { None }).collect()
     }
 
-    fn panel_click(ctx: &egui::Context, shell: &mut Shell, at: Pos2) -> Vec<(String, Rect)> {
+    pub(super) fn panel_click(ctx: &egui::Context, shell: &mut Shell, at: Pos2) -> Vec<(String, Rect)> {
         panel_frame(ctx, shell, vec![Event::PointerMoved(at)]);
         for pressed in [true, false] {
             panel_frame(ctx, shell, vec![Event::PointerButton { pos: at, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE }]);
@@ -768,7 +768,7 @@ mod tests {
         panel_frame(ctx, shell, vec![])
     }
 
-    fn panel_at(texts: &[(String, Rect)], what: &str) -> Pos2 {
+    pub(super) fn panel_at(texts: &[(String, Rect)], what: &str) -> Pos2 {
         texts.iter().rfind(|t| t.0 == what).unwrap_or_else(|| panic!("{what} is not in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center()
     }
 
@@ -1108,3 +1108,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "convert_regression_tests.rs"]
+mod regression_tests;
