@@ -694,42 +694,44 @@ fn partial_move_of_ambiguous_regions_with_different_settings_is_refused() {
     assert_eq!(object(&text, id), object(&read, id));
 }
 
-/// Coincident ordinary pours with one id and the same hatch move together, each keeping its own
-/// raw fields, and reopen as the same design.
+/// Coincident ordinary pours with one id and the same hatch, default or not, move together, each
+/// keeping its own raw fields, and reopen as the same design.
 #[test]
 fn coincident_pours_with_the_same_hatch_move_together() {
     let id = COINCIDENT_POUR;
-    let read = coincident_pours_source(id, ["edge 0.5", "edge 0.5"]);
-    let want = std::cell::RefCell::new(None);
-    let edit = |p: &mut Project| {
-        let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
-        assert_eq!(targets.len(), 2, "two coincident pours");
-        let mut expected = p.boards[0].items[targets[0]].clone();
-        shift(&mut expected);
-        *want.borrow_mut() = Some(expected.kind.clone());
-        for at in targets {
-            shift(&mut p.boards[0].items[at]);
+    for hatch in ["edge 0.5", "edge 0.25", "full 0.25"] {
+        let read = coincident_pours_source(id, [hatch, hatch]);
+        let want = std::cell::RefCell::new(None);
+        let edit = |p: &mut Project| {
+            let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+            assert_eq!(targets.len(), 2, "two coincident pours");
+            let mut expected = p.boards[0].items[targets[0]].clone();
+            shift(&mut expected);
+            *want.borrow_mut() = Some(expected.kind.clone());
+            for at in targets {
+                shift(&mut p.boards[0].items[at]);
+            }
+        };
+        let (s, text, again, s2, stable) = save_again(&read, id, 2, &edit);
+        let want = want.borrow_mut().take().expect("the expected shape");
+        assert!(s.unwritten.is_empty(), "{id} {hatch}: {:?}", s.unwritten);
+        assert_eq!(s.changed, ["small.kicad_pcb"], "{id} {hatch}");
+        assert!(s2.changed.is_empty(), "{id} {hatch}: {:?}", s2.changed);
+        assert!(s2.unwritten.is_empty(), "{id} {hatch}: {:?}", s2.unwritten);
+        assert_eq!(stable, text, "{id} {hatch}: a second save writes the same bytes");
+        let before = objects(&read, id);
+        let after = objects(&text, id);
+        assert_eq!((before.len(), after.len()), (2, 2), "{id} {hatch}");
+        let want_unknowns = vec!["(mystery \"one\")".to_string(), "(mystery \"two\")".to_string()];
+        assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id} {hatch}: each duplicate keeps its own unknown field");
+        for at in 0..2 {
+            assert!(after[at].contains(&format!("(hatch {hatch})")), "{id} {hatch}: {}", after[at]);
+            assert_ne!(after[at], before[at], "{id} {hatch}");
         }
-    };
-    let (s, text, again, s2, stable) = save_again(&read, id, 2, &edit);
-    let want = want.borrow_mut().take().expect("the expected shape");
-    assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
-    assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
-    assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
-    assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
-    assert_eq!(stable, text, "{id}: a second save writes the same bytes");
-    let before = objects(&read, id);
-    let after = objects(&text, id);
-    assert_eq!((before.len(), after.len()), (2, 2), "{id}");
-    let want_unknowns = vec!["(mystery \"one\")".to_string(), "(mystery \"two\")".to_string()];
-    assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id}: each duplicate keeps its own unknown field");
-    for at in 0..2 {
-        assert!(after[at].contains("(hatch edge 0.5)"), "{id}: {}", after[at]);
-        assert_ne!(after[at], before[at], "{id}");
+        let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+        assert_eq!(kinds.len(), 2, "{id} {hatch}");
+        assert!(kinds.iter().all(|k| *k == want), "{id} {hatch}: both coincident pours moved alike");
     }
-    let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
-    assert_eq!(kinds.len(), 2, "{id}");
-    assert!(kinds.iter().all(|k| *k == want), "{id}: both coincident pours moved alike");
 }
 
 /// Ordinary pour duplicates that share an id and shape but differ in raw hatch are ambiguous:
@@ -756,6 +758,41 @@ fn coincident_pours_with_different_hatch_are_protected() {
     assert_eq!(unknowns(&text, id, "hatch"), vec!["(hatch edge 0.25)".to_string(), "(hatch edge 0.1)".to_string()], "raw hatch fields stay exact");
     assert_eq!(unknowns(&text, id, "mystery"), vec!["(mystery \"one\")".to_string(), "(mystery \"two\")".to_string()], "each duplicate keeps its own unknown field");
     assert_eq!(object(&text, id), object(&read, id));
+}
+
+/// Partial or unequal edits to coincident ordinary pours with the same hatch are refused as a
+/// whole, leaving the file and its raw hatch as they were.
+#[test]
+fn partial_or_unequal_pour_edits_with_the_same_hatch_are_refused() {
+    let id = COINCIDENT_POUR;
+    let read = coincident_pours_source(id, ["edge 0.25", "edge 0.25"]);
+    let cases: [(&str, &dyn Fn(&mut Project)); 2] = [
+        ("partial", &|p| {
+            let at = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).next().unwrap();
+            shift(&mut p.boards[0].items[at]);
+        }),
+        ("unequal", &|p| {
+            let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+            assert_eq!(targets.len(), 2, "two coincident pours");
+            for at in targets {
+                shift(&mut p.boards[0].items[at]);
+            }
+            shift(&mut p.boards[0].items[targets[1]]);
+        }),
+    ];
+    for (what, edit) in cases {
+        let (s, text, again, s2, stable) = save_again(&read, id, 2, edit);
+        assert!(told(&s).contains("polygon"), "polygon {what}: {}", told(&s));
+        assert_eq!(s.unwritten.len(), 1, "polygon {what}: one refusal for the group: {:?}", s.unwritten);
+        assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "polygon {what}: {}", s.unwritten[0].kind);
+        assert_eq!(text, read, "polygon {what}: the file is left as it was");
+        assert_eq!(stable, text, "polygon {what}: saving the reopened file writes the same bytes");
+        assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "polygon {what}: {:?} {:?}", s2.changed, s2.unwritten);
+        let reopened: Vec<&Item> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| &**it).collect();
+        assert_eq!(reopened.len(), 2, "polygon {what}: both pours reopen");
+        assert_eq!(unknowns(&text, id, "hatch"), vec!["(hatch edge 0.25)".to_string(), "(hatch edge 0.25)".to_string()], "polygon {what}: raw hatch fields stay exact");
+        assert_eq!(object(&text, id), object(&read, id), "polygon {what}");
+    }
 }
 
 /// A group with two equal parts and one of another place moves together and reopens as the same

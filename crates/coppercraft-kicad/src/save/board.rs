@@ -207,19 +207,86 @@ fn keepout_matches(model: &Node, raw: &Node) -> bool {
     true
 }
 
+/// The raw `hatch` fields of a zone, in comparable text.
+fn pour_hatch(n: &Node) -> Vec<String> {
+    let mut out: Vec<String> = n.find_all("hatch").map(shape_key).collect();
+    out.sort();
+    out
+}
+
+/// The points of a `(pts ..)` ring, without repeats at the join.
+fn ring_points(n: &Node) -> Option<Vec<String>> {
+    let Node::List(v) = n.find("pts")? else { return None };
+    let mut out: Vec<String> = vec![];
+    for c in v.iter().skip(1) {
+        if c.head() != Some("xy") {
+            return None;
+        }
+        let p = shape_key(c);
+        if out.last() != Some(&p) {
+            out.push(p);
+        }
+    }
+    if out.len() > 1 && out.first() == out.last() {
+        out.pop();
+    }
+    Some(out)
+}
+
+/// Whether two rings trace the same polygon, from another corner or the other way round.
+fn same_ring(a: &[String], b: &[String]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.is_empty() {
+        return true;
+    }
+    let n = a.len();
+    (0..n).any(|start| (0..n).all(|k| a[k] == b[(start + k) % n]) || (0..n).all(|k| a[k] == b[(start + n - k) % n]))
+}
+
+/// Whether two poured fill polygons hold the same copper, though KiCad and our geometry may start
+/// the ring from another corner or run it the other way round.
+fn filled_polygon_matches(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> bool {
+    if model.head() != Some("filled_polygon") || raw.head() != Some("filled_polygon") {
+        return false;
+    }
+    let (Node::List(m), Node::List(r)) = (model, raw) else { return false };
+    let (Some(a), Some(b)) = (ring_points(model), ring_points(raw)) else { return false };
+    if m.iter().filter(|c| c.head() == Some("pts")).count() != r.iter().filter(|c| c.head() == Some("pts")).count() || !same_ring(&a, &b) {
+        return false;
+    }
+    let mut heads: Vec<&str> = vec![];
+    for h in m.iter().filter_map(|c| c.head()).filter(|h| *h != "pts" && !NOT_SHAPE.contains(h)) {
+        if !heads.iter().any(|k| *k == h) {
+            heads.push(h);
+        }
+    }
+    heads.into_iter().all(|h| {
+        let mc: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h)).collect();
+        let rc: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h)).collect();
+        mc.len() == rc.len() && mc.iter().zip(&rc).all(|(a, b)| shape_matches_with(*a, *b, ignore_pour_hatch))
+    })
+}
+
 /// Whether two KiCad nodes say the same shape. Fields that the raw node has and our writer does
 /// not are unknown to us and are left out. Known fields must be there, except defaults our writer
 /// always adds and KiCad may leave out. A region's (rule area or teardrop) hatch, min_thickness,
 /// connect_pads and filled_areas_thickness are not kept in our model, nor is a keepout's
 /// footprints flag: those raw settings stay as written and are not compared. An ordinary pour's
-/// hatch is compared, so pours that differ only in it are not matched as one.
+/// hatch is compared, so pours that differ only in it are not matched as one; matching duplicate
+/// pours ignores the model's hatch and checks that their raw hatches agree instead.
 fn shape_matches(model: &Node, raw: &Node) -> bool {
+    shape_matches_with(model, raw, false)
+}
+
+fn shape_matches_with(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> bool {
     match (model, raw) {
         (Node::Atom(_), Node::Atom(_)) | (Node::Str(_), Node::Str(_)) => shape_key(model) == shape_key(raw),
         (Node::List(m), Node::List(r)) => {
             let model_words: Vec<&Node> = m.iter().filter(|c| !matches!(c, Node::List(_))).collect();
             let raw_words: Vec<&Node> = r.iter().filter(|c| !matches!(c, Node::List(_))).collect();
-            if model_words.len() != raw_words.len() || model_words.iter().zip(&raw_words).any(|(a, b)| !shape_matches(*a, *b)) {
+            if model_words.len() != raw_words.len() || model_words.iter().zip(&raw_words).any(|(a, b)| !shape_matches_with(*a, *b, ignore_pour_hatch)) {
                 return false;
             }
             let zone = model.head() == Some("zone") && raw.head() == Some("zone");
@@ -249,6 +316,9 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 if zone && (rule_area || teardrop) && matches!(h.as_str(), "hatch" | "min_thickness" | "connect_pads" | "filled_areas_thickness") {
                     continue;
                 }
+                if zone && ignore_pour_hatch && h == "hatch" && !rule_area && !teardrop {
+                    continue;
+                }
                 if keepout && (KEEPOUT_PERMISSIONS.contains(&h.as_str()) || h == "footprints") {
                     continue;
                 }
@@ -256,6 +326,12 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 let raw_children: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 if zone && h == "keepout" {
                     if raw_children.len() != model_children.len() || model_children.iter().zip(&raw_children).any(|(a, b)| !keepout_matches(a, b)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if zone && h == "filled_polygon" {
+                    if raw_children.len() != model_children.len() || model_children.iter().zip(&raw_children).any(|(a, b)| !filled_polygon_matches(a, b, ignore_pour_hatch)) {
                         return false;
                     }
                     continue;
@@ -271,7 +347,7 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 let changed = model_children.len() != raw_children.len()
                     || model_children.iter().zip(&raw_children).any(|(a, b)| {
                         let default_stroke = stroke && h == "type" && a.arg(0) == Some("solid") && b.arg(0) == Some("default");
-                        !default_stroke && !zone_name_generated(model, *a) && !shape_matches(*a, *b)
+                        !default_stroke && !zone_name_generated(model, *a) && !shape_matches_with(*a, *b, ignore_pour_hatch)
                     });
                 if changed {
                     return false;
@@ -379,7 +455,17 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
         }
     }
     let groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, group)| group).collect();
-    let candidates: Vec<Vec<usize>> = candidate_groups(&groups, nodes.len(), |at, i| shape_matches(&rendered[at], &nodes[i].to_node()))?;
+    let candidates: Vec<Vec<usize>> = candidate_groups(&groups, nodes.len(), |at, i| shape_matches_with(&rendered[at], &nodes[i].to_node(), true))?;
+    for (group, found) in groups.iter().zip(&candidates) {
+        let model = &rendered[group[0]];
+        let ordinary_pour = model.head() == Some("zone") && !zone_keepout(model) && !zone_teardrop(model);
+        if ordinary_pour && found.len() > 1 {
+            let hatch = pour_hatch(&nodes[found[0]].to_node());
+            if found.iter().any(|&i| pour_hatch(&nodes[i].to_node()) != hatch) {
+                return None;
+            }
+        }
+    }
     let mut out = Vec::with_capacity(old.len());
     for (group, candidates) in groups.into_iter().zip(candidates) {
         if group.len() == 1 {
