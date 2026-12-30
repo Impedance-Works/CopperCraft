@@ -8,9 +8,10 @@
 //! target and difference, green within the tolerance. Keys 1/2 lower/raise the miter, 3/4 the
 //! gap, Space cycles the corner style, comma/full stop the amplitude and S toggles Single Side.
 //! Clicking a placed pattern picks it up: the same keys change its miter and space, comma/full
-//! stop its amplitude, Space its corners (S toggles Single Side on a Sawtooth) and its preview shows
-//! the live length; click or Enter keeps it as one `pcb.tuning.set` undo step while Esc drops the
-//! change. Properties also offers Delete Pattern and Convert to Tracks.
+//! stop its amplitude, Space its corners (S toggles Single Side on a Sawtooth), Properties chooses
+//! Auto or Manual size and its target length, and its preview shows the live length; click or Enter
+//! keeps it as one `pcb.tuning.set` undo step while Esc drops the change. Properties also offers
+//! Delete Pattern and Convert to Tracks.
 
 use super::Shell;
 use super::prop_rows as rows;
@@ -20,7 +21,7 @@ use crate::view::{self, on_board};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb::{self, Board, NetId};
-use coppercraft_model::tuning::{Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
+use coppercraft_model::tuning::{TargetFrom, Tuning, TuningCorners, TuningSettings, TuningSize, TuningStyle};
 use egui::{Align2, Color32, FontId, Stroke, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
@@ -96,7 +97,39 @@ pub struct Edit {
     pub board: usize,
     pub id: u64,
     pub settings: TuningSettings,
+    target_changed: bool,
     pub(super) preview: RefCell<Option<EditPreview>>,
+}
+
+impl Edit {
+    fn changed(&mut self) {
+        *self.preview.borrow_mut() = None;
+    }
+
+    fn set_size(&mut self, size: TuningSize) {
+        self.settings.size = size;
+        self.changed();
+    }
+
+    fn set_amplitude(&mut self, amplitude: Coord) {
+        self.settings.amplitude = amplitude;
+        self.settings.size = TuningSize::Manual;
+        self.changed();
+    }
+
+    fn set_space(&mut self, space: Coord) {
+        self.settings.space = space;
+        self.settings.size = TuningSize::Manual;
+        self.changed();
+    }
+
+    fn set_target(&mut self, target: Coord) {
+        self.settings.target = Some(target);
+        self.settings.target_from = TargetFrom::Manual;
+        self.settings.clip = true;
+        self.target_changed = true;
+        self.changed();
+    }
 }
 
 /// What a picked pattern's Properties can do to it besides changing its settings.
@@ -125,6 +158,8 @@ pub(super) struct EditPreview {
     target: Option<Coord>,
     tolerance: Coord,
     difference: Option<Coord>,
+    amplitude: Coord,
+    space: Coord,
     message: Option<String>,
     error: Option<String>,
 }
@@ -304,10 +339,17 @@ fn edit_params(e: &Edit) -> serde_json::Value {
         "corners": tuning_corners_name(s.corners),
         "miter": s.miter,
         "single_side": s.single_side,
+        "size": match s.size {
+            TuningSize::Auto => "auto",
+            TuningSize::Manual => "manual",
+        },
     });
     if s.size == TuningSize::Manual {
         p["amplitude"] = json!(s.amplitude);
         p["space"] = json!(s.space);
+    }
+    if e.target_changed && let Some(target) = s.target {
+        p["target"] = json!(target);
     }
     p
 }
@@ -565,7 +607,7 @@ impl Shell {
         {
             return v.clone();
         }
-        let mut v = EditPreview { settings: e.settings.clone(), revision, ..Default::default() };
+        let mut v = EditPreview { settings: e.settings.clone(), revision, amplitude: e.settings.amplitude, space: e.settings.space, ..Default::default() };
         let b = self.session.project.boards.get(e.board);
         if let Some(b) = b
             && let Some(t) = b.tuning(Id(e.id))
@@ -583,6 +625,8 @@ impl Shell {
                 v.target = p["target"].as_i64().or(v.target);
                 v.tolerance = p["tolerance"].as_i64().unwrap_or(v.tolerance);
                 v.difference = p["difference"].as_i64();
+                v.amplitude = p["amplitude"].as_i64().unwrap_or(v.amplitude);
+                v.space = p["space"].as_i64().unwrap_or(v.space);
                 v.message = r["message"].as_str().map(str::to_string);
                 v.error = None;
                 v.paths = copy.project.boards.get(e.board).and_then(|b| b.tuning(Id(e.id)).map(|t| tuning_paths(b, t))).unwrap_or_default();
@@ -617,7 +661,7 @@ impl Shell {
                     && let Some(pattern) = b.tuning(Id(id))
                 {
                     let settings = pattern.settings.clone();
-                    t.edit = Some(Edit { board, id, settings, preview: RefCell::default() });
+                    t.edit = Some(Edit { board, id, settings, target_changed: false, preview: RefCell::default() });
                     *t.preview.borrow_mut() = None;
                     self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side; click or Enter to keep it, Esc to cancel", t.name()));
                     self.tool = Tool::Tune(Box::new(t));
@@ -926,17 +970,23 @@ impl Shell {
             })
         }).unwrap_or_default();
         let units_mm = self.units_mm;
-        tool_rows::panel(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side on a Sawtooth. Click the board or press Enter to keep the changes; Esc cancels.", |ui| {
+        tool_rows::panel(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side on a Sawtooth. Size Auto fits the target; editing amplitude or space selects Manual. Click the board or press Enter to keep the changes; Esc cancels.", |ui| {
             rows::section(ui, |ui| {
                 let ink = Tokens::get().text;
                 if !names.is_empty() {
                     rows::say(ui, "Net", "", &names.join(", "), ink);
                 }
                 rows::say(ui, "Length", "", &super::panels::len_text(v.length, units_mm), ink);
+                let target_now = if e.target_changed { e.settings.target } else { v.target.or(e.settings.target) };
+                let mut target = target_now.map(|x| format!("{}mm", mm(x))).unwrap_or_default();
+                if tool_rows::length(ui, "Target", "The length to reach. Changing it makes this length the target", &mut target, "From rules", units_mm)
+                    && let Some(x) = len(&target)
+                {
+                    e.set_target(x);
+                }
                 if let Some(target) = v.target {
                     let diff = v.difference.unwrap_or(v.length - target);
                     let ok = diff.abs() <= v.tolerance.max(1_000);
-                    rows::say(ui, "Target", "The length to reach", &super::panels::len_text(target, units_mm), ink);
                     rows::say(ui, "Difference", "How far the net is from its length to reach", &format!("{}{}", if diff >= 0 { "+" } else { "" }, super::panels::len_text(diff, units_mm)), if ok { OK } else { SHORT });
                     rows::say(ui, "Tolerance", "The allowed difference", &super::panels::len_text(v.tolerance, units_mm), ink);
                 }
@@ -987,20 +1037,41 @@ impl Shell {
                         }
                     }
                 });
+                let mut size = e.settings.size;
+                rows::row(ui, "Size", "Auto works out the amplitude and space to reach the target; Manual keeps the ones given", |ui| {
+                    let choices = [
+                        (TuningSize::Auto, "Auto", "Work out the amplitude and space to reach the target"),
+                        (TuningSize::Manual, "Manual", "Keep the amplitude and space as given"),
+                    ];
+                    if let Some(s) = rows::segmented(ui, ui.available_width(), size, &choices) {
+                        size = s;
+                    }
+                });
+                if size != e.settings.size {
+                    if e.settings.size == TuningSize::Auto && size == TuningSize::Manual {
+                        if v.amplitude > 0 {
+                            e.settings.amplitude = v.amplitude;
+                        }
+                        if v.space > 0 {
+                            e.settings.space = v.space;
+                        }
+                    }
+                    e.set_size(size);
+                }
                 let amp_hint = if e.settings.style == TuningStyle::Trombone { "10 x width" } else { "4 x width" };
-                let mut amp = format!("{}mm", mm(e.settings.amplitude));
-                if tool_rows::length(ui, "Amplitude", "How far a bump stands out. Comma and full stop change it", &mut amp, amp_hint, units_mm)
+                let amp_now = if e.settings.size == TuningSize::Auto { v.amplitude } else { e.settings.amplitude };
+                let mut amp = format!("{}mm", mm(amp_now));
+                if tool_rows::length(ui, "Amplitude", "How far a bump stands out. Comma and full stop change it; editing it selects Manual", &mut amp, amp_hint, units_mm)
                     && let Some(x) = len(&amp)
                 {
-                    e.settings.amplitude = x;
-                    e.settings.size = TuningSize::Manual;
+                    e.set_amplitude(x);
                 }
-                let mut space = format!("{}mm", mm(e.settings.space));
-                if tool_rows::length(ui, "Space", "Space between a bump's legs. Keys 3 and 4 change it", &mut space, "3 x width", units_mm)
+                let space_now = if e.settings.size == TuningSize::Auto { v.space } else { e.settings.space };
+                let mut space = format!("{}mm", mm(space_now));
+                if tool_rows::length(ui, "Space", "Space between a bump's legs. Keys 3 and 4 change it; editing it selects Manual", &mut space, "3 x width", units_mm)
                     && let Some(x) = len(&space)
                 {
-                    e.settings.space = x;
-                    e.settings.size = TuningSize::Manual;
+                    e.set_space(x);
                 }
                 if e.settings.style == TuningStyle::Sawtooth
                     && let Some(on) = rows::toggle(ui, "Single Side", "Keep every tooth on one side of the run. Off puts them on both sides where there is room", e.settings.single_side)
@@ -1075,10 +1146,83 @@ fn tuning_corners_name(c: TuningCorners) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::DocKind;
     use super::super::popout::fake;
+    use super::super::tune_suggest::tests::{click_properties, properties_frame};
     use super::*;
     use coppercraft_model::geom::{mm as nm, pt};
-    use coppercraft_model::tuning::{Lane, Straight, TargetFrom};
+    use coppercraft_model::tuning::{Lane, Straight};
+
+    #[test]
+    fn rounded_trombone_properties_reach_engine_preview_and_survive_edits() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.home.active = false;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let id = s.session.project.new_id();
+        {
+            let b = &mut s.session.project.boards[0];
+            b.nets = vec![pcb::Net { name: "D+".into() }];
+            let corners = [pt(nm(-10.0), nm(-10.0)), pt(nm(30.0), nm(-10.0)), pt(nm(30.0), nm(10.0)), pt(nm(-10.0), nm(10.0))];
+            b.outline = (0..4).map(|i| pcb::Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+            b.items.push(pcb::Item { id, origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(20.0), 0), width: nm(0.2) } }.into());
+        }
+        assert!(s.tune_tool("pcb.route.tune_length"));
+        if let Tool::Tune(t) = &mut s.tool {
+            t.target = "22mm".into();
+            t.amplitude = "2mm".into();
+        }
+        click_properties(&ctx, &mut s, "Trombone");
+        click_properties(&ctx, &mut s, "Square");
+        click_properties(&ctx, &mut s, "Rounded");
+        properties_frame(&ctx, &mut s, vec![]);
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "the Properties selection survives redraw");
+
+        let from = pt(nm(4.0), 0);
+        let to = pt(nm(16.0), 0);
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let rounded = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let pv = s.tune_preview(t, to).expect("a rounded trombone preview");
+            assert!(pv.error.is_none(), "{:?}", pv.error);
+            assert!(!pv.paths.is_empty(), "the preview draws the rounded trombone");
+            pv
+        };
+        click_properties(&ctx, &mut s, "Square");
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            assert_eq!(t.corners, coppercraft_route::Corners::Square, "editing corners in Properties updates the tool");
+            assert!(t.preview.borrow().is_none(), "editing corners drops the stale preview");
+        }
+        let square = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let pv = s.tune_preview(t, to).expect("a square trombone preview");
+            assert!(pv.error.is_none(), "{:?}", pv.error);
+            pv
+        };
+        assert_ne!(square.paths, rounded.paths, "the corner choice changes the redrawn preview");
+        click_properties(&ctx, &mut s, "Rounded");
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            assert_eq!(t.corners, coppercraft_route::Corners::Rounded, "the rounded choice is edited back in");
+            assert!(t.preview.borrow().is_none(), "switching corners back drops the square preview");
+        }
+
+        assert!(s.tune_click(to, Click::Left, nm(0.5)));
+        let b = &s.session.project.boards[0];
+        let tuning = b.tunings.last().expect("the second click commits the rounded trombone");
+        assert_eq!(tuning.settings.style, TuningStyle::Trombone, "the Trombone selection reaches the engine params");
+        assert_eq!(tuning.settings.corners, TuningCorners::Rounded, "the Rounded selection reaches the engine params");
+        let radii: Vec<Coord> = tuning.members().filter_map(|id| b.items.iter().find(|i| i.id == id)).filter_map(|i| if let pcb::Kind::Arc { arc, .. } = &i.kind { Some(arc.radius) } else { None }).collect();
+        assert!(!radii.is_empty(), "rounded corners are drawn as arcs: {:?}", s.messages.last());
+        assert!(radii.iter().all(|&r| r > 0), "the rounded corners keep a positive radius: {radii:?}");
+        assert!(s.tune_tool("pcb.route.diff_pair_length_tuning"));
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "switching tuning tools keeps the pattern properties");
+        let dropped = t.dropped();
+        assert_eq!((dropped.style, dropped.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "dropping the run keeps the pattern properties");
+    }
 
     fn shell_board() -> Shell {
         let mut s = Shell::new(&egui::Context::default(), None);
@@ -1094,6 +1238,28 @@ mod tests {
         }
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["20mm", "0mm"]], "width": "0.2mm", "net": "A"})).unwrap();
         let r = s.session.run("pcb.route.tune_length", json!({"board": 0, "net": "A", "target": "26mm", "amplitude": "1mm", "spacing": "0.4mm"})).unwrap();
+        let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+        (s, id)
+    }
+
+    fn shell_with_pair_pattern() -> (Shell, u64) {
+        let mut s = shell_board();
+        let at = |x: f64, y: f64| (0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y);
+        let mut first = 0;
+        for (net, y) in [("D+", 0.0), ("D-", -0.4)] {
+            for (name, x) in [("a", 0.0), ("b", 20.0)] {
+                let (px, py) = at(x, y);
+                s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [format!("{px}mm"), format!("{py}mm")], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": net})).unwrap();
+            }
+            let (ax, ay) = at(0.0, y);
+            let (bx, by) = at(20.0, y);
+            s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[format!("{ax}mm"), format!("{ay}mm")], [format!("{bx}mm"), format!("{by}mm")]], "width": "0.2mm", "net": net})).unwrap();
+            if first == 0 {
+                first = s.session.project.boards[0].items.last().unwrap().id.0;
+            }
+        }
+        s.session.run("pcb.design.diff_pair.add", json!({"board": 0, "name": "D", "pos": "D+", "neg": "D-"})).ok();
+        let r = s.session.run("pcb.route.tune_length", json!({"board": 0, "item": first, "pair": "D", "target": "24mm"})).unwrap();
         let id = r["tuned"][0]["patterns"][0].as_u64().unwrap();
         (s, id)
     }
@@ -1494,7 +1660,7 @@ mod tests {
     fn pattern_keys_step_size_miter_corners_and_single_side() {
         let settings = TuningSettings { amplitude: nm(1.0), space: nm(0.5), corners: TuningCorners::MiteredLines, miter: 30.0, style: TuningStyle::Sawtooth, size: TuningSize::Manual, target_from: TargetFrom::Manual, ..Default::default() };
         let mut t = Tune::new(Mode::Single);
-        t.edit = Some(Edit { board: 0, id: 7, settings, preview: RefCell::default() });
+        t.edit = Some(Edit { board: 0, id: 7, settings, target_changed: false, preview: RefCell::default() });
         assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Amplitude 1.200 mm"));
         assert_eq!(t.step("3", nm(0.2)).as_deref(), Some("Space 0.400 mm"));
         assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Miter 40%"));
@@ -1547,6 +1713,179 @@ mod tests {
         assert_eq!(b.tuning(Id(id)).unwrap().lanes[0].base, base, "the run stays put");
         s.dispatch("edit.undo");
         assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings, original);
+    }
+
+    #[test]
+    fn edit_size_and_target_controls_preview_cancel_and_confirm_as_one_undo() {
+        let (mut s, id) = shell_with_pattern();
+        let ctx = s.jobs.ctx().clone();
+        let before = (*s.session.project.boards[0]).clone();
+        let original = before.tuning(Id(id)).unwrap().settings.clone();
+        let base = before.tuning(Id(id)).unwrap().lanes[0].base.clone();
+        let at = pattern_point(&s, id);
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("tuning tool") };
+            t.edit.as_mut().expect("pattern picked").set_size(TuningSize::Auto);
+        }
+        let first = {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().expect("pattern picked");
+            assert_eq!(edit_params(e)["size"], json!("auto"));
+            assert!(edit_params(e).get("amplitude").is_none() && edit_params(e).get("space").is_none());
+            let pv = s.edit_preview(e);
+            assert!(pv.error.is_none(), "{:?}: {}", pv.error, all_messages(&s));
+            assert_eq!(pv.target, Some(nm(26.0)));
+            assert!((pv.length - nm(26.0)).abs() <= 1_000, "auto reaches the target: {}", pv.length);
+            assert!(!pv.paths.is_empty(), "preview shows the fitted pattern");
+            pv
+        };
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("tuning tool") };
+            t.edit.as_mut().expect("pattern picked").set_target(nm(24.0));
+        }
+        let second = {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().expect("pattern picked");
+            let p = edit_params(e);
+            assert_eq!((p["size"].as_str(), p["target"].as_i64(), p.get("amplitude").is_some()), (Some("auto"), Some(nm(24.0)), false));
+            let pv = s.edit_preview(e);
+            assert!(pv.error.is_none(), "{:?}: {}", pv.error, all_messages(&s));
+            assert_eq!(pv.target, Some(nm(24.0)), "the target control sets the target");
+            assert!((pv.length - nm(24.0)).abs() <= 1_000, "preview reaches the typed target: {}", pv.length);
+            assert_ne!(pv.paths, first.paths, "the target changes the preview");
+            pv
+        };
+        assert_eq!(*s.session.project.boards[0], before, "preview changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+
+        assert_eq!(s.press_text("Esc").as_deref(), Some("app.cancel"));
+        s.dispatch("app.cancel");
+        assert_eq!(*s.session.project.boards[0], before, "Esc changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        assert!(tool_tune(&s).edit.is_none(), "Esc cancels the picked pattern");
+
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_mut().expect("pattern picked again");
+            e.set_size(TuningSize::Auto);
+            e.set_target(nm(24.0));
+        }
+        let preview = {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().expect("pattern picked again");
+            let pv = s.edit_preview(e);
+            assert_eq!(pv.paths, second.paths, "the preview is fresh after cancel");
+            pv
+        };
+        s.jobs.wait_not_at_all();
+        assert!(s.press_text("Enter").is_none());
+        assert!(s.job_running(), "Enter confirms through an engine job");
+        wait_for_job(&mut s, &ctx, "the pattern size and target edit");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits + 1, undos + 1), "one async undo step: {}", all_messages(&s));
+        let b = &s.session.project.boards[0];
+        let t = b.tuning(Id(id)).unwrap();
+        assert_eq!((t.settings.size, t.settings.target), (TuningSize::Auto, Some(nm(24.0))));
+        assert_eq!(t.lanes[0].base, base, "the run stays put");
+        let net = b.net("A").expect("net A");
+        assert!((coppercraft_drc::net_length(b, net) - nm(24.0)).abs() <= 1_000, "committed target accuracy");
+        assert_eq!(preview.paths, tuning_paths(b, t), "preview copper equals committed copper");
+        s.dispatch("edit.undo");
+        assert_eq!(*s.session.project.boards[0], before, "undo restores the pattern: {}", all_messages(&s));
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings, original);
+    }
+
+    #[test]
+    fn manual_size_adjustments_select_manual_and_auto_can_be_chosen_again() {
+        let (mut s, id) = shell_with_bent_pattern();
+        let before = (*s.session.project.boards[0]).clone();
+        let at = pattern_point(&s, id);
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            assert_eq!(t.edit.as_ref().unwrap().settings.size, TuningSize::Auto);
+        }
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_mut().unwrap();
+            e.set_size(TuningSize::Manual);
+            let p = edit_params(e);
+            assert_eq!((p["size"].as_str(), p.get("amplitude").is_some(), p.get("space").is_some()), (Some("manual"), true, true));
+            e.set_size(TuningSize::Auto);
+            let p = edit_params(e);
+            assert_eq!((p["size"].as_str(), p.get("amplitude").is_some(), p.get("space").is_some()), (Some("auto"), false, false));
+        }
+        for (key, field) in [(".", "amplitude"), ("3", "space")] {
+            {
+                let Tool::Tune(t) = &mut s.tool else { panic!("tuning tool") };
+                t.edit.as_mut().unwrap().set_size(TuningSize::Auto);
+            }
+            assert!(s.press_text(key).is_none(), "the key goes to the tuning tool");
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().unwrap();
+            assert_eq!(e.settings.size, TuningSize::Manual, "{key} selects Manual");
+            if field == "amplitude" {
+                assert!(e.settings.amplitude > 0);
+            } else {
+                assert!(e.settings.space > 0);
+            }
+        }
+        assert_eq!(*s.session.project.boards[0], before, "changing controls changes nothing yet");
+        assert_eq!(s.press_text("Esc").as_deref(), Some("app.cancel"));
+        s.dispatch("app.cancel");
+        assert_eq!(*s.session.project.boards[0], before, "Esc changes nothing");
+        assert!(tool_tune(&s).edit.is_none(), "Esc drops the picked pattern");
+    }
+
+    #[test]
+    fn editing_a_pair_pattern_keeps_both_lanes_and_confirms_as_one_undo() {
+        let (mut s, id) = shell_with_pair_pattern();
+        let ctx = s.jobs.ctx().clone();
+        let before = (*s.session.project.boards[0]).clone();
+        let original = before.tuning(Id(id)).unwrap().settings.clone();
+        let lanes = before.tuning(Id(id)).unwrap().lanes.clone();
+        assert_eq!(lanes.len(), 2, "the fixture is a two-lane pair pattern");
+        let at = pattern_point(&s, id);
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_mut().expect("pair pattern picked");
+            assert_eq!(e.settings.size, TuningSize::Auto);
+            e.set_target(nm(26.0));
+        }
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().expect("pair pattern picked");
+            let pv = s.edit_preview(e);
+            assert!(pv.error.is_none(), "{:?}: {}", pv.error, all_messages(&s));
+            assert_eq!(pv.target, Some(nm(26.0)));
+            assert!((pv.length - nm(26.0)).abs() <= 1_000, "pair target accuracy: {}", pv.length);
+        }
+        assert_eq!(*s.session.project.boards[0], before, "preview changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        s.jobs.wait_not_at_all();
+        assert!(s.press_text("Enter").is_none());
+        wait_for_job(&mut s, &ctx, "the pair pattern edit");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits + 1, undos + 1), "one async undo step: {}", all_messages(&s));
+        let b = &s.session.project.boards[0];
+        let t = b.tuning(Id(id)).unwrap();
+        assert_eq!(t.lanes.len(), 2, "both lanes are kept");
+        assert_eq!(t.lanes[0].base, lanes[0].base);
+        assert_eq!(t.lanes[1].base, lanes[1].base);
+        assert_eq!(t.settings.target, Some(nm(26.0)));
+        for name in ["D+", "D-"] {
+            let net = b.net(name).expect("pair net");
+            assert!((coppercraft_drc::net_length(b, net) - nm(26.0)).abs() <= 1_000, "{name} reaches the target");
+        }
+        s.dispatch("edit.undo");
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings, original);
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().lanes, lanes);
     }
 
     #[test]

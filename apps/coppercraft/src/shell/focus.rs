@@ -46,11 +46,17 @@ pub(super) mod tests {
             r
         }
 
+        /// The next frame's time, so all frames on this rig share one monotonic clock.
+        pub fn tick(&mut self) -> f64 {
+            self.time += 0.05;
+            self.time
+        }
+
         /// One frame in the order the app runs it.
         pub fn frame(&mut self, events: Vec<Event>) {
-            self.time += 0.05;
+            let time = self.tick();
             let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1000.0)));
-            let mut raw = egui::RawInput { screen_rect, events, time: Some(self.time), focused: true, ..Default::default() };
+            let mut raw = egui::RawInput { screen_rect, events, time: Some(time), focused: true, ..Default::default() };
             let s = &mut self.s;
             s.pcb_tab_events(&self.ctx, &mut raw.events);
             let mut out = self.ctx.run_ui(raw, |ui| {

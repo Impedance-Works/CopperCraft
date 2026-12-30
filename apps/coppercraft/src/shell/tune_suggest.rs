@@ -647,11 +647,6 @@ impl Shell {
         s.viable().then(|| s.clone())
     }
 
-    /// The same suggestion for the next Enter handler (kept as a clear alias for workers).
-    pub(crate) fn tune_selected_suggestion(&self) -> Option<TuneSuggestion> {
-        self.selected_tuning_suggestion()
-    }
-
     /// The opt-in preview switch and report list in the tuning tool's Properties.
     pub(super) fn tune_suggest_properties(&mut self, ui: &mut egui::Ui) {
         if !matches!(self.tool, Tool::Tune(_)) {
@@ -896,10 +891,12 @@ fn pattern_preview(b: &Board, s: &TuneSuggestion, params: PatternParams) -> Patt
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use super::super::DocKind;
+    use super::super::focus::tests::Rig;
     use super::super::keys::Keys;
+    use super::super::props::tests::frame_texts;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{DiffPair, Item, Kind, Layer, Net, Rule, RuleKind};
     use coppercraft_model::rules::RuleValues;
@@ -931,8 +928,7 @@ mod tests {
         id.0
     }
 
-    fn inter_shell(ctx: &egui::Context) -> Shell {
-        let mut s = shell(ctx);
+    fn fill_inter_board(s: &mut Shell) {
         {
             let b = &mut s.session.project.boards[0];
             b.nets = vec![Net { name: "SHORT1".into() }, Net { name: "SHORT2".into() }, Net { name: "LONG".into() }];
@@ -942,9 +938,14 @@ mod tests {
             b.rules.push(matched("Bus", 10, "InNet('SHORT1') or InNet('SHORT2') or InNet('LONG')", "0.05mm", false));
         }
         let width = mm(0.2);
-        line(&mut s, 0, pt(0, 0), pt(mm(30.0), 0), width);
-        line(&mut s, 1, pt(0, mm(5.0)), pt(mm(28.0), mm(5.0)), width);
-        line(&mut s, 2, pt(0, mm(10.0)), pt(mm(32.0), mm(10.0)), width);
+        line(s, 0, pt(0, 0), pt(mm(30.0), 0), width);
+        line(s, 1, pt(0, mm(5.0)), pt(mm(28.0), mm(5.0)), width);
+        line(s, 2, pt(0, mm(10.0)), pt(mm(32.0), mm(10.0)), width);
+    }
+
+    fn inter_shell(ctx: &egui::Context) -> Shell {
+        let mut s = shell(ctx);
+        fill_inter_board(&mut s);
         s
     }
 
@@ -1025,16 +1026,43 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    fn properties_frame(ctx: &egui::Context, s: &mut Shell, events: Vec<Event>) -> Vec<(String, egui::Rect)> {
+    pub(in crate::shell) fn properties_frame(ctx: &egui::Context, s: &mut Shell, events: Vec<Event>) -> Vec<(String, egui::Rect)> {
         super::super::popout::fake::pass(ctx, events, |ui| s.properties(ui)).0
     }
 
-    fn click_properties(ctx: &egui::Context, s: &mut Shell, text: &str) {
+    pub(in crate::shell) fn click_properties(ctx: &egui::Context, s: &mut Shell, text: &str) {
         properties_frame(ctx, s, vec![]);
         let seen = properties_frame(ctx, s, vec![]);
         let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {seen:?}")).1.center();
         for events in super::super::popout::fake::click(at) {
             properties_frame(ctx, s, events);
+        }
+    }
+
+    fn rendered_control(r: &mut Rig, label: &str) -> egui::Rect {
+        let shown = frame_texts(r, vec![]);
+        let found: Vec<_> = shown.iter().filter(|t| t.0 == label).map(|t| t.1).collect();
+        assert_eq!(found.len(), 1, "one {label} control in the rendered window: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+        let rect = found[0];
+        let screen = r.ctx.content_rect();
+        let free = super::super::docking::uncovered().expect("the panels leave some of the drawing uncovered");
+        assert!(screen.expand(1.0).contains_rect(rect), "{label} is visible at the normal window size: {rect:?} outside {screen:?}");
+        assert!(rect.center().x > free.right() && rect.center().x < screen.right(), "{label} is in the right-hand Properties panel: {rect:?}, free canvas ends at {}", free.right());
+        rect
+    }
+
+    fn click_rendered_at(r: &mut Rig, at: egui::Pos2) {
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame_texts(r, vec![Event::PointerMoved(at)]);
+        frame_texts(r, vec![button(true)]);
+        frame_texts(r, vec![button(false)]);
+    }
+
+    fn click_rendered(r: &mut Rig, label: &str) {
+        let at = rendered_control(r, label).center();
+        click_rendered_at(r, at);
+        for _ in 0..2 {
+            frame_texts(r, vec![]);
         }
     }
 
@@ -1062,7 +1090,7 @@ mod tests {
         let edits = s.session.edits;
         s.tune_tool("pcb.route.tune_length");
         assert!(s.selected_tuning_suggestion().is_none(), "the preview is opt-in");
-        assert!(s.tune_selected_suggestion().is_none(), "the worker alias follows the same selection");
+        assert!(s.selected_tuning_suggestion().is_none(), "the preview is opt-in");
         s.tune_suggest_opt_in(true);
         assert_eq!(s.tune_suggest.viable.len(), 2, "{:?}", s.tune_suggest.suggestions);
         let first = s.selected_tuning_suggestion().expect("opt-in selects the first viable run");
@@ -1252,6 +1280,41 @@ mod tests {
         assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion");
         s.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.session.project, before, "one undo restores the example board");
+    }
+
+    #[test]
+    fn preview_suggestions_switch_in_rendered_properties_controls_the_preview_by_pointer() {
+        let mut r = Rig::new(DocKind::Pcb);
+        fill_inter_board(&mut r.s);
+        assert!(r.s.tune_tool("pcb.route.tune_length"));
+        for _ in 0..3 {
+            frame_texts(&mut r, vec![]);
+        }
+        assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.properties"), "the tuning tool's Properties panel is in front");
+        let before = r.s.session.project.clone();
+        let edits = r.s.session.edits;
+        assert!(r.s.selected_tuning_suggestion().is_none(), "the preview is opt-in");
+        let off = rendered_control(&mut r, "Preview suggestions");
+        assert!(!r.s.tune_suggest.show, "the switch starts off");
+
+        click_rendered_at(&mut r, off.center());
+        for _ in 0..2 {
+            frame_texts(&mut r, vec![]);
+        }
+        assert!(r.s.tune_suggest.show, "clicking the rendered switch opts in");
+        let selected = r.s.selected_tuning_suggestion().expect("opting in selects the first viable suggestion");
+        assert!(selected.viable(), "{selected:?}");
+        assert_eq!(r.s.tune_suggest.viable.len(), 2, "{:?}", r.s.tune_suggest.suggestions);
+        let on = frame_texts(&mut r, vec![]);
+        assert!(on.iter().any(|t| t.0.contains("viable of")), "the report is listed under the switch: {:?}", on.iter().map(|t| &t.0).filter(|t| t.contains("Suggestions") || t.contains("viable")).collect::<Vec<_>>());
+        assert_eq!(r.s.session.project, before, "opening the preview changes nothing on the board");
+        assert_eq!(r.s.session.edits, edits);
+
+        click_rendered(&mut r, "Preview suggestions");
+        assert!(!r.s.tune_suggest.show, "clicking the rendered switch again opts out");
+        assert!(r.s.selected_tuning_suggestion().is_none(), "opting out clears the selection");
+        assert_eq!(r.s.session.project, before);
+        assert_eq!(r.s.session.edits, edits);
     }
 
     #[test]
