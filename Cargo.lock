@@ -881,6 +881,7 @@ dependencies = [
  "coppercraft-altium",
  "coppercraft-connect",
  "coppercraft-drc",
+ "coppercraft-engine",
  "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-outjob",

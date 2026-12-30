@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SELECT_NET_BY_LAYER, &NET_LENGTH_REPORT, &EQUALIZE_NET_LENGTHS, &PLACE_HIDDEN_ORIGIN]
 }
 
-fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
+pub(super) fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
     s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 

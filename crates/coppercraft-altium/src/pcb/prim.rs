@@ -279,3 +279,22 @@ macro_rules! f64_field {
     };
 }
 pub(crate) use f64_field;
+
+/// The union a track or arc belongs to (0 for none): the `UNIONINDEX` of its SmartUnions record.
+/// Records from old versions of Altium are too short to have one.
+macro_rules! union_field {
+    ($off:expr) => {
+        pub fn union_index(&self) -> u32 {
+            $crate::pcb::record::rd_u32(self.main(), $off)
+        }
+        /// False (and nothing changes) when the record cannot hold it.
+        pub fn set_union_index(&mut self, v: u32) -> bool {
+            let fits = self.main().len() >= $off + 4;
+            if fits {
+                self.patch($off, &v.to_le_bytes());
+            }
+            fits || v == 0
+        }
+    };
+}
+pub(crate) use union_field;

@@ -121,6 +121,7 @@ fn board() -> Board {
         outline,
         cutouts: vec![],
         unions: vec![],
+        tunings: vec![],
         stripped: vec![],
         keepout_kinds: vec![],
         own_settings: vec![],

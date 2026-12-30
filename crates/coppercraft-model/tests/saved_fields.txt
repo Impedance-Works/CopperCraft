@@ -67,6 +67,8 @@ BoardLine::Stripped
 BoardLine::Stripped.0:pcb::Stripped
 BoardLine::Table
 BoardLine::Table.0:pcb::FabTable
+BoardLine::Tuning
+BoardLine::Tuning.0:crate::tuning::Tuning
 BoardLine::Union
 BoardLine::Union.0:pcb::Union
 BoardOptions.grid:Option<Coord> skip_serializing_if=Option::is_none
@@ -264,6 +266,8 @@ Label.font:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_def
 Label.justify:Justify skip_serializing_if=is_bottom_left
 Label.size:i64 skip_serializing_if=is_zero
 Label.text:String
+Lane.base:Vec<Straight>
+Lane.members:Vec<Id>
 Layer rename_all=snake_case
 Layer::BottomOverlay
 Layer::BottomPaste
@@ -630,6 +634,9 @@ StoredVariant.active:bool skip_serializing_if=std::ops::Not::not
 StoredVariant.name:String
 StoredVariant.not_fitted:Vec<PartRef>
 StoredVariant.overrides:Vec<(PartRef,Param)>
+Straight.a:Point
+Straight.b:Point
+Straight.width:Coord
 Stripped.id:Id
 Stripped.layers:Vec<Layer>
 Stripped.pad:Option<String> skip_serializing_if=Option::is_none
@@ -640,6 +647,10 @@ Symbol.styles:Vec<Style> skip_serializing_if=Vec::is_empty
 TableKind rename_all=snake_case
 TableKind::Drill
 TableKind::LayerStack
+TargetFrom rename_all=snake_case
+TargetFrom::Manual
+TargetFrom::Net
+TargetFrom::Rules
 TextBox.height:Coord
 TextBox.justify:u8
 TextBox.width:Coord
@@ -662,6 +673,35 @@ TextFrame.note:bool
 TextFrame.size:i64
 TextFrame.style:FrameStyle skip_serializing_if=FrameStyle::is_default
 TextFrame.text:String
+Tuning.id:Id
+Tuning.lanes:Vec<Lane>
+Tuning.origin:Option<Origin> skip_serializing_if=Option::is_none
+Tuning.settings:TuningSettings
+TuningCorners rename_all=snake_case
+TuningCorners::MiteredArcs
+TuningCorners::MiteredLines
+TuningCorners::Rounded
+TuningCorners::Square
+TuningSettings.amplitude:Coord
+TuningSettings.amplitude_step:Coord
+TuningSettings.clip:bool
+TuningSettings.corners:TuningCorners
+TuningSettings.miter:f64
+TuningSettings.single_side:bool
+TuningSettings.size:TuningSize
+TuningSettings.space:Coord
+TuningSettings.space_step:Coord
+TuningSettings.style:TuningStyle
+TuningSettings.target:Option<Coord> skip_serializing_if=Option::is_none
+TuningSettings.target_from:TargetFrom
+TuningSettings.tolerance:Coord
+TuningSize rename_all=snake_case
+TuningSize::Auto
+TuningSize::Manual
+TuningStyle rename_all=snake_case
+TuningStyle::Accordion
+TuningStyle::Sawtooth
+TuningStyle::Trombone
 Union.id:Id
 Union.members:Vec<Id>
 Via.at:Point

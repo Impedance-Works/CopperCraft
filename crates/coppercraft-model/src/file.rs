@@ -60,7 +60,7 @@ pub const BOARD_EXT: &str = "ccpcb";
 /// all it holds: see [`format`].
 pub const PROJECT_FORMAT: &str = "ccprj 2";
 pub const SHEET_FORMAT: &str = "ccsch 3";
-pub const BOARD_FORMAT: &str = "ccpcb 4";
+pub const BOARD_FORMAT: &str = "ccpcb 5";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -260,6 +260,7 @@ enum BoardLine {
     Array(pcb::EmbeddedBoard),
     Room(OldRoom),
     Union(pcb::Union),
+    Tuning(crate::tuning::Tuning),
     Stripped(pcb::Stripped),
     KeepoutKinds(pcb::KeepOutKinds),
     OwnSettings(pcb::OwnSettings),
@@ -377,6 +378,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for u in unions {
         doc.line("union", u)?;
     }
+    let mut tunings: Vec<&crate::tuning::Tuning> = board.tunings.iter().collect();
+    tunings.sort_by_key(|t| t.id);
+    for t in tunings {
+        doc.line("tuning", t)?;
+    }
     let mut stripped: Vec<&pcb::Stripped> = board.stripped.iter().collect();
     stripped.sort_by(|a, b| (a.id, &a.pad).cmp(&(b.id, &b.pad)));
     for x in stripped {
@@ -406,7 +412,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for p in &board.impedance {
         doc.line("impedance", p)?;
     }
-    Ok(format::for_fonts(doc.0, BOARD_FORMAT))
+    Ok(format::for_fonts(doc.0, format::of_board(board).max("ccpcb 4")))
 }
 
 /// A file name from a user's name: anything that is not a letter, digit, space, `-`, `_`, `.`,
@@ -743,6 +749,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Array(v) => b.arrays.push(v),
             BoardLine::Room(v) => old_rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
+            BoardLine::Tuning(v) => b.tunings.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
             BoardLine::OwnSettings(v) => b.own_settings.push(v),
@@ -761,6 +768,14 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             rule.set_scope1(&format!("InComponentClass('{}')", r.name.replace('\'', "''")));
             rule.set("COMMENT", format!("This room was called {} until rooms became rules: another rule has that name.", r.name));
         }
+    }
+    // A merge can leave a pattern that is not the one its copper was drawn as, or without some of
+    // its copper: that copper is plain tracks.
+    if !b.tunings.is_empty() {
+        let items = b.items.iter().map(|i| (i.id, &**i)).collect();
+        let fit: Vec<bool> = b.tunings.iter().map(|t| t.fits(&items)).collect();
+        let mut fit = fit.into_iter();
+        b.tunings.retain(|_| fit.next() == Some(true));
     }
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {
@@ -960,7 +975,7 @@ pub fn canonical(text: &str) -> Result<String, Error> {
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
     let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
-        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tables.iter().map(|t| t.id)));
+        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id)));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 

@@ -41,10 +41,15 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// `ccpcb 3`: a polygon's smallest piece of copper, and dead copper taken out of one without a net.
 ///
 /// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), in a footprint too, and the fonts of [`for_fonts`].
+///
+/// `ccpcb 5`: length tuning patterns.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
+    if !b.tunings.is_empty() {
+        return BOARD_FORMAT;
+    }
     let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
     if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(|i| closed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(closed)) {
-        return BOARD_FORMAT;
+        return "ccpcb 4";
     }
     let item = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pad(p) => !p.expansion.tented.is_none(),

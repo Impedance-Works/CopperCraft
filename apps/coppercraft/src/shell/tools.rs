@@ -376,7 +376,7 @@ impl Shell {
             Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
             Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
-            Tool::Tune(t) if t.start.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
+            Tool::Tune(t) if t.start.is_some() || t.edit.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
             Tool::Plan(super::planning::PlanTool::Split { a: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Split { a: None }),
             Tool::Plan(super::planning::PlanTool::Move { from: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Move { from: None }),
             Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },

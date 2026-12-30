@@ -29,7 +29,8 @@ pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pairs, route_pair, skew};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
-pub use tune::{Along, Corners, Style, TuneOptions, Tuned, tune_length, tune_pair};
+pub use tune::pattern;
+pub use tune::{Along, Corners, PatternOptions, RunTuned, Style, TuneOptions, Tuned, tune_fitted, tune_fitted_with, tune_length, tune_length_with, tune_pair, tune_pair_with, tune_run};
 
 use coppercraft_drc::Info;
 use coppercraft_drc::world::Shape;

@@ -209,7 +209,8 @@ impl Cx<'_> {
                     let made = self.dimension(n);
                     self.items.extend(made);
                 }
-                "generated" => self.notes.note("a tuning pattern is plain tracks here", ""),
+                // Read once the board has all its tracks.
+                "generated" => {}
                 "embedded_files" if matches!(n, Node::List(v) if v.len() > 1) => self.notes.note("files embedded in the board are left out", ""),
                 _ => match LEFT_OUT.iter().find(|(h, _)| *h == head) {
                     Some((_, text)) => self.notes.fab(text, ""),
@@ -337,6 +338,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
     };
     board.unions = cx.unions(root, &made(&board));
+    board.tunings = cx.tunings(root, &board);
     // KiCad removes islands only where some of the zone's copper on that layer joins its net.
     for id in coppercraft_pour::unjoined(&board) {
         let Some(at) = board.items.iter().position(|i| i.id == id) else { continue };

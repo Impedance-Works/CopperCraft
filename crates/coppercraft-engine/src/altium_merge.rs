@@ -12,7 +12,7 @@ use crate::altium_names;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{ISLANDS_REV, OWN_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{ISLANDS_REV, OWN_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
@@ -185,13 +185,14 @@ fn sheet_obj(i: &sch::Item, origins: bool) -> Obj {
     Obj { id: i.id, key, same: hash(&sch::Item { id: Id(0), origin: None, ..i.clone() }), kind: coppercraft_vcs::sch_object(&i.kind) }
 }
 
-/// The embedded boards, tables and unions of a board; the members of a union go by `to`.
+/// The embedded boards, tables, unions and tuning patterns of a board; members go by `to`.
 fn others(b: &Board, to: impl Fn(Id) -> Id) -> Vec<Obj> {
     let obj = |id, same, kind| Obj { id, key: None, same, kind };
     let arrays = b.arrays.iter().map(|x| obj(x.id, hash(&pcb::EmbeddedBoard { id: Id(0), ..x.clone() }), "array"));
     let tables = b.tables.iter().map(|x| obj(x.id, hash(&pcb::FabTable { id: Id(0), ..x.clone() }), "table"));
     let unions = b.unions.iter().map(|x| obj(x.id, hash(&x.members.iter().map(|m| to(*m)).collect::<BTreeSet<_>>()), "union"));
-    arrays.chain(tables).chain(unions).collect()
+    let tunings = b.tunings.iter().map(|x| obj(x.id, hash(&x.members().map(&to).collect::<BTreeSet<_>>()), "tuning"));
+    arrays.chain(tables).chain(unions).chain(tunings).collect()
 }
 
 /// Pairs of documents, given as file and name: those with one file, else one name. Two files of one
@@ -280,6 +281,7 @@ impl Origins {
         out.objects.extend(p.sheets.iter().flat_map(|s| &s.items).map(|i| (i.id, i.origin.clone())));
         for b in &p.boards {
             out.objects.extend(b.items.iter().chain(&b.shelved).map(|i| (i.id, i.origin.clone())));
+            out.objects.extend(b.tunings.iter().map(|t| (t.id, t.origin.clone())));
             for c in &b.components {
                 out.objects.insert(c.id, c.origin.clone());
                 out.objects.extend(c.footprint.items.iter().map(|i| (i.id, i.origin.clone())));
@@ -296,6 +298,7 @@ impl Origins {
         for b in &mut p.boards {
             let b = &mut **b;
             b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| i.origin = now(i.id));
+            b.tunings.iter_mut().for_each(|t| t.origin = now(t.id));
             for c in &mut b.components {
                 c.origin = now(c.id);
                 c.footprint.items.iter_mut().for_each(|i| i.origin = now(i.id));
@@ -417,6 +420,17 @@ fn give_own(ours: &mut Project, base: &Project, older: &[Id]) {
         if let Some(from) = base.boards.iter().find(|x| x.id == b.id && !x.own_settings.is_empty()) {
             b.own_settings.clone_from(&from.own_settings);
         }
+    }
+}
+
+/// [`give_islands`] for the length tuning patterns whose copper is still as it was imported.
+fn give_tunings(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id && !x.tunings.is_empty()) else { continue };
+        let was: HashMap<Id, &pcb::Item> = from.items.iter().map(|i| (i.id, &**i)).collect();
+        let whole: HashSet<Id> = b.items.iter().filter(|i| b.tuning_of(i.id).is_none() && was.get(&i.id).is_some_and(|w| w.kind == i.kind && w.net == i.net)).map(|i| i.id).collect();
+        let read: Vec<_> = from.tunings.iter().filter(|t| t.members().all(|m| whole.contains(&m))).cloned().collect();
+        b.tunings.extend(read);
     }
 }
 
@@ -558,7 +572,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ours = ours.clone();
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
-    let (islands, own) = (older(ISLANDS_REV), older(OWN_REV));
+    let (islands, own, tuned) = (older(ISLANDS_REV), older(OWN_REV), older(TUNING_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -611,6 +625,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);
     give_own(&mut ours, &base, &own);
+    give_tunings(&mut ours, &base, &tuned);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = raw_asks.into_iter().map(|(here, there)| Ask {

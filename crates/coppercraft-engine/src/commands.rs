@@ -68,6 +68,7 @@ mod impedance_suggest;
 pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
+mod tuning;
 mod selmore;
 mod boardshape;
 mod planning;
@@ -234,7 +235,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(needs::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
-    v.extend(nettools::all());
+    v.extend(nettools::all().into_iter().chain(tuning::all()));
     v.extend(convert::all());
     v.extend(padvia::all());
     v.extend(netedit::all());

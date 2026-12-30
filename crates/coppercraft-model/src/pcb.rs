@@ -1011,7 +1011,7 @@ impl Board {
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
-            unions: self.unions.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
+            unions: self.unions.clone(), tunings: self.tunings.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
             impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
@@ -1068,6 +1068,9 @@ pub struct Board {
     /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unions: Vec<Union>,
+    /// Length tuning patterns, each owning some of the tracks and arcs in `items`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tunings: Vec<crate::tuning::Tuning>,
     /// Tools > Remove Unused Pad Shapes: inner layers where vias and through-hole pads have no pad.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stripped: Vec<Stripped>,

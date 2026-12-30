@@ -55,6 +55,7 @@ mod settings;
 mod setup;
 mod shapes;
 mod stack_v8;
+mod tunings;
 mod fields;
 mod carry;
 mod pour_records;
@@ -590,6 +591,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
         warn(report, w);
     }
+    tunings::drop_changed(board, &reference, doc, (&cur, &old), file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
