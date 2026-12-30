@@ -501,7 +501,8 @@ impl Shell {
                 if let (Some((n, name)), Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)) = (net, &i.kind) {
                     let on = |i: &&pcb::Item| matches!(i.kind, Kind::Pad(_)) && net_of(i) == Some(n);
                     let pads = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items)).filter(on).count();
-                    v.extra = Extra::Net { board, name: name.into(), about: format!("{}, {}", spaced(coppercraft_drc::net_length(b, n)), plural(pads, "pad")) };
+                    let key = super::net_len::Key { board, net: n, edits: self.session.edits, project: self.session.project_replacement() };
+                    v.extra = Extra::Net { key, name: name.into(), pads, length: None };
                 }
             }
             Sel::Board { id, .. } if let Some(c) = places.part(id) => {

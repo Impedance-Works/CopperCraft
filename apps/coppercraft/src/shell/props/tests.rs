@@ -103,6 +103,39 @@ fn board() -> Shell {
     s
 }
 
+/// A board with two small nets, each a track between two pads.
+fn net_board() -> (Shell, pcb::NetId, pcb::NetId) {
+    let mut s = board();
+    let top = pcb::Layer::Copper(0);
+    let b = &mut s.session.project.boards[0];
+    let first = b.nets.len() as u32;
+    b.nets.extend([pcb::Net { name: "N1".into() }, pcb::Net { name: "N2".into() }]);
+    let nets = [pcb::NetId(first), pcb::NetId(first + 1)];
+    for (n, net) in nets.into_iter().enumerate() {
+        let x = 1 + n as i64 * 3;
+        let (a, e) = (pt(x * MM, MM), pt((x + 1) * MM, MM));
+        let pad = |name: &str, at: coppercraft_model::geom::Point| pcb::Kind::Pad(pcb::Pad {
+            name: name.into(),
+            at,
+            angle: 0.0,
+            layer: top,
+            shape: pcb::PadShape::Round,
+            size: pt(MM, MM),
+            bottom: None,
+            mid: None,
+            expansion: Default::default(),
+            hole: None,
+            net: Some(net),
+        });
+        let base = 2100 + n as u64 * 10;
+        for (id, kind) in [(base, pcb::Kind::Track { layer: top, a, b: e, width: 200_000 }), (base + 1, pad("1", a)), (base + 2, pad("2", e))] {
+            b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(net), kind }.into());
+        }
+    }
+    s.session.edits += 1;
+    (s, nets[0], nets[1])
+}
+
 fn pick(s: &mut Shell, ids: &[u64]) {
     s.session.selection = ids.iter().map(|id| Sel::Board { board: 0, id: *id }).collect();
 }
@@ -409,6 +442,42 @@ fn enter_keeps_a_typed_text_on_the_board() {
     let b = serde_json::to_string(&r.s.session.project.boards[0]).unwrap();
     assert_eq!(b.matches("QZX").count(), 1);
     assert!(!r.ctx.egui_wants_keyboard_input());
+}
+
+#[test]
+fn a_small_net_shows_its_length_in_the_first_frame() {
+    let (mut s, net, _) = net_board();
+    pick(&mut s, &[2100]);
+    let shown = words(&mut s);
+    let line = format!("{}, {}", super::spaced(coppercraft_drc::net_length(&s.session.project.boards[0], net), true), super::plural(2, "pad"));
+    assert!(has(&shown, &line), "{line} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_length_for_an_older_choice_is_not_shown() {
+    let (mut s, net, old_net) = net_board();
+    let old_len = 9_876_000;
+    let key = super::net_len::Key { board: 0, net: old_net, edits: s.session.edits, project: s.session.project_replacement() };
+    let held = s.net_len.hold(&egui::Context::default(), key);
+    let pads = super::plural(2, "pad");
+    pick(&mut s, &[2110]);
+    let shown = words(&mut s);
+    assert!(has(&shown, &pads), "the pads are shown while the old length runs");
+    held.finish(Some(old_len));
+    pick(&mut s, &[2100]);
+    let line = format!("{}, {}", super::spaced(coppercraft_drc::net_length(&s.session.project.boards[0], net), true), pads);
+    let old = format!("{}, {}", super::spaced(old_len, true), pads);
+    let start = std::time::Instant::now();
+    let mut seen = false;
+    while start.elapsed() < std::time::Duration::from_secs(5) {
+        let shown = words(&mut s);
+        assert!(!has(&shown, &old), "the old length is shown");
+        if has(&shown, &line) {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "{line} did not appear: {:?}", words(&mut s).iter().map(|t| &t.0).collect::<Vec<_>>());
 }
 
 #[test]

@@ -32,21 +32,21 @@ impl<'a> Before<'a> {
 
     /// Whether the pour at item index `idx` has had nothing change since such a version stamped it,
     /// with `order` for its place, and has the joins that `book` and `s` ask for.
-    pub fn holds(&self, book: &Book, idx: usize, order: u32, s: &Settings, cu: &[Cu]) -> bool {
+    pub(crate) fn holds(&self, book: &Book, idx: usize, order: u32, s: &Settings, cu: &Layered) -> bool {
         let Kind::Pour(p) = &book.board.items[idx].kind else { return false };
         let plane = book.copper.pos(p.layer).is_none_or(|l| matches!(book.copper.0[l], Layer::Plane(_)));
         !plane && p.poured != 0 && stamp_as(&self.book, idx, order, &p.fill, &self.s, cu) == Some(p.poured) && !self.joins(book, idx, s, cu)
     }
 
     /// Whether the fill joins its net's pads and vias by the plain values where `book` has others.
-    fn joins(&self, book: &Book, idx: usize, s: &Settings, cu: &[Cu]) -> bool {
+    fn joins(&self, book: &Book, idx: usize, s: &Settings, cu: &Layered) -> bool {
         let item = &book.board.items[idx];
         let Kind::Pour(p) = &item.kind else { return false };
         let (Some(net), Some(layer)) = (p.net.or(item.net), book.copper.pos(p.layer)) else { return false };
         let (was_s, s) = (self.s.with_pour(&p.settings), s.with_pour(&p.settings));
         let tol = s.tolerance.max(100) as f64;
         let near = Near::new(&p.outline, &s, s.clearance, &book.connect);
-        let own = cu.iter().filter(|c| c.layer == layer && c.net == Some(net) && matches!(c.role, Role::Pad | Role::Via) && !c.drilled && near.holds(&c.geo));
+        let own = cu.layer(layer).iter().filter(|(c, at)| c.net == Some(net) && matches!(c.role, Role::Pad | Role::Via) && !c.drilled && near.holds_box(*at)).map(|x| x.0);
         let changed: Vec<(Shapes, Shapes, Shapes)> = own.filter_map(|c| {
             let (was, now) = (connection_for(&self.book, c, &was_s, &p.settings), connection_for(book, c, &s, &p.settings));
             if was == now {
