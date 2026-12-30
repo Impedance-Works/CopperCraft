@@ -511,9 +511,12 @@ fn convert_offer_without_a_source_reports_the_fix_and_writes_nothing() {
         s.rebuild_docs();
         s.session.altium_originals = Some(root.clone());
         let before = (s.session.dirty, s.session.path.clone());
+        let badge = if name == "kicad" { "KiCad" } else { "Altium" };
         let texts = frame(&ctx, &mut s, vec![]);
-        assert!(texts.iter().any(|t| t.0 == "Convert to CopperCraft"), "the offer is shown: {texts:?}");
-        click(&ctx, &mut s, at(&texts, "Convert to CopperCraft"), egui::PointerButton::Primary);
+        assert!(texts.iter().any(|t| t.0 == badge), "the format badge is shown: {texts:?}");
+        let menu = click(&ctx, &mut s, at(&texts, badge), egui::PointerButton::Primary);
+        assert!(menu.iter().any(|t| t.0 == "Convert to CopperCraft"), "the badge offers Convert: {menu:?}");
+        click(&ctx, &mut s, at(&menu, "Convert to CopperCraft"), egui::PointerButton::Primary);
         assert!(s.convert.window.is_none(), "there is no source folder to show");
         let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
         assert!(said.iter().any(|m| m.contains("could not find the imported project's files") && m.contains("Open the imported project from its folder again")), "the fix is in Messages: {said:?}");

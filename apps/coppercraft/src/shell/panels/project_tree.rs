@@ -44,6 +44,8 @@ enum Do {
     Found(usize),
     /// Open the Convert to CopperCraft window.
     Convert,
+    /// Hide the project format badge and its Convert offer for this project.
+    HideConvert,
 }
 
 /// What the tree was made from: it is made again when any of it changes. The project, its save
@@ -228,12 +230,6 @@ impl Shell {
         self.pt_tree(&libs);
         let mut todo = None;
         ui.spacing_mut().item_spacing.y = 0.0;
-        if self.offered()
-            && let Some(from) = convert::from_session(&self.session)
-            && convert::offer(ui, from, &mut self.convert.hidden)
-        {
-            todo = Some(Do::Convert);
-        }
         let saved = self.session.path.is_some();
         let status = save_status(self.pn.tree.unsaved, saved);
         toolbar(ui, &status, self.pn.tree.unsaved > 0 || !saved, &mut self.pn.find, &mut todo);
@@ -303,6 +299,7 @@ impl Shell {
                 }
             }
             Do::Convert => self.convert_open(),
+            Do::HideConvert => self.convert.hidden = true,
         }
     }
 }
@@ -445,11 +442,21 @@ impl List<'_> {
         }
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
-        let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
-        let r = row.show(ui, row_id(ui, &n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
-        if r.clicked() && line.outside && Row::on_note(&r) {
+        let badge = if n.what == What::Project && self.shell.offered() && !self.shell.convert.hidden { convert::from_session(&self.shell.session) } else { None };
+        let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, badge: badge.map(|f| f.name()), note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
+        let (r, badge_resp) = row.show_badged(ui, row_id(ui, &n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
+        if let (Some(br), Some(from)) = (badge_resp.as_ref(), badge) {
+            if let Some(act) = convert::badge_menu(br, from) {
+                *self.todo = Some(match act {
+                    convert::BadgeAct::Convert => Do::Convert,
+                    convert::BadgeAct::Hide => Do::HideConvert,
+                });
+            }
+        }
+        let on_badge = badge_resp.is_some_and(|b| b.clicked());
+        if r.clicked() && !on_badge && line.outside && Row::on_note(&r) {
             *self.todo = Some(Do::Altium);
-        } else if r.clicked() {
+        } else if r.clicked() && !on_badge {
             *self.todo = self.click(n, line.fold, line.fold != Fold::Leaf && Row::on_fold(&r, n.depth)).or(self.todo.take());
         }
         r.context_menu(|ui| {
