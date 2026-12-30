@@ -6,6 +6,7 @@ use super::pair_copper::{track, via_at, wrong};
 use coppercraft_engine::Session;
 use coppercraft_model::geom::mm;
 use coppercraft_model::pcb::{Kind, Layer};
+use coppercraft_model::rules::RuleKind;
 use serde_json::{Value, json};
 
 struct Rng(u64);
@@ -79,10 +80,13 @@ fn random_stops(g: &mut Rng, settings: bool, crowded: bool) -> Vec<Value> {
 }
 
 /// What is unrouted, but for the ground vias of `laid`: these boards have no ground copper that they
-/// could be sure to join.
+/// could be sure to join. The antenna check is off: a stray via on a loose track is listed there and
+/// not here, until a new ground via ends the track.
 fn unrouted(s: &Session, laid: &[Value]) -> Vec<String> {
     let new = |i: &coppercraft_drc::ItemRef| matches!(i, coppercraft_drc::ItemRef::Item(id) if laid.contains(&json!(id.0)));
-    coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Unrouted && !v.items.iter().all(new)).map(|v| v.message).collect()
+    let mut b = s.project.boards[0].clone();
+    b.rules.iter_mut().filter(|r| r.kind() == RuleKind::NetAntennae).for_each(|r| r.set_enabled(false));
+    coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Unrouted && !v.items.iter().all(new)).map(|v| v.message).collect()
 }
 
 /// Which random cases to run.
