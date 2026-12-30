@@ -886,9 +886,10 @@ impl BoardCache {
     }
 
     fn fill(&mut self, b: &pcb::Board, kept: Vec<reuse::Kept>) {
-        let cut: Vec<(&Prim, bool)> = self.prims.iter().zip(kept.iter().map(Option::is_none)).collect();
-        let cut = par::map(&cut, |&((_, k, _), wanted)| match k {
-            _ if !wanted => None,
+        // Only what has no triangles yet is spread over the cores, so that a drag step, which
+        // cuts next to nothing, starts no threads.
+        let wanted: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].is_none()).collect();
+        let cut = par::map(&wanted, |&i| match &self.prims[i].1 {
             pcb::Kind::Arc { arc, .. } => Some(Tess::lines(arc.flatten(2_540))),
             pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon]).tiled()),
             // A cutout or keepout keeps its hatch lines here, as pairs of points.
@@ -898,7 +899,10 @@ impl BoardCache {
             pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
             _ => None,
         });
-        self.tess = kept.into_iter().zip(cut).map(|(kept, cut)| kept.unwrap_or(cut)).collect();
+        self.tess = kept.into_iter().map(Option::flatten).collect();
+        for (i, tess) in wanted.into_iter().zip(cut) {
+            self.tess[i] = tess;
+        }
         self.across = vec![0; self.prims.len()];
         self.heavy = budget::heavy(self.prims.iter().zip(&self.tess).map(|((_, k, _), t)| (k, t.as_ref())));
         let entries: Vec<Entry> = self
