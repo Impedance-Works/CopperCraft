@@ -731,8 +731,14 @@ fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], kept
 }
 
 fn edge_nodes(edges: &[Edge], seed: &str) -> Vec<Node> {
-    let node = |(i, e): (usize, &Edge)| edge_node(e, 50_000, &format!("{seed}/{i}"));
-    tidy::joined_edges(edges).iter().enumerate().map(node).collect()
+    tidy::joined_edges(edges).iter().enumerate().map(|(i, e)| edge_node_at(&e.edge, e.ends, 50_000, &format!("{seed}/{i}"))).collect()
+}
+
+fn edge_node_at(e: &Edge, ends: [Point; 2], width: Coord, seed: &str) -> Node {
+    match e {
+        Edge::Line { .. } => line_node("gr", &frame_pt, ends, width, "Edge.Cuts", seed),
+        Edge::Arc { arc } => arc_node_at("gr", &frame_pt, arc, ends, width, "Edge.Cuts", seed),
+    }
 }
 
 /// A line of the board's shape.

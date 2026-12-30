@@ -106,8 +106,14 @@ pub(crate) fn courtyard_joins(items: &[Item], open: &HashSet<usize>) -> HashMap<
     out
 }
 
-/// `edges` without the pieces too short to cut, their neighbours joined across the gap.
-pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Edge> {
+pub(crate) struct Joined {
+    pub(crate) edge: Edge,
+    pub(crate) ends: [Point; 2],
+}
+
+/// `edges` without the pieces too short to cut, their neighbours joined across the gap, and
+/// duplicate pieces written once. Each piece keeps the two ends KiCad must see it join at.
+pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Joined> {
     let ends = |e: &Edge| match e {
         Edge::Line { a, b } => [*a, *b],
         Edge::Arc { arc } => [arc.start_point(), arc.end_point()],
@@ -120,27 +126,38 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Edge> {
     // Where a left-out piece's far end has moved to: the start of its run.
     let moved = |mut p: Point| {
         for _ in &gone {
-            match gone.iter().find(|[a, b]| *b == p && a != b) {
+            match gone.iter().find(|[a, b]| *a != *b && near(*b, p)) {
                 Some([a, _]) => p = *a,
                 None => break,
             }
         }
         p
     };
-    let mut joined: Vec<_> = edges
+    let mut kept: Vec<(Edge, [Point; 2])> = edges
         .iter()
         .filter(|e| !tiny(e))
         .map(|e| match e {
-            Edge::Line { a, b } => Edge::Line { a: moved(*a), b: moved(*b) },
-            arc => arc.clone(),
+            Edge::Line { a, b } => {
+                let ends = [moved(*a), moved(*b)];
+                (Edge::Line { a: ends[0], b: ends[1] }, ends)
+            }
+            Edge::Arc { arc, .. } => {
+                let ends = [moved(arc.start_point()), moved(arc.end_point())];
+                (e.clone(), ends)
+            }
         })
         .collect();
     // Some imported outlines walk out along an arc and immediately retrace
     // it before continuing along a straight cut. This spur encloses no area.
     // Require both adjacent lines and the same curve, not just opposing ends.
     let mut i = 0;
-    while i + 3 < joined.len() {
-        if let [Edge::Line { b: before, .. }, Edge::Arc { arc: out }, Edge::Arc { arc: back }, Edge::Line { a: after, .. }] = &mut joined[i..i + 4]
+    while i + 3 < kept.len() {
+        if let [
+            (Edge::Line { b: before, .. }, _),
+            (Edge::Arc { arc: out }, _),
+            (Edge::Arc { arc: back }, _),
+            (Edge::Line { a: after, .. }, after_ends),
+        ] = &mut kept[i..i + 4]
             && !out.is_circle() && !back.is_circle()
             && out.sweep * back.sweep < 0.0
             && out.centre.distance(back.centre) <= ROUNDING as f64
@@ -150,12 +167,46 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Edge> {
             && near(out.end_point(), back.start_point())
             && near(out.mid_point(), back.mid_point())
         {
-            *after = *before;
-            joined.drain(i + 1..i + 3);
+            let at = *before;
+            *after = at;
+            after_ends[0] = at;
+            kept.drain(i + 1..i + 3);
         }
         i += 1;
     }
-    joined
+    // Corners from the lines first: an arc's ends are worked out from its centre and angles, so
+    // they move onto the corner it was drawn to, not the other way round.
+    let mut corners = Grid::new(SAME);
+    for (e, [a, b]) in &kept {
+        if matches!(e, Edge::Line { .. }) {
+            corners.join(*a, SAME);
+            corners.join(*b, SAME);
+        }
+    }
+    let mut out: Vec<Joined> = vec![];
+    for (edge, [a, b]) in kept {
+        let ends = match &edge {
+            Edge::Line { .. } => joined_ends(&mut corners, [a, b]),
+            Edge::Arc { arc } if arc.is_circle() => [a, b],
+            Edge::Arc { .. } => joined_ends(&mut corners, [a, b]),
+        };
+        if !out.iter().any(|o| same_edge(&edge, ends, &o.edge, o.ends)) {
+            out.push(Joined { edge, ends });
+        }
+    }
+    out
+}
+
+fn same_edge(a: &Edge, [a0, a1]: [Point; 2], b: &Edge, [b0, b1]: [Point; 2]) -> bool {
+    let ends = near(a0, b0) && near(a1, b1) || near(a0, b1) && near(a1, b0);
+    match (a, b) {
+        (Edge::Line { .. }, Edge::Line { .. }) => ends,
+        (Edge::Arc { arc: x }, Edge::Arc { arc: y }) => {
+            ends && near(x.centre, y.centre) && (x.radius - y.radius).abs() <= SAME
+                && (x.is_circle() && y.is_circle() || near(x.mid_point(), y.mid_point()))
+        }
+        _ => false,
+    }
 }
 
 fn joined_ends(corners: &mut Grid, [a, b]: [Point; 2]) -> [Point; 2] {
@@ -517,7 +568,7 @@ mod tests {
         ];
         let fixed = super::joined_edges(&edges);
         assert_eq!(fixed.len(), 2);
-        assert!(matches!(fixed[1], Edge::Line { a, .. } if a == at(100_000, 0)));
+        assert!(matches!(fixed[1].edge, Edge::Line { a, .. } if a == at(100_000, 0)));
         edges[2] = arc(180.0, 180.0);
         assert_eq!(super::joined_edges(&edges).len(), 4);
     }
