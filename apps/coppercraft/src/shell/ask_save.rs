@@ -847,7 +847,9 @@ mod tests {
         finish(&ctx, &mut shell);
         assert!(shell.session.came_from_kicad(), "the fresh load opened the real KiCad project");
         assert_eq!(shell.session.project.name, "A");
-        assert_eq!(shell.session.project.kicad.as_ref().map(|k| k.path.as_path()), Some(from.as_path()), "the fresh load points at the KiCad files");
+        // The temporary folder of a Mac is behind a link.
+        let real = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(shell.session.project.kicad.as_ref().map(|k| real(&k.path)), Some(real(&from)), "the fresh load points at the KiCad files");
         assert!(shell.session.path.is_none(), "the fresh load has no CopperCraft project file");
         assert!(!super::super::convert::has_project_file(&shell.session), "the fresh load is not a CopperCraft project");
         assert_eq!(files(&root), saved, "opening the KiCad project wrote nothing");
