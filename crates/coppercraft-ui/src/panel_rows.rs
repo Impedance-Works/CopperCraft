@@ -3,7 +3,7 @@
 
 use super::fonts::bold;
 use super::marks::{Check, Git, Mark};
-use egui::{Align, Color32, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
 pub const ROW: f32 = 20.0;
@@ -154,6 +154,15 @@ pub fn line_text(ui: &Ui, r: Rect, align: Align, text: &str, font: FontId, ink: 
     size.x
 }
 
+fn badge_font(t: &Tokens) -> FontId {
+    FontId::proportional((t.font_small - 1.0).max(9.0))
+}
+
+fn badge_size(ui: &Ui, t: &Tokens, text: &str) -> Vec2 {
+    let galley = ui.painter().layout_no_wrap(text.into(), badge_font(t), t.accent);
+    galley.size() + vec2(10.0, 4.0)
+}
+
 /// The small arrow of what folds: down while it is open, right while it is not.
 pub fn arrow(p: &Painter, at: Pos2, open: bool, ink: Color32) {
     let line = if open { [vec2(-3.0, -1.5), vec2(0.0, 1.5), vec2(3.0, -1.5)] } else { [vec2(-1.5, -3.0), vec2(1.5, 0.0), vec2(-1.5, 3.0)] };
@@ -184,6 +193,8 @@ pub struct Row<'a> {
     pub strong: bool,
     /// Has changes that are not saved: a star after its name.
     pub dirty: bool,
+    /// A small pill beside the name, such as the project's format; it takes its own clicks.
+    pub badge: Option<&'a str>,
     /// A dim second column after the name, at the same place in every row this deep.
     pub value: &'a str,
     pub note: &'a str,
@@ -198,7 +209,7 @@ type Marks = Option<(Rect, Rect)>;
 
 impl<'a> Row<'a> {
     pub fn new(glyph: impl Into<Option<Glyph>>, label: &'a str) -> Self {
-        Row { glyph: glyph.into(), label, depth: 0, fold: Fold::Leaf, selected: false, strong: false, dirty: false, value: "", note: "", warn: false, check: Check::default(), git: None }
+        Row { glyph: glyph.into(), label, depth: 0, fold: Fold::Leaf, selected: false, strong: false, dirty: false, badge: None, value: "", note: "", warn: false, check: Check::default(), git: None }
     }
 
     /// Where rows this deep start their picture, from the left of the panel.
@@ -218,6 +229,11 @@ impl<'a> Row<'a> {
 
     /// Draw it. `tip` is what resting the pointer on the row says; on a mark, the mark says itself.
     pub fn show(&self, ui: &mut Ui, id: Id, tip: impl FnOnce() -> String) -> Response {
+        self.show_badged(ui, id, tip).0
+    }
+
+    /// [`Row::show`], also returning the badge's own response when the row has one.
+    pub fn show_badged(&self, ui: &mut Ui, id: Id, tip: impl FnOnce() -> String) -> (Response, Option<Response>) {
         let t = Tokens::get();
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         let resp = ui.interact(r, id, Sense::click());
@@ -225,8 +241,20 @@ impl<'a> Row<'a> {
         lit(ui, &resp, self.selected, 0.0);
         let marks = self.marks(ui, r, &t);
         let right = marks.map_or(r.right() - RIGHT, |m| m.0.left());
-        self.text(ui, r, right, &t);
-        resp.on_hover_ui(|ui| {
+        let badge_rect = self.text(ui, r, right, &t);
+        let badge = badge_rect.map(|rect| {
+            let text = self.badge.unwrap_or_default();
+            let br = ui.interact(rect, id.with("badge"), Sense::click());
+            br.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+            ui.painter().rect_filled(rect, rect.height() / 2.0, t.accent_soft);
+            if br.hovered() || br.has_focus() {
+                ui.painter().rect_stroke(rect, rect.height() / 2.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+            }
+            let galley = ui.painter().layout_no_wrap(text.into(), badge_font(&t), t.accent);
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, t.accent);
+            br.on_hover_cursor(egui::CursorIcon::PointingHand)
+        });
+        let resp = resp.on_hover_ui(|ui| {
             let on = |m: Rect| ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| m.contains(p));
             let text = match marks {
                 Some((check, _)) if on(check) && self.check.mark().is_some() => self.check.words(),
@@ -234,14 +262,16 @@ impl<'a> Row<'a> {
                 _ => tip(),
             };
             ui.label(text);
-        })
+        });
+        (resp, badge)
     }
 
     /// The row as a screen reader says it.
     fn said(&self) -> String {
         let mut said = self.label.to_string();
+        let badge = self.badge.unwrap_or_default();
         let check = self.check.mark().map(|_| self.check.words()).unwrap_or_default();
-        for more in [self.value, self.note, if self.dirty { "not saved" } else { "" }, &check, &self.git_words()] {
+        for more in [badge, self.value, self.note, if self.dirty { "not saved" } else { "" }, &check, &self.git_words()] {
             if !more.is_empty() {
                 said = format!("{said}, {more}");
             }
@@ -288,8 +318,9 @@ impl<'a> Row<'a> {
         Some((col(git.left(), wide), git))
     }
 
-    /// The arrow, the picture, the name with its star, and the note up to `right`.
-    fn text(&self, ui: &Ui, r: Rect, right: f32, t: &Tokens) {
+    /// The arrow, the picture, the name with its star, and the note up to `right`; returns where
+    /// the badge goes when the row has one and it fits.
+    fn text(&self, ui: &Ui, r: Rect, right: f32, t: &Tokens) -> Option<Rect> {
         let mut left = r.left() + Self::indent(self.depth);
         if self.fold != Fold::Leaf {
             let c = pos2(left - ARROW + 5.0, r.center().y);
@@ -302,16 +333,19 @@ impl<'a> Row<'a> {
             left += PICTURE + 5.0;
         }
         let font = if self.strong { bold(ui, TEXT) } else { FontId::proportional(TEXT) };
-        let star = if self.dirty { 9.0 } else { 0.0 };
+        let star_span = if self.dirty { 12.0 } else { 0.0 };
+        let badge_size = self.badge.map(|b| badge_size(ui, t, b));
+        let badge_gap = badge_size.map_or(0.0, |s| 6.0 + s.x);
         let mut name = right;
         if !self.note.is_empty() {
             // The name comes first: the note gets what it leaves, or a quarter of the row.
-            let wide = ui.painter().layout_no_wrap(self.label.into(), font.clone(), t.form_ink).size().x;
-            let from = (left + wide + star + 8.0).min(right - (right - left) / 4.0);
+            let wide = ui.painter().layout_no_wrap(self.label.into(), font.clone(), t.form_ink).size().x + star_span + badge_gap;
+            let from = (left + wide + 8.0).min(right - (right - left) / 4.0);
             let ink = if self.warn { warn_ink(t) } else if self.selected { t.form_ink } else { t.form_dim };
             name -= line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(right, r.bottom())), Align::Max, self.note, FontId::proportional(NOTE), ink) + 8.0;
         }
-        let end = left + line_text(ui, Rect::from_min_max(pos2(left, r.top()), pos2(name - star, r.bottom())), Align::Min, self.label, font, t.form_ink);
+        let room = (name - star_span - badge_gap).max(left);
+        let end = left + line_text(ui, Rect::from_min_max(pos2(left, r.top()), pos2(room, r.bottom())), Align::Min, self.label, font, t.form_ink);
         let from = (left + VALUE).max(end + 8.0);
         if !self.value.is_empty() && name - from > 12.0 {
             line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(name, r.bottom())), Align::Min, self.value, FontId::proportional(NOTE), if self.selected { t.form_ink } else { t.form_dim });
@@ -319,6 +353,9 @@ impl<'a> Row<'a> {
         if self.dirty {
             line_text(ui, Rect::from_min_max(pos2(end + 3.0, r.top()), pos2(end + 12.0, r.bottom())), Align::Min, "*", FontId::proportional(TEXT), t.form_ink);
         }
+        let size = badge_size?;
+        let rect = Rect::from_min_size(pos2(end + star_span + 6.0, r.center().y - size.y / 2.0), size);
+        (rect.left() >= left && rect.right() <= name).then_some(rect)
     }
 }
 

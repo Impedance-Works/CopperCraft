@@ -26,6 +26,14 @@ impl From {
             From::Altium => "Altium",
         }
     }
+
+    /// What the format badge explains when it is clicked. A save never writes Altium files on its own.
+    pub fn explains(self) -> &'static str {
+        match self {
+            From::KiCad => "Convert makes a CopperCraft project in a new folder and leaves the KiCad files untouched. Saving asks before it writes into the KiCad files.",
+            From::Altium => "Convert makes a CopperCraft project in a new folder and leaves the Altium files untouched. Saving writes a CopperCraft project, not the Altium files.",
+        }
+    }
 }
 
 /// The program the open project was imported from, if it was.
@@ -318,31 +326,41 @@ fn new_rows(s: &Session, folder: &Path) -> Vec<Entry> {
     rows
 }
 
-/// The offer at the top of the Projects panel: true when its Convert link was clicked.
-pub fn offer(ui: &mut Ui, from: From, hidden: &mut bool) -> bool {
-    if *hidden {
-        return false;
-    }
-    let t = Tokens::get();
-    let mut convert = false;
-    egui::Frame::NONE.fill(t.accent_soft).stroke(egui::Stroke::new(1.0, t.dialog_rule)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+/// What the project format badge's popover was asked to do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BadgeAct {
+    Convert,
+    Hide,
+}
+
+/// The popover of the project's format badge: what its source files are, the Convert action and
+/// the per-project hide control. Returns the control that was clicked.
+pub fn badge_menu(badge: &egui::Response, from: From) -> Option<BadgeAct> {
+    let mut act = None;
+    egui::Popup::menu(badge).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let t = Tokens::get();
+        ui.set_max_width(300.0);
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(format!("This project is saved as {} files.", from.name())).strong().color(t.text)).selectable(false));
+            ui.add(egui::Label::new(RichText::new(format!("This project came from {} files.", from.name())).strong().color(t.text)).selectable(false));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let cross = ui.add(egui::Button::new(RichText::new("\u{d7}").size(16.0).color(t.text_dim)).frame(false).min_size(egui::vec2(20.0, 20.0))).on_hover_text("Hide for this project");
                 if cross.clicked() {
-                    *hidden = true;
+                    act = Some(BadgeAct::Hide);
+                    ui.close();
                 }
             });
         });
-        if ui.link("Convert to CopperCraft").clicked() {
-            convert = true;
+        ui.add(egui::Label::new(RichText::new(from.explains()).color(t.text_dim)).wrap().selectable(false));
+        ui.add_space(4.0);
+        if ui.button("Convert to CopperCraft").clicked() {
+            act = Some(BadgeAct::Convert);
+            ui.close();
         }
     });
-    convert
+    act
 }
 
-/// State kept for the convert window, where the imported files are and whether its offer was hidden.
+/// State kept for the convert window, where the imported files are and whether its project format badge was hidden.
 #[derive(Default)]
 pub struct State {
     pub(in crate::shell) window: Option<Window>,
@@ -351,7 +369,7 @@ pub struct State {
 }
 
 impl Shell {
-    /// Whether the Projects panel offers to convert an imported project that has no `.ccprj` yet.
+    /// Whether the Projects panel shows the format badge and offers to convert an imported project that has no `.ccprj` yet.
     pub(in crate::shell) fn offered(&self) -> bool {
         from_session(&self.session).is_some() && !has_project_file(&self.session)
     }
@@ -735,48 +753,101 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    fn strip_frame(ctx: &egui::Context, from: From, hidden: &mut bool, events: Vec<Event>) -> (bool, Vec<(String, Rect)>) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 200.0))), events, ..Default::default() };
-        let mut clicked = false;
-        let mut out = ctx.run_ui(input, |ui| clicked = offer(ui, from, hidden));
+    pub(super) fn panel_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 500.0))), events, focused: true, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| shell.pn_projects(ui));
         out.textures_delta.clear();
-        let texts = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
-        (clicked, texts)
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))) } else { None }).collect()
     }
 
-    fn hide_strip(ctx: &egui::Context, from: From, hidden: &mut bool) {
-        strip_frame(ctx, from, hidden, vec![]);
-        let (_, texts) = strip_frame(ctx, from, hidden, vec![]);
-        let cross = texts.iter().find(|t| t.0 == "\u{d7}").expect("the hide cross").1.center();
-        for events in fake::click(cross) {
-            strip_frame(ctx, from, hidden, events);
+    pub(super) fn panel_click(ctx: &egui::Context, shell: &mut Shell, at: Pos2) -> Vec<(String, Rect)> {
+        panel_frame(ctx, shell, vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            panel_frame(ctx, shell, vec![Event::PointerButton { pos: at, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE }]);
         }
+        panel_frame(ctx, shell, vec![])
+    }
+
+    pub(super) fn panel_at(texts: &[(String, Rect)], what: &str) -> Pos2 {
+        texts.iter().rfind(|t| t.0 == what).unwrap_or_else(|| panic!("{what} is not in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center()
+    }
+
+    fn hide_badge(ctx: &egui::Context, shell: &mut Shell, from: From) {
+        let texts = panel_frame(ctx, shell, vec![]);
+        let menu = panel_click(ctx, shell, panel_at(&texts, from.name()));
+        let _ = panel_click(ctx, shell, panel_at(&menu, "\u{d7}"));
+        assert!(shell.convert.hidden, "the badge is hidden for this project");
     }
 
     #[test]
-    fn the_strip_offers_to_convert_and_can_be_hidden() {
+    fn the_format_badge_offers_convert_and_can_be_hidden() {
+        let root = temp("badge");
+        let src = root.join("Demo");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("Demo.PrjPcb"), "x").unwrap();
         let ctx = egui::Context::default();
-        let mut hidden = false;
-        strip_frame(&ctx, From::KiCad, &mut hidden, vec![]);
-        let (_, texts) = strip_frame(&ctx, From::KiCad, &mut hidden, vec![]);
-        assert!(texts.iter().any(|t| t.0 == "This project is saved as KiCad files."), "{texts:?}");
-        let link = texts.iter().find(|t| t.0 == "Convert to CopperCraft").expect("the Convert link").1.center();
-        let mut clicked = false;
-        for events in fake::click(link) {
-            let (got, _) = strip_frame(&ctx, From::KiCad, &mut hidden, events);
-            clicked |= got;
-        }
-        assert!(clicked, "the link clicks");
-        assert!(!hidden);
-        let cross = texts.iter().find(|t| t.0 == "\u{d7}").expect("the hide cross").1.center();
-        for events in fake::click(cross) {
-            strip_frame(&ctx, From::KiCad, &mut hidden, events);
-        }
-        assert!(hidden, "the cross hides it");
-        let (_, texts) = strip_frame(&ctx, From::KiCad, &mut hidden, vec![]);
-        assert!(!texts.iter().any(|t| t.0 == "Convert to CopperCraft"));
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: src.join("Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        shell.rebuild_docs();
+        panel_frame(&ctx, &mut shell, vec![]);
+        let texts = panel_frame(&ctx, &mut shell, vec![]);
+        let name = texts.iter().find(|t| t.0 == "Demo").expect("the project name").1;
+        let badge = texts.iter().find(|t| t.0 == "Altium").expect("the project format badge").1;
+        assert!(badge.left() > name.right() && (badge.center().y - name.center().y).abs() < 4.0, "the badge is beside the project name: {name:?} {badge:?}");
+        let menu = panel_click(&ctx, &mut shell, panel_at(&texts, "Altium"));
+        assert!(menu.iter().any(|t| t.0 == "This project came from Altium files."), "{menu:?}");
+        assert!(menu.iter().any(|t| t.0.contains("not the Altium files")), "Saving does not claim to write Altium files: {menu:?}");
+        assert!(menu.iter().any(|t| t.0 == "Convert to CopperCraft"), "the existing Convert action is offered: {menu:?}");
+        assert!(!menu.iter().any(|t| t.0.to_lowercase().contains("save to altium")), "no claim of direct Save to Altium: {menu:?}");
+        let after = panel_click(&ctx, &mut shell, panel_at(&menu, "Convert to CopperCraft"));
+        assert!(shell.convert.window.is_some(), "the Convert action opens the existing window");
+        assert_eq!(shell.convert.window.as_ref().unwrap().from, From::Altium);
+        assert!(after.iter().any(|t| t.0 == "Altium"), "the badge stays after opening Convert");
+        hide_badge(&ctx, &mut shell, From::Altium);
+        let texts = panel_frame(&ctx, &mut shell, vec![]);
+        assert!(!texts.iter().any(|t| t.0 == "Altium"), "the cross hides the badge: {texts:?}");
+        std::fs::remove_dir_all(&root).ok();
         let shell = Shell::new(&ctx, None);
         assert!(!shell.offered());
+    }
+
+    #[test]
+    fn the_badge_is_only_for_an_import_without_a_ccprj() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        panel_frame(&ctx, &mut shell, vec![]);
+        let texts = panel_frame(&ctx, &mut shell, vec![]);
+        assert!(!texts.iter().any(|t| matches!(t.0.as_str(), "KiCad" | "Altium")), "a CopperCraft project has no import badge: {texts:?}");
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        shell.rebuild_docs();
+        panel_frame(&ctx, &mut shell, vec![]);
+        assert!(panel_frame(&ctx, &mut shell, vec![]).iter().any(|t| t.0 == "Altium"), "an imported project shows its badge");
+        shell.session.path = Some(PathBuf::from("/tmp/Demo.ccprj"));
+        let texts = panel_frame(&ctx, &mut shell, vec![]);
+        assert!(!texts.iter().any(|t| t.0 == "Altium"), "a saved CopperCraft project has no Convert badge: {texts:?}");
+    }
+
+    #[test]
+    fn the_kicad_badge_explains_the_source_and_keeps_the_save_confirmation() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = small("Demo");
+        s.project.sheets[0].items[0].origin = Some(coppercraft_model::Origin { file: "Demo.kicad_sch".into(), stream: String::new(), index: 0 });
+        shell.replace_project_session(s);
+        shell.rebuild_docs();
+        panel_frame(&ctx, &mut shell, vec![]);
+        let texts = panel_frame(&ctx, &mut shell, vec![]);
+        assert!(texts.iter().any(|t| t.0 == "KiCad"), "the KiCad badge is shown: {texts:?}");
+        let menu = panel_click(&ctx, &mut shell, panel_at(&texts, "KiCad"));
+        assert!(menu.iter().any(|t| t.0 == "This project came from KiCad files."), "{menu:?}");
+        assert!(menu.iter().any(|t| t.0.contains("Saving asks before it writes into the KiCad files")), "{menu:?}");
+        assert!(menu.iter().any(|t| t.0 == "Convert to CopperCraft"), "{menu:?}");
     }
 
     #[test]
@@ -886,9 +957,8 @@ mod tests {
             let path = super::super::guide::menu_path(menus, "project.convert").expect("Convert is in the File menu");
             assert_eq!(path.iter().map(String::as_str).collect::<Vec<_>>(), ["File", "Convert to CopperCraft"]);
         }
-        hide_strip(&ctx, From::Altium, &mut shell.convert.hidden);
-        assert!(shell.convert.hidden, "the strip is dismissed");
-        assert!(shell.offered(), "dismissing the strip keeps the project eligible");
+        hide_badge(&ctx, &mut shell, From::Altium);
+        assert!(shell.offered(), "dismissing the badge keeps the project eligible");
         for menus in [&shell.ui.sch_menus, &shell.ui.pcb_menus] {
             let path = super::super::guide::menu_path(menus, "project.convert").expect("Convert stays in the File menu");
             assert_eq!(path.iter().map(String::as_str).collect::<Vec<_>>(), ["File", "Convert to CopperCraft"]);
@@ -926,9 +996,8 @@ mod tests {
         shell.session.run("project.import_kicad", json!({"path": pro.to_string_lossy().into_owned()})).unwrap();
         assert!(shell.session.came_from_kicad());
         assert!(shell.offered());
-        hide_strip(&ctx, From::KiCad, &mut shell.convert.hidden);
-        assert!(shell.convert.hidden, "the strip is dismissed");
-        assert!(shell.offered(), "dismissing the strip keeps the KiCad project eligible");
+        hide_badge(&ctx, &mut shell, From::KiCad);
+        assert!(shell.offered(), "dismissing the badge keeps the KiCad project eligible");
         shell.dispatch("project.convert");
         let win = shell.convert.window.as_ref().expect("File > Convert opens the window after dismissal");
         assert_eq!(win.from, From::KiCad);
@@ -966,14 +1035,16 @@ mod tests {
         s.project.sheets[0].imported = 1;
         s.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Demo.PrjPcb"), ..Default::default() });
         shell.replace_project_session(s);
-        hide_strip(&ctx, From::Altium, &mut shell.convert.hidden);
-        assert!(shell.convert.hidden, "the offer is hidden for this project");
+        hide_badge(&ctx, &mut shell, From::Altium);
+        assert!(!panel_frame(&ctx, &mut shell, vec![]).iter().any(|t| t.0 == "Altium"), "the badge is hidden for this project");
         let mut next = small("Next");
         next.project.sheets[0].imported = 1;
         next.project.altium = Some(coppercraft_model::AltiumLink { path: PathBuf::from("/tmp/Next.PrjPcb"), ..Default::default() });
         shell.replace_project_session(next);
-        assert!(!shell.convert.hidden, "opening another imported project offers Convert again");
+        assert!(!shell.convert.hidden, "opening another imported project shows the badge again");
         assert!(shell.offered());
+        let texts = panel_frame(&ctx, &mut shell, vec![]);
+        assert!(texts.iter().any(|t| t.0 == "Altium"), "the next project shows its format badge: {texts:?}");
     }
 
     #[test]
@@ -1037,3 +1108,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "convert_regression_tests.rs"]
+mod regression_tests;
