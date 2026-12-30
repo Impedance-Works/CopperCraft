@@ -532,7 +532,7 @@ fn a_straight_selection_ending_at_a_simple_joint_keeps_straight_tuning() {
 #[test]
 fn a_run_between_disconnected_or_branched_tracks_is_refused_without_changes() {
     let ask = |first: u64, to: &str| json!({
-        "item": first, "from": ["2mm", 0], "to": to, "target": "60mm",
+        "item": first, "from": ["2mm", 0], "to": [to, 0], "target": "60mm",
         "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth",
     });
     // A branch at the clicked track's joint, and a separate track of the same net it cannot reach.
