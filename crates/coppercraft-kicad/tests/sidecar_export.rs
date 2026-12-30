@@ -193,6 +193,47 @@ fn re_export_keeps_unknown_entries_when_profiles_are_emptied() {
 }
 
 #[test]
+fn re_export_keeps_design_block_table_and_unknown_sidecar_bytes_through_preview() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-table-preview-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    let table = out.join("design-block-lib-table");
+    let table_text = "(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\")))\n";
+    std::fs::write(&table, table_text).unwrap();
+    let set = out.join("Demo.ccset");
+    let mut sidecar = Extra::default();
+    sidecar.set("gone-uuid", "Demo.kicad_pcb", "mystery", json!({"keep": true}));
+    let held = sidecar.text().unwrap();
+    std::fs::write(&set, &held).unwrap();
+    let notes = out.join("notes.txt");
+    std::fs::write(&notes, "keep me").unwrap();
+
+    let preview = s.run("export.kicad", json!({"dir": &out, "name": "Demo", "preview": true})).unwrap();
+    assert_eq!(preview["removed"], json!([]), "the preview would remove a kept table or sidecar: {preview}");
+    let list = |r: &serde_json::Value, name: &str| r["list"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap_or_else(|| panic!("{name} is missing from the export manifest: {r}"));
+    assert_eq!(list(&preview, "design-block-lib-table")["replaces"], json!(true), "{preview}");
+    assert_eq!(list(&preview, "Demo.ccset")["replaces"], json!(true), "{preview}");
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), table_text, "the preview changed the design block table");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), held, "the preview changed the sidecar");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "the preview touched an unrelated file");
+
+    let made = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    assert_eq!(made["removed"], json!([]), "the re-export removed a kept table or sidecar: {made}");
+    assert_eq!(list(&made, "design-block-lib-table")["replaces"], json!(true), "{made}");
+    assert_eq!(list(&made, "Demo.ccset")["replaces"], json!(true), "{made}");
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), table_text, "the re-export changed the design block table");
+    assert_eq!(std::fs::read_to_string(&set).unwrap(), held, "the re-export changed the sidecar");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "keep me", "the re-export touched an unrelated file");
+    let mut back = coppercraft_engine::session();
+    let imported = back.run("project.import_kicad", json!({"path": out.join("Demo.kicad_pro")})).unwrap();
+    assert!(imported["warnings"].to_string().contains("matches nothing"), "the unknown sidecar entry was not read back: {imported}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn export_warns_about_an_unsaved_rule_and_keeps_the_invalid_and_unknown_settings() {
     let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-unsaved-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
