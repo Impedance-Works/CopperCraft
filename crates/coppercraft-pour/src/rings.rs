@@ -100,33 +100,54 @@ pub fn rings_on_planes(board: &Board) -> Rings {
     if !(0..layers.count()).any(plane) {
         return out;
     }
-    let (book, cu) = (Book::of(board), flat::flatten(board, Settings::from_board(board).tolerance.max(100)));
+    let s = Settings::from_board(board);
+    let (book, cu) = (Book::of(board), flat::flatten(board, s.tolerance.max(100)));
+    let rules = plane::Rules::of(&book);
+    let splits: Vec<Vec<plane::Split>> = (0..layers.count()).map(|pos| if plane(pos) { plane::splits(board, &layers, pos) } else { vec![] }).collect();
     let mut fills: Vec<(Vec<Edge>, RectGrid)> = layers.0.iter().map(|_| (vec![], RectGrid::new(CELL))).collect();
-    let settings = Settings::from_board(board);
-    let mut gaps = HashMap::new();
     for c in cu.iter().filter(|c| plane(c.layer)) {
         let (Geo::Poly(rings), Some(pour), (edges, grid)) = (&c.geo, c.item, &mut fills[c.layer]) else { continue };
         if !matches!(board.items[pour].kind, Kind::Pour(_)) {
             continue;
         }
-        gaps.entry(pour).or_insert_with(|| book.gaps(pour, &settings));
         for (a, b) in rings.iter().flat_map(|r| (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()]))) {
             grid.insert(edges.len(), [a, b].into_iter().collect());
             edges.push((a, b, pour, c.net));
         }
     }
-    let reach = gaps.values().map(|g| g.reach()).max().unwrap_or(0);
+    let reach = plane::hole_reach(board) as f64;
     let (mut near, mut stays) = (None, HashSet::new());
     for c in cu.iter().filter(|c| plane(c.layer) && !c.drilled && matches!(c.role, Role::Pad | Role::Via)) {
         let (edges, grid) = &fills[c.layer];
+        let hole = Cu { role: Role::Hole(true), ..c.clone() };
+        let mut plans: Vec<(usize, plane::Join)> = vec![];
         let (mut close, mut touches) = (false, false);
-        grid.any_candidate(around(&c.geo).inflate(reach), |i, _| {
+        grid.any_candidate(around(&c.geo).inflate(reach.ceil() as Coord + 1_000), |i, _| {
             let (a, b, pour, net) = edges[i];
-            if c.net.is_none() || net != c.net {
-                let far = gap(&c.geo, a, b);
+            let how = if let Some(how) = plans.iter().find(|(p, _)| *p == pour).map(|(_, how)| *how) {
+                how
+            } else {
+                let Kind::Pour(p) = &board.items[pour].kind else { return false };
+                let on = plane::On { net: p.net.or(board.items[pour].net), splits: &splits[c.layer], idx: pour };
+                let how = rules.hole(&hole, &on, &s.with_pour(&p.settings), &p.settings);
+                plans.push((pour, how));
+                how
+            };
+            let far = gap(&c.geo, a, b);
+            if c.net.is_some() && net == c.net {
+                match how {
+                    plane::Join::Direct => {}
+                    plane::Join::Relief { .. } => close |= far <= ROUGH,
+                    plane::Join::Clear(clearance) => close |= far <= ROUGH || far + ROUGH < clearance,
+                }
+            } else {
+                let clearance = match how {
+                    plane::Join::Clear(c) => c,
+                    _ => s.clearance as f64,
+                };
                 // A ring as wide as the antipad touches its flattened edge.
                 touches |= far <= ROUGH;
-                close |= far <= ROUGH || far + ROUGH < gaps[&pour].to(c) as f64;
+                close |= far <= ROUGH || far + ROUGH < clearance;
             }
             touches
         });

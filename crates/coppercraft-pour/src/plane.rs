@@ -150,7 +150,7 @@ impl<'a> Rules<'a> {
     }
 
     /// The join at hole `c`.
-    fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Join {
+    pub(crate) fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Join {
         let (ours, (via, clear, connect)) = self.at(c, on);
         Self::by(ours, s, o, via, clear, connect)
     }
@@ -267,6 +267,50 @@ fn on_planes(board: &Board) -> BTreeMap<Id, Placed<'_>> {
         let layer = layers.0[layers.pos(p.layer)?];
         coppercraft_model::copper::plane(board, layer).map(|_| (it.id, (layer, p.net.or(it.net).and_then(|n| board.net_name(n)), &p.outline[..])))
     }).collect()
+}
+
+/// How far a plane's fill edge can stand from a hole's edge: its clearance, or the outside of a
+/// relief's air gap, over the board's rules and the pours on its planes.
+pub(crate) fn hole_reach(board: &Board) -> Coord {
+    fn widen(out: &mut Coord, j: Join) {
+        match j {
+            Join::Clear(clearance) => *out = (*out).max(clearance.max(0.0).ceil() as Coord),
+            Join::Relief { expansion, gap, .. } => *out = (*out).max((expansion + gap).max(0.0).ceil() as Coord),
+            Join::Direct => {}
+        }
+    }
+    let s = Settings::from_board(board);
+    let mut out = s.clearance;
+    widen(&mut out, join(None, None, 0.0, false));
+    widen(&mut out, join(None, None, 0.0, true));
+    for r in of_kind(&board.rules, &RuleKind::PlaneClearance) {
+        if let RuleValues::PlaneClearance(v) = r.values() {
+            if let Some(l) = v.clearance {
+                out = out.max(l.0);
+            }
+        }
+    }
+    for r in of_kind(&board.rules, &RuleKind::PlaneConnect) {
+        for via in [false, true] {
+            widen(&mut out, join(Some(r), None, 0.0, via));
+        }
+    }
+    for it in &board.items {
+        let Kind::Pour(p) = &it.kind else { continue };
+        if !matches!(p.layer, Layer::Plane(_)) {
+            continue;
+        }
+        if let Some(c) = p.settings.clearance {
+            out = out.max(c);
+        }
+        let clearance = p.settings.clearance.unwrap_or(s.clearance) as f64;
+        for (c, via) in [(p.settings.pads, false), (p.settings.vias, true)] {
+            if let Some(c) = c {
+                widen(&mut out, join(None, Some(c), clearance, via));
+            }
+        }
+    }
+    out
 }
 
 /// How far past its outline a split can change the plane round it: the gaps on both sides of the

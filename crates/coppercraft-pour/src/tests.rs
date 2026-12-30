@@ -667,6 +667,47 @@ fn a_via_through_a_plane_of_another_net_passes_clearance() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// A plane ring goes by the plane's own clearance and connection: PlaneClearance (20 mil) from the
+/// hole's edge, not Clearance (10 mil) to the ring, and PlaneConnect's style for a hole of the
+/// plane's net, including one it leaves clear. A relief that covers the ring keeps it.
+#[test]
+fn plane_rings_follow_the_planes_clearance_and_connection_rules() {
+    let rule = |kind: RuleKind, key: &str, value: &str| {
+        let mut r = Rule::new(kind, "R", 1);
+        r.set(key, value);
+        r
+    };
+    let off = |rules: Vec<Rule>, net: u32| {
+        let mut b = plane_board();
+        b.rules = rules;
+        let pour_id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == pour_id).unwrap().kind {
+            p.remove_islands = false;
+        }
+        let via = next_id(&b);
+        add_via(&mut b, 5.0, net);
+        repour_all(&mut b).unwrap();
+        let item = b.items.iter().find(|i| i.id == via).unwrap();
+        let Kind::Via(v) = &item.kind else { unreachable!() };
+        rings_on_planes(&b).off.get(&(item.id, v.at)).cloned().unwrap_or_default()
+    };
+    // The via's 0.6 mm pad stands 0.3 mm from its centre around a 0.3 mm hole, and the plane's
+    // 20 mil (0.508 mm) antipad from the hole puts its fill 0.358 mm away: more than the 10 mil
+    // (0.254 mm) Clearance and less than the 20 mil PlaneClearance.
+    let both = || vec![rule(RuleKind::Clearance, "GAP", "10mil"), rule(RuleKind::PlaneClearance, "CLEARANCE", "20mil")];
+    assert_eq!(off(both(), 1), [Layer::Plane(0)], "another net's ring is inside the plane's antipad");
+    let mut no_connect = both();
+    no_connect.push(rule(RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "NoConnect"));
+    assert_eq!(off(no_connect, 0), [Layer::Plane(0)], "a same-net hole the plane does not join");
+    let relief = |expansion: &str| {
+        let mut r = rule(RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "Relief");
+        r.set("RELIEFEXPANSION", expansion);
+        r
+    };
+    assert_eq!(off(vec![relief("20mil")], 0), [], "a relief that covers the ring keeps it");
+    assert_eq!(off(vec![relief("5mil")], 0), [Layer::Plane(0)], "a ring past the relief's copper comes off");
+}
+
 /// Whoever waits hears each pour by name, and saying "stop" leaves the board as it was.
 #[test]
 fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
