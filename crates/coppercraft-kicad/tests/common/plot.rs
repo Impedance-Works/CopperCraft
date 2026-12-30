@@ -4,7 +4,7 @@ use super::common::{out_text, run};
 use super::raster::{DifferenceCounts, Raster, copper_keys, differing, layers, raster};
 use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::sexpr::Node;
-use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment, pt};
+use coppercraft_model::geom::{Arc, Point, Polygon, Rect, RectGrid, distance_to_segment, pt};
 use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RuleKind, StackKind};
 use coppercraft_shapes::{Copper, Drill, Place, drills};
 use std::collections::{BTreeSet, HashMap};
@@ -72,29 +72,84 @@ fn in_text(texts: &[(Layer, Polygon)], what: &str, p: Point) -> bool {
 /// edge: 0.15 mm.
 const BOUNDARY_STRIP: f64 = 150_000.0;
 
+fn arc_at(arc: &Arc, i: u32) -> Point {
+    Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * f64::from(i) / 72.0)
+}
+
+fn edge_near(e: &Edge, p: Point) -> bool {
+    let near = |a, b| distance_to_segment(p, a, b) <= BOUNDARY_STRIP;
+    match e {
+        Edge::Line { a, b } => near(*a, *b),
+        Edge::Arc { arc } => (0..72).any(|i| near(arc_at(arc, i), arc_at(arc, i + 1))),
+    }
+}
+
 /// Whether `p` is on the board's edge itself or that of a cutout. A text's box hides no difference
 /// there, so an edge lost under a mark in the profile is still seen.
 fn on_edge(board: &Board, p: Point) -> bool {
-    let near = |a, b| distance_to_segment(p, a, b) <= BOUNDARY_STRIP;
-    board.outline.iter().chain(board.cutouts.iter().flatten()).any(|e| match e {
-        Edge::Line { a, b } => near(*a, *b),
-        Edge::Arc { arc } => {
-            let at = |i: u32| Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * f64::from(i) / 72.0);
-            (0..72).any(|i| near(at(i), at(i + 1)))
-        }
-    })
+    board.outline.iter().chain(board.cutouts.iter().flatten()).any(|e| edge_near(e, p))
 }
 
 /// How far from a via or pad drill hole's edge a missing plane pixel is still near its clearance:
 /// 0.8 mm, enough for Altium's plane clearance and relief defaults.
 const DRILL_STRIP: f64 = 800_000.0;
 
+fn drill_near(h: &Drill, p: Point) -> bool {
+    let (a, b) = h.slot.unwrap_or((h.at, h.at));
+    distance_to_segment(p, a, b) <= h.dia as f64 / 2.0 + DRILL_STRIP
+}
+
 /// Whether `p` is near a via or pad drill hole of `board`: a round hole is a disc, a slot a capsule.
 fn near_drill(holes: &[Drill], p: Point) -> bool {
-    holes.iter().any(|h| {
-        let (a, b) = h.slot.unwrap_or((h.at, h.at));
-        distance_to_segment(p, a, b) <= h.dia as f64 / 2.0 + DRILL_STRIP
-    })
+    holes.iter().any(|h| drill_near(h, p))
+}
+
+const DRILL_CELL: i64 = 1_000_000;
+const EDGE_CELL: i64 = 5_000_000;
+
+/// Pre-binned drill and edge candidates, so classifying a missing pixel does not scan every hole
+/// and edge of a large board.
+struct Causes<'a> {
+    holes: &'a [Drill],
+    drills: RectGrid,
+    edges: Vec<&'a Edge>,
+    boundary: RectGrid,
+}
+
+impl<'a> Causes<'a> {
+    fn of(board: &'a Board, holes: &'a [Drill]) -> Self {
+        let drills = RectGrid::from_entries(
+            DRILL_CELL,
+            holes.iter().enumerate().map(|(i, h)| {
+                let (a, b) = h.slot.unwrap_or((h.at, h.at));
+                (i, Rect::new(a, b).inflate((h.dia as f64 / 2.0 + DRILL_STRIP).ceil() as i64))
+            }).collect(),
+        );
+        let edges: Vec<&Edge> = board.outline.iter().chain(board.cutouts.iter().flatten()).collect();
+        let boundary = RectGrid::from_entries(
+            EDGE_CELL,
+            edges.iter().enumerate().map(|(i, e)| {
+                let bounds = match e {
+                    Edge::Line { a, b } => Rect::new(*a, *b),
+                    Edge::Arc { arc } => (0..=72).map(|k| arc_at(arc, k)).collect(),
+                };
+                (i, bounds.inflate(BOUNDARY_STRIP.ceil() as i64))
+            }).collect(),
+        );
+        Causes { holes, drills, edges, boundary }
+    }
+
+    fn near_drill(&self, p: Point) -> bool {
+        self.drills.candidates_at(p).any(|i| drill_near(&self.holes[i], p))
+    }
+
+    fn on_edge(&self, p: Point) -> bool {
+        self.boundary.candidates_at(p).any(|i| edge_near(self.edges[i], p))
+    }
+
+    fn missing(&self, at: &[(Point, bool)]) -> MissingPlane {
+        count_missing(at, |p| self.near_drill(p), |p| self.on_edge(p))
+    }
 }
 
 /// Missing plane pixels by likely cause: near a via or pad drill hole, on the board's outer
@@ -113,23 +168,30 @@ impl MissingPlane {
     }
 }
 
-/// Count only pixels KiCad has and ours lacks, as in [`Apart::missing`], by [`MissingPlane`].
-pub fn missing_plane_by_cause(board: &Board, at: &[(Point, bool)]) -> MissingPlane {
-    missing_plane_with_drills(board, &drills(board), at)
-}
-
-fn missing_plane_with_drills(board: &Board, holes: &[Drill], at: &[(Point, bool)]) -> MissingPlane {
+fn count_missing(at: &[(Point, bool)], mut near_drill: impl FnMut(Point) -> bool, mut on_edge: impl FnMut(Point) -> bool) -> MissingPlane {
     let mut out = MissingPlane::default();
     for (p, kicad) in at.iter().filter(|(_, kicad)| *kicad) {
-        if near_drill(holes, *p) {
+        if near_drill(*p) {
             out.drill += 1;
-        } else if on_edge(board, *p) {
+        } else if on_edge(*p) {
             out.edge += 1;
         } else {
             out.interior += 1;
         }
     }
     out
+}
+
+/// Count only pixels KiCad has and ours lacks, as in [`Apart::missing`], by [`MissingPlane`].
+pub fn missing_plane_by_cause(board: &Board, at: &[(Point, bool)]) -> MissingPlane {
+    let holes = drills(board);
+    Causes::of(board, &holes).missing(at)
+}
+
+/// Full scan of every hole and edge for each pixel, kept as the reference for [`missing_plane_by_cause`].
+pub fn missing_plane_by_cause_full_scan(board: &Board, at: &[(Point, bool)]) -> MissingPlane {
+    let holes = drills(board);
+    count_missing(at, |p| near_drill(&holes, p), |p| on_edge(board, p))
 }
 
 type Holes = Vec<(bool, i64, Vec<(i64, i64)>)>;
@@ -382,6 +444,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     wide_texts(&coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(board).unwrap()).unwrap(), &mut wide);
     let letters = texts(design, &wide);
     let board_drills = coppercraft_shapes::drills(design);
+    let causes = Causes::of(design, &board_drills);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
         out.push(Apart { what: format!("{what} of {}", drilled.len()), n, missing: 0, extra: 0, missing_drill: 0, missing_edge: 0, missing_interior: 0, kind: None, some, at: vec![] });
@@ -403,7 +466,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let pair = Pair::of(k, o);
         let min = pair.area.min;
         let mut at: Vec<_> = differing(&pair.kicad, &pair.ours).iter().map(|(x, y, kicad)| (pt(min.x + *x as i64 * PIXEL, min.y + *y as i64 * PIXEL), *kicad)).collect();
-        at.retain(|(p, _)| !in_text(&letters, what, *p) || what.starts_with("Profile") && on_edge(design, *p));
+        at.retain(|(p, _)| !in_text(&letters, what, *p) || what.starts_with("Profile") && causes.on_edge(*p));
         // Slivers of mask that KiCad takes away, and the silk of ours that stands on them.
         if let Some(least) = sliver {
             let side = what.rsplit(' ').next().unwrap();
@@ -416,7 +479,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let say = |(p, k): &(Point, bool)| format!("{:.2},{:.2} {}", p.x as f64 / 1e6, -p.y as f64 / 1e6, if *k { "KiCad" } else { "ours" });
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
         let kind = kind_of(what);
-        let missing = if kind == Some(CopperKind::Plane) { missing_plane_with_drills(design, &board_drills, &at) } else { MissingPlane::default() };
+        let missing = if kind == Some(CopperKind::Plane) { causes.missing(&at) } else { MissingPlane::default() };
         debug_assert_eq!(missing.total(), counts.missing);
         out.push(Apart {
             what: what.clone(),

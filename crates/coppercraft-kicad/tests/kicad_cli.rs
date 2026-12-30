@@ -732,23 +732,33 @@ fn synthetic_copper_layers_carry_plane_and_signal_masks() {
     );
 }
 
-/// Synthetic missing plane pixels: near via and pad drill holes, on the outer perimeter or a
-/// cutout, and in the interior are exclusive and sum to all missing pixels; all seven plane
-/// layers of a synthetic stack are totalled.
-#[test]
-fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
+fn synthetic_edge(a: (f64, f64), b: (f64, f64)) -> coppercraft_model::pcb::Edge {
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::Edge;
+    Edge::Line { a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)) }
+}
+
+fn synthetic_square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<coppercraft_model::pcb::Edge> {
+    vec![synthetic_edge((x0, y0), (x1, y0)), synthetic_edge((x1, y0), (x1, y1)), synthetic_edge((x1, y1), (x0, y1)), synthetic_edge((x0, y1), (x0, y0))]
+}
+
+fn synthetic_via(id: u64, x: f64, y: f64) -> coppercraft_model::pcb::Item {
     use coppercraft_model::Id;
     use coppercraft_model::geom::{mm, pt};
-    use coppercraft_model::pcb::{Board, Edge, Hole, Item, Kind, Layer, LayerStack, Pad, PadShape, StackKind, StackLayer, Via};
-    let edge = |a: (f64, f64), b: (f64, f64)| Edge::Line { a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)) };
-    let square = |x0: f64, y0: f64, x1: f64, y1: f64| vec![edge((x0, y0), (x1, y0)), edge((x1, y0), (x1, y1)), edge((x1, y1), (x0, y1)), edge((x0, y1), (x0, y0))];
-    let via = |id: u64, x: f64, y: f64| Item {
+    use coppercraft_model::pcb::{Item, Kind, Layer, Via};
+    Item {
         id: Id(id),
         origin: None,
         net: None,
-        kind: Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(8), mask: Default::default() }),
-    };
-    let pad = |id: u64, x: f64, y: f64, hole: Hole| Item {
+        kind: Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+    }
+}
+
+fn synthetic_pad(id: u64, x: f64, y: f64, hole: coppercraft_model::pcb::Hole) -> coppercraft_model::pcb::Item {
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{Item, Kind, Layer, Pad, PadShape};
+    Item {
         id: Id(id),
         origin: None,
         net: None,
@@ -765,12 +775,22 @@ fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
             hole: Some(hole),
             net: None,
         }),
-    };
+    }
+}
+
+/// Synthetic missing plane pixels: near via and pad drill holes, on the outer perimeter or a
+/// cutout, and in the interior are exclusive and sum to all missing pixels; all seven plane
+/// layers of a synthetic stack are totalled.
+#[test]
+fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{Board, Hole, Layer, LayerStack, StackKind, StackLayer};
     let board = Board {
         id: Id(1),
         name: "synthetic".into(),
-        outline: square(0.0, 0.0, 40.0, 40.0),
-        cutouts: vec![square(10.0, 10.0, 20.0, 20.0)],
+        outline: synthetic_square(0.0, 0.0, 40.0, 40.0),
+        cutouts: vec![synthetic_square(10.0, 10.0, 20.0, 20.0)],
         stack: LayerStack {
             layers: (0..9)
                 .map(|i| StackLayer {
@@ -786,10 +806,10 @@ fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
                 .collect(),
         },
         items: vec![
-            via(1, 30.0, 10.0).into(),
-            via(2, 0.5, 30.0).into(),
-            pad(3, 30.0, 15.0, Hole { diameter: mm(0.6), slot: None, plated: true }).into(),
-            pad(4, 30.0, 25.0, Hole { diameter: mm(0.4), slot: Some(mm(1.6)), plated: true }).into(),
+            synthetic_via(1, 30.0, 10.0),
+            synthetic_via(2, 0.5, 30.0),
+            synthetic_pad(3, 30.0, 15.0, Hole { diameter: mm(0.6), slot: None, plated: true }),
+            synthetic_pad(4, 30.0, 25.0, Hole { diameter: mm(0.4), slot: Some(mm(1.6)), plated: true }),
         ],
         ..Default::default()
     };
@@ -841,4 +861,69 @@ fn synthetic_plane_missing_pixels_split_drill_edge_and_interior() {
         text.contains("plane missing 28 extra 0") && text.contains("plane drill missing 7 edge missing 14 interior missing 7"),
         "{text}"
     );
+}
+
+/// The indexed missing plane classifier agrees with a full scan on a dense synthetic board,
+/// including exact strip boundaries, slots, arc edges and cutouts.
+#[test]
+fn indexed_plane_missing_categories_match_full_scan() {
+    use coppercraft_model::Id;
+    use coppercraft_model::geom::{Arc, Point, mm, pt};
+    use coppercraft_model::pcb::{Board, Edge, Hole};
+    let mut items = vec![];
+    let mut id = 1;
+    for ix in 0..18 {
+        for iy in 0..12 {
+            items.push(synthetic_via(id, 3.0 + ix as f64 * 4.0, 3.0 + iy as f64 * 3.0));
+            id += 1;
+        }
+    }
+    for (i, (x, y)) in [(50.0, 8.0), (58.0, 20.0), (66.0, 32.0), (22.0, 39.0)].into_iter().enumerate() {
+        items.push(synthetic_pad(id + i as u64, x, y, Hole { diameter: mm(0.4), slot: Some(mm(1.6)), plated: true }));
+    }
+    let board = Board {
+        id: Id(1),
+        name: "synthetic".into(),
+        outline: synthetic_square(0.0, 0.0, 80.0, 45.0),
+        cutouts: vec![
+            synthetic_square(70.0, 36.0, 76.0, 42.0),
+            vec![Edge::Arc { arc: Arc { centre: pt(mm(40.0), mm(40.0)), radius: mm(3.0), start: 15.0, sweep: 270.0 } }],
+        ],
+        items,
+        ..Default::default()
+    };
+    let mut at = vec![];
+    for dx in [-950_001, -950_000, 950_000, 950_001] {
+        at.push((pt(mm(3.0) + dx, mm(3.0)), true));
+    }
+    for dx in [-1_600_001, -1_600_000, 1_600_000, 1_600_001] {
+        at.push((pt(mm(50.0) + dx, mm(8.0)), true));
+    }
+    for dy in [-1_000_001, -1_000_000, 1_000_000, 1_000_001] {
+        at.push((pt(mm(50.0), mm(8.0) + dy), true));
+    }
+    for dx in [-150_001, -150_000, 150_000, 150_001] {
+        at.push((pt(dx, mm(22.5)), true));
+        at.push((pt(mm(70.0) + dx, mm(39.0)), true));
+    }
+    for deg in [15.0, 75.0, 150.0, 240.0] {
+        for dr in [150_000, 150_001] {
+            at.push((Point::polar(pt(mm(40.0), mm(40.0)), mm(3.0) + dr, deg), true));
+        }
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state
+    };
+    for _ in 0..6000 {
+        let x = -5_000_000 + (next() % 90_000_000) as i64;
+        let y = -5_000_000 + (next() % 55_000_000) as i64;
+        at.push((pt(x, y), next() & 1 == 0));
+    }
+    let indexed = plot::missing_plane_by_cause(&board, &at);
+    let scanning = plot::missing_plane_by_cause_full_scan(&board, &at);
+    assert_eq!(indexed, scanning);
+    assert_eq!(indexed.total(), at.iter().filter(|(_, kicad)| *kicad).count());
+    assert!(indexed.drill > 0 && indexed.edge > 0 && indexed.interior > 0, "{indexed:?}");
 }
