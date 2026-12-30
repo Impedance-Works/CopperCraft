@@ -76,6 +76,11 @@ title = "Teardrops go with their track"
 topic = "While you design"
 about = "Deleting a track also deletes its teardrops, and renaming a pad keeps its net."
 
+[[release.item]]
+title = "A gold badge for your board"
+topic = "Parts"
+about = "The CopperCraft logo parts are now a gold mark with Designed in CopperCraft beside it. They have copper on the top layer and are larger than the old silkscreen logos, so give one that you add clear space. Logos already on a board stay as they are."
+
 [[release]]
 version = "0.2.3"
 date = "2026-12-28"

@@ -12,8 +12,13 @@ use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
 use crate::{Project, pcb, sch};
 
 /// `ccprj 2`: the font new text starts with.
+///
+/// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
 pub(super) fn of_project(p: &Project) -> &'static str {
-    if p.font.is_default() { "ccprj 1" } else { PROJECT_FORMAT }
+    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+        return PROJECT_FORMAT;
+    }
+    if p.font.is_default() { "ccprj 1" } else { "ccprj 2" }
 }
 
 /// `ccsch 2`: a symbol whose other display modes have their own pins, and the

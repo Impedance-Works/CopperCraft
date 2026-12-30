@@ -160,6 +160,14 @@ fn project_font_round_trips() {
 }
 
 #[test]
+fn a_project_from_kicad_is_not_opened_by_a_version_that_would_drop_its_files() {
+    let header = |p: &Project| render(p, &Previous::default(), &[], &scratch("fromkicad"), false).unwrap().header;
+    let mut p = sample();
+    p.kicad = Some(crate::KicadLink::default());
+    assert!(header(&p).starts_with(r#"{"format":"ccprj 3","#), "{}", header(&p));
+}
+
+#[test]
 fn lines_are_one_per_object_and_canonical() {
     let r = render(&sample(), &Previous::default(), &[], &scratch("render"), false).unwrap();
     let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();

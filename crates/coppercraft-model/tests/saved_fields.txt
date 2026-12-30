@@ -261,6 +261,7 @@ KicadLink.elsewhere:bool skip_serializing_if=std::ops::Not::not
 KicadLink.files:BTreeMap<String,String>
 KicadLink.path:PathBuf
 KicadLink.settings:Option<String> skip_serializing_if=Option::is_none
+KicadLink.written:bool skip_serializing_if=std::ops::Not::not
 Label.angle:f64
 Label.at:Point
 Label.font:crate::pcb::TextFont skip_serializing_if=crate::pcb::TextFont::is_default

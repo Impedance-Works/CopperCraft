@@ -376,7 +376,7 @@ fn new_members_ok(board: &Board, t: &Tuning) -> bool {
 }
 
 /// The record to rebuild for `t` when its copper was redrawn here and its old record is exact.
-fn pending_for(board: &Board, reference: &Board, doc: &PcbDoc, (cur, old): (&Items, &Items), file: &str, t: &Tuning, stale: &BTreeSet<u32>) -> Option<Pending> {
+fn pending_for(board: &Board, reference: &Board, doc: &PcbDoc, cur: &Items, file: &str, t: &Tuning, stale: &BTreeSet<u32>) -> Option<Pending> {
     let o = t.origin.as_ref().filter(|o| o.file == file && o.stream == STREAM)?;
     let same_origin = |x: &Tuning| x.origin.as_ref().is_some_and(|x| x.file == o.file && x.stream == o.stream && x.index == o.index);
     if board.tunings.iter().filter(|x| same_origin(x)).count() != 1 {
@@ -430,7 +430,7 @@ fn rebuild_patterns(
     let mut pending_unions = BTreeSet::new();
     let mut pending_origins = BTreeSet::new();
     for t in &board.tunings {
-        let Some(p) = pending_for(board, reference, doc, (cur, old), file, t, stale) else { continue };
+        let Some(p) = pending_for(board, reference, doc, cur, file, t, stale) else { continue };
         if pending_unions.contains(&p.union) {
             continue;
         }

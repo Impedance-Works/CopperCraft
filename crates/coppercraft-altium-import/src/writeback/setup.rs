@@ -113,7 +113,7 @@ fn filler(r: &Rule, added: &[Rule]) -> bool {
 }
 
 /// A test that pairs a rule of ours with one of the file's.
-type RuleTest = dyn Fn(&Rule, &Rule) -> bool;
+type RuleTest<'a> = dyn Fn(&Rule, &Rule) -> bool + 'a;
 
 /// Which of `file`'s rules each of `now` is: the same unique id and name, else the id, else the
 /// name; always of the same kind.
@@ -121,7 +121,7 @@ fn pair_rules(now: &[Rule], file: &[Rule]) -> Vec<Option<usize>> {
     let mut out = vec![None; now.len()];
     let mut used = vec![false; file.len()];
     let same_id = |a: &Rule, b: &Rule| !a.unique_id().is_empty() && a.unique_id() == b.unique_id();
-    let tests: [&RuleTest; 3] = [&|a, b| same_id(a, b) && a.name() == b.name(), &same_id, &|a, b| a.name() == b.name()];
+    let tests: [&RuleTest<'_>; 3] = [&|a, b| same_id(a, b) && a.name() == b.name(), &same_id, &|a, b| a.name() == b.name()];
     for same in tests {
         for (i, r) in now.iter().enumerate() {
             if out[i].is_none()
