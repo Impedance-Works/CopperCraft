@@ -157,13 +157,13 @@ pub fn hole_geo(at: Point, angle: f64, h: &Hole) -> Geo {
 
 /// The closest pair of points between edges `segs` and `other` (within `other_core`), as the
 /// distance between the centre lines and the midpoint of the pair.
-fn closest(segs: &[(Point, Point)], other_core: Rect, other: impl Iterator<Item = (Point, Point)> + Clone, cap: f64) -> (f64, (f64, f64)) {
+fn closest(segs: &[(Point, Point)], other_core: Rect, other: &(impl Iterator<Item = (Point, Point)> + Clone), cap: f64) -> (f64, (f64, f64)) {
     let mut best = (cap, (0.0, 0.0));
     for &(p, q) in segs {
         if rect_gap(Rect::new(p, q), other_core) > best.0 {
             continue;
         }
-        for (c, d) in other.clone() {
+        for (c, d) in (*other).clone() {
             let r = seg_closest(p, q, c, d);
             if r.0 < best.0 {
                 best = r;
@@ -304,7 +304,7 @@ pub fn distance_within(a: &Geo, b: &Geo, limit: f64) -> Option<(f64, Point)> {
     } else if big(b) > 0 {
         closest_gridded(a, b, cap)
     } else {
-        closest(&a.segs, b.core, b.segs.iter().copied(), cap)
+        closest(&a.segs, b.core, &b.segs.iter().copied(), cap)
     };
     let mut d = best.0 - a.r - b.r;
     let mut at = pt(best.1.0.round() as i64, best.1.1.round() as i64);
