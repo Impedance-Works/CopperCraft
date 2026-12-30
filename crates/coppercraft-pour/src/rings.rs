@@ -17,6 +17,9 @@ pub struct Rings {
     pub off: HashMap<Holed, Vec<Layer>>,
     /// Those that touch a plane, but whose rings join copper of their own net.
     pub kept: Vec<Holed>,
+    /// Where the original flash came off but a smaller round one fits wholly inside
+    /// a thermal connection. KiCad needs a flash to see that connection before refill.
+    pub thermal: HashMap<Holed, Vec<(Layer, Coord)>>,
 }
 
 /// Copper that comes this near to only touching a hole, or a hole to its pour's edge, is not
@@ -154,6 +157,8 @@ pub fn rings_on_planes(board: &Board) -> Rings {
         let (edges, grid) = &fills[c.layer];
         let hole = Cu { role: Role::Hole(true), ..c.clone() };
         let mut plans: Vec<(usize, plane::Join)> = vec![];
+        let mut relief = false;
+        let mut radius = f64::MAX;
         let (mut close, mut touches) = (false, false);
         grid.any_candidate(around(&c.geo).inflate(reach.ceil() as Coord + 1_000), |i, _| {
             let (a, b, pour, net) = edges[i];
@@ -167,10 +172,16 @@ pub fn rings_on_planes(board: &Board) -> Rings {
                 how
             };
             let far = gap(&c.geo, a, b);
+            if far <= ROUGH {
+                radius = radius.min(segment_distance(a, b, c.at, c.at));
+            }
             if c.net.is_some() && net == c.net {
                 match how {
                     plane::Join::Direct => close |= matches!(layers.0[c.layer], Layer::Plane(_)) && far <= ROUGH,
-                    plane::Join::Relief { .. } => {},
+                    plane::Join::Relief { .. } => {
+                        relief |= far <= ROUGH;
+                        close |= far <= ROUGH;
+                    }
                     plane::Join::Clear(clearance) => close |= far <= ROUGH || far + ROUGH < clearance,
                 }
             } else {
@@ -205,13 +216,23 @@ pub fn rings_on_planes(board: &Board) -> Rings {
         // The rings at a hole's two ends stay. KiCad looks at every other layer when it refills.
         if stays.contains(&key) || !(first + 1..last).contains(&c.layer) || (first + 1..last).any(|l| near.needs(board, c, hole as f64 / 2.0, l)) {
             out.off.remove(&key);
+            out.thermal.remove(&key);
             stays.insert(key);
             // A ring that stays and only comes near is no short.
             if touches && !out.kept.contains(&key) {
                 out.kept.push(key);
             }
         } else {
-            out.off.entry(key).or_default().push(layers.0[c.layer]);
+            let layer = layers.0[c.layer];
+            out.off.entry(key).or_default().push(layer);
+            // Round, concentric holes only. Leave room for flattening at the edge.
+            let diameter = (2.0 * (radius - ROUGH)) as Coord;
+            if relief && !touches && diameter > hole && matches!(c.geo, Geo::Cap(a, b, _) if a == b)
+                && !matches!(&item.kind, Kind::Pad(p) if p.hole.as_ref().is_some_and(|h| h.slot.is_some()))
+                && near.covers_hole(board, c)
+            {
+                out.thermal.entry(key).or_default().push((layer, diameter));
+            }
         }
     }
     out

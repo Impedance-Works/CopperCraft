@@ -194,6 +194,29 @@ fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
 }
 
 #[test]
+fn wide_thermal_flashes_fit_the_fill_and_leave_signal_layers_alone() {
+    let mut b = board(true);
+    b.components.clear();
+    b.items = [
+        pour(200, "ground", Layer::Plane(1), GND, square(1.0, 1.0, 50.0, 38.0), None, None),
+        pad(2, "1", GND, 15.0, 5.0, 0.6),
+        item(3, GND, Kind::Via(Via { at: pt(mm(25.0), mm(5.0)), diameter: mm(1.6), hole: mm(0.4), from: TOP, to: BOTTOM, mask: Default::default() })),
+    ].map(Into::into).to_vec();
+    let (dir, files) = write(b, "thermal-flashes");
+    let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
+    std::fs::remove_dir_all(dir).ok();
+    for (n, drill, outer) in [(root.find("footprint").unwrap().find("pad").unwrap(), 1.0, 2.2), (root.find("via").unwrap(), 0.4, 1.6)] {
+        let stack = n.find("padstack").expect("a thermal flash needs a layer-specific size");
+        let size = |n: &Node| n.find("size").unwrap().arg(0).unwrap().parse::<f64>().unwrap();
+        let at = |name: &str| size(stack.find_all("layer").find(|l| l.arg(0) == Some(name)).unwrap());
+        assert!(at("In1.Cu") > drill && at("In1.Cu") <= drill + 1.016);
+        assert_eq!([size(n), at("In2.Cu"), at("B.Cu")], [outer; 3]);
+        let kept = n.find("zone_layer_connections").unwrap();
+        assert_eq!([kept.arg(0), kept.arg(1), kept.arg(2)], [Some("In1.Cu"), Some("In2.Cu"), None]);
+    }
+}
+
+#[test]
 fn direct_rings_stay_inside_the_fill_even_with_many_antipads() {
     let mut b = board(true);
     b.components.clear();

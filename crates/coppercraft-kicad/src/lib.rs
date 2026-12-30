@@ -32,7 +32,7 @@ mod util;
 pub mod wks;
 
 use coppercraft_model::Project;
-use coppercraft_model::pcb::{Component, Kind, Layer, Pad};
+use coppercraft_model::pcb::{Component, Kind, Pad};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use util::{Unique, sanitize};
@@ -92,7 +92,7 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
 }
 
 /// What tells the library footprint of a part from another.
-fn fp_key(c: &Component, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
+fn fp_key(c: &Component, removed: &dyn Fn(&Pad) -> pcb::PadLayers) -> String {
     let fp = &c.footprint;
     let items: Vec<Kind> = fp
         .items
@@ -106,7 +106,7 @@ fn fp_key(c: &Component, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> String {
         })
         .collect();
     let models: Vec<_> = fp.bodies.iter().filter(|b| b.has_model()).map(|b| (b.model, &b.file, b.model_place())).collect();
-    let bare: Vec<bool> = fp.items.iter().map(|i| matches!(&i.kind, Kind::Pad(p) if !removed(p).is_empty())).collect();
+    let bare: Vec<_> = fp.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(removed(p)) } else { None }).collect();
     format!("{}|{}|{:?}|{:?}|{:?}|{}", fp.name, fp.description, items, models, bare, c.is_net_tie())
 }
 
