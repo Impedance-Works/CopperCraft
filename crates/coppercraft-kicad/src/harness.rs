@@ -126,10 +126,10 @@ fn place(fields: &mut HashMap<Symbol, Vec<(String, String)>>, above: &[Vec<Symbo
     let own = |k: usize, value: &str| above[k].iter().find(|s| values.iter().all(|(u, v)| v == value || !above[*u].contains(s)));
     let found: Vec<_> = values.iter().map(|(k, v)| Some((*own(*k, v)?, v))).collect::<Option<_>>()?;
     for (symbol, value) in &found {
-        if let Some((_, held)) = fields.get(symbol).and_then(|on| on.iter().find(|f| f.0 == name)) {
-            if held.as_str() != value.as_str() {
-                return None;
-            }
+        if let Some((_, held)) = fields.get(symbol).and_then(|on| on.iter().find(|f| f.0 == name))
+            && held.as_str() != value.as_str()
+        {
+            return None;
         }
     }
     for (symbol, value) in found {
