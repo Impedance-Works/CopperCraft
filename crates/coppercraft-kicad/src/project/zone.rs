@@ -309,10 +309,11 @@ impl Cx<'_> {
         if child_text(zone, "net_name").is_some_and(|n| !n.is_empty()) {
             return None;
         }
-        if let Some(n) = zone.find("net").and_then(|x| x.arg(0)) {
-            if n != "0" && !n.is_empty() {
-                return None;
-            }
+        if let Some(n) = zone.find("net").and_then(|x| x.arg(0))
+            && n != "0"
+            && !n.is_empty()
+        {
+            return None;
         }
         match &rule.layer {
             Some(l) if !(copper.len() == 1 && copper.first().is_some_and(|c| c == l)) => return None,
