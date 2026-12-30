@@ -167,6 +167,12 @@ fn slack(t: &Text) -> f64 {
 /// it says in the file: KiCad keeps the point of a text that is centred or ends there, so new words
 /// in it may start elsewhere.
 fn strayed(a: &Kind, b: &Kind, says: [&str; 2]) -> bool {
+    let Kind::Text(t) = a else { return false };
+    !stays(a, b, says, slack(t))
+}
+
+/// Whether the texts `a` and `b`, which say `says`, start, end or have their middle in one place.
+pub(super) fn stays(a: &Kind, b: &Kind, says: [&str; 2], slack: f64) -> bool {
     let (Kind::Text(t), Kind::Text(u)) = (a, b) else { return false };
     // Its start, middle and end, half way up.
     let along = |t: &Text, words: &str| {
@@ -177,11 +183,11 @@ fn strayed(a: &Kind, b: &Kind, says: [&str; 2]) -> bool {
     if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
         q.reverse();
     }
-    !p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack(t))
+    p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
 }
 
 /// What the field text `it` of a part says.
-fn said<'a>(c: &'a Component, it: &Item) -> Option<&'a str> {
+pub(super) fn said<'a>(c: &'a Component, it: &Item) -> Option<&'a str> {
     match &it.kind {
         Kind::Text(t) if t.text == ".Designator" => Some(&c.designator),
         Kind::Text(t) if t.text == ".Comment" => Some(c.params.iter().find(|p| p.name == "Value").map_or("", |p| &p.value)),

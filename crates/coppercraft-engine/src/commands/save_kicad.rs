@@ -172,6 +172,7 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     // What the settings file beside the KiCad files holds is saved.
     over.saved.unwritten.retain(|u| !taken.objects.contains(&u.object));
     let unwritten = !over.saved.unwritten.is_empty();
+    let new = std::mem::take(&mut over.saved.written);
     let mut out = answer(over.saved, &over.backup, &over.files, &over.removed, taken.held);
     let mut now = if moved { link.moved_to(&source) } else { link.clone() };
     let mut warnings = taken.warnings;
@@ -179,7 +180,11 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     if !over.files.is_empty() || !over.removed.is_empty() {
         now.settings = print;
         match coppercraft_kicad::project::import_project(&source) {
-            Ok(imp) => now.files = imp.read,
+            Ok(imp) => {
+                (now.files, now.written) = (imp.read, true);
+                let steps = s.undo.iter_mut().chain(&mut s.redo).map(|step| &mut step.1);
+                steps.chain([&mut s.project]).for_each(|p| new.tell(p));
+            }
             Err(e) => {
                 read_back = false;
                 warnings.push(format!("the KiCad files were written but could not be read back ({e}): import the project again before the next save"));

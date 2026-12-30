@@ -746,3 +746,146 @@ fn save_kicad_after_deleting_a_consumed_unsupported_rule_keeps_unknown_settings(
     assert_eq!(std::fs::read(&set).unwrap(), first, "saving again changed the .ccset");
     assert_eq!(Extra::read(&set).unwrap().get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
 }
+
+/// Undo the last step, or do it again.
+fn step(s: &mut Session, back: bool) {
+    assert!(if back { s.undo().is_some() } else { s.redo().is_some() });
+}
+
+/// Save, and see that a second save finds nothing to write and that the files say what the design does.
+fn save_twice(s: &mut Session, from: &Path, what: &str) {
+    let r = save_kicad(s).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_ne!(r["written"], json!([]), "{what}");
+    assert_eq!(r["taken_out"], json!([]), "{what}");
+    writes_nothing(s, from, what);
+}
+
+fn writes_nothing(s: &mut Session, from: &Path, what: &str) {
+    let once = files(from);
+    let r = save_kicad(s).unwrap_or_else(|e| panic!("{what}, again: {e}"));
+    let now = files(from);
+    for (name, text) in &now {
+        let had = once.get(name).map(|t| String::from_utf8_lossy(t).into_owned()).unwrap_or_default();
+        let new: Vec<String> = String::from_utf8_lossy(text).lines().filter(|l| !had.lines().any(|h| h == *l)).map(str::to_string).collect();
+        assert!(once.get(name) == Some(text), "{what}: a second save wrote {name}: {new:#?}");
+    }
+    assert_eq!((&r["written"], now.len()), (&json!([]), once.len()), "{what}: {r}");
+}
+
+fn note(s: &mut Session, text: &str) {
+    s.run("sch.place.text", json!({"at": ["1000mil", "2000mil"], "sheet": 0, "text": text})).unwrap();
+}
+
+/// How many times `text` is in the main schematic.
+fn on_sheet(from: &Path, text: &str) -> usize {
+    std::fs::read_to_string(from.with_extension("kicad_sch")).unwrap().matches(text).count()
+}
+
+#[test]
+fn a_schematic_that_got_something_new_can_be_saved_again_and_again() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    for text in ["one", "two", "three"] {
+        note(&mut s, text);
+        save_twice(&mut s, &from, text);
+    }
+    assert_eq!(["\"one\"", "\"two\"", "\"three\""].map(|t| on_sheet(&from, t)), [1, 1, 1]);
+}
+
+#[test]
+fn undo_and_redo_after_a_save_reach_the_files() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    note(&mut s, "one");
+    save_kicad(&mut s).unwrap();
+    for back in [true, false, true] {
+        step(&mut s, back);
+        save_kicad(&mut s).unwrap();
+        assert_eq!(on_sheet(&from, "\"one\""), usize::from(!back));
+        writes_nothing(&mut s, &from, "after a step");
+    }
+
+    let old = s.project.sheets[0].items.iter().find(|i| format!("{:?}", i.kind).contains("note  1000")).unwrap().id.0;
+    s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": old}]})).unwrap();
+    let (id, _, _) = text(&s);
+    s.run("edit.delete", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+    save_kicad(&mut s).unwrap();
+    assert_eq!(on_sheet(&from, "note  1000"), 0);
+    step(&mut s, true);
+    step(&mut s, true);
+    save_twice(&mut s, &from, "what was deleted is back");
+    assert_eq!(on_sheet(&from, "note  1000"), 1);
+    assert_eq!(text(&import(&from, &store).0).2, "Rev  1");
+}
+
+#[test]
+fn a_reopened_project_saves_what_was_new_in_the_last_save() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    let ours = from.with_extension("ccprj");
+    s.run("project.save", json!({"path": ours})).unwrap();
+    note(&mut s, "one");
+    save_kicad(&mut s).unwrap();
+    let mut s = session(&store);
+    s.run("project.open", json!({"path": ours})).unwrap();
+    writes_nothing(&mut s, &from, "opened again");
+    note(&mut s, "two");
+    save_twice(&mut s, &from, "opened again and changed");
+}
+
+#[test]
+fn everything_new_is_written_once() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    let at = s.project.boards[0].components[0].placement.at;
+    let p = |x: i64, y: i64| json!([at.x + x * 1_000_000, at.y + y * 1_000_000]);
+    let new = [
+        ("pcb.place.line", json!({"layer": "top", "net": "GND", "points": [p(0, 5), p(3, 5)], "width": "0.25mm"})),
+        ("pcb.place.via", json!({"at": p(3, 5), "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})),
+        ("pcb.place.text", json!({"at": p(0, -8), "height": "1mm", "layer": "top_silk", "text": "NEW"})),
+        ("pcb.place.keepout", json!({"a": p(8, -9), "b": p(10, -7), "layer": "all"})),
+        ("pcb.pour.add", json!({"layer": "top", "net": "GND", "points": [p(-8, -8), p(-4, -8), p(-4, -4), p(-8, -4)]})),
+        ("pcb.place.drawing_line", json!({"layer": "top_silk", "points": [p(0, -6), p(3, -6), p(3, -4)], "width": "0.15mm"})),
+        ("sch.place.wire", json!({"points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]], "sheet": 0})),
+        ("sch.place.wire", json!({"points": [["1000mil", "3000mil"], ["1500mil", "3000mil"], ["1500mil", "3500mil"]], "sheet": 0})),
+        ("sch.place.net_label", json!({"at": ["1000mil", "1000mil"], "text": "N1", "sheet": 0})),
+        ("sch.place.part", json!({"at": ["2500mil", "1200mil"], "designator": "R9", "part": "RES-0603", "sheet": 0})),
+    ];
+    for (command, mut with) in new {
+        if command.starts_with("pcb") {
+            with["board"] = json!(0);
+        }
+        s.run(command, with).unwrap_or_else(|e| panic!("{command}: {e}"));
+        save_twice(&mut s, &from, command);
+    }
+}
+
+#[test]
+fn a_new_sheet_keeps_its_file() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
+    s.run("sch.place.sheet_symbol", json!({"at": ["1600mil", "1400mil"], "child_sheet": "Power", "sheet": 0})).unwrap();
+    save_twice(&mut s, &from, "an empty sheet");
+    let count = files(&from).len();
+    let at = s.project.sheets.iter().position(|s| s.name == "Power").unwrap();
+    s.run("sch.place.text", json!({"at": ["1000mil", "2000mil"], "sheet": at, "text": "in it"})).unwrap();
+    save_twice(&mut s, &from, "something on the new sheet");
+    assert_eq!(files(&from).len(), count);
+}
+
+#[test]
+fn a_part_with_another_designator_is_written_once() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "new_designator": "R99"})).unwrap();
+    let place = |from: &Path| std::fs::read_to_string(from.with_extension("kicad_pcb")).unwrap().split_once("\"Reference\"").unwrap().1.lines().nth(1).unwrap().to_string();
+    let there = place(&from);
+    save_twice(&mut s, &from, "renamed");
+    assert_eq!(place(&from), there, "KiCad keeps the middle of the name in its place");
+    for back in [true, false] {
+        step(&mut s, back);
+        save_twice(&mut s, &from, "renamed and back");
+        assert_eq!(place(&from), there);
+    }
+}

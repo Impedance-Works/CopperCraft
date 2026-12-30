@@ -27,6 +27,9 @@ pub struct KicadLink {
     /// is not written over the originals. Missing in projects saved before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<Id>,
+    /// A save from here wrote those files last, so what they have and the design has not was taken out here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub written: bool,
 }
 
 impl KicadLink {

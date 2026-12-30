@@ -114,6 +114,13 @@ impl<'a> Library<'a> {
             && !there.contains_key(&id)
         {
             let n = e.prefixed(self.nick);
+            // An earlier save may have put it there with another number after its name.
+            let bare = |n: &Node, name: &str| n.to_text().replace(&format!("\"{}:{name}\"", self.nick), "\"\"").replace(&format!("\"{name}_"), "\"_");
+            let mine = bare(&n, name);
+            let one = |k: &&String| k.strip_prefix(self.nick).and_then(|k| k.strip_prefix(':')).is_some_and(|name| bare(&there[*k], name) == mine);
+            if let Some(id) = there.keys().filter(one).min() {
+                return Drawing { id: id.clone(), name: None };
+            }
             there.insert(id.clone(), n.clone());
             new.push(n);
         }

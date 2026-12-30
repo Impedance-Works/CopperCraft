@@ -70,6 +70,12 @@ fn names_in(folder: &Path) -> HashSet<String> {
     std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().to_lowercase()).collect()
 }
 
+/// What the file of a new sheet is called, without its ending.
+fn stem(s: &Sheet) -> String {
+    let called = if s.name.is_empty() { &s.file } else { &s.name };
+    sanitize(called.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".kicad_sch"))
+}
+
 /// The file for each sheet of `now`: the one it has, or a new one for a sheet that a sheet symbol opens.
 fn places(was: &Imported, now: &Project, twins: &[Option<usize>], root: &Path) -> Vec<Option<PathBuf>> {
     let opened: HashSet<usize> = now.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { child_sheet(now, s) } else { None }).collect();
@@ -78,8 +84,7 @@ fn places(was: &Imported, now: &Project, twins: &[Option<usize>], root: &Path) -
         if let Some(i) = twin {
             return Some(was.sheets[*i].path.clone());
         }
-        let called = if s.name.is_empty() { &s.file } else { &s.name };
-        let stem = sanitize(called.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".kicad_sch"));
+        let stem = stem(s);
         let name = |n: u32| if n == 1 { format!("{stem}.kicad_sch") } else { format!("{stem}_{n}.kicad_sch") };
         opened.contains(&k).then(|| root.join((1..).map(name).find(|n| taken.insert(n.to_lowercase())).unwrap_or_default()))
     }).collect()
@@ -132,8 +137,8 @@ struct Sheets<'a> {
 }
 
 impl<'a> Sheets<'a> {
-    fn new(was: &'a Imported, now: &'a Project, name: &'a str, root: &Path, board: Option<&str>) -> Sheets<'a> {
-        let twins = sheet_twins(&was.project, now);
+    fn new(was: &'a Imported, now: &'a Project, (name, root): (&'a str, &Path), board: Option<&str>, ours: bool) -> Sheets<'a> {
+        let twins = sheet_twins(&was.project, now, ours);
         let files = places(was, now, &twins, root);
         let mut pairs = HashMap::new();
         for (s, twin) in now.sheets.iter().zip(&twins) {
@@ -193,10 +198,12 @@ impl<'a> Sheets<'a> {
 }
 
 /// Write what was done to the sheets of `was`. `board` is the board's text, where footprints have
-/// the names of their libraries.
-pub(super) fn save(was: &Imported, now: &Project, name: &str, root: &Path, board: Option<&str>) -> Result<Done, String> {
-    let mut s = Sheets::new(was, now, name, root, board);
-    unchanged(was, now, &s.twins, &s.pairs)?;
+/// the names of their libraries. `ours` says that the files are as a save from here left them.
+pub(super) fn save(was: &Imported, now: &Project, at: (&str, &Path), board: Option<&str>, ours: bool) -> Result<Done, String> {
+    let mut s = Sheets::new(was, now, at, board, ours);
+    if !ours {
+        unchanged(was, now, &s.twins, &s.pairs)?;
+    }
     let mut files: Vec<PathBuf> = vec![];
     for f in s.files.iter().flatten() {
         if !files.contains(f) { files.push(f.clone()) }
@@ -206,7 +213,11 @@ pub(super) fn save(was: &Imported, now: &Project, name: &str, root: &Path, board
         let on = s.of(&file);
         let old = on.iter().find_map(|&k| s.twins[k]).map(|i| was.sheets[i].text.clone());
         let new = write::file(&mut s, &file, &on, old.as_deref())?;
-        if old.as_deref() != Some(&*new) { texts.push((file, new)) }
+        match old.as_deref() {
+            Some(old) if old == new => {}
+            Some(old) if ours && write::same_lines(old, &new) => s.helpers.extend(write::named_nodes(crate::sexpr::Doc::parse(old)?.root()).0.into_iter().map(|n| n.1)),
+            _ => texts.push((file, new)),
+        }
     }
     let paths = s.uses[1].iter().flat_map(|u| {
         let below = u.path[1..].find('/').map_or("", |i| &u.path[1 + i..]).to_string();

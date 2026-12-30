@@ -14,6 +14,21 @@ use coppercraft_model::sch::{Item, Kind, Port, Sheet, component_labels_in};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+/// Whether two texts of a sheet are the same but for the order and the ids of their lines: a wire that goes
+/// round a corner is one here and more of them there, which are written anew each time.
+pub(super) fn same_lines(a: &str, b: &str) -> bool {
+    let parts = |text: &str| {
+        let line = |p: &&str| ["wire", "bus", "polyline"].iter().any(|h| p.strip_prefix(h).is_some_and(|r| r.starts_with(char::is_whitespace)));
+        let (lines, others): (Vec<&str>, Vec<&str>) = text.split("\n\t(").partition(line);
+        // The last of them may have the end of the file with it.
+        let bare = |p: &str| p.trim_end().lines().filter(|l| !l.trim_start().starts_with("(uuid ")).collect::<Vec<_>>().join("\n");
+        let mut lines: Vec<String> = lines.into_iter().map(bare).collect();
+        lines.sort();
+        (lines, others.into_iter().map(|p| p.trim_end().to_string()).collect::<Vec<_>>())
+    };
+    parts(a) == parts(b)
+}
+
 /// A sheet file while it is written.
 struct Writer<'s, 'a> {
     s: &'s mut Sheets<'a>,

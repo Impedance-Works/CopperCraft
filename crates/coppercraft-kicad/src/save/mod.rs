@@ -24,6 +24,7 @@ mod shift;
 mod sheet;
 mod stack;
 mod told;
+mod written;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +42,7 @@ pub use extra::{Entry, Extra, Taken, native_rules, settings_of};
 pub use keep::{kept_fingerprints, manifest, pack, pack_if_changed, unpack};
 pub use over::{Over, save_over, save_over_with_sidecar};
 pub use told::{Group, Unwritten, grouped};
+pub use written::Written;
 
 /// What a test does to a text.
 #[cfg(test)]
@@ -76,6 +78,8 @@ pub struct Saved {
     /// What the original board has and the new one has not, as it was deleted here: show this before
     /// the originals are replaced.
     pub taken_out: Vec<String>,
+    /// The KiCad objects that things of the design are now: tell the design once the files are in place.
+    pub written: Written,
 }
 
 /// Save `project` into a copy of the KiCad project `source`, which it was imported from, in the new
@@ -100,12 +104,14 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         let (new, gone) = (only(&was.read, &|f, _| !read.contains_key(f)), only(read, &|f, _| !was.read.contains_key(f)));
         return Err(done_since(&changed, &gone, &new));
     }
+    // The files are what a save from here left, so they can have what is not here any more, and the other way round.
+    let ours = project.kicad.as_ref().is_some_and(|l| l.written);
     // What the import command did to the design is no edit.
     let project = &*restore::design(project, &was.project);
     let (mut out, mut log) = (Saved::default(), Log::default());
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let mut sheets = sheet::save(&was, project, &name, &root, text.as_deref())?;
+    let mut sheets = sheet::save(&was, project, (&name, &root), text.as_deref(), ours)?;
     for (path, _) in &sheets.texts {
         if let Some(old) = was.sheets.iter().find(|s| s.path == *path) {
             may_change(&path.file_name().unwrap_or_default().to_string_lossy(), &old.text, &SCHEMATIC)?;
@@ -161,6 +167,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         let more = if r.nets.len() > 5 { format!(" and {} more", r.nets.len() - 5) } else { String::new() };
         return Err(format!("nothing was written: the nets in the KiCad files would not be the nets here: {}{more}; check them (Update PCB), or export the project as new KiCad files", r.nets.iter().take(5).cloned().collect::<Vec<_>>().join("; ")));
     }
+    out.written = Written::new(&log, &sheets.log, project, &again.project);
     out.unwritten = r.out;
     out.warnings = log.warnings;
     out.warnings.append(&mut r.warnings);
