@@ -8,7 +8,7 @@ const MM: Coord = 1_000_000;
 const TOL: Coord = 300_000;
 
 /// A 20 mm track on net A tuned to `target`, selected.
-fn shell(target: &str, amplitude: Option<&str>) -> (Shell, u64) {
+pub(in crate::shell) fn shell(target: &str, amplitude: Option<&str>) -> (Shell, u64) {
     let mut s = Shell::new(&egui::Context::default(), None);
     for (name, x) in [("a", "0mm"), ("b", "20mm")] {
         s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, "0mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "A"})).unwrap();

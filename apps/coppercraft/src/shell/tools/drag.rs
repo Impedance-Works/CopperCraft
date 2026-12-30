@@ -193,10 +193,19 @@ impl Shell {
         }
         match (self.sheet_index(), self.board_index()) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::super::sch_filter::pick(s, raw, tol, super::super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
-            (_, Some(board)) => self.board_under(raw, tol, super::super::board_props::filter()).into_iter().map(|u| match u.item {
-                Some(item) => Sel::Part { board, id: u.id, item },
-                None => Sel::Board { board, id: u.id },
-            }).chain(self.arrays_under(raw, tol)).collect(),
+            (_, Some(board)) => {
+                // A click takes a whole tuning pattern, so its tracks and arcs are one thing to pick.
+                let mut patterns = vec![];
+                self.board_under(raw, tol, super::super::board_props::filter()).into_iter().map(|u| match u.item {
+                    Some(item) => Sel::Part { board, id: u.id, item },
+                    None => Sel::Board { board, id: u.id },
+                }).filter(|s| {
+                    let Some(t) = (match *s { Sel::Board { id, .. } => self.tune_pattern_of(board, id), _ => None }) else { return true };
+                    let first = !patterns.contains(&t);
+                    patterns.push(t);
+                    first
+                }).chain(self.arrays_under(raw, tol)).collect()
+            }
             _ => vec![],
         }
     }

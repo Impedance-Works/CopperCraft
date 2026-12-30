@@ -102,6 +102,10 @@ pub struct Edit {
 }
 
 impl Edit {
+    pub(super) fn new(board: usize, id: u64, settings: TuningSettings) -> Self {
+        Self { board, id, settings, target_changed: false, preview: RefCell::default() }
+    }
+
     fn changed(&mut self) {
         *self.preview.borrow_mut() = None;
     }
@@ -134,7 +138,7 @@ impl Edit {
 
 /// What a picked pattern's Properties can do to it besides changing its settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PatternAction {
+pub(super) enum PatternAction {
     Delete,
     Convert,
 }
@@ -592,7 +596,7 @@ impl Shell {
     }
 
     /// Delete or convert a picked pattern through its command, closing editing only on success.
-    fn tune_pattern_action(&mut self, action: PatternAction, board: usize, id: u64) {
+    pub(super) fn tune_pattern_action(&mut self, action: PatternAction, board: usize, id: u64) {
         self.engine_job(action.command(), json!({"board": board, "id": id}), move |shell, r| {
             if r.is_none() {
                 return;
@@ -611,7 +615,13 @@ impl Shell {
         let Tool::Tune(t) = &mut self.tool else { return false };
         let Some(e) = t.edit.take() else { return false };
         *t.preview.borrow_mut() = None;
-        let params = edit_params(&e);
+        self.tune_keep_edit(&e);
+        true
+    }
+
+    /// One `pcb.tuning.set` with the settings of `e`; Messages says how long the pattern is now.
+    pub(super) fn tune_keep_edit(&mut self, e: &Edit) {
+        let params = edit_params(e);
         let id = e.id;
         self.engine_job("pcb.tuning.set", params, move |shell, r| {
             let Some(v) = r else { return };
@@ -623,7 +633,6 @@ impl Shell {
             };
             shell.messages.push(format!("Length Tuning Pattern: {said}"));
         });
-        true
     }
 
     /// What `pcb.tuning.set` would draw for a picked pattern with its current settings.
@@ -644,6 +653,11 @@ impl Shell {
             v.target = t.settings.target;
             v.tolerance = t.settings.tolerance;
             v.difference = v.target.map(|x| v.length - x);
+            // As it stands on the board: nothing to try out.
+            if !matches!(self.tool, Tool::Tune(_)) && !e.target_changed && e.settings == t.settings {
+                *e.preview.borrow_mut() = Some(v.clone());
+                return v;
+            }
         }
         let mut copy = self.session.clone();
         match copy.run("pcb.tuning.set", edit_params(e)) {
@@ -690,7 +704,7 @@ impl Shell {
                     && let Some(pattern) = b.tuning(Id(id))
                 {
                     let settings = pattern.settings.clone();
-                    t.edit = Some(Edit { board, id, settings, target_changed: false, preview: RefCell::default() });
+                    t.edit = Some(Edit::new(board, id, settings));
                     *t.preview.borrow_mut() = None;
                     self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side on a Sawtooth; click or Enter to keep it, Esc to cancel", t.name()));
                     self.tool = Tool::Tune(Box::new(t));
@@ -919,7 +933,8 @@ impl Shell {
         let Tool::Tune(t) = &self.tool else { return false };
         let mut t = (**t).clone();
         if t.edit.is_some() {
-            let action = self.tune_edit_props(ui, &mut t);
+            let title = t.name();
+            let action = t.edit.as_mut().and_then(|e| self.tune_edit_props(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side on a Sawtooth. Size Auto fits the target; editing amplitude or space selects Manual. Click the board or press Enter to keep the changes; Esc cancels.", e));
             let target = t.edit.as_ref().map(|e| (e.board, e.id));
             self.tool = Tool::Tune(Box::new(t));
             if let (Some(action), Some((board, id))) = (action, target) {
@@ -1021,9 +1036,7 @@ impl Shell {
     }
 
     /// Properties for a picked pattern: its live length and gauge, then its shape settings.
-    fn tune_edit_props(&mut self, ui: &mut egui::Ui, t: &mut Tune) -> Option<PatternAction> {
-        let title = t.name();
-        let Some(e) = t.edit.as_mut() else { return None };
+    pub(super) fn tune_edit_props(&mut self, ui: &mut egui::Ui, title: &str, help: &str, e: &mut Edit) -> Option<PatternAction> {
         let v = self.edit_preview(e);
         let before = e.settings.clone();
         let mut action = None;
@@ -1036,7 +1049,7 @@ impl Shell {
             })
         }).unwrap_or_default();
         let units_mm = self.units_mm;
-        tool_rows::panel(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side on a Sawtooth. Size Auto fits the target; editing amplitude or space selects Manual. Click the board or press Enter to keep the changes; Esc cancels.", |ui| {
+        tool_rows::panel(ui, title, help, |ui| {
             rows::section(ui, |ui| {
                 let ink = Tokens::get().text;
                 if !names.is_empty() {

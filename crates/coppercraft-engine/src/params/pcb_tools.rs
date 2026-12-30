@@ -336,7 +336,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("id", Kind::Whole, false, "The pattern or one of its tracks; default the selected one."),
             p("style", Kind::Choice(&["accordion", "trombone", "sawtooth"]), false, "Bump style; default as it is."),
-            p("corners", Kind::Choice(&["rounded", "mitered_arcs", "mitered_lines", "square"]), false, "Corner style; default as it is."),
+            p("corners", Kind::Choice(&["rounded", "mitered_arcs", "mitered_lines", "45", "square"]), false, "Corner style; default as it is."),
             p("size", Kind::Choice(&["auto", "manual"]), false, "Whether amplitude and space are worked out to reach the target; default as it is."),
             p("amplitude", Kind::Length, false, "How far the bumps stand out; makes the size manual."),
             p("space", Kind::Length, false, "Space between the bumps' legs; makes the size manual."),

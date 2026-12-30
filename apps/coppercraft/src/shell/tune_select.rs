@@ -1,0 +1,113 @@
+//! A length tuning pattern selected on the board without a tool: its Properties, where each change
+//! is one `pcb.tuning.set`, and its right-click menu. The handles are in tune_grips.rs.
+
+use super::Shell;
+use super::tune_tool::{Edit, PatternAction};
+use coppercraft_model::Id;
+use coppercraft_model::tuning::TuningSettings;
+
+/// The settings on show for the selected pattern, and what they were when it was selected.
+#[derive(Debug)]
+pub(super) struct Picked {
+    was: TuningSettings,
+    edit: Edit,
+}
+
+impl Shell {
+    /// The tuning pattern a track or arc of the board belongs to.
+    pub(super) fn tune_pattern_of(&self, board: usize, item: u64) -> Option<u64> {
+        let b = self.session.project.boards.get(board)?;
+        if b.tunings.is_empty() { None } else { b.tuning_of(Id(item)).map(|t| t.id.0) }
+    }
+
+    /// Properties of the one selected pattern. False when something else is selected.
+    pub(super) fn tune_select_props(&mut self, ui: &mut egui::Ui) -> bool {
+        let now = self.tune_one().map(|(board, _, t)| (board, t.id.0, t.settings.clone()));
+        let picked = self.tune.picked.take();
+        let Some((board, id, was)) = now else { return false };
+        let kept = picked.filter(|p| (p.edit.board, p.edit.id) == (board, id) && p.was == was);
+        let mut edit = kept.map_or_else(|| Edit::new(board, id, was.clone()), |p| p.edit);
+        let help = "Drag the handles on the board, or change it here. Size Auto fits the target; editing amplitude or space selects Manual.";
+        if let Some(action) = self.tune_edit_props(ui, "Length Tuning Pattern", help, &mut edit) {
+            self.tune_pattern_action(action, board, id);
+            return true;
+        }
+        // A slider or a box in use is one change once it is let go of.
+        let busy = ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input();
+        if edit.settings != was && !busy {
+            self.tune_keep_edit(&edit);
+        } else {
+            self.tune.picked = Some(Picked { was, edit });
+        }
+        true
+    }
+
+    /// The right-click menu of a pattern.
+    pub(super) fn tune_menu(&mut self, resp: &egui::Response, board: usize, id: u64) {
+        let mut chosen = None;
+        resp.context_menu(|ui| {
+            for (title, tip, action) in [
+                ("Properties", "Its length, target and shape", None),
+                ("Delete Pattern", "Remove the bumps and put the original straight copper back", Some(PatternAction::Delete)),
+                ("Convert to Tracks", "Keep the copper as free tracks and arcs, no longer a pattern", Some(PatternAction::Convert)),
+            ] {
+                if ui.button(title).on_hover_text(tip).clicked() {
+                    chosen = Some(action);
+                    ui.close();
+                }
+            }
+        });
+        match chosen {
+            Some(Some(action)) => self.tune_pattern_action(action, board, id),
+            Some(None) => self.dispatch("edit.properties"),
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tune_grips::tests::shell;
+    use super::super::tune_suggest::tests::{click_properties, properties_frame};
+    use coppercraft_model::Id;
+    use coppercraft_model::tuning::{TuningCorners, TuningSize};
+
+    #[test]
+    fn a_selected_pattern_shows_its_settings_and_each_change_is_one_undo() {
+        let ctx = egui::Context::default();
+        let (mut s, id) = shell("26mm", None);
+        let seen = properties_frame(&ctx, &mut s, vec![]);
+        assert!(seen.iter().any(|t| t.0 == "Length Tuning Pattern"), "{seen:?}");
+        assert_eq!(s.session.undo.len(), 0, "showing it changes nothing");
+        click_properties(&ctx, &mut s, "Square");
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.corners, TuningCorners::Square, "{:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), 1);
+        click_properties(&ctx, &mut s, "Manual");
+        properties_frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings.size, TuningSize::Manual, "it stays selected: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), 2);
+    }
+
+    #[test]
+    fn a_selected_pattern_can_be_deleted_from_properties() {
+        let ctx = egui::Context::default();
+        let (mut s, _) = shell("26mm", None);
+        click_properties(&ctx, &mut s, "Delete Pattern");
+        assert!(s.session.project.boards[0].tunings.is_empty(), "{:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_bend_of_a_pattern_finds_one_thing() {
+        let (s, id) = shell("26mm", None);
+        let b = &s.session.project.boards[0];
+        let member = b.tuning(Id(id)).unwrap().lanes[0].members[2];
+        let at = match &b.items.iter().find(|i| i.id == member).unwrap().kind {
+            coppercraft_model::pcb::Kind::Track { a, .. } => *a,
+            coppercraft_model::pcb::Kind::Arc { arc, .. } => arc.flatten(1000)[0],
+            k => panic!("{k:?}"),
+        };
+        assert_eq!(s.choices_at(at, 300_000).len(), 1, "one pattern, not each of its pieces");
+    }
+}

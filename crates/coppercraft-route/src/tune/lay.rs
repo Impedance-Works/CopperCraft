@@ -48,8 +48,22 @@ impl Laying<'_> {
         let (j, b) = last.map_or(end, |e| or_old(self.at(e, k, 1), end));
         let drawn = |i: usize| self.plans.iter().zip(self.best).find(|(p, _)| p.tracks[k].piece == i).and_then(|(_, d)| Some(d.as_ref()?.paths[k].clone()));
         let mut path: Path = (i..=j).flat_map(|i| drawn(i).unwrap_or_else(|| vec![Piece::Line(host.lines[i].0, host.lines[i].1)])).collect();
-        let from = cut(&mut path, a, true);
-        let to = cut(&mut path, b, false);
+        let mut trim = |at: Point, was: Point, start: bool| {
+            let cut_at = cut(&mut path, at, start);
+            // The drawing's own end can be off the old one by rounding too.
+            if at != was || cut_at.distance(was) >= SAME {
+                return cut_at;
+            }
+            match (start, if start { path.first_mut() } else { path.last_mut() }) {
+                (true, Some(Piece::Line(a, _))) => *a = was,
+                (false, Some(Piece::Line(_, b))) => *b = was,
+                // An arc keeps its own rounded end: it touches the track all the same.
+                _ => {}
+            }
+            was
+        };
+        let from = trim(a, start.1, true);
+        let to = trim(b, end.1, false);
         let mut base = old.base[i..=j].to_vec();
         base[0].a = from;
         base[j - i].b = to;

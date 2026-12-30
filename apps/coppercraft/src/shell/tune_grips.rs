@@ -67,6 +67,8 @@ pub(super) struct Held {
 #[derive(Default)]
 pub(super) struct State {
     pub held: Option<Held>,
+    /// The Properties of the selected pattern (tune_select.rs).
+    pub picked: Option<super::tune_select::Picked>,
 }
 
 fn lane_ends(l: &Lane) -> Option<(Point, Point)> {
@@ -244,7 +246,7 @@ fn tuning_params(board: usize, id: u64, change: Change) -> Value {
 
 impl Shell {
     /// The one selected tuning pattern that shows its handles.
-    fn tune_one(&self) -> Option<(usize, &pcb::Board, &Tuning)> {
+    pub(super) fn tune_one(&self) -> Option<(usize, &pcb::Board, &Tuning)> {
         let [Sel::Board { board, .. }, ..] = self.session.selection[..] else { return None };
         if self.tool != Tool::Select || self.board_index() != Some(board) || self.plan_on() || self.opts.boxsel.is_some() || self.opts.carry != 0 {
             return None;
@@ -444,4 +446,4 @@ impl Shell {
 
 #[cfg(test)]
 #[path = "tune_grips_tests.rs"]
-mod tests;
+pub(in crate::shell) mod tests;

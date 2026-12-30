@@ -38,6 +38,7 @@ mod leaving;
 mod lining;
 mod poly_grips;
 mod tune_grips;
+mod tune_select;
 mod keys;
 mod msgs;
 mod msgs_panel;
@@ -1002,7 +1003,7 @@ impl Shell {
             if changing {
                 self.sch_tool_props(ui);
             }
-            if !self.selection_props(ui) && schematic {
+            if !self.tune_select_props(ui) && !self.selection_props(ui) && schematic {
                 self.sheet_panel(ui);
             }
             return;
