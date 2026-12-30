@@ -2,15 +2,203 @@
 //! simple forms (`InNet`, `InNetClass`, `IsVia`, `IsPad`, `IsTrack`, `InPoly`, `OnLayer`, joined by `and`, `or`, `not`);
 //! a rule that cannot be written is returned in `unmapped`, never dropped silently.
 
+use crate::layers::LayerMap;
+use crate::sexpr::{Doc, Node};
 use crate::util::mm;
-use coppercraft_model::pcb::{Board, Rule, RuleKind};
+use coppercraft_model::pcb::{Board, KeptOut, Kind, Layer, RegionKind, Rule, RuleKind};
 use coppercraft_model::rules::query::{Expr, Func, Query};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Dru {
     pub text: String,
     /// Rules with no KiCad equivalent, each with the reason.
     pub unmapped: Vec<String>,
+    /// What a keepout could not be written with, in plain words.
+    pub warnings: Vec<String>,
+}
+
+/// A custom rule CopperCraft wrote for a net-specific board keepout.
+#[derive(Debug, Clone)]
+pub(crate) struct KeepoutRule {
+    /// Its place among the rules of the file.
+    pub index: usize,
+    /// The named rule area it applies to.
+    pub area: String,
+    /// The net its condition excludes, as written in KiCad's condition.
+    pub net: String,
+    /// The kinds it disallows; empty for all of them.
+    pub kinds: Vec<KeptOut>,
+    /// The one copper layer it is for, or none for every copper layer.
+    pub layer: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct KeepoutRules {
+    pub rules: HashMap<String, KeepoutRule>,
+    /// The place of each rule a keepout area used, so the rule is not read as a design rule too.
+    pub used: HashSet<usize>,
+}
+
+/// The kinds of object a custom rule's `(constraint disallow ...)` names, in the model's order, or
+/// None when one of the words is unknown. Empty means all five kinds.
+fn disallowed_kinds(tokens: &[&str]) -> Option<Vec<KeptOut>> {
+    let mut kinds = vec![];
+    for t in tokens {
+        match *t {
+            "via" => kinds.push(KeptOut::Via),
+            "track" => kinds.push(KeptOut::Track),
+            "pad" => kinds.extend([KeptOut::SmdPad, KeptOut::ThroughPad]),
+            "zone" => kinds.push(KeptOut::Copper),
+            _ => return None,
+        }
+    }
+    if kinds.is_empty() {
+        return None;
+    }
+    let mut ordered = vec![];
+    for k in [KeptOut::Via, KeptOut::Track, KeptOut::Copper, KeptOut::SmdPad, KeptOut::ThroughPad] {
+        if kinds.contains(&k) {
+            ordered.push(k);
+        }
+    }
+    if ordered.len() == 5 {
+        ordered.clear();
+    }
+    Some(ordered)
+}
+
+/// The words a rule area's custom rule disallows for `kept`.
+fn kept_tokens(kept: &[KeptOut]) -> Vec<&'static str> {
+    let mut out = vec![];
+    if kept.contains(&KeptOut::Track) {
+        out.push("track");
+    }
+    if kept.contains(&KeptOut::Via) {
+        out.push("via");
+    }
+    if kept.iter().any(|k| matches!(k, KeptOut::SmdPad | KeptOut::ThroughPad)) {
+        out.push("pad");
+    }
+    if kept.contains(&KeptOut::Copper) {
+        out.push("zone");
+    }
+    out
+}
+
+/// Reads `node` as one of the custom rules CopperCraft writes for a net-specific keepout, when it
+/// is exactly that shape. Anything else is left for the design-rule reader.
+pub(crate) fn keepout_rule(node: &Node, index: usize) -> Option<KeepoutRule> {
+    let rule_name = node.arg(0)?;
+    let id = rule_name.strip_prefix("CopperCraft keepout ")?;
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let Node::List(children) = node else { return None };
+    let (mut conditions, mut constraints, mut layers) = (0, 0, 0);
+    for child in children.iter().skip(1) {
+        if let Node::List(_) = child {
+            match child.head()? {
+                "condition" => conditions += 1,
+                "constraint" => constraints += 1,
+                "layer" => layers += 1,
+                _ => return None,
+            }
+        }
+    }
+    if conditions != 1 || constraints != 1 || layers > 1 {
+        return None;
+    }
+    let layer = match node.find("layer") {
+        Some(l) => {
+            let name = l.arg(0)?;
+            if l.arg(1).is_some() || name.is_empty() {
+                return None;
+            }
+            Some(name.to_string())
+        }
+        None => None,
+    };
+    let cond = node.find("condition")?.arg(0)?.trim();
+    let rest = cond.strip_prefix("A.intersectsArea('")?;
+    let (area, rest) = rest.split_once("')")?;
+    let rest = rest.trim_start().strip_prefix("&&")?.trim_start();
+    let rest = rest.strip_prefix("A.NetName != '")?;
+    let (net, rest) = rest.split_once('\'')?;
+    let expected = format!("{}{id}", crate::pcb::KEEPOUT_AREA_PREFIX);
+    if net.is_empty() || !rest.trim().is_empty() || area != expected {
+        return None;
+    }
+    let c = node.find("constraint")?;
+    if c.arg(0)? != "disallow" {
+        return None;
+    }
+    let Node::List(items) = c else { return None };
+    let mut tokens = vec![];
+    for item in items.iter().skip(2) {
+        match item {
+            Node::Atom(t) => tokens.push(t.as_str()),
+            _ => return None,
+        }
+    }
+    let kinds = disallowed_kinds(&tokens)?;
+    Some(KeepoutRule { index, area: area.to_string(), net: net.to_string(), kinds, layer })
+}
+
+/// The exporter-shaped keepout custom rules of a `.kicad_dru` text.
+pub(crate) fn keepout_rules(text: Option<&str>) -> KeepoutRules {
+    let mut out = KeepoutRules::default();
+    let Some(text) = text else { return out };
+    let Ok(doc) = Doc::parse_many(text) else { return out };
+    let roots: Vec<Node> = doc.roots().map(|r| r.to_node()).collect();
+    for (i, r) in roots.iter().filter(|r| r.head() == Some("rule")).enumerate() {
+        if let Some(rule) = keepout_rule(r, i) {
+            out.rules.insert(rule.area.clone(), rule);
+        }
+    }
+    out
+}
+
+/// The custom rules a board's net-specific keepouts need, appended to `text`.
+fn keepout_rules_for(b: &Board, names: &HashMap<String, String>, text: &mut String, warnings: &mut Vec<String>) {
+    let lm = LayerMap::new(b);
+    for it in &b.items {
+        let Kind::Region { layer, kind: RegionKind::KeepOut, .. } = &it.kind else { continue };
+        let Some(net_id) = it.net else { continue };
+        let kept = lm.kept_out(it.id, RegionKind::KeepOut);
+        let tokens = kept_tokens(kept);
+        if tokens.is_empty() {
+            continue;
+        }
+        let Some(raw) = b.net_name(net_id) else {
+            warnings.push(format!("keepout {} lets a net through that is not on the board, so it is written as a keepout for every net", it.id.0));
+            continue;
+        };
+        let net_name = names.get(raw).cloned().unwrap_or_else(|| raw.to_string());
+        if !crate::pcb::keepout_rule_net_ok(&net_name) {
+            warnings.push(format!("keepout {} lets net `{net_name}` through, whose name a KiCad custom rule cannot match safely, so it is written as a keepout for every net", it.id.0));
+            continue;
+        }
+        if kept.iter().any(|k| matches!(k, KeptOut::SmdPad | KeptOut::ThroughPad)) && !(kept.contains(&KeptOut::SmdPad) && kept.contains(&KeptOut::ThroughPad)) {
+            warnings.push(format!("keepout {} keeps out only one kind of pad, which KiCad's custom rules cannot tell apart; KiCad keeps out every pad there", it.id.0));
+        }
+        let area = crate::pcb::keepout_area_name(it.id);
+        let rule_name = crate::pcb::keepout_rule_name(it.id);
+        text.push_str(&format!("(rule \"{}\"\n", quote(&rule_name)));
+        if !(!(*layer).is_copper() || *layer == Layer::MultiLayer) {
+            text.push_str(&format!("\t(layer \"{}\")\n", lm.name(*layer, false)));
+        }
+        let cond = format!("A.intersectsArea('{}') && A.NetName != '{}'", condition_name(&area), condition_name(&net_name));
+        text.push_str(&format!("\t(condition \"{}\")\n", cond.replace('\\', "\\\\").replace('"', "\\\"")));
+        text.push_str(&format!("\t(constraint disallow {})\n)\n", tokens.join(" ")));
+    }
+    let mut named: HashSet<String> = HashSet::new();
+    for c in &b.components {
+        for it in &c.footprint.items {
+            if it.net.is_some() && matches!(&it.kind, Kind::Region { kind: RegionKind::KeepOut, .. }) && named.insert(c.designator.clone()) {
+                warnings.push(format!("the keepout of {} has a net exception, which KiCad's board files cannot hold inside a footprint, so it keeps out every net there", c.designator));
+            }
+        }
+    }
 }
 
 /// Rule kinds carried elsewhere in the export (net classes, project minimums, zones, board setup).
@@ -125,6 +313,7 @@ fn quote(s: &str) -> String {
 pub fn build(b: &Board, names: &HashMap<String, String>) -> Dru {
     let mut text = String::from("(version 1)\n");
     let mut unmapped = vec![];
+    let mut warnings = vec![];
     // KiCad checks the last rule in the file first and stops at the first that matches, so the
     // rule that wins here (priority 1, and the first of a tie) goes last.
     let mut rules: Vec<&Rule> = b.rules.iter().filter(|r| r.enabled()).collect();
@@ -163,7 +352,8 @@ pub fn build(b: &Board, names: &HashMap<String, String>) -> Dru {
         text.push_str(")\n");
         written.push(kind);
     }
-    Dru { text, unmapped }
+    keepout_rules_for(b, names, &mut text, &mut warnings);
+    Dru { text, unmapped, warnings }
 }
 
 #[cfg(test)]

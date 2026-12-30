@@ -666,6 +666,10 @@ impl Ground<'_> {
         }
         let mut out = vec![];
         for (i, r) in roots.iter().filter(|r| r.head() == Some("rule")).enumerate() {
+            // The custom rules CopperCraft writes for net-specific keepouts are read with their area.
+            if crate::dru::keepout_rule(r, i).is_some() {
+                continue;
+            }
             match custom(r, &self.copper) {
                 Ok(rules) => out.push((i, rules)),
                 Err(why) => notes.fab(&format!("a custom rule of {file} is not checked here, because {why}"), r.arg(0).unwrap_or("")),
