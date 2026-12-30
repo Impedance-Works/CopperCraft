@@ -1384,6 +1384,41 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_start_on_the_same_track_invalidates_the_preview_cache() {
+        let mut s = shell_with_track();
+        set_tune(&mut s, |t| {
+            t.style = coppercraft_route::Style::Sawtooth;
+            t.corners = TuningCorners::MiteredLines;
+            t.miter = 30.0;
+            t.target = "42mm".into();
+            t.amplitude = "1.4mm".into();
+            t.gap = "0.8mm".into();
+        });
+        let (from, moved, to) = (pt(nm(2.0), 0), pt(nm(6.0), 0), pt(nm(38.0), 0));
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let first = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            s.tune_preview(t, to).expect("the preview")
+        };
+        assert!(first.error.is_none(), "{:?}: {}", first.error, all_messages(&s));
+        assert!(!first.paths.is_empty(), "the preview draws the run");
+        let track = tool_tune(&s).start.clone().expect("the run start").track;
+        {
+            let Tool::Tune(t) = &mut s.tool else { panic!("the tuning tool is active") };
+            let start = t.start.as_mut().expect("the run start");
+            assert_eq!(start.track, track, "the start moves on the same track");
+            start.at = moved;
+            assert!(t.preview.borrow().is_some(), "the old preview is still cached");
+        }
+        let second = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            s.tune_preview(t, to).expect("the preview after moving the start")
+        };
+        assert!(second.error.is_none(), "{:?}: {}", second.error, all_messages(&s));
+        assert_ne!(second.paths, first.paths, "the start position invalidates the cached preview");
+    }
+
+    #[test]
     fn preview_and_placement_refuse_an_out_of_range_miter() {
         let mut s = shell_with_track();
         set_tune(&mut s, |t| {
