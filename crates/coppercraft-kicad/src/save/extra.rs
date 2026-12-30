@@ -185,9 +185,10 @@ impl Extra {
         Some(format!("{}{}", self.header_text(), self.entries.values().map(line).collect::<String>()).into_bytes())
     }
 
-    /// What the file is to hold; None when there is to be no file.
+    /// What the file is to hold when it is text; None when there is to be no file or it holds
+    /// bytes that are not UTF-8. Use [`Extra::bytes`] to write it unchanged.
     pub fn text(&self) -> Option<String> {
-        self.bytes().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        self.bytes().and_then(|bytes| String::from_utf8(bytes).ok())
     }
 
     /// Put a setting in, replacing one with the same object, file and name.
@@ -840,6 +841,22 @@ mod tests {
             e.take(&b, "a.kicad_pcb");
             assert_eq!(e.text().as_deref(), Some(text), "{name} changed");
         }
+    }
+
+    #[test]
+    fn invalid_utf8_is_kept_verbatim_and_text_is_none() {
+        let d = dir("invalid");
+        let file = d.0.join("Bad.ccset");
+        let bytes: &[u8] = b"{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"Demo.kicad_pcb\",\"what\":\"mystery\",\"value\":\"\xff\"}\n";
+        std::fs::write(&file, bytes).unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        assert!(e.warnings.iter().any(|w| w.contains("not text") && w.contains("kept verbatim") && w.contains("cannot be merged")), "{:?}", e.warnings);
+        assert_eq!(e.bytes().as_deref(), Some(bytes));
+        assert_eq!(e.text(), None);
+        let mut b = Board::new(Id(1), "Main");
+        b.impedance = profiles();
+        e.take(&b, "Demo.kicad_pcb");
+        assert_eq!(e.bytes().as_deref(), Some(bytes), "the invalid UTF-8 file changed");
     }
 
     #[test]

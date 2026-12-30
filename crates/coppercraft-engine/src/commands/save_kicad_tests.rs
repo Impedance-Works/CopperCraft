@@ -286,6 +286,22 @@ fn three_successive_edits_keep_settings_and_kicad_changes() {
 }
 
 #[test]
+fn save_kicad_preserves_an_invalid_utf8_settings_file_byte_for_byte() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let bad: &[u8] = b"{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":\"\xff\"}\n";
+    std::fs::write(&set, bad).unwrap();
+    let (mut s, imported) = import(&from, &store);
+    assert!(imported["warnings"].to_string().contains("not text"), "{imported}");
+    edit(&mut s);
+    let r = save_kicad(&mut s).unwrap();
+    let said = r["warnings"].to_string();
+    assert!(said.contains("small.ccset") && said.contains("not text") && said.contains("kept verbatim") && said.contains("cannot be merged"), "{r}");
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+    assert_eq!(std::fs::read(&set).unwrap(), bad, "the invalid UTF-8 sidecar changed");
+}
+
+#[test]
 fn saving_into_the_kicad_files_clears_unsaved_changes() {
     let (_dir, from, store) = bench();
     let (mut s, _) = import(&from, &store);

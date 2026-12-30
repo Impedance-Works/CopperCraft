@@ -43,7 +43,7 @@ pub(super) fn target(root: &Path, dir: &Path) -> Result<PathBuf, String> {
 pub(super) struct Copy<'a> {
     pub root: &'a Path,
     pub files: &'a [PathBuf],
-    pub changed: &'a [(PathBuf, String)],
+    pub changed: &'a [(PathBuf, Vec<u8>)],
     /// Those that are left out.
     pub gone: &'a [PathBuf],
 }
@@ -117,9 +117,9 @@ impl Copy<'_> {
                 continue;
             }
             let bytes = match self.changed.iter().find(|(p, _)| plain(p) == from) {
-                Some((_, text)) => {
+                Some((_, bytes)) => {
                     out.changed.push(to.to_string_lossy().replace('\\', "/"));
-                    text.clone().into_bytes()
+                    bytes.clone()
                 }
                 None => std::fs::read(&from).map_err(|e| failed(&from, &e))?,
             };

@@ -92,8 +92,12 @@ impl Files {
     }
 }
 
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    std::fs::write(path, bytes).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+}
+
 fn write(path: &Path, text: &str) -> Result<(), Error> {
-    std::fs::write(path, text).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+    write_bytes(path, text.as_bytes())
 }
 
 /// What tells the library footprint of a part from another.
@@ -394,9 +398,9 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let taken = extra.take_outcome(b, &format!("{stem}.kicad_pcb"));
         files.warnings.extend(extra.warnings.iter().cloned());
         files.warnings.extend(taken.warnings);
-        match extra.text() {
-            Some(text) => {
-                write(&p, &text)?;
+        match extra.bytes() {
+            Some(bytes) => {
+                write_bytes(&p, &bytes)?;
                 files.settings.push(p);
             }
             None => match std::fs::remove_file(&p) {

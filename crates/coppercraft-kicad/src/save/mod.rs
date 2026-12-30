@@ -165,7 +165,13 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
     out.warnings = log.warnings;
     out.warnings.append(&mut r.warnings);
     out.warnings.append(&mut sheets.log.warnings);
-    let mut changed: Vec<(PathBuf, String)> = new.into_iter().map(|text| (root.join(&file), text)).chain(set.changed(&root, &pro, &dru)).chain(sheets.texts).chain(sheets.more).collect();
+    let mut changed: Vec<(PathBuf, Vec<u8>)> = new
+        .into_iter()
+        .map(|text| (root.join(&file), text.into_bytes()))
+        .chain(set.changed(&root, &pro, &dru).into_iter().map(|(p, t)| (p, t.into_bytes())))
+        .chain(sheets.texts.into_iter().map(|(p, t)| (p, t.into_bytes())))
+        .chain(sheets.more.into_iter().map(|(p, t)| (p, t.into_bytes())))
+        .collect();
     // A sheet that nothing opens any more is not in the copy.
     let gone: Vec<PathBuf> = was.sheets.iter().map(|s| s.path.clone()).filter(|p| !again.sheets.iter().any(|s| s.path == *p) && !sheets.files.iter().flatten().any(|f| f == p)).collect();
     // The project's own settings sidecar is merged as Save does, keeping unknown settings and edits.
@@ -179,7 +185,7 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
         }
         if let Some(bytes) = extra.bytes() {
             if !std::fs::read(&sidecar).is_ok_and(|current| current.as_slice() == bytes.as_slice()) {
-                changed.push((sidecar.clone(), String::from_utf8_lossy(&bytes).into_owned()));
+                changed.push((sidecar.clone(), bytes));
             }
             if !files.iter().any(|p| p == &sidecar) {
                 files.push(sidecar);

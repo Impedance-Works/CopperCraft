@@ -440,6 +440,25 @@ fn export_keeps_malformed_header_only_and_formatted_sidecars_verbatim() {
 }
 
 #[test]
+fn export_keeps_an_invalid_utf8_sidecar_byte_for_byte() {
+    let root = std::env::temp_dir().join(format!("coppercraft-kicad-sidecar-invalid-utf8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let out = root.join("kicad");
+    std::fs::create_dir_all(&out).unwrap();
+    let set = out.join("Demo.ccset");
+    let bad: &[u8] = b"{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"Demo.kicad_pcb\",\"what\":\"mystery\",\"value\":\"\xff\"}\n";
+    std::fs::write(&set, bad).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+    let r = s.run("export.kicad", json!({"dir": &out, "name": "Demo"})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("Demo.ccset") && warnings.contains("not text") && warnings.contains("kept verbatim") && warnings.contains("cannot be merged"), "{r}");
+    assert_eq!(std::fs::read(&set).unwrap(), bad, "the invalid UTF-8 sidecar changed");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn native_kicad_refill_keeps_settings_and_edits() {
     let Some(cli) = kicad_cli() else {
         coppercraft_skips::skip("native_kicad_refill_keeps_settings_and_edits", "kicad-cli");

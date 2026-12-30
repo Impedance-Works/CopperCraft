@@ -38,7 +38,7 @@ fn target(s: &Session, link: &KicadLink, given: Option<PathBuf>) -> Result<PathB
 
 /// What goes into the settings file beside `source`, the lines that say what was kept, and the
 /// warnings for rules that failed, were invalid, or conflict.
-fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<String>, Vec<String>, Vec<String>)> {
+fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<Vec<u8>>, Vec<String>, Vec<String>)> {
     let path = settings_of(source);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let now = settings_print(&path);
@@ -64,7 +64,7 @@ fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Opt
         (Vec::new(), Vec::new())
     };
     warnings.extend(more);
-    Ok((name, extra.text(), held, warnings))
+    Ok((name, extra.bytes(), held, warnings))
 }
 
 fn answer(saved: Saved, backup: &Path, written: &[PathBuf], held: Vec<String>) -> Value {
@@ -93,8 +93,8 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let source = target(s, &link, given)?;
     let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the KiCad files in".into()))?.join(KICAD_BACKUPS);
     let (name, text, held, setting_warnings) = settings(s, &link, &source)?;
-    let print = text.as_ref().map(|t| fingerprint(t.as_bytes()));
-    let over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text.map(String::into_bytes))], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
+    let print = text.as_deref().map(fingerprint);
+    let over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text)], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
     let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
     let unwritten = !over.saved.unwritten.is_empty();
     let mut out = answer(over.saved, &over.backup, &over.files, held);

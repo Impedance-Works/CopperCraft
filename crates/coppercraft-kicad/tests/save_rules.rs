@@ -930,6 +930,13 @@ fn save_into_keeps_sidecar_bytes_and_unknown_keys_when_editing() {
     let saved = save_into(&c.p, &c.from, &c.read, &to_again).unwrap();
     assert!(saved.warnings.iter().any(|w| w.contains("small.ccset") && w.contains("kept verbatim") && w.contains("cannot be merged")), "{:?}", saved.warnings);
     assert_eq!(std::fs::read_to_string(to_again.join("small.ccset")).unwrap(), malformed, "a malformed sidecar changed");
+
+    let invalid: &[u8] = b"{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"mystery\",\"value\":\"\xff\"}\n";
+    std::fs::write(&sidecar, invalid).unwrap();
+    let to_invalid = c.dir.join("out-invalid");
+    let saved = save_into(&c.p, &c.from, &c.read, &to_invalid).unwrap();
+    assert!(saved.warnings.iter().any(|w| w.contains("small.ccset") && w.contains("not text") && w.contains("kept verbatim") && w.contains("cannot be merged")), "{:?}", saved.warnings);
+    assert_eq!(std::fs::read(to_invalid.join("small.ccset")).unwrap(), invalid, "an invalid UTF-8 sidecar changed");
     std::fs::remove_dir_all(&c.dir).unwrap();
 
     let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
