@@ -44,7 +44,7 @@ cmd!(PCB_SWAP_PINS, "pcb.swap_pins", "Swap Pins", "Swap the nets of two pads of 
     });
 
 /// One line of the change order, as the answer shows it: also in words, by `action` and `detail`.
-fn change(action: &str, detail: String, c: &Change) -> Value {
+fn change(action: &str, detail: &str, c: &Change) -> Value {
     let mut v = json!(c);
     (v["action"], v["detail"]) = (json!(action), json!(detail));
     v
@@ -179,11 +179,15 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         super::eco::run(s, &a.eco, of, |s, gate| update_schematic(s, a.board, gate))
     });
 
+/// One board part's pin swap: the part, the schematic pin number that each board pin replaces, and
+/// each pin number's name and electrical type.
+type PinSwap<'a> = (&'a pcb::Component, BTreeMap<String, String>, HashMap<String, (String, sch::PinType)>);
+
 /// Update Schematics: every change that `gate` lets through.
 fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Value> {
     let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?.clone();
     let mut changes: Vec<Value> = vec![];
-    let mut add = |gate: &mut Gate, action: &str, detail: String, c: Change| {
+    let mut add = |gate: &mut Gate, action: &str, detail: &str, c: Change| {
         changes.push(change(action, detail, &c));
         gate.changes.push(c);
     };
@@ -202,7 +206,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
     let mut back: HashMap<&str, &str> = HashMap::new();
     for (o, n) in &renames {
         if gate.may(Kind::ChangeDesignator, o) {
-            add(gate, "Change Designator", format!("{o} to {n}"), Change::new(Kind::ChangeDesignator, o, Some(o.clone()), Some(n.clone())));
+            add(gate, "Change Designator", &format!("{o} to {n}"), Change::new(Kind::ChangeDesignator, o, Some(o.clone()), Some(n.clone())));
         } else {
             back.insert(n, o);
         }
@@ -244,7 +248,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
                 if !gate.may(Kind::ChangeFootprint, &drawn) { continue }
                 edit_sch_parts(s, |sc| sc.designator == drawn, |sc| super::choosefp::record(sc, from, own.as_ref()));
                 let name = &c.footprint.name;
-                add(gate, "Change Footprint", format!("{name} of {} to {name} of {}, which has other pads", land.id, from.id), Change::new(Kind::ChangeFootprint, drawn, Some(format!("{name} of {}", land.id)), Some(format!("{name} of {}", from.id))));
+                add(gate, "Change Footprint", &format!("{name} of {} to {name} of {}, which has other pads", land.id, from.id), Change::new(Kind::ChangeFootprint, drawn, Some(format!("{name} of {}", land.id)), Some(format!("{name} of {}", from.id))));
             } else if super::footprint::by_pads(&named.iter().collect::<Vec<_>>()).len() > 1 {
                 warnings.push(format!("{} has footprint {} on the board, but with the pads of no library part (they were edited there, or its channels differ), so the schematic keeps the one of {}: pcb.tools.update_footprint_from_library {{\"board\": {}, \"designators\": [\"{}\"]}} gives the board that one", c.designator, c.footprint.name, land.id, board, c.designator));
             }
@@ -259,7 +263,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
             if let Some(from) = from { super::choosefp::record(sc, from, own.as_ref()) }
         });
         if let Some(w) = was {
-            add(gate, "Change Footprint", format!("{w} to {}", c.footprint.name), Change::new(Kind::ChangeFootprint, drawn, Some(w), Some(c.footprint.name.clone())));
+            add(gate, "Change Footprint", &format!("{w} to {}", c.footprint.name), Change::new(Kind::ChangeFootprint, drawn, Some(w), Some(c.footprint.name.clone())));
         }
     }
 
@@ -290,7 +294,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
         }
         votes.into_iter().max_by_key(|v| v.1).map(|v| v.0.to_string()).or(n)
     };
-    let mut swaps: Vec<(&pcb::Component, BTreeMap<String, String>, HashMap<String, (String, sch::PinType)>)> = vec![];
+    let mut swaps: Vec<PinSwap<'_>> = vec![];
     for c in &b.components {
         let Some(symbol) = compiled.sch_components().find(|(_, sc)| sc.designator == c.designator).map(|(_, sc)| sc.symbol.clone()) else { continue };
         let off: Vec<(String, Option<String>, Option<String>)> = pad_nets(&b, c).into_iter().filter_map(|(pad, n)| {
@@ -342,7 +346,7 @@ fn update_schematic(s: &mut Session, board: usize, gate: &mut Gate) -> Result<Va
             let object = spoken(&pins);
             if gate.may(Kind::SwapPins, &object) {
                 let names = spoken(&ring.iter().map(|p| name(p)).collect::<Vec<_>>());
-                add(gate, "Swap Pins", names.clone(), Change::new(Kind::SwapPins, object, None, Some(names)));
+                add(gate, "Swap Pins", &names, Change::new(Kind::SwapPins, object, None, Some(names.clone())));
             } else {
                 to.retain(|p, _| !ring.contains(p));
             }
