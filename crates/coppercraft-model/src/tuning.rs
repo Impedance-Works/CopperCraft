@@ -183,6 +183,19 @@ impl Board {
         self.tunings.iter().find(|t| t.owns(item))
     }
 
+    /// The board items that select together with `item`: its union's members and its tuning
+    /// pattern's members, if it is in either. Empty when it is in neither.
+    pub fn select_group(&self, item: Id) -> Vec<Id> {
+        let mut ids = Vec::new();
+        for u in self.unions.iter().filter(|u| u.members.contains(&item)) {
+            ids.extend(u.members.iter().copied());
+        }
+        if let Some(t) = self.tuning_of(item) {
+            ids.extend(t.members());
+        }
+        ids
+    }
+
     /// The copper of one lane of a pattern, in the board's order.
     pub fn lane_items<'a>(&'a self, lane: &'a Lane) -> impl Iterator<Item = &'a Item> {
         self.items.iter().map(|i| &**i).filter(|i| lane.members.contains(&i.id))

@@ -420,7 +420,9 @@ A project imported by an older version keeps the pin's own name: import it again
    Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew Tuning do with
    the mouse (keys 1/2 lower/raise the miter, 3/4 the gap, Space cycles the corner style, comma and full stop
    change the amplitude and S toggles Single Side).
-   The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
+   The bumps are one object, a length tuning pattern (`patterns` in the result has the ids). In the app a
+   click on any track or arc of a pattern selects the whole pattern (both lanes of a pair), and `edit.select`
+   of one member selects them all; clicking an ordinary track still selects just that track.
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
    To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
    placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its

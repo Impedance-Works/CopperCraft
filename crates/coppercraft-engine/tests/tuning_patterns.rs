@@ -58,6 +58,15 @@ pub fn board(s: &Session) -> &Board {
     &s.project.boards[0]
 }
 
+fn selected(s: &Session) -> Vec<u64> {
+    let mut ids: Vec<u64> = s.selection.iter().filter_map(|x| match *x {
+        Sel::Board { board: 0, id } => Some(id),
+        _ => None,
+    }).collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// Errors but for the pair's own rule: these tracks are drawn at a width it does not ask for.
 pub fn faults(s: &mut Session) -> Vec<Value> {
     let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
@@ -354,4 +363,67 @@ fn tuning_again_leaves_a_pattern_alone() {
     assert_eq!(board(&s).tunings[0], was);
     assert_eq!(board(&s).tunings.len(), 2);
     assert_eq!(faults(&mut s), Vec::<Value>::new());
+}
+
+#[test]
+fn selecting_any_pattern_member_takes_the_whole_pattern() {
+    let (mut s, _, id) = tuned();
+    let (want, members) = {
+        let b = board(&s);
+        let t = b.tuning(coppercraft_model::Id(id)).unwrap();
+        let mut want: Vec<u64> = t.members().map(|m| m.0).collect();
+        want.sort_unstable();
+        let mut members = vec![];
+        let (mut tracks, mut arcs) = (0, 0);
+        for i in &b.items {
+            if !t.owns(i.id) {
+                continue;
+            }
+            match &i.kind {
+                Kind::Track { .. } => {
+                    tracks += 1;
+                    members.push(i.id.0);
+                }
+                Kind::Arc { .. } => {
+                    arcs += 1;
+                    members.push(i.id.0);
+                }
+                _ => {}
+            }
+        }
+        assert!(tracks > 0 && arcs > 0, "the pattern has tracks and arcs: {tracks}, {arcs}");
+        (want, members)
+    };
+    for member in members {
+        s.run("edit.select", json!({"items": [Sel::Board { board: 0, id: member }]})).unwrap();
+        assert_eq!(selected(&s), want, "member {member}");
+    }
+    // An ordinary track not owned by a pattern selects on its own.
+    let plain = line(&mut s, "B", (0.0, 5.0), (10.0, 5.0));
+    s.run("edit.select", json!({"items": [Sel::Board { board: 0, id: plain }]})).unwrap();
+    assert_eq!(s.selection, vec![Sel::Board { board: 0, id: plain }]);
+    s.run("edit.select.toggle_selection", json!({"item": Sel::Board { board: 0, id: plain }})).unwrap();
+    assert!(s.selection.is_empty());
+}
+
+#[test]
+fn selecting_a_pair_pattern_member_takes_both_lanes() {
+    let (mut s, id) = tuned_pair();
+    let (want, pick) = {
+        let b = board(&s);
+        let t = b.tuning(coppercraft_model::Id(id)).unwrap();
+        assert_eq!(t.lanes.len(), 2);
+        let mut want: Vec<u64> = t.members().map(|m| m.0).collect();
+        want.sort_unstable();
+        let pick: Vec<u64> = t.lanes.iter().map(|l| l.members[0].0).collect();
+        (want, pick)
+    };
+    for member in pick {
+        s.run("edit.select", json!({"items": [Sel::Board { board: 0, id: member }]})).unwrap();
+        assert_eq!(selected(&s), want, "member {member}");
+        s.run("edit.select.toggle_selection", json!({"item": Sel::Board { board: 0, id: member }})).unwrap();
+        assert!(s.selection.is_empty(), "toggling off {member}");
+        s.run("edit.select.toggle_selection", json!({"item": Sel::Board { board: 0, id: member }})).unwrap();
+        assert_eq!(selected(&s), want, "toggling on {member}");
+    }
 }

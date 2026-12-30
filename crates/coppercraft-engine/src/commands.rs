@@ -536,7 +536,7 @@ cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `
         Ok(json!({"redone": done}))
     });
 
-cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false, effect: Selects,
+cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union or a length tuning pattern selects the whole of it.", edits: false, effect: Selects,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         #[derive(Deserialize)]

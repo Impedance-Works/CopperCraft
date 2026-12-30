@@ -1,6 +1,7 @@
 //! Picking on the canvas and dragging what was picked.
 
 use super::*;
+use coppercraft_model::Id;
 
 impl Shell {
     /// A drag on a sheet, a board or a part: the select tool moves what is under the press, or draws
@@ -53,20 +54,18 @@ impl Shell {
         }
     }
 
-    /// Toggle the picked object, respecting PCB unions just as ordinary selection does.
+    /// Toggle the picked object, respecting PCB unions and tuning patterns just as ordinary
+    /// selection does.
     pub(in crate::shell) fn toggle_clicked_selection(&mut self, picked: Sel) {
         let mut items = self.session.selection.clone();
         if items.contains(&picked) {
-            let union = match picked {
+            let group: Vec<Sel> = match picked {
                 Sel::Board { board, id } => self.session.project.boards.get(board)
-                    .and_then(|b| b.unions.iter().find(|u| u.members.iter().any(|m| m.0 == id)))
-                    .map(|u| (board, &u.members)),
-                Sel::Sheet { .. } | Sel::Part { .. } => None,
+                    .map(|b| b.select_group(Id(id)).into_iter().map(|m| Sel::Board { board, id: m.0 }).collect())
+                    .unwrap_or_default(),
+                Sel::Sheet { .. } | Sel::Part { .. } => vec![],
             };
-            items.retain(|sel| *sel != picked && !matches!(
-                (union, sel),
-                (Some((board, members)), Sel::Board { board: b, id }) if *b == board && members.iter().any(|m| m.0 == *id)
-            ));
+            items.retain(|sel| *sel != picked && !group.contains(sel));
         } else {
             items.push(picked);
         }
