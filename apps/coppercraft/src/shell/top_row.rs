@@ -338,9 +338,9 @@ impl Shell {
         command
     }
 
-    /// The row of the window `win` of documents `here`; `panels` are its side panels, open or not.
+    /// The row of the window `win` of documents `here`; `projects` and `properties` say if those side panels are open.
     /// Returns what was done to a tab, and the command a button asks for.
-    pub(super) fn window_top_row(&mut self, ui: &mut Ui, win: u64, here: &[usize], shown: Option<usize>, panels: (&mut bool, &mut bool)) -> (Option<doc_tabs::Act>, Option<&'static str>) {
+    pub(super) fn window_top_row(&mut self, ui: &mut Ui, win: u64, here: &[usize], shown: Option<usize>, (projects, properties): (&mut bool, &mut bool)) -> (Option<doc_tabs::Act>, Option<&'static str>) {
         let mut act = None;
         let mut command = None;
         self.update_document_changes();
@@ -363,8 +363,8 @@ impl Shell {
             tab_area(ui, at.tabs, ("top_row_tabs", win), |ui| self.doc_tabs_row(ui, here, shown, fill, doc_tabs::Style::Row, &mut act));
             if let Some(rect) = at.panels {
                 ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| {
-                    let _ = ui.toggle_value(panels.1, "Properties").on_hover_text("Show or hide the Properties panel");
-                    let _ = ui.toggle_value(panels.0, "Projects").on_hover_text("Show or hide the Projects panel");
+                    let _ = ui.toggle_value(properties, "Properties").on_hover_text("Show or hide the Properties panel");
+                    let _ = ui.toggle_value(projects, "Projects").on_hover_text("Show or hide the Projects panel");
                 });
             }
         });
