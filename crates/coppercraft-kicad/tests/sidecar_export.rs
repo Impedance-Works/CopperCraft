@@ -421,14 +421,25 @@ fn export_keeps_malformed_header_only_and_formatted_sidecars_verbatim() {
     assert!(warnings.contains("Demo.ccset") && warnings.contains("kept verbatim") && warnings.contains("cannot be merged"), "{r}");
     assert_eq!(std::fs::read_to_string(malformed_dir.join("Demo.ccset")).unwrap(), malformed, "the malformed sidecar changed");
 
-    let untouched_dir = root.join("untouched");
-    std::fs::create_dir_all(&untouched_dir).unwrap();
-    let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
-    std::fs::write(untouched_dir.join("Demo.ccset"), header_only).unwrap();
     let mut plain = coppercraft_engine::session();
     plain.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+
+    let bare_dir = root.join("bare");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    let bare = "{\"format\":\"ccset 1\"}\n";
+    std::fs::write(bare_dir.join("Demo.ccset"), bare).unwrap();
+    let r = plain.run("export.kicad", json!({"dir": &bare_dir, "name": "Demo"})).unwrap();
+    assert_eq!(r["removed"], json!(["Demo.ccset"]), "the bare canonical header-only sidecar was not removed: {r}");
+    assert!(!bare_dir.join("Demo.ccset").exists(), "a bare canonical header-only sidecar stayed: {r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
+
+    let untouched_dir = root.join("untouched");
+    std::fs::create_dir_all(&untouched_dir).unwrap();
+    let header_only = "{\"format\": \"ccset 1\", \"future\": {\"keep\": true}}\n\n";
+    std::fs::write(untouched_dir.join("Demo.ccset"), header_only).unwrap();
     let r = plain.run("export.kicad", json!({"dir": &untouched_dir, "name": "Demo"})).unwrap();
     assert_eq!(std::fs::read_to_string(untouched_dir.join("Demo.ccset")).unwrap(), header_only, "a header-only formatted sidecar changed: {r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
 
     let formatted_dir = root.join("formatted");
     std::fs::create_dir_all(&formatted_dir).unwrap();
@@ -436,6 +447,7 @@ fn export_keeps_malformed_header_only_and_formatted_sidecars_verbatim() {
     std::fs::write(formatted_dir.join("Demo.ccset"), formatted).unwrap();
     let r = plain.run("export.kicad", json!({"dir": &formatted_dir, "name": "Demo"})).unwrap();
     assert_eq!(std::fs::read_to_string(formatted_dir.join("Demo.ccset")).unwrap(), formatted, "an unchanged formatted sidecar changed: {r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

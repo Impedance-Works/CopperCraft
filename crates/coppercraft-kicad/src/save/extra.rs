@@ -798,14 +798,31 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_files_keep_every_byte_and_header_only_files_stay() {
+    fn unchanged_files_keep_every_byte_and_only_a_bare_canonical_header_is_dropped() {
         let d = dir("bytes");
+        let file = d.0.join("Bare.ccset");
+        let bare = "{\"format\":\"ccset 1\"}\n";
+        std::fs::write(&file, bare).unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
+        let mut b = Board::new(Id(1), "Main");
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(e.text(), None, "a bare canonical header-only file stayed");
+
+        let file = d.0.join("Formatting.ccset");
+        let formatting_only = "{\"format\": \"ccset 1\"}\n\n";
+        std::fs::write(&file, formatting_only).unwrap();
+        let mut e = Extra::read(&file).unwrap();
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
+        assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
+        assert_eq!(e.text().as_deref(), Some(formatting_only), "formatting-only header file changed");
+
         let file = d.0.join("Header.ccset");
-        let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
+        let header_only = "{\"format\": \"ccset 1\", \"future\": {\"keep\": true}}\n\n";
         std::fs::write(&file, header_only).unwrap();
         let mut e = Extra::read(&file).unwrap();
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
         assert_eq!(e.text().as_deref(), Some(header_only), "header-only file or formatting changed");
-        let mut b = Board::new(Id(1), "Main");
         assert!(e.take(&b, "Demo.kicad_pcb").is_empty());
         assert_eq!(e.text().as_deref(), Some(header_only));
 
@@ -813,6 +830,7 @@ mod tests {
         let text = "{\"format\":\"ccset 1\",\"future\":1}\n\n{\"on\":\"gone-uuid\",\"file\":\"Demo.kicad_pcb\",\"what\":\"mystery\",\"value\":{\"x\":1},\"note\":\"keep\"}\n";
         std::fs::write(&file, text).unwrap();
         let mut e = Extra::read(&file).unwrap();
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
         assert_eq!(e.text().as_deref(), Some(text));
         b.impedance = profiles();
         let said = e.take(&b, "Demo.kicad_pcb");

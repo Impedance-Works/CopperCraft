@@ -916,12 +916,20 @@ fn unreadable_rules_stay_unchanged_and_a_new_rule_is_reported_not_saved() {
 fn save_into_keeps_sidecar_bytes_and_unknown_keys_when_editing() {
     let c = case([Some(PRO), Some(DRU), Some(&four())]);
     let sidecar = c.from.with_extension("ccset");
-    let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
+    let header_only = "{\"format\": \"ccset 1\", \"future\": {\"keep\": true}}\n\n";
     std::fs::write(&sidecar, header_only).unwrap();
     let to = c.dir.join("out");
     let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
     assert!(saved.changed.is_empty(), "{:?}", saved.changed);
     assert_eq!(std::fs::read_to_string(to.join("small.ccset")).unwrap(), header_only, "a header-only formatted sidecar changed");
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+
+    let bare = "{\"format\":\"ccset 1\"}\n";
+    std::fs::write(&sidecar, bare).unwrap();
+    let to_bare = c.dir.join("out-bare");
+    let saved = save_into(&c.p, &c.from, &c.read, &to_bare).unwrap();
+    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    assert!(!to_bare.join("small.ccset").exists(), "a bare canonical header-only sidecar stayed: {:?}", saved.files);
     assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
 
     let malformed = "{\"format\":\"ccset 1\"}\n{\"on\":\"board\",\"file\":\"small.kicad_pcb\",\"what\":\"rules\",\"value\":}\n";
