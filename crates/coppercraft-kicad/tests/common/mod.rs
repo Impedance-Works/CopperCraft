@@ -222,9 +222,8 @@ fn final_drc_report(report: &Path, output: &str) -> serde_json::Value {
 }
 
 /// KiCad's design check of `board`, requiring a fresh complete report from a successful run that
-/// loaded it. kicad-cli 10 can hang while quitting after writing the report, so once the report is
-/// whole the child is given a short time to exit and then stopped and reaped, except a `--save-board`
-/// run, which must exit cleanly so the board save finishes.
+/// loaded it and exited cleanly. kicad-cli 10 can hang while quitting after writing the report, so
+/// a run that does not exit by the timeout is stopped, reaped and reported as a timeout.
 pub fn drc_report(cli: &Path, board: &Path, report: &Path, flags: &[&str]) -> serde_json::Value {
     drc_report_within(cli, board, report, flags, std::time::Duration::from_secs(120))
 }
@@ -265,10 +264,7 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
         let read = |p: &Path| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         format!("{}\n{}", read(&stdout_path), read(&stderr_path))
     };
-    let save_board = flags.contains(&"--save-board");
-    let grace = std::time::Duration::from_secs(1);
     let started = std::time::Instant::now();
-    let mut whole_at: Option<std::time::Instant> = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -280,14 +276,6 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
                 let _ = std::fs::remove_dir_all(&dir);
                 panic!("could not wait for kicad-cli pcb drc on {}: {e}\n{text}", board.display());
             }
-        }
-        match read_drc_report(report) {
-            Ok(_) => {
-                if whole_at.is_none() {
-                    whole_at = Some(std::time::Instant::now());
-                }
-            }
-            Err(_) => whole_at = None,
         }
         if started.elapsed() >= timeout {
             let _ = child.kill();
@@ -302,14 +290,6 @@ fn drc_report_run(cli: &Path, board: &Path, report: &Path, flags: &[&str], timeo
                     panic!("kicad-cli pcb drc timed out on {} after {:.1}s without a complete report{}: {text}", board.display(), timeout.as_secs_f64(), detail)
                 }
             }
-        }
-        if !save_board && whole_at.is_some_and(|at| at.elapsed() >= grace) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let text = output();
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(!text.contains("Failed to load"), "kicad-cli pcb drc could not load {}: {text}", board.display());
-            return (final_drc_report(report, &text), text);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };

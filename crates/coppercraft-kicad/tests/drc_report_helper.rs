@@ -66,18 +66,21 @@ exit 0"#);
 }
 
 #[test]
-fn a_hung_child_is_stopped_after_a_complete_report_and_reaped() {
+fn a_hung_child_with_a_complete_report_times_out_and_is_reaped() {
     let dir = temp_dir("drc-helper-hang");
     let cli = fake_cli(&dir, r#"printf '%s\n' "$$" > "$outdir/pid"
 printf '%s' '{"violations":[],"unconnected_items":[],"schematic_parity":[]}' > "$out"
-exec sleep 60"#);
+exec sleep 5"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
     let started = Instant::now();
-    let json = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(5));
-    assert_eq!(json["violations"].as_array().unwrap().len(), 0);
+    let said = panicked(|| {
+        let _ = drc_report_within(&cli, &board, &report, &[], Duration::from_secs(1));
+    });
+    assert!(said.contains("timed out") && said.contains("complete report") && said.contains("drc.json"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(3), "helper waited for the hung child: {:?}", started.elapsed());
+    assert!(report.is_file(), "the complete report is kept");
     let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
     let pid = pid.trim();
     let alive = std::process::Command::new("kill")
@@ -159,7 +162,7 @@ exit 0"#);
 fn a_hung_child_with_an_incomplete_report_times_out() {
     let dir = temp_dir("drc-helper-incomplete-hang");
     let cli = fake_cli(&dir, r#"printf '%s' '{"violations":[' > "$out"
-exec sleep 60"#);
+exec sleep 5"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
@@ -175,7 +178,7 @@ exec sleep 60"#);
 #[test]
 fn a_hung_child_with_no_report_times_out() {
     let dir = temp_dir("drc-helper-timeout");
-    let cli = fake_cli(&dir, "exec sleep 60");
+    let cli = fake_cli(&dir, "exec sleep 5");
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
@@ -192,7 +195,7 @@ fn a_hung_child_with_no_report_times_out() {
 fn a_hung_child_writing_an_empty_object_times_out() {
     let dir = temp_dir("drc-helper-empty-object-hang");
     let cli = fake_cli(&dir, r#"printf '%s' '{}' > "$out"
-exec sleep 60"#);
+exec sleep 5"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
@@ -209,7 +212,7 @@ exec sleep 60"#);
 fn a_hung_child_writing_null_times_out() {
     let dir = temp_dir("drc-helper-null-hang");
     let cli = fake_cli(&dir, r#"printf '%s' 'null' > "$out"
-exec sleep 60"#);
+exec sleep 5"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
@@ -228,7 +231,7 @@ fn a_hung_child_replacing_a_complete_report_with_a_truncated_one_fails() {
     let cli = fake_cli(&dir, r#"printf '%s' '{"violations":[],"unconnected_items":[],"schematic_parity":[]}' > "$out"
 sleep 0.15
 printf '%s' '{"violations":[' > "$out"
-exec sleep 60"#);
+exec sleep 5"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
@@ -242,12 +245,12 @@ exec sleep 60"#);
 }
 
 #[test]
-fn a_complete_report_replaced_before_the_stop_is_reread() {
+fn a_complete_report_replaced_before_exit_is_reread() {
     let dir = temp_dir("drc-helper-reread");
     let cli = fake_cli(&dir, r#"printf '%s' '{"violations":[],"unconnected_items":[],"schematic_parity":[]}' > "$out"
 sleep 0.15
 printf '%s' '{"violations":[{"type":"later"}],"unconnected_items":[],"schematic_parity":[]}' > "$out"
-exec sleep 60"#);
+exit 0"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "board").unwrap();
     let report = dir.join("drc.json");
@@ -340,10 +343,10 @@ exit 0"#);
 }
 
 #[test]
-fn a_late_nonzero_exit_after_a_complete_report_fails() {
+fn a_late_nonzero_exit_more_than_a_second_after_a_complete_report_fails() {
     let dir = temp_dir("drc-helper-late-status");
     let cli = fake_cli(&dir, r#"printf '%s' '{"violations":[],"unconnected_items":[],"schematic_parity":[]}' > "$out"
-sleep 0.5
+sleep 1.2
 printf '%s\n' 'board could not be checked' >&2
 exit 3"#);
     let board = dir.join("board.kicad_pcb");
@@ -405,7 +408,7 @@ sleep 0.2
 if [ "$save" = "1" ]; then
   printf '%s' 'saved board' > "$board"
 fi
-exec sleep 60"#);
+exec sleep 5"#);
     let board = dir.join("board.kicad_pcb");
     std::fs::write(&board, "original board").unwrap();
     let report = dir.join("drc.json");
