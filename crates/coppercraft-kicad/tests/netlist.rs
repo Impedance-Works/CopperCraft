@@ -15,12 +15,7 @@ type Groups = BTreeSet<BTreeSet<String>>;
 fn differences(cli: &Path, project: &Project, tag: &str) -> Option<String> {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(project, &dir, "demo").unwrap();
-    let ours: Groups = coppercraft_connect::netlist(project)
-        .nets
-        .iter()
-        .map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>())
-        .filter(|g| g.len() > 1)
-        .collect();
+    let ours: Groups = groups(project);
     let theirs = netlist(cli, &files.root_sheet, &dir.join("demo.net"));
     let renamed = other_names(project, &theirs);
     let theirs: Groups = theirs
@@ -193,6 +188,102 @@ fn children() -> Project {
     project(vec![top, child(2, "A", "R3", "R5"), child(3, "B", "R4", "R6")])
 }
 
+/// A sheet symbol with entries on every side, and a child whose ports meet their wires at either
+/// end, horizontal and vertical.
+fn oriented() -> Project {
+    let port = |name: &str, (x, y): (f64, f64), io: PortIo, vertical: bool| sch::Port {
+        at: pt(mm(x), mm(y)),
+        name: name.into(),
+        io,
+        width: sch::Port::fit_width(name) + 350_000,
+        height: mm(2.54),
+        vertical,
+        ..Default::default()
+    };
+    let entry = |name: &str, side: sch::Side, io: PortIo| sch::SheetEntry { name: name.into(), side, offset: mm(10.0), io, ..Default::default() };
+    let mut top = Draw::new(1, "Top");
+    let symbol = sch::SheetSymbol {
+        at: pt(mm(100.0), mm(150.0)),
+        size: pt(mm(40.0), mm(40.0)),
+        name: "Child".into(),
+        file: "Child.SchDoc".into(),
+        entries: vec![
+            entry("L", sch::Side::Left, PortIo::Input),
+            entry("R", sch::Side::Right, PortIo::Output),
+            entry("T", sch::Side::Top, PortIo::Bidirectional),
+            entry("B", sch::Side::Bottom, PortIo::Input),
+        ],
+        ..Default::default()
+    };
+    let id = top.next();
+    top.add(item(id, Kind::SheetSymbol(symbol)));
+    top.r("R1", 85.0, 140.0).wire(&[(90.08, 140.0), (100.0, 140.0)]);
+    top.r("R2", 155.0, 140.0).wire(&[(140.0, 140.0), (149.92, 140.0)]);
+    top.r("R3", 104.92, 170.0).wire(&[(110.0, 150.0), (110.0, 170.0)]);
+    top.r("R4", 104.92, 90.0).wire(&[(110.0, 110.0), (110.0, 90.0)]);
+
+    let mut child = Draw::new(2, "Child");
+    let ports = [
+        port("L", (40.0, 150.0), PortIo::Input, false),
+        port("R", (40.0, 120.0), PortIo::Output, false),
+        port("T", (80.0, 150.0), PortIo::Bidirectional, true),
+        port("B", (80.0, 100.0), PortIo::Input, true),
+    ];
+    for p in ports {
+        let id = child.next();
+        child.add(item(id, Kind::Port(p)));
+    }
+    child.r("R5", 60.0, 150.0).wire(&[(50.51, 150.0), (54.92, 150.0)]);
+    child.r("R6", 20.0, 120.0).wire(&[(25.08, 120.0), (40.0, 120.0)]);
+    child.r("R7", 90.0, 150.0).wire(&[(80.0, 150.0), (84.92, 150.0)]);
+    child.r("R8", 90.0, 110.51).wire(&[(80.0, 110.51), (84.92, 110.51)]);
+    project(vec![top, child])
+}
+
+#[test]
+fn sheet_pins_and_hierarchical_labels_keep_their_side_and_orientation() {
+    let p = oriented();
+    let dir = temp_dir("oriented");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+    let parse_at = |n: &coppercraft_kicad::sexpr::Node| {
+        let a = n.find("at").unwrap();
+        (a.arg(0).unwrap().parse::<f64>().unwrap(), a.arg(1).unwrap().parse::<f64>().unwrap(), a.arg(2).unwrap().parse::<f64>().unwrap())
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+
+    let top = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(&files.root_sheet).unwrap()).unwrap();
+    let sheet = top.find("sheet").unwrap();
+    let at = sheet.find("at").unwrap();
+    let size = sheet.find("size").unwrap();
+    let (sx, sy) = (at.arg(0).unwrap().parse::<f64>().unwrap(), at.arg(1).unwrap().parse::<f64>().unwrap());
+    let (sw, sh) = (size.arg(0).unwrap().parse::<f64>().unwrap(), size.arg(1).unwrap().parse::<f64>().unwrap());
+    let pins: std::collections::BTreeMap<String, (f64, f64, f64)> = sheet.find_all("pin").map(|p| (p.arg(0).unwrap().to_string(), parse_at(p))).collect();
+    let pin = |name: &str| *pins.get(name).unwrap_or_else(|| panic!("no sheet pin {name}"));
+    for (name, x, y, angle) in [
+        ("L", sx, sy + 10.0, 180.0),
+        ("R", sx + sw, sy + 10.0, 0.0),
+        ("T", sx + 10.0, sy, 90.0),
+        ("B", sx + 10.0, sy + sh, 270.0),
+    ] {
+        let got = pin(name);
+        assert!(near(got.0, x) && near(got.1, y) && got.2 == angle, "{name}: {got:?}, want ({x}, {y}, {angle})");
+    }
+
+    let child_file = files.schematics.iter().find(|f| std::fs::read_to_string(f.as_path()).is_ok_and(|t| t.contains("(hierarchical_label"))).expect("the child sheet");
+    let child = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(child_file).unwrap()).unwrap();
+    let labels: std::collections::BTreeMap<String, (f64, f64, f64)> = child.find_all("hierarchical_label").map(|l| (l.arg(0).unwrap().to_string(), parse_at(l))).collect();
+    let label = |name: &str| *labels.get(name).unwrap_or_else(|| panic!("no hierarchical label {name}"));
+    for (name, x, y, angle) in [("L", 50.51, 60.0, 180.0), ("R", 40.0, 90.0, 0.0), ("T", 80.0, 60.0, 90.0), ("B", 80.0, 99.49, 270.0)] {
+        let got = label(name);
+        assert!(near(got.0, x) && near(got.1, y) && got.2 == angle, "{name}: {got:?}, want ({x}, {y}, {angle})");
+    }
+
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+    assert_eq!(groups(&back), groups(&p), "the exported sheets read back as the same nets");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn kicad_reads_the_same_netlist() {
     let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_the_same_netlist", "kicad-cli") };
@@ -203,6 +294,7 @@ fn kicad_reads_the_same_netlist() {
         ("children", children()),
         ("children-global", scoped(children(), "Global")),
         ("automatic-flat-ports", automatic_flat_ports()),
+        ("oriented", oriented()),
     ];
     let wrong: String = designs.iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
