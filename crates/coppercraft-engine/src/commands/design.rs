@@ -598,9 +598,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     if !constraints_renamed.is_empty() {
         out["constraints_renamed"] = json!(constraints_renamed.iter().map(|(from, to, on)| json!({"from": from, "to": to, "in": on})).collect::<Vec<_>>());
     }
-    if !more_warnings.is_empty() {
-        if let Some(w) = out["warnings"].as_array_mut() { w.extend(more_warnings.into_iter().map(Value::from)) }
-    }
+    if !more_warnings.is_empty() && let Some(w) = out["warnings"].as_array_mut() { w.extend(more_warnings.into_iter().map(Value::from)) }
     Ok((out, netlist.nets.into_iter().map(|n| n.name).collect()))
 }
 

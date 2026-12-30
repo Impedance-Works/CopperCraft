@@ -299,10 +299,8 @@ cmd!(OUTJOB_SOURCE, "outjob.output.source", "Set Data Source", "Choose the board
             return Err(Error::Refused(format!("{} is made from the whole project, so it has no board to choose", o.name)));
         }
         let source = a.source.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
-        if let Some(n) = &source {
-            if !s.project.boards.iter().any(|b| b.name == *n) {
-                return Err(Error::Refused(format!("the project has no board {n}: use one of {}", s.project.boards.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", "))));
-            }
+        if let Some(n) = &source && !s.project.boards.iter().any(|b| b.name == *n) {
+            return Err(Error::Refused(format!("the project has no board {n}: use one of {}", s.project.boards.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", "))));
         }
         o.source = source.clone();
         let name = o.name.clone();
