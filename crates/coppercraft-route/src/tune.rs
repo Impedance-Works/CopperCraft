@@ -372,26 +372,54 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
             break;
         }
         let want = pattern.count(bend, need, span, fit);
+        let run = |k: usize| style.run(k, u, span);
+        let height = |k: usize, need: f64| solve(need, amp, |h| pattern.gain(Bumps::even(bend, k, h, run(k))));
         // Bumps that reach the target land on it, all of them a little lower.
-        let bumps = |k: usize| {
-            let run = pattern.run(k, span);
-            let h = if want.is_some_and(|n| k >= n) { solve(need, amp, |h| pattern.gain(Bumps::even(bend, k, h, run))) } else { amp };
-            Bumps::even(bend, k, h, run)
-        };
+        let bumps = |k: usize| Bumps::even(bend, k, if want.is_some_and(|n| k >= n) { height(k, need) } else { amp }, run(k));
         let most = match want {
             Some(1) if fit > 1 && pattern.pairs_up(bumps(2)) => 2,
             Some(n) => n,
             None => fit,
         };
+        // Paths are drawn in whole nanometres, where a bump of a few nanometres can add less
+        // than its outline does, or nothing at all: measure it, and raise it a little when short.
+        let fitted = |k: usize, side: f64| -> Option<Fitted> {
+            let target = want.is_some_and(|n| k >= n);
+            let mut h = if target { height(k, need) } else { amp };
+            let mut best: Option<(f64, f64, Vec<(Id, Path)>)> = None;
+            for _ in 0..12 {
+                let Some(built) = paths(Bumps::even(bend, k, h, run(k)), side).filter(|p| ok(p)) else { break };
+                let (mut gain, mut least) = (f64::NEG_INFINITY, f64::INFINITY);
+                for ((t, ..), (_, p)) in lanes.iter().zip(&built) {
+                    let g = length(p) - t.a.distance(t.b);
+                    gain = gain.max(g);
+                    least = least.min(g);
+                }
+                if best.as_ref().is_none_or(|(g, _, _)| gain > *g) {
+                    best = Some((gain, least, built));
+                }
+                if !target || (gain + 0.5 >= need && least >= 0.5) || h >= amp {
+                    break;
+                }
+                let next = height(k, need + (need - gain)).min(amp);
+                let next = if next > h { next } else { (h + 1.0).min(amp) };
+                if next <= h {
+                    break;
+                }
+                h = next;
+            }
+            let (gain, least, built) = best?;
+            (gain >= 0.5 && least >= 0.5).then_some(Fitted { k, gain, paths: built })
+        };
         let mut found: Option<Fitted> = None;
         for &side in sides {
             let more = |k: usize| found.as_ref().is_none_or(|f| k > f.k);
-            let fits = (1..=most).rev().take_while(|&k| more(k)).find_map(|k| paths(bumps(k), side).filter(|p| ok(p)).map(|paths| Fitted { k, gain: pattern.gain(bumps(k)), paths }));
+            let fits = (1..=most).rev().take_while(|&k| more(k)).find_map(|k| fitted(k, side));
             found = fits.or(found);
         }
         // No room for bumps that high: more of them, lower, still reach the target.
         if let Some(n) = want.filter(|&n| found.as_ref().is_none_or(|f| f.k < n)) {
-            let lower = (n + 1..=fit).find_map(|k| sides.iter().find_map(|&side| paths(bumps(k), side).filter(|p| ok(p)).map(|paths| Fitted { k, gain: pattern.gain(bumps(k)), paths })));
+            let lower = (n + 1..=fit).find_map(|k| sides.iter().find_map(|&side| fitted(k, side)));
             found = lower.or(found);
         }
         let Some(f) = found else { continue };
@@ -770,6 +798,17 @@ mod tests {
             assert!((t.after - mm(21.0)).abs() < 1000, "{style:?}: {}", t.after);
             assert_eq!(Style::parse(style.name()), Some(style));
         }
+    }
+
+    #[test]
+    fn a_nanometre_target_in_a_bounded_run_adds_real_length() {
+        let mut b = Board { nets: vec![pcb::Net { name: "A".into() }], ..Default::default() };
+        track(&mut b, 1, 0, pt(0, 0), pt(mm(20.0), 0));
+        let before = net_length(&b, NetId(0));
+        // Whole nanometres round the bump's outline; a target 1 nm longer still gains length.
+        let opts = TuneOptions { target: before + 1, along: Some(Along { track: Id(1), from: pt(mm(3.0), 0), to: pt(mm(17.0), 0), side: Some(-1) }), ..Default::default() };
+        let t = tune_length(&b, NetId(0), &opts).unwrap();
+        assert!(t.after > before && t.after - before <= 1000, "{} for {}", t.after, before);
     }
 
     #[test]

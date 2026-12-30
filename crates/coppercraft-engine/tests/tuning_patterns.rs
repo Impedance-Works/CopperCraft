@@ -353,6 +353,24 @@ fn matching_a_net_and_equalizing_make_patterns() {
 }
 
 #[test]
+fn tuning_set_refuses_contradictory_target_from_arguments() {
+    let (mut s, _, id) = tuned();
+    let was = board(&s).clone();
+    for (mut ask, want) in [
+        (json!({"target": "28mm", "match_to": "B"}), "not both"),
+        (json!({"target": "28mm", "target_from": "net"}), "leave out `target`"),
+        (json!({"target": "28mm", "target_from": "rules"}), "without `target`"),
+        (json!({"target_from": "rules", "match_to": "B"}), "not `match_to`"),
+        (json!({"target_from": "manual", "match_to": "B"}), "needs a `target`"),
+    ] {
+        ask["id"] = json!(id);
+        let e = s.run("pcb.tuning.set", ask).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+        assert_eq!(*board(&s), was);
+    }
+}
+
+#[test]
 fn tuning_again_leaves_a_pattern_alone() {
     let (mut s, _, id) = tuned();
     let was = board(&s).tunings[0].clone();

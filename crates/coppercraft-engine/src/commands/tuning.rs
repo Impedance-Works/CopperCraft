@@ -138,7 +138,7 @@ cmd!(TUNING_LIST, "pcb.tuning.list", "List Tuning Patterns", "The length tuning 
     });
 
 /// A word of `T` as the file has it, forgiving about case, spaces and dashes.
-fn word<T: serde::de::DeserializeOwned>(name: &str, v: &str, known: &str) -> Result<T> {
+pub(super) fn word<T: serde::de::DeserializeOwned>(name: &str, v: &str, known: &str) -> Result<T> {
     let w = v.trim().to_lowercase().replace([' ', '-'], "_");
     serde_json::from_value(json!(w)).map_err(|_| Error::Refused(format!("{name} \"{v}\" is not {known}")))
 }
@@ -224,7 +224,10 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
     let nets = || t.lanes.iter().filter_map(|l| b.lane_on(l)?.0);
     let from = a.target_from.as_deref().map(|w| word::<TargetFrom>("target_from", w, "\"manual\", \"net\" or \"rules\"")).transpose()?;
     match (&a.target, &a.match_to, from) {
+        (Some(_), Some(_), _) => return Err(Error::Refused("give either `target` or `match_to`, not both".into())),
         (Some(x), None, None | Some(TargetFrom::Manual)) => (n.target, n.target_from) = (Some(x.0), TargetFrom::Manual),
+        (Some(_), None, Some(TargetFrom::Rules)) => return Err(Error::Refused("`target_from` \"rules\" reads the target from the rules: give it without `target`, or use `target_from` \"manual\"".into())),
+        (Some(_), None, Some(TargetFrom::Net)) => return Err(Error::Refused("`target_from` \"net\" reads the target from `match_to`: leave out `target`".into())),
         (None, Some(m), None | Some(TargetFrom::Net)) => {
             let m = b.net(m).ok_or_else(|| Error::Refused(format!("no net {m} on the board (net names are case sensitive)")))?;
             if nets().any(|x| x == m) {
@@ -232,12 +235,13 @@ fn changed(b: &pcb::Board, t: &Tuning, a: &SetArgs) -> Result<TuningSettings> {
             }
             (n.target, n.target_from) = (Some(coppercraft_drc::net_length(b, m)), TargetFrom::Net);
         }
+        (None, Some(_), Some(TargetFrom::Manual)) => return Err(Error::Refused("`target_from` \"manual\" needs a `target` length".into())),
+        (None, Some(_), Some(TargetFrom::Rules)) => return Err(Error::Refused("`target_from` \"rules\" reads the target from the rules, not `match_to`: leave out `match_to`".into())),
         (None, None, Some(TargetFrom::Rules)) => {
             (n.target, n.target_from) = (Some(rules_target(b, t)?), TargetFrom::Rules);
         }
         (None, None, None | Some(TargetFrom::Manual)) => n.target_from = from.unwrap_or(n.target_from),
         (None, None, Some(TargetFrom::Net)) => return Err(Error::Refused("name the net to match in `match_to`".into())),
-        _ => return Err(Error::Refused("give one of `target`, `match_to` and `target_from: \"rules\"`".into())),
     }
     // Who gives a target wants the net that long, also where the bumps filled the run.
     let given = a.target.is_some() || a.match_to.is_some() || from == Some(TargetFrom::Rules);
