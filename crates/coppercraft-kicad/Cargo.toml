@@ -20,6 +20,7 @@ thiserror.workspace = true
 [dev-dependencies]
 coppercraft-engine = { path = "../coppercraft-engine" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-model = { path = "../coppercraft-model", features = ["test-faults"] }
 coppercraft-skips = { path = "../coppercraft-skips" }
 
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]

@@ -3,6 +3,7 @@ mod small;
 
 use super::*;
 use crate::project::import_project;
+use coppercraft_model::file::fault;
 use coppercraft_model::geom::pt;
 use coppercraft_model::pcb::{Kind, Layer};
 use serde_json::json;
@@ -393,9 +394,14 @@ fn a_partial_rollback_without_originals_does_not_point_at_an_empty_backup() {
     let store = dir.0.join("store");
     let also = [
         ("new".to_string(), Some(b"one".to_vec())),
-        ("new/inner".to_string(), Some(b"two".to_vec())),
+        ("more/inner".to_string(), Some(b"two".to_vec())),
     ];
-    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    let rename_at = root.join("more/inner");
+    let back_at = root.join("new");
+    let e = fault::with(
+        move |step, path| step == "rename" && path == rename_at.as_path() || step == "back" && path == back_at.as_path(),
+        || save_over(&project, &from, &read, &store, &also),
+    ).unwrap_err();
     assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
     assert!(!store.exists(), "there were no originals, so no backup folder was made");
     assert!(e.contains("there is no backup") && !e.contains("The files as they were are in"), "no empty backup path is named: {e}");
@@ -416,9 +422,14 @@ fn a_partial_rollback_with_originals_names_the_backup_that_holds_them() {
     let also = [
         ("notes.txt".to_string(), None),
         ("new".to_string(), Some(b"one".to_vec())),
-        ("new/inner".to_string(), Some(b"two".to_vec())),
+        ("more/inner".to_string(), Some(b"two".to_vec())),
     ];
-    let e = save_over(&project, &from, &read, &store, &also).unwrap_err();
+    let rename_at = root.join("more/inner");
+    let back_at = root.join("new");
+    let e = fault::with(
+        move |step, path| step == "rename" && path == rename_at.as_path() || step == "back" && path == back_at.as_path(),
+        || save_over(&project, &from, &read, &store, &also),
+    ).unwrap_err();
     assert!(e.contains("The save stopped halfway") && e.contains("could not be put back"), "{e}");
     assert!(e.contains("save again"), "the recovery instruction says what to do next: {e}");
     assert!(e.contains("The files as they were are in") && !e.contains("there is no backup") && !e.contains("old files are back as they were"), "a partial rollback names its backup and does not claim everything is back: {e}");
