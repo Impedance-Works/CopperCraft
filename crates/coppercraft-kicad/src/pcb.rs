@@ -570,7 +570,10 @@ fn via_tenting(v: &Via) -> Vec<Node> {
 fn via_openings(b: &Board) -> Option<String> {
     let (wide, expansions) = (wide_expansions(b).0, Expansions::of(b));
     let mut other = b.items.iter().filter_map(|it| match &it.kind {
-        Kind::Via(v) if !v.mask.open.is_none() && expansions.of_item(it, None).mask.unwrap_or(MASK_GROWTH) != wide => Some(v.at),
+        Kind::Via(v) if !v.mask.open.is_none() => {
+            let own = expansions.of_item(it, None).mask;
+            (own.unwrap_or(MASK_GROWTH) != wide && !bares_no_copper(v, own)).then_some(v.at)
+        }
         _ => None,
     });
     let first = other.next()?;
@@ -836,6 +839,12 @@ fn wide_expansions(b: &Board) -> (Coord, Coord) {
     (wide(RuleKind::SolderMaskExpansion).unwrap_or(MASK_GROWTH), wide(RuleKind::PasteMaskExpansion).unwrap_or(PASTE_GROWTH))
 }
 
+/// Whether a via's mask opening ends inside its hole. A KiCad via has no mask margin of its own, it
+/// opens by the board's, so such a via is written covered.
+fn bares_no_copper(v: &Via, expansion: Option<Coord>) -> bool {
+    v.diameter + 2 * expansion.unwrap_or(MASK_GROWTH) <= v.hole
+}
+
 /// `b` with the expansion a scoped rule gives a pad written on the pad: KiCad has no rule for it.
 /// A pad that follows the board-wide value (`wide`) is left to follow it.
 fn with_scoped_expansions(b: &Board, (mask, paste): (Coord, Coord)) -> Board {
@@ -844,6 +853,11 @@ fn with_scoped_expansions(b: &Board, (mask, paste): (Coord, Coord)) -> Board {
         if let (Kind::Pad(to), Kind::Pad(from)) = (&mut to.kind, &from.kind) {
             let own = |now: Option<Coord>, was: Option<Coord>, wide: Coord, unruled: Coord| Some(now.unwrap_or(unruled)).filter(|v| was.is_some() || *v != wide);
             to.expansion = Expansion { mask: own(to.expansion.mask, from.expansion.mask, mask, MASK_GROWTH), paste: own(to.expansion.paste, from.expansion.paste, paste, PASTE_GROWTH), ..to.expansion };
+        }
+        if let Kind::Via(v) = &mut to.kind
+            && bares_no_copper(v, v.mask.expansion)
+        {
+            v.mask.open = Default::default();
         }
     };
     out.items.iter_mut().zip(&b.items).for_each(|(to, from)| keep(to, from));
