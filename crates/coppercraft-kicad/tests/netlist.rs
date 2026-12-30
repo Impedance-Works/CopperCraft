@@ -669,6 +669,11 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         top.add(item(1, Kind::SheetSymbol(symbol)));
         let mut b = harness(false).sheets.swap_remove(0);
         (b.name, b.file) = ("B".into(), "B.SchDoc".into());
+        for i in &mut b.items {
+            if let Kind::SignalHarness { name, .. } = &mut i.kind {
+                name.clear();
+            }
+        }
         let mut p = project(vec![top]);
         p.sheets.push(b);
         p
@@ -684,7 +689,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         let mut b = harness(false).sheets.swap_remove(0);
         (b.name, b.file) = ("B".into(), "B.SchDoc".into());
         let mut port = Draw(Sheet::default());
-        port.port(60.0, 95.0, "SIG").wire(&[(70.0, 95.0), (100.0, 95.0)]);
+        port.port(60.0, 95.0, "SIG").wire(&[(70.0, 95.0), (80.0, 95.0), (80.0, 105.0), (120.0, 105.0), (120.0, 95.0)]);
         for (n, mut i) in port.0.items.into_iter().enumerate() {
             i.id = Id(100 + n as u64);
             b.items.push(i);
