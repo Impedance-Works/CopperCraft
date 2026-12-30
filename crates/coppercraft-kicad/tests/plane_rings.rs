@@ -280,6 +280,39 @@ fn kicad_finds_no_short_before_or_after_a_refill() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A plane joins its own net's pads and vias by relief or directly, and KiCad's refill keeps them
+/// joined: a normal ring and a small annulus both stay connected (#1041).
+#[test]
+fn same_net_via_and_pad_plane_connections_survive_refill() {
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("same_net_via_and_pad_plane_connections_survive_refill", "kicad-cli") };
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    for style in ["Relief", "Direct"] {
+        let mut b = Board { id: Id(52), name: format!("Same net {style}"), ..Default::default() };
+        b.stack.layers = vec![layer(TOP, "Top", StackKind::Signal), layer(Layer::Plane(1), "P1", StackKind::Plane), layer(BOTTOM, "Bottom", StackKind::Signal)];
+        b.nets = vec![Net { name: "GND".into() }];
+        let edge = square(0.0, 0.0, 40.0, 40.0);
+        b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+        let mut connect = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        connect.set("PLANECONNECTSTYLE", style);
+        b.rules = vec![connect];
+        let hole_via = |id, x, diameter| item(id, GND, Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(diameter), hole: mm(0.4), from: TOP, to: BOTTOM, mask: Default::default() }));
+        b.items = [
+            pour(200, "plane", Layer::Plane(1), GND, square(1.0, 1.0, 38.0, 38.0), None, None),
+            // Rings that stand past the plane's relief copper, and a small annulus inside it.
+            hole_via(1, 5.0, 1.6),
+            pad(2, "1", GND, 15.0, 5.0, 0.6),
+            hole_via(3, 25.0, 0.6),
+            pad(4, "1", GND, 35.0, 5.0, 0.1),
+        ].map(Into::into).to_vec();
+        let (dir, files) = write(b, &format!("rings-same-net-{style}"));
+        let before = faults(&cli, &dir, &files.boards[0], false);
+        let after = faults(&cli, &dir, &files.boards[0], true);
+        std::fs::remove_dir_all(dir).ok();
+        assert!(before.is_empty(), "{style} before a refill: {before:#?}");
+        assert!(after.is_empty(), "{style} after a refill: {after:#?}");
+    }
+}
+
 /// A zone has no word for the angle of its spokes: KiCad does not open a board that gives one.
 #[test]
 fn kicad_opens_a_pour_with_turned_spokes() {
