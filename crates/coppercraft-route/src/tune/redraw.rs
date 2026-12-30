@@ -92,8 +92,23 @@ pub(super) struct Plan<'a> {
 }
 
 /// Bumps on every piece of the run that together add `need`, each piece as much as it has room
-/// for in proportion; none when no piece has room for one.
+/// for in proportion; none when no piece has room for one. The corners asked for are tried before
+/// any fallback corners.
 fn spread(plans: &mut [Plan], ask: &Ask, need: f64) -> Option<Vec<Option<Drawn>>> {
+    let first = ask.ways.first()?.corners;
+    if ask.ways.iter().any(|b| b.corners != first) {
+        plans.iter_mut().for_each(|p| p.mind(vec![]));
+        let ways: Vec<Bend> = ask.ways.iter().copied().filter(|b| b.corners == first).collect();
+        let picked = spread_with(plans, &Ask { ways, ..*ask }, need);
+        if need < f64::MAX && picked.as_ref().is_some_and(|out| out.iter().flatten().map(|d| d.gain).sum::<f64>() >= need - 1.0) {
+            return picked;
+        }
+    }
+    plans.iter_mut().for_each(|p| p.mind(vec![]));
+    spread_with(plans, ask, need)
+}
+
+fn spread_with(plans: &mut [Plan], ask: &Ask, need: f64) -> Option<Vec<Option<Drawn>>> {
     if let [one] = plans {
         return Some(vec![Some(one.choose(ask, need)?)]);
     }
