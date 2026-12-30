@@ -9,7 +9,7 @@ use solidcraft_theme::Tokens;
 impl Shell {
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
     pub(in crate::shell) fn drag_preview(&mut self, now: Point) {
-        if self.poly_move(now) {
+        if self.tune_move(now) || self.poly_move(now) {
             return;
         }
         let Some(start) = self.drag else { return };

@@ -87,6 +87,7 @@ impl Shell {
         self.net_hl = None;
         self.cross.net = None;
         (self.live, self.drag, self.drag_view) = (None, None, None);
+        self.tune.held = None;
         self.clear_drag_feedback();
         self.tool = tools::Tool::Select;
         self.plan.forget();

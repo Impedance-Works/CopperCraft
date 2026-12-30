@@ -253,7 +253,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(in crate::shell) fn drag_begin(&mut self, start: Point, tol: Coord) {
-        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() || self.poly_begin(start, tol) {
+        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() || self.poly_begin(start, tol) || self.tune_begin(start, tol) {
             return;
         }
         self.st.selected_entry = None;
@@ -361,7 +361,7 @@ impl Shell {
 
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(in crate::shell) fn drag_end(&mut self, end: Point) {
-        if self.pe_drag_end(end) || self.two_end(end) || self.poly_end(end) {
+        if self.pe_drag_end(end) || self.two_end(end) || self.poly_end(end) || self.tune_end(end) {
             return;
         }
         let view = self.drag_view.take();
