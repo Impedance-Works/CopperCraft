@@ -37,8 +37,7 @@ All lengths are integer nanometres internally; the comments give the exact mil c
 
 ## Headless keys and clicks
 
-Use `COPPERCRAFT_DOC=1`: the script creates sheet tab 0 and PCB tab 1 (`docs/agent-workflow.md`
-uses the same index for `examples/usb-4layer/design.json`). Pin `COPPERCRAFT_KEYMAP=altium`:
+Use `COPPERCRAFT_DOC=1`: the script creates sheet tab 0 and PCB tab 1. Pin `COPPERCRAFT_KEYMAP=altium`:
 `apps/coppercraft/keymap/altium.toml:181` binds `Shift+R` to `pcb.route.cycle_conflict_mode`,
 while `apps/coppercraft/keymap/kicad.toml:373` binds `Shift+R` to rotate selection.
 
@@ -117,6 +116,6 @@ Existing example test filters (this fixture has no source reference, so `example
 include it):
 
 ```sh
-scripts/agents/chk test -p coppercraft-engine --test engine examples_ready
-scripts/agents/chk test -p coppercraft-engine --test engine diff_pair::live_pair_preview_and_commit_keep_rule_width_and_gap_without_thinning
+cargo test -p coppercraft-engine --test engine examples_ready
+cargo test -p coppercraft-engine --test engine diff_pair::live_pair_preview_and_commit_keep_rule_width_and_gap_without_thinning
 ```
