@@ -598,9 +598,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     if !constraints_renamed.is_empty() {
         out["constraints_renamed"] = json!(constraints_renamed.iter().map(|(from, to, on)| json!({"from": from, "to": to, "in": on})).collect::<Vec<_>>());
     }
-    if !more_warnings.is_empty() {
-        if let Some(w) = out["warnings"].as_array_mut() { w.extend(more_warnings.into_iter().map(Value::from)) }
-    }
+    if !more_warnings.is_empty() && let Some(w) = out["warnings"].as_array_mut() { w.extend(more_warnings.into_iter().map(Value::from)) }
     Ok((out, netlist.nets.into_iter().map(|n| n.name).collect()))
 }
 
@@ -662,7 +660,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         coppercraft_gerber::check_vias(b).map_err(Error::Refused)?;
         super::bom_checks::stop_copper(&b.not_held, a.export_anyway)?;
         let opts = coppercraft_gerber::Options { stem: a.stem, mechanical: a.mechanical, absolute: a.absolute, ..Default::default() };
-        let (files, list) = super::staged::export(&dir, &[], a.preview, |out| {
+        let (files, list, _) = super::staged::export(&dir, &[], a.preview, |out| {
             coppercraft_gerber::export(b, out, &opts).map_err(|e| format!("could not write Gerbers to {}: {e}", dir.display()))
         })?;
         let names: Vec<String> = files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect();

@@ -9,7 +9,7 @@ use solidcraft_theme::Tokens;
 impl Shell {
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
     pub(in crate::shell) fn drag_preview(&mut self, now: Point) {
-        if self.poly_move(now) {
+        if self.tune_move(now) || self.poly_move(now) {
             return;
         }
         let Some(start) = self.drag else { return };
@@ -20,14 +20,21 @@ impl Shell {
         }
         self.opts.preview_plain = plain;
         if d == Point::ZERO {
-            (self.drag_view, self.opts.drag_refused) = (None, None);
+            (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
             return;
         }
         let (cmd, params) = self.drag_command(d);
-        match self.session.preview(cmd, params) {
-            Ok(p) => (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None),
-            // Keep showing the last offset that worked (Push Obstacles met a pad or the edge).
-            Err(_) => self.opts.drag_refused = Some(d),
+        match self.session.preview_with_result(cmd, params) {
+            Ok((p, result)) => {
+                (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None);
+                self.opts.drag_feedback = (cmd == "pcb.drag").then(|| super::drag::LengthFeedback::from_result(&result)).flatten();
+            }
+            // Keep showing the last offset that worked (Push Obstacles met a pad or the edge),
+            // and say why the new one was refused instead of leaving an old length readout.
+            Err(e) => {
+                self.opts.drag_refused = Some(d);
+                self.opts.drag_feedback = Some(super::drag::LengthFeedback::refusal(e.to_string()));
+            }
         }
     }
 
@@ -137,6 +144,7 @@ impl Shell {
             Tool::DiffPair { .. } => {
                 self.pair_tool_draw(p, xf, at);
             }
+            Tool::Pair => self.pair_draw(p, xf, at),
             Tool::Area { .. } => {
                 self.area_tool_draw(p, xf, at);
             }
@@ -162,6 +170,7 @@ impl Shell {
             }
             Tool::Tune(_) => {
                 self.tune_draw(p, xf, at);
+                self.tune_suggest_draw(p, xf, at);
             }
             Tool::Plan(_) => {
                 self.plan_draw(p, xf, at);
@@ -225,7 +234,11 @@ impl Shell {
         if self.edit_tool_props(ui) {
             return;
         }
-        if self.board_tool_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.tune_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+        if self.board_tool_props(ui) || self.pair_props(ui) || self.pair_tool_props(ui) || self.route_tool_props(ui) || self.area_tool_props(ui) || self.dim_props(ui) {
+            return;
+        }
+        if self.tune_props(ui) {
+            self.tune_suggest_properties(ui);
             return;
         }
         if self.tool == Tool::Select {

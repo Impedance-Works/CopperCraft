@@ -24,7 +24,12 @@ To check: `git add` your files, then run `python3 scripts/ci/file_origins.py`.
 | `crates/coppercraft-shapes/fonts/` | Free font families, each by the authors its licence file names | OFL-1.1, or Apache-2.0 for Permanent Marker and Roboto Slab, in the file beside each |
 | `docs/images/` | Ours, the logo and pictures of `examples/usb-hub/` | GPL-3.0-or-later |
 | `docs/mockups/` | Ours, drawn by the `gen.py` files in it, and a screenshot of the app | GPL-3.0-or-later |
+| `examples/bent-tuning/` | Ours | GPL-3.0-or-later |
+| `examples/kicad-save/` | Ours, written by hand | GPL-3.0-or-later |
 | `examples/led-board/` | Ours | GPL-3.0-or-later |
+| `examples/pair-preview/` | Ours | GPL-3.0-or-later |
+| `examples/pair-tuning/` | Ours | GPL-3.0-or-later |
+| `examples/paired-bump/` | Ours | GPL-3.0-or-later |
 | `examples/rp2040-hierarchy/` | Ours | GPL-3.0-or-later |
 | `examples/rp2040-min/` | Ours | GPL-3.0-or-later |
 | `examples/usb-4layer/` | Ours | GPL-3.0-or-later |

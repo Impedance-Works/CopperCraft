@@ -172,7 +172,7 @@ impl Session {
         let mut clash = BTreeSet::new();
         for p in states() {
             clash.extend(p.sheets.iter().map(|s| s.id).chain(p.boards.iter().map(|b| b.id)).filter(|id| docs.contains(id)));
-            clash.extend(p.models.iter().filter(|m| keeps.models.iter().any(|(id, path)| *id == m.id && *path != format!("models/{}.step", m.sha256()))).map(|m| m.id));
+            clash.extend(p.models.iter().filter(|m| keeps.models.iter().any(|(id, path)| *id == m.id && *path != file::model_path(m))).map(|m| m.id));
         }
         let top = docs.iter().map(|id| id.0 + 1).max().unwrap_or(0);
         let mut next_id = states().map(|p| p.next_id).fold(keeps.next_id.max(top), u64::max);

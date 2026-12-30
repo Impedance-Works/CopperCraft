@@ -12,19 +12,17 @@ pub fn wants_params(id: &str) -> bool {
 /// Add `message` to `v` unless it has one. `picked` is how many items the command acted on
 /// (its `items`, else the selection), for the commands whose result does not count them.
 pub fn add(id: &str, params: &Value, picked: usize, mut v: Value) -> Value {
-    if v.get("message").is_none() {
-        if let Some(mut m) = describe(id, params, picked, &v) {
-            if let Some(cuts) = v["wires_split"].as_array() {
-                let mut names: Vec<String> = cuts.iter().map(|c| text(&c["designator"])).collect();
-                names.dedup();
-                m += &format!(", {} in line with the wire", names.join(", "));
-            }
-            if let Some(parts) = v["shorted"].as_array() {
-                m += &format!(", {} shorted out", parts.iter().map(text).collect::<Vec<_>>().join(", "));
-            }
-            if let Some(o) = v.as_object_mut() {
-                o.insert("message".into(), json!(m));
-            }
+    if v.get("message").is_none() && let Some(mut m) = describe(id, params, picked, &v) {
+        if let Some(cuts) = v["wires_split"].as_array() {
+            let mut names: Vec<String> = cuts.iter().map(|c| text(&c["designator"])).collect();
+            names.dedup();
+            m += &format!(", {} in line with the wire", names.join(", "));
+        }
+        if let Some(parts) = v["shorted"].as_array() {
+            m += &format!(", {} shorted out", parts.iter().map(text).collect::<Vec<_>>().join(", "));
+        }
+        if let Some(o) = v.as_object_mut() {
+            o.insert("message".into(), json!(m));
         }
     }
     v

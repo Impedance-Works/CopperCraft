@@ -131,6 +131,35 @@ fn unpinned_names(design: &Design) -> HashSet<String> {
     out
 }
 
+/// In Flat scope, names of the labels of each compiled sheet that share a net with a label of the
+/// same name on another sheet. Those are joined only through flat bus ports, so KiCad needs them
+/// as global labels to keep the join. A net with a port of its own is joined by that already, and
+/// a second global name would only make KiCad choose between them.
+pub fn flat_globals(design: &Design, nets: &Netlist) -> HashMap<usize, HashSet<String>> {
+    let mut on: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
+    let mut ported: HashSet<&str> = HashSet::new();
+    for (si, sheet) in design.project.sheets.iter().enumerate() {
+        for i in &sheet.items {
+            let Some(net) = nets.items.get(&(si, i.id)) else { continue };
+            match &i.kind {
+                Kind::NetLabel(l) => on.entry(net.as_str()).or_default().push((si, l.text.as_str())),
+                Kind::Port(p) if coppercraft_connect::expand(&p.name).len() == 1 => _ = ported.insert(net.as_str()),
+                _ => {}
+            }
+        }
+    }
+    on.retain(|net, _| !ported.contains(net));
+    let mut out: HashMap<usize, HashSet<String>> = HashMap::new();
+    for (net, labels) in on {
+        for &(si, text) in &labels {
+            if net == text && labels.iter().any(|&(other, name)| other != si && name == text) {
+                out.entry(si).or_default().insert(text.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Names whose labels are all plain: every label of the name is on one sheet, that sheet is used
 /// once, and the name is not entangled.
 pub fn plain_names(design: &Design, entangled: &HashMap<String, bool>) -> HashSet<String> {
@@ -152,9 +181,22 @@ pub fn plain_names(design: &Design, entangled: &HashMap<String, bool>) -> HashSe
     }).collect()
 }
 
-/// A name as KiCad writes it in a net name: a slash inside it is `{slash}`.
+/// A name as KiCad writes it in a net name: a slash inside it is `{slash}`, and a literal brace
+/// word (`{slash}`) has its brace written `{brace}` so it stays apart from the slash.
 pub fn escaped(name: &str) -> String {
-    name.replace('/', "{slash}")
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        if c == '/' {
+            out.push_str("{slash}");
+        } else if c == '{' && crate::project::nets::ESCAPED.iter().any(|(w, _)| rest[1..].strip_prefix(w).is_some_and(|r| r.starts_with('}'))) {
+            out.push_str("{brace}");
+        } else {
+            out.push(c);
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// An automatic net name as KiCad writes it: a slash inside the brackets is `{slash}`.
@@ -556,6 +598,14 @@ mod tests {
         assert_eq!(names.get("N").map(String::as_str), Some("Net-(R1-A{slash}B)"));
         assert_eq!(automatic("Net-(R1-A/B)").as_deref(), Some("Net-(R1-A{slash}B)"));
         assert_eq!(automatic("unconnected-(U1-A/B-Pad1)").as_deref(), Some("unconnected-(U1-A{slash}B-Pad1)"));
+    }
+
+    #[test]
+    fn a_literal_escape_word_stays_apart_from_the_sign() {
+        for name in ["A/B", "A{slash}B", "A{brace}B", "~{RST}", "${X}", "{x}"] {
+            assert_eq!(crate::project::nets::unescaped(&escaped(name)), name, "{name}");
+        }
+        assert_eq!((escaped("A/B"), escaped("A{slash}B")), ("A{slash}B".to_string(), "A{brace}slash}B".to_string()));
     }
 
     #[test]

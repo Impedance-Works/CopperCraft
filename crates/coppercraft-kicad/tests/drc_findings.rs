@@ -82,6 +82,26 @@ fn courtyard_lines_that_close_no_loop_are_drawn_on_fab() {
 }
 
 #[test]
+fn a_courtyard_arc_is_written_where_the_lines_it_meets_end() {
+    let arc = Arc::from_angles(pt(0, 0), mm(2.0), 20.0, 110.0);
+    let near = |p: Point, by: i64| pt(p.x + by, p.y - by);
+    let (a, b) = (near(arc.start_point(), 30), near(arc.end_point(), -20));
+    let c = pt(mm(0.5), mm(0.5));
+    let items = vec![
+        item(1, pcb::Kind::Arc { layer: Layer::COURTYARD, arc, width: mm(0.05) }),
+        line(Layer::COURTYARD, b, c),
+        line(Layer::COURTYARD, c, a),
+    ];
+    let (text, found) = checked(&project(vec![part("R1", pt(mm(20.0), mm(20.0)), items)], vec![]), "courtyard-arc");
+    let at = |p: Point| format!("{} {}", coppercraft_model::geom::to_mm(p.x), -coppercraft_model::geom::to_mm(p.y));
+    for shared in [a, b, c] {
+        assert_eq!(text.matches(&at(shared)).count(), 2, "{} in {text}", at(shared));
+    }
+    assert_eq!(text.matches("\"F.CrtYd\"").count() - 1, 3, "{text}");
+    assert!(!found.iter().any(|t| t == "malformed_courtyard"), "{found:?}");
+}
+
+#[test]
 fn a_keepout_writes_only_what_it_keeps_out() {
     let area = |id| item(id, pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(square(pt(mm(10.0), mm(10.0)), 5.0).to_vec()), kind: RegionKind::KeepOut });
     let track = line(Layer::Copper(0), pt(mm(11.0), mm(12.0)), pt(mm(14.0), mm(12.0)));
@@ -115,6 +135,42 @@ fn edges_too_short_to_cut_are_left_out_of_the_outline() {
     p.boards[0].outline = outline(&corners);
     let (text, found) = checked(&p, "edges");
     assert_eq!(text.matches("\"Edge.Cuts\"").count() - 1, 4, "{text}");
+    assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
+}
+
+/// Altium works an arc's ends out from its centre, radius and angles, a few nanometres from the
+/// corners it was drawn between. KiCad takes ends that are not the same point as an open outline,
+/// and a repeated edge as a second side.
+#[test]
+fn outline_and_cutout_arc_ends_are_the_very_points_their_neighbours_end_on() {
+    let rounded = |x: f64, y: f64, side: f64, r: f64| {
+        let (x, y) = (mm(x), mm(y));
+        let arc = Arc::from_angles(pt(x + mm(side - r), y + mm(side - r)), mm(r), 5.0, 85.0);
+        let (s, e) = (arc.start_point(), arc.end_point());
+        let (s2, e2) = (pt(s.x - 3, s.y + 2), pt(e.x + 30, e.y - 20));
+        let (a, b, c) = (pt(x, y), pt(x + mm(side), y), pt(x, y + mm(side)));
+        let edges = vec![
+            Edge::Line { a, b },
+            Edge::Line { a: b, b: s2 },
+            Edge::Arc { arc },
+            Edge::Line { a: e2, b: c },
+            Edge::Line { a: c, b: a },
+        ];
+        (edges, [s2, e2])
+    };
+    let (mut outline, shared) = rounded(0.0, 0.0, 50.0, 10.0);
+    let repeated = outline[0].clone();
+    outline.push(repeated);
+    let (cutout, cut_shared) = rounded(20.0, 20.0, 20.0, 5.0);
+    let mut p = project(vec![], vec![]);
+    p.boards[0].outline = outline;
+    p.boards[0].cutouts = vec![cutout];
+    let (text, found) = checked(&p, "outline-arcs");
+    let at = |p: Point| format!("{} {}", coppercraft_model::geom::to_mm(p.x), -coppercraft_model::geom::to_mm(p.y));
+    for q in shared.into_iter().chain(cut_shared) {
+        assert_eq!(text.matches(&at(q)).count(), 2, "{} in {text}", at(q));
+    }
+    assert_eq!(text.matches("\"Edge.Cuts\"").count() - 1, 10, "{text}");
     assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
 }
 
@@ -219,7 +275,7 @@ fn a_copper_shape_on_the_board_keeps_its_net() {
     let mut p = project(vec![], vec![region, fill, netted(mark)]);
     p.boards[0].nets = vec![Net { name: "GND".into() }];
     let (text, _) = checked(&p, "shapenet");
-    assert_eq!(text.matches("(net 1)").count(), 2, "{text}");
+    assert_eq!(text.matches("(net \"GND\")").count(), 2, "{text}");
     let dir = temp_dir("shapenet-back");
     coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let back = coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pcb")).unwrap();

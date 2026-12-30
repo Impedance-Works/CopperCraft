@@ -312,14 +312,14 @@ fn embed_model(project: &mut Project, dir: Option<&Path>, part: &Part) -> (pcb::
             fp.bodies[at].file = own.into();
         }
     } else if !own.is_empty() {
-        match embed(project, dir, own) {
+        match embed(project, dir, own, None) {
             Ok(id) => link_model(&mut fp, id),
             Err(e) => why.push(format!("{}: 3D model {own} not used ({e}); the board shows a generated body", part.id)),
         }
     }
     for b in fp.bodies.iter_mut().filter(|b| !b.file.is_empty() && !b.file.starts_with("${")) {
         let file = std::mem::take(&mut b.file);
-        match embed(project, dir, &file) {
+        match embed(project, dir, &file, None) {
             Ok(id) => b.model = Some(id),
             Err(e) => why.push(format!("{}: further 3D model {file} of footprint {} not used ({e}); the board goes without it", part.id, part.footprint.name)),
         }
@@ -328,13 +328,13 @@ fn embed_model(project: &mut Project, dir: Option<&Path>, part: &Part) -> (pcb::
 }
 
 /// The STEP file at `path` as a model of `project`, added unless it has it.
-fn embed(project: &mut Project, dir: Option<&Path>, path: &str) -> Result<coppercraft_model::Id> {
+fn embed(project: &mut Project, dir: Option<&Path>, path: &str, kicad: Option<String>) -> Result<coppercraft_model::Id> {
     let (bytes, name) = read_model(dir, path)?;
-    if let Some(m) = project.models.iter().find(|m| m.name == name && m.step == bytes) {
+    if let Some(m) = project.models.iter().find(|m| m.name == name && m.step == bytes && (kicad.is_none() || m.kicad == kicad)) {
         return Ok(m.id);
     }
     let id = project.new_id();
-    project.models.push(Model::new(id, name, bytes));
+    project.models.push(Model { kicad, ..Model::new(id, name, bytes) });
     Ok(id)
 }
 
@@ -347,7 +347,7 @@ pub(super) fn read_model(dir: Option<&Path>, path: &str) -> Result<(Vec<u8>, Str
 /// Embed the models that `project`'s boards name by their files, such as those with a `${VAR}` path
 /// for a file format that holds only the models themselves. `place` gives where to read each, or
 /// None to leave it. The ones that cannot be read stay as they are; returns those files.
-pub(super) fn embed_named(project: &mut Project, place: impl Fn(&str) -> Option<String>) -> Vec<String> {
+pub(super) fn embed_named(project: &mut Project, place: impl Fn(&str) -> Option<String>, kicad: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let mut done = std::collections::BTreeMap::new();
     for bi in 0..project.boards.len() {
         for ci in 0..project.boards[bi].components.len() {
@@ -358,7 +358,8 @@ pub(super) fn embed_named(project: &mut Project, place: impl Fn(&str) -> Option<
                 }
                 let file = b.file.clone();
                 let Some(from) = place(&file) else { continue };
-                let id = *done.entry(file).or_insert_with(|| embed(project, None, &from).ok());
+                let tag = kicad(&file);
+                let id = *done.entry(file).or_insert_with(|| embed(project, None, &from, tag).ok());
                 if id.is_some() {
                     let b = &mut project.boards[bi].components[ci].footprint.bodies[i];
                     (b.model, b.file) = (id, String::new());

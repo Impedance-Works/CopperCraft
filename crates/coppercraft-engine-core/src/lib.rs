@@ -153,6 +153,9 @@ pub const UNDO_LIMIT: usize = 64;
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
 pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire"];
 
+/// Tells a design what a save called the things it wrote.
+pub type Tell = std::sync::Arc<dyn Fn(&mut Project) + Send + Sync>;
+
 /// A copy is cheap (documents are shared until one changes): a slow command can run on a copy, off
 /// the window's thread, and the copy takes the session's place when it is done.
 #[derive(Clone)]
@@ -200,6 +203,8 @@ pub struct Session {
     /// What the libraries written since a save began did to the paths of its models, for [`Session::take_save`].
     pub moved_models: Vec<MovedModels>,
     pub same_files: SameFiles,
+    /// What the last save into KiCad files tells the design, for [`Session::take_kicad_save`].
+    pub told: Option<Tell>,
     /// The footprints of the loaded library files that no part names (`footprint.*` commands).
     pub footprints: Vec<Alone>,
     /// What each open footprint (`footprint.open`) was when it was opened or last saved, by its
@@ -302,7 +307,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -717,12 +722,13 @@ impl Session {
         self.editing_now
     }
 
-    /// Run an editing command on a copy of the project and return the copy, leaving the session
-    /// as it was (no undo step, no message). Drag previews use it once per mouse move; the copy
-    /// shares every document the command leaves alone, so it costs what the command changes.
+    /// Run an editing command on a copy of the project and return the copy and the command's JSON
+    /// result, leaving the session as it was (no undo step, no message, no change to selection or
+    /// dirty). Drag previews use it once per mouse move; the copy shares every document the command
+    /// leaves alone, so it costs what the command changes.
     /// Only the drag and place commands in [`PREVIEWS`] can be previewed: they change nothing
     /// but the project, so putting it back leaves no trace (no file written, no history moved).
-    pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
+    pub fn preview_with_result(&mut self, id: &str, params: Value) -> Result<(Project, Value)> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
         if !cmd.edits || !PREVIEWS.contains(&id) {
@@ -732,7 +738,12 @@ impl Session {
         let ran = (cmd.run)(self, params);
         let after = std::mem::replace(&mut self.project, keep.0);
         (self.editing, self.selection, self.dirty, self.project_generation, self.project_replacement) = (keep.1, keep.2, keep.3, keep.4, keep.5);
-        ran.map(|_| after)
+        ran.map(|result| (after, result))
+    }
+
+    /// [`Session::preview_with_result`] keeping only the copy of the project.
+    pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
+        self.preview_with_result(id, params).map(|(project, _)| project)
     }
 
     /// Run a script: a JSON array of `{"command": id, "params": {...}}`. Stops at the first
@@ -757,7 +768,7 @@ impl Session {
     }
 
     /// What undo and redo leave as it is: the stamp and templates, where the files of documents
-    /// taken out are, the ids that were saved, and where the Altium originals are now. What the originals held goes with the design that was made from them.
+    /// taken out are, the ids that were saved, and where the Altium originals are now. The link to KiCad files says what is on the disk, so it stays whole. What the originals held goes with the design that was made from them.
     /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
         (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
@@ -769,6 +780,7 @@ impl Session {
             away.extend(now.away.clone());
             *link = coppercraft_model::AltiumLink { files: std::mem::take(&mut link.files), away, ..now.clone() };
         }
+        to.kicad.clone_from(&self.project.kicad);
         coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
     }
 
@@ -843,6 +855,20 @@ impl Session {
         self.move_history();
         self.dirty = true;
         self.refresh_stamp();
+    }
+
+    /// Take what `saved`, a copy of this session, wrote into the KiCad files while the design here went
+    /// on changing: the next save finds the files as it left them.
+    pub fn take_kicad_save(&mut self, saved: Session) {
+        self.project.kicad.clone_from(&saved.project.kicad);
+        if let Some(tell) = &saved.told {
+            self.undo.iter_mut().chain(&mut self.redo).for_each(|step| tell(&mut step.1));
+            tell(&mut self.project);
+        }
+        if self.path.is_some() {
+            self.take_save(saved);
+        }
+        self.dirty = true;
     }
 
     /// Start a new history, as after opening a file.

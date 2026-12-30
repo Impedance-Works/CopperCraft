@@ -366,3 +366,38 @@ fn the_newest_copy_is_offered_and_restoring_never_replaces_a_file_that_is_there(
     assert!(again.exists());
     assert_eq!(open(&to).unwrap(), p);
 }
+
+/// A replaced file, a new one in a new folder and one taken away, as a save into another
+/// program's files writes them.
+#[test]
+fn a_failure_at_any_step_of_a_list_of_files_leaves_every_one_as_it_was() {
+    let fresh = |tag: &str| {
+        let dir = Dir(scratch(tag));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("a.txt"), "old a").unwrap();
+        std::fs::write(dir.0.join("gone.txt"), "old gone").unwrap();
+        let files = vec![(dir.0.join("a.txt"), Some(b"new a".to_vec())), (dir.0.join("sub/b.txt"), Some(b"new b".to_vec())), (dir.0.join("gone.txt"), None)];
+        (dir, files)
+    };
+    for no_links in [false, true] {
+        let (dir, files) = fresh("list-all");
+        let steps = Rc::new(RefCell::new(0));
+        let seen = steps.clone();
+        fault::with(move |step, _| {
+            *seen.borrow_mut() += usize::from(step != "link");
+            no_links && step == "link"
+        }, || crate::file::write_all(&files)).unwrap();
+        assert!(!dir.0.join("gone.txt").exists() && dir.0.join("sub/b.txt").is_file());
+        let steps = steps.take();
+        assert!(steps >= 5, "{steps}");
+        for n in 1..=steps {
+            let (dir, files) = fresh("list-one");
+            let (old, mut at) = (all(&dir.0), 0);
+            fault::with(move |step, _| {
+                at += usize::from(step != "link");
+                step != "link" && at == n || no_links && step == "link"
+            }, || crate::file::write_all(&files)).unwrap_err();
+            assert_eq!(all(&dir.0), old, "step {n}");
+        }
+    }
+}

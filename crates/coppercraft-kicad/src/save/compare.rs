@@ -4,7 +4,7 @@ use super::board::{Key, key, net_of, same_edge};
 use super::item::Log;
 use super::told::{self, Kinds, Unwritten};
 use coppercraft_model::geom::{Arc, Point, Polygon};
-use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, Text};
+use coppercraft_model::pcb::{Board, Body, COMPONENT_KIND, Component, Edge, Item, Kind, Layer, ModelPlacement, PICK_AND_PLACE, Pad, PadShape, Pour, PourConnect, Text};
 use coppercraft_model::{Id, Origin, Param, Project};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -167,6 +167,12 @@ fn slack(t: &Text) -> f64 {
 /// it says in the file: KiCad keeps the point of a text that is centred or ends there, so new words
 /// in it may start elsewhere.
 fn strayed(a: &Kind, b: &Kind, says: [&str; 2]) -> bool {
+    let Kind::Text(t) = a else { return false };
+    !stays(a, b, says, slack(t))
+}
+
+/// Whether the texts `a` and `b`, which say `says`, start, end or have their middle in one place.
+pub(super) fn stays(a: &Kind, b: &Kind, says: [&str; 2], slack: f64) -> bool {
     let (Kind::Text(t), Kind::Text(u)) = (a, b) else { return false };
     // Its start, middle and end, half way up.
     let along = |t: &Text, words: &str| {
@@ -177,11 +183,11 @@ fn strayed(a: &Kind, b: &Kind, says: [&str; 2]) -> bool {
     if ((t.angle - u.angle).rem_euclid(360.0) - 180.0).abs() < 0.001 {
         q.reverse();
     }
-    !p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack(t))
+    p.iter().zip(q).any(|(p, q)| p.distance(q) <= slack)
 }
 
 /// What the field text `it` of a part says.
-fn said<'a>(c: &'a Component, it: &Item) -> Option<&'a str> {
+pub(super) fn said<'a>(c: &'a Component, it: &Item) -> Option<&'a str> {
     match &it.kind {
         Kind::Text(t) if t.text == ".Designator" => Some(&c.designator),
         Kind::Text(t) if t.text == ".Comment" => Some(c.params.iter().find(|p| p.name == "Value").map_or("", |p| &p.value)),
@@ -212,9 +218,14 @@ pub(super) struct Report<'a> {
     pub out: Vec<Unwritten>,
     /// The objects whose net is another one in the file.
     pub nets: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
-impl Report<'_> {
+impl<'a> Report<'a> {
+    pub fn new(file: &'a str) -> Report<'a> {
+        Report { file, out: vec![], nets: vec![], warnings: vec![] }
+    }
+
     pub fn say(&mut self, kind: &'static str, object: impl Into<String>, what: impl Into<String>) {
         self.tell(kind, String::new(), object, what);
     }
@@ -257,15 +268,42 @@ struct Items<'a> {
     log: &'a Log,
     /// The pours as they were read.
     pours: HashMap<Key, &'a Pour>,
+    /// What a pour with no settings of its own is poured with.
+    rules: coppercraft_pour::Settings,
 }
 
 impl Items<'_> {
+    /// The pour `a` with the values of the board's rules where it has none of its own, or None for other things.
+    /// Its twin `b` in the file has them all.
+    fn followed(&self, a: &Item, b: &Item) -> Option<Kind> {
+        let (Kind::Pour(p), Kind::Pour(q)) = (&a.kind, &b.kind) else { return None };
+        let mut p = p.clone();
+        let (own, rules) = (&mut p.settings, &self.rules);
+        own.clearance = own.clearance.or(Some(rules.clearance));
+        // KiCad pours nothing thinner.
+        own.min_width = own.min_width.or(Some(rules.min_width.max(50_000)));
+        own.vias = own.vias.or(Some(rules.vias.to_model()));
+        own.pads = own.pads.or_else(|| Some(match (rules.pads.to_model(), q.settings.pads) {
+            // KiCad's zones have four spokes, at an angle that is not in the file.
+            (PourConnect::Relief { width, air_gap, .. }, Some(PourConnect::Relief { spokes, angle, .. })) => PourConnect::Relief { spokes, angle, width, air_gap },
+            (own, _) => own,
+        }));
+        // KiCad has the gap to the board's edge in the rules only: a zone nobody changed follows them.
+        let was = key(&a.origin).and_then(|k| self.pours.get(&k)).map(|w| w.settings.edge_clearance);
+        if own.edge_clearance.is_none() || was == Some(own.edge_clearance) {
+            own.edge_clearance = q.settings.edge_clearance;
+        }
+        Some(Kind::Pour(p))
+    }
+
     /// Compare items; `who` says what they are in, and `parts` is that part as it was read, as it
     /// is, and in the file.
     fn compare<'b>(&self, ours: impl Iterator<Item = &'b Item>, file: impl Iterator<Item = &'b Item>, who: &str, parts: Option<[&Component; 3]>, r: &mut Report) -> HashMap<Id, Id> {
         let within = parts.map(|p| p[1].id);
+        let refused = |i: &Item| i.origin.as_ref().is_some_and(|o| self.log.is_refused(within, &o.stream));
+        let (ours, file): (Vec<&Item>, Vec<&Item>) = (ours.filter(|i| !refused(i)).collect(), file.filter(|i| !refused(i)).collect());
         let other = |a: &Item, b: &Item| {
-            let mut out = differences(&a.kind, &b.kind);
+            let mut out = self.followed(a, b).map_or_else(|| differences(&a.kind, &b.kind), |k| differences(&k, &b.kind));
             // Whether islands stay in a zone, and which of its corners KiCad does not round, hangs on
             // what is around it: of a zone that nobody changed that is no difference.
             if let Kind::Pour(p) = &a.kind && let Some(k) = key(&a.origin) && let Some(was) = self.pours.get(&k) {
@@ -452,17 +490,39 @@ fn part(was: &Component, a: &Component, b: &Component) -> Vec<String> {
 /// Everything of a board that is not in the file, which was read again as `again`.
 pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut Report) {
     let pours = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((key(&i.origin)?, p)) } else { None }).collect();
-    let items = Items { now, again, log, pours };
+    let items = Items { now, again, log, pours, rules: coppercraft_pour::Settings::from_board(now) };
+    let mut said: Vec<_> = log.refused.iter().collect();
+    said.sort_by(|a, b| (a.within, &a.id).cmp(&(b.within, &b.id)));
+    for f in said {
+        r.say(told::REPEATED, f.object.clone(), "the change is not written: change it in KiCad, or give the object an id of its own there");
+    }
+    edges(was, now, again, r);
     let mut ids = items.compare(now.items.iter().map(|i| &**i), again.items.iter().map(|i| &**i), "", None, r);
+    let refused: HashSet<String> = log.refused.iter().filter(|r| r.within.is_none()).map(|r| r.id.clone()).collect();
     let (mut n, mut m) = (Count::default(), Count::default());
     let mut there: HashMap<Nth, &Component> = again.components.iter().filter_map(|c| Some((n.next(&c.origin)?, &**c))).collect();
     // By their KiCad ids: ours are others when the file was changed since it was imported.
     let before: HashMap<Key, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?, &**c))).collect();
     let mut inner = vec![];
     for c in &now.components {
+        if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream)) {
+            continue;
+        }
         let who = if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() };
         let k = log.placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
-        let Some(twin) = k.and_then(|k| there.remove(&k)) else {
+        let twin = if let Some(twin) = k.as_ref().and_then(|key| there.remove(key)) {
+            Some(twin)
+        } else {
+            // A duplicate that is left after another with its id was taken out has the first place now.
+            k.as_ref().and_then(|key| {
+                let found: Vec<Nth> = there.iter().filter(|(t, twin)| t.0 == key.0 && twin.placement == c.placement && twin.footprint.name == c.footprint.name).map(|(t, _)| t.clone()).collect();
+                match &found[..] {
+                    [at] => there.remove(at),
+                    _ => None,
+                }
+            })
+        };
+        let Some(twin) = twin else {
             r.say(told::PART.missing, who, "is not in the KiCad file");
             continue;
         };
@@ -473,12 +533,53 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
     }
     // An item of a part can have the id of something on the board, which is the one that is meant.
     inner.into_iter().for_each(|(ours, file)| { ids.entry(ours).or_insert(file); });
+    // Refused changes kept the file's objects: map them so groups and keepouts stay as they are.
+    let by_item: HashMap<Key, Id> = again.items.iter().filter_map(|i| Some((key(&i.origin)?, i.id))).collect();
+    let by_part: HashMap<Key, Id> = again.components.iter().filter_map(|c| Some((key(&c.origin)?, c.id))).collect();
+    for i in was.items.iter().map(|i| &**i) {
+        if i.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&i.origin).and_then(|k| by_item.get(&k))
+        {
+            ids.entry(i.id).or_insert(*id);
+        }
+    }
+    for i in now.items.iter().map(|i| &**i) {
+        if i.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&i.origin).and_then(|k| by_item.get(&k))
+        {
+            ids.entry(i.id).or_insert(*id);
+        }
+    }
+    for c in was.components.iter().map(|c| &**c) {
+        if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&c.origin).and_then(|k| by_part.get(&k))
+        {
+            ids.entry(c.id).or_insert(*id);
+        }
+    }
+    for c in now.components.iter().map(|c| &**c) {
+        if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&c.origin).and_then(|k| by_part.get(&k))
+        {
+            ids.entry(c.id).or_insert(*id);
+        }
+    }
+    there.retain(|_, c| !c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream)));
     let mut left: Vec<&Component> = there.into_values().collect();
     left.sort_by_key(|c| c.id);
     left.into_iter().for_each(|c| r.say(told::PART.left, c.designator.clone(), "was taken out here and is still in the KiCad file"));
     shape(now, again, r);
     order(now, again, &ids, r);
     rest(was, now, again, &ids, r);
+}
+
+/// The pours keep the gap to the board's edge that they were read with, and KiCad's zones follow the rule.
+fn edges(was: &Board, now: &Board, again: &Board, r: &mut Report) {
+    let gap = |b: &Board| b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { p.settings.edge_clearance.filter(|_| i.origin.is_some()) } else { None });
+    if let (Some(old), Some(new)) = (gap(was), gap(again)) && old != new && gap(now) == Some(old) {
+        let mm = |v: i64| v as f64 / 1e6;
+        r.warnings.push(format!("KiCad fills its zones up to {} mm from the board's edge, as the rule is now; the polygons here still keep {} mm: change it in their properties for the same copper", mm(new), mm(old)));
+    }
 }
 
 fn shape(now: &Board, again: &Board, r: &mut Report) {
@@ -503,10 +604,12 @@ fn order(now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
 
 /// What a design has besides its first board and its sheets: its other boards and its settings. `again` is what the files say after the save.
 pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Report) {
-    match (was.boards.len(), now.boards.len()) {
-        (1, 0) => r.say(told::BOARD_LEFT, "board", "was taken out here and is still in the KiCad file"),
-        (was, now) if now > was => r.say(told::BOARD_NEW, "board", "a board that was added here is not in the KiCad files, which hold the one they had"),
-        _ => {}
+    if was.boards.len() == 1 && now.boards.is_empty() {
+        r.say(told::BOARD_LEFT, "board", "was taken out here and is still in the KiCad file");
+    }
+    for b in now.boards.iter().skip(was.boards.len()) {
+        let who = if b.name.trim().is_empty() { "board".to_string() } else { b.name.clone() };
+        r.say(told::BOARD_NEW, who, "a board that was added here and its settings are not in the KiCad files, which hold the one they had");
     }
     // What a save of our own files sets is no change to the design.
     const DONE: [&str; 5] = ["sheets", "boards", "next_id", "models", "variants"];
@@ -533,7 +636,7 @@ fn settings(of: &str, [was, now, again]: [&Value; 3], done: &[&str], r: &mut Rep
 
 /// What a board has besides its objects.
 fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
-    const DONE: [&str; 14] = ["classes", "pad_classes", "rules", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
+    const DONE: [&str; 17] = ["pad_classes", "rules", "classes", "stack", "stackup", "fab", "id", "file", "outline", "cutouts", "nets", "components", "items", "unions", "stripped", "keepout_kinds", "not_held"];
     let json = |b: &Board| {
         // The objects are compared already, and are the most of it.
         let bare = Board { items: vec![], components: vec![], ..b.clone() };
@@ -552,7 +655,12 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         r.say(told::UNIONS, "unions", "which objects are in a union is not the same in KiCad's groups");
     }
     let kinds = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
-        let mut all: Vec<(Id, String)> = b.keepout_kinds.iter().filter_map(|k| Some((map(&k.id)?, format!("{:?}", k.kinds)))).collect();
+        let mut all: Vec<(Id, Vec<String>)> = b.keepout_kinds.iter().filter_map(|k| {
+            let mut kinds: Vec<String> = k.kinds.iter().map(|x| format!("{x:?}")).collect();
+            kinds.sort();
+            kinds.dedup();
+            Some((map(&k.id)?, kinds))
+        }).collect();
         all.sort();
         all
     };

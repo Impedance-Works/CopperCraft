@@ -8,6 +8,7 @@ description = "Writes Coppercraft projects as KiCad 10 projects, schematics, boa
 
 [dependencies]
 coppercraft-connect = { path = "../coppercraft-connect" }
+coppercraft-drc = { path = "../coppercraft-drc" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-pour = { path = "../coppercraft-pour" }
@@ -19,8 +20,11 @@ thiserror.workspace = true
 [dev-dependencies]
 coppercraft-engine = { path = "../coppercraft-engine" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
-coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-model = { path = "../coppercraft-model", features = ["test-faults"] }
 coppercraft-skips = { path = "../coppercraft-skips" }
+
+[target.'cfg(target_vendor = "apple")'.dev-dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true

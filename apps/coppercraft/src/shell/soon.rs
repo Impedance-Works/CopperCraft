@@ -80,6 +80,8 @@ pub const BUILT: &[&str] = &[
     "app.save_all",
     "app.save_project",
     "app.save_project_as",
+    "project.save_kicad",
+    "project.convert",
     "app.export.gerber_files",
     "sch.place.wire",
     "sch.place.net_label",
@@ -449,6 +451,7 @@ pub const BUILT: &[&str] = &[
     "pcb.tools.repour_all",
     "pcb.tools.polygon_pours.repour_selected",
     "pcb.route.diff_pair",
+    "pcb.route.auto_route.pair",
     "pcb.route.differential_pair",
     "pcb.place.interactive_differential_pair_routing",
     "pcb.tools.interactive_differential_pair_routing",
@@ -631,7 +634,7 @@ pub fn menu_row(ui: &mut Ui, width: f32, icon: Option<&str>, label: &str, accel:
     if let Some(name) = icon {
         super::icons::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.left() + 15.0, r.center().y), vec2(14.0, 14.0)), name, ink);
     }
-    let galley = ui.painter().layout_job(super::accel::job(label, accel, font.clone(), ink));
+    let galley = ui.painter().layout_job(super::accel::job(label, accel, &font, ink));
     ui.painter().galley(egui::pos2(r.left() + 28.0, r.center().y - galley.size().y / 2.0), galley, ink);
     let mut right = r.right() - 8.0;
     if !built {

@@ -2,18 +2,18 @@
 
  For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
  stock 3D models). Its `unmapped_rules` lists the rules KiCad has no equivalent for, and `warnings`
- lists what it could not write (panels, which go without the boards on them; an open via's own mask expansion (KiCad 9 cannot open a board with open vias at all: use KiCad 10); vias, pours, cutouts and keepouts inside a footprint; sheet
+ lists what it could not write (panels, which go without the boards on them; an open via's own mask expansion, which KiCad opens at the board's expansion for every open via; vias, pours, cutouts and keepouts inside a footprint; sheet
  pictures; a part not fitted in only some channels of a repeated sheet), naming the parts to fix in KiCad. A sheet
  used more than once, or by a Repeat symbol, is one KiCad sheet file with an instance and references (R1.1, R1.2) for
  each channel. Parts not fitted in the active variant are Do Not Populate; parts under a compile mask are drawn but
  left out of KiCad's netlist, board and BOM. It also names the nets KiCad reads differently: joined
- only by a signal harness, or by a hidden pin that is not of type Power (KiCad leaves them apart), hidden pins
+ only by a signal harness that no label could stand in for, or by a hidden pin that is not of type Power (KiCad leaves them apart), hidden pins
  connected to a net other than their own name (KiCad goes by the name), and one name on two
  nets, such as a net label and a port (KiCad joins them). Under Strict Hierarchical scope a power port is written as
  its picture with a net label, so it stays on its sheet. KiCad has one board to a
  project, so each board after the first gets its own `<name>_<board>.kicad_pro` with its net classes and rules (open that one to work on it).
  Exporting into a folder that has a KiCad project keeps the libraries its tables list.
- `export.kicad` and `export.gerbers` return `list` of the files they write (each `name`, `bytes` and whether it `replaces` one there), and `preview: true` returns that list with the rest of the result without writing anything or making the folder.
+ `export.kicad` and `export.gerbers` return `list` of the files they write (each `name`, `bytes` and whether it `replaces` one there), and `removed` of old files they no longer write (Gerbers go to the Trash; `export.kicad` takes away `.ccset` sidecars it no longer needs); `preview: true` returns both with the rest of the result without writing anything or making the folder, so `removed` lists what would go. A project imported from KiCad exports from its original files when they are unchanged or kept beside its `.ccprj`, keeping every file that was not edited byte for byte: then `kept_original` is true and `unwritten` lists what of the design they do not say.
  For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
  written as Altium's internal planes, with the net, splits and pullback of their pours, and a rule that joins vias to them directly. Copper
  that a pour leaves out for a keepout is written as a void in the plane, as Altium's planes go through keepouts. Altium keeps a plane clear of holes by the PlaneClearance rule (20 mil unless set), which can cut it between

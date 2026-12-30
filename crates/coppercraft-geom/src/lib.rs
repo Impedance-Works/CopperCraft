@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
 
+mod bridge;
+pub use bridge::bridged;
 mod rect_grid;
 pub use rect_grid::RectGrid;
 

@@ -2,7 +2,7 @@
 //! are not those the design was imported from.
 
 use super::compare::describe;
-use super::{same_look, stream};
+use super::{same_look, stem, stream};
 use crate::project::Imported;
 use crate::save::board::{Key, key};
 use coppercraft_model::sch::{Item, Kind, Sheet};
@@ -15,19 +15,22 @@ fn keys(s: &Sheet) -> impl Iterator<Item = Key> + '_ {
 }
 
 /// Which sheet of `was` each one of `now` is. Ids are given in the order things are read, so one is no proof.
-pub(super) fn sheet_twins(was: &Project, now: &Project) -> Vec<Option<usize>> {
+/// With `ours` a save from here wrote `was`, and a sheet that was new then is found by what is on it or by its name.
+pub(super) fn sheet_twins(was: &Project, now: &Project, ours: bool) -> Vec<Option<usize>> {
     let mut left: Vec<usize> = (0..was.sheets.len()).collect();
     let mut out = vec![None; now.sheets.len()];
     let shares = |s: &Sheet, w: &Sheet| {
         let mine: HashSet<Key> = keys(s).collect();
-        w.items.is_empty() || keys(w).any(|k| mine.contains(&k))
+        keys(w).any(|k| mine.contains(&k))
     };
     // The surest first.
-    for step in 0..3 {
+    for step in 0..if ours { 5 } else { 3 } {
         let same = |s: &Sheet, w: &Sheet| match step {
             0 => s.id == w.id && s.file == w.file,
             1 => s.file == w.file,
-            _ => s.id == w.id && shares(s, w),
+            2 => s.id == w.id && (w.items.is_empty() || shares(s, w)),
+            3 => shares(s, w),
+            _ => w.file.rsplit('/').next().and_then(|f| f.strip_suffix(".kicad_sch")).is_some_and(|f| f.to_lowercase().starts_with(&stem(s).to_lowercase())),
         };
         for (s, twin) in now.sheets.iter().zip(&mut out).filter(|t| t.1.is_none()) {
             *twin = left.iter().position(|&i| same(s, &was.sheets[i])).map(|at| left.remove(at));

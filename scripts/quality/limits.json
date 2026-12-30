@@ -127,6 +127,7 @@
     "coppercraft-gerber -> coppercraft-model",
     "coppercraft-gerber -> coppercraft-shapes",
     "coppercraft-kicad -> coppercraft-connect",
+    "coppercraft-kicad -> coppercraft-drc",
     "coppercraft-kicad -> coppercraft-model",
     "coppercraft-kicad -> coppercraft-parts",
     "coppercraft-kicad -> coppercraft-pour",

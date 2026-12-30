@@ -121,6 +121,7 @@ fn board() -> Board {
         outline,
         cutouts: vec![],
         unions: vec![],
+        tunings: vec![],
         stripped: vec![],
         keepout_kinds: vec![],
         own_settings: vec![],
@@ -219,6 +220,82 @@ fn writes_every_file_and_they_parse() {
     let lib = std::fs::read_to_string(&files.symbol_lib).unwrap();
     assert_eq!(lib.matches("(power global)").count(), 1, "one power symbol for GND");
     assert_eq!(lib.matches("(symbol \"RES\"").count(), 1, "one resistor symbol shared by both sheets");
+}
+
+/// An exported KiCad 10 project opens, edits and saves back without its headers being rewritten.
+#[test]
+fn exported_kicad_10_files_open_edit_and_save() {
+    let mut p = project();
+    for it in &mut p.boards[0].items {
+        if let pcb::Kind::Via(v) = &mut it.kind {
+            v.mask.open = pcb::Sides { top: true, bottom: false };
+        }
+    }
+    let dir = temp_dir("export-open-edit-save");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let board_root = coppercraft_kicad::sexpr::parse(&board).unwrap();
+    assert_eq!(board_root.find("version").and_then(|v| v.arg(0)), Some("20260206"), "{board}");
+    assert_eq!(board_root.find_all("net").count(), 0, "KiCad 10 names nets where they are used: {board}");
+    assert!(board.contains("(net \"GND\")") && !board.contains("(net_name"), "{board}");
+    let via = board_root.find_all("via").next().expect("a via");
+    let tenting = via.find("tenting").expect("tenting is written");
+    assert_eq!((tenting.find("front").and_then(|n| n.arg(0)), tenting.find("back").and_then(|n| n.arg(0))), (Some("no"), Some("yes")), "{board}");
+    for file in &files.schematics {
+        let text = std::fs::read_to_string(file).unwrap();
+        let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
+        assert_eq!(root.find("version").and_then(|v| v.arg(0)), Some("20260306"), "{}", file.display());
+        assert!(!text.contains("(Datasheet \"~\"") && !text.contains("(name \"~\""), "{}", file.display());
+    }
+    let got = coppercraft_kicad::project::import_project(&files.project).unwrap();
+    assert!(!got.warnings.iter().any(|w| w.contains("KiCad 9")), "{:?}", got.warnings);
+    let mut edited = got.project.clone();
+    let mut moved = false;
+    for it in &mut edited.boards[0].items {
+        if let pcb::Kind::Track { width, .. } = &mut it.kind {
+            *width = mm(0.35);
+            moved = true;
+            break;
+        }
+    }
+    assert!(moved, "a track to edit");
+    let mut named = false;
+    for sheet in &mut edited.sheets {
+        for it in &mut sheet.items {
+            if let sch::Kind::Component(c) = &mut it.kind {
+                if let Some(p) = c.params.iter_mut().find(|p| p.name == "Value") {
+                    p.value = "22k".into();
+                    named = true;
+                    break;
+                }
+            }
+        }
+        if named {
+            break;
+        }
+    }
+    assert!(named, "a value to edit");
+    let out = temp_dir("export-open-edit-save-out");
+    let saved = coppercraft_kicad::save::save_into(&edited, &files.project, &got.read, &out).unwrap();
+    assert!(saved.changed.iter().any(|f| f.ends_with("demo.kicad_pcb")), "{:?}", saved.changed);
+    assert!(saved.changed.iter().any(|f| f.ends_with(".kicad_sch")), "{:?}", saved.changed);
+    let saved_board = std::fs::read_to_string(out.join("demo.kicad_pcb")).unwrap();
+    let saved_root = coppercraft_kicad::sexpr::parse(&saved_board).unwrap();
+    assert_eq!(saved_root.find("version").and_then(|v| v.arg(0)), Some("20260206"), "{saved_board}");
+    assert!(saved_board.contains("(width 0.35)") && saved_board.contains("(net \"GND\")"), "{saved_board}");
+    let mut sheet_text = String::new();
+    for path in saved.files.iter().filter(|p| p.extension().is_some_and(|e| e == "kicad_sch")) {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert_eq!(coppercraft_kicad::sexpr::parse(&text).unwrap().find("version").and_then(|v| v.arg(0)), Some("20260306"), "{}", path.display());
+        sheet_text.push_str(&text);
+    }
+    assert!(sheet_text.contains("\"22k\""), "{sheet_text}");
+    let again = coppercraft_kicad::project::import_project(&out.join("demo.kicad_pro")).unwrap();
+    let width = again.project.boards[0].items.iter().find_map(|i| if let pcb::Kind::Track { width, .. } = &i.kind { Some(*width) } else { None });
+    assert!(width == Some(mm(0.35)), "{width:?}");
+    assert!(again.project.sheets.iter().flat_map(|s| s.items.iter()).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.params.iter().any(|p| p.name == "Value" && p.value == "22k"))));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&out).ok();
 }
 
 fn check_ok(o: &std::process::Output, what: &str) {
@@ -378,11 +455,12 @@ fn copper_regions_keep_their_holes() {
     let dir = temp_dir("holes");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
-    // Four outline corners, four hole corners and the two ends of the slit that joins them.
-    assert_eq!(points(&board, "gr_poly"), [10], "board region");
-    assert_eq!(points(&board, "fp_poly"), [10], "footprint region");
+    // Four outline corners, the hole walked round from and back to its right end, and the two
+    // ends of the slit, on the outline.
+    assert_eq!(points(&board, "gr_poly"), [11], "board region");
+    assert_eq!(points(&board, "fp_poly"), [11], "footprint region");
     let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(fp_poly")).expect("a library footprint with the region");
-    assert_eq!(points(&lib, "fp_poly"), [10], "library footprint");
+    assert_eq!(points(&lib, "fp_poly"), [11], "library footprint");
 }
 
 #[test]

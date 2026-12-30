@@ -48,6 +48,8 @@ impl Prompt {
 enum BoardMenu {
     Component(usize, String),
     Pour,
+    /// A length tuning pattern of a board.
+    Pattern(usize, u64),
 }
 
 #[derive(Default)]
@@ -453,7 +455,13 @@ impl Shell {
                     r.width().saturating_mul(r.height())
                 }).map(|c| c.designator.clone())
             });
-            let menu = if pour {
+            let pattern = match hit {
+                Some(coppercraft_engine::Sel::Board { board: at, id }) if at == board => self.tune_pattern_of(board, id),
+                _ => None,
+            };
+            let menu = if let Some(id) = pattern {
+                Some(BoardMenu::Pattern(board, id))
+            } else if pour {
                 Some(BoardMenu::Pour)
             } else if let Some(d) = component {
                 Some(BoardMenu::Component(board, d))
@@ -467,6 +475,7 @@ impl Shell {
         let Some(menu) = self.ld.menu.clone() else { return };
         let mut chosen = None;
         match menu {
+            BoardMenu::Pattern(board, id) => self.tune_menu(resp, board, id),
             BoardMenu::Component(_, d) => {
                 resp.context_menu(|ui| {
                     ui.label(RichText::new(&d).small().weak());

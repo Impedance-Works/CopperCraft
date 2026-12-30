@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const KNOWN: [&str; 24] = ["PrimitiveParameters", "Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Coordinates6", "ModelsNoEmbed"];
 
 /// Lists of names, layer kinds and pad templates, whose records are not all read: none is about a net.
-const NO_NETS: [&str; 4] = ["Coordinates6", "UnionNames", "LayerKindMapping", "PadViaLibraryCache"];
+const NO_NETS: [&str; 3] = ["Coordinates6", "LayerKindMapping", "PadViaLibraryCache"];
 
 /// The ConstraintManager data of a board without constraints: nothing, compressed, as base64.
 const NO_CONSTRAINTS: &str = "eNoDAAAAAAE=";
@@ -137,7 +137,7 @@ pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> 
             Data::Regions(r) => framed(r),
             Data::Bodies(r) => framed(r),
             Data::Rules(r) => name == "Dimensions6" || r.tail.is_empty(),
-            Data::WideStrings(_) | Data::Models(_) | Data::Opaque(_) => true,
+            Data::WideStrings(_) | Data::Models(_) | Data::UnionNames(_) | Data::Opaque(_) => true,
             Data::Props(r) => match name.as_str() {
                 n if NO_NETS.contains(&n) => true,
                 "ConstraintManager" => r.tail.is_empty() && r.items.iter().all(|c| c.raw()[4..].iter().copied().eq(NO_CONSTRAINTS.encode_utf16().chain([0]).flat_map(u16::to_le_bytes))),

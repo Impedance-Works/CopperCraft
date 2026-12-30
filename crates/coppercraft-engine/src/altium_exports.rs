@@ -109,6 +109,7 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
         b.components.retain(|c| keep(c.id));
         b.arrays.clear();
         b.unions.clear();
+        b.tunings.clear();
         b.tables.clear();
     }
 }

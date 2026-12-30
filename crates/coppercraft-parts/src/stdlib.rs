@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod cm5_footprint;
+mod cm5_symbol;
+
 /// The manifest's format line, and its file name in the library folder.
 pub const MANIFEST_FORMAT: &str = "coppercraft-library 1";
 pub const MANIFEST: &str = "library.json";
@@ -32,8 +35,8 @@ pub struct Family {
 
 // ---- helpers
 
-fn ipc_fp(kind: &str, dims: Value) -> (Footprint, Value) {
-    ipc::generate(kind, &dims).unwrap_or_else(|e| panic!("standard library: {kind} {dims}: {e}"))
+fn ipc_fp(kind: &str, dims: &Value) -> (Footprint, Value) {
+    ipc::generate(kind, dims).unwrap_or_else(|e| panic!("standard library: {kind} {dims}: {e}"))
 }
 
 /// A part with its parameters (`Value` first when given) and the record of how its footprint was made.
@@ -58,7 +61,7 @@ fn with_mpn(mut p: Part, mpn: &str, manufacturer: &str) -> Part {
 
 /// The record for a footprint from one of the parametric generators. `note` says where its
 /// numbers came from.
-fn generator(name: &str, params: Value, note: &str) -> Value {
+fn generator(name: &str, params: &Value, note: &str) -> Value {
     json!({"generator": name, "params": params, "note": note})
 }
 
@@ -87,7 +90,7 @@ fn chips(sizes: &[&str]) -> impl Iterator<Item = (&'static str, &'static str, &'
 }
 
 fn chip_fp(size: &str) -> (Footprint, Value) {
-    ipc_fp("chip", json!({"size": size}))
+    ipc_fp("chip", &json!({"size": size}))
 }
 
 // ---- passives
@@ -253,7 +256,7 @@ pub fn headers() -> Vec<Part> {
     for pitch in ["2.54", "1.27"] {
         for rows in [1, 2] {
             for cols in 1..=40 {
-                let fp = ipc_fp("header", json!({"pitch": pitch.parse::<f64>().unwrap(), "rows": rows, "cols": cols}));
+                let fp = ipc_fp("header", &json!({"pitch": pitch.parse::<f64>().unwrap_or_default(), "rows": rows, "cols": cols}));
                 let p = make(&format!("HDR-{rows}x{cols:02}-{pitch}"), "J", &format!("Pin header, {rows} x {cols}, {pitch} mm pitch, vertical, through hole"), &[("Package", &format!("{rows}x{cols:02} {pitch} mm"))], generate::pin_header(rows, cols).symbol, fp);
                 v.push(match mpn::mpn_for(&format!("HDR-{rows}x{cols:02}-{pitch}"), "").filter(|_| pitch == "2.54") {
                     Some((m, n)) => with_mpn(p, &n, m),
@@ -298,7 +301,7 @@ pub fn usb() -> Vec<Part> {
 /// A 24 MHz crystal in the 3.2 x 2.5 mm four-pad package (1 and 3 the crystal, 2 and 4 the lid).
 pub fn crystals() -> Vec<Part> {
     let mut p = generate::crystal_3225();
-    p.footprint_source = Some(generator("crystal_3225", json!({}), "source not recorded, unverified; pads match KiCad's Crystal_SMD_3225-4Pin_3.2x2.5mm footprint"));
+    p.footprint_source = Some(generator("crystal_3225", &json!({}), "source not recorded, unverified; pads match KiCad's Crystal_SMD_3225-4Pin_3.2x2.5mm footprint"));
     p.footprint.name = "Crystal_SMD_3225_4Pad".into();
     p.description = "Crystal, 24 MHz, 18 pF load, 3.2 x 2.5 mm, 4 pad SMD: 1 and 3 crystal, 2 and 4 lid".into();
     p.params = vec![Param { name: "Value".into(), value: "24M".into() }, Param { name: "Load".into(), value: "18pF".into() }, Param { name: "Package".into(), value: "3225".into() }];
@@ -307,6 +310,139 @@ pub fn crystals() -> Vec<Part> {
         Some((m, n)) => with_mpn(p, &n, m),
         None => p,
     }]
+}
+
+// ---- modules
+
+const CM5_DATASHEET: &str = "https://pip-assets.raspberrypi.com/categories/944-raspberry-pi-compute-module-5/documents/RP-008180-DS-9-cm5-datasheet.pdf";
+const CM5_DATASHEET_REV: &str = "RP-008180-DS-9, 17 Dec 2026, sections 4.1-4.2";
+const CM5IO_DOC: &str = "https://pip.raspberrypi.com/categories/1098-cm5";
+const CM5IO_REV: &str = "RP-008099-DD-1, 6 Oct 2025 (CM5IO rev 2)";
+
+/// Raspberry Pi Compute Module 5 (CM5): 200-pin symbol and carrier footprint, unverified.
+pub fn raspberry_pi() -> Vec<Part> {
+    let (fp, mut src) = cm5_footprint::footprint();
+    src["docs"]["cm5io"]["url"] = json!(CM5IO_DOC);
+    src["library"] = json!({
+        "path": "modules/raspberry_pi.cclib",
+        "part_id": "RASPBERRY-PI-CM5",
+        "footprint": "RaspberryPi_CM5",
+        "unverified": true,
+        "generate": {
+            "command": "library.generate.standard",
+            "params": {"out": "coppercraft-library", "only": ["modules/"]},
+            "shell": "coppercraft-cli lib generate --out coppercraft-library --only modules/"
+        },
+        "add": {
+            "command": "library.add",
+            "params": {"path": "coppercraft-library/modules/raspberry_pi.cclib"}
+        },
+        "search": {
+            "command": "library.search",
+            "params": {"query": "RASPBERRY-PI-CM5"}
+        },
+        "placement": [
+            {"command": "sch.place.part", "params": {"sheet": 0, "part": "RASPBERRY-PI-CM5", "at": ["50mm", "50mm"], "designator": "U1"}},
+            {"command": "pcb.update_from_schematic", "params": {"board": 0}},
+            {"command": "pcb.component.place", "params": {"board": 0, "designator": "U1", "at": ["50mm", "50mm"]}}
+        ]
+    });
+    src["symbol"] = json!({
+        "kind": "datasheet_module_symbol",
+        "document": CM5_DATASHEET,
+        "revision": CM5_DATASHEET_REV,
+        "pin_count": 200,
+        "pin_numbers_and_names": "RP-008180-DS-9 section 4.2: all 200 pin numbers and names checked; no aliases; still unverified",
+        "groups": "pins 1-100 and 101-200 grouped by connector and function; pins 57, 61-64, 67-70, 72-73 and 75 are the SD bus, present only on CM5Lite",
+        "pin_types": {
+            "verified": false,
+            "policy": "module-side roles from RP-008180-DS-9 Table 4 and sections 2.1-2.12 and 3.4; descriptions with no stated direction stay passive with the reason recorded here",
+            "power_output": [84, 86, 88, 90],
+            "power": [76, 77, 78, 79, 81, 83, 85, 87, "GND pins"],
+            "input": [16, 20, 73, 92, 93, 99, 101, 102, 116, 118, 128, 130, 143, 149, 151, 153, 157, 159],
+            "output": [15, 17, 21, 75, 95, 109, 110, 111, 112, 122, 124, 140, 142, 146, 148, 152, 154, 158, 160, 164, 166, 169, 170, 171, 172, 176, 178, 182, 184, 188, 190],
+            "io": [18, 24, 25, 26, 27, 28, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 44, 45, 46, 47, 48, 49, 50, 51, 54, 55, 56, 58, 80, 82, 89, 91, 97, 100, 145, 147, 199, 200],
+            "open_collector": [19],
+            "passive": {
+                "pins": [3, 4, 5, 6, 9, 10, 11, 12, 57, 61, 62, 63, 64, 67, 68, 69, 70, 72, 94, 96, 103, 104, 105, 106, 115, 117, 121, 123, 127, 129, 133, 134, 135, 136, 139, 141, 163, 165, 175, 177, 181, 183, 187, 189, 193, 194, 195, 196],
+                "reasons": {
+                    "ethernet_pairs": {"pins": [3, 4, 5, 6, 9, 10, 11, 12], "reason": "Table 4 says connect to transformer or MagJack; no module-side direction is stated"},
+                    "sd_bus": {"pins": [57, 61, 62, 63, 64, 67, 68, 69, 70, 72], "reason": "Table 4 names SD clock, command and data signals (CM5Lite only) without stating a direction"},
+                    "usb_c_pd": {"pins": [94, 96], "reason": "CC1 and CC2 are USB PD negotiation signals; Table 4 states no input, output or bidirectional role"},
+                    "usb_data_pairs": {"pins": [103, 105, 134, 136, 163, 165], "reason": "USB 2.0 D+/D- and USB3 DP/DM data pairs; Table 4 gives no direction or bidirectional label"},
+                    "pcie_sideband": {"pins": [104, 106], "reason": "PCIE_nWAKE and PCIE_PWR_EN descriptions give the function or active level but no direction"},
+                    "mipi": {"pins": [115, 117, 121, 123, 127, 129, 133, 135, 139, 141, 175, 177, 181, 183, 187, 189, 193, 194, 195, 196], "reason": "MIPI0/1 lanes are listed without direction; the interface can be DSI output or CSI input"}
+                }
+            },
+            "limitation": "ambiguous directions stay passive with reasons under passive.reasons; the part remains unverified pending the remaining fit checks",
+            "remaining_fit_checks": [
+                "confirm the exact CM5 or CM5Lite variant, module revision and order code against RP-008180-DS-9 before marking the part verified; SD bus pins 57, 61-64, 67-70, 72-73 and 75 are CM5Lite-only exceptions",
+                "check every passive pin (listed under passive.reasons) against the chosen carrier circuit and exact module variant",
+                "confirm the exact mating connector part and clearance below on the real assembly: Amphenol 10164227-1001A1RLF (4.94 mm mounted height, no clearance below) or 10164227-1004A1RLF (7.44 mm mounted height, 2.5 mm clearance below); physical fit remains unverified",
+                "confirm 10 mm antenna clearance, no metal beneath the antenna and the 6.5 x 11 mm minimum ground plane cutout; the antenna location is not dimensioned and is not guessed",
+                "confirm each internal plane layer has its own separate layer-specific pour cutouts clearing every mounting hole by at least 3.05 mm after repour, and measure the fill or Gerber"
+            ]
+        },
+        "note": "generated in loops from the datasheet pin table, no hand-drawn pins; unverified"
+    });
+    src["symbol"]["pin_groups"] = cm5_symbol::group_metadata();
+    let holes = src["facts"]["mounting_holes"].clone();
+    src["clearance"] = json!({
+        "mounting_hole_copper_mm": holes["clearance_mm"].clone(),
+        "keepout_radius_mm": holes["clearance_keepout_radius_mm"].clone(),
+        "represented": holes["clearance_represented"].clone(),
+        "unresolved": holes["clearance_unresolved"].clone(),
+        "ordinary_copper": holes["clearance_ordinary_copper"].clone(),
+        "internal_planes": holes["clearance_internal_planes"].clone(),
+        "reference": holes["reference"].clone(),
+        "geometry": holes["geometry"].clone()
+    });
+    src["assembly"] = json!({
+        "mating_connectors": [
+            {"mpn": "10164227-1001A1RLF", "mounted_height_mm": 4.94, "clearance_below_mm": 0.0},
+            {"mpn": "10164227-1004A1RLF", "mounted_height_mm": 7.44, "clearance_below_mm": 2.5}
+        ],
+        "wireless_antenna": {
+            "clearance_mm": 10.0,
+            "no_metal_beneath": true,
+            "plane_cutout_min_mm": [6.5, 11.0],
+            "plane_cutout_ideal_mm": [8.0, 15.0],
+            "antenna_location_guessed": false,
+            "caveat": "keep 10 mm antenna clearance, no metal beneath the antenna, and a ground plane cutout of at least 6.5 x 11 mm (ideally 8 x 15 mm); antenna location is not dimensioned here and is not guessed"
+        },
+        "caveats": [
+            "choose Amphenol 10164227-1001A1RLF (mounted height 4.94 mm, no clearance below) or 10164227-1004A1RLF (mounted height 7.44 mm, 2.5 mm clearance below)",
+            "wireless placement: keep 10 mm antenna clearance, no metal beneath the antenna, and a ground plane cutout of at least 6.5 x 11 mm (ideally 8 x 15 mm); antenna location is not dimensioned here and is not guessed",
+            "SD bus pins 57, 61-64, 67-70, 72-73 and 75 are present only on CM5Lite"
+        ]
+    });
+    let pin_types = src["symbol"]["pin_types"].clone();
+    src["pin_types"] = pin_types;
+    src["limitations"] = json!([
+        "unverified: all 200 pin numbers and names and all 200 pad positions and sizes were checked against RP-008180-DS-9 sections 4.1-4.2 and CM5IO rev 2, but the part is not marked verified",
+        "ordinary-copper clearance is represented by native all-copper 3.05 mm radius footprint keepouts; internal plane clearance is not represented and requires separate per-layer pour_cutout sets and measured fill geometry in clearance.internal_planes",
+        "pin electrical types were checked against RP-008180-DS-9 Table 4 and sections 2.1-2.12 and 3.4, are still unverified, and ambiguous directions stay passive with reasons in pin_types.passive",
+        "physical fit is unverified; remaining fit checks are listed in pin_types.remaining_fit_checks; assembly caveats cover the exact mating connector choice and clearance below, wireless antenna clearance and CM5Lite-only SD bus pins"
+    ]);
+    src["verified"] = json!(false);
+    let note = src["note"].as_str().unwrap_or("unverified").to_string();
+    src["note"] = json!(format!(
+        "{note}; mounting-hole clearance is structured in clearance (ordinary copper via native keepout; internal plane pours need layer-specific pour_cutout and measured fill geometry); pin electrical types are unverified; keep unverified"
+    ));
+    let mut p = make(
+        "RASPBERRY-PI-CM5",
+        "U",
+        "Raspberry Pi Compute Module 5 (CM5), 200-pin module (pins 1-100 and 101-200), 4 unnumbered NPTH mounting holes; unverified",
+        &[("Package", "CM5")],
+        cm5_symbol::symbol(),
+        (fp, src),
+    );
+    p.manufacturer = "Raspberry Pi".into();
+    p.datasheet = CM5_DATASHEET.into();
+    p.datasheet_rev = format!("{CM5_DATASHEET_REV}; CM5IO {CM5IO_REV}");
+    p.verified = None;
+    p.checked_against.clear();
+    vec![p]
 }
 
 // ---- the library
@@ -320,6 +456,7 @@ pub fn families() -> Vec<Family> {
         Family { path: "discretes/leds.cclib", title: "Chip LEDs, 0402 to 1206", parts: leds() },
         Family { path: "connectors/headers.cclib", title: "Pin headers 1xN and 2xN, 2.54 and 1.27 mm", parts: headers() },
         Family { path: "connectors/usb.cclib", title: "USB-C 2.0 and USB-A receptacles", parts: usb() },
+        Family { path: "modules/raspberry_pi.cclib", title: "Raspberry Pi Compute Module 5 (CM5), 200-pin module", parts: raspberry_pi() },
     ]
 }
 
@@ -432,7 +569,7 @@ it with `library.verify`.
 pub fn write(out: &Path, only: &[String]) -> Result<Value, Error> {
     let chosen: Vec<Family> = families().into_iter().filter(|f| only.is_empty() || only.iter().any(|o| f.path.starts_with(o.as_str()))).collect();
     if chosen.is_empty() {
-        return Err(Error::Io(std::io::Error::other(format!("no family path starts with {only:?}; families are under passives/, discretes/ and connectors/"))));
+        return Err(Error::Io(std::io::Error::other(format!("no family path starts with {only:?}; families are under passives/, discretes/, connectors/ and modules/"))));
     }
     let mut files = vec![];
     for f in chosen {
@@ -502,6 +639,170 @@ mod tests {
         assert!(families().into_iter().flat_map(|f| f.parts).all(|p| p.param("LCSC").map_or(true, |c| crate::lcsc::lcsc_for(&p.mpn) == Some(c))));
         assert!(headers().iter().any(|p| p.id == "HDR-2x20-1.27" && p.mpn.is_empty()));
         assert!(capacitors().iter().any(|p| p.mpn == "GRM188R71H104KA93D" && p.param("Voltage") == Some("50V") && p.param("Dielectric") == Some("X7R")));
+        assert_eq!(n(raspberry_pi), 1);
+        assert!(raspberry_pi().iter().any(|p| p.id == "RASPBERRY-PI-CM5" && p.mpn.is_empty() && p.symbol.pins.len() == 200));
+    }
+
+    fn generated_cm5(dir: &Path) -> Part {
+        let only = vec!["modules/".to_string()];
+        let m = write(dir, &only).unwrap();
+        let files = m["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{m}");
+        assert_eq!(files[0]["path"], "modules/raspberry_pi.cclib");
+        let parts = cclib::load(&dir.join("modules/raspberry_pi.cclib")).unwrap();
+        parts.into_iter().find(|p| p.id == "RASPBERRY-PI-CM5").expect("CM5 entry in the generated library")
+    }
+
+    fn cm5_pins_bijective(p: &Part) {
+        let pins: std::collections::BTreeMap<&str, &coppercraft_model::sch::Pin> = p.symbol.pins.iter().map(|pin| (pin.number.as_str(), pin)).collect();
+        let pads: Vec<&Pad> = p.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(pad) = &i.kind { Some(pad) } else { None }).collect();
+        let numbered: Vec<&Pad> = pads.iter().copied().filter(|pad| !pad.name.is_empty()).collect();
+        let by_name: std::collections::BTreeMap<&str, &Pad> = numbered.iter().map(|pad| (pad.name.as_str(), *pad)).collect();
+        assert_eq!(pins.len(), 200, "200 distinct symbol pins");
+        assert_eq!(numbered.len(), 200, "200 numbered pads");
+        assert_eq!(by_name.len(), 200, "numbered pad names are unique");
+        assert_eq!(pads.len(), 204, "200 numbered pads plus 4 unnumbered mounting holes");
+        for n in 1..=200u16 {
+            let number = n.to_string();
+            let pin = pins.get(number.as_str()).unwrap_or_else(|| panic!("missing pin {n}"));
+            let pad = by_name.get(number.as_str()).unwrap_or_else(|| panic!("missing pad {n}"));
+            assert_eq!(pin.number, pad.name, "pin {n} maps to its pad");
+            assert!(pad.hole.is_none(), "numbered pad {n} is an SMD pad, not a mounting hole");
+        }
+        assert!(pins.keys().all(|number| number.parse::<u16>().is_ok_and(|n| (1..=200).contains(&n))), "no extra numbered pins");
+        assert!(by_name.keys().all(|number| number.parse::<u16>().is_ok_and(|n| (1..=200).contains(&n))), "no extra numbered pads or mounting holes");
+        let holes: Vec<&Pad> = pads.iter().copied().filter(|pad| pad.hole.is_some()).collect();
+        assert_eq!(holes.len(), 4);
+        assert!(holes.iter().all(|hole| hole.name.is_empty() && !hole.hole.as_ref().unwrap().plated), "mounting holes are unnumbered NPTH");
+    }
+
+    #[test]
+    fn cm5_registered_in_generated_library_with_source_metadata() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-stdlib-cm5-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = generated_cm5(&dir);
+        assert_eq!(p.footprint.name, "RaspberryPi_CM5");
+        assert_eq!(p.manufacturer, "Raspberry Pi");
+        assert!(p.mpn.is_empty(), "no guessed order code");
+        assert!(p.verified.is_none() && p.checked_against.is_empty());
+        assert_eq!(p.trust(), crate::Trust::Unverified);
+        assert_eq!(p.trust().label(), "no", "BOM status stays unverified");
+        assert_eq!(p.datasheet, CM5_DATASHEET);
+        assert!(p.datasheet_rev.contains("RP-008180-DS-9") && p.datasheet_rev.contains("RP-008099-DD-1"));
+        let src = p.footprint_source.as_ref().expect("CM5 source metadata");
+        assert_eq!(src["verified"], json!(false));
+        assert_eq!(src["library"]["path"], json!("modules/raspberry_pi.cclib"));
+        assert_eq!(src["library"]["part_id"], json!("RASPBERRY-PI-CM5"));
+        assert_eq!(src["library"]["footprint"], json!("RaspberryPi_CM5"));
+        assert_eq!(src["library"]["unverified"], json!(true));
+        let lib = &src["library"];
+        assert_eq!(lib["generate"]["command"], json!("library.generate.standard"));
+        assert_eq!(lib["generate"]["params"]["out"], json!("coppercraft-library"));
+        assert_eq!(lib["generate"]["params"]["only"], json!(["modules/"]));
+        assert_eq!(lib["add"]["command"], json!("library.add"));
+        assert!(lib["add"]["params"]["path"].as_str().is_some_and(|p| p.ends_with("modules/raspberry_pi.cclib")));
+        assert_eq!(lib["search"]["command"], json!("library.search"));
+        let placement = lib["placement"].as_array().expect("placement commands");
+        let sch = placement.iter().find(|c| c["command"] == json!("sch.place.part")).expect("sch.place.part command");
+        assert_eq!(sch["params"]["sheet"], json!(0));
+        assert!(sch["params"]["at"].is_array());
+        let board = placement.iter().find(|c| c["command"] == json!("pcb.component.place")).expect("pcb.component.place command");
+        assert_eq!(board["params"]["board"], json!(0));
+        assert_eq!(board["params"]["designator"], json!("U1"));
+        assert!(board["params"]["at"].is_array());
+        assert!(!lib.to_string().contains("for the board position"));
+        assert_eq!(src["clearance"]["mounting_hole_copper_mm"], json!(1.7));
+        assert_eq!(src["clearance"]["keepout_radius_mm"], json!(3.05));
+        assert_eq!(src["clearance"]["represented"], json!(true));
+        assert_eq!(src["clearance"]["unresolved"], json!(true));
+        assert_eq!(src["clearance"]["ordinary_copper"]["represented"], json!(true));
+        assert_eq!(src["clearance"]["ordinary_copper"]["unresolved"], json!(false));
+        assert_eq!(src["clearance"]["internal_planes"]["represented"], json!(false));
+        assert_eq!(src["clearance"]["internal_planes"]["unresolved"], json!(true));
+        assert_eq!(src["clearance"]["internal_planes"]["requires_pour_cutout"], json!(true));
+        assert_eq!(src["clearance"]["internal_planes"]["pour_cutout_radius_mm"], json!(3.05));
+        let planes = &src["clearance"]["internal_planes"];
+        assert_eq!(planes["supported"], json!(true));
+        assert_eq!(planes["commands"][0]["command"], json!("pcb.place.region"));
+        assert_eq!(planes["commands"][0]["params"]["kind"], json!("pour_cutout"));
+        assert_eq!(planes["commands"][1]["command"], json!("pcb.pour.repour"));
+        assert_eq!(planes["commands"][2]["command"], json!("pcb.pour.list"));
+        assert_eq!(planes["verification"]["required"], json!(true));
+        assert!(planes["verification"]["not_sufficient"].as_array().is_some_and(|a| a.iter().any(|v| v == "pcb.drc keep_out alone")));
+        assert_eq!(src["symbol"]["pin_types"]["verified"], json!(false));
+        let pin_groups = src["symbol"]["pin_groups"].as_array().expect("pin group metadata");
+        assert_eq!(pin_groups.len(), 2);
+        assert!(
+            pin_groups[0]["right"].as_array().is_some_and(|groups| groups.iter().any(|g| g["title"] == "SD bus (CM5Lite only)")),
+            "CM5Lite SD group title is recorded in source metadata"
+        );
+        assert_eq!(src["pin_types"]["input"], json!([16, 20, 73, 92, 93, 99, 101, 102, 116, 118, 128, 130, 143, 149, 151, 153, 157, 159]));
+        assert_eq!(src["pin_types"]["output"].as_array().map(|a| a.len()), Some(31));
+        assert_eq!(src["pin_types"]["io"].as_array().map(|a| a.len()), Some(39));
+        assert_eq!(src["pin_types"]["open_collector"], json!([19]));
+        assert_eq!(src["pin_types"]["power_output"], json!([84, 86, 88, 90]));
+        assert_eq!(src["pin_types"]["passive"]["pins"].as_array().map(|a| a.len()), Some(48));
+        assert_eq!(src["pin_types"]["passive"]["reasons"]["mipi"]["pins"].as_array().map(|a| a.len()), Some(20));
+        assert_eq!(src["pin_types"]["remaining_fit_checks"].as_array().map(|a| a.len()), Some(5));
+        assert_eq!(src["assembly"]["mating_connectors"][0]["mpn"], json!("10164227-1001A1RLF"));
+        assert_eq!(src["assembly"]["wireless_antenna"]["antenna_location_guessed"], json!(false));
+        let text = src.to_string();
+        for needle in [
+            "RP-008180-DS-9",
+            "17 Dec 2026",
+            "4.1-4.2",
+            "RP-008099-DD-1",
+            "6 Oct 2025",
+            "modules/raspberry_pi.cclib",
+            "RASPBERRY-PI-CM5",
+            "RaspberryPi_CM5",
+            "library.search",
+            "sch.place.part",
+            "pcb.component.place",
+            "unverified",
+            "1.7 mm",
+            "3.05 mm radius",
+            "native all-copper",
+            "own keepout does not apply",
+            "internal plane pours ignore keepouts",
+            "each internal plane layer",
+            "pour cutout",
+            "pcb.place.region",
+            "pcb.pour.repour",
+            "pcb.drc keep_out",
+            "keep unverified",
+            "ambiguous directions stay passive",
+            "remaining_fit_checks",
+            "confirm the exact CM5 or CM5Lite variant",
+            "10164227-1001A1RLF",
+            "4.94",
+            "10164227-1004A1RLF",
+            "7.44",
+            "2.5 mm",
+            "10 mm antenna clearance",
+            "no metal beneath the antenna",
+            "CM5Lite",
+            "no hand-drawn pins",
+        ] {
+            assert!(text.contains(needle), "CM5 source metadata lacks {needle}");
+        }
+        assert!(check(&p).is_empty(), "{:?}", check(&p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cm5_registered_pins_map_bijectively_to_pads_and_survive_cclib_save_open() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-stdlib-cm5-pins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = generated_cm5(&dir);
+        cm5_pins_bijective(&p);
+        let saved = dir.join("cm5-roundtrip.cclib");
+        cclib::save(&saved, std::slice::from_ref(&p)).unwrap();
+        let back = cclib::load(&saved).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0], p);
+        cm5_pins_bijective(&back[0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

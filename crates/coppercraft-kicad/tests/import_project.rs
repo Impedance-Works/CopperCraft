@@ -71,7 +71,7 @@ fn the_corpus_plots_as_kicad_plots_it() {
         r.warnings.iter().for_each(|w| println!("  warning: {w}"));
         r.info.iter().for_each(|w| println!("  info: {w}"));
         let cut_text = r.warnings.iter().any(|w| w.contains("text on Edge.Cuts is left out"));
-        for Apart { what, n, some, at } in plotted_apart(&cli, b, None, &dir) {
+        for Apart { what, n, some, at, .. } in plotted_apart(&cli, b, None, &dir) {
             let area = |kicad: bool| at.iter().filter(|a| a.1 == kicad).count() as f64 * (PIXEL as f64 / 1e6).powi(2);
             println!("  {what}: {n}, only KiCad {:.3} mm2, only ours {:.3} mm2 {some}", area(true), area(false));
             if n > 0 && !(cut_text && what == "Profile Both") {

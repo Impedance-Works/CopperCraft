@@ -1,11 +1,12 @@
 //! The two halves of a differential pair dragged as one, their gap and widths kept.
 
-use coppercraft_model::geom::{Point, segment_distance};
+use coppercraft_model::geom::{Point, distance_to_segment, pt, segment_distance};
 use coppercraft_model::pairs::{Pair, diff_pairs};
 use coppercraft_model::pcb;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use super::super::drag::TOUCH;
 use super::corner::chords;
 use super::joint::{Whole, joint};
 use super::{Line, Plan, Port, Side, Slide};
@@ -63,11 +64,20 @@ fn most(gap: i64) -> f64 {
 }
 
 /// The track that runs beside track `i` as the other half of its pair.
-pub(in crate::commands) fn partner(b: &pcb::Board, pairs: &Pairs, i: usize) -> Option<Half> {
+pub(in crate::commands) fn partner(b: &pcb::Board, pairs: &Pairs, lands: &[Port], i: usize) -> Option<Half> {
     let (name, [_, other], rule) = pair_of(b, pairs, i)?;
     let pcb::Kind::Track { a, b: e, .. } = b.items[i].kind else { return None };
     let (j, gap, _) = beside(b, i, &[(a, e)], other).min_by(|x, y| x.1.total_cmp(&y.1))?;
-    (gap <= most(rule)).then(|| Half { id: b.items[j].id.0, name })
+    if gap > most(rule) {
+        return None;
+    }
+    // Two crests that face opposite ways are not the two halves of one coupled bump.
+    if let (CrestCheck::Ok(own), CrestCheck::Ok(theirs)) = (crest_top(b, lands, i), crest_top(b, lands, j))
+        && !same_way(own.leg, theirs.leg)
+    {
+        return None;
+    }
+    Some(Half { id: b.items[j].id.0, name })
 }
 
 /// What moves as one when the `picks` (one or two items) are parts of a pair with length matching
@@ -89,6 +99,258 @@ pub(in crate::commands) fn bumpy(b: &pcb::Board, pairs: &Pairs, lands: &[Port], 
         _ if has(&beyond) => Some((name, Err("a via, pad or branch lies between the two picked tracks, and a pair moves only up to there: drag one of them at a time".into()))),
         _ => None,
     }
+}
+
+/// The two crests of a coupled U-shaped bump on a pair, moved together so both heights keep to the
+/// requested displacement and their feet stay where they are.
+pub(in crate::commands) struct Crests {
+    pub(in crate::commands) items: [u64; 2],
+}
+
+struct Crest {
+    item: usize,
+    ends: [Point; 2],
+    /// Both legs' directions from the crest to their feet, added up so the sign does not depend on
+    /// which end comes first.
+    leg: Point,
+}
+
+enum CrestCheck {
+    Not,
+    Ok(Crest),
+    Unsafe(String),
+}
+
+fn close(p: Point, q: Point) -> bool {
+    (p.x - q.x).abs() <= TOUCH && (p.y - q.y).abs() <= TOUCH
+}
+
+fn inside(q: Point, a: Point, b: Point) -> bool {
+    distance_to_segment(q, a, b) < 1.0 && !close(q, a) && !close(q, b)
+}
+
+fn nearest(q: Point, a: Point, b: Point) -> Point {
+    let d = b - a;
+    let len2 = d.dot(d) as f64;
+    if len2 == 0.0 {
+        return a;
+    }
+    let t = ((q - a).dot(d) as f64 / len2).clamp(0.0, 1.0);
+    a + pt((d.x as f64 * t).round() as i64, (d.y as f64 * t).round() as i64)
+}
+
+/// The crest of a U-shaped length matching bump at `i`: its two straight legs, joined to the rest of
+/// the net at fixed feet, and no branch, pad or via on the crest or either leg.
+fn crest_top(b: &pcb::Board, lands: &[Port], i: usize) -> CrestCheck {
+    let pcb::Kind::Track { layer, a, b: e, .. } = b.items[i].kind else { return CrestCheck::Not };
+    if !layer.is_copper() || a == e {
+        return CrestCheck::Not;
+    }
+    let Some(net) = b.items[i].net else { return CrestCheck::Not };
+    let ends = [a, e];
+    let touching = |q: Point| -> Vec<usize> {
+        b.items.iter().enumerate().filter_map(|(j, item)| {
+            if j == i || item.net != Some(net) {
+                return None;
+            }
+            match &item.kind {
+                pcb::Kind::Track { layer: l, a: p, b: r, .. } if *l == layer && (close(*p, q) || close(*r, q)) => Some(j),
+                pcb::Kind::Arc { layer: l, arc, .. } if *l == layer && (close(arc.start_point(), q) || close(arc.end_point(), q)) => Some(j),
+                _ => None,
+            }
+        }).collect()
+    };
+    let hits = ends.map(touching);
+    if hits.iter().any(|h| h.is_empty()) {
+        return CrestCheck::Not;
+    }
+    if hits.iter().any(|h| h.len() != 1) {
+        return CrestCheck::Unsafe("a branch or junction sits at the end of a length matching bump: move it first, or pass pair: false to drag one half alone".into());
+    }
+    let mut legs = [0usize; 2];
+    let mut feet = [Point::ZERO; 2];
+    for (k, j) in hits.iter().map(|h| h[0]).enumerate() {
+        match &b.items[j].kind {
+            pcb::Kind::Track { a: p, b: r, .. } => {
+                let q = ends[k];
+                let far = if close(*p, q) { *r } else { *p };
+                if close(far, q) {
+                    return CrestCheck::Not;
+                }
+                legs[k] = j;
+                feet[k] = far;
+            }
+            _ => return CrestCheck::Not,
+        }
+    }
+    let dir = e - a;
+    let dl = dir.length();
+    let [l0, l1] = [feet[0] - a, feet[1] - e];
+    let (n0, n1) = (l0.length(), l1.length());
+    if n0 <= (4 * TOUCH) as f64 || n1 <= (4 * TOUCH) as f64 {
+        return CrestCheck::Not;
+    }
+    if (l0.cross(l1) as f64).abs() > 0.05 * n0 * n1 || l0.dot(l1) <= 0 {
+        return CrestCheck::Not;
+    }
+    if (l0.cross(dir) as f64).abs() < 0.5 * n0 * dl || (l1.cross(dir) as f64).abs() < 0.5 * n1 * dl || l0.cross(dir).signum() != l1.cross(dir).signum() {
+        return CrestCheck::Not;
+    }
+    let segments = [(a, e), (a, feet[0]), (e, feet[1])];
+    for (j, item) in b.items.iter().enumerate() {
+        if j == i || legs.contains(&j) || item.net != Some(net) {
+            continue;
+        }
+        let points: Vec<Point> = match &item.kind {
+            pcb::Kind::Track { layer: l, a: p, b: r, .. } if *l == layer => vec![*p, *r],
+            pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => vec![arc.start_point(), arc.end_point()],
+            _ => continue,
+        };
+        if points.iter().any(|&q| segments.iter().any(|&(p, r)| inside(q, p, r))) {
+            return CrestCheck::Unsafe("a branch or other copper touches the middle of a length matching bump: move it first, or pass pair: false to drag one half alone".into());
+        }
+    }
+    for land in lands {
+        if land.holds(layer, Some(net), nearest(land.at, a, e)) {
+            return CrestCheck::Unsafe("a pad or via sits on the crest of a length matching bump: move it first, or pass pair: false to drag one half alone".into());
+        }
+        for (&end, &foot) in [a, e].iter().zip(&feet) {
+            let q = nearest(land.at, end, foot);
+            if !close(q, foot) && land.holds(layer, Some(net), q) {
+                return CrestCheck::Unsafe("a pad or via sits on a leg of a length matching bump: move it first, or pass pair: false to drag one half alone".into());
+            }
+        }
+    }
+    for (&foot, &leg) in feet.iter().zip(&legs) {
+        let joined = b.items.iter().enumerate().any(|(j, item)| {
+            if j == i || j == leg || item.net != Some(net) {
+                return false;
+            }
+            match &item.kind {
+                pcb::Kind::Track { layer: l, a: p, b: r, .. } if *l == layer => close(*p, foot) || close(*r, foot) || distance_to_segment(foot, *p, *r) < 1.0,
+                pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => close(arc.start_point(), foot) || close(arc.end_point(), foot),
+                _ => false,
+            }
+        });
+        if !joined && !lands.iter().any(|l| l.holds(layer, Some(net), foot)) {
+            return CrestCheck::Unsafe("the foot of a length matching bump is not joined to the rest of its net: drag the track it belongs to first, or pass pair: false".into());
+        }
+    }
+    CrestCheck::Ok(Crest { item: i, ends, leg: l0 + l1 })
+}
+
+fn same_way(a: Point, b: Point) -> bool {
+    let (na, nb) = (a.length(), b.length());
+    na > 0.0 && nb > 0.0 && a.dot(b) > 0 && (a.cross(b) as f64).abs() <= 0.05 * na * nb
+}
+
+/// The crests of `other_net` on `layer` that run beside `crest` and line up with it, or why one of
+/// them cannot move with it. `most` is the farthest apart two halves of the pair may be.
+fn matching_crests(b: &pcb::Board, lands: &[Port], crest: &Crest, other_net: pcb::NetId, layer: pcb::Layer, most: f64) -> Result<Vec<Crest>, String> {
+    let [a, e] = crest.ends;
+    let dir = e - a;
+    let len = dir.length();
+    let line = [(a, e)];
+    let near: HashMap<usize, f64> = beside(b, crest.item, &line, other_net).map(|(j, gap, _)| (j, gap)).collect();
+    let mut out = vec![];
+    for (j, item) in b.items.iter().enumerate() {
+        if j == crest.item || item.net != Some(other_net) {
+            continue;
+        }
+        let Some(&gap) = near.get(&j) else { continue };
+        if gap > most {
+            continue;
+        }
+        let pcb::Kind::Track { layer: l, a: p, b: q, .. } = &item.kind else { continue };
+        if *l != layer {
+            continue;
+        }
+        let way = *q - *p;
+        let wlen = way.length();
+        if wlen <= (4 * TOUCH) as f64 || (way.cross(dir) as f64).abs() > 0.02 * wlen * len {
+            continue;
+        }
+        let along = |v: Point| (v - a).dot(dir) as f64 / len;
+        let (mut lo, mut hi) = (along(*p), along(*q));
+        if lo > hi {
+            std::mem::swap(&mut lo, &mut hi);
+        }
+        let overlap = hi.min(len) - lo.max(0.0);
+        if overlap + ((2 * TOUCH) as f64) < wlen.min(len) {
+            continue;
+        }
+        match crest_top(b, lands, j) {
+            CrestCheck::Ok(c) => {
+                if same_way(crest.leg, c.leg) {
+                    out.push(c);
+                }
+            }
+            CrestCheck::Unsafe(why) => return Err(format!("the matching bump crest cannot move with this one: {why}")),
+            CrestCheck::Not => {}
+        }
+    }
+    Ok(out)
+}
+
+/// When the picked track (or both crests of a pair) is the crest of a coupled U-shaped length matching
+/// bump, both crests and the pair's name; or why they cannot safely move together. None when no pick
+/// is a linked crest, so ordinary drags are unchanged.
+pub(in crate::commands) fn crests(b: &pcb::Board, pairs: &Pairs, lands: &[Port], picks: &[usize]) -> Option<(String, Result<Crests, String>)> {
+    let mut order = picks.to_vec();
+    order.sort_unstable_by_key(|&i| b.items[i].id);
+    order.dedup();
+    if order.is_empty() || order.len() > 2 {
+        return None;
+    }
+    let mut linked: Option<(String, [usize; 2])> = None;
+    for &i in &order {
+        let Some((name, nets, rule)) = pair_of(b, pairs, i) else { continue };
+        let pcb::Kind::Track { layer, .. } = b.items[i].kind else { continue };
+        let crest = match crest_top(b, lands, i) {
+            CrestCheck::Not => continue,
+            CrestCheck::Unsafe(why) => return Some((name, Err(why))),
+            CrestCheck::Ok(c) => c,
+        };
+        let found = match matching_crests(b, lands, &crest, nets[1], layer, most(rule)) {
+            Ok(found) => found,
+            Err(why) => return Some((name, Err(why))),
+        };
+        match found.as_slice() {
+            [] => continue,
+            [other] => {
+                let back = match matching_crests(b, lands, other, nets[0], layer, most(rule)) {
+                    Ok(back) => back,
+                    Err(why) => return Some((name, Err(why))),
+                };
+                if back.len() != 1 || back[0].item != i {
+                    let (p, n) = (b.net_name(nets[0]).unwrap_or("?"), b.net_name(nets[1]).unwrap_or("?"));
+                    return Some((name, Err(format!("the crests of {p} and {n} do not line up one to one, so they cannot safely move together: drag one half at a time, or pass pair: false"))));
+                }
+                if let Some((was, items)) = &linked
+                    && (was != &name || !items.contains(&i) || !items.contains(&other.item))
+                {
+                    return Some((name, Err("the picked crests are not one coupled pair: drag one crest at a time, or pass pair: false".into())));
+                }
+                let mut items = [i, other.item];
+                items.sort_unstable_by_key(|&j| b.items[j].id);
+                linked = Some((name, items));
+            }
+            _ => {
+                let why = format!("more than one crest on the other half of pair {name} lines up with this one: drag one half at a time, or pass pair: false");
+                return Some((name, Err(why)));
+            }
+        }
+    }
+    if order.len() == 2 {
+        if let Some((name, items)) = linked {
+            if order.iter().all(|i| items.contains(i)) {
+                return Some((name, Ok(Crests { items: items.map(|j| b.items[j].id.0) })));
+            }
+            return Some((name, Err("a crest and another track of the pair were picked together: drag the crest alone, or pass pair: false".into())));
+        }
+        return None;
+    }
+    linked.map(|(name, items)| (name, Ok(Crests { items: items.map(|j| b.items[j].id.0) })))
 }
 
 /// The tracks of `net` that run beside the `legs` (tracks along one line, as wide as track `i` and

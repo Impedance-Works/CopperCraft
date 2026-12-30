@@ -1,6 +1,6 @@
 //! A KiCad board as one of ours.
 
-use super::footprint::cutout;
+use super::footprint::{Cuts, cutout};
 use super::graphic::{Frame, edges};
 use super::layers::{self, names};
 use super::nets::Nets;
@@ -57,6 +57,7 @@ pub(super) struct Cx<'a> {
     pub items: Vec<Item>,
     pub pours: Pours,
     pub keepouts: Vec<KeepOutKinds>,
+    pub keepout_rules: crate::dru::KeepoutRules,
     pub unused: Vec<Unused>,
     origins: Origins,
 }
@@ -115,7 +116,7 @@ const LEFT_OUT: [(&str, &str); 4] = [
 /// board's own edges, and the parts not fitted.
 struct Read {
     parts: Vec<coppercraft_model::pcb::Component>,
-    part_edges: Vec<(usize, Vec<Edge>)>,
+    part_edges: Vec<(usize, Cuts)>,
     edges: Vec<Edge>,
     not_fitted: Vec<String>,
     /// By designator: each variant name of its footprint and the dnp it gives.
@@ -208,7 +209,8 @@ impl Cx<'_> {
                     let made = self.dimension(n);
                     self.items.extend(made);
                 }
-                "generated" => self.notes.note("a tuning pattern is plain tracks here", ""),
+                // Read once the board has all its tracks.
+                "generated" => {}
                 "embedded_files" if matches!(n, Node::List(v) if v.len() > 1) => self.notes.note("files embedded in the board are left out", ""),
                 _ => match LEFT_OUT.iter().find(|(h, _)| *h == head) {
                     Some((_, text)) => self.notes.fab(text, ""),
@@ -287,16 +289,21 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
         tented: routing::tented(root), closure: routing::closure(root), edge_clearance: mm(default_edge), locked: 0,
-        items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], origins: Origins::new(src.file),
+        items: vec![], pours: Pours::default(), keepouts: vec![], keepout_rules: crate::dru::keepout_rules(src.rules), unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
     if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
         cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
     }
-    let shape = outline::shape(std::mem::take(&mut read.edges), std::mem::take(&mut read.part_edges));
+    let part_edges = std::mem::take(&mut read.part_edges);
+    let shape = outline::shape(
+        std::mem::take(&mut read.edges),
+        part_edges.iter().map(|(part, shapes)| (*part, shapes.iter().flat_map(|(_, edges)| edges.iter().cloned()).collect())).collect(),
+    );
     for (part, edges) in shape.inner {
         let id = cx.project.new_id();
-        let item = cutout(&read.parts[part], &edges, id);
+        let shapes = part_edges.iter().find_map(|(p, shapes)| (*p == part).then_some(&shapes[..])).unwrap_or(&[]);
+        let item = cutout(&read.parts[part], &edges, id, shapes);
         read.parts[part].footprint.items.push(item);
     }
     if shape.outline.is_empty() {
@@ -309,6 +316,11 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         cx.notes.note(&format!("{} more outlines are beside the biggest one or in an opening of it, as on a panel", shape.apart), "");
     }
     let (rules, classes, pad_classes) = cx.rules(root, src.settings, src.rules)?;
+    let mut unused_rules: Vec<String> = cx.keepout_rules.rules.values().filter(|r| !cx.keepout_rules.used.contains(&r.index)).map(|r| format!("a custom keepout rule for area {} is not checked here: no CopperCraft keepout of the board has that area and shape", r.area)).collect();
+    unused_rules.sort();
+    for why in unused_rules {
+        cx.notes.note(&why, "");
+    }
     for (name, other) in std::mem::take(&mut cx.nets.renamed) {
         cx.notes.note("a net's name differs from another's only in capitals, which are one net here, so it is renamed", &format!("{name} to {other}"));
     }
@@ -326,6 +338,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
     };
     board.unions = cx.unions(root, &made(&board));
+    board.tunings = cx.tunings(root, &board);
     // KiCad removes islands only where some of the zone's copper on that layer joins its net.
     for id in coppercraft_pour::unjoined(&board) {
         let Some(at) = board.items.iter().position(|i| i.id == id) else { continue };

@@ -190,6 +190,7 @@ mod tests {
     /// Other spellings a command still takes, left out of its list so that agents see one name.
     const SPELLINGS: &[(&str, &str)] = &[
         ("project.open", "restore_old"),
+        ("pcb.tuning.set", "spacing"),
         ("sch.component.replace", "designator"),
         ("sch.sheet.template.apply", "sheet_colour"),
         ("sch.sheet.template.apply", "show_reference_zones"),

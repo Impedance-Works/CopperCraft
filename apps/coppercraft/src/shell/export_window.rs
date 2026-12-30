@@ -160,7 +160,7 @@ fn kicad_file(name: &str, i: usize) -> (String, String, &'static str, bool) {
     if base.ends_with(".kicad_wks") {
         return (format!("#{i}"), bottom(name).to_string(), "Drawing sheet", false);
     }
-    if base == "fp-lib-table" || base == "sym-lib-table" {
+    if matches!(base.as_str(), "fp-lib-table" | "sym-lib-table" | "design-block-lib-table") {
         return ("library lists".to_string(), bottom(name).to_string(), "Library lists", true);
     }
     (format!("#{i}"), name.to_string(), "", false)
@@ -573,10 +573,15 @@ fn notes(ui: &mut egui::Ui, l: &Listing, show_all: &mut bool) {
 }
 
 fn folder_line(ui: &mut egui::Ui, folder: &Path, change: bool) -> bool {
+    folder_row(ui, "Folder", folder, change)
+}
+
+/// A row that says `label` and shows `folder` in a box, with a button to choose another.
+pub(super) fn folder_row(ui: &mut egui::Ui, label: &str, folder: &Path, change: bool) -> bool {
     let mut changed = false;
     ui.add_space(4.0);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.label("Folder");
+        ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             changed = change && button(ui, "Change...").clicked();
             let (at, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
@@ -720,6 +725,16 @@ mod tests {
     }
 
     #[test]
+    fn design_block_library_table_is_a_library_list() {
+        let one = rows(&KINDS[0], &files(&["design-block-lib-table"]));
+        assert_eq!(one.len(), 1);
+        assert_eq!((one[0].name.as_str(), one[0].what, one[0].count), ("design-block-lib-table", "Library lists", 1));
+        let all = rows(&KINDS[0], &files(&["fp-lib-table", "sym-lib-table", "design-block-lib-table"]));
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].what, all[0].count, all[0].name.as_str()), ("Library lists", 3, "fp-lib-table and 2 more"));
+    }
+
+    #[test]
     fn each_new_kind_names_its_file() {
         for (id, name, what) in [
             ("drill", "p-PTH.drl", "Drill holes"),
@@ -821,6 +836,31 @@ mod tests {
         let mut looking = ExportWindow::open(&KINDS[0], "p".to_string(), None, serde_json::json!({}));
         let texts = warm(&ctx, &mut looking);
         assert!(texts.iter().any(|t| t == "Choose a folder for the files.") && texts.iter().any(|t| t == "Change..."));
+    }
+
+    #[test]
+    fn ready_says_where_it_writes_and_whether_it_overwrites() {
+        let ctx = egui::Context::default();
+        let destination = PathBuf::from("/tmp/coppercraft-export-destination");
+        let mut copy_listing = sample();
+        copy_listing.dir = destination.clone();
+        let mut copy = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(copy_listing), show_all: false };
+        let texts = warm(&ctx, &mut copy);
+        assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("export-destination")), "the destination folder is shown: {texts:?}");
+        assert!(texts.iter().any(|t| t == "Export"), "copy keeps the Export button: {texts:?}");
+        assert!(!texts.iter().any(|t| t == "Overwrite and Export"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("overwritten")), "{texts:?}");
+        let mut list = sample();
+        list.dir = destination.clone();
+        list.files[0].replaces = true;
+        let mut replace = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(destination.clone()), params: serde_json::json!({}), run: 0, state: State::Ready(list), show_all: false };
+        let texts = warm(&ctx, &mut replace);
+        assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("export-destination")), "the destination folder is shown: {texts:?}");
+        assert!(texts.iter().any(|t| t == "1 file in this folder is overwritten."), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("Overwrites file")), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Overwrite and Export"), "{texts:?}");
     }
 
     #[test]

@@ -387,7 +387,7 @@ impl Shell {
         let Some(then) = self.jobs.running.as_mut().map(|r| (r.poll)()) else { return true };
         let Some(then) = then else { return false };
         self.jobs.running = None;
-        (self.drag_view, self.poly.held) = (None, None);
+        (self.drag_view, self.poly.held, self.tune.held, self.opts.drag_feedback) = (None, None, None, None);
         then(self);
         true
     }
@@ -412,7 +412,7 @@ impl Shell {
     /// Drop the running task without saying anything in Messages.
     pub(super) fn job_drop(&mut self) {
         if self.jobs.running.take().is_some() {
-            (self.drag_view, self.poly.held) = (None, None);
+            (self.drag_view, self.poly.held, self.tune.held, self.opts.drag_feedback) = (None, None, None, None);
         }
     }
 

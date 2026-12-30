@@ -4,12 +4,13 @@
 use super::board::Cx;
 use super::nets::unescaped;
 use super::notes::Notes;
+use super::own::Made as Own;
 use super::pattern::Pattern;
 use super::stack::setup;
 use crate::import::child_text;
 use crate::sexpr::{Doc, Node};
 use coppercraft_model::copper::name;
-use coppercraft_model::pcb::{Layer, NetClass, PadClass, Rule, RuleKind};
+use coppercraft_model::pcb::{Layer, Net, NetClass, PadClass, Rule, RuleKind};
 use coppercraft_model::rules::{Expr, Func, RuleSet};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -355,9 +356,9 @@ fn put(r: Made, stands: Stands, told: &mut Vec<Made>, most: usize) -> bool {
     told.len() <= most
 }
 
-/// The rules of the board: the custom ones in front, each settled with those it stands above. Then
-/// the names of the custom ones left out because all would be too many.
-fn settled(custom: Vec<Vec<(Rule, Stands)>>, rules: Vec<Rule>) -> (Vec<Rule>, Vec<String>) {
+/// The rules of the board: the custom ones in front, each settled with those it stands above and with
+/// the place of the custom rule it is of. Then the names of the custom ones left out because all would be too many.
+fn settled(custom: Vec<Vec<(Rule, Stands)>>, rules: Vec<Rule>) -> (Vec<(Rule, Option<usize>)>, Vec<String>) {
     let mut told: Vec<Made> = rules.into_iter().enumerate().map(|(i, r)| Made { roots: vec![i], ..Made::new(r, None, 0) }).collect();
     let (most, mut group, mut left) = (told.len() + MOST, 0, vec![]);
     for (of, made) in custom.into_iter().enumerate().rev() {
@@ -372,7 +373,7 @@ fn settled(custom: Vec<Vec<(Rule, Stands)>>, rules: Vec<Rule>) -> (Vec<Rule>, Ve
             left.push(called);
         }
     }
-    (told.into_iter().map(|o| o.rule).collect(), left)
+    (told.into_iter().map(|o| (o.rule, o.of)).collect(), left)
 }
 
 /// The rules one custom rule makes, or why it makes none: one read in part would not be the
@@ -456,7 +457,7 @@ fn custom(n: &Node, copper: &[(String, String)]) -> Result<Vec<(Rule, Stands)>, 
 }
 
 /// The checks a project turns off, by KiCad's name, with the kinds of rule that make them here.
-const CHECKS: [(&str, &[RuleKind]); 13] = [
+pub(crate) const CHECKS: [(&str, &[RuleKind]); 13] = [
     ("clearance", &[RuleKind::Clearance]),
     ("shorting_items", &[RuleKind::ShortCircuit]),
     ("unconnected_items", &[RuleKind::UnRoutedNet]),
@@ -473,14 +474,14 @@ const CHECKS: [(&str, &[RuleKind]); 13] = [
 ];
 
 /// Turns off the check of the rules whose finding KiCad ignores. They still guide routing and pours.
-fn ignored(rules: &mut Vec<Rule>, severities: &Value) {
+fn ignored(rules: &mut Vec<(Rule, Option<usize>)>, severities: &Value) {
     let off = |check: &str| severities[check].as_str() == Some("ignore");
     for (_, kinds) in CHECKS.iter().filter(|(check, _)| off(check)) {
         for kind in *kinds {
-            if !rules.iter().any(|r| r.kind() == *kind) {
-                rules.push(Rule::new(kind.clone(), &kind.to_string(), 1));
+            if !rules.iter().any(|(r, _)| r.kind() == *kind) {
+                rules.push((Rule::new(kind.clone(), &kind.to_string(), 1), None));
             }
-            rules.iter_mut().filter(|r| r.kind() == *kind).for_each(|r| r.set("DRCCHECK", "FALSE"));
+            rules.iter_mut().filter(|(r, _)| r.kind() == *kind).for_each(|(r, _)| r.set("DRCCHECK", "FALSE"));
         }
     }
 }
@@ -488,9 +489,33 @@ fn ignored(rules: &mut Vec<Rule>, severities: &Value) {
 /// The board's rules with its net classes and pad classes.
 type Told = (Vec<Rule>, Vec<NetClass>, Vec<PadClass>);
 
-impl Cx<'_> {
+/// What of a board the rules are made with, besides the project's settings and its custom rules.
+pub(crate) struct Ground<'a> {
+    /// The board file's name.
+    pub file: &'a str,
+    pub nets: &'a [Net],
+    /// The copper layers, top to bottom, by KiCad's names and by ours.
+    pub copper: Vec<(String, String)>,
+    /// `pad_to_mask_clearance`, `solder_mask_min_width` and `pad_to_paste_clearance` of the board's setup.
+    pub setup: [f64; 3],
+    /// Whether some vias do not go through the whole board.
+    pub blind: bool,
+}
+
+/// A custom rule: its place in the file, and the rules it is here.
+type Read = (usize, Vec<(Rule, Stands)>);
+
+/// The rules, each with the place of the custom rule in its file that it is of, and the net classes.
+pub(crate) type Said = (Vec<(Rule, Option<usize>)>, Vec<NetClass>);
+
+/// The rules and net classes these settings and custom rules are for a board, but for what its pads say.
+pub(crate) fn said(on: &Ground, settings: &Value, custom: Option<&str>) -> Result<Said, String> {
+    on.rules(settings, custom, Own::default(), &mut Notes::default())
+}
+
+impl Ground<'_> {
     /// The project's net classes with the nets of this board in each.
-    fn classes(&mut self, settings: &Value) -> Vec<Class> {
+    fn classes(&self, settings: &Value, notes: &mut Notes) -> Vec<Class> {
         let net_settings = &settings["net_settings"];
         let mut out: Vec<Class> = net_settings["classes"].as_array().into_iter().flatten().map(|c| Class {
             name: c["name"].as_str().unwrap_or("Default").into(),
@@ -506,16 +531,16 @@ impl Cx<'_> {
         for p in net_settings["netclass_patterns"].as_array().into_iter().flatten() {
             let (Some(text), Some(class)) = (p["pattern"].as_str(), p["netclass"].as_str()) else { continue };
             let pattern = Pattern::new(&unescaped(text));
-            if pattern.unknown() && !self.nets.list.iter().any(|n| n.name == unescaped(text)) {
-                self.notes.note("a net class is given by a regular expression of a kind that is not read; add its nets under Design > Classes", &format!("{class}: {text}"));
+            if pattern.unknown() && !self.nets.iter().any(|n| n.name == unescaped(text)) {
+                notes.note("a net class is given by a regular expression of a kind that is not read; add its nets under Design > Classes", &format!("{class}: {text}"));
             }
-            add(class, self.nets.list.iter().filter(|n| pattern.fits(&n.name)).map(|n| n.name.clone()).collect(), &mut self.notes);
+            add(class, self.nets.iter().filter(|n| pattern.fits(&n.name)).map(|n| n.name.clone()).collect(), notes);
         }
         // One class to a net in KiCad 9, a list of them in KiCad 10.
         for (net, of) in net_settings["netclass_assignments"].as_object().into_iter().flatten() {
             let net = unescaped(net);
             for class in of.as_array().map_or(vec![of], |of| of.iter().collect()).into_iter().filter_map(Value::as_str) {
-                add(class, self.nets.list.iter().filter(|n| n.name == net).map(|n| n.name.clone()).collect(), &mut self.notes);
+                add(class, self.nets.iter().filter(|n| n.name == net).map(|n| n.name.clone()).collect(), notes);
             }
         }
         for c in &mut out {
@@ -525,17 +550,14 @@ impl Cx<'_> {
         out
     }
 
-    /// The board's rules, net classes and pad classes.
-    pub fn rules(&mut self, root: &Node, settings: &Value, rules: Option<&str>) -> Result<Told, String> {
+    fn rules(&self, settings: &Value, rules: Option<&str>, own: Own, notes: &mut Notes) -> Result<Said, String> {
         let design = &settings["board"]["design_settings"]["rules"];
         let least = |key: &str| design[key].as_f64().filter(|v| *v > 0.0);
-        let classes = self.classes(settings);
+        let classes = self.classes(settings, notes);
         let default = classes.iter().find(|c| c.name == "Default");
-        // A pad's own clearance goes before every rule in KiCad, custom ones too.
-        let own = self.own_rules(least("min_clearance").unwrap_or(0.0));
-        let custom = self.custom_rules(rules)?;
-        if custom.iter().flatten().any(|(_, stands)| *stands == Stands::Through) && root.find_all("via").any(|v| matches!(v.arg(0), Some("blind" | "buried" | "micro"))) {
-            self.notes.note("a custom rule for some layers is checked between blind or buried vias as between vias through the whole board", "");
+        let (roots, custom): (Vec<usize>, Vec<_>) = self.custom_rules(rules, notes)?.into_iter().unzip();
+        if custom.iter().flatten().any(|(_, stands)| *stands == Stands::Through) && self.blind {
+            notes.note("a custom rule for some layers is checked between blind or buried vias as between vias through the whole board", "");
         }
         let mut out = clearances(&classes, least("min_clearance").unwrap_or(0.0));
         // A pair's width is by layer in our rule, called as in `coppercraft_model::copper::rule_layers`.
@@ -572,31 +594,32 @@ impl Cx<'_> {
             rule(RuleKind::HoleToHoleClearance, "HoleToHoleClearance", whole, &[("GAP", given("min_hole_to_hole"))]),
             rule(RuleKind::SilkToSilkClearance, "SilkToSilkClearance", whole, &[("SILKTOSILKCLEARANCE", given("min_silk_clearance"))]),
             rule(RuleKind::BoardOutlineClearance, "BoardOutlineClearance", whole, &[("GAP", given("min_copper_edge_clearance"))]),
-            rule(RuleKind::SolderMaskExpansion, "SolderMaskExpansion", whole, &[("EXPANSION", Some(setup(root, "pad_to_mask_clearance").unwrap_or(0.0)))]),
-            rule(RuleKind::MinimumSolderMaskSliver, "MinimumSolderMaskSliver", whole, &[("MINSOLDERMASKWIDTH", Some(setup(root, "solder_mask_min_width").unwrap_or(0.0)))]),
+            rule(RuleKind::SolderMaskExpansion, "SolderMaskExpansion", whole, &[("EXPANSION", Some(self.setup[0]))]),
+            rule(RuleKind::MinimumSolderMaskSliver, "MinimumSolderMaskSliver", whole, &[("MINSOLDERMASKWIDTH", Some(self.setup[1]))]),
             // Courtyards may touch. Without a rule Altium's default would keep them 10 mil apart.
             rule(RuleKind::ComponentClearance, "ComponentClearance", whole, &[("GAP", Some(0.0))]),
-            rule(RuleKind::PasteMaskExpansion, "PasteMaskExpansion", whole, &[("EXPANSION", Some(setup(root, "pad_to_paste_clearance").unwrap_or(0.0)))]),
+            rule(RuleKind::PasteMaskExpansion, "PasteMaskExpansion", whole, &[("EXPANSION", Some(self.setup[2]))]),
         ].into_iter().flatten());
         if let Some(hole) = least("min_hole_clearance").filter(|h| classes.iter().any(|c| c.get("clearance").is_some_and(|gap| gap < *h))) {
-            self.notes.note("the clearance from copper to holes is not a rule here: copper is checked, and poured again, at the copper clearance from them", &format!("{hole} mm"));
+            notes.note("the clearance from copper to holes is not a rule here: copper is checked, and poured again, at the copper clearance from them", &format!("{hole} mm"));
         }
         if let Some(n) = settings["board"]["design_settings"]["drc_exclusions"].as_array().map(Vec::len).filter(|n| *n > 0) {
-            self.notes.note("findings excluded in KiCad are reported again here; waive those you accept (pcb.drc.waive)", &format!("{n} of them"));
+            notes.note("findings excluded in KiCad are reported again here; waive those you accept (pcb.drc.waive)", &format!("{n} of them"));
         }
         out.extend(own.joins);
         // KiCad always checks these.
         out.extend(RuleSet::starter().rules.into_iter().filter(|r| matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)));
         let (out, left) = settled(custom, out);
         for name in left {
-            self.notes.fab(&format!("a custom rule of {} is not checked here, because with it the custom rules become more than {MOST} rules; join rules that differ only in their nets under Board Setup > Custom Rules in KiCad", self.rules_file()), &name);
+            notes.fab(&format!("a custom rule of {} is not checked here, because with it the custom rules become more than {MOST} rules; join rules that differ only in their nets under Board Setup > Custom Rules in KiCad", self.rules_file()), &name);
         }
         // Our own export says some rules in the project's settings and in the rules file.
         let mut told = HashSet::new();
-        let mut out: Vec<Rule> = own.clearances.into_iter().chain(out).filter(|r| told.insert(format!("{:?} {:?} {:?}", r.kind(), r.queries(), r.values()))).collect();
+        // A pad's own clearance goes before every rule in KiCad, custom ones too.
+        let mut out: Vec<(Rule, Option<usize>)> = own.clearances.into_iter().map(|r| (r, None)).chain(out).filter(|(r, _)| told.insert(format!("{:?} {:?} {:?}", r.kind(), r.queries(), r.values()))).collect();
         // KiCad compares courtyards and no 3D bodies, and is content with fewer spokes than it makes.
         let spokes = design["min_resolved_spokes"].as_i64().unwrap_or(2);
-        for r in &mut out {
+        for (r, _) in &mut out {
             match r.kind() {
                 RuleKind::ComponentClearance => r.set("CHECKBODIES", "FALSE"),
                 RuleKind::PolygonConnect => r.set("MINIMUMENTRIES", spokes.to_string()),
@@ -605,7 +628,7 @@ impl Cx<'_> {
         }
         ignored(&mut out, &settings["board"]["design_settings"]["rule_severities"]);
         let mut places: HashMap<String, i64> = HashMap::new();
-        for r in &mut out {
+        for (r, _) in &mut out {
             let place = places.entry(r.kind().to_string()).or_default();
             *place += 1;
             r.set_priority(*place);
@@ -614,21 +637,23 @@ impl Cx<'_> {
             }
         }
         let classes = classes.into_iter().filter(|c| c.name != "Default").map(|c| NetClass { name: c.name, nets: c.nets }).collect();
-        Ok((out, classes, own.classes))
+        out.iter_mut().for_each(|(_, of)| *of = of.map(|i| roots[i]));
+        Ok((out, classes))
     }
 
     fn rules_file(&self) -> String {
         format!("{}.kicad_dru", self.file.trim_end_matches(".kicad_pcb"))
     }
 
-    /// The rules of the `.kicad_dru` file, the one that decides first in front: it is last there.
-    fn custom_rules(&mut self, text: Option<&str>) -> Result<Vec<Vec<(Rule, Stands)>>, String> {
+    /// The rules of the `.kicad_dru` file with their places there, the one that decides first in front:
+    /// it is last there.
+    fn custom_rules(&self, text: Option<&str>, notes: &mut Notes) -> Result<Vec<Read>, String> {
         let Some(text) = text else { return Ok(vec![]) };
         let file = self.rules_file();
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;
         let roots: Vec<Node> = doc.roots().map(|r| r.to_node()).collect();
         for odd in roots.iter().filter(|r| !matches!(r.head(), Some("version" | "rule"))) {
-            self.notes.fab(&format!("{file} has a word where a rule is expected, which is not read here; the rules beside it are used, so check it under Board Setup > Custom Rules in KiCad"), odd.head().unwrap_or("a bare word"));
+            notes.fab(&format!("{file} has a word where a rule is expected, which is not read here; the rules beside it are used, so check it under Board Setup > Custom Rules in KiCad"), odd.head().unwrap_or("a bare word"));
         }
         if let Some(v) = roots.iter().find(|r| r.head() == Some("version"))
             && v.arg(0).is_none_or(|s| s.parse::<i64>().is_err())
@@ -636,19 +661,36 @@ impl Cx<'_> {
             return Err(format!("{file} is damaged: its version is not a number; restore it from a backup, or correct it under Board Setup > Custom Rules in KiCad"));
         }
         if !roots.is_empty() && !roots.iter().any(|r| r.head() == Some("version")) {
-            self.notes.fab(&format!("{file} has no (version ...), so KiCad ignores its rules and they are not read here; open and save it in KiCad under Board Setup > Custom Rules"), "");
+            notes.fab(&format!("{file} has no (version ...), so KiCad ignores its rules and they are not read here; open and save it in KiCad under Board Setup > Custom Rules"), "");
             return Ok(vec![]);
         }
         let mut out = vec![];
-        let copper: Vec<(String, String)> = self.copper.iter().cloned().zip(self.shown.iter().cloned()).collect();
-        for r in roots.iter().filter(|r| r.head() == Some("rule")) {
-            match custom(r, &copper) {
-                Ok(rules) => out.push(rules),
-                Err(why) => self.notes.fab(&format!("a custom rule of {file} is not checked here, because {why}"), r.arg(0).unwrap_or("")),
+        for (i, r) in roots.iter().filter(|r| r.head() == Some("rule")).enumerate() {
+            // The custom rules CopperCraft writes for net-specific keepouts are read with their area.
+            if crate::dru::keepout_rule(r, i).is_some() {
+                continue;
+            }
+            match custom(r, &self.copper) {
+                Ok(rules) => out.push((i, rules)),
+                Err(why) => notes.fab(&format!("a custom rule of {file} is not checked here, because {why}"), r.arg(0).unwrap_or("")),
             }
         }
         out.reverse();
         Ok(out)
+    }
+}
+
+impl Cx<'_> {
+    /// The board's rules, net classes and pad classes.
+    pub fn rules(&mut self, root: &Node, settings: &Value, rules: Option<&str>) -> Result<Told, String> {
+        let least = settings["board"]["design_settings"]["rules"]["min_clearance"].as_f64().filter(|v| *v > 0.0);
+        let mut own = self.own_rules(least.unwrap_or(0.0));
+        let pads = std::mem::take(&mut own.classes);
+        let blind = root.find_all("via").any(|v| matches!(v.arg(0), Some("blind" | "buried" | "micro")));
+        let setup = ["pad_to_mask_clearance", "solder_mask_min_width", "pad_to_paste_clearance"].map(|k| setup(root, k).unwrap_or(0.0));
+        let on = Ground { file: self.file, nets: &self.nets.list, copper: self.copper.iter().cloned().zip(self.shown.iter().cloned()).collect(), setup, blind };
+        let (rules, classes) = on.rules(settings, rules, own, &mut self.notes)?;
+        Ok((rules.into_iter().map(|r| r.0).collect(), classes, pads))
     }
 }
 
@@ -718,10 +760,10 @@ mod tests {
 
     #[test]
     fn an_ignored_check_is_off_and_its_rule_stays() {
-        let mut rules = vec![rule(RuleKind::RoutingVias, "V", ("All", ""), &[("MINWIDTH", Some(0.4)), ("WIDTH", Some(0.6))]).unwrap(), rule(RuleKind::ComponentClearance, "C", ("All", "All"), &[("GAP", Some(0.0))]).unwrap()];
+        let mut rules = [rule(RuleKind::RoutingVias, "V", ("All", ""), &[("MINWIDTH", Some(0.4)), ("WIDTH", Some(0.6))]).unwrap(), rule(RuleKind::ComponentClearance, "C", ("All", "All"), &[("GAP", Some(0.0))]).unwrap()].map(|r| (r, None)).to_vec();
         ignored(&mut rules, &serde_json::json!({"via_diameter": "ignore", "drill_out_of_range": "ignore", "courtyards_overlap": "ignore", "silk_over_copper": "ignore", "clearance": "error"}));
-        assert!(rules[0].get("MINWIDTH").is_some() && rules[0].get("WIDTH").is_some());
-        let off: Vec<_> = rules.iter().filter(|r| r.get("DRCCHECK") == Some("FALSE")).map(|r| r.kind()).collect();
+        assert!(rules[0].0.get("MINWIDTH").is_some() && rules[0].0.get("WIDTH").is_some());
+        let off: Vec<_> = rules.iter().filter(|(r, _)| r.get("DRCCHECK") == Some("FALSE")).map(|(r, _)| r.kind()).collect();
         assert_eq!(off, [RuleKind::ComponentClearance, RuleKind::HoleSize, RuleKind::SilkToSolderMaskClearance]);
     }
 
@@ -732,7 +774,7 @@ mod tests {
         let mut below = clearances(&[class("Default", Some(0.2), &[]), class("Fine", Some(0.1), &["a"]), class("HV", Some(1.0), &["b"])], 0.0);
         below.extend(rule(RuleKind::Width, "W", ("InNetClass('HV')", ""), &[("MINLIMIT", Some(0.15)), ("PREFEREDWIDTH", Some(0.6))]));
         below.extend(rule(RuleKind::Width, "W", ("All", ""), &[("MINLIMIT", Some(0.15)), ("PREFEREDWIDTH", Some(0.2))]));
-        settled(read, below).0
+        settled(read, below).0.into_iter().map(|r| r.0).collect()
     }
 
     #[test]
@@ -796,6 +838,7 @@ mod tests {
             }).collect();
             let (told, left) = settled(custom.iter().map(|r| vec![(r.clone(), Stands::Filled)]).collect(), base.clone());
             assert!(left.is_empty());
+            let told: Vec<Rule> = told.into_iter().map(|r| r.0).collect();
             for t in &things {
                 let first = |rules: &[Rule]| size(rules.iter().find(|r| r.queries().0.matches(t)).unwrap());
                 let should = custom.iter().rev().filter(|r| r.queries().0.matches(t)).fold(first(&base), |below, r| filled(&size(r), &below));

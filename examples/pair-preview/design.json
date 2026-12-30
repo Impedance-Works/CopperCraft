@@ -1,0 +1,16 @@
+[
+  {"command": "project.new", "params": {"name": "Pair Preview"}},
+  {"command": "sch.sheet.add", "params": {"name": "Main"}},
+  {"command": "pcb.board.add", "params": {"name": "Pair Preview"}},
+  {"command": "pcb.outline.polygon", "params": {"board": 0, "points": [[0, 0], ["30mm", 0], ["30mm", "20mm"], [0, "20mm"]]}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["4mm", "9.75mm"], "size": ["1.0mm", "0.3mm"], "shape": "rect", "layer": 0, "name": "P1", "net": "D+"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["4mm", "10.25mm"], "size": ["1.0mm", "0.3mm"], "shape": "rect", "layer": 0, "name": "N1", "net": "D-"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["24mm", "9.75mm"], "size": ["1.0mm", "0.3mm"], "shape": "rect", "layer": 0, "name": "P2", "net": "D+"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["24mm", "10.25mm"], "size": ["1.0mm", "0.3mm"], "shape": "rect", "layer": 0, "name": "N2", "net": "D-"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["10mm", "13mm"], "size": ["0.6mm", "0.6mm"], "shape": "round", "layer": 0, "name": "G1", "net": "GND"}},
+  {"command": "pcb.place.pad", "params": {"board": 0, "at": ["20mm", "13mm"], "size": ["0.6mm", "0.6mm"], "shape": "round", "layer": 0, "name": "G2", "net": "GND"}},
+  {"command": "pcb.diff_pair.set", "params": {"board": 0, "name": "D", "positive": "D+", "negative": "D-"}},
+  {"command": "rules.set", "params": {"board": 0, "name": "Clearance", "values": {"GAP": "0.15mm", "GENERICCLEARANCE": "0.15mm"}}},
+  {"command": "rules.set", "params": {"board": 0, "name": "DiffPairsRouting", "values": {"MINLIMIT": "0.3mm", "MOSTFREQGAP": "0.3mm", "MAXLIMIT": "0.3mm", "TOPLAYER_MINWIDTH": "0.15mm", "TOPLAYER_PREFWIDTH": "0.2mm", "TOPLAYER_MAXWIDTH": "0.25mm"}}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "width": "0.2mm", "net": "GND", "points": [["10mm", "13mm"], ["10mm", "11mm"], ["10.7mm", "10.3mm"], ["19.3mm", "10.3mm"], ["20mm", "11mm"], ["20mm", "13mm"]]}}
+]

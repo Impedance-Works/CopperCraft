@@ -7,7 +7,7 @@ pub use crate::drills::Drill;
 pub use crate::SLACK;
 pub use crate::geom::{Geo as Shape, distance, distance_within};
 use coppercraft_model::copper::rule_layers;
-use coppercraft_rules::values::LayerWidths;
+use coppercraft_rules::values::{DiffPairsRouting, LayerWidths};
 pub use shapes::Info;
 
 /// One copper primitive on one copper layer.
@@ -234,6 +234,11 @@ impl World {
     /// The smallest and largest track width the Width rule allows an object.
     pub fn width_range(&self, a: &Info) -> (Option<Coord>, Option<Coord>) {
         width_limits(&self.rules, &self.rule_layers, a)
+    }
+
+    /// The widths a DiffPairsRouting rule gives copper layer position `l`, as DRC looks them up.
+    pub fn pair_widths<'d>(&self, d: &'d DiffPairsRouting, l: usize) -> Option<&'d LayerWidths> {
+        routing::on_layer(&d.layers, self.rule_layers.get(l)?.as_ref())
     }
 
     /// The smallest and largest via (diameter, hole) the RoutingVias rule allows an object.

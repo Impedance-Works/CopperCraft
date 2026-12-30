@@ -43,6 +43,9 @@ coppercraft-render = { path = "../coppercraft-render" }
 coppercraft-skips = { path = "../coppercraft-skips" }
 zip.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.30", default-features = false, features = ["time"] }
+
 [[test]]
 name = "engine"
 path = "tests/engine.rs"

@@ -46,7 +46,7 @@ fn out_dir(s: &Session, dir: Option<PathBuf>) -> PathBuf {
 fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercraft_outjob::Kind, preview: bool) -> Result<Value> {
     let mut job = OutJob::new(&project.name);
     job.containers.push(Container { name: name.into(), folder: String::new(), zip: false, outputs: vec![Output::new(name, kind)], extra: Default::default() });
-    let (report, list) = super::staged::export(&dir, &[], preview, |out| {
+    let (report, list, _) = super::staged::export(&dir, &[], preview, |out| {
         coppercraft_outjob::run_with(&job, project, board, out, None, &|_, _| None, &coppercraft_drc::open_nets).map_err(|e| e.to_string())
     })?;
     let files: Vec<PathBuf> = report.outputs.iter().flat_map(|o| o.files.iter().map(|f| dir.join(f))).collect();

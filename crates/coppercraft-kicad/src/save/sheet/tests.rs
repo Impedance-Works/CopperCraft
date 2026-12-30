@@ -22,11 +22,11 @@ fn checked(tag: &str, page: &Page, damage: impl Fn(&str) -> String) -> (Vec<Stri
     for i in &mut now.sheets[0].items {
         if let Kind::Component(c) = &mut i.kind && c.designator == "R1" { c.placement.at = c.placement.at + pt(0, mm(-25.4)) }
     }
-    let done = super::save(&was, &now, "p", &dir, None).unwrap();
+    let done = super::save(&was, &now, ("p", &dir), None, false).unwrap();
     let [(file, text)] = &done.texts[..] else { panic!("one file is changed") };
-    let given = Given { board: None, sheets: [(file.clone(), damage(text))].into() };
+    let given = Given { sheets: [(file.clone(), damage(text))].into(), ..Given::default() };
     let again = import_with(&pro, given).unwrap();
-    let mut r = Report { file: "p", out: vec![], nets: vec![] };
+    let mut r = Report::new("p");
     sheets(&was, &now, &again, &done, &mut r);
     std::fs::remove_dir_all(dir).unwrap();
     (r.out.iter().map(|u| format!("{}: {}", u.object, u.what)).collect(), r.nets)

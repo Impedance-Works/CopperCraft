@@ -4,6 +4,9 @@ use super::{Kind, Param, p};
 
 pub fn stated(id: &str) -> Option<&'static [Param]> {
     match id {
+        "project.save_kicad" => Some(const { &[
+            p("source", Kind::Text, false, "The KiCad project (.kicad_pro) the design came from; default the one it was imported from."),
+        ] }),
         "project.new" => Some(const { &[
             p("name", Kind::Text, true, "Project name."),
             p("font", Kind::Text, false, "\"stroke\" or a bundled TrueType family such as Inter or Roboto; default \"stroke\"."),

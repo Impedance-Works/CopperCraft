@@ -112,7 +112,7 @@ fn attach_models(side: &mut Side, c: &Compound) {
     for (i, m) in models.1.iter_mut().enumerate() {
         m.kind = "3D model".into();
         if let Some(packed) = c.stream(&format!("/Models/{i}")) {
-            contents(m, packed, zlib_decompress(packed));
+            contents(m, packed, zlib_decompress(packed).as_deref());
         }
     }
 }

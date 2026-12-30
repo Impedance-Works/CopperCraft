@@ -397,7 +397,7 @@ fn tracks_with_settings_of_their_own_are_named() {
             t.set_flags(t.flags() & !4);
         }
         if k == 5 {
-            t.patch(9, &7u32.to_le_bytes());
+            assert!(t.set_union_index(7));
         }
         doc.tracks_mut().push(t);
     }

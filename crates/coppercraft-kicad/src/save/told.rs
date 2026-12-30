@@ -53,6 +53,7 @@ pub fn grouped(all: &[Unwritten]) -> Vec<Group> {
 
 pub(super) const PARTLY: &str = "Only some of an object is in the KiCad file";
 pub(super) const PIECE: &str = "A piece of an object was deleted here, and KiCad still has the whole object";
+pub(super) const REPEATED: &str = "A change to an object that shares its id and shape with another is not written to the KiCad file: give the objects separate ids in KiCad, then import the project again and make the change, or export the design as new KiCad files";
 pub(super) const NO_NET: &str = "Copper drawn in a part has no net in KiCad";
 pub(super) const DAMAGED: &str = "The save changed something in the KiCad file that you did not change";
 pub(super) const SHAPE: &str = "The board shape is not the same in the KiCad file";
@@ -70,6 +71,19 @@ pub(super) const NET: &str = "A net has another name in the KiCad files";
 pub(super) const FITTED: &str = "Whether a part is fitted is not the same in the KiCad file";
 pub(super) const VARIANT: &str = "A changed variant is not written to the KiCad files";
 pub(super) const DESIGNATOR: &str = "A part has another designator or unit in the KiCad file";
+
+pub(super) const RULE: &str = "A design rule is not in the KiCad files as it is here";
+pub(super) const RULE_LEFT: &str = "The KiCad files have a design rule that is not here";
+pub(super) const RULE_LOST: &str = "What a design rule of another name said in KiCad is not in the new one";
+pub(super) const PAD_RULE: &str = "A rule made of what pads say was changed here, and the pads in KiCad still say the same";
+pub(super) const STALE_RULE: &str = "A custom rule names a copper layer that is another one or none in KiCad now";
+pub(super) const UNSAYABLE: &str = "KiCad's custom rules cannot hold the new name of a net class";
+pub(super) const CLASS: &str = "A net class is not in the KiCad files as it is here";
+pub(super) const CLASS_LEFT: &str = "The KiCad files have a net class that is not here";
+pub(super) const CLASS_LOST: &str = "What a net class of another name said in KiCad is not in the new one";
+pub(super) const STACK: &str = "The layer stack or finish is not the same in the KiCad file";
+pub(super) const NO_PLACE: &str = "A name or a limit has no place in KiCad's files";
+pub(super) const PLANE: &str = "A plane layer has no copper in KiCad until a zone is drawn on it";
 
 /// The kind of a setting that is another one in the file, by whether it was changed here.
 pub(super) fn setting(changed: bool) -> &'static str {

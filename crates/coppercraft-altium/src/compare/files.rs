@@ -27,13 +27,13 @@ impl Side {
 
 /// A file inside a record, by its size and a hash: what it holds, and apart from that its
 /// compressed form.
-pub(super) fn contents(rec: &mut Rec, packed: &[u8], plain: Option<Vec<u8>>) {
+pub(super) fn contents(rec: &mut Rec, packed: &[u8], plain: Option<&[u8]>) {
     let print = |b: &[u8]| {
         let mut h = DefaultHasher::new();
         b.hash(&mut h);
         Value::Text(format!("{} bytes, hash {:016x}", b.len(), h.finish()))
     };
-    rec.put("contents", print(plain.as_deref().unwrap_or(packed)));
+    rec.put("contents", print(plain.unwrap_or(packed)));
     if plain.is_some() {
         rec.put(format!("contents{PACKED}"), print(packed));
     }

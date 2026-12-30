@@ -408,7 +408,7 @@ fn a_pair_starts_on_the_layer_a_single_track_would() {
         }
         s.session.edits += 1;
         let pads = view::pads(&s.session.project.boards[0], &|_| true, &|_| true);
-        assert!(s.pair_tool("pcb.route.diff_pair"));
+        assert!(s.pair_tool("pcb.route.auto_route.pair"));
         s.tool_click(pads[0].0, Click::Left, 1_000);
         assert_eq!(s.layers[s.active_layer].id, pcb::Layer::Copper(want), "{part}, bottom {bottom}");
         s.tool_click(pads[2].0, Click::Left, 1_000);

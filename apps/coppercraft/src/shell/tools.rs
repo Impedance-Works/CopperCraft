@@ -98,6 +98,8 @@ pub enum Tool {
     Dimension { points: Vec<Point> },
     /// Pads, arcs, origin, Select Net, Unroute and Edit Board Shape (shell/board_edit.rs).
     Edit(super::board_edit::Edit),
+    /// Interactive differential pair routing (shell/live_pair.rs).
+    Pair,
     /// Break Track, Drag Track End, Slice Tracks and Move Component: the first pick (shell/trackedit.rs).
     Track { op: super::trackedit::Op, from: Option<(Point, u64)> },
     /// Lasso Select: the corners clicked so far (shell/selmore.rs).
@@ -160,6 +162,8 @@ pub struct Opts {
     pub paused_layer: Option<u8>,
     /// Routing conflict mode, an index into live_route::MODES.
     pub route_mode: u8,
+    /// Sizes and choices for the next differential pairs.
+    pub pair: super::live_pair::Kept,
     /// Move Selection (M,S) is armed: the next drag moves objects without dragging their wires along.
     pub plain_move: bool,
     /// Move or Move Selection (M,M and M,S): 1 waits for the click that picks what to move, 2 carries it until the next click.
@@ -168,6 +172,10 @@ pub struct Opts {
     pub preview_plain: bool,
     /// A drag offset whose push was refused: the preview keeps the last offset that worked.
     pub drag_refused: Option<Point>,
+    /// Net length changes or why a linked bump drag is blocked, while one is held.
+    pub drag_feedback: Option<drag::LengthFeedback>,
+    /// The same after the drop, with when it was made, until it fades.
+    pub drag_drop_feedback: Option<(drag::LengthFeedback, std::time::Instant)>,
     /// Shift is held over the canvas.
     pub shift: bool,
     /// Where a box selection on the board started (a drag that began on nothing).
@@ -180,7 +188,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false, pick_list: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None }
     }
 }
 
@@ -258,7 +266,8 @@ impl Tool {
             Tool::Pour { .. } => "Polygon Pour",
             Tool::Text => "String",
             Tool::Hole => "Hole",
-            Tool::DiffPair { .. } => "Interactive Differential Pair Routing",
+            Tool::DiffPair { .. } => "Auto Route Pair",
+            Tool::Pair => "Interactive Differential Pair Routing",
             Tool::Arrange { .. } => "Arrange Within Rectangle",
             Tool::Area { kind, .. } => kind.name(),
             Tool::Edit(e) => e.name(),
@@ -357,17 +366,21 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
-        if self.poly_drop() {
+        if self.poly_drop() || self.tune_drop() {
             return;
         }
         self.st.selected_entry = None;
         self.st.part_text = None;
+        if self.tune_suggest_dismiss() {
+            return;
+        }
         use super::board_edit::Edit;
         self.opts.resume();
         if self.opts.carry != 0 {
             self.opts.carry = 0;
             self.opts.plain_move = false;
             (self.drag, self.drag_view) = (None, None);
+            self.clear_drag_feedback();
             return;
         }
         match self.tool.clone() {
@@ -375,8 +388,9 @@ impl Shell {
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
+            Tool::Pair if self.live_pair.is_some() => self.pair_finish(),
             Tool::DiffPair { from: Some(_) } => self.tool = Tool::DiffPair { from: None },
-            Tool::Tune(t) if t.start.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
+            Tool::Tune(t) if t.start.is_some() || t.edit.is_some() => self.tool = Tool::Tune(Box::new(t.dropped())),
             Tool::Plan(super::planning::PlanTool::Split { a: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Split { a: None }),
             Tool::Plan(super::planning::PlanTool::Move { from: Some(_) }) => self.tool = Tool::Plan(super::planning::PlanTool::Move { from: None }),
             Tool::StitchArea { first: Some(_) } => self.tool = Tool::StitchArea { first: None },
@@ -432,33 +446,51 @@ impl Shell {
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
         let list = self.opts.pick_list.take();
+        if self.tool_click_prefix(raw, click, tol) {
+            return;
+        }
+        // Picking uses the raw pointer. Placement tools share one snap result for the click.
+        let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
+        if self.tool_click_dispatch(raw, at, click, tol) || self.tool_click_before_place(raw, click, tol) {
+            return;
+        }
+        self.tool_click_tool(raw, at, tol, list);
+    }
+
+    /// The click checks that come before any tool acts: pause, Ctrl highlight, right-click
+    /// cancel and the pour's first net. True when the click is used up.
+    fn tool_click_prefix(&mut self, raw: Point, click: Click, tol: Coord) -> bool {
         // Paused by Tab: of the clicks, only one on the overlay's button carries on.
         if self.opts.paused {
-            return;
+            return true;
         }
         if click == Click::Ctrl && !self.plan_on() {
             // Highlight the net under the cursor on every document; on nothing, or copper on no
             // net, clear it.
             let name = self.net_at(raw, tol);
             self.set_net_hl(name);
-            return;
+            return true;
         }
         // A right click is Esc in every tool but the select tool (where it is the context menu),
         // and the array and stitching tools, which go back to their dialogs.
         if click == Click::Right && (self.tool != Tool::Select || self.opts.carry != 0) && !matches!(self.tool, Tool::Array { .. } | Tool::StitchArea { first: None } | Tool::PadArray) {
             self.cancel();
-            return;
+            return true;
         }
         // A pour with no net chosen takes the net of the copper under its first click (Altium's
         // default); after that the last-used net stays.
         if click == Click::Left && self.opts.pour_net.is_none() && matches!(&self.tool, Tool::Pour { points } if points.is_empty()) {
             self.opts.pour_net = self.copper_net(raw, tol).flatten();
         }
-        // Picking uses the raw pointer. Placement tools share one snap result for the click.
-        let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
-        if self.edit_tool_click(raw, at, click, tol)
+        false
+    }
+
+    /// The edit, plan and per-tool click handlers. True when one took the click.
+    fn tool_click_dispatch(&mut self, raw: Point, at: Point, click: Click, tol: Coord) -> bool {
+        self.edit_tool_click(raw, at, click, tol)
             || self.plan_click(raw, at, click)
             || self.board_tool_click(at, click)
+            || self.pair_click(raw, at, click, tol)
             || self.pair_tool_click(at, click, tol)
             || self.tune_click(at, click, tol)
             || self.area_tool_click(at, click)
@@ -469,31 +501,34 @@ impl Shell {
             || self.track_click(raw, at, click, tol)
             || self.lasso_click(raw, click)
             || self.area_pick_click(raw, at, click, tol)
-        {
-            return;
-        }
+    }
+
+    /// The double click, other-button and select-carry checks. True when the click is used up.
+    fn tool_click_before_place(&mut self, raw: Point, click: Click, tol: Coord) -> bool {
         if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
             if self.select_sheet_entry(raw, tol) {
                 self.dispatch("edit.properties");
             } else if let Some(hit) = self.held_pick(raw, tol).or_else(|| self.pick_at(raw, tol)) {
                 self.sch_double_click(hit);
             }
-            return;
+            return true;
         }
         let selection_click = self.tool == Tool::Select && self.opts.carry == 0;
         if click != Click::Left && !(selection_click && self.opts.shift && click == Click::Double) {
             if matches!(self.tool, Tool::Wire { .. } | Tool::Route { .. }) {
                 self.finish();
             }
-            return;
+            return true;
         }
-        if self.tool == Tool::Select && self.carry_click(raw, tol) {
-            return;
-        }
+        self.tool == Tool::Select && self.carry_click(raw, tol)
+    }
+
+    /// Place or start the active tool at the click.
+    fn tool_click_tool(&mut self, raw: Point, at: Point, tol: Coord, list: Option<super::pick_list::PickList>) {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}
-            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
+            Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Pair | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
                 if self.opts.shift {
                     if self.toggle_part_text(raw, tol) {
@@ -643,6 +678,7 @@ impl Shell {
                 self.draw_lines_up(p, &xf, &self.drag_line(start, now).1);
             }
         }
+        self.drag_feedback_draw(p, &xf, raw);
         if let Some(cur) = raw.filter(|_| self.opts.boxsel.is_some()) {
             self.box_frame(p, &xf, cur);
         }
@@ -652,11 +688,15 @@ impl Shell {
         self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
         self.draw_selection(p, &xf, hover, tol);
         self.poly_draw(p, &xf, hover, tol);
+        self.tune_grips_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);
-        if let (Some(raw), Tool::Route { .. }, false) = (raw, &self.tool, self.opts.paused) {
-            self.live_move(self.tool_point(raw, tol));
+        self.pair_sync();
+        if let (Some(raw), Tool::Route { .. } | Tool::Pair, false) = (raw, &self.tool, self.opts.paused) {
+            let at = self.tool_point(raw, tol);
+            self.live_move(at);
+            self.pair_move(at);
         }
         self.paste_ghost_sync();
         self.board_ghost_sync();

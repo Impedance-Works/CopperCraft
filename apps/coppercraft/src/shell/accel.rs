@@ -24,7 +24,7 @@ pub fn assign(menus: &mut [Node], map: &Keymap, ctx: Context) -> Vec<Binding> {
         .iter()
         .filter(|b| b.context == ctx || b.context == Context::Any)
         .filter_map(|b| {
-            let keys: Option<Vec<char>> = b.keys.iter().map(|s| letter(s)).collect();
+            let keys: Option<Vec<char>> = b.keys.iter().map(letter).collect();
             keys.filter(|k| k.len() > 1).map(|k| (k, b.command.as_str()))
         })
         .collect();
@@ -53,7 +53,7 @@ pub fn reset(nodes: &mut [Node]) {
 
 fn letter(s: &Stroke) -> Option<char> {
     let k = s.key.as_str();
-    (!s.ctrl && !s.alt && !s.shift && k.len() == 1).then(|| k.chars().next().unwrap()).filter(char::is_ascii_alphanumeric)
+    k.chars().next().filter(|&c| !s.ctrl && !s.alt && !s.shift && k.len() == 1 && c.is_ascii_alphanumeric())
 }
 
 fn level(nodes: &mut [Node], path: &mut Vec<char>, chords: &[(Vec<char>, &str)], out: &mut Vec<(Vec<char>, String)>) {
@@ -61,10 +61,8 @@ fn level(nodes: &mut [Node], path: &mut Vec<char>, chords: &[(Vec<char>, &str)],
     let mut used: Vec<char> = Vec::new();
     // The letter the keymap wants for a node: from any command below it whose chord runs along this path.
     let wanted = |n: &Node| -> Option<char> {
-        if depth == 0 {
-            if let Some((_, c)) = TITLES.iter().find(|(t, _)| *t == n.label) {
-                return Some(*c);
-            }
+        if depth == 0 && let Some((_, c)) = TITLES.iter().find(|(t, _)| *t == n.label) {
+            return Some(*c);
         }
         let mut cmds = Vec::new();
         n.commands(&mut cmds);
@@ -72,11 +70,11 @@ fn level(nodes: &mut [Node], path: &mut Vec<char>, chords: &[(Vec<char>, &str)],
     };
     let mut picks: Vec<Option<usize>> = vec![None; nodes.len()];
     for (i, n) in nodes.iter().enumerate() {
-        if let Some(c) = wanted(n).filter(|c| !used.contains(c)) {
-            if let Some(at) = find(&n.label, c) {
-                picks[i] = Some(at);
-                used.push(c);
-            }
+        if let Some(c) = wanted(n).filter(|c| !used.contains(c))
+            && let Some(at) = find(&n.label, c)
+        {
+            picks[i] = Some(at);
+            used.push(c);
         }
     }
     for (i, n) in nodes.iter().enumerate() {
@@ -94,7 +92,8 @@ fn level(nodes: &mut [Node], path: &mut Vec<char>, chords: &[(Vec<char>, &str)],
     for (n, pick) in nodes.iter_mut().zip(picks) {
         n.accel = pick;
         let Some(at) = pick else { continue };
-        path.push(n.label.chars().nth(at).unwrap().to_ascii_uppercase());
+        let Some(ch) = n.label.chars().nth(at) else { continue };
+        path.push(ch.to_ascii_uppercase());
         n.attrs.push(("path".into(), path.iter().map(char::to_string).collect::<Vec<_>>().join(",")));
         if n.children.is_empty() {
             if let Some(c) = &n.command {
@@ -130,7 +129,7 @@ fn find(label: &str, c: char) -> Option<usize> {
 }
 
 /// A label with its accelerator underlined, coloured by the widget (PLACEHOLDER) or by `ink`.
-pub fn job(label: &str, accel: Option<usize>, font: egui::FontId, ink: egui::Color32) -> egui::text::LayoutJob {
+pub fn job(label: &str, accel: Option<usize>, font: &egui::FontId, ink: egui::Color32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let fmt = |underline: bool| egui::TextFormat {
         font_id: font.clone(),

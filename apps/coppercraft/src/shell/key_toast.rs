@@ -46,7 +46,7 @@ impl Shell {
     /// Run a command from a shortcut or chord and show what it did.
     pub(super) fn key_run(&mut self, command: &str, chord: &str) {
         let before = self.messages.items.last().map_or(0, |m| m.no);
-        let routing = matches!(self.tool, super::tools::Tool::Route { .. });
+        let routing = matches!(self.tool, super::tools::Tool::Route { .. } | super::tools::Tool::Pair);
         let wiring = self.kind() == super::DocKind::Schematic && self.wiring();
         let holding = self.hold_name().is_some();
         use super::tools::Tool;

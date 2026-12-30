@@ -77,6 +77,12 @@ impl<'a> BoardItems<'a> {
             }
             Kind::Via(v) => {
                 let mut vn = node("via");
+                let pads = (self.removed)(it.id, v.at, None);
+                let stack = (!pads.thermal.is_empty()).then(|| {
+                    node("padstack").child(node("mode").atom("custom")).children(lm.copper.iter().skip(1).map(|(layer, name, ..)| {
+                        node("layer").str(name).child(node("size").num(mm(pads.diameter(*layer).unwrap_or(v.diameter))))
+                    }))
+                });
                 let through = lm.is_through(v.from, v.to);
                 if !through {
                     let top = |l: Layer| lm.name(l, false) == "F.Cu";
@@ -91,7 +97,8 @@ impl<'a> BoardItems<'a> {
                         .child(node("drill").num(mm(v.hole)))
                         .child(if through { node("layers").str("F.Cu").str("B.Cu") } else { node("layers").str(&a).str(&z) })
                         .children(via_tenting(v))
-                        .children(removed_pads(lm, &(self.removed)(it.id, v.at, None)))
+                        .children(removed_pads(lm, &pads.off))
+                        .children(stack)
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(s))),
                 );
@@ -108,7 +115,15 @@ impl<'a> BoardItems<'a> {
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
                         out.push(netted(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, s), net, on_copper(lm, *layer)));
                     }
-                    RegionKind::Cutout | RegionKind::KeepOut => out.push(keepout_zone(lm, *layer, false, &bridged(polygon), lm.kept_out(it.id, *kind), s)),
+                    RegionKind::Cutout | RegionKind::KeepOut => {
+                        let kept = lm.kept_out(it.id, *kind);
+                        let area = if *kind == RegionKind::KeepOut && !kept.is_empty() {
+                            nets.id(it.net).map(|(_, name)| name).filter(|name| keepout_rule_net_ok(name)).map(|_| keepout_area_name(it.id))
+                        } else {
+                            None
+                        };
+                        out.push(keepout_zone(lm, *layer, false, &bridged(polygon), kept, area.as_deref(), s));
+                    }
                     RegionKind::BoardCutout => {
                         let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                         out.push(poly_node("gr_poly", &p, "Edge.Cuts", false, 50_000, s));
@@ -148,7 +163,7 @@ fn netted(shape: Node, net: i64, copper: bool) -> Node {
 }
 
 /// A pad on the board by itself (a mounting hole) is a one-pad footprint in KiCad.
-fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, number: usize, seed: &str, removed: &[Layer]) -> Node {
+fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, number: usize, seed: &str, removed: &PadLayers) -> Node {
     let frame = Frame::placed(Placement { at: pad.at, rotation: 0.0, mirror: false });
     let local = Pad { at: Point::ZERO, ..pad.clone() };
     let name = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "MountingHole" } else { "Pad" };

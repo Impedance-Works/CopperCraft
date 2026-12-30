@@ -132,9 +132,10 @@ impl Shell {
             let _ = self.session.run("edit.select", json!({"items": []}));
         }
         (self.drag, self.drag_view, self.opts.boxsel, self.opts.drag_text) = (None, None, None, None);
+        self.clear_drag_feedback();
         (self.opts.carry, self.opts.plain_move, self.st.selected_entry) = (0, false, None);
         if !matches!(self.tool, Tool::Select | Tool::Plan(_) | Tool::Shape { .. } | Tool::Edit(Edit::Shape { .. })) {
-            (self.tool, self.live) = (Tool::Select, None);
+            (self.tool, self.live, self.live_pair) = (Tool::Select, None, None);
         }
     }
 

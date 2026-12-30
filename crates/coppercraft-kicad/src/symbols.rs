@@ -216,7 +216,9 @@ pub fn text_node(t: &Text, pt: PtFn, seed: Option<&str>) -> Node {
 }
 
 fn prop_lib(name: &str, value: &str, y: f64, hide: bool) -> Node {
-    node("property").str(name).str(value).child(at_angle(0.0, y, 0.0)).child(effects(1.27, None, hide))
+    let n = node("property").str(name).str(value).child(at_angle(0.0, y, 0.0));
+    let n = if hide { n.child(node("hide").atom("yes")) } else { n };
+    n.child(effects(1.27, None, false))
 }
 
 impl SymLib {
@@ -294,7 +296,7 @@ fn build_component(name: &str, c: &Component) -> Node {
         .child(prop_shown("Reference", &prefix_of(&c.designator), &field(&reference, &upright)))
         .child(prop_shown("Value", &c.lib_ref, &field(&value, &upright)))
         .child(prop_lib("Footprint", "", 0.0, true))
-        .child(prop_lib("Datasheet", "~", 0.0, true))
+        .child(prop_lib("Datasheet", "", 0.0, true))
         .child(prop_lib("Description", &c.description, 0.0, true));
     let mut common = node("symbol").str(&format!("{name}_0_1"));
     for s in &c.symbol.shapes {
@@ -327,7 +329,7 @@ fn pin_node(p: &coppercraft_model::sch::Pin) -> Node {
     if p.hidden {
         n = n.child(node("hide").atom("yes"));
     }
-    let name = if p.name.is_empty() { "~" } else { &p.name };
+    let name = if p.name.is_empty() { "" } else { &p.name };
     n.child(node("name").str(name).child(pe())).child(node("number").str(&p.number).child(pe()))
 }
 

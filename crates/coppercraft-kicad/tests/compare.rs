@@ -110,6 +110,109 @@ fn what_is_added_removed_or_given_a_new_id_is_told() {
     assert!(found.len() == 1 && found[0].what == What::Removed && found[0].object == "net_settings/classes[Power]", "{found:?}");
 }
 
+const BLOCKS: &str = "(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/blocks.kicad_blocks\")(options \"\")(descr \"\")))\n";
+const SYM_TABLE: &str = "(sym_lib_table\n  (version 7)\n  (lib (name \"demo\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/demo.kicad_sym\")(options \"\")(descr \"\")))\n";
+const FP_TABLE: &str = "(fp_lib_table\n  (version 7)\n  (lib (name \"demo\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/demo.pretty\")(options \"\")(descr \"\")))\n";
+
+#[test]
+fn different_library_table_kinds_are_refused() {
+    let tables = ["sym-lib-table", "fp-lib-table", "design-block-lib-table"];
+    for (i, &a_name) in tables.iter().enumerate() {
+        for &b_name in &tables[i + 1..] {
+            let (was, now) = (temp_dir("table-was"), temp_dir("table-now"));
+            std::fs::write(was.join(a_name), BLOCKS).unwrap();
+            std::fs::write(now.join(b_name), BLOCKS).unwrap();
+            // A sibling project would turn a fall-through into added or removed files, not an error.
+            std::fs::write(was.join("demo.kicad_pro"), PRO).unwrap();
+            std::fs::write(now.join("demo.kicad_pro"), PRO).unwrap();
+            let said = compare(&was.join(a_name), &now.join(b_name)).unwrap_err();
+            assert!(said.contains(a_name) && said.contains(b_name), "{a_name} vs {b_name}: {said}");
+            assert!(said.contains("matching tables"), "{a_name} vs {b_name}: {said}");
+            std::fs::remove_dir_all(was).ok();
+            std::fs::remove_dir_all(now).ok();
+        }
+    }
+}
+
+#[test]
+fn each_library_table_kind_is_compared_across_folders() {
+    let tables = [
+        ("sym-lib-table", SYM_TABLE, "lib demo"),
+        ("fp-lib-table", FP_TABLE, "lib demo"),
+        ("design-block-lib-table", BLOCKS, "lib blocks"),
+    ];
+    for (name, text, object) in tables {
+        let (was, now) = (temp_dir("table-same-was"), temp_dir("table-same-now"));
+        let changed = text.replace("/libs/", "/libs/other-");
+        assert_ne!(text, changed.as_str());
+        std::fs::write(was.join(name), text).unwrap();
+        std::fs::write(now.join(name), changed.as_str()).unwrap();
+        let found = compare(&was.join(name), &now.join(name)).unwrap();
+        assert_eq!(found.len(), 1, "{name}: {found:?}");
+        assert_eq!(
+            (found[0].what, found[0].file.as_str(), found[0].object.as_str(), found[0].field.as_str()),
+            (What::Changed, name, object, "uri"),
+            "{name}: {found:?}"
+        );
+        std::fs::remove_dir_all(was).ok();
+        std::fs::remove_dir_all(now).ok();
+    }
+}
+
+#[test]
+fn boards_are_compared_alone_whatever_they_are_called() {
+    let (was, now) = (temp_dir("board-was"), temp_dir("board-now"));
+    std::fs::write(was.join("old.kicad_pcb"), PCB).unwrap();
+    std::fs::write(now.join("new.kicad_pcb"), PCB.replace("(at 50 50)", "(at 51 50)")).unwrap();
+    let found = compare(&was.join("old.kicad_pcb"), &now.join("new.kicad_pcb")).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].what, found[0].file.as_str(), found[0].object.as_str(), found[0].field.as_str(), found[0].was.as_str(), found[0].now.as_str()),
+        (What::Changed, "old.kicad_pcb", "footprint R1 at 50 50 [f1]", "at", "(at 50 50)", "(at 51 50)"),
+        "{found:?}"
+    );
+    std::fs::remove_dir_all(was).ok();
+    std::fs::remove_dir_all(now).ok();
+}
+
+#[test]
+fn a_design_block_library_table_is_compared() {
+    let changed = BLOCKS.replace("/libs/blocks.kicad_blocks", "/libs/other.kicad_blocks");
+    let found = compare_texts("design-block-lib-table", BLOCKS, &changed).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let c = &found[0];
+    assert_eq!((c.what, c.object.as_str(), c.field.as_str()), (What::Changed, "lib blocks", "uri"));
+    assert!(c.was.contains("blocks.kicad_blocks") && c.now.contains("other.kicad_blocks"), "{c:?}");
+    // Table files are compared alone, whatever their folder.
+    let was = temp_dir("blocks-was");
+    let now = temp_dir("blocks-now");
+    std::fs::write(was.join("design-block-lib-table"), BLOCKS).unwrap();
+    std::fs::write(now.join("design-block-lib-table"), &changed).unwrap();
+    let found = compare(&was.join("design-block-lib-table"), &now.join("design-block-lib-table")).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].what, found[0].file.as_str(), found[0].object.as_str(), found[0].field.as_str()), (What::Changed, "design-block-lib-table", "lib blocks", "uri"));
+    std::fs::remove_dir_all(was).ok();
+    std::fs::remove_dir_all(now).ok();
+}
+
+#[test]
+fn a_design_block_library_table_added_or_removed_is_told() {
+    let was = project("blocks-was", "demo", &FILES);
+    let now = project("blocks-now", "demo", &FILES);
+    std::fs::write(now.join("design-block-lib-table"), BLOCKS).unwrap();
+    let found = compare(&was, &now).unwrap();
+    assert!(found.len() == 1 && found[0].what == What::Added && found[0].file == "design-block-lib-table" && found[0].object == "the file", "{found:?}");
+    std::fs::write(was.join("design-block-lib-table"), &BLOCKS.replace("/libs/blocks.kicad_blocks", "/libs/other.kicad_blocks")).unwrap();
+    let found = compare(&was, &now).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].what, found[0].file.as_str(), found[0].object.as_str(), found[0].field.as_str()), (What::Changed, "design-block-lib-table", "lib blocks", "uri"));
+    std::fs::remove_file(now.join("design-block-lib-table")).unwrap();
+    let found = compare(&was, &now).unwrap();
+    assert!(found.len() == 1 && found[0].what == What::Removed && found[0].file == "design-block-lib-table" && found[0].object == "the file", "{found:?}");
+    std::fs::remove_dir_all(was).ok();
+    std::fs::remove_dir_all(now).ok();
+}
+
 #[test]
 fn a_missing_file_and_a_damaged_one_are_told() {
     let was = project("was", "demo", &FILES);

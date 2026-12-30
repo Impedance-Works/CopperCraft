@@ -312,7 +312,7 @@ fn a_slot_along_the_pads_y_turns_the_pad() {
     assert!(f.items.iter().any(|i| matches!(&i.kind, Kind::Region { polygon, .. } if polygon.outline.contains(&pt(mm(8.0), 0)))));
     // Written back as a KiCad footprint it reads the same.
     let lm = crate::layers::LayerMap::new(&Board::default());
-    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &f, "SLOT", &Default::default(), &|_| vec![]).to_text()).unwrap().footprint;
+    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &f, "SLOT", &Default::default(), &|_| Default::default()).to_text()).unwrap().footprint;
     let back: Vec<_> = pads(&again).iter().map(|p| (p.angle, p.size, p.hole.as_ref().map(|h| (h.diameter, h.slot)))).collect();
     assert_eq!(back, got);
 }
@@ -345,7 +345,7 @@ fn pad_layers_decide_copper_mask_and_paste() {
     // A back pad would land on an inner layer of a four layer board, so it is left out and named.
     assert!(p.warnings.iter().any(|w| w.contains("pad 4") && w.contains("back")), "{:?}", p.warnings);
     let lm = crate::layers::LayerMap::new(&Board::default());
-    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &p.footprint, "LAYERS", &Default::default(), &|_| vec![]).to_text()).unwrap().footprint;
+    let again = parse_footprint(&crate::pcb::footprint_file(&lm, &p.footprint, "LAYERS", &Default::default(), &|_| Default::default()).to_text()).unwrap().footprint;
     assert_eq!(openings(&again), want);
     assert_eq!(pads(&again).iter().map(|d| (closed(d.size, d.expansion.mask), closed(d.size, d.expansion.paste))).collect::<Vec<_>>(), [(false, true), (true, false), (false, false)]);
 }
@@ -464,7 +464,7 @@ fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
     // KiCad has no all-layers graphic: written back, each shape is on each copper layer, as a
     // further shape of the pad it touches.
     let lm = crate::layers::LayerMap::new(&Board::default());
-    let text = crate::pcb::footprint_file(&lm, &p.footprint, "TAB", &Default::default(), &|_| vec![]).to_text();
+    let text = crate::pcb::footprint_file(&lm, &p.footprint, "TAB", &Default::default(), &|_| Default::default()).to_text();
     for l in ["F.Cu", "B.Cu"] {
         assert_eq!(text.matches(&format!("(layers \"{l}\")")).count(), 2, "{text}");
     }

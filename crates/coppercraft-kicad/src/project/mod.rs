@@ -7,15 +7,15 @@ mod drawing_sheet;
 mod footprint;
 pub(crate) mod graphic;
 pub(crate) mod layers;
-mod nets;
+pub(crate) mod nets;
 mod notes;
 pub(crate) mod outline;
 mod own;
 mod pad;
-mod pattern;
+pub(crate) mod pattern;
 mod routing;
 mod picture;
-mod rules;
+pub(crate) mod rules;
 pub(crate) mod schematic;
 mod sheets;
 mod stack;
@@ -23,6 +23,7 @@ mod symbol;
 mod table;
 pub(crate) mod text;
 mod text_box;
+mod tuning;
 mod unused;
 mod variables;
 mod zone;
@@ -78,10 +79,13 @@ pub(crate) struct SheetText {
     pub text: Arc<str>,
 }
 
-/// Texts to read in the place of files on the disk: the board's, and those of sheets by full path.
+/// Texts to read in the place of files on the disk: the board's, the settings', the custom rules', and
+/// those of sheets by full path.
 #[derive(Default)]
 pub(crate) struct Given<'a> {
     pub board: Option<&'a str>,
+    pub settings: Option<&'a str>,
+    pub rules: Option<&'a str>,
     pub sheets: HashMap<PathBuf, String>,
 }
 
@@ -153,7 +157,7 @@ pub(crate) fn files(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> 
 }
 
 /// The file at `p`, or None when there is none.
-fn read_if_there(p: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_if_there(p: &Path) -> Result<Option<String>, String> {
     if p.exists() { read_text(p).map(Some) } else { Ok(None) }
 }
 
@@ -287,7 +291,7 @@ pub(crate) fn import_with(path: &Path, given: Given) -> Result<Imported, String>
     let mut out = Imported { project: Project::new(&name), ..Default::default() };
     let dir = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let here = |p: &Path| dir.join(p.file_name().unwrap_or_default());
-    let settings = match read_if_there(&pro)? {
+    let settings = match given.settings.map_or_else(|| read_if_there(&pro), |t| Ok(Some(t.into())))? {
         Some(text) if text.trim().is_empty() => {
             return Err(format!("{} is damaged: the file is empty; restore it from a backup, or open and save the project in KiCad", pro.display()));
         }
@@ -335,7 +339,7 @@ pub(crate) fn import_with(path: &Path, given: Given) -> Result<Imported, String>
             Age::Of(v) => out.info.push(format!("{file} is in the format of KiCad {v}")),
             Age::Newer(v) => out.warnings.push(format!("{file} was saved by a newer KiCad (format {v}) than this version knows ({}): check the board against KiCad's own", BOARD.newest)),
         }
-        let custom = read_if_there(&dru)?;
+        let custom = given.rules.map_or_else(|| read_if_there(&dru), |t| Ok(Some(t.into())))?;
         if let Some(text) = &custom {
             out.note(&dir, &here(&dru), text);
         }

@@ -76,6 +76,64 @@ fn no_room_between_joints_names_one() {
 }
 
 #[test]
+fn trombone_redraw_between_pads_reaches_the_target_on_either_side() {
+    let (mut s, id) = board();
+    let r = tune(&mut s, json!({"item": id, "target": "21mm", "amplitude": "1.2mm", "spacing": "0.6mm", "style": "trombone", "side": "right"})).unwrap();
+    let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    for side in ["left", "right"] {
+        s.run("pcb.tuning.set", json!({"board": 0, "id": pattern, "side": side})).unwrap();
+        let b = &s.project.boards[0];
+        let len = coppercraft_drc::net_length(b, coppercraft_model::pcb::NetId(0));
+        assert!((len - 21_000_000).abs() <= 1_000, "{side}: {len}");
+        assert!(faults(&mut s).is_empty());
+    }
+}
+
+#[test]
+fn trombone_endpoint_does_not_excuse_a_nearby_same_net_parallel_return_track() {
+    let (mut s, id) = board();
+    let target = 20_200_000;
+    let r = tune(&mut s, json!({"item": id, "target": "20.2mm", "amplitude": "0.5mm", "spacing": "0.6mm", "style": "trombone", "side": "right"})).unwrap();
+    let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    // A same-net return track runs alongside the left of the start, touching the track's end,
+    // where a left trombone's leg would start, and long enough not to be the shorter way round.
+    line(&mut s, (0.0, 0.2), (20.5, 0.2));
+    line(&mut s, (20.5, 0.2), (20.0, 0.0));
+    let before = s.project.boards[0].clone();
+    match s.run("pcb.tuning.set", json!({"board": 0, "id": pattern, "side": "left"})) {
+        Err(e) => assert_eq!(s.project.boards[0], before, "a refused redraw changes nothing: {e}"),
+        Ok(r) => {
+            let b = &s.project.boards[0];
+            let len = coppercraft_drc::net_length(b, coppercraft_model::pcb::NetId(0));
+            assert!((len - target).abs() <= 1_000, "the shortest way reaches the target: {len} for {target}: {r}");
+            assert_eq!(faults(&mut s), Vec::<Value>::new(), "the redraw is clear: {r}");
+        }
+    }
+}
+
+#[test]
+fn trombone_endpoint_does_not_excuse_same_net_copper_touching_near_the_joint() {
+    let (mut s, id) = board();
+    let target = 20_200_000;
+    let r = tune(&mut s, json!({"item": id, "target": "20.2mm", "amplitude": "0.5mm", "spacing": "0.6mm", "style": "trombone", "side": "right"})).unwrap();
+    let pattern = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    // A same-net branch begins beside the track just past the start joint, touching its edge near
+    // but not at the joint, and joins the far end.
+    line(&mut s, (0.9, 0.2), (20.5, 0.2));
+    line(&mut s, (20.5, 0.2), (20.0, 0.0));
+    let before = s.project.boards[0].clone();
+    match s.run("pcb.tuning.set", json!({"board": 0, "id": pattern, "side": "left"})) {
+        Err(e) => assert_eq!(s.project.boards[0], before, "a refused redraw changes nothing: {e}"),
+        Ok(r) => {
+            let b = &s.project.boards[0];
+            let len = coppercraft_drc::net_length(b, coppercraft_model::pcb::NetId(0));
+            assert!((len - target).abs() <= 1_000, "the shortest way reaches the target: {len} for {target}: {r}");
+            assert_eq!(faults(&mut s), Vec::<Value>::new(), "the redraw is clear: {r}");
+        }
+    }
+}
+
+#[test]
 fn bumps_keep_off_the_nets_own_copper() {
     let (mut s, id) = board();
     // The net's own copper running alongside, where bumps to the left would stand.

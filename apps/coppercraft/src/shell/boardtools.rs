@@ -285,6 +285,9 @@ impl Shell {
 
     /// Keys that act on what is being placed, dragged or routed, before their usual meaning.
     pub(super) fn tool_key(&mut self, command: &str) -> bool {
+        if self.pair_key(command) {
+            return true;
+        }
         let board = self.board_index();
         if let Some(which) = command.strip_prefix("view.switch_layer.").filter(|_| board.is_some() && !self.layers.is_empty()) {
             let (n, at) = (self.layers.len(), self.active_layer);
@@ -310,7 +313,7 @@ impl Shell {
                     self.opts.mirror.1 = !self.opts.mirror.1;
                 }
             }
-            ("edit.cycle_corner_mode", Tool::Route { .. }) => {
+            ("edit.cycle_corner_mode", Tool::Route { .. } | Tool::Pair) => {
                 let next = (self.opts.corner + 1) % CORNERS.len() as u8;
                 self.set_route_corner(next);
             }
@@ -321,7 +324,7 @@ impl Shell {
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),
             ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
             ("pcb.layer.flip", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_flip(),
-            ("edit.rotate", Tool::Route { .. }) => self.route_flip(),
+            ("edit.rotate", Tool::Route { .. } | Tool::Pair) => self.route_flip(),
             // While routing, or for the next track.
             ("pcb.route.arc_smaller", _) if board.is_some() => self.route_arc(0.8),
             ("pcb.route.arc_larger", _) if board.is_some() => self.route_arc(1.25),
@@ -367,6 +370,7 @@ impl Shell {
     pub(super) fn redo_drag_preview(&mut self) {
         let at = self.drag.zip(self.drag_view.take()).map(|(start, preview)| start + preview.0);
         self.opts.drag_refused = None;
+        self.opts.drag_feedback = None;
         if let Some(at) = at {
             // Canvas painting precedes the next pointer frame.
             self.drag_preview(at);

@@ -286,6 +286,9 @@ impl Shell {
         if self.via_pick_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
             return None;
         }
+        if self.keys.pending.is_none() && self.tune_suggest_key(stroke) {
+            return None;
+        }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
             return None;
         }
@@ -329,6 +332,9 @@ impl Shell {
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
     pub(super) fn pcb_tab_events(&self, ctx: &egui::Context, events: &mut [egui::Event]) -> bool {
+        if self.tune_suggest_takes_tab() {
+            return false;
+        }
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
         if !events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
@@ -362,6 +368,10 @@ impl Shell {
             ctx.copy_text(text);
         }
         if self.pause_keys(ctx) {
+            return;
+        }
+        // Tab while the suggestion preview is opted in cycles viable tuning suggestions.
+        if self.tune_suggest_tab(ctx) {
             return;
         }
         // Tab while a tool runs pauses it, even when a field (the Components search after P,P) has the keyboard.
@@ -437,6 +447,10 @@ impl Shell {
             let label = s.to_string();
             // They answer the popup in front, and must not also cancel or finish on the board.
             if popup && self.keys.pending.is_none() && matches!(label.as_str(), "Esc" | "Enter") {
+                continue;
+            }
+            // Tab and Esc drive the tuning suggestion preview while it is opted in.
+            if self.keys.pending.is_none() && self.tune_suggest_key(&label) {
                 continue;
             }
             // 1-4 set a tuning tool's amplitude and gap, not the 3D view.
@@ -752,6 +766,7 @@ impl Shell {
         use super::tools::Tool;
         let drawing = match &self.tool {
             Tool::Wire { points, .. } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
+            Tool::Pair => self.live_pair.is_some(),
             _ => false,
         };
         if drawing {

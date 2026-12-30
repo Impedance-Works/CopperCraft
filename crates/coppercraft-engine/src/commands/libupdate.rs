@@ -433,10 +433,10 @@ cmd!(REANNOTATE, "pcb.tools.reannotate.re_annotate", "Re-Annotate", "Number the 
         }
         // Two steps so a new name never clashes with a part not yet renamed.
         for (i, (d, _)) in plan.iter().enumerate() {
-            s.run("pcb.component.set", json!({"board": a.board, "designator": d, "new_designator": format!("{}?{}", prefix(d), i)}))?;
+            s.run_within("pcb.component.set", json!({"board": a.board, "designator": d, "new_designator": format!("{}?{}", prefix(d), i)}))?;
         }
         for (i, (d, new)) in plan.iter().enumerate() {
-            s.run("pcb.component.set", json!({"board": a.board, "designator": format!("{}?{}", prefix(d), i), "new_designator": new}))?;
+            s.run_within("pcb.component.set", json!({"board": a.board, "designator": format!("{}?{}", prefix(d), i), "new_designator": new}))?;
         }
         Ok(json!({"renamed": plan.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>()}))
     });

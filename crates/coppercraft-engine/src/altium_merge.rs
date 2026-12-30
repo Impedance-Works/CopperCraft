@@ -12,7 +12,7 @@ use crate::altium_names;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{ISLANDS_REV, OWN_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{ISLANDS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
@@ -89,6 +89,10 @@ pub(crate) fn hash(v: &impl Serialize) -> u64 {
     h.finish()
 }
 
+fn different_origins(a: &Obj, b: &Obj) -> bool {
+    a.kind == "tuning" && b.kind == "tuning" && a.key.as_ref().zip(b.key.as_ref()).is_some_and(|(x, y)| x != y)
+}
+
 /// Which of `a` each of `b` is. With `guess`, objects that changed are found by their place: as
 /// many of one kind left over in both lists after the same neighbour are the same ones, in order.
 pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64, u64>) {
@@ -102,9 +106,13 @@ pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64,
             }
         }
         for (j, y) in b.iter().enumerate() {
-            if to[j].is_none() && let Some(i) = by(y).and_then(|k| free.get_mut(&k)?.pop()) {
-                (to[j], used[i]) = (Some(i), true);
+            if to[j].is_some() {
+                continue;
             }
+            let Some(open) = by(y).and_then(|k| free.get_mut(&k)) else { continue };
+            let Some(at) = open.iter().rposition(|&i| !different_origins(&a[i], y)) else { continue };
+            let i = open.remove(at);
+            (to[j], used[i]) = (Some(i), true);
         }
     };
     pass(&|o| Some((o.key.as_deref()?, o.same)));
@@ -122,7 +130,7 @@ pub(crate) fn match_up(a: &[Obj], b: &[Obj], guess: bool, ids: &mut HashMap<u64,
             if to[j].is_some() { last = to[j] } else { left.entry((last, y.kind)).or_default().1.push(j) }
         }
         for (x, y) in left.into_values().filter(|(x, y)| x.len() == y.len()) {
-            x.into_iter().zip(y).for_each(|(i, j)| to[j] = Some(i));
+            x.into_iter().zip(y).filter(|(i, j)| !different_origins(&a[*i], &b[*j])).for_each(|(i, j)| to[j] = Some(i));
         }
     }
     ids.extend(to.iter().zip(b).filter_map(|(i, y)| Some((y.id.0, a[(*i)?].id.0))));
@@ -185,13 +193,24 @@ fn sheet_obj(i: &sch::Item, origins: bool) -> Obj {
     Obj { id: i.id, key, same: hash(&sch::Item { id: Id(0), origin: None, ..i.clone() }), kind: coppercraft_vcs::sch_object(&i.kind) }
 }
 
-/// The embedded boards, tables and unions of a board; the members of a union go by `to`.
-fn others(b: &Board, to: impl Fn(Id) -> Id) -> Vec<Obj> {
+/// The embedded boards, tables, unions and tuning patterns of a board; members go by `to`.
+fn others(b: &Board, to: impl Fn(Id) -> Id, origins: bool) -> Vec<Obj> {
     let obj = |id, same, kind| Obj { id, key: None, same, kind };
     let arrays = b.arrays.iter().map(|x| obj(x.id, hash(&pcb::EmbeddedBoard { id: Id(0), ..x.clone() }), "array"));
     let tables = b.tables.iter().map(|x| obj(x.id, hash(&pcb::FabTable { id: Id(0), ..x.clone() }), "table"));
     let unions = b.unions.iter().map(|x| obj(x.id, hash(&x.members.iter().map(|m| to(*m)).collect::<BTreeSet<_>>()), "union"));
-    arrays.chain(tables).chain(unions).collect()
+    let keys: Vec<Option<String>> = b.tunings.iter().map(|x| came_from(&x.origin).filter(|_| origins)).collect();
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for k in keys.iter().flatten() {
+        *uses.entry(k.as_str()).or_default() += 1;
+    }
+    let tunings = b.tunings.iter().zip(&keys).map(|(x, k)| Obj {
+        id: x.id,
+        key: k.as_ref().filter(|k| uses.get(k.as_str()) == Some(&1)).cloned(),
+        same: hash(&x.members().map(&to).collect::<BTreeSet<_>>()),
+        kind: "tuning",
+    });
+    arrays.chain(tables).chain(unions).chain(tunings).collect()
 }
 
 /// Pairs of documents, given as file and name: those with one file, else one name. Two files of one
@@ -240,7 +259,7 @@ fn same_ids(a: &Project, b: &Project, origins: bool) -> HashMap<u64, u64> {
         match_up(&free(x, &la), &free(y, &lb), !origins, &mut ids);
         let parts = |b: &Board, l: &Look| b.components.iter().map(|c| l.component(c)).collect::<Vec<_>>();
         match_up(&parts(x, &la), &parts(y, &lb), !origins, &mut ids);
-        match_up(&others(x, |i| i), &others(y, |i| Id(ids.get(&i.0).copied().unwrap_or(i.0))), true, &mut ids);
+        match_up(&others(x, |i| i, origins), &others(y, |i| Id(ids.get(&i.0).copied().unwrap_or(i.0)), origins), true, &mut ids);
         let own: HashMap<u64, &Shared<pcb::Component>> = x.components.iter().map(|c| (c.id.0, c)).collect();
         for c in &y.components {
             if let Some(d) = ids.get(&c.id.0).and_then(|i| own.get(i)) {
@@ -280,6 +299,7 @@ impl Origins {
         out.objects.extend(p.sheets.iter().flat_map(|s| &s.items).map(|i| (i.id, i.origin.clone())));
         for b in &p.boards {
             out.objects.extend(b.items.iter().chain(&b.shelved).map(|i| (i.id, i.origin.clone())));
+            out.objects.extend(b.tunings.iter().map(|t| (t.id, t.origin.clone())));
             for c in &b.components {
                 out.objects.insert(c.id, c.origin.clone());
                 out.objects.extend(c.footprint.items.iter().map(|i| (i.id, i.origin.clone())));
@@ -296,6 +316,7 @@ impl Origins {
         for b in &mut p.boards {
             let b = &mut **b;
             b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| i.origin = now(i.id));
+            b.tunings.iter_mut().for_each(|t| t.origin = now(t.id));
             for c in &mut b.components {
                 c.origin = now(c.id);
                 c.footprint.items.iter_mut().for_each(|i| i.origin = now(i.id));
@@ -417,6 +438,17 @@ fn give_own(ours: &mut Project, base: &Project, older: &[Id]) {
         if let Some(from) = base.boards.iter().find(|x| x.id == b.id && !x.own_settings.is_empty()) {
             b.own_settings.clone_from(&from.own_settings);
         }
+    }
+}
+
+/// [`give_islands`] for the length tuning patterns whose copper is still as it was imported.
+fn give_tunings(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id && !x.tunings.is_empty()) else { continue };
+        let was: HashMap<Id, &pcb::Item> = from.items.iter().map(|i| (i.id, &**i)).collect();
+        let whole: HashSet<Id> = b.items.iter().filter(|i| b.tuning_of(i.id).is_none() && was.get(&i.id).is_some_and(|w| w.kind == i.kind && w.net == i.net)).map(|i| i.id).collect();
+        let read: Vec<_> = from.tunings.iter().filter(|t| t.members().all(|m| whole.contains(&m))).cloned().collect();
+        b.tunings.extend(read);
     }
 }
 
@@ -558,7 +590,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ours = ours.clone();
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
-    let (islands, own) = (older(ISLANDS_REV), older(OWN_REV));
+    let (islands, tuned) = (older(ISLANDS_REV), older(TUNING_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -610,7 +642,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);
-    give_own(&mut ours, &base, &own);
+    give_own(&mut ours, &base, &tuned);
+    give_tunings(&mut ours, &base, &tuned);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = raw_asks.into_iter().map(|(here, there)| Ask {
@@ -887,4 +920,53 @@ pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
     let mut seen = BTreeSet::new();
     parts.retain(|r| seen.insert(r.clone()));
     (changes, parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::tuning::{Lane, Tuning};
+
+    fn track(id: u64, y: i64) -> pcb::Item {
+        pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, y), b: pt(1_000_000, y), width: 100_000 } }
+    }
+
+    fn tuning(id: u64, index: u32, members: &[u64]) -> Tuning {
+        Tuning {
+            id: Id(id),
+            origin: Some(Origin { file: "Board.PcbDoc".into(), stream: "SmartUnions".into(), index }),
+            settings: Default::default(),
+            lanes: vec![Lane { base: vec![], members: members.iter().map(|m| Id(*m)).collect() }],
+        }
+    }
+
+    fn project(id: u64, items: &[(u64, i64)], tunings: Vec<Tuning>) -> Project {
+        let board = Board { id: Id(id), name: "Board".into(), file: "Board.PcbDoc".into(), items: items.iter().map(|&(id, y)| track(id, y).into()).collect(), tunings, ..Default::default() };
+        Project { boards: vec![board.into()], ..Default::default() }
+    }
+
+    #[test]
+    fn tuning_ids_follow_their_origins_when_members_change() {
+        let base = project(1, &[(10, 0), (11, 1_000_000), (12, 2_000_000), (13, 3_000_000)], vec![tuning(20, 0, &[10, 11]), tuning(21, 1, &[12, 13])]);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(220, 1, &[112]), tuning(221, 0, &[110, 111, 113])]);
+        let ids = same_ids(&base, &theirs, true);
+        assert_eq!((ids.get(&220), ids.get(&221)), (Some(&21), Some(&20)));
+    }
+
+    #[test]
+    fn untrusted_indexes_do_not_override_member_matches() {
+        let base = project(1, &[(10, 0), (11, 1_000_000), (12, 2_000_000), (13, 3_000_000)], vec![tuning(20, 0, &[10, 11]), tuning(21, 1, &[12, 13])]);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000), (112, 2_000_000), (113, 3_000_000)], vec![tuning(320, 0, &[112, 113]), tuning(321, 1, &[110, 111])]);
+        let ids = same_ids(&base, &theirs, false);
+        assert_eq!((ids.get(&320), ids.get(&321)), (Some(&21), Some(&20)));
+    }
+
+    #[test]
+    fn replaced_tuning_with_its_own_origin_does_not_take_the_deleted_id() {
+        let base = project(1, &[(10, 0), (11, 1_000_000)], vec![tuning(20, 0, &[10, 11])]);
+        let theirs = project(2, &[(110, 0), (111, 1_000_000)], vec![tuning(220, 2, &[110, 111])]);
+        let ids = same_ids(&base, &theirs, true);
+        assert_eq!((ids.get(&220), ids.get(&110), ids.get(&111)), (None, Some(&10), Some(&11)));
+    }
 }

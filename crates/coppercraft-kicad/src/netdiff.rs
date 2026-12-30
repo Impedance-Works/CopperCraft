@@ -2,8 +2,11 @@
 //! (signal harnesses, hidden pins) and nets it joins because their names are the same.
 
 use coppercraft_connect::channels::{Design, expand};
-use coppercraft_connect::{NetScope, Netlist, PinRef, hierarchical, net_scope, netlist_of};
+use coppercraft_connect::{NetScope, Netlist, PinRef, effective_scope, netlist_of};
+use crate::harness::pin_nets;
+use crate::labels::escaped;
 use coppercraft_model::Project;
+use coppercraft_model::pcb::{self, Board, Net, NetId};
 use coppercraft_model::sch::{Kind, PinType, PortIo, Sheet};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -15,16 +18,12 @@ fn edited(d: &Design, edit: impl Fn(&mut Sheet)) -> Netlist {
     netlist_of(&Design { project: Cow::Owned(p), instances: d.instances.clone(), issues: vec![], repeats: d.repeats.clone(), drawn: d.drawn.clone() })
 }
 
-fn pin_nets(nl: &Netlist) -> HashMap<&PinRef, &str> {
-    nl.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, n.name.as_str()))).collect()
-}
-
 fn pin_name(p: &PinRef) -> String {
     format!("{}.{}", p.designator, p.pin)
 }
 
 /// One warning per kind of difference, naming the nets, pins and sheets.
-pub fn warnings(project: &Project, names: &HashMap<String, String>) -> Vec<String> {
+pub fn warnings(project: &Project, names: &HashMap<String, String>, apart: &[String]) -> Vec<String> {
     let kicad = |n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
     let has = |f: &dyn Fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
     // A hidden pin that connects to a net other than its own name (Altium's Connect To).
@@ -39,27 +38,7 @@ pub fn warnings(project: &Project, names: &HashMap<String, String>) -> Vec<Strin
         }
     };
 
-    if has(&|k| matches!(k, Kind::HarnessConnector(_) | Kind::SignalHarness { .. })) {
-        let without = edited(&design, |s| {
-            for i in &mut s.items {
-                match &mut i.kind {
-                    Kind::HarnessConnector(c) => c.entries.clear(),
-                    Kind::SignalHarness { points, name } => (*points, *name) = Default::default(),
-                    _ => {}
-                }
-            }
-        });
-        let left = pin_nets(&without);
-        // A pin of each part a net falls into.
-        let split = ours.nets.iter().filter_map(|n| {
-            let mut parts: BTreeMap<Result<&str, &PinRef>, &PinRef> = BTreeMap::new();
-            for p in &n.pins {
-                parts.entry(left.get(p).copied().ok_or(p)).or_insert(p);
-            }
-            (parts.len() > 1).then(|| format!("{} ({})", kicad(&n.name), parts.into_values().map(pin_name).collect::<Vec<_>>().join(" to ")))
-        });
-        say(split.collect(), "joined only by a signal harness, which KiCad does not have, so it leaves them apart; put the same global label on each end in KiCad");
-    }
+    say(apart.to_vec(), "joined only by a signal harness, which KiCad does not have, and no label could join them; put the same global label on each end in KiCad");
 
     let (powers, joined) = same_names(&design, &ours, &kicad);
     say(powers, "power names (hidden power pins) kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");
@@ -111,10 +90,11 @@ type Use<'a> = (usize, bool, bool, &'a str);
 /// a name on one sheet whatever kind of object carries it, and global names on every sheet.
 fn same_names(design: &Design, ours: &Netlist, kicad: &dyn Fn(&str) -> String) -> (Vec<String>, Vec<String>) {
     let project = &*design.project;
-    let global_labels = !hierarchical(project);
-    let global_ports = global_labels || net_scope(project) == NetScope::Flat;
+    let scope = effective_scope(project);
+    let global_labels = scope == NetScope::Global;
+    let global_ports = matches!(scope, NetScope::Global | NetScope::Flat);
     // Under Strict Hierarchical scope a power port is written as a net label of its sheet.
-    let global_powers = net_scope(project) != NetScope::StrictHierarchical;
+    let global_powers = scope != NetScope::StrictHierarchical;
     let nets = pin_nets(ours);
     let mut uses: BTreeMap<&str, BTreeSet<Use>> = BTreeMap::new();
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -156,4 +136,48 @@ fn same_names(design: &Design, ours: &Netlist, kicad: &dyn Fn(&str) -> String) -
         }
     }
     (powers, names)
+}
+
+/// Parts' designators to the net KiCad gives each of their pins that is on none.
+pub(crate) type Lone = HashMap<String, HashMap<String, String>>;
+
+pub(crate) fn lone_pins(design: &Design, ours: &Netlist) -> Lone {
+    let on = pin_nets(ours);
+    let mut out = Lone::new();
+    for c in design.project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None }) {
+        for p in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+            if on.contains_key(&PinRef { designator: c.designator.clone(), pin: p.number.clone() }) {
+                continue;
+            }
+            let name = if matches!(p.name.as_str(), "" | "~") || p.name == p.number { String::new() } else { format!("{}-", escaped(&p.name)) };
+            let net = format!("unconnected-({}-{name}Pad{})", c.designator, escaped(&p.number));
+            out.entry(c.designator.clone()).or_default().insert(p.number.clone(), net);
+        }
+    }
+    out
+}
+
+/// `b` with those nets on the pads that have none, as KiCad's Update PCB from Schematic puts them.
+pub(crate) fn name_lone<'a>(b: &'a Board, lone: &Lone) -> Cow<'a, Board> {
+    let free = |pad: &pcb::Item, pins: &HashMap<String, String>| match &pad.kind {
+        pcb::Kind::Pad(p) if p.net.or(pad.net).is_none() && p.hole.as_ref().is_none_or(|h| h.plated) => pins.get(&p.name).cloned(),
+        _ => None,
+    };
+    let mut out = Cow::Borrowed(b);
+    for (ci, c) in b.components.iter().enumerate() {
+        let Some(pins) = lone.get(&c.designator) else { continue };
+        for (i, pad) in c.footprint.items.iter().enumerate() {
+            let Some(name) = free(pad, pins) else { continue };
+            let b = out.to_mut();
+            let at = b.nets.iter().position(|n| n.name == name).unwrap_or_else(|| {
+                b.nets.push(Net { name });
+                b.nets.len() - 1
+            });
+            let item = &mut b.components[ci].footprint.items[i];
+            if let pcb::Kind::Pad(p) = &mut item.kind {
+                p.net = Some(NetId(at as u32));
+            }
+        }
+    }
+    out
 }
