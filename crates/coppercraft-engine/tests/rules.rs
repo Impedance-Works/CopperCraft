@@ -470,3 +470,61 @@ fn impedance_rules_with_one_altium_id_are_told_apart() {
         assert!(said(&r).contains("run pcb.drc") && !said(&r).contains("again"), "{r}");
     }
 }
+
+/// A rule scoped to a pad class still checks the pad after the pad is renamed and its footprint
+/// updated, after undo puts the old pad name and class member back, and deleting the pad takes it
+/// out of both the class and the rule until undo brings it back.
+#[test]
+fn a_pad_class_rule_survives_a_renamed_pad_and_its_undo() {
+    let dir = std::env::temp_dir().join(format!("cc-pad-rule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+    s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+    let (pad_at, pad_size) = {
+        let b = &s.project.boards[0];
+        let c = &b.components[0];
+        c.footprint.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) if p.name == "1" => Some((c.placement.apply(p.at), p.size)),
+            _ => None,
+        }).unwrap()
+    };
+    let free = pt(pad_at.x, pad_at.y + pad_size.y / 2 + mm(0.3) + mm(0.25));
+    s.run("pcb.place.pad", json!({"board": 0, "at": [free.x, free.y], "size": [mm(0.5), mm(0.5)], "shape": "rect", "name": "TP1", "net": "B"})).unwrap();
+    s.run("rules.set", json!({"board": 0, "name": "HotGap", "kind": "Clearance", "scope1": "InPadClass('Hot')", "scope2": "All", "values": {"GAP": "0.4mm"}})).unwrap();
+    s.project.boards[0].pad_classes = vec![pcb::PadClass { name: "Hot".into(), pads: vec!["R1-1".into()] }];
+    let hot = |s: &mut Session| -> Vec<String> {
+        let r = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        r["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "clearance" && v["message"].as_str().unwrap().contains("Clearance (HotGap)")).map(|v| v["message"].as_str().unwrap().to_string()).collect()
+    };
+    let before = hot(&mut s);
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert!(before[0].contains("Pad R1-1"), "{before:?}");
+
+    let id = s.run("part.open", json!({"part": "RES-0603"})).unwrap()["part"].as_str().unwrap().to_string();
+    s.run("part.pad.set", json!({"part": id, "pad": "1", "name": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    let renamed = hot(&mut s);
+    assert_eq!(renamed.len(), 1, "{renamed:?}");
+    assert!(renamed[0].contains("Pad R1-A"), "{renamed:?}");
+
+    s.undo();
+    let back = hot(&mut s);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].contains("Pad R1-1"), "{back:?}");
+
+    s.redo();
+    s.run("part.pad.remove", json!({"part": id, "pad": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    assert!(s.project.boards[0].pad_classes[0].pads.is_empty(), "{:?}", s.project.boards[0].pad_classes[0].pads);
+    assert!(hot(&mut s).is_empty());
+    s.undo();
+    let back = hot(&mut s);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].contains("Pad R1-A"), "{back:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

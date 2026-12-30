@@ -851,6 +851,37 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 5`") && e.contains("`ccpcb 4`"), "{e}");
 }
 
+/// A pad stays in its class only when it is still the same pad: same item id and geometry. A
+/// deleted pad leaves, and a new pad that reuses its id in another place does not inherit it.
+#[test]
+fn pad_classes_follow_geometry_not_reused_item_ids() {
+    let pad = |name: &str, x: i64| pcb::Pad {
+        name: name.into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0),
+        shape: pcb::PadShape::Rect, size: pt(1_000_000, 1_000_000),
+        bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+    };
+    let with_pads = |id: u64, d: &str, pads: Vec<(u64, pcb::Pad)>| -> crate::Shared<pcb::Component> {
+        let mut c = (*part(id, d)).clone();
+        c.footprint.items = pads.into_iter().map(|(id, p)| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(p) }).collect();
+        c.into()
+    };
+    let before = pcb::Board {
+        components: vec![with_pads(1, "U1", vec![(1, pad("1", 0)), (2, pad("2", 2_000_000)), (3, pad("3", 4_000_000))])],
+        pad_classes: vec![pcb::PadClass { name: "Hot".into(), pads: vec!["U1-1".into(), "U1-2".into(), "U1-3".into()] }],
+        ..Default::default()
+    };
+    // 1 is renamed in place; 2 is deleted; 3's id is reused by a pad in another place.
+    let mut after = pcb::Board {
+        components: vec![with_pads(1, "U1", vec![(1, pad("A", 0)), (3, pad("C", 8_000_000))])],
+        pad_classes: before.pad_classes.clone(),
+        ..Default::default()
+    };
+    after.follow_components(&before);
+    assert_eq!(after.pad_classes[0].pads, ["U1-A"]);
+    assert_eq!(after.pad_classes_of("U1", "A"), ["Hot"]);
+    assert!(after.pad_classes_of("U1", "C").is_empty() && after.pad_classes_of("U1", "2").is_empty());
+}
+
 /// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
 #[test]
 fn pad_classes_follow_renamed_and_deleted_parts() {
