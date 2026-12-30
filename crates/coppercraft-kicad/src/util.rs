@@ -162,6 +162,9 @@ mod tests {
         assert_eq!(u.take("R"), "R");
         assert_eq!(u.take("r"), "r_2");
         assert_eq!(u.take("R"), "R_3");
+        u.reserve("R_4");
+        assert!(u.contains("r_4"));
+        assert_eq!(u.take("R"), "R_5");
     }
 
     #[test]
