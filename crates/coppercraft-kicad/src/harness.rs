@@ -5,7 +5,7 @@
 
 use crate::labels::{as_drawn, escaped};
 use crate::util::Unique;
-use coppercraft_connect::channels::Design;
+use coppercraft_connect::channels::{Design, Instance};
 use coppercraft_connect::{Netlist, PinRef, entry_point, hierarchical, netlist_of};
 use coppercraft_model::contact::{ROUNDING, harness_entry_point, harness_entry_side};
 use coppercraft_model::geom::{Point, distance_to_segment};
@@ -259,7 +259,7 @@ impl Free {
 /// How one place of a sheet is labelled in KiCad: by its net name, by its channel ending, or by a
 /// variable with one field name of its own on the sheet symbols above.
 struct Naming<'a> {
-    design: &'a Design,
+    instances: &'a [Instance],
     split: BTreeSet<String>,
     free: Free,
     above: Vec<Vec<Symbol>>,
@@ -269,7 +269,7 @@ struct Naming<'a> {
 
 impl<'a> Naming<'a> {
     fn new(design: &'a Design, ours: &Netlist, split: BTreeSet<String>) -> Naming<'a> {
-        Naming { design, split, free: Free::new(design, ours), above: above(design), variables: HashMap::new(), channels: HashMap::new() }
+        Naming { instances: &design.instances, split, free: Free::new(design, ours), above: above(design), variables: HashMap::new(), channels: HashMap::new() }
     }
 
     fn text(&mut self, uses: &[usize], found: &[Option<&str>], fields: &mut HashMap<Symbol, Vec<(String, String)>>, unused: impl Fn(usize) -> String) -> Option<String> {
@@ -277,8 +277,8 @@ impl<'a> Naming<'a> {
             return None;
         }
         let written: Vec<Option<String>> = found.iter().map(|n| n.map(|n| self.free.label(n))).collect();
-        let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, self.design.instances[k].suffix.as_str()))).collect();
-        let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, self.design.instances[k].suffix.clone())).collect();
+        let names: Vec<(&str, &str)> = uses.iter().zip(&written).filter_map(|(&k, n)| Some((n.as_deref()?, self.instances[k].suffix.as_str()))).collect();
+        let endings: Vec<(usize, String)> = uses.iter().map(|&k| (k, self.instances[k].suffix.clone())).collect();
         let by_ending = if names.len() == uses.len() {
             if let Some(field) = self.channels.get(&endings).cloned() {
                 shared_text(&names, &field).filter(|t| !t.contains("${") || place(fields, &self.above, &field, &endings).is_some())
