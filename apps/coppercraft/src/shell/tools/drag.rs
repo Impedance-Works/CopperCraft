@@ -377,7 +377,7 @@ impl Shell {
         self.opts.drag_feedback = None;
         let good = view.as_ref().map(|v| v.0);
         if let Some(b) = self.opts.boxsel.take() {
-            self.box_end(b, end);
+            self.box_end(&b, end);
             return;
         }
         let Some(start) = self.drag.take() else { return };

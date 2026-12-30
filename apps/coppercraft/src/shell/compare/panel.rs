@@ -299,10 +299,10 @@ impl Shell {
         self.pn_open_doc(kind, index);
         // Selecting changes nothing in the design, so it is not logged in Messages.
         let _ = self.session.run("edit.select", json!({"items": items}));
-        if let Some(r) = boxes.into_iter().map(|b| b.1).reduce(GRect::union) {
-            if let Some(d) = self.docs.get_mut(self.active) {
-                d.fit = Some(Fit::Area(r));
-            }
+        if let Some(r) = boxes.into_iter().map(|b| b.1).reduce(GRect::union)
+            && let Some(d) = self.docs.get_mut(self.active)
+        {
+            d.fit = Some(Fit::Area(r));
         }
     }
 }

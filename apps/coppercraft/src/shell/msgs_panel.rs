@@ -452,7 +452,7 @@ impl Shell {
             self.go_to(board, at);
         }
         if let Some((sheet, at, violation)) = acts.waive {
-            self.place_no_erc(sheet, at, violation);
+            self.place_no_erc(sheet, at, violation.as_deref());
         }
         if let Some((sheet, at)) = acts.sheet {
             self.go_to_sheet(sheet, at);

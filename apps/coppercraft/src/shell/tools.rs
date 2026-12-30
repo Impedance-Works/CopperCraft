@@ -446,31 +446,48 @@ impl Shell {
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
         let list = self.opts.pick_list.take();
+        if self.tool_click_prefix(raw, click, tol) {
+            return;
+        }
+        // Picking uses the raw pointer. Placement tools share one snap result for the click.
+        let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
+        if self.tool_click_dispatch(raw, at, click, tol) || self.tool_click_before_place(raw, click, tol) {
+            return;
+        }
+        self.tool_click_tool(raw, at, tol, list);
+    }
+
+    /// The click checks that come before any tool acts: pause, Ctrl highlight, right-click
+    /// cancel and the pour's first net. True when the click is used up.
+    fn tool_click_prefix(&mut self, raw: Point, click: Click, tol: Coord) -> bool {
         // Paused by Tab: of the clicks, only one on the overlay's button carries on.
         if self.opts.paused {
-            return;
+            return true;
         }
         if click == Click::Ctrl && !self.plan_on() {
             // Highlight the net under the cursor on every document; on nothing, or copper on no
             // net, clear it.
             let name = self.net_at(raw, tol);
             self.set_net_hl(name);
-            return;
+            return true;
         }
         // A right click is Esc in every tool but the select tool (where it is the context menu),
         // and the array and stitching tools, which go back to their dialogs.
         if click == Click::Right && (self.tool != Tool::Select || self.opts.carry != 0) && !matches!(self.tool, Tool::Array { .. } | Tool::StitchArea { first: None } | Tool::PadArray) {
             self.cancel();
-            return;
+            return true;
         }
         // A pour with no net chosen takes the net of the copper under its first click (Altium's
         // default); after that the last-used net stays.
         if click == Click::Left && self.opts.pour_net.is_none() && matches!(&self.tool, Tool::Pour { points } if points.is_empty()) {
             self.opts.pour_net = self.copper_net(raw, tol).flatten();
         }
-        // Picking uses the raw pointer. Placement tools share one snap result for the click.
-        let at = if self.tool == Tool::Select { raw } else { self.tool_point(raw, tol) };
-        if self.edit_tool_click(raw, at, click, tol)
+        false
+    }
+
+    /// The edit, plan and per-tool click handlers. True when one took the click.
+    fn tool_click_dispatch(&mut self, raw: Point, at: Point, click: Click, tol: Coord) -> bool {
+        self.edit_tool_click(raw, at, click, tol)
             || self.plan_click(raw, at, click)
             || self.board_tool_click(at, click)
             || self.pair_click(raw, at, click, tol)
@@ -484,27 +501,30 @@ impl Shell {
             || self.track_click(raw, at, click, tol)
             || self.lasso_click(raw, click)
             || self.area_pick_click(raw, at, click, tol)
-        {
-            return;
-        }
+    }
+
+    /// The double click, other-button and select-carry checks. True when the click is used up.
+    fn tool_click_before_place(&mut self, raw: Point, click: Click, tol: Coord) -> bool {
         if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
             if self.select_sheet_entry(raw, tol) {
                 self.dispatch("edit.properties");
             } else if let Some(hit) = self.held_pick(raw, tol).or_else(|| self.pick_at(raw, tol)) {
                 self.sch_double_click(hit);
             }
-            return;
+            return true;
         }
         let selection_click = self.tool == Tool::Select && self.opts.carry == 0;
         if click != Click::Left && !(selection_click && self.opts.shift && click == Click::Double) {
             if matches!(self.tool, Tool::Wire { .. } | Tool::Route { .. }) {
                 self.finish();
             }
-            return;
+            return true;
         }
-        if self.tool == Tool::Select && self.carry_click(raw, tol) {
-            return;
-        }
+        self.tool == Tool::Select && self.carry_click(raw, tol)
+    }
+
+    /// Place or start the active tool at the click.
+    fn tool_click_tool(&mut self, raw: Point, at: Point, tol: Coord, list: Option<super::pick_list::PickList>) {
         let (sheet, board) = (self.sheet_index().unwrap_or(0), self.board_index().unwrap_or(0));
         match self.tool.clone() {
             Tool::Edit(_) => {}

@@ -445,13 +445,13 @@ impl List<'_> {
         let badge = if n.what == What::Project && self.shell.offered() && !self.shell.convert.hidden { convert::from_session(&self.shell.session) } else { None };
         let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, badge: badge.map(|f| f.name()), note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
         let (r, badge_resp) = row.show_badged(ui, row_id(ui, &n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
-        if let (Some(br), Some(from)) = (badge_resp.as_ref(), badge) {
-            if let Some(act) = convert::badge_menu(br, from) {
-                *self.todo = Some(match act {
-                    convert::BadgeAct::Convert => Do::Convert,
-                    convert::BadgeAct::Hide => Do::HideConvert,
-                });
-            }
+        if let (Some(br), Some(from)) = (badge_resp.as_ref(), badge)
+            && let Some(act) = convert::badge_menu(br, from)
+        {
+            *self.todo = Some(match act {
+                convert::BadgeAct::Convert => Do::Convert,
+                convert::BadgeAct::Hide => Do::HideConvert,
+            });
         }
         let on_badge = badge_resp.is_some_and(|b| b.clicked());
         if r.clicked() && !on_badge && line.outside && Row::on_note(&r) {

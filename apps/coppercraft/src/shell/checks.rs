@@ -642,7 +642,7 @@ impl Shell {
     }
 
     /// Messages > right-click > Place No ERC: mark the violation's place, for one kind or every kind.
-    pub(super) fn place_no_erc(&mut self, sheet: Id, at: Point, violation: Option<String>) {
+    pub(super) fn place_no_erc(&mut self, sheet: Id, at: Point, violation: Option<&str>) {
         let Some(si) = self.session.project.sheets.iter().position(|s| s.id == sheet) else { return };
         self.engine("sch.place.no_erc", json!({"sheet": si, "at": [at.x, at.y], "violation": violation}));
     }
@@ -755,7 +755,7 @@ mod tests {
             shell.run_erc();
             let row = shell.messages.items.iter().find(|m| m.waive.as_ref().is_some_and(|w| w.0 == "unconnected_pin")).expect("a row that can be waived");
             let ((sheet, at), kind) = (row.sch.unwrap(), row.waive.clone().map(|w| w.0));
-            shell.place_no_erc(sheet, at, kind.filter(|_| specific));
+            shell.place_no_erc(sheet, at, kind.as_deref().filter(|_| specific));
             assert_eq!(unconnected(&mut shell), before - 1, "specific: {specific}");
         }
     }

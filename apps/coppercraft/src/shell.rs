@@ -935,7 +935,7 @@ impl Shell {
         let (keys, context, open) = (&self.keys, self.menu_set().context(), &self.open_panels[..]);
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
-                let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
+                let title = accel::job(&menu.label, menu.accel, &egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
                 ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context, open));
             }
         });
@@ -1131,10 +1131,10 @@ impl eframe::App for Shell {
             view::budget::set_largest(gpu.device.limits().max_buffer_size);
         }
         let ctx = ui.ctx().clone();
-        if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
-            if self.dev.frame == 0 && i < self.docs.len() {
-                self.active = i;
-            }
+        if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0))
+            && self.dev.frame == 0 && i < self.docs.len()
+        {
+            self.active = i;
         }
         // Messages pushed outside a command belong to the active document.
         self.messages.source.clear();
