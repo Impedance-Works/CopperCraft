@@ -734,6 +734,47 @@ fn coincident_pours_with_the_same_hatch_move_together() {
     }
 }
 
+/// Coincident pours with one id and otherwise identical raw zones but different derived fill hashes
+/// still match as duplicates and move together; the hash is not in the KiCad file.
+#[test]
+fn coincident_pours_with_different_derived_hashes_move_together() {
+    let id = COINCIDENT_POUR;
+    let read = coincident_pours_source(id, ["edge 0.25", "edge 0.25"]);
+    let want = std::cell::RefCell::new(None);
+    let edit = |p: &mut Project| {
+        let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+        assert_eq!(targets.len(), 2, "two coincident pours");
+        let mut expected = p.boards[0].items[targets[0]].clone();
+        shift(&mut expected);
+        *want.borrow_mut() = Some(expected.kind.clone());
+        for (k, &at) in targets.iter().enumerate() {
+            if let Kind::Pour(pour) = &mut p.boards[0].items[at].kind {
+                pour.poured = [11, 22][k];
+            }
+            shift(&mut p.boards[0].items[at]);
+        }
+    };
+    let (s, text, again, s2, stable) = save_again(&read, id, 2, &edit);
+    let want = want.borrow_mut().take().expect("the expected shape");
+    assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+    assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+    assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+    let before = objects(&read, id);
+    let after = objects(&text, id);
+    assert_eq!((before.len(), after.len()), (2, 2), "{id}");
+    let want_unknowns = vec!["(mystery \"one\")".to_string(), "(mystery \"two\")".to_string()];
+    assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id}: each duplicate keeps its own unknown field");
+    for at in 0..2 {
+        assert!(after[at].contains("(hatch edge 0.25)"), "{id}: {}", after[at]);
+        assert_ne!(after[at], before[at], "{id}");
+    }
+    let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+    assert_eq!(kinds.len(), 2, "{id}");
+    assert!(kinds.iter().all(|k| *k == want), "{id}: both coincident pours moved alike");
+}
+
 /// Ordinary pour duplicates that share an id and shape but differ in raw hatch are ambiguous:
 /// hatch is not kept in our model, so changes are refused and each raw field stays as written.
 #[test]

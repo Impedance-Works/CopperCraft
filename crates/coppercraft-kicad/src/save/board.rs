@@ -430,7 +430,15 @@ fn shapes_match(model: &[Node], raw: &[Node]) -> bool {
 
 /// Whether two items are the same object, but for the ids and origins that tell them apart.
 fn same_item_besides_id(a: &Item, b: &Item) -> bool {
-    a.net == b.net && a.kind == b.kind
+    let kind = match (&a.kind, &b.kind) {
+        (Kind::Pour(p), Kind::Pour(q)) => {
+            let (mut p, mut q) = (p.clone(), q.clone());
+            (p.poured, q.poured) = (0, 0);
+            p == q
+        }
+        (p, q) => p == q,
+    };
+    a.net == b.net && kind
 }
 
 /// Whether two parts are the same object, but for the ids and origins that tell them apart.
