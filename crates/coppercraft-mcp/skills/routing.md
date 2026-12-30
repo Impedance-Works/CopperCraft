@@ -124,8 +124,9 @@ of one member selects them all; clicking an ordinary track still selects just th
 outside their rule's length or delay tolerance are listed, and a net is a pair only with its partner in the
 same group. Each suggestion names the `rule`, `pair` and `net`/`partner` names and ids, `current`, `target`,
 `amount`, and the `track`, `layer`, `range`, `room` and `distance` of the best legal straight run from one
-read-only selector, or a `reason` instead (no room, unresolved target, a pair blocked by its own limit, or a
-single net whose pair partner is outside the group, whose reason names the pair with no run because
+read-only selector, or a `reason` instead (no room, unresolved target, a pair blocked by its own limit
+with `shorter_net`/`shorter_net_id` naming the net to tune alone, or a single net whose pair partner is outside
+the group, whose reason names the pair with no run because
 one member alone could break the pair's skew and gap and symmetric growth cannot safely be proved). Give
 `group` or `rule` to report one group rule. In intra mode each suggestion is for a pair over its own MatchedLengths limit,
 reports the lane to lengthen with `net`/`net_id` and `partner`, the deterministic skew site `position`, its `layer`, `target`, `amount`,
