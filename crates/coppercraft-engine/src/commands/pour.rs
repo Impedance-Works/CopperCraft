@@ -385,6 +385,15 @@ pub(crate) fn stale(s: &Session, board: usize) -> Vec<u64> {
     s.project.boards.get(board).map(|b| coppercraft_pour::stale(b).into_iter().map(|i| i.0).collect()).unwrap_or_default()
 }
 
+/// What a check of board `bi` must say when pours are out of date, `own` of them the board's and the
+/// rest on the boards its panel arrays embed: their old copper still counts as a connection.
+pub(crate) fn stale_note(project: &coppercraft_model::Project, bi: usize, own: usize) -> Option<String> {
+    let children: std::collections::BTreeSet<usize> = project.boards.get(bi).into_iter().flat_map(|b| &b.arrays).filter_map(|a| coppercraft_model::panel::child(project, a).ok()).map(|(i, _)| i).filter(|i| *i != bi).collect();
+    let n = own + children.iter().filter_map(|&i| project.boards.get(i)).map(|b| coppercraft_pour::stale(b).len()).sum::<usize>();
+    let (what, them) = if n == 1 { ("1 pour is".into(), "it") } else { (format!("{n} pours are"), "them") };
+    (n > 0).then(|| format!("{what} out of date: connections through {them} are not checked until Repour (T,G,A or pcb.pour.repour)"))
+}
+
 /// Board `bi` flattened for checks ([`coppercraft_model::panel::flatten`]), with each panel copy of a pour
 /// taken as current while its source pour on the embedded board is: a copy goes stale only with
 /// its source.

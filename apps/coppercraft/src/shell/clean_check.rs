@@ -75,7 +75,9 @@ impl Shell {
         // A click that was already under way when it appeared does not count.
         let fresh = c.since.is_none();
         let age = now - *c.since.get_or_insert(now);
-        if age >= STAYS {
+        // Longer when there is a sentence to read.
+        let stays = if c.report.note.is_empty() { STAYS } else { 2.0 * STAYS };
+        if age >= stays {
             self.clean = None;
             return;
         }
@@ -85,6 +87,8 @@ impl Shell {
             ("No DRC Errors Detected", counted(c.report.evaluated.len(), "rule"))
         };
         let waived = (c.waived > 0).then(|| format!("{} waived", counted(c.waived, "violation")));
+        // What the check could not judge: an ERC has no such thing.
+        let note = c.report.note.clone();
         let mut open = false;
         egui::Area::new(Id::unique("clean-check")).order(Order::Foreground).fade_in(false).pivot(Align2::CENTER_CENTER).fixed_pos(work.center()).show(ctx, |ui| {
             let t = solidcraft_theme::Tokens::get();
@@ -92,14 +96,17 @@ impl Shell {
                 ui.set_width(240.0);
                 ui.vertical_centered(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(72.0, 60.0), Sense::hover());
-                    // Yellow says there is something behind it: waived violations.
-                    let colour = if waived.is_some() { WAIVED } else { PASS };
+                    // Yellow says there is something behind it: waived violations, or something not checked.
+                    let colour = if waived.is_some() || !note.is_empty() { WAIVED } else { PASS };
                     let sparks = [PASS, ui.visuals().hyperlink_color, ui.visuals().warn_fg_color];
                     tick(ui.painter(), rect.center(), (age / ANIMATES).min(1.0) as f32, colour, sparks);
                     ui.label(RichText::new(title).size(t.font_heading).strong().color(t.text));
                     ui.label(RichText::new(format!("{checked} checked")).size(t.font_small).color(t.text_dim));
                     if let Some(waived) = waived {
                         ui.label(RichText::new(waived).size(t.font_small).color(colour));
+                    }
+                    if !note.is_empty() {
+                        ui.label(RichText::new(note).size(t.font_small).color(ui.visuals().warn_fg_color));
                     }
                     ui.add_space(t.space_6);
                     open = ui.link("Open Report").clicked();
@@ -113,7 +120,7 @@ impl Shell {
         } else if age < ANIMATES {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(STAYS - age));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(stays - age));
         }
     }
 }
