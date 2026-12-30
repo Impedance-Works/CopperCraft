@@ -6,6 +6,7 @@ use crate::{Command, Error, Sel, params};
 use coppercraft_model::{Project, Shared};
 use coppercraft_drc::ItemRef;
 use coppercraft_model::pcb;
+use coppercraft_model::rules::query::rename_net_class;
 use coppercraft_model::rules::{Query, RuleKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,8 +45,17 @@ cmd!(PCB_CLASS_SET, "pcb.class.set", "Net Class", "Create net class `name` or ch
         };
         let original_name = b.classes[i].name.clone();
         let replace = a.nets.is_some() || a.rename.is_some();
+        let mut new_class = None;
         if let Some(r) = a.rename.map(|r| r.trim().to_string()) {
-            b.classes[i].name = new_name(&name, r, &ALL_NETS, b.classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
+            let to = new_name(&name, r, &ALL_NETS, b.classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
+            b.classes[i].name = to.clone();
+            new_class = Some(to);
+        }
+        if let Some(to) = new_class {
+            for rule in &mut b.rules {
+                if let Some(q) = rename_net_class(rule.scope1(), &original_name, &to) { rule.set_scope1(&q) }
+                if let Some(q) = rename_net_class(rule.scope2(), &original_name, &to) { rule.set_scope2(&q) }
+            }
         }
         let c = &mut b.classes[i];
         change(&mut c.nets, a.nets, &a.add, &a.remove);
@@ -299,6 +309,7 @@ mod tests {
         let e = s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["VBAT"]})).unwrap_err().to_string();
         assert!(e.contains("VBAT") && e.contains("Update PCB"), "{e}");
         s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["VCC"]})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "Scoped", "kind": "Clearance", "scope1": "InNetClass('Power') and InComponentClass('Power')", "scope2": "NetClass = 'Power'", "values": {"GAP": "0.3mm"}})).unwrap();
         let r = s.run("pcb.select.query", json!({"board": 0, "query": "InNetClass('Power') and IsVia"})).unwrap();
         assert_eq!(r["selected"], 1);
         assert_eq!(s.selection.len(), 1);
@@ -311,6 +322,8 @@ mod tests {
         assert_eq!(s.run("pcb.select.query", json!({"board": 0, "query": "IsVia", "add": true})).unwrap()["selected"], 2);
         s.run("pcb.class.set", json!({"board": 0, "name": "power", "rename": "Supplies"})).unwrap();
         assert_eq!(s.project.boards[0].classes[0].name, "Supplies");
+        let scoped = s.project.boards[0].rules.iter().find(|r| r.name() == "Scoped").unwrap();
+        assert_eq!((scoped.scope1(), scoped.scope2()), ("InNetClass('Supplies') and InComponentClass('Power')", "NetClass = 'Supplies'"));
         assert!(s.run("pcb.select.query", json!({"board": 0, "query": "InNet('GND' and"})).unwrap_err().to_string().contains("InNet('GND')"));
         s.run("pcb.class.delete", json!({"board": 0, "name": "Supplies"})).unwrap();
         assert!(s.project.boards[0].classes.is_empty());
