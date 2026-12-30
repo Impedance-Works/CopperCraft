@@ -21,7 +21,7 @@ const MARK: char = '\u{e000}';
 
 /// The private-use character that stands for `ESCAPED[i]` after [`MARK`].
 fn marker(i: usize) -> char {
-    char::from_u32(0xe001 + i as u32).unwrap()
+    char::from_u32(0xe001 + i as u32).unwrap_or(MARK)
 }
 
 /// `text` with KiCad's `{word}` escapes held as markers, so a reader does not decode them. A
