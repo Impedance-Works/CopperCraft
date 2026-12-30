@@ -24,22 +24,31 @@ pub(super) fn key(o: &Option<Origin>) -> Option<Key> {
 pub(super) struct Sides<'a> {
     pub was: &'a Board,
     pub now: &'a Board,
-    pub lm: LayerMap,
+    /// The copper layers of each.
+    lm: [LayerMap; 2],
     /// KiCad's names of the nets of each.
     names: [Vec<String>; 2],
     /// The writer's own table of net names, empty as [`ten`] puts in KiCad's.
     pub none: HashMap<String, String>,
 }
 
+/// KiCad's names of the nets of `now`, when those of `was` have the `names`.
+pub(super) fn named(was: &Board, now: &Board, names: &[String]) -> Vec<String> {
+    let known: HashMap<&str, &String> = was.nets.iter().map(|n| n.name.as_str()).zip(names).collect();
+    now.nets.iter().map(|n| known.get(n.name.as_str()).map_or(&n.name, |n| *n).clone()).collect()
+}
+
 impl<'a> Sides<'a> {
     fn new(was: &'a Board, now: &'a Board, names: &[String]) -> Sides<'a> {
-        let known: HashMap<&str, &String> = was.nets.iter().map(|n| n.name.as_str()).zip(names).collect();
-        let new = now.nets.iter().map(|n| known.get(n.name.as_str()).map_or(&n.name, |n| *n).clone()).collect();
-        Sides { was, now, lm: LayerMap { imported: true, ..LayerMap::new(was) }, names: [names.to_vec(), new], none: HashMap::new() }
+        Sides { was, now, lm: [was, now].map(|b| LayerMap { imported: true, ..LayerMap::new(b) }), names: [names.to_vec(), named(was, now, names)], none: HashMap::new() }
     }
 
     pub fn board(&self, now: bool) -> &'a Board {
         if now { self.now } else { self.was }
+    }
+
+    pub fn lm(&self, now: bool) -> &LayerMap {
+        &self.lm[usize::from(now)]
     }
 
     pub fn names(&self, now: bool) -> &[String] {
@@ -75,7 +84,7 @@ struct OnBoard<'a> {
 
 impl Writer for OnBoard<'_> {
     fn nodes(&self, now: bool, it: &Item) -> Vec<Node> {
-        let lm = &self.s.lm;
+        let lm = self.s.lm(now);
         let nodes = drawn(lm, std::slice::from_ref(it)).iter().flat_map(|it| self.items[usize::from(now)].nodes(it, 0, "n")).map(|n| match &it.kind {
             // Said of both sides, as the board's own setting may be another.
             Kind::Via(v) => {
@@ -204,17 +213,13 @@ fn repeated(root: Ref) -> (HashSet<String>, HashSet<String>) {
 /// The text of a KiCad board with what differs between `was`, which it was read as, and `now`.
 pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra: &Extra, log: &mut Log) -> Result<String, String> {
     let s = Sides::new(was, now, names);
-    let same = |a: &LayerMap, b: &LayerMap| a.copper.iter().map(|c| c.0).eq(b.copper.iter().map(|c| c.0));
-    if !same(&s.lm, &LayerMap::new(now)) {
-        return Err(format!("the board has {} copper layers in KiCad and {} here, which cannot be saved into the KiCad files yet; set the number of layers in KiCad (Board Setup > Physical Stackup) and import the project again, or export the project as new KiCad files", s.lm.copper.len(), LayerMap::new(now).copper.len()));
-    }
     let doc = Doc::parse(text)?;
     let root = doc.root();
     let (uuids, twice) = repeated(root);
     log.uuids.extend(uuids);
     let mut e = Edits::new(&doc);
     let removed = [was, now].map(|b| move |id: Id, _: Point, pad: Option<&str>| b.stripped_layers(id, pad).to_vec());
-    let w = OnBoard { s: &s, items: [BoardItems::new(&s.lm, was, &s.none, &removed[0]), BoardItems::new(&s.lm, now, &s.none, &removed[1])] };
+    let w = OnBoard { s: &s, items: [BoardItems::new(s.lm(false), was, &s.none, &removed[0]), BoardItems::new(s.lm(true), now, &s.none, &removed[1])] };
     let Grouped { of: mut groups, new, gone } = grouped(&w, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i));
     let parts: HashMap<String, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?.0, &**c))).collect();
     let (twins, new_parts) = known(was.components.iter().map(|c| &**c), now.components.iter().map(|c| &**c), |c: &Component| &c.origin);
@@ -275,7 +280,7 @@ fn teardrops_gone<'a>(e: &mut Edits<'a>, root: Ref<'a>, s: &Sides, gone: &[&Item
     let mut done = HashSet::new();
     for it in gone {
         let Kind::Region { layer, polygon, kind: RegionKind::Teardrop } = &it.kind else { continue };
-        let name = s.lm.name(*layer, false);
+        let name = s.lm(false).name(*layer, false);
         // Teardrops that meet share corners: it is the one that has them all.
         let on: Vec<&[Ref]> = polygon.outline.iter().map(|p| at.get(&(name.clone(), *p)).map_or(&[][..], |v| v)).collect();
         let all = |z: &Ref| on.iter().all(|o| o.iter().any(|o| o.range() == z.range()));

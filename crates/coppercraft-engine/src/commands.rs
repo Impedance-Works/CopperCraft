@@ -140,6 +140,8 @@ mod edit2;
 pub use edit2::unannotated;
 mod imported;
 mod kicad;
+mod kicad_keep;
+mod save_kicad;
 mod staged;
 mod find;
 mod labels;
@@ -273,6 +275,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
+    v.extend(save_kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
     v.extend(contribute::all());
@@ -437,6 +440,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).collect();
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
+        kicad_keep::after_save(s, old.as_deref(), &mut out);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
             out["next"] = json!(crate::autosave::get_back(s));

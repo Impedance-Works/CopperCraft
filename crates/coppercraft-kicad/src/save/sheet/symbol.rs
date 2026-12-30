@@ -113,7 +113,7 @@ pub(super) fn pages<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, paths: &[(
 pub(super) fn new((s, look): (&SheetSymbol, &Style), file: &str, uuid: &str, project: &str, paths: &[(String, u32)], pg: Page, ids: &mut dyn FnMut(Node) -> Node) -> Node {
     let bare = SheetSymbol { entries: vec![], ..s.clone() };
     let paths: Vec<(&str, u32)> = paths.iter().map(|(p, k)| (p.as_str(), *k)).collect();
-    let n = crate::sch::sheet_symbol_node(project, &crate::sch::Page::of_height(pg.flip), uuid, &s.name, file, &bare, &paths);
+    let n = crate::sch::sheet_symbol_node(project, &crate::sch::Page::of_height(pg.flip), uuid, (&s.name, file), &bare, &paths, &[]);
     let n = crate::save::merge::identified(n, uuid);
     let painted = |n: Node, name: &str, c: Option<u32>| match (c, n.find(name).cloned()) {
         (Some(c), Some(l)) => crate::save::merge::with(n, crate::save::merge::with(l, colour(c))),

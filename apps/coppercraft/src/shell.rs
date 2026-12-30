@@ -6,6 +6,7 @@ mod accel;
 pub(crate) use coppercraft_ui::accent;
 mod agents;
 mod altium_watch;
+mod kicad_watch;
 mod annotation;
 mod project_options;
 mod sheet_marks;
@@ -20,6 +21,7 @@ mod stack_doc;
 mod back_annotate;
 mod board_open;
 mod clean_check;
+mod kicad_saved;
 mod closing;
 mod board_panel;
 mod project_open;
@@ -43,7 +45,9 @@ mod outline;
 mod panels;
 mod part_wizard;
 mod recovery;
+mod ask_save;
 mod compare;
+mod convert;
 mod export_anyway;
 mod export_run;
 mod export_window;
@@ -453,6 +457,8 @@ pub struct Shell {
     check_reports: Vec<drc_doc::Report>,
     /// The popup of a check that found nothing.
     clean: Option<clean_check::Clean>,
+    /// The card that says what a save to KiCad files wrote.
+    kicad_saved: Option<kicad_saved::Card>,
     /// Texts on their way to where Tidy Silkscreen put them.
     glide: Option<glide::Glide>,
     /// Messages that point at a place: (message index, board, location).
@@ -519,6 +525,7 @@ pub struct Shell {
     /// History: the project's history and its windows (shell/storage).
     store: storage::State,
     altium: altium_watch::State,
+    kicad: kicad_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
@@ -529,6 +536,10 @@ pub struct Shell {
     stopped: Option<export_anyway::Stopped>,
     /// The export window while it is open.
     export: Option<export_window::ExportWindow>,
+    /// The Convert to CopperCraft window, where the imported files are, and whether its offer was hidden.
+    convert: convert::State,
+    /// The Save window that asks where a project from KiCad files goes.
+    ask_save: ask_save::State,
     updates: updates::Updates,
     whats_new: whats_new::State,
     set_up: set_up::State,
@@ -607,6 +618,7 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             clean: None,
+            kicad_saved: None,
             glide: None,
             pn: Default::default(),
             net_len: Default::default(),
@@ -648,11 +660,14 @@ impl Shell {
             cmp: Default::default(),
             store: Default::default(),
             altium: Default::default(),
+            kicad: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
             stopped: None,
             export: None,
+            convert: Default::default(),
+            ask_save: Default::default(),
             updates: Default::default(),
             whats_new: Default::default(),
             set_up: Default::default(),
@@ -1188,6 +1203,8 @@ impl eframe::App for Shell {
         self.pick_place_window(&ctx);
         self.bom_export_window(&ctx);
         self.export_window(&ctx);
+        self.convert_window(&ctx);
+        self.ask_save_window(&ctx);
         self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
@@ -1210,6 +1227,8 @@ impl eframe::App for Shell {
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
         self.altium_window(&ctx);
+        self.kicad_window(&ctx);
+        self.kicad_saved_card(&ctx, docking::bar_area(work));
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);

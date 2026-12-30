@@ -30,7 +30,7 @@ fn layer_name(altium: &str, b: &Board) -> Option<String> {
 }
 
 /// A name in a single-quoted condition: KiCad has no escape there, and `?` matches any one character.
-fn condition_name(name: &str) -> String {
+pub(crate) fn condition_name(name: &str) -> String {
     name.replace(['\'', '"'], "?")
 }
 

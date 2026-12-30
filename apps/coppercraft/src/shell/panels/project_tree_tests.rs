@@ -490,3 +490,35 @@ fn delete_file_is_offered_only_for_a_file_and_asks() {
     assert_eq!((s.asking(), s.session.project.sheets.len()), (Some("Delete File"), 1));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn convert_offer_without_a_source_reports_the_fix_and_writes_nothing() {
+    for (name, origin) in [
+        ("kicad", coppercraft_model::Origin { file: "Demo.kicad_sch".into(), stream: String::new(), index: 0 }),
+        ("altium", coppercraft_model::Origin { file: "Demo.SchDoc".into(), stream: String::new(), index: 0 }),
+    ] {
+        let root = temp(&format!("convert-unresolved-{name}"));
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let mut session = coppercraft_engine::session();
+        session.project.name = "Demo".into();
+        session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        session.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        session.project.sheets[0].items[0].origin = Some(origin);
+        s.replace_project_session(session);
+        s.home.active = false;
+        s.rebuild_docs();
+        s.session.altium_originals = Some(root.clone());
+        let before = (s.session.dirty, s.session.path.clone());
+        let texts = frame(&ctx, &mut s, vec![]);
+        assert!(texts.iter().any(|t| t.0 == "Convert to CopperCraft"), "the offer is shown: {texts:?}");
+        click(&ctx, &mut s, at(&texts, "Convert to CopperCraft"), egui::PointerButton::Primary);
+        assert!(s.convert.window.is_none(), "there is no source folder to show");
+        let said: Vec<&str> = s.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert!(said.iter().any(|m| m.contains("could not find the imported project's files") && m.contains("Open the imported project from its folder again")), "the fix is in Messages: {said:?}");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing is written");
+        assert_eq!((s.session.dirty, s.session.path.clone()), before, "the project is left as it was");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

@@ -12,6 +12,16 @@
 # A release without pictures is one plain page, which never opens by itself: leave `headline` out.
 
 [[release]]
+version = "0.2.4"
+date = ""
+title = "Save back into your KiCad files"
+
+[[release.item]]
+title = "Save into your KiCad files"
+topic = "Boards you have or import"
+about = "File > Save on a project opened from KiCad files asks where the design goes before anything is written: save only what you changed into the KiCad files after a backup, or make a CopperCraft project in Convert. The choice is asked once for each project while it is open. Cancel or Esc writes nothing, leaves the project unsaved and asks again on the next Save. Save As and exports do not answer that question: Save As writes a CopperCraft project where you pick and leaves the KiCad files alone, while Export > KiCad Project lists its folder and files, copying to a new folder or overwriting the KiCad files' own folder without a backup."
+
+[[release]]
 version = "0.2.3"
 date = "2026-12-28"
 title = "A new look, and faster on big boards"

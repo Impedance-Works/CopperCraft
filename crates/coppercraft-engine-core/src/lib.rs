@@ -757,7 +757,7 @@ impl Session {
     }
 
     /// What undo and redo leave as it is: the stamp and templates, where the files of documents
-    /// taken out are, the ids that were saved, and where the Altium originals are now. What the originals held goes with the design that was made from them.
+    /// taken out are, the ids that were saved, and where the Altium originals are now. The link to KiCad files says what is on the disk, so it stays whole. What the originals held goes with the design that was made from them.
     /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
         (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
@@ -769,6 +769,7 @@ impl Session {
             away.extend(now.away.clone());
             *link = coppercraft_model::AltiumLink { files: std::mem::take(&mut link.files), away, ..now.clone() };
         }
+        to.kicad.clone_from(&self.project.kicad);
         coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
     }
 

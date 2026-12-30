@@ -14,6 +14,7 @@ pub mod sexpr;
 mod dru;
 mod exact;
 mod fields;
+mod harness;
 mod labels;
 pub use labels::kicad_names;
 mod layers;
@@ -42,6 +43,8 @@ pub enum Error {
     Io { path: PathBuf, source: std::io::Error },
     #[error("encoding the project file: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// The files `write_project` produced.
@@ -64,6 +67,8 @@ pub struct Files {
     /// For each board after the first, a project file of its own (KiCad has one board to a
     /// project, and keeps the net classes there) and its rules file when it needs one.
     pub board_projects: Vec<PathBuf>,
+    /// The `.ccset` files beside the boards' projects, holding settings KiCad has no place for.
+    pub settings: Vec<PathBuf>,
     /// Design rules with no KiCad equivalent, each with the reason. Not exported.
     pub unmapped_rules: Vec<String>,
     /// The `.kicad_wks` drawing sheet made from the first sheet's template.
@@ -78,6 +83,7 @@ impl Files {
         v.extend(self.rules.as_deref());
         v.extend(self.worksheet.as_deref());
         v.extend(self.board_projects.iter().map(PathBuf::as_path));
+        v.extend(self.settings.iter().map(PathBuf::as_path));
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
@@ -86,8 +92,12 @@ impl Files {
     }
 }
 
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    std::fs::write(path, bytes).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+}
+
 fn write(path: &Path, text: &str) -> Result<(), Error> {
-    std::fs::write(path, text).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+    write_bytes(path, text.as_bytes())
 }
 
 /// What tells the library footprint of a part from another.
@@ -197,13 +207,18 @@ struct Sheets<'a> {
     fields: HashMap<String, Vec<(String, String)>>,
     /// KiCad's name for each net it calls something else.
     names: HashMap<String, String>,
+    /// The nets a harness joins here that KiCad still has in pieces.
+    apart: Vec<String>,
+    lone: netdiff::Lone,
 }
 
 impl<'a> Sheets<'a> {
     fn draw(project: &'a Project, name: &str, nick: &str, fp_names: &HashMap<String, String>, fp_parts: &HashMap<(String, String), String>) -> Sheets<'a> {
         let plan = sch::plan(project, name);
         let nets = coppercraft_connect::netlist_of(&plan.design);
-        let entangled = labels::entangled(&plan.design, &nets);
+        let bridges = harness::bridges(&plan.design, &nets, project);
+        let mut entangled = labels::entangled(&plan.design, &nets);
+        entangled.extend(bridges.nets.iter().map(|n| (n.clone(), true)));
         let plain = labels::plain_names(&plan.design, &entangled);
         let mut names = labels::kicad_names(&plan.design, &nets);
         let mut symlib = symbols::SymLib::default();
@@ -227,6 +242,7 @@ impl<'a> Sheets<'a> {
             fields: &mut fields,
             entangled: &entangled,
             plain: &plain,
+            bridges: &bridges,
             nets: &nets,
             under: &mut under,
         };
@@ -236,15 +252,35 @@ impl<'a> Sheets<'a> {
         for si in 0..project.sheets.len() {
             files.push((plan.sheets[si].file.clone(), sch::render_sheet(&mut ctx, si).text));
         }
+        let mut apart = vec![];
         if !nets.nets.is_empty() && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
             labels::as_written(&mut names, &nets, &written);
+            apart = harness::left_apart(&bridges, &nets, &written, &names);
         }
         labels::named_by_ports(&mut names, &plan.design, &nets, &under);
         labels::automatic_look_alikes(&mut names, &plan.design, &nets);
         respelled(&mut names, project, &nets);
         kept_apart(&mut names, project, &nets);
-        Sheets { plan, files, symlib, paths, refs, fields, names }
+        let lone = netdiff::lone_pins(&plan.design, &nets);
+        Sheets { plan, files, symlib, paths, refs, fields, names, apart, lone }
     }
+}
+
+/// The file stems of the boards an export of `project` as `name` writes.
+fn board_stems(project: &Project, stem: &str) -> Vec<String> {
+    let mut stems = Unique::default();
+    project.boards.iter().enumerate().map(|(bi, b)| match &b.name {
+        _ if bi == 0 => stems.take(stem),
+        n if n.is_empty() => stems.take(&format!("{stem}_board{}", bi + 1)),
+        n => stems.take(&format!("{stem}_{}", sanitize(n))),
+    }).collect()
+}
+
+/// The `.ccset` file names an export of `project` as `name` keeps beside its boards.
+pub fn settings_names(project: &Project, name: &str) -> Vec<String> {
+    let name = if name.is_empty() { "project" } else { name };
+    let stem = sanitize(name);
+    board_stems(project, &stem).into_iter().map(|s| format!("{s}.{}", save::extra::EXT)).collect()
 }
 
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
@@ -252,11 +288,23 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
     // KiCad tells clk from CLK, which are one net here.
     let project = &*coppercraft_connect::spelling::one_way(project);
-    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let name = if name.is_empty() { "project" } else { name };
     let stem = sanitize(name);
     let nick = stem.clone();
     let fp_nick = stem.clone();
+    let board_stems = board_stems(project, &stem);
+    // Read every sidecar before the first write, so a link or a file this version cannot read
+    // leaves the folder as it was.
+    let settings: Vec<(PathBuf, save::Extra)> = board_stems.iter().map(|s| {
+        let p = save::settings_of(&dir.join(format!("{s}.kicad_pro")));
+        let extra = if dir.exists() && !dir.is_dir() {
+            save::Extra::default()
+        } else {
+            save::Extra::read_checked(&p).map_err(Error::Refused)?
+        };
+        Ok((p, extra))
+    }).collect::<Result<_, Error>>()?;
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let mut files = Files::default();
     // KiCad takes every sheet in its hierarchy to be part of the design.
     let left = coppercraft_connect::top::left_out_names(project);
@@ -299,7 +347,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
+    let Sheets { plan, files: outputs, symlib, paths, refs, fields, names: kicad_names, apart, lone } = Sheets::draw(project, name, &nick, &fp_by_name, &fp_by_part);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;
@@ -308,17 +356,11 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.root_sheet = dir.join(&plan.root_file);
     files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend((!left.is_empty()).then(|| format!("sheets that are not under the top sheet are left out: {}", left.join(", "))));
-    files.warnings.extend(netdiff::warnings(project, &kicad_names));
+    files.warnings.extend(netdiff::warnings(project, &kicad_names, &apart));
     files.warnings.extend(pictures_left_out(project));
     files.warnings.extend(models.missing(project));
 
     // Boards.
-    let mut stems = Unique::default();
-    let board_stems: Vec<String> = project.boards.iter().enumerate().map(|(bi, b)| match &b.name {
-        _ if bi == 0 => stems.take(&stem),
-        n if n.is_empty() => stems.take(&format!("{stem}_board{}", bi + 1)),
-        n => stems.take(&format!("{stem}_{}", sanitize(n))),
-    }).collect();
     for (bi, b) in project.boards.iter().enumerate() {
         let file = format!("{}.kicad_pcb", board_stems[bi]);
         let lib_name = |c: &coppercraft_model::pcb::Component| {
@@ -326,7 +368,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         };
         let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs, fields: &fields, models: &models, rings: &rings[bi] };
         let p = dir.join(file);
-        write(&p, &pcb::board_file(b, bi, &fpn, &kicad_names).to_text())?;
+        write(&p, &pcb::board_file(&netdiff::name_lone(b, &lone), bi, &fpn, &kicad_names).to_text())?;
         files.boards.push(p);
         files.warnings.extend(pcb::unwritten(b, &rings[bi]));
         files.warnings.extend(b.not_held.iter().cloned());
@@ -350,6 +392,24 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     board_rules(project, dir, &board_stems, &kicad_names, &mut files)?;
+
+    // What KiCad has no place for, such as a board's impedance profiles, goes in a `.ccset` beside each board's project.
+    for ((b, stem), (p, mut extra)) in project.boards.iter().zip(&board_stems).zip(settings) {
+        let taken = extra.take_outcome(b, &format!("{stem}.kicad_pcb"));
+        files.warnings.extend(extra.warnings.iter().cloned());
+        files.warnings.extend(taken.warnings);
+        match extra.bytes() {
+            Some(bytes) => {
+                write_bytes(&p, &bytes)?;
+                files.settings.push(p);
+            }
+            None => match std::fs::remove_file(&p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(Error::Io { path: p, source }),
+            },
+        }
+    }
 
     // The sheet template as KiCad's drawing sheet (one per project: the first sheet's).
     let wks_name = format!("{stem}.kicad_wks");

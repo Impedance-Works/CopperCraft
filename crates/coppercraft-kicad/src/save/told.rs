@@ -71,6 +71,19 @@ pub(super) const FITTED: &str = "Whether a part is fitted is not the same in the
 pub(super) const VARIANT: &str = "A changed variant is not written to the KiCad files";
 pub(super) const DESIGNATOR: &str = "A part has another designator or unit in the KiCad file";
 
+pub(super) const RULE: &str = "A design rule is not in the KiCad files as it is here";
+pub(super) const RULE_LEFT: &str = "The KiCad files have a design rule that is not here";
+pub(super) const RULE_LOST: &str = "What a design rule of another name said in KiCad is not in the new one";
+pub(super) const PAD_RULE: &str = "A rule made of what pads say was changed here, and the pads in KiCad still say the same";
+pub(super) const STALE_RULE: &str = "A custom rule names a copper layer that is another one or none in KiCad now";
+pub(super) const UNSAYABLE: &str = "KiCad's custom rules cannot hold the new name of a net class";
+pub(super) const CLASS: &str = "A net class is not in the KiCad files as it is here";
+pub(super) const CLASS_LEFT: &str = "The KiCad files have a net class that is not here";
+pub(super) const CLASS_LOST: &str = "What a net class of another name said in KiCad is not in the new one";
+pub(super) const STACK: &str = "The layer stack or finish is not the same in the KiCad file";
+pub(super) const NO_PLACE: &str = "A name or a limit has no place in KiCad's files";
+pub(super) const PLANE: &str = "A plane layer has no copper in KiCad until a zone is drawn on it";
+
 /// The kind of a setting that is another one in the file, by whether it was changed here.
 pub(super) fn setting(changed: bool) -> &'static str {
     if changed { "A changed setting is not written to the KiCad files" } else { "A setting that you did not change is not the same in the KiCad file" }

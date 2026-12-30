@@ -163,6 +163,51 @@ fn a_link_to_the_originals_is_seen_through() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_libraries_blocks_and_tables_are_reported_and_left_out() {
+    use std::os::unix::fs::symlink;
+    let dir = temp_dir("linked-assets");
+    let from = small::project(&dir);
+    let root = from.parent().unwrap();
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(outside.join("linked.pretty")).unwrap();
+    std::fs::create_dir_all(outside.join("linked.kicad_blocks/alias.kicad_block")).unwrap();
+    std::fs::create_dir_all(root.join("blocks.kicad_blocks/amp.kicad_block")).unwrap();
+    std::fs::write(outside.join("linked.pretty/secret.kicad_mod"), "OUTSIDE FOOTPRINT\n").unwrap();
+    std::fs::write(outside.join("linked.kicad_blocks/alias.kicad_block/alias.kicad_sch"), "OUTSIDE BLOCK\n").unwrap();
+    std::fs::write(outside.join("secret.kicad_mod"), "OUTSIDE FILE FOOTPRINT\n").unwrap();
+    std::fs::write(outside.join("secret.kicad_sch"), "OUTSIDE BLOCK SHEET\n").unwrap();
+    std::fs::write(outside.join("sym-lib-table"), "(sym_lib_table\n  (version 7)\n  (lib (name \"outside\")(type \"KiCad\")(uri \"${KIPRJMOD}/outside.kicad_sym\")(options \"\")(descr \"\"))\n)\n").unwrap();
+    std::fs::write(outside.join("outside.kicad_sym"), "OUTSIDE SYMBOL\n").unwrap();
+    symlink(&outside, root.join("linked")).unwrap();
+    symlink(outside.join("secret.kicad_mod"), root.join("own.pretty/link.kicad_mod")).unwrap();
+    symlink(outside.join("secret.kicad_sch"), root.join("blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch")).unwrap();
+    symlink(outside.join("sym-lib-table"), root.join("sym-lib-table")).unwrap();
+    let fp = "(fp_lib_table\n  (version 7)\n  (lib (name \"own\")(type \"KiCad\")(uri \"${KIPRJMOD}/own.pretty\")(options \"\")(descr \"\"))\n  (lib (name \"linked\")(type \"KiCad\")(uri \"${KIPRJMOD}/linked/linked.pretty\")(options \"\")(descr \"\"))\n)\n";
+    std::fs::write(root.join("fp-lib-table"), fp).unwrap();
+    let blocks = "(design_block_lib_table\n  (version 7)\n  (lib (name \"blocks\")(type \"KiCad\")(uri \"${KIPRJMOD}/blocks.kicad_blocks\")(options \"\")(descr \"\"))\n  (lib (name \"linked\")(type \"KiCad\")(uri \"${KIPRJMOD}/linked/linked.kicad_blocks\")(options \"\")(descr \"\"))\n)\n";
+    std::fs::write(root.join("design-block-lib-table"), blocks).unwrap();
+    let i = import_project(&from).unwrap();
+    let out = dir.join("out");
+    let saved = save_into(&i.project, &from, &i.read, &out).unwrap();
+    let said = saved.warnings.join("\n");
+    for name in ["sym-lib-table", "linked/linked.pretty", "own.pretty/link.kicad_mod", "linked/linked.kicad_blocks", "blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch"] {
+        assert!(said.contains(name), "{name} was omitted without a warning: {said}");
+    }
+    assert!(said.contains("link") && said.contains("not in the copy"), "{said}");
+    let got = files(&out);
+    for gone in ["sym-lib-table", "linked/linked.pretty/secret.kicad_mod", "own.pretty/link.kicad_mod", "blocks.kicad_blocks/amp.kicad_block/amp.kicad_sch"] {
+        assert!(!got.contains_key(Path::new(gone)), "{gone} was copied through a link");
+    }
+    assert!(got.contains_key(Path::new("own.pretty/one.kicad_mod")) && got.contains_key(Path::new("fp-lib-table")) && got.contains_key(Path::new("design-block-lib-table")));
+    for (name, bytes) in &got {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains("OUTSIDE"), "outside contents were copied into {}: {text}", name.display());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A write that fails part way leaves no files, and nothing in the way of the next.
 #[cfg(unix)]
 #[test]

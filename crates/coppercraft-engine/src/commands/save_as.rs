@@ -217,7 +217,8 @@ fn remember_originals(s: &crate::Session, file: &Path) -> Vec<String> {
 pub(super) fn not_saved(s: &crate::Session, path: &Path) -> Vec<String> {
     let lone = !ext_is(path, &["ccprj"]);
     let link = s.project.altium.as_ref().filter(|_| lone).map(|l| format!("{} holds one document and not the link to the Altium file it came from, {}. Once it is opened again, export.altium needs that file as `source`; save it as a project (.ccprj) to keep the link", path.file_name().unwrap_or_default().to_string_lossy(), l.path.display()));
-    link.into_iter().collect()
+    let kicad = s.project.kicad.as_ref().filter(|_| lone).map(|l| format!("{} holds one document and not the link to the KiCad project it came from, {}. Save it as a project (.ccprj) to keep the link", path.file_name().unwrap_or_default().to_string_lossy(), l.path.display()));
+    link.into_iter().chain(kicad).collect()
 }
 
 /// Refuse to replace a file that is not this project's own unless `overwrite` asks for it: from
@@ -421,6 +422,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);
+    super::kicad_keep::after_save(s, old.as_deref(), &mut out);
     Ok((out, old, moved))
 }
 

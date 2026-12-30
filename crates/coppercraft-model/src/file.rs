@@ -89,6 +89,8 @@ struct ProjectHeader {
     /// In the header, where a build that does not know it still opens the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     altium: Option<crate::AltiumLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kicad: Option<crate::KicadLink>,
     #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
     font: pcb::TextFont,
 }
@@ -104,6 +106,8 @@ struct ModelRef {
     id: Id,
     name: String,
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kicad: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -561,7 +565,7 @@ struct Rendered {
 /// `local`: the files stay on this computer, so they may name its folders.
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
+    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), kicad: project.kicad.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -595,7 +599,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     }
     for m in &project.models {
         let path = format!("models/{}.step", m.sha256());
-        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
+        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone(), kicad: m.kicad.clone() })?;
         if m.missing() {
             missing.insert(path);
         } else {
@@ -772,7 +776,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
-    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
+    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), kicad: head.kicad.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
     let (mut found, mut missing) = (0, vec![]);
@@ -809,7 +813,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 };
                 // The file is named by its content's hash, so a save need not hash it again.
                 let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| step.is_empty() || h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
+                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), kicad: m.kicad, ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => match missing::read_picture(read, dir, &l.path)? {
                 Some(png) => p.logo = png.into(),
@@ -966,6 +970,11 @@ fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
+/// The file beside the `.ccprj` at `header` that keeps its KiCad originals.
+pub fn kept_kicad_path(header: &Path) -> Option<PathBuf> {
+    has_ext(header, PROJECT_EXT).then(|| header.with_extension("cckicad"))
+}
+
 /// The `.ccprj` files directly inside a folder.
 fn projects_in(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && has_ext(p, PROJECT_EXT)).collect();
@@ -1000,6 +1009,14 @@ fn target(project: &Project, path: &Path) -> Result<Target, Error> {
 /// alone, so its modification time stays put.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     whole::write_all(&[whole::Change::write(path.to_path_buf(), bytes)]).map(drop)
+}
+
+/// Write each of `files`, or take it away where it has no bytes, all of them or none: each is written under a temporary name first, so a
+/// full disk or a folder that is read-only is found before anything is replaced. An unchanged file
+/// is left alone, so its modification time stays put.
+pub fn write_all(files: &[(PathBuf, Option<Vec<u8>>)]) -> Result<(), Error> {
+    let changes: Vec<Change> = files.iter().map(|(path, bytes)| Change { path: path.clone(), bytes: bytes.as_deref(), was: None }).collect();
+    whole::write_all(&changes).map(drop)
 }
 
 fn dir_of(path: &Path) -> PathBuf {

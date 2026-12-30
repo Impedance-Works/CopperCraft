@@ -269,8 +269,14 @@ pub fn compare_texts(file: &str, a: &str, b: &str) -> Result<Vec<Change>, String
 
 const KINDS: [&str; 7] = ["kicad_pro", "kicad_sch", "kicad_pcb", "kicad_dru", "kicad_sym", "kicad_mod", "kicad_wks"];
 
+const TABLES: [&str; 3] = ["sym-lib-table", "fp-lib-table", "design-block-lib-table"];
+
+fn is_table(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| TABLES.contains(&n))
+}
+
 fn is_kicad(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e)) || p.file_name().is_some_and(|n| n == "sym-lib-table" || n == "fp-lib-table")
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.contains(&e)) || is_table(p)
 }
 
 fn collect(dir: &Path, under: &str, depth: usize, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
@@ -324,14 +330,32 @@ fn files(at: &Path) -> Result<BTreeMap<String, (String, PathBuf)>, String> {
     Ok(all.into_iter().map(|(n, p)| (matched(&n), (n, p))).collect())
 }
 
+/// The kind a file compared alone is matched by: a library table by its whole name, the rest by
+/// their extension.
+fn direct_kind(p: &Path) -> String {
+    if is_table(p) {
+        p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
 /// Every difference between two KiCad projects, each given as its folder or its `.kicad_pro`. Two
 /// files of one other kind (two boards, two sheets) are compared alone. Equal projects give none.
 pub fn compare(a: &Path, b: &Path) -> Result<Vec<Change>, String> {
     let read = |p: &Path| crate::util::read_text(p);
     let single = |p: &Path| p.is_file() && is_kicad(p) && p.extension().is_none_or(|e| e != "kicad_pro");
-    if single(a) && single(b) && a.extension() == b.extension() {
-        let file = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return compare_texts(&file, &read(a)?, &read(b)?);
+    if single(a) && single(b) {
+        let (ka, kb) = (direct_kind(a), direct_kind(b));
+        if ka == kb {
+            let file = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return compare_texts(&file, &read(a)?, &read(b)?);
+        }
+        if is_table(a) && is_table(b) {
+            return Err(format!(
+                "cannot compare {ka} with {kb}: they are different kinds of library table; compare matching tables ({ka} with {ka}, or {kb} with {kb})"
+            ));
+        }
     }
     let (x, y) = (files(a)?, files(b)?);
     let names: BTreeSet<&String> = x.keys().chain(y.keys()).collect();

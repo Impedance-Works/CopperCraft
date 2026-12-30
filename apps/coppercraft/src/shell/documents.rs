@@ -46,12 +46,15 @@ impl Shell {
         session.track_document_saves();
         // The project on screen is left: what is autosaved of it is no longer open in a window.
         coppercraft_engine::autosave::let_go(&self.session);
+        let store = self.session.altium_originals.clone();
         self.session = session;
+        self.ask_save_forget();
         self.v3_reset();
         self.windows = Default::default();
         self.param_manager = None;
         // An open export window would write this project's files into the old one's folder.
         self.export = None;
+        self.convert = Default::default();
         // Its OK would write the old project's rules into this one.
         self.rules_ed = Default::default();
         // The last project's import and export notice (its Messages rows go with the clear below).
@@ -71,7 +74,9 @@ impl Shell {
         self.bom = Default::default();
         (self.session.refill_pours, self.session.watches_pours) = (false, true);
         self.session.device_sheet_folders = prefs::device_sheet_folders();
-        self.session.altium_originals = originals();
+        if self.session.altium_originals.is_none() {
+            self.session.altium_originals = store.or_else(originals);
+        }
         self.session.find_originals();
         self.reset_project_references();
         self.forget_editing_session();
@@ -121,6 +126,7 @@ impl Shell {
             // Compare and its chooser are about the old project's documents.
             (self.cmp, self.store) = Default::default();
             self.variants = Default::default();
+            self.convert = Default::default();
             self.pn.forget_tree();
             self.bom = Default::default();
             self.docs.clear();
