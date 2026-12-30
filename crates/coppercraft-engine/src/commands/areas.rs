@@ -195,7 +195,6 @@ cmd!(PCB_BOARD_CUTOUT, "pcb.board.cutout", "Board Cutouts", "Move, reshape or de
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, index: Option<usize>, by: Option<[Len; 2]>, points: Option<Vec<P>>, #[serde(default)] delete: bool }
         let a: A = params("pcb.board.cutout", v)?;
         let b = board_mut(s, a.board)?;

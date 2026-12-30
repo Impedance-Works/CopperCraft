@@ -30,8 +30,8 @@ pub(super) struct Report {
     totals: Vec<(String, usize)>,
     /// Map an ERC row's sheet index at report time to its stable ID.
     sheet_ids: Vec<Id>,
-    /// What the check could judge only roughly; empty when nothing.
-    note: String,
+    /// What the check could judge only roughly, or not at all; empty when nothing.
+    pub(super) note: String,
 }
 
 impl Report {
@@ -107,7 +107,7 @@ impl Shell {
             evaluated: evaluated(drc).unwrap_or_default(),
             totals: if drc["capped"] == true { totals(drc) } else { vec![] },
             sheet_ids: vec![],
-            note: drc["judged_by_box"]["message"].as_str().unwrap_or_default().into(),
+            note: [&drc["stale_note"], &drc["judged_by_box"]["message"]].into_iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
         }
     }
 

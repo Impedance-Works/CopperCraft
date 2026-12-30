@@ -15,7 +15,7 @@ Short rules for each kind of document are guides of their own: read `schematic`,
 It shows each change and asks first; `--print` only shows the settings to copy, `--remove` takes them out again, `--tool <name>` picks one.
 
 By hand, for one project in Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj`
-(add `--core` to list only the five core tools: find_commands, call_command, run_script, screenshot, skill_reference. Use it unless the client loads tools on demand, as Claude Code does: every command still runs through `call_command`).
+(it lists five tools: find_commands, call_command, run_script, screenshot, skill_reference, and every command runs through `call_command`; add `--all` to list each command as its own tool too).
 
 To work in the user's open CopperCraft window instead, use `coppercraft-cli mcp --attach` (no `--project`):
 every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the
@@ -425,7 +425,8 @@ A project imported by an older version keeps the pin's own name: import it again
    **Ground pour (optional).** `pcb.pour.add {"board": 0, "net": "GND", "layer": "bottom", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]}`
    fills at once (thermal spokes to GND pads). The net must already be on the board (a pour removes islands touching no copper of
    its net, so a new net would pour nothing); a fill that comes out empty has a `warning` saying why. Leave out `net` for a No Net pour,
-   or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast).
+   or set `"settings": {"remove_islands": false}` for a plane on a net with no copper yet. After moving copper run `pcb.pour.repour {"board": 0}` (pcb.drc never repours: it lists `stale_pours` and reports each as a violation, found by a hash of what the pour was poured from, so a check stays fast). While any pour is out of date the result also has `stale_note`, even with the UnpouredPolygon rule off: the old copper still counts as a connection, so repour and check again before trusting a clean result.
+   `unrouted` also lists vias of a net that reach none of its pads (a stitching via cut off from its plane or pour, or vias joined only to each other): join them with a track or a pour and repour, or delete them.
    `pcb.tools.polygon_pours.repour_modified {"board": 0}` repours only the stale pours (in the app a click on "Pours out of date: N" in the status bar runs it); `shelve_selected` / `shelve_all_polygons` put pours aside
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",

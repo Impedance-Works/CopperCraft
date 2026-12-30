@@ -320,7 +320,6 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
         let refill = s.refill_pours && a.order.is_none();
@@ -384,6 +383,15 @@ cmd!(PCB_POUR_REMOVE, "pcb.pour.remove", "Remove Pour", "Delete pour `id` and it
 /// Ids of pours whose fill is out of date, for pcb.drc.
 pub(crate) fn stale(s: &Session, board: usize) -> Vec<u64> {
     s.project.boards.get(board).map(|b| coppercraft_pour::stale(b).into_iter().map(|i| i.0).collect()).unwrap_or_default()
+}
+
+/// What a check of board `bi` must say when pours are out of date, `own` of them the board's and the
+/// rest on the boards its panel arrays embed: their old copper still counts as a connection.
+pub(crate) fn stale_note(project: &coppercraft_model::Project, bi: usize, own: usize) -> Option<String> {
+    let children: std::collections::BTreeSet<usize> = project.boards.get(bi).into_iter().flat_map(|b| &b.arrays).filter_map(|a| coppercraft_model::panel::child(project, a).ok()).map(|(i, _)| i).filter(|i| *i != bi).collect();
+    let n = own + children.iter().filter_map(|&i| project.boards.get(i)).map(|b| coppercraft_pour::stale(b).len()).sum::<usize>();
+    let (what, them) = if n == 1 { ("1 pour is".into(), "it") } else { (format!("{n} pours are"), "them") };
+    (n > 0).then(|| format!("{what} out of date: connections through {them} are not checked until Repour (T,G,A or pcb.pour.repour)"))
 }
 
 /// Board `bi` flattened for checks ([`coppercraft_model::panel::flatten`]), with each panel copy of a pour

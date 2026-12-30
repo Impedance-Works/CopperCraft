@@ -53,8 +53,6 @@ fn words(line: &str) -> Vec<String> {
 
 /// Every tool we know, for a server that starts with `server` (the program, then its arguments).
 fn tools(places: &Places, server: &[String]) -> Vec<Tool> {
-    // Tools that load the whole list at once get the short one; every command still runs through it.
-    let short = [server, &["--core".to_string()]].concat();
     let own = |name: &'static str, remove: &str, add: &str, server: &[String]| How::Own {
         program: find(name),
         name,
@@ -62,7 +60,7 @@ fn tools(places: &Places, server: &[String]) -> Vec<Tool> {
         add: [words(add), server.to_vec()].concat(),
     };
     let file = |path: PathBuf, keys: &[&'static str], entry: Value| How::File { folder: path.parent().unwrap_or(&path).into(), path, keys: [keys, &[NAME]].concat(), entry };
-    let entry = json!({"command": short[0], "args": short[1..]});
+    let entry = json!({"command": server[0], "args": server[1..]});
     let opencode = places.xdg.join("opencode");
     let opencode = ["opencode.jsonc", "opencode.json"].map(|f| opencode.join(f)).into_iter().find(|p| p.is_file()).unwrap_or_else(|| opencode.join("opencode.json"));
     // opencode 2 has its servers one list deeper and still reads the older form, so follow what the file has.
@@ -70,11 +68,11 @@ fn tools(places: &Places, server: &[String]) -> Vec<Tool> {
     vec![
         Tool { id: "claude-code", title: "Claude Code", how: own("claude", "mcp remove --scope user coppercraft", "mcp add --scope user coppercraft --", server) },
         Tool { id: "claude-desktop", title: "Claude Desktop", how: file(places.config.join("Claude/claude_desktop_config.json"), &["mcpServers"], entry.clone()) },
-        Tool { id: "codex", title: "Codex", how: own("codex", "mcp remove coppercraft", "mcp add coppercraft --", &short) },
+        Tool { id: "codex", title: "Codex", how: own("codex", "mcp remove coppercraft", "mcp add coppercraft --", server) },
         Tool { id: "cursor", title: "Cursor", how: file(places.home.join(".cursor/mcp.json"), &["mcpServers"], entry) },
-        Tool { id: "vscode", title: "VS Code", how: file(places.config.join("Code/User/mcp.json"), &["servers"], json!({"type": "stdio", "command": short[0], "args": short[1..]})) },
-        Tool { id: "gemini", title: "Gemini CLI", how: own("gemini", "mcp remove --scope user coppercraft", "mcp add --scope user coppercraft", &short) },
-        Tool { id: "opencode", title: "opencode", how: file(opencode, if deeper { &["mcp", "servers"] } else { &["mcp"] }, json!({"type": "local", "command": short})) },
+        Tool { id: "vscode", title: "VS Code", how: file(places.config.join("Code/User/mcp.json"), &["servers"], json!({"type": "stdio", "command": server[0], "args": server[1..]})) },
+        Tool { id: "gemini", title: "Gemini CLI", how: own("gemini", "mcp remove --scope user coppercraft", "mcp add --scope user coppercraft", server) },
+        Tool { id: "opencode", title: "opencode", how: file(opencode, if deeper { &["mcp", "servers"] } else { &["mcp"] }, json!({"type": "local", "command": server})) },
     ]
 }
 

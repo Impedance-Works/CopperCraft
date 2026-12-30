@@ -1,6 +1,7 @@
 //! Two sessions have one project open and the second saves over the first (#1165): what the first
 //! added stays in the project, in its own file.
 
+use crate::spread::spread;
 use coppercraft_engine::Session;
 use coppercraft_model::{Model, pcb, sch};
 use serde_json::{Value, json};
@@ -9,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 fn temp(name: &str) -> PathBuf {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("coppercraft-overwrite-{name}-{}-{t}", std::process::id()));
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("coppercraft-overwrite-{name}-{}-{t}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -656,7 +659,7 @@ fn a_save_after_a_recovery_asks_as_without_the_crash() {
 #[test]
 fn a_recovery_that_knows_nothing_asks_once() {
     let nobody: (&str, Work) = ("nothing", |_| ());
-    for (what, theirs) in THEIRS.into_iter().chain([nobody]) {
+    spread(THEIRS.into_iter().chain([nobody]), |(what, theirs)| {
         for (note, before, aged) in [(None, true, false), (None, false, false), (None, false, true), (Some(""), true, false), (Some("{"), false, false), (Some("[]"), true, false), (Some("null"), false, true), (Some("{\"x\":1}"), true, false)] {
             let dir = temp("recover-unknown");
             let (mut a, mut b, file) = two_sheets(&dir);
@@ -701,7 +704,7 @@ fn a_recovery_that_knows_nothing_asks_once() {
             run(&mut recover(&file), "project.save", json!({}));
             let _ = std::fs::remove_dir_all(&dir);
         }
-    }
+    });
 }
 
 /// A 0.2.0 autosave, and an older board of somebody else with the id of one here: only one as
@@ -783,7 +786,7 @@ fn a_recovery_alone_never_asks() {
         ("added", |a| add(a, "Mine")),
         ("removed", |a| { run(a, "sch.sheet.remove", json!({"sheet": "Two"})); }),
     ];
-    for (what, work) in mine {
+    spread(mine, |(what, work)| {
         // An old autosave does not tell a sheet removed here from one that somebody added.
         for old in [false, true].into_iter().filter(|old| !old || what != "removed") {
             for moved in [None, Some(false), Some(true)].into_iter().filter(|m| !old || m.is_none()) {
@@ -815,7 +818,7 @@ fn a_recovery_alone_never_asks() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
-    }
+    });
 }
 
 /// Three sessions work, save, crash and recover in any order: one that recovered asks what the one
@@ -824,8 +827,8 @@ fn a_recovery_alone_never_asks() {
 fn random_recoveries_ask_as_without_the_crash() {
     let runs: u64 = std::env::var("RECOVER_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(25);
     let first: u64 = std::env::var("RECOVER_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    let (mut recovered, mut asked) = (0, 0);
-    for seed in first..first + runs {
+    let each = spread(first..first + runs, |seed| {
+        let (mut recovered, mut asked) = (0, 0);
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1;
         let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20) % n };
         let dir = temp("recover-random");
@@ -878,7 +881,9 @@ fn random_recoveries_ask_as_without_the_crash() {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
-    }
+        (recovered, asked)
+    });
+    let (recovered, asked) = each.iter().fold((0, 0), |(r, a), (more_r, more_a)| (r + more_r, a + more_a));
     println!("seeds {first} to {}: {recovered} recoveries, {asked} saves asked", first + runs - 1);
     assert!(recovered > 0 && asked > 0);
 }

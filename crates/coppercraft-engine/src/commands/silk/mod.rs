@@ -339,7 +339,6 @@ cmd!(PCB_SILK_TIDY, "pcb.silk.tidy", "Tidy Silkscreen", "Move the designators an
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, #[serde(default = "yes")] comments: bool, #[serde(default = "yes")] callouts: bool }
         fn yes() -> bool { true }
         let a: A = params("pcb.silk.tidy", v)?;
