@@ -13,7 +13,7 @@
 
 [[release]]
 version = "0.2.4"
-date = ""
+date = "2026-12-31"
 title = "Save back into your KiCad files"
 
 [[release.item]]
@@ -39,7 +39,7 @@ about = "A project parameter named Comments is now written to KiCad exports as t
 [[release.item]]
 title = "Length tuning you can change later"
 topic = "While you design"
-about = "Bumps added to match a length are now one pattern. Click it to change its shape, size or target length in Properties, drag it, delete it, or turn it into plain tracks. Auto size works out how big the bumps must be."
+about = "Bumps added to match a length are now one pattern. Click it to drag its ends and height, change its shape, size or target length in Properties, or right-click it to delete it or turn it into plain tracks. Auto size works out how big the bumps must be."
 
 [[release.item]]
 title = "Tuning around corners"
@@ -64,7 +64,7 @@ about = "The design rule check says how far apart a pair runs, where, and where 
 [[release.item]]
 title = "Altium tuning patterns"
 topic = "Altium in and out"
-about = "Length tuning in Altium boards opens as patterns you can edit, and is written back as patterns."
+about = "Length tuning in Altium boards opens as patterns you can edit. A pattern you change goes back into the Altium file as a pattern when it can be written exactly, and as plain tracks when it can't."
 
 [[release.item]]
 title = "Raspberry Pi Compute Module 5"
