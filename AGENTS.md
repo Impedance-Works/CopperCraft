@@ -5,7 +5,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 ## Two kinds of agent
 
 1. **Agents that develop CopperCraft** (you, editing this repo): read "Working in this repo".
-2. **Agents that design boards with CopperCraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/coppercraft-mcp/skills/`. When you add or change a command, update those guides in the same change.
+2. **Agents that design boards with CopperCraft** (through `coppercraft-cli` or the MCP server): their guides live in `crates/coppercraft-mcp/skills/`. When you add or change a command, update those guides in the same change. `workflow.md` is read first and stays under 10 KB: detail goes in the guide for its task (a test checks the sizes).
 
 ## Working in this repo
 

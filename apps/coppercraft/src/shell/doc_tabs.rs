@@ -25,6 +25,14 @@ pub(super) enum CloseTabs { One, Others, All, Type }
 
 struct DragTab(DocKey);
 
+/// The strip over the editor, or the Mac's top row, where tabs scroll rather than fold.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Style { Strip, Row }
+
+/// How one tab is drawn: in the strip with or without the line after it, or in the top row.
+#[derive(Clone, Copy)]
+enum Look { Strip { sep: bool }, Row { dirty: bool } }
+
 /// The menu of a tab; `out` when it can have a window of its own, `moves` the other windows it can go to.
 fn close_menu(resp: &Response, tab: usize, key: &DocKey, count: usize, same_type: usize, group: bool, out: bool, moves: &[(String, usize)], act: &mut Option<Act>) {
     resp.context_menu(|ui| {
@@ -85,22 +93,34 @@ fn reorder_on_drop(resp: &Response, ui: &Ui, i: usize, key: &DocKey, horizontal:
 /// A folder tab: one shape with rounded top corners standing on the strip's bottom edge, holding
 /// the type icon, the name and (when `close`) an x that shows on the active and hovered tab. The
 /// active tab takes the editor's colour `fill`, so it runs on into the document; `sep` draws the
-/// thin line between two inactive tabs. Middle click closes. Returns (the tab response, shown, closed).
-fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, fill: Color32, close: bool, sep: bool) -> (egui::Response, bool, bool) {
+/// thin line between two inactive tabs. Middle click closes. In the top row it is rounded all
+/// round, with a dot for unsaved changes.
+/// Returns (the tab response, shown, closed).
+fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, fill: Color32, close: bool, look: Look) -> (egui::Response, bool, bool) {
+    let (sep, dot) = match look {
+        Look::Strip { sep } => (sep, None),
+        Look::Row { dirty } => (false, Some(dirty)),
+    };
     let t = solidcraft_theme::Tokens::get();
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(name.to_string(), font, Color32::WHITE);
     let (pad, gap, x) = (10.0, 6.0, if close { 16.0 } else { 0.0 });
-    let size = egui::vec2(pad + 16.0 + gap + galley.size().x + if close { gap + x } else { 0.0 } + pad, TAB_HEIGHT);
+    let changed = if dot == Some(true) { 13.0 } else { 0.0 };
+    let size = egui::vec2(pad + 16.0 + gap + galley.size().x + changed + if close { gap + x } else { 0.0 } + pad, TAB_HEIGHT);
     let sense = if close { Sense::click_and_drag() } else { Sense::click() };
     let (r, resp) = ui.allocate_exact_size(size, sense);
     let xr = egui::Rect::from_center_size(egui::pos2(r.max.x - pad - x / 2.0, r.center().y), Vec2::splat(x));
     let xresp = close.then(|| ui.interact(xr, resp.id.with("x"), Sense::click()).on_hover_text("Close (the project keeps the document)"));
     let hovered = resp.hovered() || xresp.as_ref().is_some_and(|x| x.hovered());
     let p = ui.painter();
-    let corners = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+    let foot = if dot.is_some() { 6 } else { 0 };
+    let corners = egui::CornerRadius { nw: 6, ne: 6, sw: foot, se: foot };
     let ink = if on {
         p.rect_filled(r, corners, fill);
+        // The top row is nearly the editor's colour in the light theme: an edge keeps the tab seen.
+        if dot.is_some() {
+            p.rect_stroke(r, corners, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+        }
         if fill.r() as u32 + fill.g() as u32 + fill.b() as u32 > 3 * 128 { Color32::from_gray(0x20) } else { Color32::from_gray(0xF0) }
     } else {
         if hovered {
@@ -112,7 +132,15 @@ fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, fill: Color32, close: bool
     };
     let icon_r = egui::Rect::from_min_size(egui::pos2(r.min.x + pad, r.center().y - 8.0), Vec2::splat(16.0));
     icons::doc(p, icon_r, icon_of(icon));
+    let end = icon_r.max.x + gap + galley.size().x;
     p.galley_with_override_text_color(egui::pos2(icon_r.max.x + gap, r.center().y - galley.size().y / 2.0), galley, ink);
+    if changed > 0.0 {
+        p.circle_filled(egui::pos2(end + 9.0, r.center().y), 3.5, ink);
+    }
+    if let Some(dirty) = dot {
+        let said = if dirty { format!("{name}, unsaved changes") } else { name.to_string() };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, on, &said));
+    }
     if let Some(xresp) = xresp.as_ref().filter(|_| on || hovered) {
         if xresp.hovered() {
             p.circle_filled(xr.center(), x / 2.0, if on { ink.gamma_multiply(0.15) } else { t.hover.gamma_multiply(1.6) });
@@ -215,6 +243,9 @@ impl Shell {
 
     /// The strip of document tabs above the editor; the tabs stand on its bottom edge.
     pub(super) fn doc_tab_strip(&mut self, ui: &mut Ui) {
+        if super::top_row::used(ui.ctx()) {
+            return self.top_row(ui);
+        }
         self.update_document_changes();
         let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
         egui::Panel::top("doc_tabs").frame(frame).show_separator_line(false).show(ui, |ui| self.doc_tabs(ui));
@@ -235,20 +266,32 @@ impl Shell {
     }
 
     /// Draw the tabs `here`, with `shown` the one in front, and say what a click asked for.
-    pub(super) fn doc_tabs_row(&self, ui: &mut Ui, here: &[usize], shown: Option<usize>, fill: Color32, act: &mut Option<Act>) {
+    pub(super) fn doc_tabs_row(&self, ui: &mut Ui, here: &[usize], shown: Option<usize>, fill: Color32, style: Style, act: &mut Option<Act>) {
         let on = |i: usize| Some(i) == shown;
         let types: Vec<&str> = (0..self.docs.len()).map(|i| self.dt_type(i)).collect();
-        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().item_spacing.x = if style == Style::Row { 4.0 } else { 0.0 };
         // Each tab is its padding, icon, name and close button.
         let font = egui::TextStyle::Button.resolve(ui.style());
         let labels: Vec<_> = self.docs.iter().map(|doc| {
-            if self.document_changed(doc.kind, doc.page) { format!("{} *", doc.name) } else { doc.name.clone() }
+            if style == Style::Strip && self.document_changed(doc.kind, doc.page) { format!("{} *", doc.name) } else { doc.name.clone() }
         }).collect();
         let width: f32 = here.iter().map(|&i| &labels[i]).map(|name| 64.0 + ui.painter().layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x).sum();
         let count = types.len();
         {
             let draw_tab = |ui: &mut Ui, i: usize, sep: bool, act: &mut Option<Act>| {
-                let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, sep);
+                let look = match style {
+                    Style::Strip => Look::Strip { sep },
+                    Style::Row => Look::Row { dirty: self.document_changed(self.docs[i].kind, self.docs[i].page) },
+                };
+                let (resp, shown, closed) = tab(ui, types[i], &labels[i], on(i), fill, true, look);
+                if style == Style::Row && on(i) {
+                    // Brought into view when it comes to the front, not while the row is scrolled.
+                    let key = egui::Id::unique(("top-row-shown", ui.ctx().viewport_id()));
+                    if ui.data_mut(|d| d.get_temp::<DocKey>(key)).as_ref() != Some(&self.docs[i].key) {
+                        resp.scroll_to_me(None);
+                        ui.data_mut(|d| d.insert_temp(key, self.docs[i].key.clone()));
+                    }
+                }
                 if closed {
                     *act = Some(Act::Close(CloseTabs::One, i));
                 } else if shown {
@@ -261,7 +304,7 @@ impl Shell {
                 close_menu(&resp, i, &self.docs[i].key, count, same, false, out, &moves, act);
             };
             // Leave room for the variant list or the window's panel buttons at the end of the row.
-            if width <= ui.available_width() - 160.0 {
+            if style == Style::Row || width <= ui.available_width() - 160.0 {
                 for (at, &i) in here.iter().enumerate() {
                     let sep = !on(i) && !here.get(at + 1).is_some_and(|&next| on(next));
                     draw_tab(ui, i, sep, act);
@@ -278,7 +321,7 @@ impl Shell {
                     let dirty = of.iter().any(|&i| self.document_changed(self.docs[i].kind, self.docs[i].page));
                     let marker = if dirty { " *" } else { "" };
                     // Room at the end of the name for the arrow, which is drawn: the font may have no such letter.
-                    let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, true);
+                    let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, Look::Strip { sep: true });
                     super::prop_rows::chevron(ui, egui::pos2(resp.rect.max.x - 15.0, resp.rect.center().y), true, ui.visuals().weak_text_color());
                     let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
                     close_menu(&resp, of[0], &self.docs[of[0]].key, count, of.len(), true, false, &[], act);
@@ -306,7 +349,8 @@ impl Shell {
         }
         // The free part of the row takes a tab dropped on it at the end.
         if let Some(&last) = here.last() {
-            let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width().max(1.0), TAB_HEIGHT));
+            let free = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(1.0);
+            let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(free, TAB_HEIGHT));
             let resp = ui.interact(rect, ui.id().with("tabs_end"), Sense::hover());
             if let Some(payload) = resp.dnd_hover_payload::<DragTab>()
                 && payload.0 != self.docs[last].key
@@ -341,7 +385,7 @@ impl Shell {
                 // The tabs are the documents that have no window of their own.
                 let main = self.main_doc().filter(|_| !self.home.active);
                 let here: Vec<usize> = (0..self.docs.len()).filter(|&i| !self.is_out(i)).collect();
-                self.doc_tabs_row(ui, &here, main, fill, &mut act);
+                self.doc_tabs_row(ui, &here, main, fill, Style::Strip, &mut act);
             }
             if !self.home.active {
                 self.variant_combo(ui);

@@ -11,6 +11,7 @@
 //! scene's furthest point. Times are printed, never compared: they mean something only side by
 //! side on one computer.
 
+use crate::spread::spread;
 use coppercraft_drc::{Kind, check, ratsnest};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
@@ -334,10 +335,8 @@ fn examples_route_again_no_worse_than_the_baseline() {
     let only = std::env::var("COPPERCRAFT_ROUTE_ONLY").unwrap_or_default();
     let mut now = BTreeMap::new();
     println!("{:<28} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "example", "cases", "done", "clean", "start", "p50", "p95", "max");
-    for name in ["led-board", "rp2040-min", "usb-4layer", "usb-hub"] {
-        if !name.contains(&only) {
-            continue;
-        }
+    let names: Vec<&str> = ["led-board", "rp2040-min", "usb-4layer", "usb-hub"].into_iter().filter(|name| name.contains(&only)).collect();
+    let boards = spread(names, |name| {
         let full = example(name);
         let poured: Vec<NetId> = full.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).filter_map(|i| i.net).collect();
         let mut bare = full.clone();
@@ -345,37 +344,42 @@ fn examples_route_again_no_worse_than_the_baseline() {
         let mut nets: Vec<NetId> = bare.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).filter_map(|i| i.net).filter(|n| !poured.contains(n)).collect();
         nets.sort();
         nets.dedup();
-        for (label, mode) in MODES {
-            let (mut t, mut x, mut start) = (Sweep::default(), Extra::default(), vec![]);
-            for net in &nets {
-                let mut b = bare.clone();
-                b.items.retain(|i| i.net != Some(*net) || !matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_)));
-                let before = Before::new(&b, Some(*net));
-                for r in ratsnest(&b).into_iter().filter(|r| r.net == *net) {
-                    for layer in [Layer::Copper(0), Layer::Copper(1)] {
-                        // Both ends must be on this layer.
-                        let on = |p| InteractiveRoute::start(&b, Start::Point(p), Some(layer), Options::default()).is_ok_and(|q| q.net() == Some(*net));
-                        if !on(r.a) || !on(r.b) {
-                            continue;
-                        }
-                        let path = [json!({"to": [r.b.x, r.b.y], "steps": 12})];
-                        let mut reached = false;
-                        let route = drive(&b, r.a, layer, mode, &steps(&path, r.a), &mut x, |p, _| reached = p.reached);
-                        start.push(x.start_ms);
-                        let (new, nets) = before.compare(&route.commit());
-                        t.cases += 1;
-                        for (k, n) in &new {
-                            *x.kinds.entry(k.clone()).or_default() += n;
-                        }
-                        t.done += reached as usize;
-                        t.clean += (reached && new.is_empty() && nets) as usize;
+        (name, bare, nets)
+    });
+    let cases = boards.iter().flat_map(|board| MODES.map(|mode| (board, mode)));
+    for (key, t, line) in spread(cases, |((name, bare, nets), (label, mode))| {
+        let (mut t, mut x, mut start) = (Sweep::default(), Extra::default(), vec![]);
+        for net in nets {
+            let mut b = bare.clone();
+            b.items.retain(|i| i.net != Some(*net) || !matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_)));
+            let before = Before::new(&b, Some(*net));
+            for r in ratsnest(&b).into_iter().filter(|r| r.net == *net) {
+                for layer in [Layer::Copper(0), Layer::Copper(1)] {
+                    // Both ends must be on this layer.
+                    let on = |p| InteractiveRoute::start(&b, Start::Point(p), Some(layer), Options::default()).is_ok_and(|q| q.net() == Some(*net));
+                    if !on(r.a) || !on(r.b) {
+                        continue;
                     }
+                    let path = [json!({"to": [r.b.x, r.b.y], "steps": 12})];
+                    let mut reached = false;
+                    let route = drive(&b, r.a, layer, mode, &steps(&path, r.a), &mut x, |p, _| reached = p.reached);
+                    start.push(x.start_ms);
+                    let (new, nets) = before.compare(&route.commit());
+                    t.cases += 1;
+                    for (k, n) in &new {
+                        *x.kinds.entry(k.clone()).or_default() += n;
+                    }
+                    t.done += reached as usize;
+                    t.clean += (reached && new.is_empty() && nets) as usize;
                 }
             }
-            let key = format!("{name} {label}");
-            println!("{key:<28} {:>6} {:>6} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:?}", t.cases, t.done, t.clean, percentile(&mut start, 0.5), percentile(&mut x.times, 0.5), percentile(&mut x.times, 0.95), percentile(&mut x.times, 1.0), x.kinds);
-            now.insert(key, serde_json::to_value(&t).unwrap());
         }
+        let key = format!("{name} {label}");
+        let line = format!("{key:<28} {:>6} {:>6} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:?}", t.cases, t.done, t.clean, percentile(&mut start, 0.5), percentile(&mut x.times, 0.5), percentile(&mut x.times, 0.95), percentile(&mut x.times, 1.0), x.kinds);
+        (key, t, line)
+    }) {
+        println!("{line}");
+        now.insert(key, serde_json::to_value(&t).unwrap());
     }
     let worse = baseline("examples", &now, |o, n| {
         let (o, n): (Sweep, Sweep) = (serde_json::from_value(o.clone()).unwrap(), serde_json::from_value(n.clone()).unwrap());

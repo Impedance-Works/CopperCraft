@@ -18,7 +18,8 @@ const SECRET: &str = "Kestrel";
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     // Settings a test gives CopperCraft's git are not for this one.
-    let out = Command::new("git").env("GIT_CONFIG_GLOBAL", "").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-C"]).arg(dir).args(args).output().unwrap();
+    // Nor does it tidy up in the background, where its lock file comes and goes while a test looks.
+    let out = Command::new("git").env("GIT_CONFIG_GLOBAL", "").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "maintenance.auto=false", "-C"]).arg(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim_end().to_string()
 }
@@ -45,6 +46,7 @@ impl World {
         let (bare, work) = (root.join("team.git"), root.join("work"));
         std::fs::create_dir_all(&bare).unwrap();
         sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        sh(&bare, &["config", "receive.autogc", "false"]);
         sh(&root, &["clone", "-q", "team.git", "work"]);
         cclib::save(&work.join("parts.cclib"), &[builtin("TEAM-R1"), builtin("TEAM-R2")]).unwrap();
         let mut w = World { s: project(&root, SECRET), root, bare, work };

@@ -2,6 +2,7 @@
 //! selection is read once into a [`view::View`] and drawn from that until it or the design changes.
 
 pub mod board;
+pub mod net_len;
 #[cfg(test)]
 mod speed;
 #[cfg(test)]

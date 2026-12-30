@@ -27,6 +27,7 @@ mod parallel;
 mod placement;
 mod routing;
 mod smd;
+mod stranded;
 mod vias;
 mod select;
 pub mod world;
@@ -411,6 +412,7 @@ struct Ctx<'a> {
     /// different nets may touch.
     ties: HashMap<usize, Id>,
     removed: Removed<'a>,
+    stranded: Vec<stranded::Stranded>,
 }
 
 /// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
@@ -444,6 +446,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    cx.report_stranded();
     step(4, "Checking for open connections");
     cx.routing(board);
     cx.vias();
@@ -479,7 +482,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board), stranded: vec![] }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -827,7 +830,9 @@ impl<'a> Ctx<'a> {
             }
         }
         self.out.extend(found);
-        self.unrouted(board, &mut self.connected());
+        let mut joined = self.connected();
+        self.unrouted(board, &mut joined);
+        self.find_stranded(board, &mut joined);
         self.no_net(board);
     }
 
