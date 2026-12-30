@@ -717,12 +717,13 @@ impl Session {
         self.editing_now
     }
 
-    /// Run an editing command on a copy of the project and return the copy, leaving the session
-    /// as it was (no undo step, no message). Drag previews use it once per mouse move; the copy
-    /// shares every document the command leaves alone, so it costs what the command changes.
+    /// Run an editing command on a copy of the project and return the copy and the command's JSON
+    /// result, leaving the session as it was (no undo step, no message, no change to selection or
+    /// dirty). Drag previews use it once per mouse move; the copy shares every document the command
+    /// leaves alone, so it costs what the command changes.
     /// Only the drag and place commands in [`PREVIEWS`] can be previewed: they change nothing
     /// but the project, so putting it back leaves no trace (no file written, no history moved).
-    pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
+    pub fn preview_with_result(&mut self, id: &str, params: Value) -> Result<(Project, Value)> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
         if !cmd.edits || !PREVIEWS.contains(&id) {
@@ -732,7 +733,12 @@ impl Session {
         let ran = (cmd.run)(self, params);
         let after = std::mem::replace(&mut self.project, keep.0);
         (self.editing, self.selection, self.dirty, self.project_generation, self.project_replacement) = (keep.1, keep.2, keep.3, keep.4, keep.5);
-        ran.map(|_| after)
+        ran.map(|result| (after, result))
+    }
+
+    /// [`Session::preview_with_result`] keeping only the copy of the project.
+    pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
+        self.preview_with_result(id, params).map(|(project, _)| project)
     }
 
     /// Run a script: a JSON array of `{"command": id, "params": {...}}`. Stops at the first

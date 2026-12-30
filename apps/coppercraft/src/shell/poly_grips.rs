@@ -194,6 +194,7 @@ impl Shell {
         };
         self.poly.held = Some(Held { board, id, grip, start, now: start, split, asked: None, refused: None, good: None, dropped: false });
         (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
+        self.clear_drag_feedback();
         true
     }
 

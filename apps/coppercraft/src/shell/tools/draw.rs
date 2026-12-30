@@ -20,14 +20,21 @@ impl Shell {
         }
         self.opts.preview_plain = plain;
         if d == Point::ZERO {
-            (self.drag_view, self.opts.drag_refused) = (None, None);
+            (self.drag_view, self.opts.drag_refused, self.opts.drag_feedback) = (None, None, None);
             return;
         }
         let (cmd, params) = self.drag_command(d);
-        match self.session.preview(cmd, params) {
-            Ok(p) => (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None),
-            // Keep showing the last offset that worked (Push Obstacles met a pad or the edge).
-            Err(_) => self.opts.drag_refused = Some(d),
+        match self.session.preview_with_result(cmd, params) {
+            Ok((p, result)) => {
+                (self.drag_view, self.opts.drag_refused) = (Some((d, p)), None);
+                self.opts.drag_feedback = (cmd == "pcb.drag").then(|| super::drag::LengthFeedback::from_result(&result)).flatten();
+            }
+            // Keep showing the last offset that worked (Push Obstacles met a pad or the edge),
+            // and say why the new one was refused instead of leaving an old length readout.
+            Err(e) => {
+                self.opts.drag_refused = Some(d);
+                self.opts.drag_feedback = Some(super::drag::LengthFeedback::refusal(e.to_string()));
+            }
         }
     }
 

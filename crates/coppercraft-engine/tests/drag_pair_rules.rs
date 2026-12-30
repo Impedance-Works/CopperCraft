@@ -202,6 +202,21 @@ fn held(branch: bool, x0: f64, x1: f64) -> (Session, Vec<u64>, Vec<u64>) {
     (s, p, n)
 }
 
+/// The fixed point of P in `held`: the via's centre or the foot of the branch on the straight track.
+fn fixed_point(b: &Board, branch: bool) -> Option<Point> {
+    let net = b.net(NETS[0]);
+    b.items.iter().find_map(|i| {
+        if i.net != net {
+            return None;
+        }
+        match &i.kind {
+            Kind::Via(v) if !branch => Some(v.at),
+            Kind::Track { a, b: e, .. } if branch && a.x == e.x => Some(if a.y <= e.y { *a } else { *e }),
+            _ => None,
+        }
+    })
+}
+
 #[test]
 fn a_via_or_branch_across_from_a_bump_stops_the_drag() {
     for branch in [true, false] {
@@ -237,6 +252,42 @@ fn nothing_past_a_via_or_branch_moves_on_either_half() {
             }
         }
     }
+}
+
+/// A via or branch at the end of the stretch is fixed: a paired drag either refuses safely or moves
+/// the rest of the pair while the via or branch stays put, DRC does not get worse, and one undo puts
+/// the whole board back (#1197).
+#[test]
+fn a_drag_at_a_fixed_via_or_branch_endpoint_refuses_or_keeps_it_still() {
+    let (mut moved, mut refused) = (0, 0);
+    for branch in [true, false] {
+        for (x0, x1) in [(-1.0, 1.0), (3.0, 4.0)] {
+            for half in 0..2 {
+                for dy in [0.5, -0.5] {
+                    let (mut s, p, n) = held(branch, x0, x1);
+                    let was = s.project.boards.clone();
+                    let undo = s.undo.len();
+                    let end = fixed_point(&was[0], branch);
+                    let what = format!("branch {branch}, bump {x0}..{x1}, half {half}, dy {dy}");
+                    assert_eq!(end.map(|q| (q.x, q.y)), Some((0, 0)), "{what}");
+                    // `safe` also refuses a move that narrows the gap, loosens an end or worsens DRC.
+                    let r = safe(&mut s, &[[p[2], n[4]][half]], dy, None);
+                    let now = &s.project.boards[0];
+                    assert_eq!(fixed_point(now, branch), end, "{what}: {r}");
+                    if r["moved"] == 0 {
+                        assert_eq!(s.project.boards, was, "{what}: {r}");
+                        assert_eq!(s.undo.len(), undo, "{what}: a refusal leaves no undo step: {r}");
+                        refused += 1;
+                    } else {
+                        s.undo();
+                        assert_eq!(s.project.boards, was, "one undo puts the fixed endpoint back: {what}: {r}");
+                        moved += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(moved > 0 && refused > 0, "{moved} moved, {refused} refused");
 }
 
 /// Both halves go 3 mm round a pad of another net and come back; N has a bump farther along.
@@ -427,6 +478,158 @@ fn by(s: &mut Session, ids: &[u64], d: [i64; 2], mode: Option<&str>) -> Value {
     let r = s.run("pcb.drag", p).unwrap();
     assert!(shown.boards == s.project.boards, "the preview ends where the drag does: {r}");
     r
+}
+
+/// Both halves of a pair with length matching bumps: P's go up at x = -6..-5 and 1..2, N's down
+/// at x = -2..-1 and 3..4, with slanted ends.
+fn paired_bumps() -> (Session, Vec<u64>, Vec<u64>) {
+    let mut s = empty();
+    let p = line(&mut s, NETS[0], &[(-12.0, -3.0), (-9.0, 0.0), (-6.0, 0.0), (-6.0, 0.6), (-5.0, 0.6), (-5.0, 0.0), (1.0, 0.0), (1.0, 0.6), (2.0, 0.6), (2.0, 0.0), (9.0, 0.0), (12.0, -3.0)]);
+    let n = line(&mut s, NETS[1], &[(-11.646, -3.353), (-8.793, -0.5), (-2.0, -0.5), (-2.0, -1.2), (-1.0, -1.2), (-1.0, -0.5), (3.0, -0.5), (3.0, -1.2), (4.0, -1.2), (4.0, -0.5), (8.793, -0.5), (11.646, -3.353)]);
+    (s, p, n)
+}
+
+/// A drag of paired bumps previews the board it commits, never narrows the gap, and either moves
+/// the tuned bumps with one undo to put them back or refuses with a clear reason (#1197).
+#[test]
+fn a_drag_of_paired_bumps_matches_its_preview_keeps_the_gap_and_undoes() {
+    let (mut moved, mut refused) = (0, 0);
+    for mode in [None, Some("stop"), Some("shove")] {
+        for (dx, dy) in [(0.0, 0.6), (0.0, -0.6), (1.0, 0.0)] {
+            for pick in 0..3 {
+                let (mut s, p, n) = paired_bumps();
+                let ids = match pick {
+                    0 => vec![p[1]],
+                    1 => vec![n[1]],
+                    _ => vec![n[9]],
+                };
+                let was = s.project.boards.clone();
+                let (old_gap, undo) = (gap(&was[0]), s.undo.len());
+                let r = by(&mut s, &ids, [nm(dx), nm(dy)], mode);
+                let now = &s.project.boards[0];
+                let what = format!("{pick} {dx} {dy} {mode:?}: {r}");
+                assert!(gap(now) >= old_gap - 10.0, "gap {} was {old_gap}, {what}", gap(now));
+                assert_eq!(zero_length(now), 0, "{what}");
+                if r["moved"] == 0 {
+                    assert_eq!(s.project.boards, was, "{what}");
+                    assert_eq!(s.undo.len(), undo, "{what}");
+                    assert!(r["note"].as_str().is_some_and(|n| n.len() > 20), "a refusal says why: {what}");
+                    refused += 1;
+                } else {
+                    assert_ne!(drawn(now), drawn(&was[0]), "the drag says it moved, so the board changed: {what}");
+                    s.undo();
+                    assert_eq!(s.project.boards, was, "one undo puts the paired bumps back: {what}");
+                    moved += 1;
+                }
+            }
+        }
+    }
+    assert!(moved > 0 && refused > 0, "{moved} moved, {refused} refused");
+}
+
+/// A pair whose two halves run side by side round a coupled U-shaped bump: P's outer crest above
+/// N's inner crest, with both pairs of feet on their straight tracks.
+fn coupled_bumps() -> (Session, Vec<u64>, Vec<u64>) {
+    let mut s = empty();
+    let p = line(&mut s, NETS[0], &[(-12.0, -3.0), (-9.0, 0.0), (-7.0, 0.0), (-7.0, 0.9), (-3.0, 0.9), (-3.0, 0.0), (9.0, 0.0), (12.0, -3.0)]);
+    let n = line(&mut s, NETS[1], &[(-11.646, -3.353), (-8.793, -0.5), (-6.5, -0.5), (-6.5, 0.4), (-3.5, 0.4), (-3.5, -0.5), (8.793, -0.5), (11.646, -3.353)]);
+    (s, p, n)
+}
+
+/// Dragging only the outer crest of a coupled bump moves both heights by the requested
+/// displacement with the feet fixed, matches its preview, reports both nets' length changes, and
+/// undoes whole; a tied crest refuses without changing anything (#1197).
+#[test]
+fn a_coupled_crest_drag_moves_both_heights_and_reports_length_deltas() {
+    let tops = |b: &Board, id: u64| match b.items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) {
+        Some(Kind::Track { a, b, .. }) => (*a, *b),
+        _ => panic!("no track {id}"),
+    };
+    for dy in [0.4, -0.3] {
+        let (mut s, p, n) = coupled_bumps();
+        let was = s.project.boards.clone();
+        let before_len = NETS.map(|net| coppercraft_drc::net_length(&was[0], was[0].net(net).unwrap()));
+        let (old_gap, undo, before_faults) = (gap(&was[0]), s.undo.len(), faults(&mut s));
+        let r = by(&mut s, &[p[3]], [0, nm(dy)], None);
+        let now = &s.project.boards[0];
+        let what = format!("dy {dy}: {r}");
+        assert_eq!((r["pair"].as_str(), r["moved"].as_u64()), (Some("USB"), Some(2)), "{what}");
+        let (pa, pb) = tops(now, p[3]);
+        let (na, nb) = tops(now, n[3]);
+        assert_eq!(pa, Point { x: nm(-7.0), y: nm(0.9) + nm(dy) }, "outer crest {what}");
+        assert_eq!(pb, Point { x: nm(-3.0), y: nm(0.9) + nm(dy) }, "outer crest {what}");
+        assert_eq!(na, Point { x: nm(-6.5), y: nm(0.4) + nm(dy) }, "inner crest {what}");
+        assert_eq!(nb, Point { x: nm(-3.5), y: nm(0.4) + nm(dy) }, "inner crest {what}");
+        for (id, foot, top) in [(p[2], (-7.0, 0.0), (-7.0, 0.9)), (p[4], (-3.0, 0.0), (-3.0, 0.9)), (n[2], (-6.5, -0.5), (-6.5, 0.4)), (n[4], (-3.5, -0.5), (-3.5, 0.4))] {
+            let (a, b) = tops(now, id);
+            let (foot, top) = (Point { x: nm(foot.0), y: nm(foot.1) }, Point { x: nm(top.0), y: nm(top.1) + nm(dy) });
+            assert!((a == foot && b == top) || (a == top && b == foot), "the foot stays fixed {what}: {a:?} {b:?}");
+        }
+        assert!((gap(now) - old_gap).abs() < 10.0, "gap {} was {old_gap}: {what}", gap(now));
+        for (k, net) in NETS.into_iter().enumerate() {
+            let after = coppercraft_drc::net_length(now, now.net(net).unwrap());
+            assert_eq!(r["length_delta"][net].as_i64(), Some(after - before_len[k]), "{net} reports its actual change {what}");
+            assert_eq!(after - before_len[k], 2 * nm(dy), "{net} changes by twice the crest move {what}");
+        }
+        assert_eq!(zero_length(now), 0, "{what}");
+        for net in NETS {
+            assert_eq!(loose(&was[0], net), loose(now, net), "{what}");
+        }
+        assert!(!worse(&before_faults, &faults(&mut s)), "{what}");
+        s.undo();
+        assert_eq!(s.project.boards, was, "one undo puts both crests back: {what}");
+        assert_eq!(s.undo.len(), undo, "{what}");
+    }
+    // A branch on either crest makes moving both heights unsafe: refuse and change nothing.
+    for (net, from, to) in [(NETS[0], (-6.0, 0.9), (-6.0, 2.0)), (NETS[1], (-5.0, 0.4), (-5.0, -2.0))] {
+        let (mut s, p, _) = coupled_bumps();
+        line(&mut s, net, &[from, to]);
+        let was = s.project.boards.clone();
+        let undo = s.undo.len();
+        let r = by(&mut s, &[p[3]], [0, nm(0.3)], None);
+        assert_eq!((r["pair"].as_str(), r["moved"].as_u64()), (Some("USB"), Some(0)), "{r}");
+        assert!(r["note"].as_str().is_some_and(|n| n.len() > 20), "a refusal says why: {r}");
+        assert_eq!(s.project.boards, was, "{r}");
+        assert_eq!(s.undo.len(), undo, "a refusal leaves no undo step: {r}");
+    }
+}
+
+/// A far away bump or an opposite facing U on the other half, with the same projected span, is not
+/// pulled along when only this crest is dragged: the drag moves just the picked crest, previews
+/// what it commits, and undoes whole (#1197).
+#[test]
+fn distant_and_opposite_bumps_are_not_pulled_into_a_crest_drag() {
+    let ends = |b: &Board, id: u64| match b.items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) {
+        Some(Kind::Track { a, b, .. }) => (*a, *b),
+        _ => panic!("no track {id}"),
+    };
+    let distant = (
+        [(-9.0, 0.0), (-6.0, 0.0), (-6.0, 0.1), (-5.0, 0.1), (-5.0, 0.0), (9.0, 0.0)],
+        [(-9.0, -5.0), (-6.0, -5.0), (-6.0, -4.9), (-5.0, -4.9), (-5.0, -5.0), (9.0, -5.0)],
+    );
+    let opposite = (
+        [(-9.0, 0.0), (-6.0, 0.0), (-6.0, 0.1), (-5.0, 0.1), (-5.0, 0.0), (9.0, 0.0)],
+        [(-9.0, -0.5), (-6.0, -0.5), (-6.0, -0.6), (-5.0, -0.6), (-5.0, -0.5), (9.0, -0.5)],
+    );
+    for (p_pts, n_pts) in [distant, opposite] {
+        let mut s = empty();
+        let p = line(&mut s, NETS[0], &p_pts);
+        let n = line(&mut s, NETS[1], &n_pts);
+        let was = s.project.boards.clone();
+        let undo = s.undo.len();
+        let (p_before, n_before) = (ends(&was[0], p[2]), ends(&was[0], n[2]));
+        assert_eq!(p_before, (Point { x: nm(-6.0), y: nm(0.1) }, Point { x: nm(-5.0), y: nm(0.1) }));
+        let r = by(&mut s, &[p[2]], [0, nm(0.2)], None);
+        let now = &s.project.boards[0];
+        assert_eq!(r["moved"], 1, "{r}");
+        let (pa, pb) = ends(now, p[2]);
+        assert_eq!((pa.y, pb.y), (p_before.0.y + nm(0.2), p_before.1.y + nm(0.2)), "{r}");
+        assert_eq!(ends(now, n[2]), n_before, "the other bump stays put: {r}");
+        assert!(gap(now) >= gap(&was[0]) - 10.0, "{r}");
+        s.undo();
+        assert_eq!(s.project.boards, was, "{r}");
+        assert_eq!(s.undo.len(), undo, "{r}");
+    }
 }
 
 #[test]
