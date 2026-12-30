@@ -383,13 +383,13 @@ fn gate(b: &pcb::Board, pair: &coppercraft_route::Pair, seen: &coppercraft_route
 fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &PairProposal, stuck: Option<Vec<String>>, ignores: bool) -> Result<Value> {
     let parts = || [Some(&out.pos), Some(&out.neg), out.ground.as_ref()].into_iter().flatten();
     let ids: Vec<Id> = (0..out.ids_needed()).map(|_| s.project.new_id()).collect();
-    let refill = s.refill_pours;
+    let refill = (s.refill_pours, s.lists_stale_pours());
     let b = board_mut(s, board)?;
     let was = b.clone();
     let new = out.apply(b, &mut ids.into_iter());
     let seen = coppercraft_route::check_pair(&was, b, pair, out, &new);
     let crossed = gate(b, pair, &seen, &new, ignores)?;
-    let pours = repour_crossed(b, &was, refill)?;
+    let pours = repour_crossed(b, &was, refill.0, refill.1)?;
     let nets = [pair.pos, pair.neg].map(|n| b.net_name(n).unwrap_or("?").to_string());
     let n = out.numbers;
     let [pn, nn] = nets.clone();
@@ -510,10 +510,10 @@ cmd!(PCB_ROUTE_AUTO_PAIR, "pcb.route.auto_route.pair", "Auto Route Pair", "Let C
             }
         }
         gate(&work, &r.pair, &coppercraft_route::check_route(&was, &work, &r, &new), &new, false)?;
-        let refill = s.refill_pours;
+        let refill = (s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         *b = work;
-        let pours = repour_crossed(b, &was, refill)?;
+        let pours = repour_crossed(b, &was, refill.0, refill.1)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
         let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();

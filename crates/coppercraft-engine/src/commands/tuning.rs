@@ -56,7 +56,7 @@ impl Pick {
 /// Put the bumps of tuned nets on the board, repour what they cross and keep them as patterns:
 /// several nets tuned together (a pair) share one. The result for each net.
 pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: &TuneOptions, form: &PatternOptions, how: (TargetFrom, TuningSize)) -> Result<Vec<Value>> {
-    let refill = s.refill_pours;
+    let refill = (s.refill_pours, s.lists_stale_pours());
     let mut done = vec![];
     let mut made: Vec<Vec<Id>> = vec![];
     for t in tuned {
@@ -64,7 +64,7 @@ pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: 
         let b = board_mut(s, board)?;
         let was = b.clone();
         let new = t.apply(b, &mut ids.into_iter());
-        let pours = repour_crossed(b, &was, refill)?;
+        let pours = repour_crossed(b, &was, refill.0, refill.1)?;
         done.push(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}));
         made.push(new);
     }
@@ -79,11 +79,11 @@ pub(super) fn apply_tuned(s: &mut Session, board: usize, tuned: &[Tuned], opts: 
 /// Make one pattern across the run `item` and its `from`/`to` point across, when they span an
 /// unbranched run of tracks. None lets the ordinary tuning path run.
 pub(super) fn apply_run(s: &mut Session, board: usize, net: pcb::NetId, opts: &TuneOptions, form: &PatternOptions, how: (TargetFrom, TuningSize)) -> Result<Option<Value>> {
-    let refill = s.refill_pours;
+    let refill = (s.refill_pours, s.lists_stale_pours());
     with_ids(s, board, |b, fresh| {
         let was = b.clone();
         let Some(r) = coppercraft_route::tune_run(b, net, opts, form, how, fresh).map_err(Error::Refused)? else { return Ok(None) };
-        let pours = repour_crossed(b, &was, refill)?;
+        let pours = repour_crossed(b, &was, refill.0, refill.1)?;
         Ok(Some(json!({
             "net": b.net_name(net), "before": r.before, "after": r.after, "target": r.target, "short": r.short, "bumps": r.bumps,
             "ids": r.new_ids.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": r.replaced.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -269,11 +269,11 @@ pub(super) fn side(name: Option<&str>) -> Result<Option<i8>> {
 
 /// Draw pattern `id` again and repour what it crosses; the command's result.
 fn draw(s: &mut Session, board: usize, id: Id, want: &Redraw) -> Result<Value> {
-    let refill = s.refill_pours;
+    let refill = (s.refill_pours, s.lists_stale_pours());
     let (r, pours) = with_ids(s, board, |b, fresh| {
         let was = b.clone();
         let r = pattern::redraw(b, id, want, fresh).map_err(Error::Refused)?;
-        Ok((r, repour_crossed(b, &was, refill)?))
+        Ok((r, repour_crossed(b, &was, refill.0, refill.1)?))
     })?;
     let b = board_ref(s, board)?;
     let mut out = json!({
@@ -348,13 +348,13 @@ cmd!(TUNING_MATCH, "pcb.tuning.match_target", "Match Target", "Fit a length tuni
     });
 
 /// Take patterns off the board and put their straight tracks back; what was made straight.
-fn straighten(b: &mut pcb::Board, ids: &[Id], refill: bool) -> Result<Value> {
+fn straighten(b: &mut pcb::Board, ids: &[Id], refill: (bool, bool)) -> Result<Value> {
     let was = b.clone();
     let mut tracks = vec![];
     for id in ids {
         tracks.extend(pattern::straighten(b, *id).map_err(Error::Refused)?.into_iter().flat_map(|x| x.tracks).map(|t| t.0));
     }
-    let pours = repour_crossed(b, &was, refill)?;
+    let pours = repour_crossed(b, &was, refill.0, refill.1)?;
     Ok(json!({"tracks": tracks, "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
@@ -363,7 +363,7 @@ cmd!(TUNING_DELETE, "pcb.tuning.delete", "Delete Pattern", "Delete length tuning
     run: |s, v| {
         let a: Pick = params("pcb.tuning.delete", v)?;
         let ids = a.patterns(s)?;
-        let refill = s.refill_pours;
+        let refill = (s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let mut out = straighten(b, &ids, refill)?;
         out["deleted"] = json!(ids.iter().map(|i| i.0).collect::<Vec<_>>());

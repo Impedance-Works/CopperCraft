@@ -492,7 +492,7 @@ fn every_layer<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Pi
     if !nodes.iter().all(|(a, b)| a.head() == Some("zone") && b.head() == Some("zone") && shape(a) == was && shape(b) == new && a.find("layer") == b.find("layer")) {
         return false;
     }
-    let (mut was, mut new) = unsmoothed(old, was, new);
+    let (was, mut new) = unsmoothed(old, was, new);
     if keepout {
         // KiCad has one keepout for all the layers of a zone: refuse the whole zone before changing
         // any of it unless every layer has the same permissions and KiCad can write them.

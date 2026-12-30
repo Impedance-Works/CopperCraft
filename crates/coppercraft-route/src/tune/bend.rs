@@ -194,7 +194,7 @@ fn check_joint(board: &Board, ix: &Index, net: NetId, layer: usize, p: Point, a:
 /// One pattern across the run of tracks its `from` and `to` point to, when they are on different
 /// tracks of an unbranched run. None means the usual single-track tuning, when both points are on
 /// the clicked track.
-pub fn tune_run(board: &mut Board, net: NetId, opts: &TuneOptions, form: &PatternOptions, how: (TargetFrom, TuningSize), mut fresh: &mut dyn FnMut() -> Id) -> Result<Option<RunTuned>, String> {
+pub fn tune_run(board: &mut Board, net: NetId, opts: &TuneOptions, form: &PatternOptions, how: (TargetFrom, TuningSize), fresh: &mut dyn FnMut() -> Id) -> Result<Option<RunTuned>, String> {
     let Some(al) = opts.along else { return Ok(None) };
     not_owned(board, opts)?;
     form.check()?;
