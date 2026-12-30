@@ -133,18 +133,22 @@ fn unpinned_names(design: &Design) -> HashSet<String> {
 
 /// In Flat scope, names of the labels of each compiled sheet that share a net with a label of the
 /// same name on another sheet. Those are joined only through flat bus ports, so KiCad needs them
-/// as global labels to keep the join.
+/// as global labels to keep the join. A net with a port of its own is joined by that already, and
+/// a second global name would only make KiCad choose between them.
 pub fn flat_globals(design: &Design, nets: &Netlist) -> HashMap<usize, HashSet<String>> {
     let mut on: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
+    let mut ported: HashSet<&str> = HashSet::new();
     for (si, sheet) in design.project.sheets.iter().enumerate() {
         for i in &sheet.items {
-            if let Kind::NetLabel(l) = &i.kind
-                && let Some(net) = nets.items.get(&(si, i.id))
-            {
-                on.entry(net.as_str()).or_default().push((si, l.text.as_str()));
+            let Some(net) = nets.items.get(&(si, i.id)) else { continue };
+            match &i.kind {
+                Kind::NetLabel(l) => on.entry(net.as_str()).or_default().push((si, l.text.as_str())),
+                Kind::Port(p) if coppercraft_connect::expand(&p.name).len() == 1 => _ = ported.insert(net.as_str()),
+                _ => {}
             }
         }
     }
+    on.retain(|net, _| !ported.contains(net));
     let mut out: HashMap<usize, HashSet<String>> = HashMap::new();
     for (net, labels) in on {
         for &(si, text) in &labels {
