@@ -192,6 +192,132 @@ fn same_shape(a: &Kind, b: &Kind) -> bool {
     }
 }
 
+/// A clearance or short fault named without the item ids that change when copper is redrawn or a
+/// file is reimported: each object's pad or part name, or its net and geometry. An edited lane's
+/// own copper is named by its lane and net, as both its ids and geometry may change.
+#[derive(Debug, Clone)]
+struct Fault {
+    kind: coppercraft_drc::Kind,
+    sides: Vec<FaultSide>,
+}
+
+#[derive(Debug, Clone)]
+enum FaultSide {
+    Pad { designator: String, pad: String, net: Option<String> },
+    Part { designator: String, net: Option<String>, shape: Kind },
+    Item { net: Option<String>, shape: Kind },
+    Lane { lane: usize, net: Option<String> },
+}
+
+fn net_name(b: &Board, net: Option<NetId>) -> Option<String> {
+    net.and_then(|n| b.net_name(n)).map(str::to_owned)
+}
+
+fn item_net(b: &Board, i: &Item) -> Option<String> {
+    let net = match &i.kind {
+        Kind::Pad(p) => p.net.or(i.net),
+        Kind::Pour(p) => p.net.or(i.net),
+        _ => i.net,
+    };
+    net_name(b, net)
+}
+
+fn fault_side(b: &Board, r: &coppercraft_drc::ItemRef, lanes: &HashMap<Id, (usize, Option<String>)>) -> FaultSide {
+    match r {
+        coppercraft_drc::ItemRef::Pad { designator, pad } => {
+            let net = b.components.iter().find(|c| c.designator == *designator).and_then(|c| c.footprint.items.iter().find(|i| matches!(&i.kind, Kind::Pad(p) if p.name == *pad))).and_then(|i| item_net(b, i));
+            FaultSide::Pad { designator: designator.clone(), pad: pad.clone(), net }
+        }
+        coppercraft_drc::ItemRef::Part { designator, id } => {
+            let (net, shape) = b.components.iter().find(|c| c.designator == *designator).and_then(|c| c.footprint.items.iter().find(|i| i.id == *id)).map(|i| (item_net(b, i), i.kind.clone())).expect("a violation names a part item the board does not have");
+            FaultSide::Part { designator: designator.clone(), net, shape }
+        }
+        coppercraft_drc::ItemRef::Item(id) => {
+            if let Some((lane, net)) = lanes.get(id) {
+                return FaultSide::Lane { lane: *lane, net: net.clone() };
+            }
+            let i = b.items.iter().find(|i| i.id == *id).expect("a violation names an item the board does not have");
+            FaultSide::Item { net: item_net(b, i), shape: i.kind.clone() }
+        }
+    }
+}
+
+/// Clearance and short faults that name copper of `tuning`'s lanes.
+fn clearance_faults(b: &Board, tuning: &coppercraft_model::tuning::Tuning) -> Vec<Fault> {
+    let mut lanes = HashMap::new();
+    for (k, lane) in tuning.lanes.iter().enumerate() {
+        let net = b.lane_on(lane).and_then(|(n, _)| net_name(b, n));
+        for id in &lane.members {
+            lanes.insert(*id, (k, net.clone()));
+        }
+    }
+    coppercraft_drc::check(b)
+        .into_iter()
+        .filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short))
+        .filter(|v| v.items.iter().any(|r| matches!(r, coppercraft_drc::ItemRef::Item(id) if lanes.contains_key(id))))
+        .map(|v| Fault { kind: v.kind, sides: v.items.iter().map(|r| fault_side(b, r, &lanes)).collect() })
+        .collect()
+}
+
+fn same_side(a: &FaultSide, b: &FaultSide) -> bool {
+    match (a, b) {
+        (FaultSide::Pad { designator: d1, pad: p1, net: n1 }, FaultSide::Pad { designator: d2, pad: p2, net: n2 }) => d1 == d2 && p1 == p2 && n1 == n2,
+        (FaultSide::Part { designator: d1, net: n1, shape: s1 }, FaultSide::Part { designator: d2, net: n2, shape: s2 }) => d1 == d2 && n1 == n2 && same_shape(s1, s2),
+        (FaultSide::Item { net: n1, shape: s1 }, FaultSide::Item { net: n2, shape: s2 }) => n1 == n2 && same_shape(s1, s2),
+        (FaultSide::Lane { lane: l1, net: n1 }, FaultSide::Lane { lane: l2, net: n2 }) => l1 == l2 && n1 == n2,
+        _ => false,
+    }
+}
+
+fn same_fault(a: &Fault, b: &Fault) -> bool {
+    a.kind == b.kind && a.sides.len() == b.sides.len() && {
+        let mut left = b.sides.clone();
+        a.sides.iter().all(|s| {
+            let Some(i) = left.iter().position(|t| same_side(s, t)) else { return false };
+            left.remove(i);
+            true
+        })
+    }
+}
+
+/// Faults in `after` with no match in `before`: a new fault is caught even when an old one went and
+/// the total did not rise.
+fn new_faults(before: &[Fault], after: &[Fault]) -> Vec<Fault> {
+    let mut left = before.to_vec();
+    let mut out = vec![];
+    for f in after {
+        match left.iter().position(|x| same_fault(x, f)) {
+            Some(i) => {
+                left.remove(i);
+            }
+            None => out.push((*f).clone()),
+        }
+    }
+    out
+}
+
+/// Equal totals do not prove a new clearance fault stayed away: a swapped fault is caught, while
+/// the same fault with different item ids is not new.
+#[test]
+fn new_faults_finds_a_new_clearance_fault_when_the_total_is_the_same() {
+    use coppercraft_model::tuning::{Lane, Tuning};
+    let track = |id: u64, net: usize, x0: i64, x1: i64, y: i64| Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: pt(x0, y), b: pt(x1, y), width: 200_000 } };
+    let board = |lane: Item, neighbour: Item| -> (Board, Tuning) {
+        let mut b = Board { nets: vec![Net { name: "A".into() }, Net { name: "B".into() }, Net { name: "C".into() }], ..Default::default() };
+        let id = lane.id;
+        b.items = vec![lane.into(), neighbour.into()];
+        (b, Tuning { id: Id(1), origin: None, settings: Default::default(), lanes: vec![Lane { base: vec![], members: vec![id] }] })
+    };
+    let one = board(track(10, 0, 0, 3_000_000, 0), track(20, 1, 0, 1_000_000, 350_000));
+    let two = board(track(110, 0, 0, 3_000_000, 0), track(120, 2, 2_000_000, 3_000_000, 350_000));
+    let old = clearance_faults(&one.0, &one.1);
+    let new = clearance_faults(&two.0, &two.1);
+    assert_eq!((old.len(), new.len()), (1, 1), "each board has one clearance fault");
+    assert_eq!(new_faults(&old, &new).len(), 1, "a new clearance fault hid behind an unchanged total");
+    let reimported = board(track(210, 0, 0, 3_000_000, 0), track(220, 2, 2_000_000, 3_000_000, 350_000));
+    assert!(new_faults(&new, &clearance_faults(&reimported.0, &reimported.1)).is_empty(), "the same fault with different ids is new");
+}
+
 fn persisted(b: &Board) -> serde_json::Value {
     let mut v = serde_json::to_value(b).unwrap();
     for key in ["items", "shelved"] {
@@ -1065,6 +1191,7 @@ fn public_oak_tuning() {
         };
         let target_origin = target.origin.clone().expect("the target origin");
         let old = target.settings.clone();
+        let before_faults = clearance_faults(&p.boards[0], &target);
         assert_eq!(r["redrawn"], json!(true), "{lanes}-lane: a bump-height change did not redraw: {r}");
         assert!(r["bumps"].as_u64().unwrap() > 0, "{lanes}-lane: a bump-height change drew no bumps: {r}");
         let mut want = old.clone();
@@ -1076,6 +1203,9 @@ fn public_oak_tuning() {
         let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target_id).cloned().collect::<Vec<_>>();
         assert!(others(edited_board) == others(&was), "{lanes}-lane: a bump-height change changed other patterns");
         assert!(clearance(edited_board) <= before_clearance, "{lanes}-lane: a bump-height change added a clearance fault");
+        let edit_faults = clearance_faults(edited_board, now);
+        let added = new_faults(&before_faults, &edit_faults);
+        assert!(added.is_empty(), "{lanes}-lane: a bump-height change added a clearance or short fault on its lanes: {added:?}");
         // Every lane of the pattern is drawn again, not just one of a pair.
         let differs = |a: &[Kind], b: &[Kind]| -> bool {
             if a.len() != b.len() {
@@ -1142,6 +1272,11 @@ fn public_oak_tuning() {
         let edited = &e.project.boards[0];
         let edited_target = edited.tuning(target_id).expect("the edited target");
         let back_target = again_b.tunings.iter().find(|x| same_origin(&x.origin, &Some(target_origin.clone()))).expect("the reimported target");
+        let reimport_faults = clearance_faults(again_b, back_target);
+        let added = new_faults(&before_faults, &reimport_faults);
+        assert!(added.is_empty(), "{lanes}-lane: reimport after a bump-height change added a clearance or short fault on its lanes: {added:?}");
+        let added = new_faults(&edit_faults, &reimport_faults);
+        assert!(added.is_empty(), "{lanes}-lane: reimport after a bump-height change added a clearance or short fault its edited lanes did not have: {added:?}");
         let lane_copper = |b: &Board, t: &coppercraft_model::tuning::Tuning, k: usize| -> Vec<(Option<NetId>, Kind)> { b.lane_items(&t.lanes[k]).map(|i| (i.net, i.kind.clone())).collect() };
         for k in 0..lanes {
             let mut want_copper = lane_copper(edited, edited_target, k);
