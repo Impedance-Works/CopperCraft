@@ -611,6 +611,24 @@ mod tests {
         shell.convert.source.expect("Convert remembers a source folder")
     }
 
+    /// Every file under `dir`, by its path from `dir`.
+    fn all_files(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(root: &Path, at: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(at).unwrap().flatten() {
+                let path = entry.path();
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else {
+                    out.insert(rel, std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(dir, dir, &mut out);
+        out
+    }
+
     fn frame(ctx: &egui::Context, w: &Window, events: Vec<Event>) -> (Option<Act>, Vec<(String, Rect)>) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
         let mut act = None;
@@ -624,6 +642,22 @@ mod tests {
     fn warm(ctx: &egui::Context, w: &Window) -> Vec<(String, Rect)> {
         frame(ctx, w, vec![]);
         frame(ctx, w, vec![]).1
+    }
+
+    fn shell_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| shell.convert_window(ui.ctx()));
+        out.textures_delta.clear();
+        out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect()
+    }
+
+    fn shell_click(ctx: &egui::Context, shell: &mut Shell, text: &str) {
+        shell_frame(ctx, shell, vec![]);
+        let seen = shell_frame(ctx, shell, vec![]);
+        let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("missing {text:?} in {seen:?}")).1.center();
+        for events in fake::click(at) {
+            shell_frame(ctx, shell, events);
+        }
     }
 
     #[test]
@@ -1019,6 +1053,54 @@ mod tests {
     }
 
     #[test]
+    fn convert_reopens_after_cancel_and_finishes_without_touching_the_source() {
+        let root = temp("cancel-reopen");
+        let src = root.join("Demo");
+        std::fs::create_dir_all(&src).unwrap();
+        let files = ["Demo.PrjPcb", "Main.SchDoc", "Board.PcbDoc"];
+        for f in files {
+            std::fs::write(src.join(f), format!("original {f}")).unwrap();
+        }
+        let before: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(src.join(f)).unwrap()).collect();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut s = small("Demo");
+        s.project.sheets[0].imported = 1;
+        s.project.altium = Some(coppercraft_model::AltiumLink { path: src.join("Demo.PrjPcb"), ..Default::default() });
+        shell.replace_project_session(s);
+        shell.rebuild_docs();
+        shell.convert_open();
+        assert!(shell.convert.window.is_some(), "the window opened");
+        shell_click(&ctx, &mut shell, "Cancel");
+        assert!(shell.convert.window.is_none(), "Cancel closes the Convert window");
+        assert!(!shell.job_running(), "cancelling leaves no task running");
+        let new = root.join("Demo-coppercraft");
+        assert!(!new.exists(), "cancelling writes no new project");
+        assert!(shell.session.path.is_none(), "no CopperCraft project is open yet");
+        assert!(shell.offered(), "the project still offers to convert");
+        for (f, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(src.join(f)).unwrap(), old, "{f} is untouched after Cancel");
+        }
+        shell.convert_open();
+        let win = shell.convert.window.as_ref().expect("Convert reopens after Cancel");
+        assert_eq!(win.folder, new, "the reopened window starts from the default new folder");
+        assert!(win.can_convert(), "the new folder is still empty");
+        assert!(win.error.is_none(), "the reopened window has no stale error");
+        shell_click(&ctx, &mut shell, "Convert");
+        finish(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "the window closed: {:?}", shell.convert.window.as_ref().map(|w| w.error.clone()));
+        let expected = new.join("Demo.ccprj");
+        assert!(expected.is_file(), "the new project was written");
+        assert_eq!(shell.session.path.as_deref(), Some(expected.as_path()), "the new project is open");
+        assert!(!shell.session.dirty, "the converted project is saved");
+        assert!(!shell.offered(), "the converted project no longer offers to convert");
+        for (f, old) in files.iter().zip(&before) {
+            assert_eq!(&std::fs::read(src.join(f)).unwrap(), old, "{f} is untouched after Convert");
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn an_imported_project_without_a_ccprj_is_offered_convert() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
@@ -1218,6 +1300,50 @@ mod tests {
         let new = source.parent().unwrap().join("design-coppercraft");
         assert!(new.join("Thing.ccprj").is_file(), "the new project was written beside the missing source");
         assert!(!new.join("Thing.cckicad").exists(), "no kept KiCad file was written when the source is gone");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn same_size_source_edit_is_reported_and_no_fixture_file_is_clobbered() {
+        let root = temp("same-size-edit");
+        let kicad = root.join("design");
+        let scripts = root.join("scripts");
+        std::fs::create_dir_all(&kicad).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        let pro = kicad_project(&kicad, "Thing");
+        let script = scripts.join("import.json");
+        std::fs::write(&script, json!([{"command": "project.import_kicad", "params": {"path": pro.to_string_lossy().into_owned()}}]).to_string()).unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.open_reporting(&script);
+        finish(&ctx, &mut shell);
+        assert!(shell.session.came_from_kicad(), "the imported board has KiCad origins");
+        let source = shell.convert.source.clone().expect("Convert remembers the imported folder");
+        assert_eq!(source.canonicalize().unwrap(), kicad.canonicalize().unwrap(), "the source is the imported folder, not the script's");
+
+        // A same-byte-count edit outside CopperCraft: size alone cannot tell it from what was read.
+        let board = kicad.join("Thing.kicad_pcb");
+        let before = std::fs::read_to_string(&board).unwrap();
+        let edited = before.replace("Rev 1", "Rev 2");
+        assert_ne!(edited, before, "the fixture has the board text");
+        std::fs::write(&board, &edited).unwrap();
+        assert_eq!(edited.as_bytes().len(), before.as_bytes().len(), "the edit keeps the byte count");
+        let fixtures = all_files(&kicad);
+
+        shell.convert_open();
+        assert!(shell.convert.window.is_some(), "the window opens for the imported project");
+        shell.convert_act(Act::Convert);
+        finish(&ctx, &mut shell);
+        assert!(shell.convert.window.is_none(), "the window closed: {:?}", shell.convert.window.as_ref().map(|w| w.error.clone()));
+        let said: Vec<&str> = shell.messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert!(
+            said.iter().any(|m| m.contains("the KiCad files were not kept") && m.contains("Thing.kicad_pcb") && m.contains("changed")),
+            "the same-size external edit is reported: {said:?}"
+        );
+        assert_eq!(all_files(&kicad), fixtures, "no fixture file was written over");
+        let new = source.parent().unwrap().join("design-coppercraft");
+        assert!(new.join("Thing.ccprj").is_file(), "the new project was still written");
+        assert!(!new.join("Thing.cckicad").exists(), "no copy of the changed files was kept");
         std::fs::remove_dir_all(&root).ok();
     }
 
