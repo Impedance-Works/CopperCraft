@@ -104,7 +104,10 @@ pub enum Act {
 
 impl Window {
     pub fn open(s: &Session, from: From, source: &Path, folder: PathBuf) -> Self {
-        Self { from, project: s.project.name.clone(), folder: folder.clone(), left: source_rows(s, from, source), right: new_rows(s, &folder), points: window_points(s, &folder), error: None }
+        let left = source_rows(s, from, source);
+        let right = new_rows(s, &folder);
+        let points = window_points(s, &folder);
+        Self { from, project: s.project.name.clone(), folder, left, right, points, error: None }
     }
 
     /// Whether the folder is empty, so Convert can write into it.
@@ -513,17 +516,17 @@ impl Shell {
             let result = w.watch(|| copy.run("project.save_as", json!({"path": folder})));
             (copy, result)
         };
-        self.run_job_writing("Convert to CopperCraft", true, work, move |shell, got| shell.convert_done(seen, got));
+        self.run_job_writing("Convert to CopperCraft", true, work, move |shell, got| shell.convert_done(&seen, got));
     }
 
-    fn convert_done(&mut self, seen: (u64, u64, u64, bool, Option<PathBuf>), got: Result<(Session, Result<Value, Error>), String>) {
+    fn convert_done(&mut self, seen: &(u64, u64, u64, bool, Option<PathBuf>), got: Result<(Session, Result<Value, Error>), String>) {
         let (mut copy, result) = match got {
             Ok((s, r)) => (Some(s), r),
             Err(why) => (None, Err(Error::Refused(why))),
         };
         let now = (self.session.project_generation(), self.session.project_replacement(), self.session.edits, self.session.dirty, self.session.path.clone());
         let result = match (copy.take(), result) {
-            (Some(s), Ok(v)) if now == seen => {
+            (Some(s), Ok(v)) if now == *seen => {
                 self.session = s;
                 Ok(v)
             }
