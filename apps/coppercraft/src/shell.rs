@@ -935,7 +935,7 @@ impl Shell {
         let (keys, context, open) = (&self.keys, self.menu_set().context(), &self.open_panels[..]);
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
-                let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
+                let title = accel::job(&menu.label, menu.accel, &egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
                 ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context, open));
             }
         });
