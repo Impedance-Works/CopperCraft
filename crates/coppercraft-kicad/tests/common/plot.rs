@@ -1,13 +1,14 @@
 //! KiCad's Gerbers of a board file compared with ours.
 
 use super::common::{out_text, run};
-use super::raster::{Raster, differences, layers, raster};
+use super::raster::{DifferenceCounts, Raster, copper_keys, differing, layers, raster};
 use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::sexpr::Node;
 use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment, pt};
-use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RuleKind};
+use coppercraft_model::pcb::{Board, Edge, Kind, Layer, RuleKind, StackKind};
 use coppercraft_shapes::{Copper, Place};
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::path::Path;
 
 /// How many times wider than high KiCad sets the letters of each text in an outline font. Our texts
@@ -119,10 +120,103 @@ fn missing(a: &Holes, b: &Holes) -> (usize, String) {
 pub struct Apart {
     pub what: String,
     pub n: usize,
+    /// Pixels KiCad has and ours does not: copper or ink missing from ours.
+    pub missing: usize,
+    /// Pixels ours has and KiCad does not: copper or ink extra in ours.
+    pub extra: usize,
+    /// For a copper layer, whether the design's stack makes it a plane or a signal layer.
+    pub kind: Option<CopperKind>,
     pub some: String,
     /// Where, and whether KiCad has something there.
     #[allow(dead_code)]
     pub at: Vec<(Point, bool)>,
+}
+
+/// Whether a copper layer is a plane or a signal layer of the design's stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopperKind {
+    Plane,
+    Signal,
+}
+
+impl CopperKind {
+    fn name(self) -> &'static str {
+        match self {
+            CopperKind::Plane => "plane",
+            CopperKind::Signal => "signal",
+        }
+    }
+}
+
+/// The kind of each copper layer of `board`, top to bottom, as [`raster::copper_keys`] names them.
+pub fn copper_kinds(board: &Board) -> Vec<CopperKind> {
+    coppercraft_model::copper::layers(board)
+        .iter()
+        .map(|l| {
+            let plane = board.stack.layers.iter().find(|s| s.layer == Some(*l)).is_some_and(|s| s.kind == StackKind::Plane);
+            if plane { CopperKind::Plane } else { CopperKind::Signal }
+        })
+        .collect()
+}
+
+/// One copper layer's missing and extra pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopperLayerDiff {
+    pub what: String,
+    pub missing: usize,
+    pub extra: usize,
+    pub kind: Option<CopperKind>,
+}
+
+/// Missing and extra copper pixels by layer and by plane or signal kind, with counts only.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CopperSummary {
+    pub layers: Vec<CopperLayerDiff>,
+    pub plane_missing: usize,
+    pub plane_extra: usize,
+    pub signal_missing: usize,
+    pub signal_extra: usize,
+    pub unknown_missing: usize,
+    pub unknown_extra: usize,
+}
+
+impl CopperSummary {
+    /// Count the copper layers of `apart` without any names or positions of the design.
+    pub fn of(apart: &[Apart]) -> Self {
+        let mut out = CopperSummary::default();
+        for a in apart.iter().filter(|a| a.what.starts_with("Copper")) {
+            match a.kind {
+                Some(CopperKind::Plane) => {
+                    out.plane_missing += a.missing;
+                    out.plane_extra += a.extra;
+                }
+                Some(CopperKind::Signal) => {
+                    out.signal_missing += a.missing;
+                    out.signal_extra += a.extra;
+                }
+                None => {
+                    out.unknown_missing += a.missing;
+                    out.unknown_extra += a.extra;
+                }
+            }
+            out.layers.push(CopperLayerDiff { what: a.what.clone(), missing: a.missing, extra: a.extra, kind: a.kind });
+        }
+        out
+    }
+}
+
+impl fmt::Display for CopperSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "copper differences by layer:")?;
+        for l in &self.layers {
+            write!(f, " {} {} missing {} extra {}", l.what, l.kind.map_or("unknown", CopperKind::name), l.missing, l.extra)?;
+        }
+        write!(
+            f,
+            "; plane missing {} extra {}; signal missing {} extra {}; unknown missing {} extra {}",
+            self.plane_missing, self.plane_extra, self.signal_missing, self.signal_extra, self.unknown_missing, self.unknown_extra
+        )
+    }
 }
 
 /// A layer as KiCad and as we plot it.
@@ -177,6 +271,9 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     std::fs::create_dir_all(&theirs).unwrap();
     let imported = import_project(board).unwrap();
     let design = design.unwrap_or(&imported.project.boards[0]);
+    let kinds = copper_kinds(design);
+    let keys = copper_keys(kinds.len());
+    let kind_of = |what: &str| keys.iter().position(|k| k == what).map(|i| kinds[i]);
     let mut plot_layers = kicad_copper_layers(Copper::of(design).count());
     plot_layers.extend(["F.Mask", "B.Mask", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "Edge.Cuts"].iter().map(|l| l.to_string()));
     let layers_arg = plot_layers.join(",");
@@ -201,7 +298,7 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     let letters = texts(design, &wide);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
-        out.push(Apart { what: format!("{what} of {}", drilled.len()), n, some, at: vec![] });
+        out.push(Apart { what: format!("{what} of {}", drilled.len()), n, missing: 0, extra: 0, kind: None, some, at: vec![] });
     }
     let ours_of = |what: &str| ours.iter().find(|((w, _), _)| w == what).map(|(_, l)| l);
     // Only a board that says so has them, and then we warn of it.
@@ -214,25 +311,29 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     for ((what, file), k) in &theirs {
         seen.insert(what.clone());
         let Some(o) = ours_of(what) else {
-            out.push(Apart { what: what.clone(), n: usize::MAX, some: format!("we have no {file}"), at: vec![] });
+            out.push(Apart { what: what.clone(), n: usize::MAX, missing: 0, extra: 0, kind: kind_of(what), some: format!("we have no {file}"), at: vec![] });
             continue;
         };
         let pair = Pair::of(k, o);
         let min = pair.area.min;
-        let mut at: Vec<_> = differences(&pair.kicad, &pair.ours).iter().map(|(x, y)| (pt(min.x + *x as i64 * PIXEL, min.y + *y as i64 * PIXEL), pair.kicad.bits[y * pair.kicad.width + x])).collect();
+        let mut at: Vec<_> = differing(&pair.kicad, &pair.ours).iter().map(|(x, y, kicad)| (pt(min.x + *x as i64 * PIXEL, min.y + *y as i64 * PIXEL), *kicad)).collect();
         at.retain(|(p, _)| !in_text(&letters, what, *p) || what.starts_with("Profile") && on_edge(design, *p));
         // Slivers of mask that KiCad takes away, and the silk of ours that stands on them.
         if let Some(least) = sliver {
             let side = what.rsplit(' ').next().unwrap();
             at.retain(|(p, kicad)| !masks.iter().any(|(w, m)| w.ends_with(side) && *kicad == what.starts_with("Mask") && (what.starts_with("Mask") || what.starts_with("Legend")) && m.sliver(*p, least.0)));
         }
+        let mut counts = DifferenceCounts::default();
+        for (_, kicad) in &at {
+            counts.add(*kicad);
+        }
         let say = |(p, k): &(Point, bool)| format!("{:.2},{:.2} {}", p.x as f64 / 1e6, -p.y as f64 / 1e6, if *k { "KiCad" } else { "ours" });
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
-        out.push(Apart { what: what.clone(), n: at.len(), some: some.join("; "), at });
+        out.push(Apart { what: what.clone(), n: at.len(), missing: counts.missing, extra: counts.extra, kind: kind_of(what), some: some.join("; "), at });
     }
     for ((what, file), _) in &ours {
         if !seen.contains(what) {
-            out.push(Apart { what: what.clone(), n: usize::MAX, some: format!("KiCad has no {file}"), at: vec![] });
+            out.push(Apart { what: what.clone(), n: usize::MAX, missing: 0, extra: 0, kind: kind_of(what), some: format!("KiCad has no {file}"), at: vec![] });
         }
     }
     out
