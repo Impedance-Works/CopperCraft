@@ -165,16 +165,26 @@ pub fn save_into(project: &Project, source: &Path, read: &Fingerprints, dir: &Pa
     out.warnings = log.warnings;
     out.warnings.append(&mut r.warnings);
     out.warnings.append(&mut sheets.log.warnings);
-    let changed: Vec<(PathBuf, String)> = new.into_iter().map(|text| (root.join(&file), text)).chain(set.changed(&root, &pro, &dru)).chain(sheets.texts).chain(sheets.more).collect();
+    let mut changed: Vec<(PathBuf, String)> = new.into_iter().map(|text| (root.join(&file), text)).chain(set.changed(&root, &pro, &dru)).chain(sheets.texts).chain(sheets.more).collect();
     // A sheet that nothing opens any more is not in the copy.
     let gone: Vec<PathBuf> = was.sheets.iter().map(|s| s.path.clone()).filter(|p| !again.sheets.iter().any(|s| s.path == *p) && !sheets.files.iter().flatten().any(|f| f == p)).collect();
-    // The project's own settings sidecar is copied as it is: it may hold settings this version does not know.
+    // The project's own settings sidecar is merged as Save does, keeping unknown settings and edits.
     let mut files = was.files.clone();
-    if let Some(sidecar) = pro.file_name().map(|name| settings_of(&root.join(name)))
-        && !files.iter().any(|p| p == &sidecar)
-        && std::fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_file())
-    {
-        files.push(sidecar);
+    if let Some(sidecar) = pro.file_name().map(|name| settings_of(&root.join(name))) {
+        let mut extra = Extra::read(&sidecar).map_err(|e| format!("nothing was written: {e}"))?;
+        out.warnings.append(&mut extra.warnings);
+        if let (Some(a), Some(b)) = boards {
+            let taken = extra.take_for_save(b, &file, || Ok(a.rules.clone())).map_err(|e| format!("nothing was written: {e}"))?;
+            out.warnings.extend(taken.warnings);
+        }
+        if let Some(text) = extra.text() {
+            if !std::fs::read(&sidecar).is_ok_and(|bytes| bytes.as_slice() == text.as_bytes()) {
+                changed.push((sidecar.clone(), text));
+            }
+            if !files.iter().any(|p| p == &sidecar) {
+                files.push(sidecar);
+            }
+        }
     }
     files::Copy { root: &root, files: &files, changed: &changed, gone: &gone }.write(&dir, &mut out)?;
     Ok(out)

@@ -48,13 +48,11 @@ fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Opt
     let mut warnings = extra.warnings.clone();
     let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
     let (held, more) = if let Some(b) = s.project.boards.first() {
-        let taken = if extra.baseline_needed(b, &board) {
-            let native = native_rules(source).map_err(|e| Error::Refused(format!("nothing was written: the KiCad files could not be read to keep unused settings in {name} ({e}); import the project again (project.import_kicad) and save")))?;
-            let native = native.first().map(Vec::as_slice).unwrap_or(&[]);
-            extra.take_with_native_outcome(b, &board, native)
-        } else {
-            extra.take_outcome(b, &board)
-        };
+        let taken = extra.take_for_save(b, &board, || {
+            native_rules(source)
+                .map(|rules| rules.into_iter().next().unwrap_or_default())
+                .map_err(|e| format!("nothing was written: the KiCad files could not be read to keep unused settings in {name} ({e}); import the project again (project.import_kicad) and save"))
+        }).map_err(Error::Refused)?;
         (taken.held, taken.warnings)
     } else {
         (Vec::new(), Vec::new())

@@ -214,6 +214,9 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
     let saved = save_into(project, source, read, &temp.0)?;
     let mut new: Vec<(String, Option<Vec<u8>>)> = vec![];
     for name in &saved.changed {
+        if also.iter().any(|(listed, _)| listed == name) {
+            continue;
+        }
         let bytes = std::fs::read(temp.0.join(inside(name)?)).map_err(|e| format!("nothing was written: the saved copy of {name} could not be read ({e})"))?;
         new.push((name.clone(), Some(bytes)));
     }

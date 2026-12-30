@@ -697,7 +697,7 @@ fn an_unsupported_rule_survives_the_ccset_and_a_save_again() {
 
     let to = c.dir.join("out");
     let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
-    assert!(saved.changed.is_empty(), "only the .ccset changes: {:?}", saved.changed);
+    assert_eq!(saved.changed, ["small.ccset"], "only the .ccset changes: {:?}", saved.changed);
     for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
         let (a, b) = (std::fs::read(c.from.with_extension(ext)).unwrap(), std::fs::read(to.join("small").with_extension(ext)).unwrap());
         assert_eq!(a, b, "the KiCad {ext} text changed");
@@ -752,7 +752,7 @@ fn a_conflicting_native_rule_and_a_new_rule_survive_a_second_save() {
 
     let to = c.dir.join("out");
     let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
-    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    assert_eq!(saved.changed, ["small.ccset"], "{:?}", saved.changed);
     let set = to.join("small.ccset");
     std::fs::write(&set, &first).unwrap();
 
@@ -782,7 +782,7 @@ fn a_conflicting_native_rule_and_a_new_rule_survive_a_second_save() {
 
     let to_again = c.dir.join("out-again");
     let saved = save_into(&reopened.project, &to.join(file), &reopened.read, &to_again).unwrap();
-    assert!(saved.changed.is_empty(), "the second save changes KiCad text: {:?}", saved.changed);
+    assert_eq!(saved.changed, ["small.ccset"], "the second save changes only the .ccset: {:?}", saved.changed);
     for ext in ["kicad_pcb", "kicad_pro", "kicad_dru"] {
         let (a, b) = (std::fs::read(to.join("small").with_extension(ext)).unwrap(), std::fs::read(to_again.join("small").with_extension(ext)).unwrap());
         assert_eq!(a, b, "the KiCad {ext} text changed on the second save");
@@ -817,7 +817,7 @@ fn a_changed_rule_from_the_ccset_saves_its_new_value() {
     let first = extra.text().unwrap();
     let to = c.dir.join("out");
     let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
-    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    assert_eq!(saved.changed, ["small.ccset"], "{:?}", saved.changed);
     let set = to.join("small.ccset");
     std::fs::write(&set, &first).unwrap();
 

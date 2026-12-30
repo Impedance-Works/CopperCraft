@@ -172,6 +172,21 @@ impl Extra {
         self.take_against(board, file, Some(native))
     }
 
+    /// Merge `board`, saved as `file`, into these settings as a save does. `native` gives the rules
+    /// the KiCad files held before any `.ccset` rules were put back; it is only called when they
+    /// are needed to tell an unused sidecar rule from one edited here.
+    pub fn take_for_save<F>(&mut self, board: &Board, file: &str, native: F) -> Result<Taken, String>
+    where
+        F: FnOnce() -> Result<Vec<Rule>, String>,
+    {
+        if self.baseline_needed(board, file) {
+            let rules = native()?;
+            Ok(self.take_with_native_outcome(board, file, &rules))
+        } else {
+            Ok(self.take_outcome(board, file))
+        }
+    }
+
     fn take_lines(&mut self, board: &Board, file: &str, native: Option<&[Rule]>) -> Vec<String> {
         let taken = self.take_against(board, file, native);
         taken.held.into_iter().chain(taken.warnings).collect()

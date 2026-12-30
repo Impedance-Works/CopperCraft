@@ -180,8 +180,10 @@ mod small;
 #[cfg(test)]
 mod tests {
     use super::small;
+    use coppercraft_kicad::save::Extra;
     use coppercraft_model::KicadLink;
     use coppercraft_model::altium_link::fingerprint;
+    use coppercraft_model::pcb::{Rule, RuleKind};
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -231,6 +233,21 @@ mod tests {
         let start = text[..at].rfind("\t(footprint ").unwrap();
         let end = at + text[at..].find("\n\t)\n").unwrap() + "\n\t)\n".len();
         (start, end)
+    }
+
+    fn tall_rule() -> Rule {
+        let mut tall = Rule::new(RuleKind::Height, "Tall", 1);
+        tall.set("MAXHEIGHT", "5mm");
+        tall
+    }
+
+    fn write_sidecar(path: &Path, tall: &Rule) {
+        let item = json!({"at": 0, "rule": serde_json::to_value(tall).unwrap(), "future": {"keep": true}});
+        let mut extra = Extra::default();
+        extra.set("board", "small.kicad_pcb", "rules", json!([item]));
+        extra.set("board", "small.kicad_pcb", "impedance", json!([{"name": "50R", "target": 50.0}]));
+        extra.set("gone-uuid", "small.kicad_pcb", "mystery", json!({"keep": true}));
+        std::fs::write(path, extra.text().unwrap()).unwrap();
     }
 
     #[test]
@@ -342,6 +359,157 @@ mod tests {
         let imp = back.run("project.import_kicad", json!({"path": out.join("small.kicad_pro")})).unwrap();
         assert!(imp["warnings"].to_string().contains("matches nothing"), "{imp}");
         assert_eq!(std::fs::read_to_string(out.join("small.ccset")).unwrap(), set);
+    }
+
+    #[test]
+    fn edited_profile_and_rule_reach_kept_exports_online_and_offline() {
+        let dir = scratch("sidecar-edited");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let sidecar = root.join("small.ccset");
+        write_sidecar(&sidecar, &tall_rule());
+        let original_sidecar = std::fs::read(&sidecar).unwrap();
+        let original_files = project_files(root);
+        let mut s = import(&from);
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 75})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "Tall", "values": {"MAXHEIGHT": "7mm"}})).unwrap();
+        let wanted = serde_json::to_value(&s.project.boards[0].impedance).unwrap();
+        let wanted_rule = serde_json::to_value(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap()).unwrap();
+
+        let online = dir.0.join("online");
+        let r = s.run("export.kicad", json!({"dir": &online})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        let got = Extra::read(&online.join("small.ccset")).unwrap();
+        assert_eq!(got.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+        assert_eq!(got.get("board", "small.kicad_pcb", "impedance"), Some(&wanted), "the online export lost the edited profile");
+        let stored = got.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0].get("future"), Some(&json!({"keep": true})), "{stored:?}");
+        assert_eq!(stored[0]["rule"], wanted_rule, "the online export lost the edited rule: {stored:?}");
+        assert_eq!(std::fs::read(&sidecar).unwrap(), original_sidecar, "the online export changed the original sidecar");
+        for (f, bytes) in &original_files {
+            assert_eq!(&std::fs::read(root.join(f)).unwrap(), bytes, "{f} changed");
+        }
+
+        let ours = save_project(&mut s, &dir.0);
+        let moved = dir.0.join("moved-originals");
+        std::fs::rename(root, &moved).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let wanted = serde_json::to_value(&s.project.boards[0].impedance).unwrap();
+        let wanted_rule = serde_json::to_value(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap()).unwrap();
+        let offline = dir.0.join("offline");
+        let r = s.run("export.kicad", json!({"dir": &offline})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        let got = Extra::read(&offline.join("small.ccset")).unwrap();
+        assert_eq!(got.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+        assert_eq!(got.get("board", "small.kicad_pcb", "impedance"), Some(&wanted), "the offline export lost the edited profile");
+        let stored = got.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0].get("future"), Some(&json!({"keep": true})), "{stored:?}");
+        assert_eq!(stored[0]["rule"], wanted_rule, "the offline export lost the edited rule: {stored:?}");
+        assert_eq!(std::fs::read(moved.join("small.ccset")).unwrap(), original_sidecar, "the offline export changed the moved original sidecar");
+    }
+
+    #[test]
+    fn new_sidecar_settings_reach_kept_exports_online_and_offline_without_one_before() {
+        let dir = scratch("sidecar-new");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        assert!(!root.join("small.ccset").exists());
+        let original_files = project_files(root);
+        let mut s = import(&from);
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "Tall", "kind": "Height", "values": {"MAXHEIGHT": "5mm"}})).unwrap();
+        let wanted = serde_json::to_value(&s.project.boards[0].impedance).unwrap();
+        let wanted_rule = serde_json::to_value(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap()).unwrap();
+
+        let online = dir.0.join("online");
+        let r = s.run("export.kicad", json!({"dir": &online})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        let got = Extra::read(&online.join("small.ccset")).unwrap();
+        assert_eq!(got.get("board", "small.kicad_pcb", "impedance"), Some(&wanted), "the online export wrote no edited profile");
+        let stored = got.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0]["rule"], wanted_rule, "the online export wrote no new rule: {stored:?}");
+        assert!(!root.join("small.ccset").exists(), "the online export wrote a sidecar beside the originals");
+        for (f, bytes) in &original_files {
+            assert_eq!(&std::fs::read(root.join(f)).unwrap(), bytes, "{f} changed");
+        }
+
+        let ours = save_project(&mut s, &dir.0);
+        let moved = dir.0.join("moved-originals");
+        std::fs::rename(root, &moved).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let wanted = serde_json::to_value(&s.project.boards[0].impedance).unwrap();
+        let wanted_rule = serde_json::to_value(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap()).unwrap();
+        let offline = dir.0.join("offline");
+        let r = s.run("export.kicad", json!({"dir": &offline})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        let got = Extra::read(&offline.join("small.ccset")).unwrap();
+        assert_eq!(got.get("board", "small.kicad_pcb", "impedance"), Some(&wanted), "the offline export wrote no edited profile");
+        let stored = got.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0]["rule"], wanted_rule, "the offline export wrote no new rule: {stored:?}");
+        assert!(!moved.join("small.ccset").exists(), "the offline export wrote a sidecar into the moved originals");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_sidecar_exports_as_a_plain_copy_without_its_target_or_other_files() {
+        let dir = scratch("sidecar-linked");
+        let from = small::project(&dir.0);
+        let root = from.parent().unwrap();
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let target = shared.join("elsewhere.ccset");
+        write_sidecar(&target, &tall_rule());
+        let target_before = std::fs::read(&target).unwrap();
+        std::fs::write(shared.join("unrelated.txt"), "not part of the project").unwrap();
+        let sidecar = root.join("small.ccset");
+        std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+        let mut s = import(&from);
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 75})).unwrap();
+        s.run("rules.set", json!({"board": 0, "name": "Tall", "values": {"MAXHEIGHT": "7mm"}})).unwrap();
+        let wanted = serde_json::to_value(&s.project.boards[0].impedance).unwrap();
+        let wanted_rule = serde_json::to_value(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap()).unwrap();
+
+        let online = dir.0.join("online");
+        let r = s.run("export.kicad", json!({"dir": &online})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        let out_set = online.join("small.ccset");
+        assert!(out_set.is_file() && !out_set.is_symlink(), "the online export did not write a plain sidecar file");
+        let got = Extra::read(&out_set).unwrap();
+        assert_eq!(got.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+        assert_eq!(got.get("board", "small.kicad_pcb", "impedance"), Some(&wanted));
+        let stored = got.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0]["rule"], wanted_rule, "{stored:?}");
+        assert!(!online.join("unrelated.txt").exists() && !online.join("shared").exists(), "an unrelated file beside the linked sidecar was copied");
+        assert_eq!(std::fs::read(&target).unwrap(), target_before, "the online export changed the linked sidecar's target");
+        assert!(sidecar.is_symlink(), "the online export replaced the original sidecar link");
+
+        let ours = save_project(&mut s, &dir.0);
+        let moved = dir.0.join("moved-originals");
+        std::fs::rename(root, &moved).unwrap();
+        let mut s = crate::session();
+        s.run("project.open", json!({"path": &ours})).unwrap();
+        let wanted = serde_json::to_value(&s.project.boards[0].impedance).unwrap();
+        let wanted_rule = serde_json::to_value(s.project.boards[0].rules.iter().find(|r| r.name() == "Tall").unwrap()).unwrap();
+        let offline = dir.0.join("offline");
+        let r = s.run("export.kicad", json!({"dir": &offline})).unwrap();
+        assert_eq!(r["kept_original"], json!(true), "{r}");
+        let out_set = offline.join("small.ccset");
+        assert!(out_set.is_file() && !out_set.is_symlink(), "the offline export did not write a plain sidecar file");
+        let got = Extra::read(&out_set).unwrap();
+        assert_eq!(got.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+        assert_eq!(got.get("board", "small.kicad_pcb", "impedance"), Some(&wanted));
+        let stored = got.get("board", "small.kicad_pcb", "rules").unwrap().as_array().unwrap();
+        assert_eq!(stored.len(), 1, "{stored:?}");
+        assert_eq!(stored[0]["rule"], wanted_rule, "{stored:?}");
+        assert!(!offline.join("unrelated.txt").exists() && !offline.join("shared").exists(), "an unrelated file beside the linked sidecar was copied");
+        assert_eq!(std::fs::read(&target).unwrap(), target_before, "the offline export changed the linked sidecar's target");
     }
 
     #[test]
