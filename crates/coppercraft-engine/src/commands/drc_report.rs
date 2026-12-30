@@ -196,6 +196,9 @@ pub fn html(title: &str, board: &str, date: &str, drc: &Value) -> (String, Vec<(
     h.push_str("<h1>Design Rule Verification Report</h1>\n");
     h.push_str(&format!("<p class=\"meta\">Date: {}<br>Project: {}<br>Board: {}</p>\n", esc(date), esc(title), esc(board)));
     h.push_str(&if total == 0 && checked.as_ref().is_some_and(|c| c.is_empty()) { "<p class=\"fail\">No rules were checked: every design rule is turned off, so nothing was verified</p>\n".to_string() } else if total == 0 { format!("<p class=\"pass\">DRC passed: {} rule(s) checked, 0 violations</p>\n", rules.len()) } else { format!("<p class=\"fail\">DRC finished: {total} violation(s) in {} rule(s)</p>\n", rules.len()) });
+    if let Some(note) = drc["stale_note"].as_str() {
+        h.push_str(&format!("<p class=\"fail\">{}</p>\n", esc(note)));
+    }
     h.push_str("<h2>Summary</h2>\n<table>\n<tr><th>Rule</th><th>Violations</th></tr>\n");
     for (c, n) in &rules { h.push_str(&format!("<tr class=\"{}\"><td>{}</td><td class=\"n\">{n}</td></tr>\n", if *n == 0 { "ok" } else { "bad" }, esc(c))); }
     h.push_str(&format!("<tr class=\"{}\"><td><b>Total</b></td><td class=\"n\"><b>{total}</b></td></tr>\n</table>\n", if total == 0 { "ok" } else { "bad" }));
