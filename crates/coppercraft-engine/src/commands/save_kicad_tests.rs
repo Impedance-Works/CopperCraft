@@ -274,6 +274,38 @@ fn deleted_and_newly_added_sidecars_are_refused_differently() {
 }
 
 #[test]
+fn unreadable_settings_after_a_successful_save_keep_backups_and_dirty_until_restored() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let (mut s, _) = import(&from, &store);
+    s.run("pcb.impedance.profile", json!({"name": "50R", "target": 50})).unwrap();
+    edit(&mut s);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb", "small.ccset"]), "{r}");
+    let set_bytes = std::fs::read(&set).unwrap();
+    let backups = store.join(KICAD_BACKUPS);
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1, "the first save should leave one backup");
+
+    edit(&mut s);
+    assert!(s.dirty);
+    std::fs::remove_file(&set).unwrap();
+    std::fs::create_dir(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("could not be read") && e.contains("import the project again"), "{e}");
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1, "a refused save made another backup");
+    assert_eq!(files(&from), before, "a refused save changed files");
+    assert!(s.dirty, "a refused save cleared unsaved changes");
+
+    std::fs::remove_dir(&set).unwrap();
+    std::fs::write(&set, set_bytes).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 2, "the retry should make its own backup");
+    assert!(!s.dirty, "the retried save did not clear unsaved changes");
+}
+
+#[test]
 fn three_successive_edits_keep_settings_and_kicad_changes() {
     let (_dir, from, store) = bench();
     let (mut s, _) = import(&from, &store);
