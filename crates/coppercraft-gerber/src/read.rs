@@ -150,10 +150,10 @@ fn inner_copper_number(s: &str) -> Option<u32> {
         if !(after.is_empty() || after.starts_with('.')) {
             continue;
         }
-        if let Ok(n) = rest[..digits].parse::<u32>() {
-            if n > 0 {
-                return n.checked_add(1);
-            }
+        if let Ok(n) = rest[..digits].parse::<u32>()
+            && n > 0
+        {
+            return n.checked_add(1);
         }
     }
     None
@@ -271,10 +271,11 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
     let from_function = copper_from_function(&function).is_some();
     let (kind, side, mut copper) = classify(name, &function);
     // Altium names no X2 file function on its copper but writes the layer's place in the stack.
-    if kind == Kind::Copper && !from_function {
-        if let Some(n) = text.lines().take(40).find_map(|l| l.split("Layer_Physical_Order=").nth(1)).and_then(|n| n.trim_end_matches('*').trim().parse().ok()) {
-            copper = Some(n);
-        }
+    if kind == Kind::Copper
+        && !from_function
+        && let Some(n) = text.lines().take(40).find_map(|l| l.split("Layer_Physical_Order=").nth(1)).and_then(|n| n.trim_end_matches('*').trim().parse().ok())
+    {
+        copper = Some(n);
     }
     let negative = text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"));
     Layer { name: name.to_string(), function, kind, side, copper, objs, negative, skipped }
