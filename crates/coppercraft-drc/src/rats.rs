@@ -55,12 +55,33 @@ fn refilled(cx: &Ctx, before: &Board) -> Vec<(usize, usize)> {
         let (layer, net) = (cx.objs[pieces[0]].layer, cx.objs[pieces[0]].net);
         for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| moved[o.owner] && cx.infos[o.info].kind != ObjectKind::Polygon && o.layer == layer && o.net == net && net.is_some()) {
             if outline.contains(o.geo.bbox.centre()) {
-                let far = |k: &usize| geom::distance(&o.geo, &cx.objs[*k].geo).0;
-                out.extend(pieces.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|k| (i, *k)));
+                out.extend(nearest_piece(&o.geo, pieces.iter().map(|&k| (k, &cx.objs[k].geo))).map(|k| (i, k)));
             }
         }
     }
     out
+}
+
+/// The first of the nearest `pieces` to `geo`.
+pub(crate) fn nearest_piece<'a>(geo: &Geo, mut pieces: impl ExactSizeIterator<Item = (usize, &'a Geo)>) -> Option<usize> {
+    if pieces.len() == 1 {
+        return pieces.next().map(|p| p.0);
+    }
+    let mut best: Option<(f64, usize)> = None;
+    for (k, piece) in pieces {
+        // No nearer than their bounds are, so most pieces of a big pour need no measuring.
+        let apart = |lo: Coord, hi: Coord, a: Coord, b: Coord| (a - hi).max(lo - b).max(0) as f64;
+        let (g, p) = (geo.bbox, piece.bbox);
+        let gap = apart(g.min.x, g.max.x, p.min.x, p.max.x).hypot(apart(g.min.y, g.max.y, p.min.y, p.max.y));
+        if best.is_some_and(|(d, _)| gap > d.max(0.0)) {
+            continue;
+        }
+        let d = geom::distance(geo, piece).0;
+        if best.is_none_or(|(b, _)| d.total_cmp(&b).is_lt()) {
+            best = Some((d, k));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// The joined copper a pad, via or other object is part of.
@@ -139,14 +160,16 @@ fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
         uf.union(i, k);
     }
     let mut uf = cx.touching(uf);
+    spanning(cx.pad_islands(&mut uf).into_iter().filter_map(|(root, i)| Some((root, objs[i].net?, objs[i].geo.bbox.centre()))))
+}
+
+/// The lines that join the islands of each net, from each pad's island, net and centre.
+pub(crate) fn spanning(pads: impl Iterator<Item = (usize, NetId, Point)>) -> Vec<Rat> {
     // Per net, the pad centres of each island; and where in the net's list an island is.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
     let mut places: HashMap<(NetId, usize), usize> = HashMap::new();
-    for (root, i) in cx.pad_islands(&mut uf) {
-        let o = &objs[i];
-        let Some(net) = o.net else { continue };
+    for (root, net, at) in pads {
         let list = nets.entry(net).or_default();
-        let at = o.geo.bbox.centre();
         match places.get(&(net, root)) {
             Some(&k) => list[k].1.push(at),
             None => {
