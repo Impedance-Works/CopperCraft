@@ -1034,90 +1034,151 @@ fn public_oak_tuning() {
         assert!(e2.project.boards[0].items.iter().map(|i| &**i).collect::<Vec<_>>() == before.items.iter().map(|i| &**i).collect::<Vec<_>>(), "a reimported tolerance-only edit changed copper");
         assert_eq!(oak_patterns(&e2.project.boards[0], &d), counts, "reimported edited patterns");
     }
-    // A clip-free single pattern has no target to miss and its old bumps show the room there is.
-    // Lowering its bump height redraws the copper (the old bumps stay only when it rises), and
-    // its record lists have the shape this writer rebuilds, so the record stays editable.
-    let mut e = coppercraft_engine::session();
-    e.project = p.clone();
-    let was = e.project.boards[0].clone();
-    let target = was.tunings.iter().find(|t| t.lanes.len() == 1 && !t.settings.clip && t.settings.amplitude > 25_400).expect("a clip-free single pattern with a bump height above 1 mil");
-    let target_id = target.id;
-    let target_origin = target.origin.clone().expect("the target origin");
-    let old = target.settings.clone();
-    let new_amplitude = old.amplitude - 25_400;
-    let r = e.run("pcb.tuning.set", json!({"id": target_id.0, "amplitude": format!("{new_amplitude}nm")})).unwrap();
-    assert_eq!(r["redrawn"], json!(true), "a bump-height change did not redraw: {r}");
-    assert!(r["bumps"].as_u64().unwrap() > 0, "a bump-height change drew no bumps: {r}");
-    let mut want = old.clone();
-    want.amplitude = new_amplitude;
-    let now = e.project.boards[0].tuning(target_id).expect("the redrawn pattern");
-    assert!(now.settings == want, "a bump-height change changed more settings");
-    assert!(now.origin.as_ref() == Some(&target_origin) && now.lanes.len() == target.lanes.len(), "a bump-height change changed pattern links");
-    let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target_id).cloned().collect::<Vec<_>>();
-    assert!(others(&e.project.boards[0]) == others(&was), "a bump-height change changed other patterns");
-    let lane_kinds = |b: &Board, t: &coppercraft_model::tuning::Tuning| t.lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| i.kind.clone()).collect::<Vec<Kind>>();
-    assert!(lane_kinds(&e.project.boards[0], now) != lane_kinds(&was, target), "a bump-height change left the copper geometry the same");
-    let (d, report) = write(&e.project, &f);
-    assert_eq!(report.changed.get("SmartUnions"), Some(&1), "changed tuning records after bump-height change");
-    assert_eq!(report.deleted.get("SmartUnions"), None, "deleted tuning records after bump-height change");
-    assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "writeback tuning warnings after bump-height change");
-    let target_index = target_origin.index as usize;
-    let target_union: u32 = source.smart_unions()[target_index].get("UNIONINDEX").and_then(|v| v.trim().parse().ok()).expect("the target union");
-    let without = |d: &PcbDoc, union: u32| -> Vec<Vec<u8>> {
-        let mut out: Vec<Vec<u8>> = d.tracks().iter().filter(|t| t.union_index() != union).map(|r| r.raw().to_vec()).collect();
-        out.extend(d.arcs().iter().filter(|a| a.union_index() != union).map(|r| r.raw().to_vec()));
-        out.extend(raw_records(d.vias()));
-        out.extend(raw_records(d.pads()));
-        out.extend(raw_records(d.fills()));
-        out.extend(raw_records(d.regions()));
-        out.extend(raw_records(d.shape_regions()));
-        out.extend(raw_records(d.board_regions()));
-        out
-    };
-    assert!(without(&d, target_union) == without(&source, target_union), "writeback changed copper outside the edited pattern");
-    assert_eq!(d.smart_unions().len(), source.smart_unions().len(), "union record count after bump-height change");
-    assert!(d.union_names() == source.union_names(), "union names changed after bump-height change");
-    for (i, (before, after)) in source.smart_unions().iter().zip(d.smart_unions()).enumerate() {
-        if i == target_index {
-            let geometry = |k: &str| k.starts_with("LINE") || k.starts_with("ACCLIST");
-            let rest = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| k != "AMPLITUDE" && !geometry(k)).collect::<Vec<_>>();
-            assert!(rest(after) == rest(before), "the redrawn record differs outside its amplitude and geometry");
-            assert!(after.get("AMPLITUDE") != before.get("AMPLITUDE"), "the amplitude was not written");
-        } else {
-            assert!(after.raw() == before.raw(), "another union record changed after bump-height change");
+    // A pattern's old bumps show the room there is. Lowering its bump height redraws the copper
+    // (the old bumps stay only when it rises), keeps the clearances, and its record lists have the
+    // shape this writer rebuilds, so the record and every lane stay editable. Clip-free patterns
+    // are tried first so no target has to be missed.
+    let clearance = |b: &Board| coppercraft_drc::check(b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).count();
+    let before_clearance = clearance(&p.boards[0]);
+    for lanes in [1usize, 2usize] {
+        let was = p.boards[0].clone();
+        let candidates: Vec<&coppercraft_model::tuning::Tuning> = was.tunings.iter().filter(|t| t.lanes.len() == lanes && t.settings.amplitude > 25_400).collect();
+        let mut picked = None;
+        for clip in [false, true] {
+            for t in candidates.iter().copied().filter(|t| t.settings.clip == clip) {
+                let mut trial = coppercraft_engine::session();
+                trial.project = p.clone();
+                let new_amplitude = t.settings.amplitude - 25_400;
+                if let Ok(r) = trial.run("pcb.tuning.set", json!({"id": t.id.0, "amplitude": format!("{new_amplitude}nm")})) {
+                    if r["redrawn"] == json!(true) && r["bumps"].as_u64().unwrap_or(0) > 0 {
+                        picked = Some((trial, t.id, new_amplitude, (*t).clone(), r));
+                        break;
+                    }
+                }
+            }
+            if picked.is_some() {
+                break;
+            }
         }
+        let Some((e, target_id, new_amplitude, target, r)) = picked else {
+            panic!("no {lanes}-lane pattern with a bump height above 1 mil could have its height lowered");
+        };
+        let target_origin = target.origin.clone().expect("the target origin");
+        let old = target.settings.clone();
+        assert_eq!(r["redrawn"], json!(true), "{lanes}-lane: a bump-height change did not redraw: {r}");
+        assert!(r["bumps"].as_u64().unwrap() > 0, "{lanes}-lane: a bump-height change drew no bumps: {r}");
+        let mut want = old.clone();
+        want.amplitude = new_amplitude;
+        let edited_board = &e.project.boards[0];
+        let now = edited_board.tuning(target_id).expect("the redrawn pattern");
+        assert!(now.settings == want, "{lanes}-lane: a bump-height change changed more settings");
+        assert!(now.origin.as_ref() == Some(&target_origin) && now.lanes.len() == target.lanes.len(), "{lanes}-lane: a bump-height change changed pattern links");
+        let others = |b: &Board| b.tunings.iter().filter(|t| t.id != target_id).cloned().collect::<Vec<_>>();
+        assert!(others(edited_board) == others(&was), "{lanes}-lane: a bump-height change changed other patterns");
+        assert!(clearance(edited_board) <= before_clearance, "{lanes}-lane: a bump-height change added a clearance fault");
+        // Every lane of the pattern is drawn again, not just one of a pair.
+        let differs = |a: &[Kind], b: &[Kind]| -> bool {
+            if a.len() != b.len() {
+                return true;
+            }
+            let mut left = a.to_vec();
+            for k in b {
+                let Some(i) = left.iter().position(|x| same_shape(x, k)) else { return true };
+                left.remove(i);
+            }
+            false
+        };
+        let lane_shapes = |b: &Board, t: &coppercraft_model::tuning::Tuning, k: usize| -> Vec<Kind> { b.lane_items(&t.lanes[k]).map(|i| i.kind.clone()).collect() };
+        for k in 0..lanes {
+            assert!(differs(&lane_shapes(edited_board, now, k), &lane_shapes(&was, &target, k)), "{lanes}-lane: a bump-height change left lane {k} geometry the same");
+        }
+        let (d, report) = write(&e.project, &f);
+        assert_eq!(report.changed.get("SmartUnions"), Some(&1), "{lanes}-lane: changed tuning records after bump-height change");
+        assert_eq!(report.deleted.get("SmartUnions"), None, "{lanes}-lane: deleted tuning records after bump-height change");
+        assert_eq!(report.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "{lanes}-lane: writeback tuning warnings after bump-height change");
+        let target_index = target_origin.index as usize;
+        let target_union: u32 = source.smart_unions()[target_index].get("UNIONINDEX").and_then(|v| v.trim().parse().ok()).expect("the target union");
+        let without = |d: &PcbDoc, union: u32| -> Vec<Vec<u8>> {
+            let mut out: Vec<Vec<u8>> = d.tracks().iter().filter(|t| t.union_index() != union).map(|r| r.raw().to_vec()).collect();
+            out.extend(d.arcs().iter().filter(|a| a.union_index() != union).map(|r| r.raw().to_vec()));
+            out.extend(raw_records(d.vias()));
+            out.extend(raw_records(d.pads()));
+            out.extend(raw_records(d.fills()));
+            out.extend(raw_records(d.regions()));
+            out.extend(raw_records(d.shape_regions()));
+            out.extend(raw_records(d.board_regions()));
+            out
+        };
+        assert!(without(&d, target_union) == without(&source, target_union), "{lanes}-lane: writeback changed copper outside the edited pattern");
+        assert_eq!(d.smart_unions().len(), source.smart_unions().len(), "{lanes}-lane: union record count after bump-height change");
+        assert!(d.union_names() == source.union_names(), "{lanes}-lane: union names changed after bump-height change");
+        for (i, (before, after)) in source.smart_unions().iter().zip(d.smart_unions()).enumerate() {
+            if i == target_index {
+                let geometry = |k: &str| k.starts_with("LINE") || k.starts_with("ACCLIST");
+                let rest = |r: &PropRecord| r.pairs().into_iter().filter(|(k, _)| k != "AMPLITUDE" && !geometry(k)).collect::<Vec<_>>();
+                assert!(rest(after) == rest(before), "{lanes}-lane: the redrawn record differs outside its amplitude and geometry");
+                assert!(after.get("AMPLITUDE") != before.get("AMPLITUDE"), "{lanes}-lane: the amplitude was not written");
+                for list in ["ACCLIST", "ACCLISTOTHER"].into_iter().take(lanes) {
+                    let listed = |r: &PropRecord| -> Vec<(String, String)> {
+                        r.pairs().into_iter().filter(|(k, _)| if list == "ACCLIST" { k.starts_with(list) && !k.starts_with("ACCLISTOTHER") } else { k.starts_with(list) }).collect()
+                    };
+                    assert!(listed(after) != listed(before), "{lanes}-lane: the {list} geometry was not written");
+                }
+            } else {
+                assert!(after.raw() == before.raw(), "{lanes}-lane: another union record changed after bump-height change");
+            }
+        }
+        let case_dir = dir.join(format!("case-geometry-{lanes}"));
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let case_file = case_dir.join("BW1098OAK.PcbDoc");
+        let emitted = d.to_bytes().unwrap();
+        std::fs::write(&case_file, &emitted).unwrap();
+        let back = import(&case_file).unwrap();
+        assert_eq!(back.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "{lanes}-lane: reimport tuning warnings after bump-height change");
+        let again = back.project;
+        let again_b = &again.boards[0];
+        assert!(clearance(again_b) <= before_clearance, "{lanes}-lane: reimport after a bump-height change added a clearance fault");
+        assert_eq!(oak_patterns(again_b, &d), counts, "{lanes}-lane: reimported patterns after bump-height change");
+        let edited = &e.project.boards[0];
+        let edited_target = edited.tuning(target_id).expect("the edited target");
+        let back_target = again_b.tunings.iter().find(|x| same_origin(&x.origin, &Some(target_origin.clone()))).expect("the reimported target");
+        let lane_copper = |b: &Board, t: &coppercraft_model::tuning::Tuning, k: usize| -> Vec<(Option<NetId>, Kind)> { b.lane_items(&t.lanes[k]).map(|i| (i.net, i.kind.clone())).collect() };
+        for k in 0..lanes {
+            let mut want_copper = lane_copper(edited, edited_target, k);
+            let got_copper = lane_copper(again_b, back_target, k);
+            assert_eq!(want_copper.len(), got_copper.len(), "{lanes}-lane: reimported bump-height copper count for lane {k}");
+            for (net, kind) in got_copper {
+                let at = want_copper.iter().position(|(n, k)| *n == net && same_shape(k, &kind)).expect("reimported bump-height copper differs");
+                want_copper.remove(at);
+            }
+            assert!(want_copper.is_empty(), "{lanes}-lane: reimported bump-height copper differs for lane {k}");
+        }
+        for t in &was.tunings {
+            let was_now = edited.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("the edited pattern");
+            let now = again_b.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("a pattern after reimport of a bump-height change");
+            assert!(now.settings == was_now.settings, "{lanes}-lane: reimported settings after bump-height change");
+            assert!(now.lanes.len() == was_now.lanes.len() && now.lanes.iter().zip(&was_now.lanes).all(|(a, b)| a.members.len() == b.members.len()), "{lanes}-lane: reimported pattern lanes after bump-height change");
+        }
+        let (again_files, again_report) = render(&again, &case_file).unwrap();
+        assert_eq!(again_files.len(), 1, "{lanes}-lane: files written for one reimported board");
+        assert!(again_files[0].1 == emitted, "{lanes}-lane: a reimported bump-height board is not written back byte for byte: {}", mismatch_counts(&emitted, &again_files[0].1, &again_report));
+        assert_eq!(again_report.deleted.len(), 0, "{lanes}-lane: a reimported bump-height board deletes records");
+        // The reimported pattern is still an editable pattern, not plain tracks.
+        let mut e2 = coppercraft_engine::session();
+        e2.project = again;
+        let before_edit = e2.project.boards[0].clone();
+        let reimported = before_edit.tunings.iter().find(|x| same_origin(&x.origin, &Some(target_origin.clone()))).expect("the reimported target pattern");
+        let next_tol = if reimported.settings.tolerance == 127_000 { 152_400 } else { 127_000 };
+        let ask = if next_tol == 127_000 { "5mil" } else { "6mil" };
+        let r = e2.run("pcb.tuning.set", json!({"id": reimported.id.0, "tolerance": ask})).unwrap();
+        assert_eq!(r["redrawn"], json!(false), "{lanes}-lane: a reimported bump-height pattern could not be edited: {r}");
+        let mut want = reimported.settings.clone();
+        want.tolerance = next_tol;
+        let now = e2.project.boards[0].tuning(reimported.id).expect("the reimported edited pattern");
+        assert!(now.settings == want, "{lanes}-lane: a reimported bump-height edit changed more settings");
+        assert!(same_origin(&now.origin, &Some(target_origin.clone())) && now.lanes.len() == reimported.lanes.len(), "{lanes}-lane: a reimported bump-height edit changed pattern links");
+        assert!(copper(&e2.project.boards[0]) == copper(&before_edit), "{lanes}-lane: a reimported bump-height edit changed copper");
+        assert_eq!(oak_patterns(&e2.project.boards[0], &d), counts, "{lanes}-lane: reimported edited patterns after bump-height change");
     }
-    let case_dir = dir.join("case-geometry");
-    std::fs::create_dir_all(&case_dir).unwrap();
-    let case_file = case_dir.join("BW1098OAK.PcbDoc");
-    let emitted = d.to_bytes().unwrap();
-    std::fs::write(&case_file, &emitted).unwrap();
-    let back = import(&case_file).unwrap();
-    assert_eq!(back.warnings.iter().filter(|w| w.contains("length tuning")).count(), 0, "reimport tuning warnings after bump-height change");
-    let again = back.project;
-    let again_b = &again.boards[0];
-    assert_eq!(oak_patterns(again_b, &d), counts, "reimported patterns after bump-height change");
-    let edited = &e.project.boards[0];
-    let edited_target = edited.tuning(target_id).expect("the edited target");
-    let back_target = again_b.tunings.iter().find(|x| same_origin(&x.origin, &Some(target_origin.clone()))).expect("the reimported target");
-    let copper_of = |b: &Board, t: &coppercraft_model::tuning::Tuning| t.lanes.iter().flat_map(|l| b.lane_items(l)).map(|i| (i.net, i.kind.clone())).collect::<Vec<_>>();
-    let mut want_copper = copper_of(edited, edited_target);
-    let got_copper = copper_of(again_b, back_target);
-    assert_eq!(want_copper.len(), got_copper.len(), "reimported bump-height copper count");
-    for (net, kind) in got_copper {
-        let at = want_copper.iter().position(|(n, k)| *n == net && same_shape(k, &kind)).expect("reimported bump-height copper differs");
-        want_copper.remove(at);
-    }
-    assert!(want_copper.is_empty(), "reimported bump-height copper differs");
-    for t in &was.tunings {
-        let was_now = edited.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("the edited pattern");
-        let now = again_b.tunings.iter().find(|x| same_origin(&x.origin, &t.origin)).expect("a pattern after reimport of a bump-height change");
-        assert!(now.settings == was_now.settings, "reimported settings after bump-height change");
-        assert!(now.lanes.len() == was_now.lanes.len() && now.lanes.iter().zip(&was_now.lanes).all(|(a, b)| a.members.len() == b.members.len()), "reimported pattern lanes after bump-height change");
-    }
-    let (again_files, again_report) = render(&again, &case_file).unwrap();
-    assert_eq!(again_files.len(), 1, "files written for one reimported board");
-    assert!(again_files[0].1 == emitted, "a reimported bump-height board is not written back byte for byte: {}", mismatch_counts(&emitted, &again_files[0].1, &again_report));
-    assert_eq!(again_report.deleted.len(), 0, "a reimported bump-height board deletes records");
-    eprintln!("public OAK-D tuning: {} single and {} pair patterns; untouched write/read copper unchanged; tolerance edits on one each kept copper and all {} patterns; one clip-free single pattern lowered its bump height, kept its record and reimported as a pattern", counts.0, counts.1, counts.0 + counts.1);
+    eprintln!("public OAK-D tuning: {} single and {} pair patterns; untouched write/read copper unchanged; tolerance edits on one each kept copper and all {} patterns; single and pair patterns lowered their bump heights, kept their records, clearances and both lanes, and reimported as editable patterns", counts.0, counts.1, counts.0 + counts.1);
 }
