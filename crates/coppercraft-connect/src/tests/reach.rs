@@ -60,6 +60,29 @@ fn a_net_that_stays_on_its_sheet_takes_the_sheets_number() {
 }
 
 #[test]
+fn automatic_global_scope_does_not_number_labels() {
+    let names = |scope: Option<&str>| {
+        let mut p = Project::new("t");
+        for (sheet_name, designator, text, number) in [("One", "R1", "A", "1"), ("Two", "R2", "B", "2")] {
+            let mut s = named(sheet_name);
+            place(&mut s, "RES-0603", designator, (1000.0, 1000.0), 0.0);
+            wire(&mut s, &[(1200.0, 1000.0), (1400.0, 1000.0)]);
+            label(&mut s, text, (1400.0, 1000.0));
+            s.params.push(coppercraft_model::Param { name: "SheetNumber".into(), value: number.into() });
+            p.sheets.push(s.into());
+        }
+        p.params.push(coppercraft_model::Param { name: NUMBERS_PARAM.into(), value: "1".into() });
+        if let Some(scope) = scope {
+            p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
+        }
+        let n = netlist(&p);
+        [n.net_of("R1", "2").unwrap().to_string(), n.net_of("R2", "2").unwrap().to_string()]
+    };
+    assert_eq!(names(None), ["A".to_string(), "B".to_string()]);
+    assert_eq!(names(Some("Global")), names(None));
+}
+
+#[test]
 fn the_project_says_whether_a_power_port_or_the_higher_sheet_names_a_net() {
     let name = |on: &[&str], draw: fn(&mut sch::Sheet, &mut sch::Sheet)| names_with(on, draw).net_of("R1", "2").unwrap().to_string();
     let powered = |t: &mut sch::Sheet, c: &mut sch::Sheet| { label(t, "TOP", (1400.0, 1200.0)); power(c, "VCC", (600.0, 1000.0)); };
