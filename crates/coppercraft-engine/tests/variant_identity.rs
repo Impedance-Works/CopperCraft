@@ -5,6 +5,7 @@
 //! which Update PCB copies to the board, so a board part is known by what it is and not by what
 //! it is called.
 
+use crate::spread::spread;
 use coppercraft_engine::Session;
 use coppercraft_model::sch;
 use serde_json::{Value, json};
@@ -239,7 +240,7 @@ fn sequence(seed: u64) -> Result<(), String> {
 
 #[test]
 fn any_order_of_edits_and_updates_leaves_off_the_same_parts() {
-    let failed: Vec<(u64, String)> = (1..=300).filter_map(|seed| sequence(seed).err().map(|e| (seed, e))).collect();
+    let failed: Vec<(u64, String)> = spread(1..=300, |seed| sequence(seed).err().map(|e| (seed, e))).into_iter().flatten().collect();
     // The shortest story is the easiest to read.
     if let Some((seed, e)) = failed.iter().min_by_key(|(_, e)| e.lines().count()) {
         panic!("{} of 300 seeds fail; seed {seed}: {e}", failed.len());
