@@ -165,10 +165,35 @@ fn multilayer_area(n: u32, keepout: &str) -> String {
     )
 }
 
+fn multilayer_zone_layers(text: &str, n: u32) -> Vec<Vec<String>> {
+    let uid = small::uid(n);
+    let doc = Doc::parse(text).unwrap();
+    doc.root()
+        .find_all("zone")
+        .filter(|z| z.value("uuid").as_deref() == Some(&*uid))
+        .map(|z| {
+            z.find("layers")
+                .or_else(|| z.find("layer"))
+                .map(|l| l.children().skip(1).filter_map(|c| c.text().map(|t| t.into_owned())).collect())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn assert_single_multilayer_zone(text: &str, n: u32, what: &str) {
+    assert_eq!(
+        multilayer_zone_layers(text, n),
+        vec![vec!["F.Cu".to_string(), "B.Cu".to_string()]],
+        "{what}: the zone stayed one object: {text}",
+    );
+}
+
 fn multilayer_source(n: u32, keepout: &str) -> String {
     let board = ruled::four();
     let end = board.rfind(')').unwrap();
-    format!("{}{})\n", &board[..end], multilayer_area(n, keepout))
+    let text = format!("{}{})\n", &board[..end], multilayer_area(n, keepout));
+    assert_single_multilayer_zone(&text, n, "the fixture has one source zone");
+    text
 }
 
 fn save_multilayer_keepout_edit(n: u32, keepout: &str, edit: &dyn Fn(&mut Project, u32)) -> (Saved, String, Project, Saved, String) {
@@ -244,7 +269,7 @@ fn multilayer_keepout_permission_edits_must_agree_on_every_layer_and_be_writable
         assert!(s.unwritten.iter().any(|u| u.object == "keepouts"), "{what}: {:?}", s.unwritten);
         assert!(s.changed.is_empty(), "{what}: {:?}", s.changed);
         assert_eq!(text, multilayer_source(n, keepout), "{what}: the file is left as it was");
-        assert_eq!(text.matches("(layers \"F.Cu\" \"B.Cu\")").count(), 1, "{what}: the zone stayed one object: {text}");
+        assert_single_multilayer_zone(&text, n, what);
         assert_fields(&text, n, "tracks", &["(tracks not_allowed)"]);
         assert_fields(&text, n, "vias", &[]);
         assert_fields(&text, n, "pads", &[]);
@@ -272,7 +297,7 @@ fn a_multilayer_keepout_permission_edit_on_both_layers_keeps_raw_unknown_fields(
     assert!(s2.changed.is_empty(), "{:?}", s2.changed);
     assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
     assert_eq!(stable, text, "a second save writes the same bytes");
-    assert_eq!(text.matches("(layers \"F.Cu\" \"B.Cu\")").count(), 1, "{text}");
+    assert_single_multilayer_zone(&text, n, "both layers agree on one edit");
     assert_fields(&text, n, "tracks", &["(tracks not_allowed)"]);
     assert_fields(&text, n, "vias", &["(vias not_allowed)"]);
     assert_fields(&text, n, "pads", &[]);
