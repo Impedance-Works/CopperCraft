@@ -62,8 +62,24 @@ pub struct Tune {
     pub gap: String,
     /// A placed pattern picked up to change its shape in place.
     pub edit: Option<Edit>,
-    /// The last preview: the cursor it was made for and what it gave.
-    pub(super) preview: RefCell<Option<(Point, Preview)>>,
+    /// The last preview: what it was made for and what it gave.
+    pub(super) preview: RefCell<Option<(PreviewKey, Preview)>>,
+}
+
+/// What a run preview was made for: the start, the cursor, the board revision and the pattern controls.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct PreviewKey {
+    start: (usize, u64, Point),
+    at: Point,
+    revision: (u64, u64),
+    mode: Mode,
+    style: coppercraft_route::Style,
+    corners: TuningCorners,
+    miter: f64,
+    single_side: bool,
+    target: String,
+    amplitude: String,
+    gap: String,
 }
 
 impl Default for Tune {
@@ -132,10 +148,6 @@ impl Tune {
     /// The same settings with no track clicked (Esc or right-click mid-tune).
     pub fn dropped(&self) -> Self {
         Self { mode: self.mode, style: self.style, corners: self.corners, miter: self.miter, single_side: self.single_side, target: self.target.clone(), amplitude: self.amplitude.clone(), gap: self.gap.clone(), ..Default::default() }
-    }
-    /// The pattern options both the preview and placement use.
-    fn form(&self) -> coppercraft_route::PatternOptions {
-        coppercraft_route::PatternOptions { single_side: self.single_side, corners: self.corners, miter: self.miter }
     }
     pub fn name(&self) -> &'static str {
         if self.edit.is_some() {
@@ -405,6 +417,43 @@ fn mm(c: Coord) -> String {
     format!("{:.3}", c as f64 / 1e6)
 }
 
+/// What the commit command made for a preview: each lane's copper and the lengths it reached.
+fn preview_result(b: &Board, mode: Mode, s: &Start, r: &serde_json::Value, width: Coord, side: Option<i8>) -> Preview {
+    let mut ids: Vec<u64> = vec![];
+    for d in r["tuned"].as_array().into_iter().flatten() {
+        for id in d["patterns"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_u64) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    let mut paths = vec![];
+    for id in ids {
+        let Some(t) = b.tuning(Id(id)) else { continue };
+        for lane in &t.lanes {
+            let path: Vec<Point> = lane.members.iter().flat_map(|m| b.items.iter().find(|i| i.id == *m)).flat_map(|i| match &i.kind {
+                pcb::Kind::Track { a, b, .. } => vec![*a, *b],
+                pcb::Kind::Arc { arc, .. } => arc.flatten(1000),
+                _ => vec![],
+            }).collect();
+            if path.len() > 1 {
+                paths.push(path);
+            }
+        }
+    }
+    let tuned = r["tuned"].as_array();
+    let clicked = b.net_name(s.net);
+    let after = tuned.and_then(|a| a.iter().find(|d| clicked.is_none() || d["net"].as_str() == clicked).or_else(|| a.first())).and_then(|d| d["after"].as_i64()).unwrap_or(s.before);
+    let partner = match (&s.pair, mode) {
+        (Some((_, other)), Mode::Pair) => {
+            let name = b.net_name(*other);
+            tuned.and_then(|a| a.iter().find(|d| name.is_some() && d["net"].as_str() == name).or_else(|| a.iter().find(|d| clicked.is_none() || d["net"].as_str() != clicked))).and_then(|d| d["after"].as_i64()).or_else(|| Some(coppercraft_drc::net_length(b, *other)))
+        }
+        _ => None,
+    };
+    Preview { paths, width, after, partner, side, error: None }
+}
+
 /// The `pcb.route.tune_length` params for a commit, with the same pattern options preview uses.
 fn tune_params(b: &Board, t: &Tune, s: &Start, at: Point, side: Option<i8>) -> serde_json::Value {
     let mut params = json!({
@@ -597,11 +646,24 @@ impl Shell {
         true
     }
 
-    /// The accordion for the cursor at `at` (cached per cursor point).
+    /// The accordion for the cursor at `at` (cached per cursor point, board revision and
+    /// pattern controls). It runs the commit command on a copy on a miss only, so idle frames
+    /// clone nothing and it still draws and refuses exactly what the click will.
     fn tune_preview(&self, t: &Tune, at: Point) -> Option<Preview> {
         let s = t.start.as_ref()?;
-        if let Some((p, v)) = &*t.preview.borrow()
-            && *p == at
+        let revision = (self.session.edits, self.session.project_generation());
+        if let Some((k, v)) = &*t.preview.borrow()
+            && k.start == (s.board, s.track, s.at)
+            && k.at == at
+            && k.revision == revision
+            && k.mode == t.mode
+            && k.style == t.style
+            && k.corners == t.corners
+            && k.miter == t.miter
+            && k.single_side == t.single_side
+            && k.target == t.target
+            && k.amplitude == t.amplitude
+            && k.gap == t.gap
         {
             return Some(v.clone());
         }
@@ -611,32 +673,36 @@ impl Shell {
         let cross = (e.x - a.x) as f64 * (at.y - a.y) as f64 - (e.y - a.y) as f64 * (at.x - a.x) as f64;
         let off = cross / a.distance(e).max(1.0);
         let side = (off.abs() > width as f64).then_some(if off > 0.0 { 1 } else { -1 });
-        let opt = |v: &str| len(v).filter(|_| !v.trim().is_empty());
-        let opts = coppercraft_route::TuneOptions { target: s.target, amplitude: opt(&t.amplitude), spacing: opt(&t.gap), style: t.style, corners: t.corners.into(), along: Some(coppercraft_route::Along { track: coppercraft_model::Id(s.track), from: s.at, to: at, side }) };
-        let form = t.form();
-        let path = |r: &coppercraft_route::Tuned| r.replace.first().map(|x| x.1.iter().flat_map(|p| p.chords(1000)).collect::<Vec<_>>()).unwrap_or_default();
-        let v = match (&s.pair, t.mode) {
-            (Some((_, other)), Mode::Pair) => match coppercraft_route::tune_pair_with(b, s.net, *other, &opts, &form) {
-                Ok(r) => {
-                    let (mine, theirs): (Vec<_>, Vec<_>) = r.iter().partition(|x| x.net == s.net);
-                    let paths = mine.iter().chain(&theirs).map(|x| path(x)).collect();
-                    Preview { paths, width, after: mine.first().map_or(s.before, |x| x.after), partner: theirs.first().map(|x| x.after), side, error: None }
-                }
-                Err(e) => Preview { width, after: s.before, partner: Some(coppercraft_drc::net_length(b, *other)), side, error: Some(e), ..Default::default() },
-            },
-            _ => {
-                let tuned = if opts.amplitude.is_none() && opts.spacing.is_none() {
-                    coppercraft_route::tune_fitted_with(b, s.net, &opts, &form).map(|(r, _)| r)
-                } else {
-                    coppercraft_route::tune_length_with(b, s.net, &opts, &form)
-                };
-                match tuned {
-                    Ok(r) => Preview { paths: vec![path(&r)], width, after: r.after, side, ..Default::default() },
-                    Err(e) => Preview { width, after: s.before, side, error: Some(e), ..Default::default() },
-                }
+        let params = tune_params(b, t, s, at, side);
+        let mut copy = self.session.clone();
+        let v = match copy.run("pcb.route.tune_length", params) {
+            Ok(r) => {
+                let after_board = copy.project.boards.get(s.board)?;
+                preview_result(after_board, t.mode, s, &r, width, side)
             }
+            Err(e) => Preview {
+                width,
+                after: s.before,
+                partner: if t.mode == Mode::Pair { s.pair.as_ref().map(|(_, other)| coppercraft_drc::net_length(b, *other)) } else { None },
+                side,
+                error: Some(e.to_string()),
+                ..Default::default()
+            },
         };
-        *t.preview.borrow_mut() = Some((at, v.clone()));
+        let key = PreviewKey {
+            start: (s.board, s.track, s.at),
+            at,
+            revision,
+            mode: t.mode,
+            style: t.style,
+            corners: t.corners,
+            miter: t.miter,
+            single_side: t.single_side,
+            target: t.target.clone(),
+            amplitude: t.amplitude.clone(),
+            gap: t.gap.clone(),
+        };
+        *t.preview.borrow_mut() = Some((key, v.clone()));
         Some(v)
     }
 
@@ -1085,6 +1151,27 @@ mod tests {
         s
     }
 
+    fn shell_with_bent_track() -> Shell {
+        let mut s = shell_board();
+        for (name, x, y) in [("a", 0.0, 0.0), ("b", 20.0, 10.0)] {
+            s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [format!("{x}mm"), format!("{y}mm")], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "A"})).unwrap();
+        }
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["10mm", "0mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["10mm", "0mm"], ["20mm", "10mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s
+    }
+
+    fn committed_paths(b: &Board, id: u64) -> Vec<Vec<Point>> {
+        let t = b.tuning(Id(id)).expect("the pattern");
+        t.lanes.iter().map(|lane| {
+            lane.members.iter().flat_map(|m| b.items.iter().find(|i| i.id == *m)).flat_map(|i| match &i.kind {
+                pcb::Kind::Track { a, b, .. } => vec![*a, *b],
+                pcb::Kind::Arc { arc, .. } => arc.flatten(1000),
+                _ => vec![],
+            }).collect()
+        }).collect()
+    }
+
     fn set_tune(s: &mut Shell, f: impl FnOnce(&mut Tune)) {
         assert!(s.tune_tool("pcb.route.tune_length"));
         match &mut s.tool {
@@ -1180,6 +1267,120 @@ mod tests {
             let placed = coppercraft_drc::net_length(b, net);
             assert!((placed - pv.after).abs() <= 1_000, "{corners:?}: preview {} placed {}", pv.after, placed);
         }
+    }
+
+    #[test]
+    fn preview_equals_committed_copper_across_a_bend_cancels_and_undoes() {
+        let mut s = shell_with_bent_track();
+        set_tune(&mut s, |t| {
+            t.style = coppercraft_route::Style::Sawtooth;
+            t.corners = TuningCorners::MiteredLines;
+            t.miter = 30.0;
+            t.single_side = true;
+            t.target = "28mm".into();
+            t.amplitude = "1.2mm".into();
+            t.gap = "0.6mm".into();
+        });
+        let (from, to) = (pt(nm(2.0), 0), pt(nm(18.0), nm(8.0)));
+        let before = (*s.session.project.boards[0]).clone();
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        assert!(tool_tune(&s).start.is_some(), "{:?}", s.messages.last());
+        assert!(s.tune_preview(&tool_tune(&s), to).is_some());
+        assert_eq!(*s.session.project.boards[0], before, "preview changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        assert_eq!(s.press_text("Esc").as_deref(), Some("app.cancel"));
+        s.dispatch("app.cancel");
+        assert_eq!(*s.session.project.boards[0], before, "cancel changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        assert!(tool_tune(&s).start.is_none(), "cancel drops the run");
+
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let t = tool_tune(&s);
+        let pv = s.tune_preview(&t, to).expect("the preview across the bend");
+        assert!(pv.error.is_none(), "{:?}: {}", pv.error, all_messages(&s));
+        assert!(!pv.paths.is_empty(), "the preview draws the run");
+        assert_eq!(*s.session.project.boards[0], before, "preview changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        assert!(s.tune_click(to, Click::Left, nm(0.5)));
+        let b = &s.session.project.boards[0];
+        assert_eq!(b.tunings.len(), 1, "{}", all_messages(&s));
+        let id = b.tunings[0].id.0;
+        assert_eq!(b.tuning(Id(id)).unwrap().lanes[0].base.len(), 2, "the pattern spans the bend");
+        assert_eq!(pv.paths, committed_paths(b, id), "preview copper equals committed copper");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits + 1, undos + 1), "one undo step");
+        s.dispatch("edit.undo");
+        assert_eq!(*s.session.project.boards[0], before, "undo removes the pattern");
+    }
+
+    #[test]
+    fn a_board_edit_or_undo_while_tuning_refreshes_the_bend_preview_cache() {
+        let mut s = shell_with_bent_track();
+        set_tune(&mut s, |t| {
+            t.style = coppercraft_route::Style::Sawtooth;
+            t.corners = TuningCorners::MiteredLines;
+            t.miter = 30.0;
+            t.single_side = true;
+            t.target = "28mm".into();
+            t.amplitude = "1.2mm".into();
+            t.gap = "0.6mm".into();
+        });
+        let (from, to) = (pt(nm(2.0), 0), pt(nm(18.0), nm(8.0)));
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let track = tool_tune(&s).start.clone().expect("the run start").track;
+        let first = s.tune_preview(&tool_tune(&s), to).expect("the preview");
+        assert!(first.error.is_none(), "{:?}: {}", first.error, all_messages(&s));
+        let before = (*s.session.project.boards[0]).clone();
+        assert!(s.tune_preview(&tool_tune(&s), to).is_some());
+        assert_eq!(*s.session.project.boards[0], before, "a cached preview changes nothing");
+        let other = s.session.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { .. } if i.id.0 != track => Some(i.id.0),
+            _ => None,
+        }).expect("the other track of the bend");
+        s.session.run("pcb.items.set", json!({"items": [
+            {"in": "board", "board": 0, "id": track},
+            {"in": "board", "board": 0, "id": other},
+        ], "width": "0.3mm"})).unwrap();
+        let second = s.tune_preview(&tool_tune(&s), to).expect("the preview after the board edit");
+        assert!(second.error.is_none(), "{:?}: {}", second.error, all_messages(&s));
+        assert_ne!(second, first, "the preview follows the board, not its cache");
+        assert_eq!(second.width, nm(0.3), "the preview uses the edited track");
+        s.dispatch("edit.undo");
+        let undone = s.tune_preview(&tool_tune(&s), to).expect("the preview after undo");
+        assert_eq!(undone, first, "undo refreshes the cached preview");
+    }
+
+    #[test]
+    fn changing_a_control_or_cancelling_clears_the_bend_preview() {
+        let mut s = shell_with_bent_track();
+        set_tune(&mut s, |t| {
+            t.style = coppercraft_route::Style::Sawtooth;
+            t.corners = TuningCorners::MiteredLines;
+            t.miter = 30.0;
+            t.single_side = true;
+            t.target = "28mm".into();
+            t.amplitude = "1.2mm".into();
+            t.gap = "0.6mm".into();
+        });
+        let (from, to) = (pt(nm(2.0), 0), pt(nm(18.0), nm(8.0)));
+        let before = (*s.session.project.boards[0]).clone();
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let first = s.tune_preview(&tool_tune(&s), to).expect("the preview");
+        assert!(first.error.is_none(), "{:?}: {}", first.error, all_messages(&s));
+        assert!(s.press_text("2").is_none(), "the key goes to the tuning tool");
+        let second = s.tune_preview(&tool_tune(&s), to).expect("the preview after changing the amplitude");
+        assert!(second.error.is_none(), "{:?}: {}", second.error, all_messages(&s));
+        assert_ne!(second.paths, first.paths, "the preview follows the controls, not its cache");
+        assert_eq!(*s.session.project.boards[0], before, "previewing changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        assert_eq!(s.press_text("Esc").as_deref(), Some("app.cancel"));
+        s.dispatch("app.cancel");
+        assert_eq!(*s.session.project.boards[0], before, "cancel changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        let t = tool_tune(&s);
+        assert!(t.start.is_none(), "cancel drops the run");
+        assert!(t.preview.borrow().is_none(), "cancel drops the cached preview");
     }
 
     #[test]
@@ -1392,6 +1593,56 @@ mod tests {
         assert_eq!(bends, json!([[nm(10.0), 0]]), "the bends after editing: {}", all_messages(&s));
         s.dispatch("edit.undo");
         assert_eq!(s.session.project.boards[0].tuning(Id(id)).unwrap().settings, before_settings, "undo restores the bent pattern: {}", all_messages(&s));
+    }
+
+    #[test]
+    fn bent_pattern_edit_preview_matches_commit_and_cancels() {
+        let (mut s, id) = shell_with_bent_pattern();
+        let ctx = s.jobs.ctx().clone();
+        let before = (*s.session.project.boards[0]).clone();
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        let at = pattern_point(&s, id);
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        assert!(s.press_text("Space").is_none());
+        let preview_before_cancel = {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().expect("bent pattern picked");
+            let pv = s.edit_preview(e);
+            assert!(pv.error.is_none(), "{:?}: {}", pv.error, all_messages(&s));
+            assert!(!pv.paths.is_empty(), "the preview draws the bent pattern");
+            pv
+        };
+        assert_eq!(*s.session.project.boards[0], before, "preview changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        assert_eq!(s.press_text("Esc").as_deref(), Some("app.cancel"));
+        s.dispatch("app.cancel");
+        assert_eq!(*s.session.project.boards[0], before, "cancel changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos));
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool stays") };
+            assert!(t.edit.is_none(), "cancel drops the bent edit");
+        }
+
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        assert!(s.press_text("Space").is_none());
+        let preview = {
+            let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
+            let e = t.edit.as_ref().expect("bent pattern picked again");
+            let pv = s.edit_preview(e);
+            assert_eq!(pv.paths, preview_before_cancel.paths, "the preview is fresh after cancel");
+            pv
+        };
+        s.jobs.wait_not_at_all();
+        assert!(s.press_text("Enter").is_none());
+        assert!(s.job_running(), "Enter confirms through an engine job");
+        wait_for_job(&mut s, &ctx, "the bent pattern edit");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits + 1, undos + 1), "one async undo step: {}", all_messages(&s));
+        let b = &s.session.project.boards[0];
+        let t = b.tuning(Id(id)).unwrap();
+        assert_eq!(preview.paths, tuning_paths(b, t), "edit preview copper equals committed copper");
+        s.dispatch("edit.undo");
+        assert_eq!(*s.session.project.boards[0], before, "undo restores the bent pattern: {}", all_messages(&s));
     }
 
     #[test]
