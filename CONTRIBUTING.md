@@ -19,6 +19,7 @@ Use the [issue forms](../../issues/new/choose).
 - **Ask for a feature.** Say what you are trying to do, and how you do it today.
 - **Do not post private designs.** Issues here are public. Describe the problem, or make a small file that shows it.
 - **Security problems** go in a private report: see [SECURITY.md](SECURITY.md).
+- **Nothing to run.** Do not post commands, scripts or links to programs for other people to run, in an issue or a pull request.
 
 ## Design a board, no code needed
 
@@ -54,6 +55,7 @@ Other tags say what it is (`bug`, `enhancement`) and which part of the program i
 
 - One issue per pull request, into `staging`. Small ones are reviewed sooner. Have at most two open at a time.
 - Fill in the template: what changed and why, how you tested it, and whether a default changes. Add before and after pictures for anything on screen.
+- A new board, schematic, library, footprint, 3D model, font or picture needs a row in [docs/file-origins.md](docs/file-origins.md) that says where it comes from and its licence. A check fails without it and prints the line to add.
 - The checks must pass. For a new contributor, a maintainer starts them after a first look.
 - A maintainer makes the final decision. If the answer is no, we say why, and what could work instead.
 - The release notes thank contributors by their GitHub name.
@@ -114,4 +116,4 @@ The wording, layout and artwork are our own. Do not copy icons, logos, splash sc
 
 CopperCraft is under the [GNU General Public License, version 3 or later](LICENSE). There is no agreement to sign. By opening a pull request you confirm that the work is yours to give, or that its licence allows it, and you release it under the same licence. You keep the copyright in your work.
 
-A new dependency needs a licence that `deny.toml` allows. Fonts, icons and example files need their licence beside them.
+A new dependency needs a licence that `deny.toml` allows. Fonts, icons and example files need their licence beside them, and a row in [docs/file-origins.md](docs/file-origins.md).

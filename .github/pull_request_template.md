@@ -16,7 +16,7 @@ Closes #
 - [ ] It does one thing, with tests
 - [ ] `cargo test --workspace` passes, and `cargo clippy --workspace --all-targets` adds no warnings
 - [ ] Changes a default or a file format: no / yes, this one:
-- [ ] New files (boards, parts, fonts, pictures) say where they come from and under which licence
+- [ ] New boards, parts, 3D models, fonts and pictures have a row in `docs/file-origins.md`: where they come from, and their licence
 - [ ] The work is mine to give, and I release it under the GPL, version 3 or later
 - [ ] Nothing in it is private or copied from another PCB program
 - [ ] AI helped: no / yes, and I understand and tested all of it
