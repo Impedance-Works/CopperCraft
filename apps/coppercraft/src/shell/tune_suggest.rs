@@ -970,7 +970,7 @@ mod tests {
         s
     }
 
-    fn intra_shell(ctx: &egui::Context) -> Shell {
+    fn intra_shell_with(ctx: &egui::Context, width: Coord, gap: Coord) -> Shell {
         let mut s = shell(ctx);
         {
             let b = &mut s.session.project.boards[0];
@@ -980,8 +980,7 @@ mod tests {
             b.rules.retain(|r| r.kind() != RuleKind::MatchedLengths);
             b.rules.push(matched("Pair skew", 10, "InDifferentialPair('D')", "0.05mm", true));
         }
-        let w = mm(0.25) as f64;
-        let gap = mm(0.2) as f64;
+        let (w, gap) = (width as f64, gap as f64);
         let d = (w + gap) / 2.0 + 2.0;
         let t = (22.5_f64).to_radians().tan();
         let s2 = d / 2.0_f64.sqrt();
@@ -989,11 +988,30 @@ mod tests {
         let i2 = pt(mm(10.0) - s2.round() as i64, mm(4.0) + s2.round() as i64);
         let o1 = pt(mm(6.0) + (d * t).round() as i64, -(d.round() as i64));
         let o2 = pt(mm(10.0) + s2.round() as i64, mm(4.0) - s2.round() as i64);
-        let width = mm(0.25);
         line(&mut s, 0, pt(0, d.round() as i64), i1, width);
         line(&mut s, 0, i1, i2, width);
         line(&mut s, 1, pt(0, -(d.round() as i64)), o1, width);
         line(&mut s, 1, o1, o2, width);
+        s
+    }
+
+    fn intra_shell(ctx: &egui::Context) -> Shell {
+        intra_shell_with(ctx, mm(0.254), mm(0.254))
+    }
+
+    fn intra_width_mismatch_shell(ctx: &egui::Context) -> Shell {
+        let mut s = intra_shell_with(ctx, mm(0.25), mm(0.254));
+        s.session
+            .run("rules.set", json!({"board": 0, "name": "D+ max", "kind": "Length", "scope1": "InNet('D+')", "values": {"MAXLIMIT": "100mm"}}))
+            .unwrap();
+        s.session
+            .run("rules.set", json!({"board": 0, "name": "D- max", "kind": "Length", "scope1": "InNet('D-')", "values": {"MAXLIMIT": "100mm"}}))
+            .unwrap();
+        s.session.undo();
+        let first_id = s.session.project.boards[0].items.first().map(|i| i.id.0).unwrap();
+        s.session.selection = vec![coppercraft_engine::Sel::Board { board: 0, id: first_id }];
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
         s
     }
 
@@ -1155,6 +1173,46 @@ mod tests {
         assert!(s.messages.last().is_some_and(|m| m.contains("fixed pair D")), "{:?}", s.messages.last());
         s.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.session.project, before, "one undo restores the board");
+    }
+
+    #[test]
+    fn width_mismatch_refusal_preserves_project_and_history() {
+        let ctx = egui::Context::default();
+        let mut s = intra_width_mismatch_shell(&ctx);
+        let selected = s.selected_tuning_suggestion().expect("an intra skew suggestion");
+        assert!(
+            coppercraft_drc::check(&s.session.project.boards[0]).iter().any(|v| v.kind == coppercraft_drc::Kind::DiffPair && v.message.contains("mm wide")),
+            "the fixture's 0.250 mm tracks mismatch the pair rule's 0.254 mm width"
+        );
+        let before = s.session.project.clone();
+        let edits = s.session.edits;
+        let undo: Vec<_> = s.session.undo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let redo: Vec<_> = s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let selection = s.session.selection.clone();
+        let dirty = s.session.dirty;
+        assert!(!undo.is_empty(), "the test has undo history to keep");
+        assert!(!redo.is_empty(), "the test has redo history to lose");
+        assert!(!selection.is_empty(), "the test has a selection to keep");
+
+        press(&ctx, &mut s, UiKey::Enter);
+        assert!(s.messages.last().is_some_and(|m| m.contains("DRC") && m.contains("nothing was changed")), "{:?}", s.messages.last());
+        assert_eq!(s.session.project, before, "a width mismatch refusal leaves the board unchanged");
+        assert_eq!(s.session.edits, edits, "a width mismatch refusal adds no edit");
+        assert_eq!(s.session.undo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), undo, "existing undo history unchanged");
+        assert_eq!(s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
+        assert_eq!(s.session.selection, selection, "selection unchanged");
+        assert_eq!(s.session.dirty, dirty, "dirty state unchanged");
+        assert_eq!(s.selected_tuning_suggestion(), Some(selected), "the preview selection survives the refusal");
+
+        assert!(s.tune_suggest_fix_all(), "Fix All runs for the current pair");
+        assert!(s.messages.last().is_some_and(|m| m.contains("DRC") && m.contains("nothing was changed")), "{:?}", s.messages.last());
+        assert_eq!(s.session.project, before, "a width mismatch refusal leaves the board unchanged");
+        assert_eq!(s.session.edits, edits, "a width mismatch refusal adds no edit");
+        assert_eq!(s.session.undo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), undo, "existing undo history unchanged");
+        assert_eq!(s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
+        assert_eq!(s.session.selection, selection, "selection unchanged");
+        assert_eq!(s.session.dirty, dirty, "dirty state unchanged");
+        assert_eq!(s.selected_tuning_suggestion(), Some(selected), "the preview selection survives the refusal");
     }
 
     #[test]
