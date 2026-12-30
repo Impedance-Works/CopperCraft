@@ -135,6 +135,20 @@ fn best_size(plans: &mut [Plan], sized: &[(Coord, Vec<Pattern>)], mut ask: Ask, 
         put(plans, &sized[i].1);
         (i, plans.iter().map(|p| p.bound(&ask)).sum())
     }).collect();
+    // A size that reaches the target in the run the pattern already has keeps its run.
+    if auto && plans.len() == 1 && ask.grow {
+        let inside = Ask { ways: ask.ways.clone(), both: ask.both, grow: false, uneven: false, all: true };
+        for i in 0..sized.len() {
+            put(plans, &sized[i].1);
+            plans.iter_mut().for_each(|p| p.mind(vec![]));
+            if let Some(d) = spread(plans, &inside, need) {
+                let gain = d.iter().flatten().map(|d| d.gain).sum::<f64>();
+                if need - gain <= near {
+                    return Some((d, gain, sized[i].0));
+                }
+            }
+        }
+    }
     let hopeless = refuse && order.iter().all(|o| o.1 < need - near);
     let auto = sized.len() > 1;
     let mut best: Option<Best> = None;
