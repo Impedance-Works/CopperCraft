@@ -165,6 +165,14 @@ fn clear_staged(swaps: &[Swap]) {
     }
 }
 
+/// Install only into a vacant path. If another writer won the race, keep the
+/// source for the caller's cleanup or recovery, including when restoring a backup.
+fn move_to_vacant(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut file = tempfile::TempPath::try_from_path(from)?;
+    file.disable_cleanup(true);
+    file.persist_noclobber(to).map_err(|e| e.error)
+}
+
 /// Remove the new files copied so far, and the one that failed.
 fn forget(swaps: &[Swap], failed: &Path) {
     clear_staged(swaps);
@@ -216,9 +224,17 @@ fn install_after(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)],
                 break;
             }
             s.moved_old = true;
+            // Check the exact file we moved, including edits made while earlier
+            // files were being installed. Rollback restores these newer bytes.
+            if let Some(k) = kept.iter().find(|k| k.at == s.to)
+                && !original(&s.old).is_ok_and(|now| now == k.bytes)
+            {
+                failure = Some(format!("{} changed during export. Run the export again to include the changes.", s.to.display()));
+                break;
+            }
         }
         if let Some(new) = &s.new {
-            if let Err(e) = std::fs::rename(new, &s.to) {
+            if let Err(e) = move_to_vacant(new, &s.to) {
                 failure = Some(format!("could not write {} into {}: {e}", s.name, target.display()));
                 break;
             }
@@ -252,7 +268,7 @@ fn install_after(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)],
             if s.moved_old {
                 match std::fs::symlink_metadata(&s.to) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        if std::fs::rename(&s.old, &s.to).is_err() {
+                        if move_to_vacant(&s.old, &s.to).is_err() {
                             stuck.push(s.name.clone());
                         }
                     }
