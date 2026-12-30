@@ -1,7 +1,7 @@
 # coppercraft-mcp
 
 CopperCraft's MCP server. It lists five tools: `find_commands`, `call_command`, `run_script`, headless
-`screenshot` (PNG of a sheet or board) and `skill_reference` (the guides in `skills/`). Every engine command
+`screenshot` (PNG of a sheet or board) and `skill_reference` (the guides in `skills/`: a short one to start with, the rest by task, served whole, by section or by search). Every engine command
 runs through them.
 
 `coppercraft-cli mcp setup` adds it to the AI tools on this computer: it shows each change and asks first.

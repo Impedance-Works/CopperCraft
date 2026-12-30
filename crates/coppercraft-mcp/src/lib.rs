@@ -21,7 +21,8 @@ pub use coppercraft_render as render;
 #[cfg(test)]
 mod tests;
 
-/// The bundled guides, by topic. The Agents panel sends the one for the editor in front.
+/// The bundled guides, by topic: the short one to start with, the units and the rules for each kind
+/// of document (which the Agents panel sends for the editor in front), then the details by task.
 pub const SKILLS: &[(&str, &str)] = &[
     ("workflow", include_str!("../skills/workflow.md")),
     ("units", include_str!("../skills/units.md")),
@@ -30,7 +31,31 @@ pub const SKILLS: &[(&str, &str)] = &[
     ("symbol", include_str!("../skills/symbol.md")),
     ("footprint", include_str!("../skills/footprint.md")),
     ("library", include_str!("../skills/library.md")),
+    ("connect", include_str!("../skills/connect.md")),
+    ("import", include_str!("../skills/import.md")),
+    ("wiring", include_str!("../skills/wiring.md")),
+    ("board-setup", include_str!("../skills/board-setup.md")),
+    ("placement", include_str!("../skills/placement.md")),
+    ("variants", include_str!("../skills/variants.md")),
+    ("routing", include_str!("../skills/routing.md")),
+    ("copper", include_str!("../skills/copper.md")),
+    ("checking", include_str!("../skills/checking.md")),
+    ("gerbers", include_str!("../skills/gerbers.md")),
+    ("stackup", include_str!("../skills/stackup.md")),
+    ("export-sets", include_str!("../skills/export-sets.md")),
+    ("documents", include_str!("../skills/documents.md")),
+    ("exchange", include_str!("../skills/exchange.md")),
+    ("project", include_str!("../skills/project.md")),
+    ("editing", include_str!("../skills/editing.md")),
+    ("sheets", include_str!("../skills/sheets.md")),
+    ("hierarchy", include_str!("../skills/hierarchy.md")),
+    ("drawing", include_str!("../skills/drawing.md")),
+    ("sch-tools", include_str!("../skills/sch-tools.md")),
+    ("new-parts", include_str!("../skills/new-parts.md")),
+    ("library-files", include_str!("../skills/library-files.md")),
 ];
+
+mod guides;
 
 /// The guide on `topic`.
 pub fn guide(topic: &str) -> Option<&'static str> {
@@ -39,7 +64,8 @@ pub fn guide(topic: &str) -> Option<&'static str> {
 
 const INSTRUCTIONS: &str = "CopperCraft is a PCB design tool (schematic, board, fab output) that agents drive through commands. \
 Start with `skill_reference {\"topic\": \"workflow\"}`: the order of steps and a complete worked board. \
-Before drawing a schematic, board, symbol, footprint or library part read the short guide of that name. Lengths are nanometres or \
+Before drawing a schematic, board, symbol, footprint or library part read the short guide of that name; \
+`skill_reference {}` lists the rest, by task. Lengths are nanometres or \
 strings with units (\"0.25mm\", \"10mil\"), points are [x, y] with Y up, pins are \"R1.2\". `find_commands {query}` finds \
 commands by what you want to do and `call_command {id, params}` runs one; `find_commands` with a command's id gives its parameters; \
 if the server runs with `--all`, each command is also its own tool (`pcb.route` is `pcb_route`). `run_script {steps}` runs many in order. Check your work: the command `pcb.drc` \
@@ -264,19 +290,6 @@ fn parse_layers(v: &Value, b: &pcb::Board) -> Result<Option<Vec<pcb::Layer>>, St
     Ok(Some(out))
 }
 
-fn skill(a: &Value) -> Value {
-    match a["topic"].as_str() {
-        None | Some("") => {
-            let list: Vec<String> = SKILLS.iter().map(|(t, body)| format!("- {t}: {}", body.lines().next().unwrap_or("").trim_start_matches("# "))).collect();
-            text_result(format!("Topics (skill_reference {{\"topic\": name}}):\n{}", list.join("\n")), false)
-        }
-        Some(t) => match guide(t.trim_end_matches(".md")) {
-            Some(body) => text_result(body, false),
-            None => text_result(format!("no topic `{t}`; topics: {}", SKILLS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")), true),
-        },
-    }
-}
-
 impl Tools for CoppercraftTools {
     fn instructions(&self) -> String {
         INSTRUCTIONS.into()
@@ -292,8 +305,8 @@ impl Tools for CoppercraftTools {
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
             tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Y up; the reply also lists component positions).",
                 object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}, "page": {"type": "boolean", "description": "Sheets only: true draws the whole page with its title block, as the PDF prints it; default is just the circuit"}, "view3d": string("Boards only: draw the board in 3D with component bodies instead of layers. \"iso\", \"top\", \"bottom\", \"front\", \"back\", \"left\", \"right\", \"yaw,pitch\" in degrees, or any of them after \"flip \" to see the underside")}), &["doc"]), Effect::ReadOnly),
-            tool("skill_reference", "Skill Reference", "Guides for designing boards with Coppercraft: `workflow` (the steps and a worked example), `units` (lengths, points, pins), and the rules for a `schematic`, `board`, `symbol`, `footprint` or `library`. No topic lists them.",
-                object(json!({"topic": string("\"workflow\", \"units\", \"schematic\", \"board\", \"symbol\", \"footprint\" or \"library\"")}), &[]), Effect::ReadOnly),
+            tool("skill_reference", "Skill Reference", "Guides for designing boards with CopperCraft: start with `workflow` (the steps and a worked example). No arguments lists the topics with their sizes; `section` gives one part of a guide and `search` finds lines in all of them.",
+                object(json!({"topic": string("A guide's name, e.g. \"workflow\", \"routing\" or \"footprint\""), "section": string("With `topic`: only the section whose heading holds these words"), "search": string("Words to find in any guide, e.g. \"teardrops\"")}), &[]), Effect::ReadOnly),
         ];
         if !self.core_only {
             tools.extend(self.session.commands().iter().map(|c| tool(&tool_name(c.id), c.title, &describe(c), self.input_schema(c), effect(c))));
@@ -332,7 +345,7 @@ impl Tools for CoppercraftTools {
                 }
                 self.screenshot(args)
             }
-            "skill_reference" => skill(args),
+            "skill_reference" => guides::skill(args),
             _ => match self.command_for_tool(name) {
                 Some(c) => self.run_command(c.id, args.clone()),
                 None => text_result(format!("unknown tool `{name}`"), true),
