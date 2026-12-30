@@ -909,7 +909,25 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
     let global_ports = !local_labels || scope == NetScope::Flat;
     let (own, named): (_, Vec<_>) = (components(drawn), uses.iter().map(|u| components(&d.project.sheets[u.compiled])).collect());
     let room = LabelRoom::new(drawn);
-    let net_labels = if local_labels { HashMap::new() } else { labels::place(sheet, ctx.entangled, ctx.plain) };
+    let net_labels = if local_labels && scope != NetScope::Flat {
+        HashMap::new()
+    } else if scope == NetScope::Flat {
+        let globals = labels::flat_globals(&ctx.plan.design, ctx.nets);
+        let global = globals.get(&uses[0].compiled);
+        let (mut forced, mut local) = (HashMap::new(), HashSet::new());
+        for it in &sheet.items {
+            if let Kind::NetLabel(l) = &it.kind {
+                if global.is_some_and(|g| g.contains(&l.text)) {
+                    forced.insert(l.text.clone(), true);
+                } else {
+                    local.insert(l.text.clone());
+                }
+            }
+        }
+        labels::place(sheet, &forced, &local)
+    } else {
+        labels::place(sheet, ctx.entangled, ctx.plain)
+    };
     for (ii, it) in sheet.items.iter().enumerate() {
         let seed = format!("sch/{si}/{}", it.id.0);
         let stroke_n = stroke0();

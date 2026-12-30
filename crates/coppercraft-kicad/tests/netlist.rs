@@ -226,6 +226,43 @@ fn automatic_scope_with_ports_and_empty_sheet_symbols_writes_global_labels() {
     }
 }
 
+/// Two local labels on different sheets joined only by their flat bus ports are global in KiCad;
+/// an unrelated same-name pair not named by a bus port stays local on each sheet.
+#[test]
+fn flat_bus_ports_join_cross_sheet_labels_in_kicad_too() {
+    let mut a = Draw::new(1, "A");
+    a.port(50.0, 100.0, "D[0..1]");
+    a.r("R1", 100.0, 100.0).wire(&[(105.08, 100.0), (130.0, 100.0)]).label(130.0, 100.0, "D0");
+    a.r("R2", 100.0, 60.0).wire(&[(105.08, 60.0), (130.0, 60.0)]).label(130.0, 60.0, "CTRL");
+    let mut b = Draw::new(2, "B");
+    b.port(50.0, 100.0, "D[0..1]");
+    b.r("R3", 100.0, 100.0).wire(&[(105.08, 100.0), (130.0, 100.0)]).label(130.0, 100.0, "D0");
+    b.r("R4", 100.0, 60.0).wire(&[(105.08, 60.0), (130.0, 60.0)]).label(130.0, 60.0, "CTRL");
+    let p = scoped(project(vec![a, b]), "Flat");
+    let nl = coppercraft_connect::netlist(&p);
+    assert_eq!(nl.net_of("R1", "2"), nl.net_of("R3", "2"), "{:?}", nl.nets);
+    let d0 = nl.net_of("R1", "2").unwrap();
+    assert_ne!(nl.net_of("R2", "2"), nl.net_of("R4", "2"), "{:?}", nl.nets);
+    assert_ne!(nl.net_of("R2", "2"), Some(d0));
+    assert_ne!(nl.net_of("R4", "2"), Some(d0));
+
+    let dir = temp_dir("flat-bus-labels");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let a = std::fs::read_to_string(dir.join("A.kicad_sch")).unwrap();
+    let b = std::fs::read_to_string(dir.join("B.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+    for text in [&a, &b] {
+        assert!(text.contains("(global_label \"D0\""), "{text}");
+        assert!(!text.contains("(label \"D0\""), "{text}");
+        assert!(text.contains("(label \"CTRL\""), "{text}");
+        assert!(!text.contains("(global_label \"CTRL\""), "{text}");
+    }
+    if let Some(cli) = kicad_cli() {
+        assert_eq!(differences(&cli, &p, "flat-bus-labels"), None);
+    }
+}
+
 #[test]
 fn kicad_reads_the_examples_netlists() {
     let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_reads_the_examples_netlists", "kicad-cli") };
