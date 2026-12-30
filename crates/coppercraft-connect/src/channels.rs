@@ -325,12 +325,12 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// Compile `sheet` and what is below it; `None` when the design is too big.
-    fn go(&mut self, sheet: usize, suffix: String, channel: Option<&Channel>, path: String, rank: Vec<i64>) -> Option<usize> {
+    fn go(&mut self, sheet: usize, suffix: &str, channel: Option<&Channel>, path: &str, rank: &[i64]) -> Option<usize> {
         if self.nodes.len() >= MAX_SHEETS {
             return None;
         }
         let me = self.nodes.len();
-        self.nodes.push(Node { sheet, suffix: suffix.clone(), channel: channel.cloned(), path: path.clone(), rank: rank.clone(), children: vec![] });
+        self.nodes.push(Node { sheet, suffix: suffix.to_string(), channel: channel.cloned(), path: path.to_string(), rank: rank.to_vec(), children: vec![] });
         self.stack.push(sheet);
         for u in 0..self.uses[sheet].len() {
             let Use { item, child, number, repeat } = self.uses[sheet][u];
@@ -340,7 +340,7 @@ impl Walk<'_> {
             }
             let symbol = &self.project.sheets[sheet].items[item];
             let (suffix, channel) = if self.count[child] < 2 {
-                (suffix.clone(), channel.cloned())
+                (suffix.to_string(), channel.cloned())
             } else {
                 // Altium's documents do not say how it names a channel inside a channel.
                 let one = self.format.filter(|_| suffix.is_empty()).zip(if let Kind::SheetSymbol(s) = &symbol.kind { Some(s) } else { None });
@@ -349,7 +349,8 @@ impl Walk<'_> {
             let id = symbol.id.0;
             let step = repeat.map_or_else(|| id.to_string(), |r| format!("{id}:{}", r.index));
             let path = if path.is_empty() { step } else { format!("{path}/{step}") };
-            let n = self.go(child, suffix, channel.as_ref(), path, rank.iter().copied().chain([number]).collect())?;
+            let next_rank: Vec<i64> = rank.iter().copied().chain([number]).collect();
+            let n = self.go(child, &suffix, channel.as_ref(), &path, &next_rank)?;
             self.nodes[me].children.push((item, repeat, n));
         }
         self.stack.pop();
@@ -466,7 +467,7 @@ pub fn expand(project: &Project) -> Design<'_> {
             continue;
         }
         let from = w.nodes.len();
-        if w.go(top, String::new(), None, String::new(), vec![]).is_none() {
+        if w.go(top, "", None, "", &[]).is_none() {
             let (si, ii) = (0..seen.len()).flat_map(|si| w.uses[si].iter().map(move |u| (si, u.item))).next().unwrap_or_default();
             issue(si, ii, false, format!("the repeated sheets come to more than {MAX_SHEETS} sheets, so they are not repeated"), "use fewer channels, or shorter Repeat ranges");
             return plain(project, issues, &symbols);
