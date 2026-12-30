@@ -110,7 +110,10 @@ fn no_worse(ix: &Index, s: &Seg, net: NetId, at: (Point, Point), k: Key, was: &W
     let d = distance(&new, &o.shape).0;
     // Near a bend a bump may meet the next piece where the two meet anyway.
     let at_end = was.meets || [s.a, s.b].iter().any(|e| at.0.distance(*e).max(at.1.distance(*e)) <= s.width as f64);
-    let had: Vec<(Shape, f64)> = was.lines.iter().filter(|(a, b)| o.net != Some(net) || d > 0.0 || at_end || off_line(s, *a) || off_line(s, *b)).map(|&(a, b)| Shape::capsule(a, b, s.width)).map(|old| { let d = distance(&old, &o.shape).0; (old, d) }).collect();
+    // The old straight copper met this same-net copper at an end of the track, so a bump meeting
+    // it there is where the two already meet too.
+    let at_joint = o.net == Some(net) && [s.a, s.b].iter().any(|e| distance(&Shape::capsule(*e, *e, s.width), &o.shape).0 <= ROUNDING as f64);
+    let had: Vec<(Shape, f64)> = was.lines.iter().filter(|(a, b)| o.net != Some(net) || d > 0.0 || at_end || at_joint || off_line(s, *a) || off_line(s, *b)).map(|&(a, b)| Shape::capsule(a, b, s.width)).map(|old| { let d = distance(&old, &o.shape).0; (old, d) }).collect();
     let touches = |d: f64| d <= 0.0 && o.net != Some(net);
     !touches(d) && !had.iter().any(|h| touches(h.1)) && had.iter().any(|(old, h)| *h <= d + ROUNDING as f64 && distance(old, &new).0 < s.width as f64)
 }
