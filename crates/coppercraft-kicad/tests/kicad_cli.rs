@@ -601,6 +601,12 @@ struct SelfIntersectionCounts {
     interior_crossing: usize,
     endpoint_touching: usize,
     other_geometry: usize,
+    uuid_matches: usize,
+    fallback_matches: usize,
+    wrong_uuid: usize,
+    ambiguous_fallback: usize,
+    unclassified_contacts: usize,
+    unclassified_distances: BTreeMap<OutlineGapBin, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -802,21 +808,58 @@ fn outline_geometry(a: OutlinePoint, b: OutlinePoint, c: OutlinePoint, d: Outlin
     }
 }
 
-fn match_outline_edge(item: &Value, edges: &[OutlineEdge], scale: f64) -> Option<usize> {
+enum OutlineEdgeMatch {
+    Uuid(usize),
+    Fallback(usize),
+    WrongUuid,
+    AmbiguousFallback,
+    Unmatched,
+}
+
+fn point_segment_distance(p: OutlinePoint, a: OutlinePoint, b: OutlinePoint) -> f64 {
+    let ab = outline_sub(b, a);
+    let len2 = outline_dot(ab, ab);
+    if len2 <= f64::EPSILON {
+        let ap = outline_sub(p, a);
+        return outline_dot(ap, ap).sqrt();
+    }
+    let t = (outline_dot(outline_sub(p, a), ab) / len2).clamp(0.0, 1.0);
+    let q = (a.0 + ab.0 * t, a.1 + ab.1 * t);
+    let d = outline_sub(p, q);
+    outline_dot(d, d).sqrt()
+}
+
+fn segment_distance(a: OutlinePoint, b: OutlinePoint, c: OutlinePoint, d: OutlinePoint) -> f64 {
+    if overlapping_collinear(a, b, c, d) || endpoints_touch(a, b, c, d) || interior_crossing(a, b, c, d) {
+        return 0.0;
+    }
+    point_segment_distance(a, c, d)
+        .min(point_segment_distance(b, c, d))
+        .min(point_segment_distance(c, a, b))
+        .min(point_segment_distance(d, a, b))
+}
+
+fn match_outline_edge(item: &Value, edges: &[OutlineEdge], scale: f64) -> OutlineEdgeMatch {
     let uuid = ["uuid", "parent_uuid"].iter().find_map(|k| item.get(k).and_then(Value::as_str)).unwrap_or("").trim_matches(['{', '}']);
     if !uuid.is_empty() {
         let uuid = uuid.to_ascii_lowercase();
         let hits: Vec<usize> = edges.iter().enumerate().filter(|(_, e)| !e.uuid.is_empty() && e.uuid == uuid).map(|(i, _)| i).collect();
-        return (hits.len() == 1).then(|| hits[0]);
+        return if hits.len() == 1 { OutlineEdgeMatch::Uuid(hits[0]) } else { OutlineEdgeMatch::WrongUuid };
     }
-    let (x, y) = report_point(item)?;
+    let Some((x, y)) = report_point(item) else { return OutlineEdgeMatch::Unmatched };
     let pos = (x * scale, y * scale);
     let hits: Vec<usize> = edges.iter().enumerate().filter(|(_, e)| point_on_outline_segment(pos, e.a, e.b)).map(|(i, _)| i).collect();
     if hits.len() == 1 {
-        Some(hits[0])
+        OutlineEdgeMatch::Fallback(hits[0])
     } else {
         let exact: Vec<usize> = hits.iter().copied().filter(|&i| outline_near(pos, edges[i].a) || outline_near(pos, edges[i].b)).collect();
-        (exact.len() == 1).then(|| exact[0])
+        if exact.len() == 1 {
+            OutlineEdgeMatch::Fallback(exact[0])
+        } else if hits.is_empty() {
+            OutlineEdgeMatch::Unmatched
+        } else {
+            OutlineEdgeMatch::AmbiguousFallback
+        }
     }
 }
 
@@ -846,7 +889,26 @@ impl SelfIntersectionCounts {
             }
             let mut hit = Vec::new();
             for item in v.get("items").and_then(Value::as_array).into_iter().flatten() {
-                match match_outline_edge(item, &edges, scale) {
+                let found = match match_outline_edge(item, &edges, scale) {
+                    OutlineEdgeMatch::Uuid(i) => {
+                        out.uuid_matches += 1;
+                        Some(i)
+                    }
+                    OutlineEdgeMatch::Fallback(i) => {
+                        out.fallback_matches += 1;
+                        Some(i)
+                    }
+                    OutlineEdgeMatch::WrongUuid => {
+                        out.wrong_uuid += 1;
+                        None
+                    }
+                    OutlineEdgeMatch::AmbiguousFallback => {
+                        out.ambiguous_fallback += 1;
+                        None
+                    }
+                    OutlineEdgeMatch::Unmatched => None,
+                };
+                match found {
                     Some(i) => {
                         if edges[i].line {
                             out.lines += 1;
@@ -862,17 +924,23 @@ impl SelfIntersectionCounts {
             hit.dedup();
             if hit.len() == 2 && edges[hit[0]].line && edges[hit[1]].line {
                 out.resolved += 1;
-                match ring_relation(hit[0], hit[1], &edges, &rings, &polygons) {
+                let ring = ring_relation(hit[0], hit[1], &edges, &rings, &polygons);
+                match ring {
                     SelfIntersectionRing::SameRing => out.same_ring += 1,
                     SelfIntersectionRing::CutoutVsOuter => out.cutout_vs_outer += 1,
                     SelfIntersectionRing::OtherRings => out.other_rings += 1,
                 }
                 let (a, b, c, d) = (edges[hit[0]].a, edges[hit[0]].b, edges[hit[1]].a, edges[hit[1]].b);
-                match outline_geometry(a, b, c, d) {
+                let geometry = outline_geometry(a, b, c, d);
+                match geometry {
                     SelfIntersectionGeometry::OverlappingDuplicate => out.overlapping_duplicate += 1,
                     SelfIntersectionGeometry::InteriorCrossing => out.interior_crossing += 1,
                     SelfIntersectionGeometry::EndpointTouching => out.endpoint_touching += 1,
                     SelfIntersectionGeometry::Other => out.other_geometry += 1,
+                }
+                if ring == SelfIntersectionRing::OtherRings || geometry == SelfIntersectionGeometry::Other {
+                    out.unclassified_contacts += 1;
+                    *out.unclassified_distances.entry(OutlineGapBin::of_mm(segment_distance(a, b, c, d))).or_default() += 1;
                 }
             } else {
                 out.unresolved += 1;
@@ -886,7 +954,7 @@ impl fmt::Display for InvalidOutlineDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "outline faults {faults} (open {open}, self-intersect {si}, multiple {multiple}, missing {missing}, suspicious {suspicious}, degenerate {degenerate}, other {other}); involved primitives (line {line}, arc {arc}, circle {circle}, rectangle {rectangle}, polygon {polygon}, other {other_primitive}); endpoint gaps (exact {exact}, <=100nm {n100}, <=1um {u1}, <=10um {u10}, <=100um {u100}, <=1mm {mm1}, >1mm {over}, unpaired {unpaired}); self-intersection localisation: faults {si_faults}, resolved {si_resolved}, unresolved {si_unresolved}, unmatched items {si_unmatched}, matched items (line {si_lines}, arc {si_arcs}), rings (same ring {si_same}, cutout vs outer {si_cutout}, other rings {si_other_rings}), geometry (overlapping duplicate {si_overlap}, interior crossing {si_interior}, endpoint touching {si_touch}, other {si_other_geometry})",
+            "outline faults {faults} (open {open}, self-intersect {si}, multiple {multiple}, missing {missing}, suspicious {suspicious}, degenerate {degenerate}, other {other}); involved primitives (line {line}, arc {arc}, circle {circle}, rectangle {rectangle}, polygon {polygon}, other {other_primitive}); endpoint gaps (exact {exact}, <=100nm {n100}, <=1um {u1}, <=10um {u10}, <=100um {u100}, <=1mm {mm1}, >1mm {over}, unpaired {unpaired}); self-intersection localisation: faults {si_faults}, resolved {si_resolved}, unresolved {si_unresolved}, unmatched items {si_unmatched}, matched items (line {si_lines}, arc {si_arcs}), matching (uuid {si_uuid}, fallback {si_fallback}, wrong uuid {si_wrong_uuid}, ambiguous fallback {si_ambiguous_fallback}), rings (same ring {si_same}, cutout vs outer {si_cutout}, other rings {si_other_rings}), geometry (overlapping duplicate {si_overlap}, interior crossing {si_interior}, endpoint touching {si_touch}, other {si_other_geometry}), unclassified contacts {si_unclassified}, contact distances (exact {si_dist_exact}, <=100nm {si_dist_n100}, <=1um {si_dist_u1}, <=10um {si_dist_u10}, <=100um {si_dist_u100}, <=1mm {si_dist_mm1}, >1mm {si_dist_over})",
             faults = self.faults,
             open = count_of(&self.causes, OutlineCause::Open),
             si = count_of(&self.causes, OutlineCause::SelfIntersect),
@@ -921,7 +989,19 @@ impl fmt::Display for InvalidOutlineDiagnostic {
             si_overlap = self.self_intersections.overlapping_duplicate,
             si_interior = self.self_intersections.interior_crossing,
             si_touch = self.self_intersections.endpoint_touching,
-            si_other_geometry = self.self_intersections.other_geometry
+            si_other_geometry = self.self_intersections.other_geometry,
+            si_uuid = self.self_intersections.uuid_matches,
+            si_fallback = self.self_intersections.fallback_matches,
+            si_wrong_uuid = self.self_intersections.wrong_uuid,
+            si_ambiguous_fallback = self.self_intersections.ambiguous_fallback,
+            si_unclassified = self.self_intersections.unclassified_contacts,
+            si_dist_exact = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::Exact),
+            si_dist_n100 = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::UpTo100nm),
+            si_dist_u1 = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::UpTo1um),
+            si_dist_u10 = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::UpTo10um),
+            si_dist_u100 = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::UpTo100um),
+            si_dist_mm1 = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::UpTo1mm),
+            si_dist_over = count_of(&self.self_intersections.unclassified_distances, OutlineGapBin::Over1mm)
         )
     }
 }
@@ -1046,6 +1126,8 @@ fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
     assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
     assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
     assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 1, 0, 0));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.wrong_uuid, c.ambiguous_fallback), (2, 0, 0, 0));
+    assert_eq!((c.unclassified_contacts, c.unclassified_distances.len()), (0, 0));
 
     let cutout_board = synthetic_outline_board(&[
         ("o1", (0.0, 0.0), (20.0, 0.0)),
@@ -1062,6 +1144,7 @@ fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
     assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
     assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (0, 1, 0));
     assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 1, 0, 0));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.unclassified_contacts), (2, 0, 0));
 
     let duplicate_board = synthetic_outline_board(&[
         ("d1", (0.0, 0.0), (10.0, 0.0)),
@@ -1075,6 +1158,7 @@ fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
     assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
     assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
     assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (1, 0, 0, 0));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.unclassified_contacts), (2, 0, 0));
 
     let touching_board = synthetic_outline_board(&[
         ("t1", (0.0, 0.0), (10.0, 0.0)),
@@ -1087,6 +1171,7 @@ fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
     assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
     assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
     assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 0, 1, 0));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.unclassified_contacts), (2, 0, 0));
 
     let fallback_board = synthetic_outline_board(&[("f1", (0.0, 0.0), (10.0, 10.0)), ("f2", (10.0, 0.0), (0.0, 10.0))]);
     let fallback_report = synthetic_self_intersection_report(&[("", (0.0, 0.0), "", (10.0, 0.0))]);
@@ -1094,12 +1179,59 @@ fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
     assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 1, 0, 0, 2, 0));
     assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (0, 0, 1));
     assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 1, 0, 0));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.wrong_uuid, c.ambiguous_fallback), (0, 2, 0, 0));
+    assert_eq!((c.unclassified_contacts, c.unclassified_distances.get(&OutlineGapBin::Exact)), (1, Some(&1)));
 
     let missing_report = synthetic_self_intersection_report(&[("missing-a", (0.0, 0.0), "missing-b", (10.0, 0.0))]);
     let c = synthetic_self_intersection_counts(&missing_report, &fallback_board);
     assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items, c.lines, c.arcs), (1, 0, 1, 2, 0, 0));
     assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (0, 0, 0));
     assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 0, 0, 0));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.wrong_uuid, c.ambiguous_fallback), (0, 0, 2, 0));
+    assert_eq!((c.unclassified_contacts, c.unclassified_distances.len()), (0, 0));
+}
+
+#[test]
+fn invalid_outline_diagnostic_buckets_unclassified_contacts() {
+    let far_board = synthetic_outline_board(&[
+        ("e1", (0.0, 0.0), (10.0, 0.0)),
+        ("e2", (10.0, 0.0), (10.0, 10.0)),
+        ("e3", (10.0, 10.0), (0.0, 10.0)),
+        ("e4", (0.0, 10.0), (0.0, 0.0)),
+    ]);
+    let far_report = synthetic_self_intersection_report(&[("e1", (0.0, 0.0), "e3", (10.0, 10.0))]);
+    let c = synthetic_self_intersection_counts(&far_report, &far_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items), (1, 1, 0, 0));
+    assert_eq!((c.same_ring, c.cutout_vs_outer, c.other_rings), (1, 0, 0));
+    assert_eq!((c.overlapping_duplicate, c.interior_crossing, c.endpoint_touching, c.other_geometry), (0, 0, 0, 1));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.wrong_uuid, c.ambiguous_fallback), (2, 0, 0, 0));
+    assert_eq!(c.unclassified_contacts, 1);
+    assert_eq!(c.unclassified_distances, BTreeMap::from([(OutlineGapBin::Over1mm, 1)]));
+
+    let near_board = synthetic_outline_board(&[
+        ("n1", (0.0, 0.0), (10.0, 0.0)),
+        ("n2", (10.0, 0.0), (10.0, 0.0005)),
+        ("n3", (10.0, 0.0005), (0.0, 0.0005)),
+        ("n4", (0.0, 0.0005), (0.0, 0.0)),
+    ]);
+    let near_report = synthetic_self_intersection_report(&[("n1", (0.0, 0.0), "n3", (10.0, 0.0005))]);
+    let c = synthetic_self_intersection_counts(&near_report, &near_board);
+    assert_eq!((c.resolved, c.unresolved, c.same_ring, c.other_geometry), (1, 0, 1, 1));
+    assert_eq!(c.unclassified_contacts, 1);
+    assert_eq!(c.unclassified_distances, BTreeMap::from([(OutlineGapBin::UpTo1um, 1)]));
+
+    let ambiguous_board = synthetic_outline_board(&[
+        ("a1", (0.0, 0.0), (10.0, 0.0)),
+        ("a2", (0.0, 0.0), (10.0, 0.0)),
+        ("b1", (10.0, 0.0), (10.0, 10.0)),
+        ("b2", (10.0, 10.0), (0.0, 10.0)),
+        ("b3", (0.0, 10.0), (0.0, 0.0)),
+    ]);
+    let ambiguous_report = synthetic_self_intersection_report(&[("", (5.0, 0.0), "a1", (0.0, 0.0))]);
+    let c = synthetic_self_intersection_counts(&ambiguous_report, &ambiguous_board);
+    assert_eq!((c.faults, c.resolved, c.unresolved, c.unmatched_items), (1, 0, 1, 1));
+    assert_eq!((c.uuid_matches, c.fallback_matches, c.wrong_uuid, c.ambiguous_fallback), (1, 0, 0, 1));
+    assert_eq!((c.unclassified_contacts, c.unclassified_distances.len()), (0, 0));
 }
 
 fn public_altium_board(test: &str, tag: &str, relative: &str) {
