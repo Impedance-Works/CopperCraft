@@ -174,10 +174,11 @@ fn a_plane_ring_follows_the_planes_clearance_and_connection_rules() {
     assert_eq!(warnings, Vec::<String>::new());
 }
 
-/// A plane listed on a numbered copper layer with kind Plane, as older saves and some Altium
-/// stacks name their inner plane layers: antipad rules must still clear its rings.
+/// A plane listed on a numbered copper layer with kind Plane, as the stack of a board drawn here
+/// has it, is filled round its rings by the Clearance, as any copper: they stay, as in our own
+/// fabrication files. One goes when the stored fill comes nearer than that.
 #[test]
-fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
+fn a_plane_on_a_numbered_copper_layer_keeps_the_rings_its_fill_clears() {
     let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
     let mut b = Board { id: Id(52), name: "Numbered plane".into(), ..Default::default() };
     b.stack.layers = vec![layer(TOP, "Top", StackKind::Signal), layer(INNER, "Copper", StackKind::Plane), layer(BOTTOM, "Bottom", StackKind::Signal)];
@@ -197,9 +198,15 @@ fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
         via(7, SIG, 5.0),
         via(8, GND, 15.0),
     ].map(Into::into).to_vec();
-    let (kept, warnings) = rings(b);
-    assert_eq!(kept, vec![Some(vec![]), Some(vec![])], "each via loses its ring on the numbered plane layer");
-    assert_eq!(warnings, Vec::<String>::new());
+    let mut p = repoured(b.clone());
+    assert_eq!(rings(b), (vec![None, None], vec![]), "the fill clears both rings");
+    // The other net's via grows after the pour: its ring is 0.05 mm from the fill.
+    for it in &mut p.boards[0].items {
+        if let (Id(7), Kind::Via(v)) = (it.id, &mut it.kind) { v.diameter += mm(0.4); }
+    }
+    let near = coppercraft_pour::rings_on_planes(&p.boards[0]);
+    assert_eq!(near.off.into_iter().collect::<Vec<_>>(), [((Id(7), pt(mm(5.0), mm(5.0))), vec![INNER])]);
+    assert!(near.kept.is_empty());
 }
 
 #[test]

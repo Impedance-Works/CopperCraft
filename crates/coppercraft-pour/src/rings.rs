@@ -169,7 +169,9 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             } else {
                 let Kind::Pour(p) = &board.items[pour].kind else { return false };
                 let on = plane::On { net: p.net.or(board.items[pour].net), splits: &splits[c.layer], idx: pour };
-                let how = rules.hole(&hole, &on, &s.with_pour(&p.settings), &p.settings);
+                let own = s.with_pour(&p.settings);
+                // A numbered copper layer is filled as any other: round the ring, by the Clearance.
+                let how = if bare { rules.hole(&hole, &on, &own, &p.settings) } else { plane::Join::Clear(own.clearance as f64) };
                 plans.push((pour, how));
                 how
             };
@@ -179,10 +181,11 @@ pub fn rings_on_planes(board: &Board) -> Rings {
             }
             if c.net.is_some() && net == c.net {
                 match how {
-                    plane::Join::Direct => close |= bare && far <= ROUGH,
+                    _ if !bare => {}
+                    plane::Join::Direct => close |= far <= ROUGH,
                     plane::Join::Relief { .. } => {
-                        relief |= bare && far <= ROUGH;
-                        close |= bare && far <= ROUGH;
+                        relief |= far <= ROUGH;
+                        close |= far <= ROUGH;
                     }
                     plane::Join::Clear(clearance) => close |= far <= ROUGH || far + ROUGH < clearance,
                 }
