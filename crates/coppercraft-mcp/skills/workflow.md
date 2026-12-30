@@ -418,12 +418,12 @@ A project imported by an older version keeps the pin's own name: import it again
    when no partner track runs beside track 42 or the target is not longer than both nets. To even the pair
    (skew tuning), give a track of the shorter net and `"match_to"` its partner. This is what the app's Route >
    Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew Tuning do with
-   the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap, Space cycles the corner style, comma and full stop
-   change the miter and S toggles Single Side).
+   the mouse (keys 1/2 lower/raise the miter, 3/4 the gap, Space cycles the corner style, comma and full stop
+   change the amplitude and S toggles Single Side).
    The bumps are one object, a length tuning pattern (`patterns` in the result has the ids).
    `pcb.tuning.list {"board": 0}` lists them with their settings, `length`, `target` and `short`.
    To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
-   placed pattern: keys 1/2 change its amplitude and 3/4 its space, comma and full stop its miter, Space its
+   placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its
    corners and S Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
    `pcb.route.tune_length` creates patterns; `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}`
    edits one in place by its `id` or any track it owns. It keeps the pattern's run, bends and target unless you

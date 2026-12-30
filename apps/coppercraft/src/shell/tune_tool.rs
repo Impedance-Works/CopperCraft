@@ -5,10 +5,10 @@
 //! partner) unless a target is typed in Properties; diff pair tuning lengthens both nets of a pair
 //! together on the clicked track and its partner beside it, keeping the gap; skew tuning brings the
 //! shorter net of a pair up to its partner. A gauge by the cursor and in Properties shows length,
-//! target and difference, green within the tolerance. Keys 1/2 lower/raise the amplitude, 3/4 the
-//! gap, Space cycles the corner style, comma/full stop the miter and S toggles Single Side.
-//! Clicking a placed pattern picks it up: the same keys change its amplitude and space, comma/full
-//! stop its miter, Space its corners (S toggles Single Side on a Sawtooth) and its preview shows
+//! target and difference, green within the tolerance. Keys 1/2 lower/raise the miter, 3/4 the
+//! gap, Space cycles the corner style, comma/full stop the amplitude and S toggles Single Side.
+//! Clicking a placed pattern picks it up: the same keys change its miter and space, comma/full
+//! stop its amplitude, Space its corners (S toggles Single Side on a Sawtooth) and its preview shows
 //! the live length; click or Enter keeps it as one `pcb.tuning.set` undo step while Esc drops the
 //! change.
 
@@ -159,11 +159,9 @@ impl Tune {
             Mode::Skew => "Interactive Skew Tuning",
         }
     }
-    /// Keys 1/2 lower/raise the amplitude and 3/4 the gap, by a track width each (half for the
-    /// gap), from the value shown (typed, else the default); Space cycles the corner style,
-    /// comma/full stop lower/raise the miter and S toggles Single Side. A picked pattern takes
-    /// the same keys, plus comma/full stop for its miter, Space for its corners and S for Single
-    /// Side on a Sawtooth. The new value, or None for other keys.
+    /// The same keys apply to new and picked patterns. Keys 1/2 change the miter,
+    /// 3/4 change spacing, and comma/period change amplitude by one track width.
+    /// Space cycles corners and S toggles Single Side.
     pub fn step(&mut self, key: &str, width: Coord) -> Option<String> {
         let key = key.to_ascii_uppercase();
         let key = key.as_str();
@@ -179,8 +177,8 @@ impl Tune {
                 *self.preview.borrow_mut() = None;
                 return Some(format!("Corners {}", tuning_corners_title(self.corners)));
             }
-            "," | "COMMA" | "." | "PERIOD" => {
-                let down = matches!(key, "," | "COMMA");
+            "1" | "2" => {
+                let down = key == "1";
                 let now = self.miter.clamp(0.0, TuningCorners::MOST);
                 let new = if down { (now - 10.0).max(0.0) } else { (now + 10.0).min(TuningCorners::MOST) };
                 self.miter = new;
@@ -203,12 +201,12 @@ impl Tune {
         }
         let w = width.max(coppercraft_model::geom::mm(0.05));
         let (field, default, by, name) = match key {
-            "1" | "2" => (&mut self.amplitude, self.style.default_amplitude(w as f64) as Coord, w, "Amplitude"),
+            "," | "COMMA" | "." | "PERIOD" => (&mut self.amplitude, self.style.default_amplitude(w as f64) as Coord, w, "Amplitude"),
             "3" | "4" => (&mut self.gap, 3 * w, w / 2, "Gap"),
             _ => return None,
         };
         let now = len(field).filter(|_| !field.trim().is_empty()).unwrap_or(default);
-        let new = if matches!(key, "1" | "3") { (now - by).max(by) } else { now + by };
+        let new = if matches!(key, "," | "COMMA" | "3") { (now - by).max(by) } else { now + by };
         *field = format!("{}mm", mm(new));
         *self.preview.borrow_mut() = None;
         Some(format!("{name} {} mm", mm(new)))
@@ -228,9 +226,9 @@ fn step_edit(e: &mut Edit, key: &str, width: Coord) -> Option<String> {
     let key = key.as_str();
     let w = width.max(coppercraft_model::geom::mm(0.05));
     let said = match key {
-        "1" | "2" => {
+        "," | "COMMA" | "." | "PERIOD" => {
             let now = if e.settings.amplitude > 0 { e.settings.amplitude } else { style_of(e.settings.style).default_amplitude(w as f64) as Coord };
-            let new = if key == "1" { (now - w).max(w) } else { now + w };
+            let new = if matches!(key, "," | "COMMA") { (now - w).max(w) } else { now + w };
             e.settings.amplitude = new;
             e.settings.size = TuningSize::Manual;
             format!("Amplitude {} mm", mm(new))
@@ -243,8 +241,8 @@ fn step_edit(e: &mut Edit, key: &str, width: Coord) -> Option<String> {
             e.settings.size = TuningSize::Manual;
             format!("Space {} mm", mm(new))
         }
-        "," | "." | "COMMA" | "PERIOD" => {
-            let down = matches!(key, "," | "COMMA");
+        "1" | "2" => {
+            let down = key == "1";
             let now = e.settings.miter.clamp(0.0, TuningCorners::MOST);
             let new = if down { (now - 10.0).max(0.0) } else { (now + 10.0).min(TuningCorners::MOST) };
             e.settings.miter = new;
@@ -590,7 +588,7 @@ impl Shell {
                     let settings = pattern.settings.clone();
                     t.edit = Some(Edit { board, id, settings, preview: RefCell::default() });
                     *t.preview.borrow_mut() = None;
-                    self.messages.push(format!("{}: pattern {id} picked; 1/2 amplitude, 3/4 space, comma and full stop miter, Space corners, S single side; click or Enter to keep it, Esc to cancel", t.name()));
+                    self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side; click or Enter to keep it, Esc to cancel", t.name()));
                     self.tool = Tool::Tune(Box::new(t));
                     return true;
                 }
@@ -849,11 +847,11 @@ impl Shell {
                     }
                 });
                 t.corners = corners;
-                rows::row(ui, "Miter", "How much of each cut corner is taken off, in percent. Comma and full stop change it", |ui| {
+                rows::row(ui, "Miter", "How much of each cut corner is taken off, in percent. Keys 1 and 2 change it", |ui| {
                     rows::number(ui, egui::DragValue::new(&mut t.miter).range(0.0..=TuningCorners::MOST).speed(1.0).suffix("%"));
                 });
                 let amp_hint = if t.style == coppercraft_route::Style::Trombone { "10 x width" } else { "4 x width" };
-                tool_rows::length(ui, "Amplitude", "How far a bump stands out. Keys 1 and 2 change it", &mut t.amplitude, amp_hint, mm);
+                tool_rows::length(ui, "Amplitude", "How far a bump stands out. Comma and full stop change it", &mut t.amplitude, amp_hint, mm);
                 tool_rows::length(ui, "Gap", "Space between a bump's legs. Keys 3 and 4 change it", &mut t.gap, "3 x width", mm);
                 if let Some(on) = rows::toggle(ui, "Single Side", "Keep every bump on one side of the track. Off alternates them where there is room. S toggles it", t.single_side) {
                     t.single_side = on;
@@ -892,7 +890,7 @@ impl Shell {
             })
         }).unwrap_or_default();
         let units_mm = self.units_mm;
-        tool_rows::panel(ui, title, "Keys: 1/2 amplitude, 3/4 space, comma and full stop miter, Space corners, S Single Side on a Sawtooth. Click the board or press Enter to keep the changes; Esc cancels.", |ui| {
+        tool_rows::panel(ui, title, "Keys: 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S Single Side on a Sawtooth. Click the board or press Enter to keep the changes; Esc cancels.", |ui| {
             rows::section(ui, |ui| {
                 let ink = Tokens::get().text;
                 if !names.is_empty() {
@@ -955,7 +953,7 @@ impl Shell {
                 });
                 let amp_hint = if e.settings.style == TuningStyle::Trombone { "10 x width" } else { "4 x width" };
                 let mut amp = format!("{}mm", mm(e.settings.amplitude));
-                if tool_rows::length(ui, "Amplitude", "How far a bump stands out. Keys 1 and 2 change it", &mut amp, amp_hint, units_mm)
+                if tool_rows::length(ui, "Amplitude", "How far a bump stands out. Comma and full stop change it", &mut amp, amp_hint, units_mm)
                     && let Some(x) = len(&amp)
                 {
                     e.settings.amplitude = x;
@@ -1124,12 +1122,12 @@ mod tests {
     }
 
     #[test]
-    fn keys_1_to_4_step_the_amplitude_and_gap() {
+    fn punctuation_and_number_keys_step_amplitude_and_gap() {
         let mut t = Tune::new(Mode::Pair);
-        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Amplitude 1.000 mm"));
+        assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Amplitude 1.000 mm"));
         assert_eq!(t.amplitude, "1.000mm");
-        t.step("1", nm(0.2));
-        t.step("1", nm(0.2));
+        t.step(",", nm(0.2));
+        t.step(",", nm(0.2));
         assert_eq!(t.amplitude, "0.600mm");
         t.step("3", nm(0.2));
         assert_eq!(t.gap, "0.500mm");
@@ -1137,7 +1135,7 @@ mod tests {
         assert_eq!(t.gap, "0.600mm");
         assert_eq!(t.step("5", nm(0.2)), None);
         for _ in 0..20 {
-            t.step("1", nm(0.2));
+            t.step(",", nm(0.2));
         }
         assert_eq!(t.amplitude, "0.200mm", "never below one step");
     }
@@ -1202,15 +1200,15 @@ mod tests {
         assert!(!t.single_side);
         assert_eq!(t.step("s", nm(0.2)).as_deref(), Some("Single Side On"));
         assert!(t.single_side);
-        assert_eq!(t.step(",", nm(0.2)).as_deref(), Some("Miter 40%"));
+        assert_eq!(t.step("1", nm(0.2)).as_deref(), Some("Miter 40%"));
         assert_eq!(t.miter, 40.0);
         assert_eq!(t.corners, TuningCorners::MiteredArcs);
-        assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Miter 50%"));
+        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Miter 50%"));
         assert_eq!(t.miter, 50.0);
-        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Amplitude 1.000 mm"));
+        assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Amplitude 1.000 mm"));
         assert_eq!(t.amplitude, "1.000mm");
-        t.step("1", nm(0.2));
-        t.step("1", nm(0.2));
+        t.step(",", nm(0.2));
+        t.step(",", nm(0.2));
         assert_eq!(t.amplitude, "0.600mm");
         t.step("3", nm(0.2));
         assert_eq!(t.gap, "0.500mm");
@@ -1368,7 +1366,7 @@ mod tests {
         assert!(s.tune_click(from, Click::Left, nm(0.5)));
         let first = s.tune_preview(&tool_tune(&s), to).expect("the preview");
         assert!(first.error.is_none(), "{:?}: {}", first.error, all_messages(&s));
-        assert!(s.press_text("2").is_none(), "the key goes to the tuning tool");
+        assert!(s.press_text(".").is_none(), "the key goes to the tuning tool");
         let second = s.tune_preview(&tool_tune(&s), to).expect("the preview after changing the amplitude");
         assert!(second.error.is_none(), "{:?}: {}", second.error, all_messages(&s));
         assert_ne!(second.paths, first.paths, "the preview follows the controls, not its cache");
@@ -1412,10 +1410,10 @@ mod tests {
         let settings = TuningSettings { amplitude: nm(1.0), space: nm(0.5), corners: TuningCorners::MiteredLines, miter: 30.0, style: TuningStyle::Sawtooth, size: TuningSize::Manual, target_from: TargetFrom::Manual, ..Default::default() };
         let mut t = Tune::new(Mode::Single);
         t.edit = Some(Edit { board: 0, id: 7, settings, preview: RefCell::default() });
-        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Amplitude 1.200 mm"));
+        assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Amplitude 1.200 mm"));
         assert_eq!(t.step("3", nm(0.2)).as_deref(), Some("Space 0.400 mm"));
-        assert_eq!(t.step(".", nm(0.2)).as_deref(), Some("Miter 40%"));
-        assert_eq!(t.step(",", nm(0.2)).as_deref(), Some("Miter 30%"));
+        assert_eq!(t.step("2", nm(0.2)).as_deref(), Some("Miter 40%"));
+        assert_eq!(t.step("1", nm(0.2)).as_deref(), Some("Miter 30%"));
         assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Square"));
         assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Rounded"));
         assert_eq!(t.step("Space", nm(0.2)).as_deref(), Some("Corners Mitered arcs"));
@@ -1444,7 +1442,7 @@ mod tests {
             assert_eq!(e.settings, original);
         }
         assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos), "picking changes nothing");
-        assert!(s.press_text("2").is_none(), "key goes to the tuning tool");
+        assert!(s.press_text(".").is_none(), "key goes to the tuning tool");
         {
             let Tool::Tune(t) = &s.tool else { panic!("tuning tool") };
             let e = t.edit.as_ref().unwrap();
@@ -1474,7 +1472,7 @@ mod tests {
         let at = pattern_point(&s, id);
         s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
         assert!(s.tune_click(at, Click::Left, nm(0.5)));
-        assert!(s.press_text("2").is_none());
+        assert!(s.press_text(".").is_none());
         assert!(s.press_text("Space").is_none());
         assert_eq!(s.press_text("Esc").as_deref(), Some("app.cancel"));
         s.dispatch("app.cancel");
