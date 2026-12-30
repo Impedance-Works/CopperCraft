@@ -347,10 +347,8 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let mut warnings = vec![];
         let fiducials = super::panel_fiducials::Fiducials::of(&s.project.boards[pi]).asked(a.fiducials.as_ref())?;
         let strip_text = super::strip_text::Texts::read(&s.project, pi, a.strip_text.as_ref())?;
-        if sep == Sep::VScore {
-            if child.thickness() < r.len("vscore_min_thickness") {
-                return Err(Error::Refused(format!("`{}` is {:.2} mm thick and {} V-scores boards of {} mm or more: use separation \"mousebite\"", child.name, to_mm(child.thickness()), r.name, to_mm(r.len("vscore_min_thickness")))));
-            }
+        if sep == Sep::VScore && child.thickness() < r.len("vscore_min_thickness") {
+            return Err(Error::Refused(format!("`{}` is {:.2} mm thick and {} V-scores boards of {} mm or more: use separation \"mousebite\"", child.name, to_mm(child.thickness()), r.name, to_mm(r.len("vscore_min_thickness")))));
         }
         let gap = match (a.gap, sep) {
             (Some(g), Sep::VScore) if g.0 != 0 => return Err(Error::Refused(format!("V-scored boards touch ({} panels them with no gap): leave `gap` out, or use separation \"mousebite\" for a routed gap", r.name))),
