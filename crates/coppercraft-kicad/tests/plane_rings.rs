@@ -133,8 +133,8 @@ fn a_ring_goes_only_where_it_comes_too_near_a_plane_of_another_net() {
     assert!(kept.iter().all(Option::is_none) && warnings.is_empty(), "a board without planes changed");
 }
 
-/// An Altium plane has no clearance of its own: PlaneClearance clears the hole and PlaneConnect
-/// joins its net's holes. The export drops rings by those, not by a pour's Clearance (10 mil).
+/// An Altium plane's antipads come from PlaneClearance, which clears the hole, and PlaneConnect
+/// joins its net's holes. The export drops rings by those, not by the board's Clearance (10 mil).
 #[test]
 fn a_plane_ring_follows_the_planes_clearance_and_connection_rules() {
     let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
@@ -151,9 +151,11 @@ fn a_plane_ring_follows_the_planes_clearance_and_connection_rules() {
     no_connect.set("PLANECONNECTSTYLE", "NoConnect");
     b.rules = vec![clearance, plane_clearance, no_connect];
     let via = |id: u64, net: Option<NetId>, x: f64, dia: f64| item(id, net, Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(dia), hole: mm(0.3), from: TOP, to: BOTTOM, mask: Default::default() }));
-    b.items = vec![
+    b.items = [
         pour(200, "plane", Layer::Plane(1), GND, square(1.0, 1.0, 38.0, 38.0), None, None),
-        // Other net with a 0.15 mm ring inside the 0.508 mm antipad, past the 0.254 mm Clearance.
+        // Other net: 0.6 mm pad round a 0.3 mm hole, so a 0.15 mm ring. The 0.508 mm antipad from
+        // the hole puts the fill 0.358 mm past the ring, over the 0.254 mm Clearance and under the
+        // 0.508 mm PlaneClearance.
         via(7, SIG, 5.0, 0.6),
         // The plane's own net, which PlaneConnect NoConnect clears as well.
         via(8, GND, 15.0, 0.6),
