@@ -6,6 +6,7 @@ use super::export_window::folder_row;
 use super::jobs::Worker;
 use super::{Shell, dialog};
 use coppercraft_engine::{Error, Session};
+use coppercraft_model::{Project, sch};
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
@@ -89,6 +90,7 @@ pub struct Window {
     pub folder: PathBuf,
     pub left: Vec<Entry>,
     pub right: Vec<Entry>,
+    points: Vec<(String, String)>,
     pub error: Option<String>,
 }
 
@@ -102,7 +104,7 @@ pub enum Act {
 
 impl Window {
     pub fn open(s: &Session, from: From, source: &Path, folder: PathBuf) -> Self {
-        Self { from, project: s.project.name.clone(), folder: folder.clone(), left: source_rows(s, from, source), right: new_rows(s, &folder), error: None }
+        Self { from, project: s.project.name.clone(), folder: folder.clone(), left: source_rows(s, from, source), right: new_rows(s, &folder), points: window_points(s, &folder), error: None }
     }
 
     /// Whether the folder is empty, so Convert can write into it.
@@ -112,6 +114,7 @@ impl Window {
 
     pub(super) fn set_folder(&mut self, s: &Session, folder: PathBuf) {
         self.right = new_rows(s, &folder);
+        self.points = window_points(s, &folder);
         self.folder = folder;
         self.error = None;
     }
@@ -151,11 +154,14 @@ impl Window {
             problem(ui, e);
         }
         ui.add_space(4.0);
-        for (head, text) in POINTS {
-            ui.label(RichText::new(head).strong().color(t.text));
-            ui.label(RichText::new(text).color(t.text_dim));
+        for (head, text) in &self.points {
+            ui.label(RichText::new(head.as_str()).strong().color(t.text));
+            ui.label(RichText::new(text.as_str()).color(t.text_dim));
         }
-        ui.label(format!("You can still export to {}.", self.from.name()));
+        ui.label(match self.from {
+            From::KiCad => "You can still export to KiCad.".to_string(),
+            From::Altium => "You can still export to Altium as new files.".to_string(),
+        });
     }
 
     fn buttons(&self, ui: &mut Ui, can: bool, act: &mut Option<Act>) {
@@ -168,11 +174,74 @@ impl Window {
     }
 }
 
-const POINTS: [(&str, &str); 3] = [
-    ("Files made for git", "One line for each object, so two people can work on one design and merge."),
-    ("Everything CopperCraft can store is kept", "That includes signal harnesses and panels."),
-    ("A library for this project", "Its parts stay with the design."),
-];
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn joined(words: &[String]) -> String {
+    let Some((last, rest)) = words.split_last() else { return String::new() };
+    if rest.is_empty() {
+        return last.clone();
+    }
+    format!("{} and {last}", rest.join(", "))
+}
+
+fn model_paths(p: &Project) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    p.models.iter().filter(|m| !m.missing()).map(coppercraft_model::file::model_path).filter(|path| seen.insert(path.clone())).collect()
+}
+
+fn picture_paths(p: &Project) -> Vec<String> {
+    let used: BTreeSet<&str> = p.sheets.iter().flat_map(|sh| &sh.items).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
+    used.into_iter().filter(|h| p.images.contains_key(*h)).map(coppercraft_model::file::image_path).collect()
+}
+
+fn window_points(s: &Session, folder: &Path) -> Vec<(String, String)> {
+    let header = coppercraft_model::file::destination(&s.project, folder)
+        .unwrap_or_else(|_| folder.join(format!("{}.ccprj", s.project.name)));
+    let panels = s.project.boards.iter().filter(|b| !b.arrays.is_empty()).count();
+    let harnesses = !s.project.harness_types.is_empty()
+        || s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(i.kind, sch::Kind::HarnessConnector(_) | sch::Kind::SignalHarness { .. }));
+    let models = model_paths(&s.project).len();
+    let pictures = picture_paths(&s.project).len();
+    let mut kept = vec![];
+    if panels > 0 {
+        kept.push(count(panels, "panel", "panels"));
+    }
+    if harnesses {
+        kept.push("signal harnesses".into());
+    }
+    if models > 0 {
+        kept.push(count(models, "3D model", "3D models"));
+    }
+    if pictures > 0 {
+        kept.push(count(pictures, "picture", "pictures"));
+    }
+    if !s.project.logo.is_empty() {
+        kept.push("the company logo".into());
+    }
+    let detail = if kept.is_empty() { "Its sheets, boards and parts stay together.".into() } else { format!("That includes {}.", joined(&kept)) };
+    let mut points = vec![
+        ("Files made for git".into(), "One line for each object, so two people can work on one design and merge.".into()),
+        ("Everything CopperCraft can store is kept".into(), detail),
+    ];
+    let lib = header.with_extension(coppercraft_parts::cclib::EXT);
+    if let Ok(Some(lib)) = s.project_lib(&lib) {
+        let (parts, footprints) = (lib.contents.parts.len(), lib.contents.footprints.len());
+        let mut has = vec![];
+        if parts > 0 {
+            has.push(count(parts, "part", "parts"));
+        }
+        if footprints > 0 {
+            has.push(count(footprints, "footprint", "footprints"));
+        }
+        if !has.is_empty() {
+            let verb = if parts + footprints == 1 { "stays" } else { "stay" };
+            points.push(("A library for this project".into(), format!("Its {} {verb} with the design.", joined(&has))));
+        }
+    }
+    points
+}
 
 fn card(ui: &mut Ui, title: &str, note: &str, rows: &[Entry]) {
     let t = Tokens::get();
@@ -302,6 +371,11 @@ fn new_rows(s: &Session, folder: &Path) -> Vec<Entry> {
     let mut rows = vec![Entry { name: names.project.clone(), note: String::new() }];
     rows.extend(names.sheets.iter().map(|n| Entry { name: n.clone(), note: String::new() }));
     rows.extend(names.boards.iter().map(|n| Entry { name: n.clone(), note: String::new() }));
+    rows.extend(model_paths(&s.project).into_iter().map(|name| Entry { name, note: "3D model".into() }));
+    if !s.project.logo.is_empty() {
+        rows.push(Entry { name: coppercraft_model::file::LOGO_FILE.into(), note: "Logo".into() });
+    }
+    rows.extend(picture_paths(&s.project).into_iter().map(|name| Entry { name, note: "Picture".into() }));
     let lib = header.with_extension(coppercraft_parts::cclib::EXT);
     if let Ok(Some(lib)) = s.project_lib(&lib) {
         let n = lib.contents.parts.len();
@@ -632,13 +706,17 @@ mod tests {
             "Files made for git",
             "One line for each object, so two people can work on one design and merge.",
             "Everything CopperCraft can store is kept",
-            "That includes signal harnesses and panels.",
+            "Its sheets, boards and parts stay together.",
             "A library for this project",
-            "Its parts stay with the design.",
+            "Its 1 part stays with the design.",
             "You can still export to KiCad.",
         ] {
             assert!(texts.iter().any(|t| t.0 == want), "missing {want:?} in {texts:?}");
         }
+        assert!(
+            !texts.iter().any(|t| ["signal harnesses", "panels", "3D model", "pictures", "the company logo"].iter().any(|w| t.0.contains(w))),
+            "no features the design lacks are claimed: {texts:?}"
+        );
         assert!(
             texts.iter().any(|t| t.0 == expected_text || t.0.ends_with(tail.as_str()) || t.0.ends_with(expected_name.as_str())),
             "the destination folder is shown: {texts:?}"
@@ -652,6 +730,63 @@ mod tests {
         assert_eq!(got, Some(Act::Convert));
         assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pro")).unwrap(), "x", "the source is unchanged");
         assert!(!expected.exists(), "opening the window creates no folder beside the source");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_window_lists_real_project_assets_and_their_preview_files() {
+        let dir = temp("assets");
+        std::fs::write(dir.join("Demo.kicad_pro"), "x").unwrap();
+        let mut s = small("Demo");
+        let picture = s.project.add_image(b"picture".to_vec());
+        s.project.sheets[0].items.push(
+            sch::Item {
+                id: coppercraft_model::Id(900),
+                origin: None,
+                style: Default::default(),
+                kind: sch::Kind::Image(sch::Image { a: coppercraft_model::geom::Point::ZERO, b: coppercraft_model::geom::Point::ZERO, hash: picture.clone(), keep_aspect: false, border: false }),
+            }
+            .into(),
+        );
+        s.project.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into()] });
+        s.project.boards[0].arrays.push(coppercraft_model::pcb::EmbeddedBoard {
+            id: coppercraft_model::Id(901),
+            child: "Board.ccpcb".into(),
+            at: coppercraft_model::geom::Point::ZERO,
+            rows: 1,
+            cols: 2,
+            spacing: coppercraft_model::geom::Point::ZERO,
+            rotation: 0.0,
+            mirror: false,
+        });
+        let model = coppercraft_model::Model::new(coppercraft_model::Id(902), "Box.step".into(), b"ISO-10303-21; box".to_vec());
+        let model_file = format!("models/{}.step", model.sha256());
+        s.project.models.push(model);
+        s.project.logo = b"logo".to_vec().into();
+        let picture_file = format!("images/{picture}.png");
+
+        let w = Window::open(&s, From::KiCad, &dir, default_folder(&dir));
+        let detail = w.points.iter().find(|p| p.0.as_str() == "Everything CopperCraft can store is kept").map(|p| p.1.as_str()).expect("the kept-files point");
+        for want in ["1 panel", "signal harnesses", "1 3D model", "1 picture", "the company logo"] {
+            assert!(detail.contains(want), "{want} in {detail:?}");
+        }
+        let note = |name: &str| w.right.iter().find(|e| e.name.as_str() == name).map(|e| e.note.clone());
+        assert_eq!(note(&model_file).as_deref(), Some("3D model"), "the preview lists the Save As model path: {:?}", w.right.iter().map(|e| &e.name).collect::<Vec<_>>());
+        assert_eq!(note(coppercraft_model::file::LOGO_FILE).as_deref(), Some("Logo"));
+        assert_eq!(note(&picture_file).as_deref(), Some("Picture"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_altium_window_offers_new_files_without_promising_to_overwrite_originals() {
+        let dir = temp("altium-export");
+        std::fs::write(dir.join("Demo.PrjPcb"), "x").unwrap();
+        let s = small("Demo");
+        let w = Window::open(&s, From::Altium, &dir, default_folder(&dir));
+        let ctx = egui::Context::default();
+        let texts = warm(&ctx, &w);
+        assert!(texts.iter().any(|t| t.0 == "You can still export to Altium as new files."), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.0 == "You can still export to Altium."), "{texts:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -713,6 +848,7 @@ mod tests {
         let preview: BTreeSet<String> = win.right.iter().map(|e| e.name.clone()).collect();
         assert!(preview.contains("Thing.cckicad"), "the preview lists the KiCad files Save As keeps: {preview:?}");
         assert!(!preview.iter().any(|n| n.ends_with(".cclib")), "no library is promised when the design has no parts: {preview:?}");
+        assert!(!win.points.iter().any(|p| p.0.as_str() == "A library for this project"), "the points promise no library when the design has no parts: {:?}", win.points);
         let new = win.folder.clone();
         shell.convert_act(Act::Convert);
         finish(&ctx, &mut shell);
