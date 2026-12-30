@@ -440,6 +440,58 @@ fn a_stale_inter_suggestion_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn pair_tuning_example_reports_then_applies_intra_and_inter_suggestions() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/pair-tuning/design.json")).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&script).unwrap();
+
+    let intra = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra", "pair": "A"})).unwrap();
+    assert_eq!(intra["board"], json!(0));
+    assert_eq!(intra["mode"], json!("intra"));
+    let skew = intra["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reason"].is_null() && !x["track"].is_null())
+        .cloned()
+        .expect("an actionable intra-pair suggestion for A");
+    assert_eq!(skew["kind"], json!("intra"));
+    assert_eq!(skew["pair"], json!("A"));
+    assert_eq!(skew["net"], json!("A_P"));
+    assert_eq!(skew["partner"], json!("A_N"));
+    assert!(skew["target"].as_i64().unwrap() > skew["current"].as_i64().unwrap());
+    assert!(skew["amount"].as_i64().unwrap() > 0);
+    let intra_applied = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "intra", "pair": "A", "all": true})).unwrap();
+    assert_eq!(intra_applied["mode"], json!("intra"));
+    assert_eq!(intra_applied["all"], json!(true));
+    assert!(!intra_applied["patterns"].as_array().unwrap().is_empty(), "{intra_applied}");
+
+    let inter = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
+    assert_eq!(inter["board"], json!(0));
+    assert_eq!(inter["mode"], json!("inter"));
+    let pair = inter["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["kind"] == "pair" && x["pair"] == "A")
+        .cloned()
+        .expect("a pair A suggestion for the Bus group");
+    assert_eq!(pair["rule"], json!("Bus"));
+    assert_eq!(pair["net"], json!("A_P"));
+    assert_eq!(pair["partner"], json!("A_N"));
+    assert!(pair["reason"].is_null(), "{pair}");
+    assert!(pair["target"].as_i64().unwrap() > pair["current"].as_i64().unwrap());
+    assert!(pair["track"].is_number() && pair["range"].as_array().map(|r| r.len()) == Some(2), "{pair}");
+    let inter_applied = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "suggestion": pair})).unwrap();
+    assert_eq!(inter_applied["mode"], json!("inter"));
+    assert_eq!(inter_applied["kind"], json!("pair"));
+    assert_eq!(inter_applied["pair"], json!("A"));
+    assert!(!inter_applied["patterns"].as_array().unwrap().is_empty(), "{inter_applied}");
+    let done = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
+    assert!(done["suggestions"].as_array().unwrap().is_empty(), "{done}");
+}
+
+#[test]
 fn a_new_inter_drc_fault_rolls_back_the_whole_apply() {
     let (mut s, suggestion) = inter_pair_with_target();
     let before_len = {

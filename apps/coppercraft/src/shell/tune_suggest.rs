@@ -905,7 +905,7 @@ mod tests {
     use coppercraft_model::rules::RuleValues;
     use coppercraft_model::rules::values::MatchedLengths;
     use egui::{Event, Key as UiKey, Modifiers};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn matched(name: &str, priority: i64, scope: &str, tolerance: &str, within_pair: bool) -> Rule {
         let values = MatchedLengths { within_pair: Some(within_pair), ..Default::default() };
@@ -1213,6 +1213,45 @@ mod tests {
         assert_eq!(s.session.selection, selection, "selection unchanged");
         assert_eq!(s.session.dirty, dirty, "dirty state unchanged");
         assert_eq!(s.selected_tuning_suggestion().as_ref(), Some(&selected), "the preview selection survives the refusal");
+    }
+
+    #[test]
+    fn pair_tuning_example_controls_opt_in_tab_enter_and_one_undo() {
+        let ctx = egui::Context::default();
+        let mut s = shell(&ctx);
+        let script: Value = serde_json::from_str(include_str!("../../../../examples/pair-tuning/design.json")).unwrap();
+        let mut fresh = coppercraft_engine::session();
+        fresh.run_script(&script).unwrap();
+        s.replace_project_session(fresh);
+        s.rebuild_docs();
+        s.home.active = false;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the example board tab");
+        assert!(s.tune_tool("pcb.route.interactive_skew_tuning"));
+        assert!(s.selected_tuning_suggestion().is_none(), "the preview is opt-in");
+        s.tune_suggest_opt_in(true);
+        let first = s.selected_tuning_suggestion().expect("an actionable pair suggestion on the example");
+        assert!(first.viable(), "{first:?}");
+        assert_eq!(first.kind, SuggestionKind::Intra);
+        assert_eq!(first.pair.as_deref(), Some("A"));
+        let before = s.session.project.clone();
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+
+        press(&ctx, &mut s, UiKey::Tab);
+        assert!(s.selected_tuning_suggestion().is_some_and(|x| x.viable()), "Tab keeps a viable pair suggestion selected");
+        assert!(s.messages.last().is_some_and(|m| m.contains("Suggestion ")), "{:?}", s.messages.last());
+        assert!(!s.opts.paused, "Tab cycles suggestions instead of pausing the tuning tool");
+        assert_eq!(s.session.project, before);
+        assert_eq!(s.session.edits, edits);
+
+        press(&ctx, &mut s, UiKey::Enter);
+
+        assert_eq!(s.session.edits, edits + 1, "Enter applies through Session::run: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), undo + 1, "Enter applying is one undo step: {:?}", s.messages.last());
+        assert!(!s.session.project.boards[0].tunings.is_empty(), "Enter made an editable pair pattern: {:?}", s.messages.last());
+        assert!(s.messages.last().is_some_and(|m| m.contains("applied the suggestion") && m.contains("pair A")), "{:?}", s.messages.last());
+        assert!(s.selected_tuning_suggestion().is_none(), "applying invalidates the selected suggestion");
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo restores the example board");
     }
 
     #[test]
