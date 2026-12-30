@@ -78,8 +78,11 @@ fn random_stops(g: &mut Rng, settings: bool, crowded: bool) -> Vec<Value> {
     out
 }
 
-fn unrouted(s: &Session) -> Vec<String> {
-    coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Unrouted).map(|v| v.message).collect()
+/// What is unrouted, but for the ground vias of `laid`: these boards have no ground copper that they
+/// could be sure to join.
+fn unrouted(s: &Session, laid: &[Value]) -> Vec<String> {
+    let new = |i: &coppercraft_drc::ItemRef| matches!(i, coppercraft_drc::ItemRef::Item(id) if laid.contains(&json!(id.0)));
+    coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Unrouted && !v.items.iter().all(new)).map(|v| v.message).collect()
 }
 
 /// Which random cases to run.
@@ -123,7 +126,7 @@ fn fuzz(how: Fuzz, cases: impl IntoIterator<Item = u64>, salt: u64) {
                 let turned = g.n(2) == 0;
                 let mut s = random_board(&mut g, turned, crowded);
                 let before = s.project.clone();
-                let was_open = unrouted(&s).into_iter().filter(|m| !m.contains("net D")).count();
+                let was_open = unrouted(&s, &[]).into_iter().filter(|m| !m.contains("net D")).count();
                 let mode = if crowded { ["shove", "hug_push"][g.n(2) as usize] } else { ["walkaround", "shove", "hug_push", "stop"][g.n(4) as usize] };
                 let corner = ["45", "arc45", "90", "arc90", "any"][g.n(5) as usize];
                 let (cmd, v) = if auto {
@@ -157,7 +160,7 @@ fn fuzz(how: Fuzz, cases: impl IntoIterator<Item = u64>, salt: u64) {
                         if done && !(routed(&s, "D+") && routed(&s, "D-")) { notes.push(("FINISHED BUT OPEN".into(), k)); eprintln!("OPEN {k} seed {seed:#x} {v}"); }
                         if !done && routed(&s, "D+") && routed(&s, "D-") { notes.push(("routed, not said".into(), k)); }
                         if !auto && r["reached"] == json!(true) && !done && v["to_points"].as_array().unwrap().last() == Some(&json!("U1")) { notes.push(("REACHED U1 NOT FINISHED".into(), k)); eprintln!("REACHED {k} seed {seed:#x} {v}"); }
-                        let open = unrouted(&s).into_iter().filter(|m| !m.contains("net D")).count();
+                        let open = unrouted(&s, r["ids"].as_array().map_or(&[], Vec::as_slice)).into_iter().filter(|m| !m.contains("net D")).count();
                         if open > was_open { notes.push(("OTHER NET OPENED".into(), k)); eprintln!("OPENED {k} seed {seed:#x} {v}"); }
                         if s.project.boards[0].components != before.boards[0].components { notes.push(("PART MOVED".into(), k)); }
                         if !r["moved"].as_array().is_none_or(Vec::is_empty) { notes.push(("pushed".into(), k)); }

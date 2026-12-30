@@ -206,7 +206,8 @@ pub fn tune_run(board: &mut Board, net: NetId, opts: &TuneOptions, form: &Patter
     if froms.is_empty() || tos.is_empty() {
         return Ok(None);
     }
-    if froms.iter().all(|&i| i == clicked) && tos.iter().all(|&i| i == clicked) {
+    // Both on the clicked track, an end of it included, is that track alone.
+    if froms.contains(&clicked) && tos.contains(&clicked) {
         return Ok(None);
     }
     let pick = |ids: &[usize], which: &str, p: Point| -> Result<usize, String> {
@@ -219,9 +220,6 @@ pub fn tune_run(board: &mut Board, net: NetId, opts: &TuneOptions, form: &Patter
         }
     };
     let start = pick(&froms, "from", al.from)?;
-    if start == clicked && tos.contains(&clicked) {
-        return Ok(None);
-    }
     let end = pick(&tos, "to", al.to)?;
     if start == end {
         return Ok(None);

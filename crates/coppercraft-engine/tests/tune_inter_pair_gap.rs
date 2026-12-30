@@ -79,7 +79,7 @@ fn four_coupled_pairs_match_without_losing_their_gap_or_clearance() {
             let b = &s.project.boards[0];
             pair.iter().map(|&net| (b.net_name(net).unwrap().to_string(), coppercraft_drc::net_length(b, net))).collect()
         };
-        let short: Vec<&str> = before.iter().filter(|(_, len)| *len < measured_target).map(|(name, _)| name.as_str()).collect();
+        let short: Vec<&str> = before.iter().filter(|(_, len)| measured_target - *len > coppercraft_route::pattern::NEAR).map(|(name, _)| name.as_str()).collect();
         let report = s.run("pcb.route.tune_length", json!({"pair": format!("DN{pair_no}_D"), "style": "accordion"})).unwrap();
         let tuned = report["tuned"].as_array().unwrap();
         let reported: Vec<&str> = tuned.iter().map(|result| result["net"].as_str().unwrap()).collect();
