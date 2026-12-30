@@ -26,6 +26,7 @@ mod body_clearance;
 mod bom_rows;
 mod channels;
 mod choose_footprint;
+mod cm5_placement;
 mod component_classes;
 mod contribute;
 mod convert_parity;
