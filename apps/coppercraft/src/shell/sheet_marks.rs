@@ -387,7 +387,7 @@ impl Shell {
             return;
         };
         match f.waive.filter(|_| waive) {
-            Some((sheet, at)) => self.place_no_erc(sheet, at, Some(f.kind)),
+            Some((sheet, at)) => self.place_no_erc(sheet, at, Some(f.kind.as_str())),
             None => self.project_options_open(Some(Show { kind: f.kind, types: f.types })),
         }
     }
