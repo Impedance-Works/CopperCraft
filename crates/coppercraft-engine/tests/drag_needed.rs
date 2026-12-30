@@ -2,6 +2,7 @@
 //! examples/usb-hub: nothing far off, nothing left over from the way there. And what is dragged
 //! together does not end up too close to itself.
 
+use crate::spread::spread;
 use coppercraft_drc::ItemRef;
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{Coord, Point, pt};
@@ -175,8 +176,7 @@ fn a_drag_out_and_back_restores_everything() {
 /// Any via or track of the board dragged any way: whatever is pushed was in the way.
 #[test]
 fn whatever_a_drag_pushes_was_in_the_way() {
-    let mut s = hub();
-    let items: Vec<Id> = s.project.boards[0].items.iter().filter(|i| i.net.is_some() && matches!(i.kind, Kind::Track { .. } | Kind::Via(_))).map(|i| i.id).collect();
+    let items: Vec<Id> = hub().project.boards[0].items.iter().filter(|i| i.net.is_some() && matches!(i.kind, Kind::Track { .. } | Kind::Via(_))).map(|i| i.id).collect();
     let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
     let mut random = |n: u64| {
         seed ^= seed << 13;
@@ -184,17 +184,24 @@ fn whatever_a_drag_pushes_was_in_the_way() {
         seed ^= seed << 17;
         seed % n
     };
+    let drags: Vec<(Id, Point)> = (0..1500)
+        .map(|_| {
+            let id = items[random(items.len() as u64) as usize];
+            let mut by = || random(61) as i64 * 50_000 - 1_500_000;
+            (id, pt(by(), by()))
+        })
+        .collect();
+    // A preview changes nothing, so each batch may have a board of its own.
+    let answers = spread(drags.chunks(25), |batch| {
+        let mut s = hub();
+        batch.iter().filter_map(|&(id, d)| needless(&mut s, id, d).ok().map(|(n, extra)| (id, d, n, extra))).collect::<Vec<_>>()
+    });
     let (mut done, mut pushed, mut bad) = (0, 0, vec![]);
-    for _ in 0..1500 {
-        let id = items[random(items.len() as u64) as usize];
-        let mut by = || random(61) as i64 * 50_000 - 1_500_000;
-        let d = pt(by(), by());
-        if let Ok((n, extra)) = needless(&mut s, id, d) {
-            done += 1;
-            pushed += usize::from(n > 0);
-            if !extra.is_empty() {
-                bad.push((id, d, extra));
-            }
+    for (id, d, n, extra) in answers.into_iter().flatten() {
+        done += 1;
+        pushed += usize::from(n > 0);
+        if !extra.is_empty() {
+            bad.push((id, d, extra));
         }
     }
     eprintln!("{done} drags, {pushed} pushed something, {} moved something needless", bad.len());

@@ -43,7 +43,8 @@ pub(super) fn split<T: serde::de::DeserializeOwned>(id: &str, v: Value) -> crate
         _ => return Err(Error::Refused(format!("{id} takes an object of params"))),
     };
     let look: Map<String, Value> = LOOK.iter().filter_map(|k| m.remove(*k).map(|x| (k.to_string(), x))).collect();
-    Ok((params(id, Value::Object(m))?, params(id, Value::Object(look))?))
+    let look = params(id, Value::Object(look))?;
+    Ok((params(id, Value::Object(m))?, look))
 }
 
 /// Apply `look` to `d`, refusing copper layers, unknown units or formats.
@@ -133,7 +134,6 @@ cmd!(PCB_PLACE_DIMENSION, "pcb.place.dimension", "Linear Dimension", "Measure fr
     example: json!({"board": 0, "a": [0, 0], "b": ["25mm", 0], "offset": "-3mm", "direction": "horizontal"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, a: P, b: P, offset: Option<Len>, direction: Option<String> }
         let (a, look): (A, Look) = split("pcb.place.dimension", v)?;
         let (p, q) = (a.a.pt(), a.b.pt());
@@ -167,7 +167,6 @@ cmd!(PCB_PLACE_ALIGNED, "pcb.place.dimension.aligned_dimension", "Aligned Dimens
     example: json!({"board": 0, "a": [0, 0], "b": ["30mm", "40mm"], "offset": "2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, a: P, b: P, offset: Option<Len> }
         let (a, look): (A, Look) = split("pcb.place.dimension.aligned_dimension", v)?;
         let mut d = Dimension::new(DimKind::Aligned, mech1(), vec![a.a.pt(), a.b.pt()]);
@@ -181,7 +180,6 @@ cmd!(PCB_PLACE_ANGULAR, "pcb.place.dimension.angular_dimension", "Angular Dimens
     example: json!({"board": 0, "center": [0, 0], "a": ["10mm", 0], "b": ["5mm", "5mm"], "radius": "8mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, center: P, a: P, b: P, radius: Option<Len> }
         let (a, look): (A, Look) = split("pcb.place.dimension.angular_dimension", v)?;
         let mut d = Dimension::new(DimKind::Angular, mech1(), vec![a.center.pt(), a.a.pt(), a.b.pt()]);
@@ -196,7 +194,6 @@ cmd!(PCB_PLACE_ANGULAR, "pcb.place.dimension.angular_dimension", "Angular Dimens
 
 /// Radial and diameter dimensions share their params.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Round {
     #[serde(default)]
     board: usize,
@@ -227,7 +224,6 @@ cmd!(PCB_PLACE_LEADER, "pcb.place.dimension.leader_dimension", "Leader Dimension
     example: json!({"board": 0, "points": [[0, 0], ["4mm", "3mm"]], "text": "NO COPPER HERE"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, points: Vec<P> }
         let (a, look): (A, Look) = split("pcb.place.dimension.leader_dimension", v)?;
         let pts: Vec<Point> = a.points.iter().map(|p| p.pt()).collect();
@@ -241,7 +237,6 @@ cmd!(PCB_PLACE_BASELINE, "pcb.place.dimension.baseline_dimension", "Baseline Dim
     example: json!({"board": 0, "base": [0, 0], "points": [["10mm", 0], ["25mm", 0], ["40mm", 0]], "offset": "-3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, base: Option<P>, points: Vec<P>, direction: Option<String>, offset: Option<Len>, step: Option<Len> }
         let (a, look): (A, Look) = split("pcb.place.dimension.baseline_dimension", v)?;
         let angle = match a.direction.as_deref().map(str::to_ascii_lowercase).as_deref() {
@@ -269,7 +264,6 @@ cmd!(PCB_PLACE_CENTER, "pcb.place.dimension.center_dimension", "Center Dimension
     example: json!({"board": 0, "center": ["10mm", "10mm"], "radius": "1.6mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, center: P, radius: Option<Len>, point: Option<P>, size: Option<Len> }
         let (a, look): (A, Look) = split("pcb.place.dimension.center_dimension", v)?;
         let c = a.center.pt();
@@ -297,7 +291,6 @@ cmd!(PCB_DIMENSION_SET, "pcb.dimension.set", "Set Dimension Properties", "Change
     example: json!({"board": 0, "id": 1, "point": [1, ["30mm", 0]], "unit": "mil", "precision": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64, points: Option<Vec<P>>, point: Option<(usize, P)>, angle: Option<f64>, offset: Option<Len>, step: Option<Len>, #[serde(default, with = "double")] label_at: Option<Option<P>> }
         let (a, look): (A, Look) = split("pcb.dimension.set", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;

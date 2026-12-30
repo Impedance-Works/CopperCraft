@@ -137,7 +137,7 @@ mod discard;
 mod moved_models;
 pub use moved_models::{MovedModels, SameFiles};
 mod options;
-pub use options::{Unknown, refuse_unknown, unknown};
+pub use options::{Unknown, fields_read, refuse_unknown, unknown};
 pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
 mod make_way;

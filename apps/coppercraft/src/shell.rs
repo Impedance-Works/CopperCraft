@@ -153,6 +153,7 @@ mod tool_bar;
 mod tools;
 mod turn;
 mod two_points;
+mod top_row;
 mod summary;
 mod outjob_doc;
 mod drc_doc;

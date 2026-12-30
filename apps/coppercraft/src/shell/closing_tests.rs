@@ -112,8 +112,16 @@ impl Rig {
     /// Click the x of a tab in the second window.
     fn own_x(&mut self, name: &str) {
         let tab = self.own_tab(name).unwrap_or_else(|| panic!("no tab {name} in the window"));
-        fake::click(pos2(tab.right() + 14.0, tab.center().y)).into_iter().for_each(|e| self.other(e));
+        fake::click(self.x_of(name, tab)).into_iter().for_each(|e| self.other(e));
         (0..3).for_each(|_| self.frame(vec![]));
+    }
+
+    /// The x of the tab called `name`, whose text is at `tab`. In the Mac's top row a changed
+    /// document has a dot between the two.
+    fn x_of(&self, name: &str, tab: Rect) -> egui::Pos2 {
+        let doc = &self.s.docs[self.doc(name)];
+        let dot = crate::shell::top_row::used(&self.ctx) && self.s.document_changed(doc.kind, doc.page);
+        pos2(tab.right() + if dot { 27.0 } else { 14.0 }, tab.center().y)
     }
 
     /// Type into the Comment of R1 in the second window's Properties.
@@ -182,7 +190,7 @@ type Way = (&'static str, fn(&mut Rig));
 const WAYS: [Way; 9] = [
     ("the x", |r| {
         let tab = r.tab("Power");
-        let at = pos2(tab.right() + 14.0, tab.center().y);
+        let at = r.x_of("Power", tab);
         fake::click(at).into_iter().for_each(|e| r.frame(e));
     }),
     ("a middle click", |r| {

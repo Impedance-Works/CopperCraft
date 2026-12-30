@@ -496,7 +496,11 @@ impl Shell {
         let count: usize = per_rule.values().sum();
         let stopped = (listed < count).then(|| format!("DRC stopped listing early: {listed}+ violation(s) ({count} found), showing {listed} of {count}. Board Options sets the limit; the report file lists all."));
         let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {} rules", per_rule.len(), checked.max(per_rule.len())) };
-        self.messages.note(Sev::Info, Kind::Drc, "", stopped.unwrap_or(text)).source = "Design Rule Check".into();
+        let mut text = stopped.unwrap_or(text);
+        if let Some(note) = v["stale_note"].as_str() {
+            text = format!("{text}. {note}");
+        }
+        self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
         for (class, n) in &per_rule {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }

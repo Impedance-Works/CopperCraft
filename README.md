@@ -43,6 +43,8 @@ Only download it from this page. The [release](../../releases/latest) has checks
 
 </details>
 
+Installed copies check for updates. We count those checks to know how many copies are in use each day, by system and version. We never store your address. To count a copy once, we keep a scrambled mark until the day ends, then delete it; our host's backups can hold it for up to 30 more days.
+
 > [!NOTE]
 > **CopperCraft is an open alpha, so expect bugs.** Work on a copy of your project, and check the fab files before you order a board.
 > To hear about new versions: **Watch > Custom > Releases**.
@@ -124,7 +126,7 @@ coppercraft-cli mcp setup
 
 On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to. For another tool, `mcp setup --print` shows the settings to copy.
 
-The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
+The agent can run every command, and gets pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
 
 You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
 

@@ -195,7 +195,6 @@ fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct A {
     sheet: Option<usize>,
     board: Option<usize>,
