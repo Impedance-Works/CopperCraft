@@ -32,6 +32,15 @@ ALONE = {
         "commands::libs::git::tests::what_git_started_is_stopped_with_it",
         "commands::libs::tests::a_library_that_takes_too_long_is_given_up_on_and_leaves_no_half_copy",
     ],
+    "crates/coppercraft-engine/tests/engine.rs": [
+        "pair_random::random_auto_pairs",
+        "pair_random::random_pairs_pushing_through_vias_of_other_sizes",
+        "pair_random::random_pairs_that_were_slow_before",
+        "pair_random::random_pairs_where_a_pushed_via_went_wrong_before",
+        "pair_random::random_pairs_with_settings_changed_on_the_way",
+        "pair_random::random_pairs_with_the_same_settings_throughout",
+        "tuning_limits::a_long_track_is_fitted_quickly",
+    ],
     "crates/coppercraft-route/src/lib.rs": ["tests::move_to_is_fast_on_a_200_track_board"],
 }
 # These take longest, so they start first.

@@ -116,7 +116,11 @@ fn seed_of(k: u64, salt: u64) -> u64 {
     0x9E37_79B9_7F4A_7C15 ^ (k + 1).wrapping_mul(salt)
 }
 
+/// One run at a time: each case has a time limit, and a run has four threads already.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn fuzz(how: Fuzz, cases: impl IntoIterator<Item = u64>, salt: u64) {
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cases: &Vec<u64> = &cases.into_iter().collect();
     let Fuzz { settings, auto, crowded } = how;
     let threads = 4;
