@@ -92,6 +92,7 @@ mod sharing;
 mod sheet_sync;
 mod silk_tidy;
 mod silkscreen_name;
+mod spread;
 mod stale_export;
 mod stale_fills;
 mod stale_order_fields;
