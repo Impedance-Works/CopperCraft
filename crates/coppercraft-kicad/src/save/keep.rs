@@ -911,6 +911,72 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn colliding_lossy_library_filenames_are_refused_or_kept_faithfully() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = temp("lossy-library");
+        let src = dir.join("project");
+        let lib = src.join("libs/nonutf8.pretty");
+        let first_name = OsString::from_vec(b"part\xff.kicad_mod".to_vec());
+        let second_name = OsString::from_vec(b"part\xfe.kicad_mod".to_vec());
+        let first_bytes = b"(footprint \"first\")\n";
+        let second_bytes = b"(footprint \"second\")\n";
+        let setup = std::fs::create_dir_all(&lib)
+            .and_then(|()| std::fs::write(lib.join(&first_name), first_bytes))
+            .and_then(|()| std::fs::write(lib.join(&second_name), second_bytes));
+        if let Err(e) = setup {
+            // APFS on macOS refuses names that are not UTF-8 text with EILSEQ; Linux filesystems accept them.
+            #[cfg(target_vendor = "apple")]
+            if e.raw_os_error() == Some(libc::EILSEQ) {
+                let _ = std::fs::remove_dir_all(&dir);
+                coppercraft_skips::skip("colliding_lossy_library_filenames_are_refused_or_kept_faithfully", "a filesystem that accepts non-UTF-8 file names");
+                return;
+            }
+            panic!("creating non-UTF-8 library fixture in {}: {e}", lib.display());
+        }
+        let table = b"(fp_lib_table\n  (version 7)\n  (lib (name \"nonutf8\")(type \"KiCad\")(uri \"${KIPRJMOD}/libs/nonutf8.pretty\")(options \"\")(descr \"\"))\n)\n";
+        let pro = b"{}\n";
+        std::fs::write(src.join("p.kicad_pro"), pro).unwrap();
+        std::fs::write(src.join("fp-lib-table"), table).unwrap();
+        let mut read = BTreeMap::new();
+        read.insert("p.kicad_pro".into(), fingerprint(pro));
+        read.insert("fp-lib-table".into(), fingerprint(table));
+        let from = src.join("p.kicad_pro");
+        let kept = dir.join("kept");
+        let out = dir.join("out");
+        match pack(&from, &read, &kept) {
+            Err(e) => {
+                assert!(e.starts_with("nothing was written"), "{e}");
+                assert!(!kept.exists());
+                std::fs::write(&kept, b"old\n").unwrap();
+                let e = pack(&from, &read, &kept).unwrap_err();
+                assert!(e.starts_with("nothing was written"), "{e}");
+                assert_eq!(std::fs::read(&kept).unwrap(), b"old\n");
+            }
+            Ok(()) => {
+                unpack(&kept, &out).unwrap();
+                let mut payloads = Vec::new();
+                let mut open = vec![out.clone()];
+                while let Some(d) = open.pop() {
+                    for entry in std::fs::read_dir(&d).unwrap() {
+                        let p = entry.unwrap().path();
+                        if p.is_dir() {
+                            open.push(p);
+                        } else {
+                            payloads.push(std::fs::read(&p).unwrap());
+                        }
+                    }
+                }
+                assert!(payloads.iter().any(|b| b.as_slice() == first_bytes), "first library file was lost: {payloads:?}");
+                assert!(payloads.iter().any(|b| b.as_slice() == second_bytes), "second library file was lost: {payloads:?}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack() {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
