@@ -1275,3 +1275,76 @@ fn covering_the_same_is_not_having_the_same_size() {
     near.outline.iter_mut().for_each(|q| q.x += 1_000);
     assert!(!cover_the_same(&[ell], &[near], 60));
 }
+
+/// [`stale_since`] as two passes of their own: the stale pours, then the stamp of each on both boards.
+fn slow_stale_since(board: &Board, was: &Board) -> Vec<Id> {
+    let mut old = stale(board);
+    let of = |b: &Board| {
+        let s = Settings::from_board(b);
+        let pours: Vec<usize> = (0..b.items.len()).filter(|i| old.contains(&b.items[*i].id)).collect();
+        let (book, cu) = (Book::of(b), flat::flatten(b, s.tolerance.max(100)));
+        stamps(&book, &pours, &s, &Layered::of(&cu, &book.copper)).into_iter().map(|(i, h)| (b.items[i].id, h)).collect::<BTreeMap<_, _>>()
+    };
+    let (now, before) = (of(board), of(was));
+    old.retain(|id| now.get(id) != before.get(id));
+    old
+}
+
+#[test]
+fn stale_since_takes_the_stamps_of_one_pass_and_names_the_same_pours() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut named, mut left_out) = (0, 0);
+    for round in 0..40 {
+        let mut b = led();
+        let layers = Copper::of(&b).0;
+        let nets = b.nets.len() as u64;
+        let spot = |next: &mut dyn FnMut(u64) -> u64| pt(mm(next(25) as f64), mm(next(15) as f64));
+        for _ in 0..2 + next(5) {
+            let a = spot(&mut next);
+            let c = pt(a.x + mm(2.0 + next(10) as f64), a.y + mm(2.0 + next(8) as f64));
+            let net = Some(NetId(next(nets) as u32));
+            add_pour(&mut b, layers[next(layers.len() as u64) as usize], net, a, c);
+        }
+        repour_all(&mut b).unwrap();
+        // Out of date before the change, for its own reasons: named only if the change reaches it too.
+        let change = |b: &mut Board, next: &mut dyn FnMut(u64) -> u64| {
+            let (a, net) = (spot(next), Some(NetId(next(nets) as u32)));
+            let layer = layers[next(layers.len() as u64) as usize];
+            match next(4) {
+                0 => track(b, layer, net, a, spot(next), mm(0.25)),
+                1 => {
+                    let id = next_id(b);
+                    let kind = Kind::Via(coppercraft_model::pcb::Via { at: a, diameter: mm(0.6), hole: mm(0.3), from: layers[0], to: *layers.last().unwrap(), mask: Default::default() });
+                    b.items.push(Item { id, origin: None, net, kind }.into());
+                }
+                k => {
+                    let tracks: Vec<usize> = (0..b.items.len()).filter(|i| matches!(b.items[*i].kind, Kind::Track { .. })).collect();
+                    let Some(&i) = tracks.get(next(tracks.len().max(1) as u64) as usize) else { return };
+                    if k == 2 {
+                        b.items.remove(i);
+                    } else {
+                        let mut moved = (*b.items[i]).clone();
+                        moved.net = net;
+                        b.items[i] = moved.into();
+                    }
+                }
+            }
+        };
+        change(&mut b, &mut next);
+        let was = b.clone();
+        for _ in 0..1 + next(3) {
+            change(&mut b, &mut next);
+        }
+        let got = stale_since(&b, &was);
+        assert_eq!(got, slow_stale_since(&b, &was), "round {round}");
+        named += got.len();
+        left_out += stale(&b).len() - got.len();
+    }
+    assert!(named > 10 && left_out > 3, "both kinds turn up: {named} named, {left_out} left out");
+}

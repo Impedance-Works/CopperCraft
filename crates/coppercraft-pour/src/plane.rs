@@ -328,11 +328,12 @@ pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
     if !far.is_empty() && only_pours_differ(board, was) {
         let s = Settings::from_board(was);
         let (cu, book) = (flat::flatten(was, s.tolerance.max(100)), Book::of(was));
+        let by_layer = Layered::of(&cu, &book.copper);
         // Its order number and hash may have moved on; all else is as it was.
         let same = |p: &Pour, q: &Pour| *q == Pour { order: q.order, poured: q.poured, ..p.clone() };
         far.retain(|id| {
             let Some((i, p)) = was.items.iter().enumerate().find_map(|(i, it)| if let Kind::Pour(p) = &it.kind && it.id == *id { Some((i, p)) } else { None }) else { return false };
-            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && stamp(&book, i, &p.fill, &s, &cu) == Some(p.poured)
+            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && stamp_in(&book, i, &p.fill, &s, &by_layer) == Some(p.poured)
         });
     } else {
         far.clear();
