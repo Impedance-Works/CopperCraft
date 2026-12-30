@@ -45,6 +45,66 @@ fn edit(from: &Path, change: impl Fn(String) -> String) {
     std::fs::write(from, change(std::fs::read_to_string(from).unwrap())).unwrap();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SaveFailure {
+    FormatBoard,
+    FormatSheet,
+    Nets,
+    Stale,
+    UnsafeFolder,
+    MissingAsset,
+    Other,
+}
+
+impl SaveFailure {
+    fn label(self) -> &'static str {
+        match self {
+            Self::FormatBoard => "format board",
+            Self::FormatSheet => "format sheet",
+            Self::Nets => "nets",
+            Self::Stale => "stale",
+            Self::UnsafeFolder => "unsafe folder",
+            Self::MissingAsset => "missing asset",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The kind of a refused save, without the names or wording of the project it came from.
+fn save_error(e: &str) -> SaveFailure {
+    let format = e.contains("is a KiCad ") && e.contains(" file, and only KiCad 10 files can be saved back")
+        || e.contains("was saved by a newer KiCad (format ");
+    if format {
+        return if e.contains(".kicad_pcb") {
+            SaveFailure::FormatBoard
+        } else if e.contains(".kicad_sch") {
+            SaveFailure::FormatSheet
+        } else {
+            SaveFailure::Other
+        };
+    }
+    if e.contains("the nets in the KiCad files") {
+        return SaveFailure::Nets;
+    }
+    if e.contains("is not used or not there any more") || e.contains("No such file or directory") || e.contains("not there;") || e.contains("has neither a board") {
+        return SaveFailure::MissingAsset;
+    }
+    if e.contains("not as it was when it was imported") || e.contains("changed since it was imported") || e.contains("changed on disk") {
+        return SaveFailure::Stale;
+    }
+    if e.contains("the folder of the original KiCad project")
+        || e.contains("has files in it")
+        || e.contains("is not a folder that can be made")
+        || e.contains("outside the project's folder")
+        || e.contains("leads out of the project's folder")
+        || e.contains("holds the remains of many saves")
+        || e.contains("is a link to a file elsewhere")
+    {
+        return SaveFailure::UnsafeFolder;
+    }
+    SaveFailure::Other
+}
+
 #[test]
 fn a_project_keeps_its_bytes() {
     let dir = temp_dir("same");
@@ -241,13 +301,14 @@ fn the_corpus_keeps_its_bytes() {
         return eprintln!("skipped: COPPERCRAFT_KICAD_CORPUS is not set");
     }
     let (mut run, mut old, mut empty, mut bad, mut copied) = (0, 0, 0, vec![], 0);
+    let mut save_failed: BTreeMap<SaveFailure, usize> = BTreeMap::new();
     for b in &boards {
         let p = match import_project(b) {
             Ok(i) => i,
             Err(e) if e.contains("KiCad 7 or older") => { old += 1; continue }
             // A file of a few bytes for a board that is not drawn yet.
             Err(e) if e.contains("has no copper layers") => { empty += 1; continue }
-            Err(e) => { run += 1; bad.push(format!("not read: {e}")); continue }
+            Err(_) => { run += 1; bad.push("not read".to_string()); continue }
         };
         run += 1;
         let dir = temp_dir("corpus");
@@ -262,10 +323,43 @@ fn the_corpus_keeps_its_bytes() {
                     bad.push(format!("changed {}, unwritten {}, whole {whole}", s.changed.len(), s.unwritten.len()));
                 }
             }
-            Err(e) => bad.push(e.split(':').next().unwrap().to_string()),
+            Err(e) => {
+                let kind = save_error(&e);
+                *save_failed.entry(kind).or_default() += 1;
+                bad.push(format!("save {}", kind.label()));
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
-    eprintln!("{run} projects run, {} failed, {old} skipped as older than KiCad 8, {empty} as a board with nothing in it; {copied} files compared", bad.len());
+    let counts: Vec<String> = [SaveFailure::FormatBoard, SaveFailure::FormatSheet, SaveFailure::Nets, SaveFailure::Stale, SaveFailure::UnsafeFolder, SaveFailure::MissingAsset, SaveFailure::Other]
+        .into_iter().map(|k| format!("{} {}", k.label(), save_failed.get(&k).copied().unwrap_or(0))).collect();
+    eprintln!("{run} projects run, {} failed, {old} skipped as older than KiCad 8, {empty} as a board with nothing in it; {copied} files compared; save errors: {}", bad.len(), counts.join(", "));
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn save_errors_tell_the_board_and_sheet_formats_apart() {
+    let dir = temp_dir("format-board");
+    let from = small::project(&dir);
+    edit(&from.with_extension("kicad_pcb"), |t| t.replace("20260206", "20241229"));
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
+    p.boards[0].components[0].placement.at = pt(1, 1);
+    let e = save_into(&p, &from, &i.read, &dir.join("out")).unwrap_err();
+    assert_eq!(save_error(&e), SaveFailure::FormatBoard, "{e}");
+    assert!(!dir.join("out").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let dir = temp_dir("format-sheet");
+    let from = small::project(&dir);
+    edit(&from.with_file_name("sub/below.kicad_sch"), |t| t.replace("20260306", "20250114"));
+    let i = import_project(&from).unwrap();
+    let mut p = i.project;
+    let below = p.sheets.iter_mut().find(|s| s.file.ends_with("below.kicad_sch")).unwrap();
+    let text = below.items.iter_mut().find_map(|i| if let coppercraft_model::sch::Kind::Text(t) = &mut i.kind { Some(t) } else { None }).unwrap();
+    text.text += " changed";
+    let e = save_into(&p, &from, &i.read, &dir.join("out")).unwrap_err();
+    assert_eq!(save_error(&e), SaveFailure::FormatSheet, "{e}");
+    assert!(!dir.join("out").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
