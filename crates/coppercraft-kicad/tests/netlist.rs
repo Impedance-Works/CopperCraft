@@ -410,6 +410,9 @@ fn things_a_little_off_each_other_are_written_on_one_point() {
         wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
     }
     assert!(wrong.is_empty(), "{wrong}");
+    if cli.is_none() {
+        coppercraft_skips::skip("things_a_little_off_each_other_are_written_on_one_point", "kicad-cli");
+    }
 }
 
 /// A sheet symbol at (150, y + 10) whose entries are on its left, 10 mm apart from y down.
@@ -847,6 +850,9 @@ fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+    if cli.is_none() {
+        coppercraft_skips::skip("nets_kicad_joins_or_leaves_apart_are_warned_about", "kicad-cli");
+    }
 }
 
 /// The groups of two or more joined pins of a project.
@@ -1039,6 +1045,9 @@ fn a_label_that_joins_or_names_a_net_still_does_in_kicad() {
         wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
     }
     assert!(wrong.is_empty(), "{wrong}");
+    if cli.is_none() {
+        coppercraft_skips::skip("a_label_that_joins_or_names_a_net_still_does_in_kicad", "kicad-cli");
+    }
 }
 
 /// Two top sheets, so KiCad's root is one we add, with a port and a label on one net of each and a
@@ -1087,6 +1096,9 @@ fn a_design_read_from_kicad_goes_out_with_the_names_it_came_with() {
         wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
     }
     assert!(wrong.is_empty(), "{wrong}");
+    if cli.is_none() {
+        coppercraft_skips::skip("a_design_read_from_kicad_goes_out_with_the_names_it_came_with", "kicad-cli");
+    }
 }
 
 /// KiCad names the net of a pin on nothing, and its parity check wants that name on the pad.
@@ -1121,14 +1133,18 @@ fn pads_on_no_net_get_the_names_kicad_gives_them() {
     for net in ["unconnected-(R1-Pad1)", "unconnected-(R3-Pad1)", "unconnected-(R3-IO{slash}3-Pad2)"] {
         assert!(text.contains(net), "no {net}");
     }
-    if let Some(cli) = kicad_cli() {
+    let cli = kicad_cli();
+    if let Some(cli) = &cli {
         let report = dir.join("drc.json");
-        run(&cli, &["pcb", "drc", "--schematic-parity", "--format", "json", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+        run(cli, &["pcb", "drc", "--schematic-parity", "--format", "json", "-o", report.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
         let report: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
         let conflicts: Vec<_> = report["schematic_parity"].as_array().unwrap().iter().filter(|v| v["type"] == "net_conflict").collect();
         assert!(conflicts.is_empty(), "{conflicts:#?}");
     }
     std::fs::remove_dir_all(&dir).ok();
+    if cli.is_none() {
+        coppercraft_skips::skip("pads_on_no_net_get_the_names_kicad_gives_them", "kicad-cli");
+    }
 }
 
 // ---- review of #55: the nets of the written board beside KiCad's netlist ----
@@ -1243,6 +1259,7 @@ fn under_labels(port: &str, above: [&str; 2], deep: bool) -> Project {
 /// no name where a power port has KiCad's name for it, as experiments with kicad-cli found them.
 #[test]
 fn nets_named_twice_have_kicads_name() {
+    let cli = kicad_cli();
     let mut power = Draw::new(1, "A");
     power.pair("R1", "R2", 100.0).pair("R3", "R4", 60.0).power(120.0, 60.0, "Net-(R1-Pad2)");
     let mut designs = vec![("power".to_string(), project(vec![power]), "Net-(R1-Pad2)_1", "R1")];
@@ -1266,10 +1283,10 @@ fn nets_named_twice_have_kicads_name() {
         if !files.warnings.is_empty() {
             wrong += &format!("{tag}: {:?}\n", files.warnings);
         }
-        wrong += &kicad_cli().and_then(|c| differences(&c, p, tag)).unwrap_or_default();
+        wrong += &cli.as_deref().and_then(|c| differences(c, p, tag)).unwrap_or_default();
     }
     assert!(wrong.is_empty(), "{wrong}");
-    if kicad_cli().is_none() {
+    if cli.is_none() {
         coppercraft_skips::skip("nets_named_twice_have_kicads_name", "kicad-cli");
     }
 }

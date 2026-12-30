@@ -177,9 +177,22 @@ pub fn plain_names(design: &Design, entangled: &HashMap<String, bool>) -> HashSe
     }).collect()
 }
 
-/// A name as KiCad writes it in a net name: a slash inside it is `{slash}`.
+/// A name as KiCad writes it in a net name: a slash inside it is `{slash}`, and a literal brace
+/// word (`{slash}`) has its brace written `{brace}` so it stays apart from the slash.
 pub fn escaped(name: &str) -> String {
-    name.replace('/', "{slash}")
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(c) = rest.chars().next() {
+        if c == '/' {
+            out.push_str("{slash}");
+        } else if c == '{' && crate::project::nets::ESCAPED.iter().any(|(w, _)| rest[1..].strip_prefix(w).is_some_and(|r| r.starts_with('}'))) {
+            out.push_str("{brace}");
+        } else {
+            out.push(c);
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// An automatic net name as KiCad writes it: a slash inside the brackets is `{slash}`.
@@ -581,6 +594,14 @@ mod tests {
         assert_eq!(names.get("N").map(String::as_str), Some("Net-(R1-A{slash}B)"));
         assert_eq!(automatic("Net-(R1-A/B)").as_deref(), Some("Net-(R1-A{slash}B)"));
         assert_eq!(automatic("unconnected-(U1-A/B-Pad1)").as_deref(), Some("unconnected-(U1-A{slash}B-Pad1)"));
+    }
+
+    #[test]
+    fn a_literal_escape_word_stays_apart_from_the_sign() {
+        for name in ["A/B", "A{slash}B", "A{brace}B", "~{RST}", "${X}", "{x}"] {
+            assert_eq!(crate::project::nets::unescaped(&escaped(name)), name, "{name}");
+        }
+        assert_eq!((escaped("A/B"), escaped("A{slash}B")), ("A{slash}B".to_string(), "A{brace}slash}B".to_string()));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! A KiCad schematic as our sheets: one for each sheet file, however often KiCad uses it.
 
 use super::board::VARIANT;
-use super::nets::unescaped;
+use super::nets::{protected, restored, unescaped};
 use super::notes::Notes;
 use super::sheets::{Tree, Use, sheet_name};
 use super::symbol::{colour, shape};
@@ -846,13 +846,13 @@ fn link_board(ids: &HashMap<(usize, String), Id>, out: &mut Imported) {
 
 /// The nets KiCad has in the sheets `files` (name and text) below `root`, by KiCad's names.
 pub(crate) fn nets_of(files: &[(String, String)], root: &str) -> Result<Netlist, String> {
-    // The importer reads `{slash}` as `/`, which could then not be told from the slashes of the path.
-    const SLASH: &str = "\u{e000}";
-    let given = files.iter().map(|(name, text)| (PathBuf::from(name), text.replace("{slash}", SLASH))).collect();
+    // The importer reads KiCad's `{word}` escapes as signs, which could then not be told from the
+    // slashes and braces of the path; hold them as markers and put the words back after.
+    let given = files.iter().map(|(name, text)| (PathBuf::from(name), protected(text))).collect();
     let mut out = Imported::default();
     import(Path::new(""), "", &[(PathBuf::from(root), String::new())], given, &Value::Null, &mut out)?;
     let mut nets = netlist(&out.project);
-    nets.nets.iter_mut().for_each(|n| n.name = n.name.replace(SLASH, "{slash}"));
+    nets.nets.iter_mut().for_each(|n| n.name = restored(&n.name));
     Ok(nets)
 }
 
