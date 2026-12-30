@@ -1,15 +1,19 @@
 //! Apply an inter-pair or single-net length tuning suggestion after checking it against the board
-//! as it is now, as editable tuning patterns in one undo step.
+//! as it is now, as editable tuning patterns in one undo step, or Fix All every suggestion for one
+//! MatchedLengths group rule atomically.
 //!
 //! The helper recomputes `pcb.tuning.suggest` in inter mode for the suggestion's MatchedLengths
 //! group rule and compares the fresh actionable pair or net, track, target, range, amount and
 //! group with the one given. Missing room, a split pair, a pair over its own limit or a changed
 //! board is refused before any copper moves. The edit goes through `pcb.route.tune_length` on the
 //! exact fresh track and range; both pair lanes must grow equally, keeping skew, gap and target
-//! without adding a DRC error.
+//! without adding a DRC error. Fix All repeats the report and apply loop until the group matches,
+//! and any refusal returns an error so the enclosing `Session::run` rolls back every edit in the
+//! group.
 
 use super::Len;
 use super::nettools::board_ref;
+use super::tuning_apply::MAX_FIX_ALL_STEPS;
 use super::tuning_drc::{FaultKey, faults, kind_name, new_faults};
 use crate::{Error, Result, Session};
 use coppercraft_drc::Violation;
@@ -488,6 +492,80 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
         s.project = snapshot;
     }
     result
+}
+
+/// Whether a fresh inter suggestion can be applied now: no blocking reason, a valid net identity,
+/// track, range and target, and a pair suggestion naming its partner. Matches the app preview's
+/// viable test so Fix All and Enter pick the same suggestion.
+fn fixable(v: &Value) -> bool {
+    let kind = v.get("kind").and_then(Value::as_str);
+    if !matches!(kind, Some("pair") | Some("net")) {
+        return false;
+    }
+    if v.get("reason").and_then(Value::as_str).is_some_and(|r| !r.is_empty()) {
+        return false;
+    }
+    if v.get("net").and_then(Value::as_str).is_none_or(|s| s.is_empty()) {
+        return false;
+    }
+    if v.get("net_id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).is_none() {
+        return false;
+    }
+    if kind == Some("pair") && v.get("partner_id").and_then(Value::as_u64).is_none() {
+        return false;
+    }
+    if v.get("track").and_then(Value::as_u64).is_none() || v.get("target").and_then(Value::as_i64).is_none() {
+        return false;
+    }
+    v.get("range").and_then(Value::as_array).is_some_and(|range| {
+        range.len() == 2 && range.iter().all(|p| p.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(|c| c.as_i64().is_some())))
+    })
+}
+
+/// Fix All for one inter MatchedLengths group rule: recompute `pcb.tuning.suggest` after every
+/// edit and apply the first fresh viable suggestion with [`apply`] until none remain or a blocking
+/// reason is left. The caller's `Session::run` rolls the whole group back on any error, including
+/// edits already made in earlier iterations.
+pub(super) fn fix_all(s: &mut Session, board: usize, group: &str) -> Result<Value> {
+    let group = group.trim();
+    if group.is_empty() {
+        return Err(Error::Refused(
+            "`all: true` in mode \"inter\" fixes one MatchedLengths group rule: give `group` or `rule` (nothing was changed)".into(),
+        ));
+    }
+    let mut applied: Vec<Value> = vec![];
+    let mut patterns: Vec<u64> = vec![];
+    loop {
+        let report = s
+            .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
+            .map_err(|e| Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)")))?;
+        let list = report.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(suggestion) = list.iter().find(|v| fixable(v)).cloned() else {
+            if let Some(reason) = list.iter().find_map(|v| v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty())) {
+                return Err(Error::Refused(format!(
+                    "could not fix group {group}: {reason} (nothing was changed; resolve it or tune in smaller steps with pcb.route.tune_length, then try Fix All again)"
+                )));
+            }
+            break;
+        };
+        if applied.len() >= MAX_FIX_ALL_STEPS {
+            return Err(Error::Refused(format!(
+                "fixing group {group} took more than {MAX_FIX_ALL_STEPS} edits without matching it: nothing was changed; tune it in smaller steps with pcb.route.tune_length or raise the tolerance"
+            )));
+        }
+        let done = apply(s, board, &suggestion)?;
+        patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
+        applied.push(done);
+    }
+    Ok(json!({
+        "board": board,
+        "mode": "inter",
+        "rule": group,
+        "group": group,
+        "all": true,
+        "applied": applied,
+        "patterns": patterns,
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]

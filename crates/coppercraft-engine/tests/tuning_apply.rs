@@ -318,14 +318,18 @@ fn inter_straight(s: &mut Session, net: &str, len: Coord, y: Coord) {
     s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(5.0), y], [mm(5.0) + len, y]], "width": "0.254mm", "net": net})).unwrap();
 }
 
+fn inter_pair_at(s: &mut Session, name: &str, pos: &str, neg: &str, pos_len: Coord, neg_len: Coord, y: Coord) {
+    inter_straight(s, pos, pos_len, y);
+    inter_straight(s, neg, neg_len, y + 508_000);
+    s.run("pcb.diff_pair.set", json!({"board": 0, "name": name, "positive": pos, "negative": neg})).unwrap();
+}
+
 fn inter_pair(s: &mut Session, name: &str, pos: &str, neg: &str, pos_len: Coord, neg_len: Coord) {
     let y = match name {
         "A" => mm(5.0),
         _ => mm(14.0),
     };
-    inter_straight(s, pos, pos_len, y);
-    inter_straight(s, neg, neg_len, y + 508_000);
-    s.run("pcb.diff_pair.set", json!({"board": 0, "name": name, "positive": pos, "negative": neg})).unwrap();
+    inter_pair_at(s, name, pos, neg, pos_len, neg_len, y);
 }
 
 fn inter_rule(s: &mut Session, nets: &[&str], tolerance: &str) {
@@ -345,6 +349,15 @@ fn inter_pair_with_target() -> (Session, Value) {
         .cloned()
         .unwrap_or_else(|| panic!("no fresh pair A suggestion: {r}"));
     (s, suggestion)
+}
+
+fn inter_three_pairs() -> Session {
+    let mut s = inter_session();
+    inter_pair_at(&mut s, "A", "A_P", "A_N", mm(20.0), mm(20.0) - 150_000, mm(5.0));
+    inter_pair_at(&mut s, "B", "B_P", "B_N", mm(20.0), mm(20.0) - 150_000, mm(9.0));
+    inter_pair_at(&mut s, "C", "C_P", "C_N", mm(22.0), mm(22.0), mm(14.0));
+    inter_rule(&mut s, &["A_P", "A_N", "B_P", "B_N", "C_P", "C_N"], "0.3mm");
+    s
 }
 
 #[test]
@@ -451,4 +464,83 @@ fn a_new_inter_drc_fault_rolls_back_the_whole_apply() {
     assert_eq!(s.project, before, "rollback restores the copper and rules");
     assert_eq!(s.edits, edits, "a refused apply adds no edit");
     assert_eq!(s.undo.len(), undo, "a refused apply adds no undo step");
+}
+
+#[test]
+fn inter_group_fix_all_applies_every_suggestion_and_is_one_undo_step() {
+    let mut s = inter_three_pairs();
+    let before = s.project.clone();
+    let edits = s.edits;
+    let undo = s.undo.len();
+    let r = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true})).unwrap();
+    assert_eq!(r["mode"], json!("inter"));
+    assert_eq!(r["all"], json!(true));
+    assert_eq!(r["rule"], json!("Bus"));
+    assert_eq!(r["group"], json!("Bus"));
+    let applied = r["applied"].as_array().unwrap();
+    assert_eq!(applied.len(), 2, "{r}");
+    assert_eq!(r["patterns"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(s.edits, edits + 1, "Fix All is one command edit");
+    assert_eq!(s.undo.len(), undo + 1, "Fix All is one undo step");
+    let b = &s.project.boards[0];
+    assert_eq!(coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(), 0);
+    s.undo();
+    assert_eq!(s.project, before, "one undo restores the board");
+}
+
+#[test]
+fn inter_group_fix_all_failure_after_success_restores_state_and_redo_history() {
+    let mut s = inter_three_pairs();
+    let b_p = s.project.boards[0].net("B_P").unwrap();
+    let limit = coppercraft_drc::net_length(&s.project.boards[0], b_p) + mm(1.0);
+    s.run(
+        "rules.set",
+        json!({
+            "board": 0,
+            "name": "B_P max",
+            "kind": "Length",
+            "scope1": "InNet('B_P')",
+            "values": {"MAXLIMIT": format!("{:.6}mm", limit as f64 / 1e6)}
+        }),
+    )
+    .unwrap();
+    s.run(
+        "rules.set",
+        json!({
+            "board": 0,
+            "name": "Dummy",
+            "kind": "Length",
+            "scope1": "InNet('C_P')",
+            "values": {"MAXLIMIT": "50mm"}
+        }),
+    )
+    .unwrap();
+    s.undo();
+    let first_id = s.project.boards[0].items.first().map(|i| i.id.0).unwrap();
+    s.selection = vec![coppercraft_engine::Sel::Board { board: 0, id: first_id }];
+    let before = s.project.clone();
+    let edits = s.edits;
+    let undo: Vec<String> = s.undo.iter().map(|(name, ..)| name.clone()).collect();
+    let redo: Vec<_> = s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+    let selection = s.selection.clone();
+    let dirty = s.dirty;
+    assert!(!redo.is_empty(), "the test has redo history to lose");
+
+    let e = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true})).unwrap_err().to_string();
+    assert!(e.contains("DRC") && e.contains("nothing was changed"), "{e}");
+    assert_eq!(s.project, before, "rollback removes the earlier applied suggestion");
+    assert_eq!(s.edits, edits, "a refused Fix All adds no edit");
+    assert_eq!(s.undo.iter().map(|(name, ..)| name.clone()).collect::<Vec<_>>(), undo, "undo history unchanged");
+    assert_eq!(s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
+    assert_eq!(s.selection, selection, "selection unchanged");
+    assert_eq!(s.dirty, dirty, "dirty state unchanged");
+}
+
+#[test]
+fn inter_group_fix_all_refuses_without_a_group() {
+    let (mut s, _) = inter_pair_with_target();
+    let before = s.project.clone();
+    let e = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "all": true})).unwrap_err().to_string();
+    assert!(e.contains("group") && e.contains("rule") && e.contains("nothing was changed"), "{e}");
+    assert_eq!(s.project, before);
 }

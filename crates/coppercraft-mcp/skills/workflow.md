@@ -449,8 +449,13 @@ A project imported by an older version keeps the pin's own name: import it again
    range and amount must still match, so a stale suggestion, changed board or changed rule is refused with the fix
    and changes nothing; a split pair, a pair over its own limit or no room is refused too. It reuses
    `pcb.route.tune_length` on the fresh track and range, growing both lanes of a pair equally while keeping skew and
-   gap and reaching the target without a new DRC error; `"all"` is for intra mode only. The result names `rule`
-   (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step changes nothing.
+   gap and reaching the target without a new DRC error. In inter mode `"all": true` with `"group": "Bus"` (or
+   `"rule": "Bus"`) is Fix All for one MatchedLengths group: fresh viable suggestions are applied one by one,
+   recomputing the report after every edit, up to 64 edits (exactly 64 is allowed when the group then matches). A
+   blocking suggestion reason, a failed step or needing more edits refuses the whole Fix All with nothing changed;
+   on success it is one undo step and the result has `all`, `rule`/`group`, `applied` and `patterns`. The result
+   names `rule` (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step
+   changes nothing.
    `pcb.tuning.set {"id": 40, "amplitude": "0.8mm", "space": "0.3mm", "corners": "45"}` draws one again: also `style`,
    `target`, `match_to` or `target_from: "rules"`, `tolerance`, `single_side`, `side`, `clip`, `from`/`to` (move or resize it
    along its track, up to the track's ends or the next joint). `match_to` takes the other net's length once: give it again

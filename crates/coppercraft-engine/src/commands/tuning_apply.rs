@@ -1,5 +1,6 @@
 //! Apply an intra-pair length tuning suggestion, or every suggestion for the pair (Fix All), as
-//! normal editable length tuning patterns in one undo step.
+//! normal editable length tuning patterns in one undo step. Inter-pair and single-net suggestions
+//! and their MatchedLengths group Fix All reuse the same command and rollback.
 //!
 //! Suggestions come from `coppercraft_route::suggest_intra` on the board as it is now. An exact
 //! identity (net, track, range, amount and position) is checked against those fresh suggestions,
@@ -24,7 +25,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_TUNING_APPLY]
 }
 
-const MAX_FIX_ALL_STEPS: usize = 64;
+pub(super) const MAX_FIX_ALL_STEPS: usize = 64;
 
 /// A point from a suggestion identity: `[x, y]` or `{"x": ..., "y": ...}`.
 #[derive(Deserialize, Clone, Copy)]
@@ -223,10 +224,49 @@ impl Args {
         put(&mut m, "shorter_net_id", self.shorter_net_id.as_ref());
         Value::Object(m)
     }
+
+    fn inter_group(&self) -> Result<String> {
+        let mut names: Vec<(&str, String)> = vec![];
+        for (field, value) in [("group", self.group.as_ref()), ("rule", self.rule.as_ref())] {
+            if let Some(v) = value.filter(|v| !v.is_null()) {
+                names.push((field, group_text(v, field)?));
+            }
+        }
+        if let Some(s) = &self.suggestion {
+            for field in ["group", "rule"] {
+                if let Some(v) = s.get(field).filter(|v| !v.is_null()) {
+                    names.push((field, group_text(v, field)?));
+                }
+            }
+        }
+        let mut first: Option<String> = None;
+        for (field, name) in names {
+            match &first {
+                None => first = Some(name),
+                Some(prev) if *prev != name => {
+                    return Err(Error::Refused(format!("give `group` or `rule`, not two different group names (\"{prev}\" and \"{name}\" in `{field}`) (nothing was changed)")));
+                }
+                _ => {}
+            }
+        }
+        first.ok_or_else(|| {
+            Error::Refused(
+                "`all: true` in mode \"inter\" fixes one MatchedLengths group rule: give `group` or `rule` (nothing was changed; ask for pcb.tuning.suggest to see the rules)".into(),
+            )
+        })
+    }
 }
 
 fn mm(v: Coord) -> String {
     format!("{:.3}mm", v as f64 / 1e6)
+}
+
+fn group_text(v: &Value, field: &str) -> Result<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| Error::Refused(format!("`{field}` must be a non-empty MatchedLengths group rule name (nothing was changed)")))
 }
 
 fn pair_of(b: &Board, want: &str) -> Result<Pair> {
@@ -418,7 +458,7 @@ fn fix_all(s: &mut Session, board: usize, pair: &Pair) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Length Tuning Suggestion", "Apply a length tuning suggestion as an editable length tuning pattern, in one undo step. `mode` is \"intra\" (the default: within-pair skew) or \"inter\" (inter-pair and single-net growth for a MatchedLengths group rule). In intra mode `pair` is the differential pair (or one of its nets); give the suggestion's exact identity with `net_id`, `track`, `range`, `amount` and `position` (or all five in a `suggestion` object, or the suggestion from pcb.tuning.suggest in intra mode as it came; a partial identity is refused): it is checked against fresh suggestions from the board as it is now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the first suggestion for the pair is applied. With `all: true` (Fix All, intra mode) suggestions are applied one by one, recomputing each site and target after every edit, until the pair meets its own MatchedLengths limit; each edit must add length and reach its target without overshooting its tolerance, and unresolved rules or no room are refused. In inter mode give the full pair or single-net suggestion from pcb.tuning.suggest (as it came, or in `suggestion`); it is revalidated against fresh inter suggestions for its rule (kind, pair, nets, track, target, range and amount must still match) and refused as stale with no change when the board or rules changed, or refused with no room, a split pair or a pair over its own limit; `all` is for intra mode only. Each edit reuses pcb.route.tune_length on the exact track, from/to range, net or pair and target, keeping the bumps clear of other copper and refusing any edit that would add a new DRC error; inter pair tuning must grow both lanes equally and keep skew and gap. Nothing is changed when a step is refused, and each apply is one undo step. In intra mode `applied` lists each pattern, net, length and target; in both modes `patterns` holds the new ids, and inter mode returns the suggestion's `rule`/`group`, `kind`, `pair`, `net`, `before`, `after`, `target` and `tuned`.", edits: true,
+cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Length Tuning Suggestion", "Apply a length tuning suggestion as an editable length tuning pattern, in one undo step. `mode` is \"intra\" (the default: within-pair skew) or \"inter\" (inter-pair and single-net growth for a MatchedLengths group rule). In intra mode `pair` is the differential pair (or one of its nets); give the suggestion's exact identity with `net_id`, `track`, `range`, `amount` and `position` (or all five in a `suggestion` object, or the suggestion from pcb.tuning.suggest in intra mode as it came; a partial identity is refused): it is checked against fresh suggestions from the board as it is now, so a stale track or a changed board is refused instead of tuning the wrong copper. Without an identity the first suggestion for the pair is applied. With `all: true` (Fix All) in intra mode suggestions are applied one by one, recomputing each site and target after every edit, until the pair meets its own MatchedLengths limit; each edit must add length and reach its target without overshooting its tolerance, and unresolved rules or no room are refused. In inter mode give the full pair or single-net suggestion from pcb.tuning.suggest (as it came, or in `suggestion`); it is revalidated against fresh inter suggestions for its rule (kind, pair, nets, track, target, range and amount must still match) and refused as stale with no change when the board or rules changed, or refused with no room, a split pair or a pair over its own limit. With `all: true` in inter mode give the MatchedLengths group with `group` or `rule` instead of a suggestion: fresh viable suggestions for that group are applied one by one, recomputing the report after every edit, and the whole Fix All is refused with nothing changed if any suggestion has a blocking reason, a step fails, or more than 64 edits are needed (exactly 64 is allowed when the group then matches); the result has `all: true`, `rule`/`group`, `applied` and `patterns`. Each edit reuses pcb.route.tune_length on the exact track, from/to range, net or pair and target, keeping the bumps clear of other copper and refusing any edit that would add a new DRC error; inter pair tuning must grow both lanes equally and keep skew and gap. Nothing is changed when a step is refused, each single apply is one undo step, and Fix All is one undo step. In intra mode `applied` lists each pattern, net, length and target; with `all: true` in either mode `applied` lists every suggestion's result and `patterns` holds all the new ids; a single inter apply returns the suggestion's `rule`/`group`, `kind`, `pair`, `net`, `before`, `after`, `target` and `tuned`.", edits: true,
     example: json!({"board": 0, "mode": "intra", "pair": "D", "all": true}),
     run: |s, v| {
         let a: Args = params("pcb.tuning.apply", v)?;
@@ -434,7 +474,8 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Length Tuning Suggestion", "Ap
         };
         if mode == "inter" {
             if a.all {
-                return Err(Error::Refused("`all: true` (Fix All) is for mode \"intra\"; in mode \"inter\" apply one suggestion from pcb.tuning.suggest at a time".into()));
+                let group = a.inter_group()?;
+                return tuning_inter_apply::fix_all(s, a.board, &group);
             }
             let suggestion = a.inter_suggestion();
             return tuning_inter_apply::apply(s, a.board, &suggestion);

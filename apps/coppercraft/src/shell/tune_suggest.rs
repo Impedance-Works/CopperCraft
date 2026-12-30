@@ -20,7 +20,6 @@ const OK: Color32 = Color32::from_rgb(0x3C, 0xD0, 0x60);
 const SHORT: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x30);
 const MEANDER: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
 const GUIDE: Color32 = Color32::from_rgb(0x80, 0xC8, 0xFF);
-const MAX_GROUP_FIX_ALL_STEPS: usize = 64;
 
 /// Which `pcb.tuning.suggest` report a tuning tool reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -557,55 +556,24 @@ impl Shell {
         true
     }
 
-    /// Fix All in inter mode: apply fresh viable suggestions for the group one by one through
-    /// `pcb.tuning.apply`, recomputing the report after each edit, as one undo step. A refused
-    /// edit rolls back earlier edits so a failed Fix All changes nothing.
+    /// Fix All in inter mode: `pcb.tuning.apply` applies fresh viable suggestions for the group
+    /// one by one, recomputing the report after each edit, as one undo step. Any refusal rolls the
+    /// whole group back through `Session::run` so a failed Fix All changes nothing.
     fn tune_suggest_fix_all_group(&mut self, board: usize, group: &str) -> bool {
-        let mut applied = 0usize;
-        let mut patterns = 0usize;
-        self.session.begin_turn(&format!("Tuning: fix group {group}"));
-        let outcome: Result<(), String> = self.session.in_turn(|s| {
-            loop {
-                if applied >= MAX_GROUP_FIX_ALL_STEPS {
-                    return Err(format!(
-                        "fixing group {group} took more than {MAX_GROUP_FIX_ALL_STEPS} edits without matching it: nothing was changed; tune it in smaller steps with pcb.route.tune_length or raise the tolerance"
+        match self.session.run("pcb.tuning.apply", json!({"board": board, "mode": "inter", "group": group, "all": true})) {
+            Ok(v) => {
+                let applied = v["applied"].as_array().map_or(0, Vec::len);
+                let patterns = v["patterns"].as_array().map_or(0, Vec::len);
+                if applied == 0 {
+                    self.messages.push(format!("Tuning: group {group} already matches; nothing to apply"));
+                } else {
+                    self.messages.push(format!(
+                        "Tuning: fixed group {group} ({applied} suggestion{}, {patterns} pattern{})",
+                        if applied == 1 { "" } else { "s" },
+                        if patterns == 1 { "" } else { "s" }
                     ));
+                    self.tune_suggest_after_apply();
                 }
-                let report = s
-                    .run("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
-                    .map_err(|e| e.to_string())?;
-                let list = report.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
-                let Some(suggestion) = list.iter().find_map(|v| TuneSuggestion::parse(v).filter(TuneSuggestion::viable).map(|_| v.clone())) else {
-                    if let Some(reason) = list.iter().filter_map(TuneSuggestion::parse).find_map(|s| s.reason) {
-                        return Err(format!("could not fix group {group}: {reason}"));
-                    }
-                    break;
-                };
-                let r = s
-                    .run("pcb.tuning.apply", json!({"board": board, "mode": "inter", "suggestion": suggestion}))
-                    .map_err(|e| e.to_string())?;
-                applied += 1;
-                patterns += r["patterns"].as_array().map_or(0, Vec::len);
-            }
-            Ok(())
-        });
-        if outcome.is_err() && applied > 0 {
-            self.session.in_turn(|s| {
-                for _ in 0..applied {
-                    let _ = s.run("edit.undo", json!({}));
-                }
-            });
-        }
-        self.session.end_turn();
-        match outcome {
-            Ok(()) if applied == 0 => self.messages.push(format!("Tuning: group {group} already matches; nothing to apply")),
-            Ok(()) => {
-                self.messages.push(format!(
-                    "Tuning: fixed group {group} ({applied} suggestion{}, {patterns} pattern{})",
-                    if applied == 1 { "" } else { "s" },
-                    if patterns == 1 { "" } else { "s" }
-                ));
-                self.tune_suggest_after_apply();
             }
             Err(e) => self.messages.push(format!("Tuning: {e}")),
         }
@@ -1039,6 +1007,35 @@ mod tests {
         out.textures_delta.clear();
     }
 
+    fn properties_frame(ctx: &egui::Context, s: &mut Shell, events: Vec<Event>) -> Vec<(String, egui::Rect)> {
+        super::super::popout::fake::pass(ctx, events, |ui| s.properties(ui)).0
+    }
+
+    fn click_properties(ctx: &egui::Context, s: &mut Shell, text: &str) {
+        properties_frame(ctx, s, vec![]);
+        let seen = properties_frame(ctx, s, vec![]);
+        let at = seen.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {seen:?}")).1.center();
+        for events in super::super::popout::fake::click(at) {
+            properties_frame(ctx, s, events);
+        }
+    }
+
+    fn inter_group_failure_shell(ctx: &egui::Context) -> Shell {
+        let mut s = inter_shell(ctx);
+        s.session
+            .run("rules.set", json!({"board": 0, "name": "SHORT2 max", "kind": "Length", "scope1": "InNet('SHORT2')", "values": {"MAXLIMIT": "29mm"}}))
+            .unwrap();
+        s.session
+            .run("rules.set", json!({"board": 0, "name": "Dummy", "kind": "Length", "scope1": "InNet('LONG')", "values": {"MAXLIMIT": "50mm"}}))
+            .unwrap();
+        s.session.undo();
+        let first_id = s.session.project.boards[0].items.first().map(|i| i.id.0).unwrap();
+        s.session.selection = vec![coppercraft_engine::Sel::Board { board: 0, id: first_id }];
+        s.tune_tool("pcb.route.tune_length");
+        s.tune_suggest_opt_in(true);
+        s
+    }
+
     #[test]
     fn tab_cycles_viable_suggestions_escape_dismisses_and_nothing_changes_the_board() {
         let ctx = egui::Context::default();
@@ -1197,12 +1194,70 @@ mod tests {
 
         assert!(s.tune_suggest_fix_all(), "Fix All runs for the current group");
 
-        assert!(s.session.edits > edits, "Fix All applies through Session::run");
+        assert_eq!(s.session.edits, edits + 1, "group Fix All applies through one Session::run");
         assert_eq!(s.session.undo.len(), undo + 1, "group Fix All is one undo step");
         assert!(!s.session.project.boards[0].tunings.is_empty(), "Fix All made editable tuning patterns");
         assert!(s.messages.last().is_some_and(|m| m.contains("fixed group Bus")), "{:?}", s.messages.last());
         s.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.session.project, before_fix, "one undo restores the board");
+    }
+
+    #[test]
+    fn inter_group_fix_all_failure_after_success_keeps_redo_and_selection() {
+        let ctx = egui::Context::default();
+        let mut s = inter_group_failure_shell(&ctx);
+        assert_eq!(s.tune_suggest_current_group().as_deref(), Some("Bus"));
+        let before = s.session.project.clone();
+        let edits = s.session.edits;
+        let redo: Vec<_> = s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let selection = s.session.selection.clone();
+        let dirty = s.session.dirty;
+        assert!(!redo.is_empty(), "the test has redo history to lose");
+
+        assert!(s.tune_suggest_fix_all(), "Fix All runs for the current group");
+
+        assert!(s.messages.last().is_some_and(|m| m.contains("nothing was changed")), "{:?}", s.messages.last());
+        assert_eq!(s.session.project, before, "the earlier applied suggestion is rolled back");
+        assert_eq!(s.session.edits, edits);
+        assert_eq!(s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
+        assert_eq!(s.session.selection, selection);
+        assert_eq!(s.session.dirty, dirty);
+    }
+
+    #[test]
+    fn inter_group_fix_all_failure_through_properties_keeps_undo_selection_dirty_and_redo() {
+        let ctx = egui::Context::default();
+        let mut s = inter_group_failure_shell(&ctx);
+        assert_eq!(s.tune_suggest_current_group().as_deref(), Some("Bus"));
+        let selected = s.selected_tuning_suggestion().expect("the preview has a selected suggestion");
+        let before = s.session.project.clone();
+        let edits = s.session.edits;
+        let undo: Vec<_> = s.session.undo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let redo: Vec<_> = s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let selection = s.session.selection.clone();
+        let dirty = s.session.dirty;
+        assert!(!selection.is_empty(), "the test has a selection to keep");
+        assert!(dirty, "the test has unsaved changes to keep");
+        assert!(!redo.is_empty(), "the test has redo history to lose");
+
+        click_properties(&ctx, &mut s, "Fix All");
+
+        assert!(s.messages.last().is_some_and(|m| m.contains("nothing was changed")), "{:?}", s.messages.last());
+        assert_eq!(s.session.project, before, "the failed group Fix All leaves the board unchanged");
+        assert_eq!(s.session.edits, edits, "a failed Fix All adds no edit");
+        assert_eq!(
+            s.session.undo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(),
+            undo,
+            "existing undo history unchanged, with no extra undo step"
+        );
+        assert_eq!(
+            s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(),
+            redo,
+            "existing redo history unchanged"
+        );
+        assert_eq!(s.session.selection, selection, "selection unchanged");
+        assert_eq!(s.session.dirty, dirty, "dirty state unchanged");
+        assert_eq!(s.selected_tuning_suggestion(), Some(selected), "the preview selection survives the failed Fix All");
     }
 
     #[test]
