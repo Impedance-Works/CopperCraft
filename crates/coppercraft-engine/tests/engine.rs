@@ -28,6 +28,7 @@ mod channels;
 mod choose_footprint;
 mod component_classes;
 mod contribute;
+mod convert_parity;
 mod copper_text;
 mod diff_pair;
 mod discard_changes;
