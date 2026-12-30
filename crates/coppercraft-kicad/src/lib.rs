@@ -27,6 +27,7 @@ mod sch;
 mod slit;
 mod symbols;
 mod ties;
+mod slots;
 mod tidy;
 mod util;
 pub mod wks;

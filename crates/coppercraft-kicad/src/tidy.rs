@@ -89,14 +89,35 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Edge> {
         }
         p
     };
-    edges
+    let mut joined: Vec<_> = edges
         .iter()
         .filter(|e| !tiny(e))
         .map(|e| match e {
             Edge::Line { a, b } => Edge::Line { a: moved(*a), b: moved(*b) },
             arc => arc.clone(),
         })
-        .collect()
+        .collect();
+    // Some imported outlines walk out along an arc and immediately retrace
+    // it before continuing along a straight cut. This spur encloses no area.
+    // Require both adjacent lines and the same curve, not just opposing ends.
+    let mut i = 0;
+    while i + 3 < joined.len() {
+        if let [Edge::Line { b: before, .. }, Edge::Arc { arc: out }, Edge::Arc { arc: back }, Edge::Line { a: after, .. }] = &mut joined[i..i + 4]
+            && !out.is_circle() && !back.is_circle()
+            && out.sweep * back.sweep < 0.0
+            && out.centre.distance(back.centre) <= ROUNDING as f64
+            && (out.radius - back.radius).abs() <= ROUNDING
+            && near(*before, out.start_point()) && near(*after, back.end_point())
+            && near(*before, *after)
+            && near(out.end_point(), back.start_point())
+            && near(out.mid_point(), back.mid_point())
+        {
+            *after = *before;
+            joined.drain(i + 1..i + 3);
+        }
+        i += 1;
+    }
+    joined
 }
 
 fn joined_ends(corners: &mut Grid, [a, b]: [Point; 2]) -> [Point; 2] {
@@ -368,6 +389,22 @@ mod tests {
         let joined = format!("(start {} {})", mm(1_000_000), -mm(40));
         assert!(on_board(false, &b, 0).contains(&joined));
         assert!(!on_board(true, &b, 0).contains(&joined));
+    }
+
+    #[test]
+    fn retraced_outline_arc_is_removed_but_a_round_hole_stays() {
+        let arc = |start, sweep| Edge::Arc { arc: Arc { centre: Point::ZERO, radius: 100_000, start, sweep } };
+        let mut edges = [
+            Edge::Line { a: at(200_000, 0), b: at(100_000, 0) },
+            arc(0.0, 180.0),
+            arc(180.0, -180.0),
+            Edge::Line { a: at(100_000, 3), b: at(100_000, -50_000) },
+        ];
+        let fixed = super::joined_edges(&edges);
+        assert_eq!(fixed.len(), 2);
+        assert!(matches!(fixed[1], Edge::Line { a, .. } if a == at(100_000, 0)));
+        edges[2] = arc(180.0, 180.0);
+        assert_eq!(super::joined_edges(&edges).len(), 4);
     }
 
     /// A save writes each edge by itself; only a new file leaves out what is too short to cut.

@@ -751,8 +751,13 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         }
         n = n.child(footprint);
     }
-    n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
-    for (k, cut) in b.cutouts.iter().enumerate() {
+    let mut perimeter = b.outline.clone();
+    let shape = std::cell::LazyCell::new(|| coppercraft_model::planning::shape(b));
+    let holes: Vec<_> = b.cutouts.iter().enumerate()
+        .filter(|(_, cut)| !crate::slots::splice(&mut perimeter, &shape, cut))
+        .collect();
+    n = n.children(edge_nodes(&perimeter, &format!("pcb/{bi}/edge")));
+    for (k, cut) in holes {
         n = n.children(edge_nodes(cut, &format!("pcb/{bi}/cut/{k}")));
     }
     for (i, it) in drawn(&lm, &b.items).iter().enumerate() {
