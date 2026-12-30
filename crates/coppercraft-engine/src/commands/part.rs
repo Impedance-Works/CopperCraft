@@ -231,10 +231,8 @@ impl Stack {
             if c > 100 {
                 return Err(Error::Refused(format!("a {c}% corner is more than round: give `corner` from 0 (square) to 100 (fully round ends)")));
             }
-            if let Some(s) = shape {
-                if !matches!(pad_shape(s)?, pcb::PadShape::RoundRect(_)) {
-                    return Err(Error::Refused(format!("`corner` rounds a roundrect pad, not a {s} one: give `shape` \"roundrect\" or leave out `corner`")));
-                }
+            if let Some(s) = shape && !matches!(pad_shape(s)?, pcb::PadShape::RoundRect(_)) {
+                return Err(Error::Refused(format!("`corner` rounds a roundrect pad, not a {s} one: give `shape` \"roundrect\" or leave out `corner`")));
             }
             pad.shape = pcb::PadShape::RoundRect(c);
         }
@@ -320,7 +318,7 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
             return Err(Error::Refused(format!("a part `{id}` already exists; part.open it to edit it, or choose another id")));
         }
         let part = Part {
-            id: id.clone(),
+            id,
             mpn: a.mpn,
             prefix: a.prefix.unwrap_or_else(|| "U".into()),
             description: a.description,
