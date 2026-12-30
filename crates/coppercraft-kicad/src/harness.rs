@@ -81,7 +81,7 @@ fn net_at<'a>(design: &Design, ours: &'a Netlist, pins: &HashMap<&PinRef, &'a st
 fn shared_text(names: &[(&str, &str)], channel: &str) -> Option<String> {
     let (first, suffix) = *names.first()?;
     if names.iter().all(|n| n.0 == first) {
-        return Some(escaped(first));
+        return Some(first.to_string());
     }
     if suffix.is_empty() {
         return None;
@@ -90,7 +90,7 @@ fn shared_text(names: &[(&str, &str)], channel: &str) -> Option<String> {
         let (head, tail) = (&first[..at], &first[at + suffix.len()..]);
         // KiCad reads `\${` as those characters, not as a variable.
         let fits = !head.ends_with('\\') && names.iter().all(|(n, s)| !s.is_empty() && *n == format!("{head}{s}{tail}"));
-        fits.then(|| format!("{}${{{channel}}}{}", escaped(head), escaped(tail)))
+        fits.then(|| format!("{head}${{{channel}}}{tail}"))
     })
 }
 
