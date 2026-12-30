@@ -1146,10 +1146,83 @@ fn tuning_corners_name(c: TuningCorners) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::DocKind;
     use super::super::popout::fake;
+    use super::super::tune_suggest::tests::{click_properties, properties_frame};
     use super::*;
     use coppercraft_model::geom::{mm as nm, pt};
     use coppercraft_model::tuning::{Lane, Straight};
+
+    #[test]
+    fn rounded_trombone_properties_reach_engine_preview_and_survive_edits() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.home.active = false;
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let id = s.session.project.new_id();
+        {
+            let b = &mut s.session.project.boards[0];
+            b.nets = vec![pcb::Net { name: "D+".into() }];
+            let corners = [pt(nm(-10.0), nm(-10.0)), pt(nm(30.0), nm(-10.0)), pt(nm(30.0), nm(10.0)), pt(nm(-10.0), nm(10.0))];
+            b.outline = (0..4).map(|i| pcb::Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+            b.items.push(pcb::Item { id, origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(nm(20.0), 0), width: nm(0.2) } }.into());
+        }
+        assert!(s.tune_tool("pcb.route.tune_length"));
+        if let Tool::Tune(t) = &mut s.tool {
+            t.target = "22mm".into();
+            t.amplitude = "2mm".into();
+        }
+        click_properties(&ctx, &mut s, "Trombone");
+        click_properties(&ctx, &mut s, "Square");
+        click_properties(&ctx, &mut s, "Rounded");
+        properties_frame(&ctx, &mut s, vec![]);
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "the Properties selection survives redraw");
+
+        let from = pt(nm(4.0), 0);
+        let to = pt(nm(16.0), 0);
+        assert!(s.tune_click(from, Click::Left, nm(0.5)));
+        let rounded = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let pv = s.tune_preview(t, to).expect("a rounded trombone preview");
+            assert!(pv.error.is_none(), "{:?}", pv.error);
+            assert!(!pv.paths.is_empty(), "the preview draws the rounded trombone");
+            pv
+        };
+        click_properties(&ctx, &mut s, "Square");
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            assert_eq!(t.corners, coppercraft_route::Corners::Square, "editing corners in Properties updates the tool");
+            assert!(t.preview.borrow().is_none(), "editing corners drops the stale preview");
+        }
+        let square = {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            let pv = s.tune_preview(t, to).expect("a square trombone preview");
+            assert!(pv.error.is_none(), "{:?}", pv.error);
+            pv
+        };
+        assert_ne!(square.paths, rounded.paths, "the corner choice changes the redrawn preview");
+        click_properties(&ctx, &mut s, "Rounded");
+        {
+            let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+            assert_eq!(t.corners, coppercraft_route::Corners::Rounded, "the rounded choice is edited back in");
+            assert!(t.preview.borrow().is_none(), "switching corners back drops the square preview");
+        }
+
+        assert!(s.tune_click(to, Click::Left, nm(0.5)));
+        let b = &s.session.project.boards[0];
+        let tuning = b.tunings.last().expect("the second click commits the rounded trombone");
+        assert_eq!(tuning.settings.style, TuningStyle::Trombone, "the Trombone selection reaches the engine params");
+        assert_eq!(tuning.settings.corners, TuningCorners::Rounded, "the Rounded selection reaches the engine params");
+        let radii: Vec<Coord> = tuning.members().filter_map(|id| b.items.iter().find(|i| i.id == id)).filter_map(|i| if let pcb::Kind::Arc { arc, .. } = &i.kind { Some(arc.radius) } else { None }).collect();
+        assert!(!radii.is_empty(), "rounded corners are drawn as arcs: {:?}", s.messages.last());
+        assert!(radii.iter().all(|&r| r > 0), "the rounded corners keep a positive radius: {radii:?}");
+        assert!(s.tune_tool("pcb.route.diff_pair_length_tuning"));
+        let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
+        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "switching tuning tools keeps the pattern properties");
+        let dropped = t.dropped();
+        assert_eq!((dropped.style, dropped.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "dropping the run keeps the pattern properties");
+    }
 
     fn shell_board() -> Shell {
         let mut s = Shell::new(&egui::Context::default(), None);

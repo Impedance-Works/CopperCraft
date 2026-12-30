@@ -40,7 +40,7 @@ fn drawn(s: &mut Shell, width: f32) -> Vec<(String, egui::Rect)> {
 /// The app's real frames, with the text each one drew.
 pub(in crate::shell) fn frame_texts(r: &mut Rig, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
     let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 1000.0)));
-    let time = r.ctx.input(|i| i.time) + 0.05;
+    let time = r.tick();
     let mut raw = egui::RawInput { screen_rect, events, time: Some(time), focused: true, ..Default::default() };
     let s = &mut r.s;
     s.pcb_tab_events(&r.ctx, &mut raw.events);
