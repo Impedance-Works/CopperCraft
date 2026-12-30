@@ -524,48 +524,58 @@ fn fixable(v: &Value) -> bool {
 
 /// Fix All for one inter MatchedLengths group rule: recompute `pcb.tuning.suggest` after every
 /// edit and apply the first fresh viable suggestion with [`apply`] until none remain or a blocking
-/// reason is left. The caller's `Session::run` rolls the whole group back on any error, including
-/// edits already made in earlier iterations.
+/// reason is left. On any error the board is restored to how it was before the group was started.
 pub(super) fn fix_all(s: &mut Session, board: usize, group: &str) -> Result<Value> {
+    fix_all_with_limit(s, board, group, MAX_FIX_ALL_STEPS)
+}
+
+fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usize) -> Result<Value> {
     let group = group.trim();
     if group.is_empty() {
         return Err(Error::Refused(
             "`all: true` in mode \"inter\" fixes one MatchedLengths group rule: give `group` or `rule` (nothing was changed)".into(),
         ));
     }
-    let mut applied: Vec<Value> = vec![];
-    let mut patterns: Vec<u64> = vec![];
-    loop {
-        let report = s
-            .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
-            .map_err(|e| Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)")))?;
-        let list = report.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
-        let Some(suggestion) = list.iter().find(|v| fixable(v)).cloned() else {
-            if let Some(reason) = list.iter().find_map(|v| v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty())) {
+    let snapshot = s.project.clone();
+    let result: Result<Value> = (|| {
+        let mut applied: Vec<Value> = vec![];
+        let mut patterns: Vec<u64> = vec![];
+        loop {
+            let report = s
+                .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
+                .map_err(|e| Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)")))?;
+            let list = report.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
+            let Some(suggestion) = list.iter().find(|v| fixable(v)).cloned() else {
+                if let Some(reason) = list.iter().find_map(|v| v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty())) {
+                    return Err(Error::Refused(format!(
+                        "could not fix group {group}: {reason} (nothing was changed; resolve it or tune in smaller steps with pcb.route.tune_length, then try Fix All again)"
+                    )));
+                }
+                break;
+            };
+            if applied.len() >= max_edits {
                 return Err(Error::Refused(format!(
-                    "could not fix group {group}: {reason} (nothing was changed; resolve it or tune in smaller steps with pcb.route.tune_length, then try Fix All again)"
+                    "fixing group {group} took more than {max_edits} edits without matching it: nothing was changed; tune it in smaller steps with pcb.route.tune_length or raise the tolerance"
                 )));
             }
-            break;
-        };
-        if applied.len() >= MAX_FIX_ALL_STEPS {
-            return Err(Error::Refused(format!(
-                "fixing group {group} took more than {MAX_FIX_ALL_STEPS} edits without matching it: nothing was changed; tune it in smaller steps with pcb.route.tune_length or raise the tolerance"
-            )));
+            let done = apply(s, board, &suggestion)?;
+            patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
+            applied.push(done);
         }
-        let done = apply(s, board, &suggestion)?;
-        patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
-        applied.push(done);
+        Ok(json!({
+            "board": board,
+            "mode": "inter",
+            "rule": group,
+            "group": group,
+            "all": true,
+            "applied": applied,
+            "patterns": patterns,
+        }))
+    })();
+    if result.is_err() {
+        s.project = snapshot;
     }
-    Ok(json!({
-        "board": board,
-        "mode": "inter",
-        "rule": group,
-        "group": group,
-        "all": true,
-        "applied": applied,
-        "patterns": patterns,
-    }))
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -942,20 +952,21 @@ mod tests {
         near(g.after, nm(0.4), "the tighter distant site must not hide the tuned area gap");
     }
 
+    fn place_straight(s: &mut Session, net: &str, len: Coord, y: Coord) {
+        for x in [5_000_000, 5_000_000 + len] {
+            s.run("pcb.place.pad", json!({"board": 0, "at": [x, y], "size": ["0.5mm", "0.2mm"], "shape": "rect", "name": net, "net": net})).unwrap();
+        }
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[5_000_000, y], [5_000_000 + len, y]], "width": "0.254mm", "net": net})).unwrap();
+    }
+
     fn board_with_pair() -> (Session, Value) {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "Inter apply"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": ["-5mm", "-10mm"], "b": ["45mm", "45mm"]})).unwrap();
-        let straight = |s: &mut Session, net: &str, len: i64, y: i64| {
-            for x in [5_000_000, 5_000_000 + len] {
-                s.run("pcb.place.pad", json!({"board": 0, "at": [x, y], "size": ["0.5mm", "0.2mm"], "shape": "rect", "name": net, "net": net})).unwrap();
-            }
-            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[5_000_000, y], [5_000_000 + len, y]], "width": "0.254mm", "net": net})).unwrap();
-        };
-        straight(&mut s, "A_P", nm(20.0), nm(5.0));
-        straight(&mut s, "A_N", nm(20.0) - 150_000, nm(5.0) + 508_000);
-        straight(&mut s, "B_P", nm(22.0), nm(14.0));
-        straight(&mut s, "B_N", nm(22.0), nm(14.0) + 508_000);
+        place_straight(&mut s, "A_P", nm(20.0), nm(5.0));
+        place_straight(&mut s, "A_N", nm(20.0) - 150_000, nm(5.0) + 508_000);
+        place_straight(&mut s, "B_P", nm(22.0), nm(14.0));
+        place_straight(&mut s, "B_N", nm(22.0), nm(14.0) + 508_000);
         s.run("pcb.diff_pair.set", json!({"board": 0, "name": "A", "positive": "A_P", "negative": "A_N"})).unwrap();
         s.run("pcb.diff_pair.set", json!({"board": 0, "name": "B", "positive": "B_P", "negative": "B_N"})).unwrap();
         s.run("rules.set", json!({
@@ -973,6 +984,29 @@ mod tests {
             .cloned()
             .unwrap_or_else(|| panic!("no pair A suggestion: {r}"));
         (s, suggestion)
+    }
+
+    fn board_for_fix_all() -> Session {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "Inter fix all"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": ["-5mm", "-10mm"], "b": ["45mm", "45mm"]})).unwrap();
+        for (name, pos, neg, y) in [("A", "A_P", "A_N", nm(5.0)), ("B", "B_P", "B_N", nm(9.0))] {
+            place_straight(&mut s, pos, nm(20.0), y);
+            place_straight(&mut s, neg, nm(20.0) - 150_000, y + 508_000);
+            s.run("pcb.diff_pair.set", json!({"board": 0, "name": name, "positive": pos, "negative": neg})).unwrap();
+        }
+        place_straight(&mut s, "C_P", nm(22.0), nm(14.0));
+        place_straight(&mut s, "C_N", nm(22.0), nm(14.0) + 508_000);
+        s.run("pcb.diff_pair.set", json!({"board": 0, "name": "C", "positive": "C_P", "negative": "C_N"})).unwrap();
+        s.run("rules.set", json!({
+            "board": 0,
+            "name": "Bus",
+            "kind": "MatchedLengths",
+            "scope1": "InNet('A_P') or InNet('A_N') or InNet('B_P') or InNet('B_N') or InNet('C_P') or InNet('C_N')",
+            "values": {"TOLERANCE": "0.3mm"}
+        }))
+        .unwrap();
+        s
     }
 
     #[test]
@@ -1017,5 +1051,29 @@ mod tests {
 
         let ok = apply(&mut s, 0, &suggestion).unwrap();
         assert!(!ok["patterns"].as_array().unwrap().is_empty(), "{ok}");
+    }
+
+    #[test]
+    fn fix_all_with_limit_completes_at_the_boundary_and_keeps_drc_clean() {
+        assert_eq!(MAX_FIX_ALL_STEPS, 64, "production Fix All keeps its 64-edit cap");
+        let mut s = board_for_fix_all();
+        let r = fix_all_with_limit(&mut s, 0, "Bus", 2).unwrap();
+        assert_eq!(r["mode"], json!("inter"));
+        assert_eq!(r["all"], json!(true));
+        assert_eq!(r["applied"].as_array().unwrap().len(), 2, "{r}");
+        assert_eq!(r["patterns"].as_array().unwrap().len(), 2, "{r}");
+        assert_eq!(
+            coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn fix_all_with_limit_refuses_past_the_boundary_and_restores_the_board() {
+        let mut s = board_for_fix_all();
+        let before = s.project.clone();
+        let e = fix_all_with_limit(&mut s, 0, "Bus", 1).unwrap_err().to_string();
+        assert!(e.contains("more than 1 edits") && e.contains("nothing was changed"), "{e}");
+        assert_eq!(s.project, before, "a refused limited Fix All restores the board");
     }
 }

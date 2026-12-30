@@ -596,3 +596,25 @@ fn inter_group_fix_all_refuses_without_a_group() {
     assert!(e.contains("group") && e.contains("rule") && e.contains("nothing was changed"), "{e}");
     assert_eq!(s.project, before);
 }
+
+#[test]
+fn inter_group_fix_all_undo_restores_the_board_at_the_history_cap() {
+    let mut s = inter_three_pairs();
+    let nets = ["A_P", "A_N", "B_P", "B_N", "C_P", "C_N"];
+    let mut tolerance = "0.31mm";
+    while s.undo.len() < coppercraft_engine::UNDO_LIMIT {
+        inter_rule(&mut s, &nets, tolerance);
+        tolerance = if tolerance == "0.3mm" { "0.31mm" } else { "0.3mm" };
+    }
+    inter_rule(&mut s, &nets, "0.3mm");
+    assert_eq!(s.undo.len(), coppercraft_engine::UNDO_LIMIT, "the fixture fills the undo history to its cap");
+    let before = s.project.clone();
+    let edits = s.edits;
+    let r = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "rule": "Bus", "all": true})).unwrap();
+    assert_eq!(r["applied"].as_array().unwrap().len(), 2, "the small group completes in two edits: {r}");
+    assert_eq!(s.edits, edits + 1, "Fix All is one command edit");
+    assert_eq!(s.undo.len(), coppercraft_engine::UNDO_LIMIT, "Fix All adds one undo step even at the history cap");
+    assert_eq!(coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(), 0);
+    s.undo();
+    assert_eq!(s.project, before, "one undo restores the board");
+}
