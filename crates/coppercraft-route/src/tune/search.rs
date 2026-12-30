@@ -251,7 +251,7 @@ impl Plan<'_> {
         };
         let over = |best: &Option<Drawn>| best.as_ref().map_or(floor, |d| floor.max(d.gain + 1.0));
         let mut best = row.search(all, floor);
-        if way.grow || best.as_ref().is_some_and(|d| d.full) {
+        if (way.grow && row.p.style != Style::Trombone) || best.as_ref().is_some_and(|d| d.full) {
             return best;
         }
         // A trombone fills the span, so centring it alone leaves both legs at the
