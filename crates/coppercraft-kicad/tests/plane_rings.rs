@@ -82,10 +82,15 @@ fn board(planes: bool) -> Board {
     b
 }
 
-fn write(b: Board, tag: &str) -> (std::path::PathBuf, coppercraft_kicad::Files) {
+fn repoured(b: Board) -> Project {
     let mut p = Project::new("rings");
     p.boards = vec![b.into()];
     coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
+    p
+}
+
+fn write(b: Board, tag: &str) -> (std::path::PathBuf, coppercraft_kicad::Files) {
+    let p = repoured(b);
     let dir = temp_dir(tag);
     let f = coppercraft_kicad::write_project(&p, &dir, "rings").unwrap();
     (dir, f)
@@ -546,17 +551,44 @@ fn exported_plane_with_touching_holes_keeps_its_copper_and_has_no_slit() {
     check_ring_edges(ring, "the exported plane with touching holes");
 }
 
+fn plane_with_a_duplicate_cutout_vertex() -> Board {
+    let mut duplicated = square(4.0, 8.0, 6.0, 4.0);
+    duplicated.insert(2, duplicated[1]);
+    plane_with_cutouts(vec![duplicated, square(14.0, 8.0, 6.0, 4.0)])
+}
+
 /// A cutout with a repeated vertex pours and exports without a panic or a zero-length edge, with
 /// the same copper and holes as a clean cutout.
 #[test]
 fn exported_plane_with_a_duplicate_cutout_vertex_has_no_zero_length_edge() {
-    let mut duplicated = square(4.0, 8.0, 6.0, 4.0);
-    duplicated.insert(2, duplicated[1]);
-    let b = plane_with_cutouts(vec![duplicated, square(14.0, 8.0, 6.0, 4.0)]);
-    let (dir, files) = write(b, "rings-duplicate");
+    let (dir, files) = write(plane_with_a_duplicate_cutout_vertex(), "rings-duplicate");
     let fills = plane_fills(&files.boards[0]);
     std::fs::remove_dir_all(dir).ok();
     check_aligned_cutout_fill(&fills, "the exported plane with a duplicate cutout vertex", 0);
+}
+
+/// The same repeated-vertex fixture exports to both Gerber and KiCad without a spurious zero-length
+/// edge in either plane region, and both keep the same copper and holes.
+#[test]
+fn exported_gerber_and_kicad_plane_regions_have_no_zero_length_edge_for_a_duplicate_cutout_vertex() {
+    let p = repoured(plane_with_a_duplicate_cutout_vertex());
+    let dir = temp_dir("rings-duplicate-gerber");
+    let files = coppercraft_kicad::write_project(&p, &dir, "rings").unwrap();
+    let kicad = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    let gerber: Vec<(String, String)> = coppercraft_gerber::render(&p.boards[0], &Default::default());
+    let text = gerber.iter().find(|(n, _)| n.ends_with("-In1_Cu.gbr")).map(|(_, t)| t).expect("the plane's Gerber");
+    let regions: Vec<Vec<Point>> = coppercraft_gerber::read::read_text("rings-In1_Cu.gbr", text)
+        .objs
+        .into_iter()
+        .filter_map(|o| match o.geom {
+            coppercraft_gerber::read::Geom::Poly(pts) => Some(pts),
+            _ => None,
+        })
+        .collect();
+    check_aligned_cutout_fill(&kicad, "the exported KiCad plane with a duplicate cutout vertex", 0);
+    check_aligned_cutout_fill(&regions, "the exported Gerber plane with a duplicate cutout vertex", 0);
+    assert_eq!(ring_double_area(&regions[0]).abs(), ring_double_area(&kicad[0]).abs(), "the Gerber and KiCad plane regions differ in area");
 }
 
 fn angled_cutouts() -> Vec<Vec<Point>> {

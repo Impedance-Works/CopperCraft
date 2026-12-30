@@ -138,6 +138,42 @@ fn edges_too_short_to_cut_are_left_out_of_the_outline() {
     assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
 }
 
+/// Altium works an arc's ends out from its centre, radius and angles, a few nanometres from the
+/// corners it was drawn between. KiCad takes ends that are not the same point as an open outline,
+/// and a repeated edge as a second side.
+#[test]
+fn outline_and_cutout_arc_ends_are_the_very_points_their_neighbours_end_on() {
+    let rounded = |x: f64, y: f64, side: f64, r: f64| {
+        let (x, y) = (mm(x), mm(y));
+        let arc = Arc::from_angles(pt(x + mm(side - r), y + mm(side - r)), mm(r), 5.0, 85.0);
+        let (s, e) = (arc.start_point(), arc.end_point());
+        let (s2, e2) = (pt(s.x - 3, s.y + 2), pt(e.x + 30, e.y - 20));
+        let (a, b, c) = (pt(x, y), pt(x + mm(side), y), pt(x, y + mm(side)));
+        let edges = vec![
+            Edge::Line { a, b },
+            Edge::Line { a: b, b: s2 },
+            Edge::Arc { arc },
+            Edge::Line { a: e2, b: c },
+            Edge::Line { a: c, b: a },
+        ];
+        (edges, [s2, e2])
+    };
+    let (mut outline, shared) = rounded(0.0, 0.0, 50.0, 10.0);
+    let repeated = outline[0].clone();
+    outline.push(repeated);
+    let (cutout, cut_shared) = rounded(20.0, 20.0, 20.0, 5.0);
+    let mut p = project(vec![], vec![]);
+    p.boards[0].outline = outline;
+    p.boards[0].cutouts = vec![cutout];
+    let (text, found) = checked(&p, "outline-arcs");
+    let at = |p: Point| format!("{} {}", coppercraft_model::geom::to_mm(p.x), -coppercraft_model::geom::to_mm(p.y));
+    for q in shared.into_iter().chain(cut_shared) {
+        assert_eq!(text.matches(&at(q)).count(), 2, "{} in {text}", at(q));
+    }
+    assert_eq!(text.matches("\"Edge.Cuts\"").count() - 1, 10, "{text}");
+    assert!(!found.iter().any(|t| t == "invalid_outline"), "{found:?}");
+}
+
 #[test]
 fn a_pad_on_its_own_needs_no_library_and_no_schematic_part() {
     let mut hole = pad(Layer::MultiLayer, 3.0);

@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 //! Test helpers: a unique temp dir, model builders and kicad-cli runners.
 
+pub mod bench;
+
 use coppercraft_kicad::sexpr::{self, Node};
 use coppercraft_model::geom::{Placement, Point, mm, pt};
 use coppercraft_model::sch::{self, Pin, PinType, Symbol};
