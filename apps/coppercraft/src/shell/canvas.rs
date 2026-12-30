@@ -37,7 +37,7 @@ impl Shell {
                 && !self.st_is(self.active)
                 && !self.bom_is(self.active)
             {
-                if let Some((_, rats, _)) = &self.rats {
+                if let Some(rats) = self.rats.lines() {
                     ui.separator();
                     ui.monospace(format!("Unrouted: {}", rats.len()));
                 }

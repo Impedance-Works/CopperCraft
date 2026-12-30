@@ -593,7 +593,7 @@ impl Shell {
             sheet_cache: view::SheetCache::default(),
             tiles: tiles::Tiles::default(),
             windows: Default::default(),
-            rats: None,
+            rats: Default::default(),
             stale_pours: Default::default(),
             blocked: Default::default(),
             plane_note: None,

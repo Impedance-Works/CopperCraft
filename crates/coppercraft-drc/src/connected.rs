@@ -91,6 +91,12 @@ impl Uf {
     pub fn new(n: usize) -> Uf {
         Uf((0..n).collect())
     }
+    /// This with more numbers, each alone, up to `n`.
+    pub fn grown(&self, n: usize) -> Uf {
+        let mut all = self.0.clone();
+        all.extend(all.len()..n);
+        Uf(all)
+    }
     pub fn find(&mut self, mut i: usize) -> usize {
         while self.0[i] != i {
             self.0[i] = self.0[self.0[i]];
