@@ -463,6 +463,12 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
     let letters = texts(design, &wide);
     let board_drills = coppercraft_shapes::drills(design);
     let causes = Causes::of(design, &board_drills);
+    let rings = coppercraft_pour::rings_on_planes(design);
+    let vias: HashMap<_, _> = design.items.iter().filter_map(|it| match &it.kind {
+        Kind::Via(v) => Some((v.at, (it.id, v.diameter))),
+        _ => None,
+    }).collect();
+    let layers = Copper::of(design);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
         out.push(Apart { what: format!("{what} of {}", drilled.len()), n, missing: 0, extra: 0, missing_drill: 0, missing_edge: 0, missing_interior: 0, kind: None, some, at: vec![] });
@@ -498,6 +504,29 @@ pub fn plotted_apart(cli: &Path, board: &Path, design: Option<&Board>, dir: &Pat
         let some: Vec<String> = at.iter().step_by((at.len() / 6).max(1)).take(6).map(say).collect();
         let kind = kind_of(what);
         let missing = causes.missing_for(kind, &at, counts);
+        if missing.drill > 0 {
+            let layer = layers.0[keys.iter().position(|k| k == what).unwrap()];
+            let mut buckets = [0usize; 6];
+            let mut sites = std::collections::HashSet::new();
+            for &(p, theirs) in &at {
+                if !theirs { continue; }
+                let Some((i, d)) = causes.drills.candidates_at(p).map(|i| {
+                    let h = &board_drills[i];
+                    let (a, b) = h.slot.unwrap_or((h.at, h.at));
+                    (i, distance_to_segment(p, a, b))
+                }).min_by(|a,b| a.1.total_cmp(&b.1)) else { continue };
+                sites.insert(i);
+                let h = &board_drills[i];
+                let bucket = if let Some(&(id, dia)) = vias.get(&h.at) {
+                    if d > dia as f64 / 2.0 + PIXEL as f64 { 0 }
+                    else if design.stripped_layers(id, None).contains(&layer) { 1 }
+                    else if rings.off.get(&(id, h.at)).is_some_and(|off| off.contains(&layer)) { 2 }
+                    else if d <= h.dia as f64 / 2.0 { 3 } else { 4 }
+                } else { 5 };
+                buckets[bucket] += 1;
+            }
+            eprintln!("plane differences at {} sites [outside via, stripped, removed, retained drill, retained ring, pad] {:?}", sites.len(), buckets);
+        }
         out.push(Apart {
             what: what.clone(),
             n: at.len(),
