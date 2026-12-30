@@ -2,10 +2,11 @@
 """side_by_side.py [--at-once N] <arguments of cargo test> [-- <options of the test programs>]
 
 Runs the same tests as cargo test, but several test programs at once. cargo builds them and says how it would start
-each one; this starts them the same way, and prints what a program said in one piece when it ends. The tests in ALONE
-run one program at a time after the others. Each program has a temporary folder of its own. Nothing is tried again:
-a program that fails, crashes or stops without a result makes this fail. The options of the programs may be things
-like --show-output, but not the names of tests."""
+each one; this starts them the same way, and prints what a program said in one piece when it ends. When none has ended
+for five minutes it names those still running, and again every five minutes. The tests in ALONE run one program at a
+time after the others. Each program has a temporary folder of its own. Nothing is tried again: a program that fails,
+crashes or stops without a result makes this fail. The options of the programs may be things like --show-output, but
+not the names of tests."""
 import json, os, re, shutil, signal, subprocess, sys, tempfile, time
 from collections import namedtuple
 from pathlib import Path
@@ -38,6 +39,7 @@ FIRST = ["crates/coppercraft-engine/tests/engine.rs", "apps/coppercraft/src/main
          "crates/coppercraft-engine/src/lib.rs"]
 RECORD = "COPPERCRAFT_RECORD_TESTS"
 GB = 1 << 30
+QUIET = 300  # seconds without a program ending before those still running are named
 RESULT = re.compile(rb"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;", re.M)
 Program = namedtuple("Program", "source heading argv cwd env")
 Ended = namedtuple("Ended", "program status counts seconds memory")
@@ -107,6 +109,12 @@ def room():
 def run(queue, at_once, temp):
     """Runs (program, number of tests or None) pairs, `at_once` at a time, and gives each as it ends."""
     queue, going = list(queue), {}
+
+    def still(*_):
+        names = ", ".join(f"{p.source} ({time.monotonic() - began:.0f} s)" for p, _, _, _, began in going.values())
+        print(f"No test program has ended for a while. Still running: {names}", flush=True)
+
+    before = signal.signal(signal.SIGALRM, still)
     try:
         while queue or going:
             while queue and len(going) < at_once:
@@ -116,7 +124,9 @@ def run(queue, at_once, temp):
                 with open(own / "said", "wb") as said:
                     child = subprocess.Popen(p.argv, cwd=p.cwd, env={**p.env, "TMPDIR": str(own / "tmp")}, stdin=subprocess.DEVNULL, stdout=said, stderr=said)
                 going[child.pid] = (p, wanted, own, child, time.monotonic())
+            signal.setitimer(signal.ITIMER_REAL, QUIET, QUIET)  # only while waiting, so a note never lands inside other output
             pid, status, used = os.wait4(-1, 0)
+            signal.setitimer(signal.ITIMER_REAL, 0)
             if pid not in going:
                 continue
             p, wanted, own, child, began = going.pop(pid)
@@ -124,6 +134,8 @@ def run(queue, at_once, temp):
             yield finish(p, wanted, (own / "said").read_bytes(), child.returncode, time.monotonic() - began, used.ru_maxrss * (1 if sys.platform == "darwin" else 1024))
             shutil.rmtree(own, ignore_errors=True)
     finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
         for *_, child, _ in going.values():
             child.kill()
 

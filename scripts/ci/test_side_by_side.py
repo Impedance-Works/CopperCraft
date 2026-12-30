@@ -37,12 +37,12 @@ class SideBySide(unittest.TestCase):
         (self.dir / "small/Cargo.toml").write_text('[package]\nname = "small"\nversion = "0.1.0"\nedition = "2021"\n')
         (self.dir / "small/src/lib.rs").write_text("//! ```\n//! assert_eq!(small::two(), 2);\n//! ```\npub fn two() -> u32 { 2 }\n")
 
-    def go(self, tests, alone={}, options=(), at_once=2):
+    def go(self, tests, alone={}, options=(), at_once=2, quiet=side_by_side.QUIET):
         for name, text in tests.items():
             (self.dir / f"small/tests/{name}.rs").write_text(HELP + text)
         env = {**os.environ, "SHARED": str(self.dir / "shared"), "CARGO_TARGET_DIR": str(self.dir / "target")}
         env.pop("RUSTC_WRAPPER", None)
-        code = f"import sys; sys.path.insert(0, {str(Path(side_by_side.__file__).parent)!r}); import side_by_side; sys.exit(side_by_side.main(sys.argv[1:], {alone!r}))"
+        code = f"import sys; sys.path.insert(0, {str(Path(side_by_side.__file__).parent)!r}); import side_by_side; side_by_side.QUIET = {quiet}; sys.exit(side_by_side.main(sys.argv[1:], {alone!r}))"
         r = subprocess.run([sys.executable, "-c", code, "--at-once", str(at_once), "--workspace", "--no-fail-fast", *options], cwd=self.dir, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return r.returncode, r.stdout
@@ -75,6 +75,17 @@ class SideBySide(unittest.TestCase):
         self.assertIn("error: small/tests/leaves.rs: stopped without a result", end)
         self.assertNotIn("good.rs:", end)
         self.assertEqual(len(re.findall(r"^ *Running .*crash\.rs", said, re.M)), 1, "nothing is tried again")
+
+    def test_a_program_that_does_not_end_is_named(self):
+        wait = "#[test] fn waits() { std::thread::sleep(std::time::Duration::from_millis(3500)); }"
+        code, said = self.go({"long": wait, "quick": "#[test] fn right() {}"}, quiet=1)
+        self.assertEqual(code, 0, said)
+        notes = re.findall(r"^No test program has ended for a while\. Still running: (.*)$", said, re.M)
+        self.assertGreaterEqual(len(notes), 2, "said again while it goes on")
+        self.assertRegex(notes[-1], r"^small/tests/long\.rs \(\d+ s\)$")
+        self.assertLess(said.index("Still running: small/tests/long.rs"), said.index("test waits ... ok"))
+        code, said = self.go({})
+        self.assertNotIn("Still running", said)
 
     def test_a_name_that_is_gone_is_an_error(self):
         code, said = self.go({"timed": "#[test] fn renamed() {}"}, {"small/tests/timed.rs": ["quick"]})
