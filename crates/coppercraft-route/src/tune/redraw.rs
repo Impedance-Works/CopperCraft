@@ -135,6 +135,7 @@ fn best_size(plans: &mut [Plan], sized: &[(Coord, Vec<Pattern>)], mut ask: Ask, 
         put(plans, &sized[i].1);
         (i, plans.iter().map(|p| p.bound(&ask)).sum())
     }).collect();
+    let auto = sized.len() > 1;
     // A size that reaches the target in the run the pattern already has keeps its run.
     if auto && plans.len() == 1 && ask.grow {
         let inside = Ask { ways: ask.ways.clone(), both: ask.both, grow: false, uneven: false, all: true };
@@ -150,7 +151,6 @@ fn best_size(plans: &mut [Plan], sized: &[(Coord, Vec<Pattern>)], mut ask: Ask, 
         }
     }
     let hopeless = refuse && order.iter().all(|o| o.1 < need - near);
-    let auto = sized.len() > 1;
     let mut best: Option<Best> = None;
     // First only bumps that add it all, the best size first; then what comes nearest, from the
     // size that could add most.
