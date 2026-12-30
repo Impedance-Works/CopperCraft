@@ -455,6 +455,8 @@ pub struct Shell {
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    /// Net lengths worked out off the window's thread (shell/props/net_len.rs).
+    net_len: props::net_len::NetLen,
     bom: bom_doc::State,
     oj: outjob_doc::State,
     rp: replace_part::State,
@@ -604,6 +606,7 @@ impl Shell {
             clean: None,
             glide: None,
             pn: Default::default(),
+            net_len: Default::default(),
             bom: Default::default(),
             oj: Default::default(),
             rp: Default::default(),
