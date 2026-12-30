@@ -545,7 +545,7 @@ mod drag_tests {
         let ctx = egui::Context::default();
         let mut s = Shell::new(&ctx, None);
         let xf = view::Xf { screen: egui::pos2(100.0, 100.0), centre: egui::pos2(0.0, 0.0), zoom: 1.0 };
-        let mut frame = |s: &mut Shell| {
+        let frame = |s: &mut Shell| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let p = ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(egui::Rect::EVERYTHING);
                 s.drag_feedback_draw(&p, &xf, None);

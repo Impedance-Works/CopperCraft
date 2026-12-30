@@ -398,7 +398,7 @@ impl Shell {
     }
 
     /// The handles of the selected pattern, and the run a held one would make.
-    pub(super) fn tune_draw(&self, p: &egui::Painter, xf: &Xf, hover: Option<Point>, tol: Coord) {
+    pub(super) fn tune_grips_draw(&self, p: &egui::Painter, xf: &Xf, hover: Option<Point>, tol: Coord) {
         let Some(base) = self.tune_base().filter(|_| self.drag_view.is_none()) else { return };
         let held = self.tune_held();
         if let Some((h, change)) = held.and_then(|h| Some((h, h.good?))) {
@@ -427,7 +427,7 @@ impl Shell {
             Change::To(end) => (base.start, end, base.amplitude),
             Change::Amplitude(amp) => (base.start, base.end, amp),
         };
-        if a.distance(b) > 0 {
+        if a != b {
             let n = left(a, b);
             let top_a = shifted(a, n, base.side * amp as f64);
             let top_b = shifted(b, n, base.side * amp as f64);

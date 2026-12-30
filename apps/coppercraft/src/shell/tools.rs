@@ -668,7 +668,7 @@ impl Shell {
         self.pick_list_frame(&resp.ctx, p.clip_rect(), &xf, tol);
         self.draw_selection(p, &xf, hover, tol);
         self.poly_draw(p, &xf, hover, tol);
-        self.tune_draw(p, &xf, hover, tol);
+        self.tune_grips_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);
