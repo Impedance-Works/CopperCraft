@@ -309,6 +309,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("pair", Kind::Text, false, "Pair name; default none."),
             p("target", Kind::Length, false, "Length to reach; default from the rule or partner."),
             p("match_to", Kind::Net, false, "Net name to match length with; default none."),
+            p("target_from", Kind::Choice(&["manual", "net", "rules"]), false, "Where the target comes from; default typed for a `target`, else the rules or partner."),
             p("amplitude", Kind::Length, false, "Meander height; default the tuner's."),
             p("spacing", Kind::Length, false, "Space between meander legs; default the tuner's."),
             p("style", Kind::Text, false, "Meander style: \"accordion\", \"trombone\" or \"sawtooth\"; default \"accordion\"."),
