@@ -64,14 +64,14 @@ struct Kept {
     bytes: Option<Vec<u8>>,
 }
 
-/// The exact bytes at `at`, or None when there is no file there. Links are refused: writing or
-/// removing one would change the link rather than the file it leads to.
+/// The exact bytes at `at`, or None when there is no file there. Links and other non-files are
+/// refused: writing or removing one would change it rather than a file there.
 fn original(at: &Path) -> Result<Option<Vec<u8>>> {
     let unread = |e: std::io::Error| Error::Refused(format!("could not read {}: {e}", at.display()));
     match std::fs::symlink_metadata(at) {
         Ok(m) if m.file_type().is_symlink() => Err(Error::Refused(format!("nothing was written: {} is a link to a file elsewhere; put the file itself there, or export to another folder", at.display()))),
         Ok(m) if m.is_file() => std::fs::read(at).map(Some).map_err(unread),
-        Ok(_) => Ok(None),
+        Ok(_) => Err(Error::Refused(format!("nothing was written: {} is not a file; move it away or export to another folder", at.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(unread(e)),
     }
@@ -141,6 +141,7 @@ struct Swap {
     name: String,
     to: PathBuf,
     new: Option<PathBuf>,
+    source: Option<PathBuf>,
     old: PathBuf,
     had_old: bool,
     moved_old: bool,
@@ -157,57 +158,26 @@ fn kept_had_file(kept: &[Kept], at: &Path) -> Option<bool> {
     kept.iter().find(|k| k.at.as_path() == at).map(|k| k.bytes.is_some())
 }
 
-/// Put `bytes` back at `at`, replacing whatever is there.
-fn put_back_bytes(at: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = hidden(at, "back");
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+/// Remove the new files copied so far.
+fn clear_staged(swaps: &[Swap]) {
+    for new in swaps.iter().filter_map(|s| s.new.as_deref()) {
+        let _ = std::fs::remove_file(new);
     }
-    let put = std::fs::rename(&tmp, at).or_else(|e| std::fs::remove_file(at).and_then(|()| std::fs::rename(&tmp, at)).map_err(|_| e));
-    if put.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    put
-}
-
-/// Put each kept file back to the exact bytes it had, or take it away when there was none.
-fn restore_kept(kept: &[Kept]) -> Vec<String> {
-    let mut stuck = vec![];
-    for k in kept {
-        let same = match (&k.bytes, std::fs::symlink_metadata(&k.at)) {
-            (Some(bytes), Ok(m)) if m.is_file() => std::fs::read(&k.at).is_ok_and(|b| &b == bytes),
-            (None, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => true,
-            _ => false,
-        };
-        if same {
-            continue;
-        }
-        let put = match &k.bytes {
-            Some(bytes) => put_back_bytes(&k.at, bytes),
-            None => match std::fs::remove_file(&k.at) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e),
-            },
-        };
-        if put.is_err() {
-            stuck.push(k.name.clone());
-        }
-    }
-    stuck
 }
 
 /// Remove the new files copied so far, and the one that failed.
 fn forget(swaps: &[Swap], failed: &Path) {
-    for new in swaps.iter().filter_map(|s| s.new.as_deref()).chain([failed]) {
-        let _ = std::fs::remove_file(new);
-    }
+    clear_staged(swaps);
+    let _ = std::fs::remove_file(failed);
 }
 
 /// Copy every new file beside its target, then rename them into place. If any step fails, remove
 /// what this run made and put the old files back. Files named in `gone` are taken away.
 fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone: &[String], kept: &[Kept]) -> Result<()> {
+    install_after(target, temp, written, gone, kept, || {})
+}
+
+fn install_after(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone: &[String], kept: &[Kept], after_check: impl FnOnce()) -> Result<()> {
     std::fs::create_dir_all(target).map_err(|e| Error::Refused(format!("could not make {}: {e}", target.display())))?;
     check_writable(target)?;
     let mut swaps: Vec<Swap> = Vec::with_capacity(written.len() + gone.len());
@@ -225,12 +195,17 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone:
             return Err(Error::Refused(format!("could not write {name} into {}: {e}", target.display())));
         }
         let had_old = kept_had_file(kept, &to).unwrap_or(to.is_file());
-        swaps.push(Swap { name: name.as_str().to_string(), old: hidden(&to, "old"), had_old, moved_old: false, installed: false, to, new: Some(new) });
+        swaps.push(Swap { name: name.as_str().to_string(), old: hidden(&to, "old"), had_old, moved_old: false, installed: false, to, new: Some(new), source: Some(temp.join(rel)) });
     }
+    if let Err(e) = check_kept(kept) {
+        clear_staged(&swaps);
+        return Err(e);
+    }
+    after_check();
     for name in gone {
         let to = target.join(name);
         if kept_had_file(kept, &to).unwrap_or(to.is_file()) {
-            swaps.push(Swap { name: name.clone(), old: hidden(&to, "old"), had_old: true, moved_old: false, installed: false, to, new: None });
+            swaps.push(Swap { name: name.clone(), old: hidden(&to, "old"), had_old: true, moved_old: false, installed: false, to, new: None, source: None });
         }
     }
     let mut failure: Option<String> = None;
@@ -254,16 +229,35 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone:
         let mut stuck = vec![];
         for s in swaps.iter().rev() {
             if s.installed {
-                let removed = match std::fs::remove_file(&s.to) {
-                    Ok(()) => true,
-                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-                };
-                if !removed && !s.moved_old {
-                    stuck.push(s.name.clone());
+                match std::fs::symlink_metadata(&s.to) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(m) if m.is_file() => {
+                        let ours = match &s.source {
+                            Some(source) => matches!((std::fs::read(&s.to), std::fs::read(source)), (Ok(a), Ok(b)) if a == b),
+                            None => false,
+                        };
+                        if ours {
+                            if let Err(e) = std::fs::remove_file(&s.to)
+                                && e.kind() != std::io::ErrorKind::NotFound
+                            {
+                                stuck.push(s.name.clone());
+                            }
+                        } else {
+                            stuck.push(s.name.clone());
+                        }
+                    }
+                    _ => stuck.push(s.name.clone()),
                 }
             }
-            if s.moved_old && std::fs::rename(&s.old, &s.to).is_err() {
-                stuck.push(s.name.clone());
+            if s.moved_old {
+                match std::fs::symlink_metadata(&s.to) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if std::fs::rename(&s.old, &s.to).is_err() {
+                            stuck.push(s.name.clone());
+                        }
+                    }
+                    _ => stuck.push(s.name.clone()),
+                }
             }
             if let Some(new) = &s.new
                 && let Err(e) = std::fs::remove_file(new)
@@ -272,7 +266,6 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone:
                 stuck.push(s.name.clone());
             }
         }
-        stuck.extend(restore_kept(kept));
         stuck.sort();
         stuck.dedup();
         return Err(Error::Refused(if stuck.is_empty() { message } else { format!("{message}; could not put {} back", stuck.join(", ")) }));
@@ -663,6 +656,111 @@ mod tests {
         assert!(e.contains("zblocker.txt"), "{e}");
         assert_eq!(std::fs::read_to_string(target.join("sidecar.txt")).unwrap(), "original sidecar");
         assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "keep me");
+        assert!(target.join("zblocker.txt").is_dir());
+        let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with('.')), "{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_kept_target_that_is_not_a_file_is_refused_before_the_writer_runs() {
+        let root = scratch("kept-folder");
+        let target = root.join("out");
+        std::fs::create_dir_all(target.join("sidecar.txt")).unwrap();
+        std::fs::write(target.join("notes.txt"), "keep me").unwrap();
+        let e = super::export(&target, &["sidecar.txt"], false, |_| -> std::result::Result<(), String> {
+            panic!("the writer ran after refusing a kept folder");
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("sidecar.txt") && e.contains("is not a file") && e.contains("nothing was written"), "{e}");
+        assert!(target.join("sidecar.txt").is_dir());
+        assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "keep me");
+        let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with('.')), "{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_kept_file_changed_after_staging_refuses_and_clears_the_staged_copies() {
+        let root = scratch("kept-after-staging");
+        let target = root.join("out");
+        let temp = root.join("temp");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(target.join("sidecar.txt"), "edited elsewhere").unwrap();
+        std::fs::write(temp.join("sidecar.txt"), "updated sidecar").unwrap();
+        std::fs::write(temp.join("new.txt"), "new").unwrap();
+        let kept = vec![super::Kept { name: "sidecar.txt".to_string(), at: target.join("sidecar.txt"), bytes: Some(b"old sidecar".to_vec()) }];
+        let written = vec![("sidecar.txt".to_string(), PathBuf::from("sidecar.txt"), 15u64), ("new.txt".to_string(), PathBuf::from("new.txt"), 3u64)];
+        let e = super::install(&target, &temp, &written, &[], &kept).unwrap_err().to_string();
+        assert!(e.contains("nothing was written") && e.contains("sidecar.txt") && e.contains("was changed") && e.contains("run the export again"), "{e}");
+        assert_eq!(std::fs::read_to_string(target.join("sidecar.txt")).unwrap(), "edited elsewhere");
+        assert!(!target.join("new.txt").exists());
+        let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["sidecar.txt".to_string()], "{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_edit_to_the_next_target_after_the_group_check_survives_install() {
+        let root = scratch("changed-before-swap");
+        let name = "sidecar.txt";
+        for (case, existed, remove) in [("replace", true, false), ("delete", true, true), ("create", false, false)] {
+            let target = root.join(case);
+            let temp = root.join("temp");
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::create_dir_all(&temp).unwrap();
+            let at = target.join(name);
+            if existed {
+                std::fs::write(&at, "old").unwrap();
+            }
+            std::fs::write(temp.join(name), "ours").unwrap();
+            std::fs::write(temp.join("first.txt"), "first").unwrap();
+            let kept = [super::Kept { name: name.into(), at: at.clone(), bytes: existed.then(|| b"old".to_vec()) }];
+            let mut written = vec![("first.txt".into(), PathBuf::from("first.txt"), 5)];
+            let mut gone = vec![];
+            if remove {
+                gone.push(name.into());
+            } else {
+                written.push((name.into(), PathBuf::from(name), 4));
+            }
+            let result = super::install_after(&target, &temp, &written, &gone, &kept, || {
+                std::fs::write(&at, "external").unwrap();
+            });
+            assert!(result.is_err(), "{case} should have refused a concurrent edit");
+            assert_eq!(std::fs::read(&at).unwrap(), b"external", "{case}");
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1, "{case} left a partial export");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_late_failure_leaves_an_untouched_kept_file_changed_by_another_writer() {
+        let root = scratch("rollback-untouched-kept");
+        let target = root.join("out");
+        let temp = root.join("temp");
+        std::fs::create_dir_all(target.join("zblocker.txt")).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(target.join("sidecar.txt"), "original sidecar").unwrap();
+        std::fs::write(target.join("notes.txt"), "keep me").unwrap();
+        std::fs::write(temp.join("sidecar.txt"), "updated sidecar").unwrap();
+        std::fs::write(temp.join("zblocker.txt"), "cannot replace a folder").unwrap();
+        let kept = vec![
+            super::Kept { name: "sidecar.txt".to_string(), at: target.join("sidecar.txt"), bytes: Some(b"original sidecar".to_vec()) },
+            super::Kept { name: "notes.txt".to_string(), at: target.join("notes.txt"), bytes: Some(b"keep me".to_vec()) },
+        ];
+        let written = vec![("sidecar.txt".to_string(), PathBuf::from("sidecar.txt"), 15u64), ("zblocker.txt".to_string(), PathBuf::from("zblocker.txt"), 24u64)];
+        let e = super::install_after(&target, &temp, &written, &[], &kept, || {
+            std::fs::write(target.join("notes.txt"), "changed elsewhere").unwrap();
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("zblocker.txt"), "{e}");
+        assert_eq!(std::fs::read_to_string(target.join("sidecar.txt")).unwrap(), "original sidecar");
+        assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "changed elsewhere", "rollback put an untouched kept file back over a writer's change");
         assert!(target.join("zblocker.txt").is_dir());
         let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 3, "{names:?}");
