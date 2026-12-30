@@ -2,6 +2,8 @@
 //! has it.
 
 mod common;
+#[path = "common/ruled.rs"]
+mod ruled;
 #[path = "common/small.rs"]
 mod small;
 
@@ -9,7 +11,7 @@ use common::*;
 use coppercraft_kicad::project::import_project;
 use coppercraft_kicad::save::{Saved, save_into};
 use coppercraft_kicad::sexpr::Doc;
-use coppercraft_model::pcb::{KeptOut, Kind, RegionKind};
+use coppercraft_model::pcb::{KeepOutKinds, KeptOut, Kind, Layer, RegionKind};
 use coppercraft_model::{Id, Project};
 
 fn zone(n: u32, tracks: &str, footprints: &str) -> String {
@@ -154,4 +156,131 @@ fn an_unrepresentable_keepout_edit_is_refused_without_changing_the_file() {
     assert_fields(&text, 903, "pads", &[]);
     assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{:?} {:?}", s2.changed, s2.unwritten);
     assert_eq!(stable, text);
+}
+
+fn multilayer_area(n: u32, keepout: &str) -> String {
+    format!(
+        "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"Rule {n}\")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0)\n\t\t)\n\t\t(min_thickness 0.25)\n\t\t(keepout\n{keepout}\t\t)\n\t\t(note \"outside\")\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 120) (xy 124 120) (xy 124 124) (xy 120 124)\n\t\t\t)\n\t\t)\n\t)\n",
+        small::uid(n)
+    )
+}
+
+fn multilayer_source(n: u32, keepout: &str) -> String {
+    let board = ruled::four();
+    let end = board.rfind(')').unwrap();
+    format!("{}{})\n", &board[..end], multilayer_area(n, keepout))
+}
+
+fn save_multilayer_keepout_edit(n: u32, keepout: &str, edit: &dyn Fn(&mut Project, u32)) -> (Saved, String, Project, Saved, String) {
+    let dir = temp_dir(&format!("keepout-multi-{n}"));
+    let from = small::project(&dir);
+    let read = multilayer_source(n, keepout);
+    std::fs::write(from.with_extension("kicad_pcb"), &read).unwrap();
+    std::fs::write(from.with_extension("kicad_pro"), ruled::PRO).unwrap();
+    std::fs::write(from.with_extension("kicad_dru"), ruled::DRU).unwrap();
+    let imported = import_project(&from).unwrap();
+    let mut p = imported.project;
+    edit(&mut p, n);
+    let to = dir.join("out");
+    let s = save_into(&p, &from, &imported.read, &to).unwrap();
+    assert_eq!(std::fs::read_to_string(from.with_extension("kicad_pcb")).unwrap(), read, "the source was written");
+    let text = std::fs::read_to_string(to.join("small.kicad_pcb")).unwrap();
+    let again = import_project(&to.join("small.kicad_pro")).unwrap();
+    let to2 = dir.join("again");
+    let s2 = save_into(&again.project, &to.join("small.kicad_pro"), &again.read, &to2).unwrap();
+    let stable = std::fs::read_to_string(to2.join("small.kicad_pcb")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    (s, text, again.project, s2, stable)
+}
+
+fn set_keepout_layers(p: &mut Project, n: u32, kinds: impl Fn(Layer) -> Vec<KeptOut>) {
+    let uid = small::uid(n);
+    let targets: Vec<(Id, Layer)> = p.boards[0].items.iter().filter_map(|it| match &it.kind {
+        Kind::Region { layer, kind: RegionKind::KeepOut, .. } if it.origin.as_ref().is_some_and(|o| o.stream == uid) => Some((it.id, *layer)),
+        _ => None,
+    }).collect();
+    assert_eq!(targets.len(), 2, "{n}: a keepout on two layers");
+    for (id, layer) in targets {
+        let want = kinds(layer);
+        match p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id) {
+            Some(entry) => entry.kinds = want,
+            None => p.boards[0].keepout_kinds.push(KeepOutKinds { id, kinds: want }),
+        }
+    }
+}
+
+fn keepout_layers(p: &Project, n: u32) -> Vec<(Layer, Vec<KeptOut>)> {
+    let uid = small::uid(n);
+    let mut out: Vec<(Layer, Vec<KeptOut>)> = p.boards[0].items.iter().filter_map(|it| {
+        let Kind::Region { layer, kind: RegionKind::KeepOut, .. } = &it.kind else { return None };
+        if !it.origin.as_ref().is_some_and(|o| o.stream == uid) {
+            return None;
+        }
+        let kinds = p.boards[0].keepout_kinds.iter().find(|k| k.id == it.id).map(|k| k.kinds.clone()).unwrap_or_default();
+        Some((*layer, kinds))
+    }).collect();
+    out.sort_by_key(|(layer, _)| match layer {
+        Layer::Copper(c) => *c,
+        _ => 255,
+    });
+    out
+}
+
+/// A rule area's one KiCad keepout cannot hold different permissions on its layers: edits that
+/// disagree or cannot be written refuse the whole zone before changing any node.
+#[test]
+fn multilayer_keepout_permission_edits_must_agree_on_every_layer_and_be_writable() {
+    let keepout = "\t\t\t(tracks not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let cases: [(u32, &str, Vec<(Layer, Vec<KeptOut>)>); 3] = [
+        (904, "layers disagree", vec![(Layer::Copper(0), vec![KeptOut::Track, KeptOut::Via]), (Layer::Copper(3), vec![KeptOut::Track])]),
+        (905, "both layers keep out SMD pads only", vec![(Layer::Copper(0), vec![KeptOut::SmdPad]), (Layer::Copper(3), vec![KeptOut::SmdPad])]),
+        (906, "B.Cu keeps out SMD pads only and F.Cu tracks and vias", vec![(Layer::Copper(0), vec![KeptOut::Track, KeptOut::Via]), (Layer::Copper(3), vec![KeptOut::SmdPad])]),
+    ];
+    for (n, what, layers) in cases {
+        let edit = |p: &mut Project, n: u32| {
+            set_keepout_layers(p, n, |layer| layers.iter().find(|(l, _)| *l == layer).map(|(_, k)| k.clone()).unwrap_or_else(|| panic!("{what}: no kinds for {layer:?}")));
+        };
+        let (s, text, again, s2, stable) = save_multilayer_keepout_edit(n, keepout, &edit);
+        assert!(s.unwritten.iter().any(|u| u.object == "keepouts"), "{what}: {:?}", s.unwritten);
+        assert!(s.changed.is_empty(), "{what}: {:?}", s.changed);
+        assert_eq!(text, multilayer_source(n, keepout), "{what}: the file is left as it was");
+        assert_eq!(text.matches("(layers \"F.Cu\" \"B.Cu\")").count(), 1, "{what}: the zone stayed one object: {text}");
+        assert_fields(&text, n, "tracks", &["(tracks not_allowed)"]);
+        assert_fields(&text, n, "vias", &[]);
+        assert_fields(&text, n, "pads", &[]);
+        assert_fields(&text, n, "footprints", &["(footprints allowed)"]);
+        assert_fields(&text, n, "placement", &["(placement (enabled yes))"]);
+        assert_fields(&text, n, "mystery", &["(mystery \"inside\")"]);
+        assert!(text.contains("(note \"outside\")"), "{what}: {text}");
+        assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{what}: {:?} {:?}", s2.changed, s2.unwritten);
+        assert_eq!(stable, text, "{what}: a second save writes the same bytes");
+        let reopened = keepout_layers(&again, n);
+        assert_eq!(reopened.len(), 2, "{what}: {reopened:?}");
+        assert!(reopened.iter().all(|(_, kinds)| *kinds == [KeptOut::Track]), "{what}: {reopened:?}");
+    }
+}
+
+#[test]
+fn a_multilayer_keepout_permission_edit_on_both_layers_keeps_raw_unknown_fields() {
+    let n = 907;
+    let keepout = "\t\t\t(tracks not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let (s, text, again, s2, stable) = save_multilayer_keepout_edit(n, keepout, &|p, n| {
+        set_keepout_layers(p, n, |_| vec![KeptOut::Track, KeptOut::Via]);
+    });
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(stable, text, "a second save writes the same bytes");
+    assert_eq!(text.matches("(layers \"F.Cu\" \"B.Cu\")").count(), 1, "{text}");
+    assert_fields(&text, n, "tracks", &["(tracks not_allowed)"]);
+    assert_fields(&text, n, "vias", &["(vias not_allowed)"]);
+    assert_fields(&text, n, "pads", &[]);
+    assert_fields(&text, n, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, n, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, n, "mystery", &["(mystery \"inside\")"]);
+    assert!(text.contains("(note \"outside\")"), "{text}");
+    let reopened = keepout_layers(&again, n);
+    assert_eq!(reopened.len(), 2, "{reopened:?}");
+    assert!(reopened.iter().all(|(_, kinds)| *kinds == [KeptOut::Track, KeptOut::Via]), "{reopened:?}");
 }

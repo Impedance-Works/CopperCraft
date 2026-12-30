@@ -126,6 +126,11 @@ fn keepout_fields(kept: &[KeptOut]) -> [bool; 4] {
     ]
 }
 
+/// The copper kinds `kept` keeps out, so that lists that say the same compare alike.
+fn keepout_kinds(kept: &[KeptOut]) -> [bool; 5] {
+    [KeptOut::Via, KeptOut::Track, KeptOut::Copper, KeptOut::SmdPad, KeptOut::ThroughPad].map(|k| kept.contains(&k))
+}
+
 /// The permissions of `it` as the four fields, when it is a rule area.
 fn keepout_state<W: Writer + ?Sized>(w: &W, now: bool, it: &Item) -> Option<[bool; 4]> {
     w.kept(now, it).as_deref().map(keepout_fields)
@@ -478,20 +483,35 @@ fn every_layer<'a>(e: &mut Edits<'a>, w: &dyn Writer, old: Ref<'a>, pieces: &[Pi
             _ => n,
         }
     };
-    let (was, new) = (bare(&nodes[0].0), bare(&nodes[0].1));
-    if !nodes.iter().all(|(a, b)| a.head() == Some("zone") && b.head() == Some("zone") && bare(a) == was && bare(b) == new && a.find("layer") == b.find("layer")) {
+    let keepout = old.find("keepout").is_some() && nodes.iter().all(|(a, b)| a.find("keepout").is_some() && b.find("keepout").is_some());
+    let shape = |n: &Node| {
+        let n = bare(n);
+        if keepout { without(n, &["keepout"]) } else { n }
+    };
+    let (was, new) = (shape(&nodes[0].0), shape(&nodes[0].1));
+    if !nodes.iter().all(|(a, b)| a.head() == Some("zone") && b.head() == Some("zone") && shape(a) == was && shape(b) == new && a.find("layer") == b.find("layer")) {
         return false;
     }
     let (mut was, mut new) = unsmoothed(old, was, new);
-    if old.find("keepout").is_some() && new.find("keepout").is_some() {
-        if let Some((was_item, Some(now_item))) = pieces.first().copied()
-            && let (Some(a), Some(b)) = (w.kept(false, was_item), w.kept(true, now_item))
-            && let Some(ok) = old.find("keepout")
-        {
-            write_keepout(e, ok, &a, &b, now_item);
+    if keepout {
+        // KiCad has one keepout for all the layers of a zone: refuse the whole zone before changing
+        // any of it unless every layer has the same permissions and KiCad can write them.
+        let states: Option<Vec<([bool; 5], [bool; 5])>> = pieces.iter().map(|(was, now)| {
+            let before = w.kept(false, was)?;
+            let after = w.kept(true, (*now)?)?;
+            Some((keepout_kinds(&before), keepout_kinds(&after)))
+        }).collect();
+        let Some(states) = states else { return true };
+        let (first_was, first_now) = states[0];
+        if states.iter().any(|(a, b)| *a != first_was || *b != first_now) {
+            return true;
         }
-        was = without(was, &["keepout"]);
-        new = without(new, &["keepout"]);
+        let Some((was_item, Some(now_item))) = pieces.first().copied() else { return true };
+        let Some(ok) = old.find("keepout") else { return true };
+        let (Some(a), Some(b)) = (w.kept(false, was_item), w.kept(true, now_item)) else { return true };
+        if !write_keepout(e, ok, &a, &b, now_item) {
+            return true;
+        }
     }
     let filled = nodes.iter().any(|(_, b)| b.find("filled_polygon").is_some()) && old.find("fill").is_some_and(|f| f.arg(0).is_none_or(Ref::is_list));
     if filled && let Some(Node::List(mut f)) = new.find("fill").cloned() {
