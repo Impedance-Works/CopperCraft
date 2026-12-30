@@ -9,17 +9,16 @@
 //! without overshooting its tolerance and introduces no new DRC error.
 
 use super::nettools::board_ref;
+use super::tuning_drc::{faults, kind_name, new_faults};
 use super::tuning_inter_apply;
 use super::Len;
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_drc::{ItemRef, Kind, Violation};
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, NetId};
 use coppercraft_model::Id;
 use coppercraft_route::{IntraSuggestion, Pair, TuneOptions, group_limits, pattern::NEAR, suggest_intra};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PCB_TUNING_APPLY]
@@ -284,74 +283,6 @@ fn no_room(pair: &Pair, fresh: &[IntraSuggestion]) -> Error {
     Error::Refused(format!("no room to apply an intra-pair suggestion for pair {}: {why}. Nothing was changed; route more straight track or clear space for bumps, then ask for suggestions again", pair.name))
 }
 
-pub(super) fn kind_name(kind: Kind) -> String {
-    serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| format!("{kind:?}"))
-}
-
-fn rule_tag(v: &Violation) -> &str {
-    v.message.split_once(": ").map_or(v.message.as_str(), |(tag, _)| tag)
-}
-
-fn item_nets(b: &Board, v: &Violation) -> String {
-    let mut nets: Vec<String> = v
-        .items
-        .iter()
-        .map(|item| match item {
-            ItemRef::Item(id) => b
-                .items
-                .iter()
-                .find(|i| i.id == *id)
-                .and_then(|i| i.net)
-                .and_then(|n| b.net_name(n))
-                .map_or_else(|| item.to_string(), str::to_string),
-            _ => item.to_string(),
-        })
-        .collect();
-    nets.sort();
-    nets.dedup();
-    nets.join(",")
-}
-
-/// A DRC error that changes message or objects as tuning lengthens a net is compared by kind,
-/// rule and net identity; any other error must have the same message and objects as before.
-fn fault_key(b: &Board, v: &Violation) -> String {
-    match v.kind {
-        Kind::MatchedLength | Kind::NetLength | Kind::DiffPair | Kind::NetAntenna => format!("{:?}|{}|{}", v.kind, rule_tag(v), item_nets(b, v)),
-        _ => format!("{:?}|{}|{}|{}|{:?}", v.kind, v.at.x, v.at.y, v.message, v.items),
-    }
-}
-
-pub(super) fn faults(b: &Board) -> Vec<(String, Violation)> {
-    coppercraft_drc::check(b)
-        .into_iter()
-        .filter(|v| v.kind.severity() == "error")
-        .map(|v| (fault_key(b, &v), v))
-        .collect()
-}
-
-pub(super) fn new_faults(before: &[(String, Violation)], after: &[(String, Violation)]) -> Vec<Violation> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for (key, _) in before {
-        *seen.entry(key.clone()).or_default() += 1;
-    }
-    let broken_pair_keys: HashSet<&str> = before.iter().filter(|(_, v)| v.kind == Kind::DiffPair).map(|(key, _)| key.as_str()).collect();
-    let mut out = vec![];
-    for (key, v) in after {
-        if let Some(n) = seen.get_mut(key) && *n > 0 {
-            *n -= 1;
-            continue;
-        }
-        // A pair rule that is already broken can report each new bump piece too; that is not a
-        // new kind of fault, and the board was not clean before. Only extra reports of that same
-        // broken pair rule are excused; anything else after is still new.
-        if v.kind == Kind::DiffPair && broken_pair_keys.contains(key.as_str()) {
-            continue;
-        }
-        out.push(v.clone());
-    }
-    out
-}
-
 fn own_tolerance(b: &Board, net: NetId) -> Coord {
     group_limits(b)
         .pairs
@@ -537,7 +468,9 @@ cmd!(PCB_TUNING_APPLY, "pcb.tuning.apply", "Apply Length Tuning Suggestion", "Ap
 
 #[cfg(test)]
 mod tests {
+    use crate::commands::tuning_drc::fault_key;
     use super::*;
+    use coppercraft_drc::{ItemRef, Kind, Violation};
     use coppercraft_model::pcb::{Item, Kind as PcbKind, Layer, Net};
 
     fn two_net_board() -> Board {
@@ -610,6 +543,124 @@ mod tests {
         assert_eq!(kinds, vec![Kind::DiffPair, Kind::NetLength]);
         assert_eq!(added[0].items, vec![ItemRef::Item(Id(2))]);
         assert_eq!(added[1].items, vec![ItemRef::Item(Id(2))]);
+    }
+
+    #[test]
+    fn a_new_diff_pair_fault_away_from_the_existing_one_on_the_same_pair_is_new() {
+        let b = two_net_board();
+        let pair = Violation {
+            kind: Kind::DiffPair,
+            message: "DiffPairsRouting: pair D: A and B are 0.100 mm apart; the gap must be at least 0.200 mm".into(),
+            at: pt(500_000, 0),
+            items: vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(2))],
+        };
+        let pair_away = Violation { at: pt(1_500_000, 0), ..pair.clone() };
+        let before = vec![(fault_key(&b, &pair), pair)];
+        let after = vec![(fault_key(&b, &pair_away), pair_away)];
+        let added = new_faults(&before, &after);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].at, pt(1_500_000, 0));
+        assert_eq!(added[0].items, vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(2))]);
+    }
+
+    fn moved_partner_board_with(partner_a: Coord, partner_b: Coord, partner_id: u64, layer: Layer, width: Coord) -> Board {
+        let mut b = Board::default();
+        b.nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: PcbKind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 200_000 } }.into());
+        b.items.push(Item {
+            id: Id(partner_id),
+            origin: None,
+            net: Some(NetId(1)),
+            kind: PcbKind::Track { layer, a: pt(partner_a, 300_000), b: pt(partner_b, 300_000), width },
+        }
+        .into());
+        b
+    }
+
+    fn moved_partner_board(partner_a: Coord, partner_b: Coord, partner_id: u64) -> Board {
+        moved_partner_board_with(partner_a, partner_b, partner_id, Layer::Copper(0), 200_000)
+    }
+
+    #[test]
+    fn an_unchanged_long_lane_does_not_hide_a_new_fault_with_a_moved_partner() {
+        let before_board = moved_partner_board(1_000_000, 2_000_000, 2);
+        let after_board = moved_partner_board(8_000_000, 9_000_000, 3);
+        let old = Violation {
+            kind: Kind::DiffPair,
+            message: "DiffPairsRouting: pair D: A and B are 0.100 mm apart; the gap must be at least 0.200 mm".into(),
+            at: pt(1_500_000, 0),
+            items: vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(2))],
+        };
+        let new = Violation {
+            kind: Kind::DiffPair,
+            message: old.message.clone(),
+            at: pt(8_500_000, 0),
+            items: vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(3))],
+        };
+        let old_key = fault_key(&before_board, &old);
+        let new_key = fault_key(&after_board, &new);
+        assert_ne!(old_key, new_key);
+        let before = vec![(old_key, old)];
+        let after = vec![(new_key, new)];
+        let added = new_faults(&before, &after);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].kind, Kind::DiffPair);
+        assert_eq!(added[0].at, pt(8_500_000, 0));
+        assert_eq!(added[0].items, vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(3))]);
+    }
+
+    #[test]
+    fn a_fault_on_different_width_or_layer_copper_is_new() {
+        let old_board = moved_partner_board(1_000_000, 2_000_000, 2);
+        let old = Violation {
+            kind: Kind::DiffPair,
+            message: "DiffPairsRouting: pair D: A and B are 0.100 mm apart; the gap must be at least 0.200 mm".into(),
+            at: pt(1_500_000, 0),
+            items: vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(2))],
+        };
+        let before = vec![(fault_key(&old_board, &old), old.clone())];
+
+        let wider = moved_partner_board_with(1_000_000, 2_000_000, 2, Layer::Copper(0), 300_000);
+        let added = new_faults(&before, &[(fault_key(&wider, &old), old.clone())]);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].at, pt(1_500_000, 0));
+
+        let other_layer = moved_partner_board_with(1_000_000, 2_000_000, 2, Layer::Copper(1), 200_000);
+        let added = new_faults(&before, &[(fault_key(&other_layer, &old), old.clone())]);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].at, pt(1_500_000, 0));
+    }
+
+    #[test]
+    fn an_old_diff_pair_fault_still_matches_pieces_split_at_the_same_place() {
+        let old_board = {
+            let mut b = Board::default();
+            b.nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+            for (id, net) in [(1, 0), (2, 1)] {
+                b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: PcbKind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 200_000 } }.into());
+            }
+            b
+        };
+        let new_board = {
+            let mut b = Board::default();
+            b.nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+            b.items.push(Item { id: Id(2), origin: None, net: Some(NetId(1)), kind: PcbKind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 200_000 } }.into());
+            for (id, a, end) in [(3, 0, 5_000_000), (4, 5_000_000, 10_000_000)] {
+                b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(0)), kind: PcbKind::Track { layer: Layer::Copper(0), a: pt(a, 0), b: pt(end, 0), width: 200_000 } }.into());
+            }
+            b
+        };
+        let old = Violation {
+            kind: Kind::DiffPair,
+            message: "DiffPairsRouting: pair D: A and B are 0.100 mm apart; the gap must be at least 0.200 mm".into(),
+            at: pt(2_500_000, 0),
+            items: vec![ItemRef::Item(Id(1)), ItemRef::Item(Id(2))],
+        };
+        let first = Violation { at: pt(2_500_000, 0), items: vec![ItemRef::Item(Id(3)), ItemRef::Item(Id(2))], ..old.clone() };
+        let second = Violation { at: pt(7_500_000, 0), items: vec![ItemRef::Item(Id(4)), ItemRef::Item(Id(2))], ..old.clone() };
+        let before = vec![(fault_key(&old_board, &old), old)];
+        let after = vec![(fault_key(&new_board, &first), first), (fault_key(&new_board, &second), second)];
+        assert!(new_faults(&before, &after).is_empty());
     }
 
     #[test]

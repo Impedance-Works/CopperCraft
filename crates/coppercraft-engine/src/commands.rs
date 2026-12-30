@@ -70,6 +70,7 @@ pub(crate) mod align;
 mod trackedit;
 mod tuning;
 mod tuning_apply;
+mod tuning_drc;
 mod tuning_inter_apply;
 mod tuning_suggest;
 mod selmore;

@@ -10,7 +10,7 @@
 
 use super::Len;
 use super::nettools::board_ref;
-use super::tuning_apply::{faults, kind_name, new_faults};
+use super::tuning_drc::{FaultKey, faults, kind_name, new_faults};
 use crate::{Error, Result, Session};
 use coppercraft_drc::Violation;
 use coppercraft_drc::world::{Shape, distance_within};
@@ -402,7 +402,7 @@ struct Before {
     pos: Coord,
     neg: Option<Coord>,
     tolerance: Option<Coord>,
-    faults: Vec<(String, Violation)>,
+    faults: Vec<(FaultKey, Violation)>,
 }
 
 /// Revalidate `suggestion` against the board as it is now, apply it with
