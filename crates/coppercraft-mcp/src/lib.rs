@@ -73,7 +73,6 @@ pub fn schema_from_example(example: &Value) -> Value {
     json!({"type": "object", "properties": props, "additionalProperties": true})
 }
 
-
 fn effect(c: &Command) -> Effect {
     use coppercraft_engine::Effect as Of;
     match c.effect() {

@@ -288,7 +288,7 @@ fn a_request_for_what_is_not_there_gets_an_honest_answer() {
         let found = text(&call(&mut s, i as i64 + 1, "find_commands", json!({"query": query})));
         assert!(found["note"].as_str().is_some_and(|n| n.contains(words)), "{query}: {found}");
     }
-    for query in ["route", "pour order", "place part", "set net order"] {
+    for query in ["route", "pour order", "place part", "set net order", "change the pour order on the board", "layer order of the board"] {
         let found = text(&call(&mut s, 20, "find_commands", json!({"query": query})));
         assert!(found["note"].is_null(), "{query}: {}", found["note"]);
     }
@@ -347,4 +347,29 @@ fn the_worked_scripts_match_the_listed_schemas() {
         }
     }
     assert!(steps > 50, "only {steps} steps read");
+}
+
+/// A client may check a call against the listed schema before sending it: every command's own example
+/// passes, and a value that is null, or documented as taking null, is listed as taking it.
+#[test]
+fn every_example_matches_its_listed_schema() {
+    let mut server = CoppercraftTools::new(coppercraft_engine::session());
+    let defs = server.list();
+    let mut wrong = vec![];
+    for c in server.session.commands() {
+        let (name, example) = (tool_name(c.id), (c.example)());
+        if let Err(e) = solidcraft_mcp_server::check_arguments(&defs, &name, &example) {
+            wrong.push(e);
+        }
+        let def = defs.iter().find(|d| d["name"] == name.as_str()).unwrap();
+        for (key, property) in def["inputSchema"]["properties"].as_object().into_iter().flatten() {
+            let takes_null = property["type"].as_array().is_some_and(|t| t.iter().any(|t| t == "null"));
+            let null_given = example.get(key).is_some_and(Value::is_null);
+            let null_documented = property["description"].as_str().is_some_and(|d| d.contains("or null"));
+            if (null_given || null_documented) && !takes_null {
+                wrong.push(format!("{name}: `{key}` takes null, the schema does not say so"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

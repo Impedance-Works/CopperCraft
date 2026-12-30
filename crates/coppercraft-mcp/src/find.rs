@@ -8,13 +8,17 @@ const NAMES: &str = include_str!("../../../apps/coppercraft/ui/search_names.txt"
 const SMALL: &[&str] = &["a", "an", "the", "to", "of", "in", "on", "my", "for", "and", "all", "with", "how", "do", "i"];
 const ENDINGS: &[&str] = &["ally", "ing", "es", "s"];
 
-/// Requests for what CopperCraft does not do: the words that make one (all of a set), what to say,
+/// Words a request can have between those of a [`NOT_DONE`] phrase. Not "of" or "on": "layer order
+/// of the board" is not an order for a board.
+const FILLER: &[&str] = &["a", "an", "the", "my", "all", "some"];
+
+/// Requests for what CopperCraft does not do: the phrases that make one, what to say,
 /// and the nearest commands, best first.
 const NOT_DONE: &[(&[&str], &str, &[&str])] = &[
-    (&["autoroute", "autorouter", "auto route", "auto router", "route automatically", "route everything"],
+    (&["autoroute", "autorouter", "auto route", "auto router", "route automatically", "route board automatically", "route pcb automatically", "route everything"],
         "CopperCraft has no autorouter. pcb.route routes one connection at a time, pad to pad, around or shoving other copper; run it for each unrouted connection that pcb.drc lists.",
         &["pcb.route", "pcb.fanout", "pcb.drc"]),
-    (&["autoplace", "auto place", "place automatically", "place components automatically", "automatic placement"],
+    (&["autoplace", "auto place", "place automatically", "place components automatically", "place parts automatically", "automatic placement"],
         "CopperCraft does not work out the best place for each part. pcb.arrange.by_sheet and pcb.arrange.within_rectangle set parts down in groups to start from; move them from there with edit.move.",
         &["pcb.arrange.by_sheet", "pcb.arrange.within_rectangle", "edit.move"]),
     (&["order board", "order pcb", "order boards", "order pcbs", "buy board", "buy pcb"],
@@ -25,8 +29,12 @@ const NOT_DONE: &[(&[&str], &str, &[&str])] = &[
         &["sch.erc"]),
 ];
 
-fn not_done(query_words: &[&str]) -> Option<(&'static str, &'static [&'static str])> {
-    let asked = |phrase: &&str| words(phrase).all(|w| query_words.contains(&w));
+fn not_done(query: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let said: Vec<&str> = words(query).filter(|w| !FILLER.contains(w)).collect();
+    let asked = |phrase: &&str| {
+        let phrase: Vec<&str> = words(phrase).collect();
+        said.windows(phrase.len()).any(|w| w == phrase.as_slice())
+    };
     NOT_DONE.iter().find(|(phrases, _, _)| phrases.iter().any(asked)).map(|(_, note, near)| (*note, *near))
 }
 
@@ -101,7 +109,7 @@ pub(crate) fn ranked<'a>(commands: &[&'a Command], query: &str) -> (Vec<&'a Comm
     let part = |c: &Command| !c.id.starts_with("project.");
     scored.sort_by(|(ma, pa, a), (mb, pb, b)| mb.cmp(ma).then(pb.cmp(pa)).then(part(a).cmp(&part(b))).then(a.id.len().cmp(&b.id.len())).then(a.id.cmp(b.id)));
     let mut found: Vec<&'a Command> = scored.into_iter().map(|(_, _, c)| c).collect();
-    let Some((note, near)) = not_done(&query_words) else { return (found, None) };
+    let Some((note, near)) = not_done(&lower) else { return (found, None) };
     // The nearest things we do have come first, whatever the words of the query matched.
     let first: Vec<&'a Command> = near.iter().filter_map(|id| commands.iter().copied().find(|c| c.id == *id)).collect();
     found.retain(|c| !near.contains(&c.id));

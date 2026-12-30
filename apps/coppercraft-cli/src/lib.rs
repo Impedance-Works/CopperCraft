@@ -40,8 +40,9 @@ const HELP: &str = concat!("coppercraft-cli <command>
         git's merge driver for .ccprj/.ccsch/.ccpcb: merges objects by id, writes <ours>
   mcp [--project <project>] [--all] [--attach [--port <port>]]
         serve MCP over stdio for agents. It lists five tools, and every command runs through
-        them; --all lists each command as its own tool too. Without a window by default; --attach drives the open CopperCraft window instead, so you watch
-        each command land and can undo it there (--port picks the window, default the last one)
+        them; --all lists each command as its own tool too. Without a window by default;
+        --attach drives the open CopperCraft window instead, so you watch each command land
+        and can undo it there (--port picks the window, default the last one)
   mcp setup [--print] [--remove] [--yes] [--tool <name>]...
         add that server to the AI tools on this computer (Claude Code, Claude Desktop, Codex,
         Cursor, VS Code, Gemini CLI, opencode): shows each change and asks first. --print only
@@ -330,16 +331,21 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "mcp" if args.get(1).is_some_and(|a| a == "setup") => setup::main(args.split_off(2)),
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);
+            let port = match flag(&mut args, "--port")? {
+                Some(p) => Some(p.parse::<u16>().map_err(|_| format!("--port takes a port number like 27879, not `{p}`"))?),
+                None => None,
+            };
+            let attach = args.iter().any(|a| a == "--attach");
             // The core tools unless every command is asked for. `--core`, the old way to say so, is still taken.
             let core = !args.iter().any(|a| a == "--all");
-            if args.iter().any(|a| a == "--attach") {
+            let unknown = args.iter().skip(1).map(String::as_str).find(|a| !["--all", "--core", "--attach"].contains(a));
+            if let Some(a) = unknown.or(open.as_ref().map(|_| "--open")).or((port.is_some() && !attach).then_some("--port without --attach")) {
+                return Err(format!("mcp does not take `{a}`: use --project <project>, --all, or --attach with --port <port>"));
+            }
+            if attach {
                 if project.is_some() {
                     return Err("--attach drives the project open in the window; open it there (File > Open) instead of --project".into());
                 }
-                let port = match flag(&mut args, "--port")? {
-                    Some(p) => Some(p.parse::<u16>().map_err(|_| format!("--port takes a port number like 27879, not `{p}`"))?),
-                    None => None,
-                };
                 return coppercraft_mcp::serve_stdio_attached(port, core);
             }
             coppercraft_mcp::serve_stdio(project.as_deref(), core)

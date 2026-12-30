@@ -330,7 +330,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("ids", Kind::Any, false, "List of object ids on one sheet."),
             p("items", Kind::Any, false, "List of {in: \"sheet\", sheet, id} items across sheets."),
             p("name", Kind::Text, false, "Property name to set."),
-            p("value", Kind::Any, false, "New property value."),
+            p("value", Kind::Any, false, "New property value, or null for the usual colour or wire width."),
             p("props", Kind::Any, false, "Object of property names to values."),
         ] }),
         "sch.set_net_scope" => Some(const { &[

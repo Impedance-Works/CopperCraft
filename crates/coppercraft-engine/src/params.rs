@@ -20,6 +20,7 @@ pub struct Param {
     pub name: &'static str,
     pub kind: Kind,
     pub required: bool,
+    /// Saying "or null" here also lists null as a value the parameter takes.
     pub about: &'static str,
 }
 
@@ -143,6 +144,19 @@ pub fn schema(params: &[Param]) -> Value {
 }
 
 fn property(param: &Param) -> Value {
+    let mut out = property_of_kind(param);
+    if param.about.contains("or null") {
+        let mut types = match out["type"].take() {
+            Value::Array(types) => types,
+            one => vec![one],
+        };
+        types.push("null".into());
+        out["type"] = types.into();
+    }
+    out
+}
+
+fn property_of_kind(param: &Param) -> Value {
     let about = param.about;
     match param.kind {
         Kind::Length => json!({"type": ["integer", "string"], "description": format!("{about} Nanometres, or a string with a unit such as \"0.25mm\".")}),
