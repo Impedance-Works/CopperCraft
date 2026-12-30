@@ -132,7 +132,7 @@ fn base_of(board: usize, b: &pcb::Board, t: &Tuning) -> Option<Base> {
         _ => (s0, e0),
     };
     let width = t.lanes.first()?.base.first()?.width;
-    let run_len = t.lanes.first()?.base.iter().map(|s| s.a.distance(s.b) as f64).sum();
+    let run_len = t.lanes.first()?.base.iter().map(|s| s.a.distance(s.b)).sum();
     Some(Base {
         board,
         id: t.id.0,
@@ -188,7 +188,7 @@ fn host_lines(b: &pcb::Board, t: &Tuning) -> Option<Vec<(Point, Point)>> {
         [_, _] if hosts.len() >= 2 && hosts[1].lines.len() == l0.len() => {
             let (s0, e0) = lane_ends(&t.lanes[0])?;
             let d = e0 - s0;
-            let mut l1: Vec<(Point, Point)> = hosts[1].lines.iter().copied().collect();
+            let mut l1: Vec<(Point, Point)> = hosts[1].lines.to_vec();
             let proj = |p: Point| (p.x - s0.x) as f64 * d.x as f64 + (p.y - s0.y) as f64 * d.y as f64;
             if let (Some(first), Some(last)) = (l1.first(), l1.last())
                 && proj(first.0) > proj(last.1)
@@ -212,7 +212,7 @@ fn along(segments: &[(Point, Point)], at: Point) -> Option<f64> {
         let (q, d) = nearest_on_segment(at, (a, b));
         let ab = b - a;
         let len2 = ab.dot(ab);
-        let len = a.distance(b) as f64;
+        let len = a.distance(b);
         let t = if len2 == 0 { 0.0 } else { ((q - a).dot(ab) as f64 / len2 as f64).clamp(0.0, 1.0) };
         let coord = base + t * len;
         if best.is_none_or(|x| d < x.0) {
@@ -226,7 +226,7 @@ fn along(segments: &[(Point, Point)], at: Point) -> Option<f64> {
 fn point_along(segments: &[(Point, Point)], coord: f64) -> Option<Point> {
     let mut base = 0.0;
     for &(a, b) in segments {
-        let len = a.distance(b) as f64;
+        let len = a.distance(b);
         if len > 0.0 && coord <= base + len {
             let t = ((coord - base) / len).clamp(0.0, 1.0);
             return Some(pt(a.x + ((b.x - a.x) as f64 * t).round() as Coord, a.y + ((b.y - a.y) as f64 * t).round() as Coord));
@@ -302,7 +302,7 @@ impl Shell {
         match h.grip {
             Grip::Start | Grip::End => {
                 let host = host_lines(b, t)?;
-                let total: f64 = host.iter().map(|&(a, b)| a.distance(b) as f64).sum();
+                let total: f64 = host.iter().map(|&(a, b)| a.distance(b)).sum();
                 let start_c = along(&host, base.start)?;
                 let end_c = along(&host, base.end)?;
                 let want = along(&host, now)?;
