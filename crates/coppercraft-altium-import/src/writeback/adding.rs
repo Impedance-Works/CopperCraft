@@ -6,7 +6,7 @@ use super::*;
 /// every primitive of their footprint, and new primitives of the others, each with a fresh unique
 /// id. `place` has the record of a component that is in the file, and whether its footprint is new.
 /// Returns the new vias whose records could not hold their removed pads.
-pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str, place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>, added_records: &mut BTreeMap<coppercraft_model::Id, (String, usize)>) -> Vec<coppercraft_model::Id> {
+pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, (file, report): (&str, &mut Report), place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>, added_records: &mut BTreeMap<coppercraft_model::Id, (String, usize)>) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
     let removed = removed_pads(board);

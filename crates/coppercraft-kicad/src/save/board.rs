@@ -150,7 +150,7 @@ fn zone_teardrop(n: &Node) -> bool {
 /// Keepout restrictions stored in the model. A permission that the file leaves out is `allowed`, as
 /// KiCad and our reader take it. Footprints are not in the model: the writer's default is only a
 /// guess, so the raw file's setting is left alone.
-pub(super) const KEEPOUT_PERMISSIONS: [&'static str; 4] = ["tracks", "vias", "pads", "copperpour"];
+pub(super) const KEEPOUT_PERMISSIONS: [&str; 4] = ["tracks", "vias", "pads", "copperpour"];
 
 /// Whether a keepout forbids `kind`: `Some(true)` for `not_allowed`, `Some(false)` for `allowed` or
 /// a field left out, and `None` when a field is malformed or duplicated with different values.
@@ -302,7 +302,7 @@ fn filled_polygon_matches(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> 
     heads.into_iter().all(|h| {
         let mc: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h)).collect();
         let rc: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h)).collect();
-        mc.len() == rc.len() && mc.iter().zip(&rc).all(|(a, b)| shape_matches_with(*a, *b, ignore_pour_hatch))
+        mc.len() == rc.len() && mc.iter().zip(&rc).all(|(a, b)| shape_matches_with(a, b, ignore_pour_hatch))
     })
 }
 
@@ -323,7 +323,7 @@ fn shape_matches_with(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> bool
         (Node::List(m), Node::List(r)) => {
             let model_words: Vec<&Node> = m.iter().filter(|c| !matches!(c, Node::List(_))).collect();
             let raw_words: Vec<&Node> = r.iter().filter(|c| !matches!(c, Node::List(_))).collect();
-            if model_words.len() != raw_words.len() || model_words.iter().zip(&raw_words).any(|(a, b)| !shape_matches_with(*a, *b, ignore_pour_hatch)) {
+            if model_words.len() != raw_words.len() || model_words.iter().zip(&raw_words).any(|(a, b)| !shape_matches_with(a, b, ignore_pour_hatch)) {
                 return false;
             }
             let zone = model.head() == Some("zone") && raw.head() == Some("zone");
@@ -375,7 +375,7 @@ fn shape_matches_with(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> bool
                 }
                 if raw_children.is_empty() {
                     let default = (h == "filled_areas_thickness" && model_children.iter().all(|c| c.arg(0) == Some("no")))
-                        || model_children.iter().all(|c| zone_name_default(model, *c));
+                        || model_children.iter().all(|c| zone_name_default(model, c));
                     if default {
                         continue;
                     }
@@ -384,7 +384,7 @@ fn shape_matches_with(model: &Node, raw: &Node, ignore_pour_hatch: bool) -> bool
                 let changed = model_children.len() != raw_children.len()
                     || model_children.iter().zip(&raw_children).any(|(a, b)| {
                         let default_stroke = stroke && h == "type" && a.arg(0) == Some("solid") && b.arg(0) == Some("default");
-                        !default_stroke && !zone_name_generated(model, *a) && !shape_matches_with(*a, *b, ignore_pour_hatch)
+                        !default_stroke && !zone_name_generated(model, a) && !shape_matches_with(a, b, ignore_pour_hatch)
                     });
                 if changed {
                     return false;
@@ -485,7 +485,7 @@ pub(super) fn duplicate_items<'a, 'd>(w: &dyn Writer, nodes: &[Ref<'d>], uuid: &
         }
     }
     let rendered: Vec<Node> = old.iter().map(|i| {
-        let mut ns = w.nodes(false, *i);
+        let mut ns = w.nodes(false, i);
         if ns.len() != 1 {
             return None;
         }
@@ -653,7 +653,7 @@ pub(super) fn duplicate_parts<'a, 'd>(s: &Sides<'a>, nodes: &[Ref<'d>], uuid: &s
             return None;
         }
     }
-    let shapes: Vec<Vec<Node>> = old.iter().map(|c| part::component_shapes(s, *c)).collect::<Option<_>>()?;
+    let shapes: Vec<Vec<Node>> = old.iter().map(|c| part::component_shapes(s, c)).collect::<Option<_>>()?;
     let signatures: Vec<String> = shapes.iter().enumerate().map(|(at, shape)| {
         let mut keys: Vec<String> = shape.iter().map(shape_key).collect();
         keys.sort();
@@ -883,15 +883,8 @@ pub(super) fn grouped<'a>(w: &dyn Writer, was: impl Iterator<Item = &'a Item> + 
     Grouped { of: out, new, gone }
 }
 
-/// The text of a KiCad board with what differs between `was`, which it was read as, and `now`.
-pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[String], extra: &Extra, log: &mut Log) -> Result<String, String> {
-    let s = Sides::new(was, now, names);
-    let doc = Doc::parse(text)?;
-    let root = doc.root();
-    let twice = duplicate_uuids(root);
-    log.uuids.extend(uuids_in(root));
-    let removed = [was, now].map(|b| move |id: Id, _: Point, pad: Option<&str>| b.stripped_layers(id, pad).to_vec().into());
-    let w = OnBoard { s: &s, items: [BoardItems::new(s.lm(false), was, &s.none, &removed[0]), BoardItems::new(s.lm(true), now, &s.none, &removed[1])] };
+/// What to do with the objects of the file that share a uuid, by where each starts in it.
+fn shared_uuids<'a>(s: &Sides<'a>, w: &OnBoard, root: Ref, was: &'a Board, now: &'a Board, log: &mut Log) -> HashMap<usize, RootPlan<'a>> {
     let root_nodes = nodes_by_uuid(root.lists());
     let mut plans: HashMap<usize, RootPlan<'a>> = HashMap::new();
     for (uuid, nodes) in &root_nodes {
@@ -901,7 +894,7 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
         let all_parts = nodes.iter().all(|n| n.head() == "footprint");
         let all_items = nodes.iter().all(|n| n.head() != "footprint");
         if all_parts {
-            match duplicate_parts(&s, nodes, uuid, was, now) {
+            match duplicate_parts(s, nodes, uuid, was, now) {
                 Some(parts) => {
                     for p in parts {
                         plans.insert(p.node.range().start, RootPlan::Part(p.old, p.new));
@@ -917,7 +910,7 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
                 }
             }
         } else if all_items {
-            match duplicate_items(&w, nodes, uuid, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i)) {
+            match duplicate_items(w, nodes, uuid, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i)) {
                 Some(items) => {
                     for it in items {
                         plans.insert(it.node.range().start, RootPlan::Item(it.old, it.new));
@@ -943,6 +936,19 @@ pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[Stri
             }
         }
     }
+    plans
+}
+
+/// The text of a KiCad board with what differs between `was`, which it was read as, and `now`.
+pub(super) fn save<'a>(text: &str, was: &'a Board, now: &'a Board, names: &[String], extra: &Extra, log: &mut Log) -> Result<String, String> {
+    let s = Sides::new(was, now, names);
+    let doc = Doc::parse(text)?;
+    let root = doc.root();
+    let twice = duplicate_uuids(root);
+    log.uuids.extend(uuids_in(root));
+    let removed = [was, now].map(|b| move |id: Id, _: Point, pad: Option<&str>| b.stripped_layers(id, pad).to_vec().into());
+    let w = OnBoard { s: &s, items: [BoardItems::new(s.lm(false), was, &s.none, &removed[0]), BoardItems::new(s.lm(true), now, &s.none, &removed[1])] };
+    let plans = shared_uuids(&s, &w, root, was, now, log);
     let mut e = Edits::new(&doc);
     let Grouped { of: mut groups, new, gone } = grouped(&w, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i));
     let parts: HashMap<String, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?.0, &**c))).collect();

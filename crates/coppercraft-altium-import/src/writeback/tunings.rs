@@ -201,17 +201,20 @@ fn put_list(out: &mut PropRecord, list: &str, entries: &[Vec<(&'static str, Fiel
     Ok(())
 }
 
+/// The record each object came from: its stream and place in it.
+type Origins<'a> = BTreeMap<Id, (&'a str, u32)>;
+
 /// The copper a pattern's lanes stand for, whatever ids its tracks have.
-fn shape<'a>(t: &'a Tuning, origins: &BTreeMap<Id, (&'a str, u32)>) -> Shape<'a> {
+fn shape<'a>(t: &'a Tuning, origins: &Origins<'a>) -> Shape<'a> {
     t.lanes.iter().map(|l| (&l.base[..], l.members.iter().map(|m| origins.get(m).copied()).collect())).collect()
 }
 
 /// What a pattern is, whatever ids its tracks have.
-fn look<'a>(t: &'a Tuning, origins: &BTreeMap<Id, (&'a str, u32)>) -> Look<'a> {
+fn look<'a>(t: &'a Tuning, origins: &Origins<'a>) -> Look<'a> {
     (&t.settings, shape(t, origins))
 }
 
-fn origins(b: &Board) -> BTreeMap<Id, (&str, u32)> {
+fn origins(b: &Board) -> Origins<'_> {
     b.items.iter().filter_map(|i| Some((i.id, i.origin.as_ref().map(|o| (o.stream.as_str(), o.index))?))).collect()
 }
 
@@ -228,7 +231,7 @@ fn metadata_only(was: &TuningSettings, now: &TuningSettings) -> bool {
 }
 
 /// Whether every member of `t` is the same copper the file's track or arc records hold.
-fn members_same(t: &Tuning, origins: &BTreeMap<Id, (&str, u32)>, (cur, old): (&Items, &Items)) -> bool {
+fn members_same(t: &Tuning, origins: &Origins<'_>, (cur, old): (&Items, &Items)) -> bool {
     t.lanes.iter().flat_map(|l| l.members.iter()).all(|id| {
         let Some((stream, index)) = origins.get(id) else { return false };
         match (cur.get(&(stream.to_string(), *index)), old.get(&(stream.to_string(), *index))) {
@@ -261,7 +264,7 @@ fn metadata_record<'a, 'b>(
     t: &'a Tuning,
     was: &'b Tuning,
     rec: &PropRecord,
-    (cur_origins, old_origins): (&BTreeMap<Id, (&'a str, u32)>, &BTreeMap<Id, (&'b str, u32)>),
+    (cur_origins, old_origins): (&Origins<'a>, &Origins<'b>),
     (cur, old): (&Items, &Items),
 ) -> Option<PropRecord> {
     if shape(t, cur_origins) != shape(was, old_origins)

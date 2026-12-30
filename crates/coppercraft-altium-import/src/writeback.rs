@@ -829,7 +829,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
     let mut added_records = BTreeMap::new();
-    unflagged.extend(add_new(board, known, doc, &cv, report, file, place, &mut added_records));
+    unflagged.extend(add_new(board, known, doc, &cv, (file, report), place, &mut added_records));
     tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {

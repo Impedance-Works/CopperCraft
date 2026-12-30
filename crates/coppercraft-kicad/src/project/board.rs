@@ -1,6 +1,6 @@
 //! A KiCad board as one of ours.
 
-use super::footprint::cutout;
+use super::footprint::{Cuts, cutout};
 use super::graphic::{Frame, edges};
 use super::layers::{self, names};
 use super::nets::Nets;
@@ -116,7 +116,7 @@ const LEFT_OUT: [(&str, &str); 4] = [
 /// board's own edges, and the parts not fitted.
 struct Read {
     parts: Vec<coppercraft_model::pcb::Component>,
-    part_edges: Vec<(usize, Vec<(Origin, Vec<Edge>)>)>,
+    part_edges: Vec<(usize, Cuts)>,
     edges: Vec<Edge>,
     not_fitted: Vec<String>,
     /// By designator: each variant name of its footprint and the dnp it gives.

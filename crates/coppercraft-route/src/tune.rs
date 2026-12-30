@@ -313,7 +313,7 @@ fn stretch(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg
 /// Bumps on track `s`, and with a `partner` (the other net of a pair, beside it) on both, the
 /// pair's gap kept: the bumps are drawn on the pair's centreline and each track follows it at half
 /// the pitch. Returns the bump count and each track's new path.
-fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, NetId)>, need: f64, opts: &TuneOptions, form: &PatternOptions, al: Along) -> Result<(usize, Vec<(Id, Path)>), String> {
+fn along(board: &Board, ix: &Index, (s, net): (&Seg, NetId), partner: Option<(&Seg, NetId)>, need: f64, (opts, form): (&TuneOptions, &PatternOptions), al: Along) -> Result<(usize, Paths), String> {
     let mm = |v: f64| format!("{:.3}mm", v / 1e6);
     let style = opts.style;
     let w = s.width as f64;
@@ -349,7 +349,7 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
         Some((q, qn)) => vec![(s, net, -e / 2.0, Some(q.at)), (q, qn, e / 2.0, Some(s.at))],
         None => vec![(s, net, 0.0, None)],
     };
-    let paths = |b: Bumps, side: f64| -> Option<Vec<(Id, Path)>> {
+    let paths = |b: Bumps, side: f64| -> Option<Paths> {
         let x0 = if t1 >= t0 { t0 } else { t0 - b.run };
         lanes.iter().map(|(t, _, off, _)| Some((t.id, pattern.path(b, &Place { frame: &frame, x0, side, middle: e / 2.0, off: *off, ends: (t.a, t.b) })?))).collect()
     };
@@ -386,7 +386,7 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
         let fitted = |k: usize, side: f64| -> Option<Fitted> {
             let target = want.is_some_and(|n| k >= n);
             let mut h = if target { height(k, need) } else { amp };
-            let mut best: Option<(f64, f64, Vec<(Id, Path)>)> = None;
+            let mut best: Option<(f64, f64, Paths)> = None;
             for _ in 0..12 {
                 let Some(built) = paths(Bumps::even(bend, k, h, run(k)), side).filter(|p| ok(p)) else { break };
                 let (mut gain, mut least) = (f64::NEG_INFINITY, f64::INFINITY);
@@ -446,11 +446,14 @@ fn along(board: &Board, ix: &Index, s: &Seg, net: NetId, partner: Option<(&Seg, 
     Ok((best.k, best.paths))
 }
 
+/// Tracks, each with its new path.
+type Paths = Vec<(Id, Path)>;
+
 /// Bumps that fit along a track, and what they add.
 struct Fitted {
     k: usize,
     gain: f64,
-    paths: Vec<(Id, Path)>,
+    paths: Paths,
 }
 
 /// Why a net was not lengthened.
@@ -499,7 +502,7 @@ fn attempt(board: &Board, ix: &Index, net: NetId, opts: &TuneOptions, form: &Pat
     let segs = segs(board, ix, net);
     if let Some(al) = opts.along {
         let s = segs.iter().find(|s| s.id == al.track).ok_or_else(|| format!("item {} is not a straight track of {name} (click a track of the net)", al.track.0))?;
-        let (k, paths) = along(board, ix, s, net, None, need, opts, form, al)?;
+        let (k, paths) = along(board, ix, (s, net), None, need, (opts, form), al)?;
         for (_, p) in paths {
             gained_into(&mut out, s, p, k);
         }
@@ -637,9 +640,9 @@ fn spread(board: &Board, ix: &Index, net: NetId, parts: &[Seg], opts: &TuneOptio
     if many && !single && slots[last].k == 1 && opts.style != Style::Trombone {
         return Err(have);
     }
-    let mut build = |part: f64| -> Option<(Vec<(usize, Path, usize)>, f64)> {
+    let mut build = |part: f64| {
         planned.clear();
-        let mut out = vec![];
+        let mut out: Vec<(usize, Path, usize)> = vec![];
         let mut added = 0.0;
         for slot in &slots {
             let b = slot.bumps(bend, slot.k, (slot.pattern.amp * part).round().max(1.0));
@@ -751,7 +754,7 @@ pub fn tune_pair_with(board: &Board, pos: NetId, neg: NetId, opts: &TuneOptions,
             mm(opts.target)
         ));
     }
-    let (k, paths) = along(board, &ix, s, net, Some((q, other)), need, opts, form, al)?;
+    let (k, paths) = along(board, &ix, (s, net), Some((q, other)), need, (opts, form), al)?;
     let mut out = vec![];
     for ((n, seg, before), (_, p)) in [(net, s, lb), (other, q, ob)].into_iter().zip(paths) {
         let mut t = Tuned { net: n, before, after: before, target: opts.target, bumps: 0, replace: vec![] };

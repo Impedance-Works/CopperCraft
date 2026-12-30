@@ -466,7 +466,7 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
 /// Drag `what` of `board` by `d`: it slides square to itself, both halves of a pair by the same
 /// amount, as far as there is room. `lands` are the pads and vias of the board. One half of
 /// any of `pairs` keeps its gap to the other. `deltas` reports each dragged net's length change.
-pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check, pairs: &pair::Pairs, deltas: bool) -> Result<serde_json::Value> {
+pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, (check, deltas): (Check, bool), pairs: &pair::Pairs) -> Result<serde_json::Value> {
     let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let whole = if let Dragging::Whole(w) = what { Some(w) } else { None };
     let cuts = whole.map_or(&[][..], |w| &w.cuts);

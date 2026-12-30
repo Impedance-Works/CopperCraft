@@ -301,7 +301,7 @@ impl Items<'_> {
     fn compare<'b>(&self, ours: impl Iterator<Item = &'b Item>, file: impl Iterator<Item = &'b Item>, who: &str, parts: Option<[&Component; 3]>, r: &mut Report) -> HashMap<Id, Id> {
         let within = parts.map(|p| p[1].id);
         let refused = |i: &Item| i.origin.as_ref().is_some_and(|o| self.log.is_refused(within, &o.stream));
-        let (ours, file): (Vec<&Item>, Vec<&Item>) = (ours.filter(|i| !refused(*i)).collect(), file.filter(|i| !refused(*i)).collect());
+        let (ours, file): (Vec<&Item>, Vec<&Item>) = (ours.filter(|i| !refused(i)).collect(), file.filter(|i| !refused(i)).collect());
         let other = |a: &Item, b: &Item| {
             let mut out = self.followed(a, b).map_or_else(|| differences(&a.kind, &b.kind), |k| differences(&k, &b.kind));
             // Whether islands stay in a zone, and which of its corners KiCad does not round, hangs on

@@ -69,14 +69,14 @@ enum Origin {
 /// The settings kept beside a KiCad project, and what was found wrong with their file.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
-    entries: BTreeMap<(String, String, String), Entry>,
+    entries: Entries,
     pub warnings: Vec<String>,
     /// What `put_into` saw of the board's own rules, by file, object, setting and rule.
     origins: RefCell<BTreeMap<(String, String, String, String), Origin>>,
     /// The bytes the file had when it was read, so an unchanged file keeps every byte.
     original: Option<Vec<u8>>,
     /// The entries and header keys as they were read, to tell whether anything changed.
-    entries_before: BTreeMap<(String, String, String), Entry>,
+    entries_before: Entries,
     header: BTreeMap<String, Value>,
     header_before: BTreeMap<String, Value>,
     /// The file could not be read, so it is kept verbatim and settings are not merged into it.
@@ -309,98 +309,13 @@ impl Extra {
             None => Some(vec![]),
         };
         if let Some(stored) = stored {
-            let mut board_taken = vec![false; board.rules.len()];
-            let mut kept: Vec<(usize, Value)> = vec![];
-            let mut origins_after: Vec<(String, Origin)> = vec![];
-            let mut dropped = false;
-            let mut edited = false;
-            let mut conflicts: Vec<(usize, Rule)> = vec![];
+            let mut take = Take { file, board, rules: &rules, native, board_taken: vec![false; board.rules.len()], kept: vec![], origins: vec![], conflicts: vec![], warnings, dropped: false, edited: false };
             for entry in &stored {
-                let matches: Vec<usize> = board.rules.iter().enumerate().filter(|(_, r)| same_rule(r, &entry.rule)).map(|(i, _)| i).collect();
-                let native_conflict = native.is_some_and(|was| was.iter().any(|r| same_rule(r, &entry.rule) && *r != entry.rule));
                 let origin = self.origins.borrow().get(&(file.to_string(), ON_BOARD.to_string(), RULES.to_string(), rule_key(&entry.rule))).copied();
-                if matches.is_empty() {
-                    let dormant = entry.dormant();
-                    let name = rule_name(&entry.rule);
-                    if dormant || origin == Some(Origin::Native) || native_conflict || (native.is_none() && origin.is_none()) {
-                        // Keep the .ccset entry as it was, or make it dormant, so that deleting a
-                        // native rule cannot put its old conflicting definition into the board.
-                        let value = if dormant { entry.item() } else { entry.dormant_item() };
-                        kept.push((entry.at, value));
-                        origins_after.push((rule_key(&entry.rule), Origin::Native));
-                        if !dormant {
-                            edited = true;
-                        }
-                        if dormant {
-                            say_once(&mut warnings, format!("{file}: rule {name} ({}) is kept dormant in the .ccset file and is not put back into the board; add it again where it is wanted, or remove it from the .ccset file", entry.rule.kind()));
-                        } else if native.is_none() && origin.is_none() && !native_conflict {
-                            say_once(&mut warnings, format!("{file}: rule {name} ({}) is kept dormant in the .ccset file: the KiCad files could not be checked to tell whether it is still used", entry.rule.kind()));
-                        } else {
-                            say_once(&mut warnings, format!("{file}: rule {name} ({}) is kept dormant in the .ccset file: the KiCad rule of that name was deleted here, and its .ccset definition was not put into the board", entry.rule.kind()));
-                        }
-                        continue;
-                    }
-                    // A rule that is no longer in the board was taken away here.
-                    dropped = true;
-                    continue;
-                }
-                matches.iter().for_each(|&i| board_taken[i] = true);
-                if matches.iter().any(|&i| board.rules[i] == entry.rule) {
-                    // It is in the board as it was saved. Keep it only while KiCad cannot express it.
-                    if !matches.iter().any(|&i| board.rules[i] == entry.rule && rules.iter().any(|(at, _)| *at == i)) {
-                        dropped = true;
-                        continue;
-                    }
-                    let value = if entry.dormant() { entry.item_without_dormant() } else { entry.item() };
-                    if entry.dormant() {
-                        edited = true;
-                    }
-                    kept.push((entry.at, value));
-                    origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
-                    continue;
-                }
-                if entry.dormant() {
-                    // It stays dormant while the KiCad files have another definition of its name.
-                    conflicts.extend(matches.iter().map(|&i| (i, entry.rule.clone())));
-                    kept.push((entry.at, entry.item()));
-                    origins_after.push((rule_key(&entry.rule), Origin::Native));
-                    continue;
-                }
-                let local = match origin {
-                    Some(origin) => origin == Origin::Sidecar,
-                    None if native_conflict => false,
-                    None if native.is_some() => true,
-                    // A rule KiCad can express is the KiCad files' own; one it cannot only came from here.
-                    None => matches.iter().all(|&i| rules.iter().any(|(at, _)| *at == i)),
-                };
-                if local {
-                    if let Some(at) = matches.iter().copied().find(|&i| rules.iter().any(|(other, _)| *other == i)) {
-                        // KiCad still cannot express it: the rule's new values are saved here.
-                        let rule = &board.rules[at];
-                        match entry.with_rule(at, rule) {
-                            Some(value) => {
-                                kept.push((at, value));
-                                origins_after.push((rule_key(rule), Origin::Sidecar));
-                                edited = true;
-                            }
-                            None => {
-                                let name = rule_name(&entry.rule);
-                                say_once(&mut warnings, format!("{file}: rule {name} ({}) was not saved in the .ccset file: it could not be written there", entry.rule.kind()));
-                                kept.push((entry.at, entry.item()));
-                                origins_after.push((rule_key(&entry.rule), Origin::Sidecar));
-                            }
-                        }
-                    } else {
-                        // KiCad can write it itself now, so it no longer needs the .ccset.
-                        dropped = true;
-                    }
-                } else {
-                    // The KiCad files have another definition of this name: the saved one stays unused.
-                    conflicts.extend(matches.iter().map(|&i| (i, entry.rule.clone())));
-                    kept.push((entry.at, entry.item()));
-                    origins_after.push((rule_key(&entry.rule), Origin::Native));
-                }
+                take.entry(entry, origin);
             }
+            let Take { board_taken, mut kept, origins: mut origins_after, conflicts, dropped, edited, .. } = take;
+            warnings = take.warnings;
             let mut added = false;
             for (at, rule) in &rules {
                 if board_taken[*at] {
@@ -565,10 +480,111 @@ fn kicad_can_say(r: &Rule, board: &Board, names: &form::Names) -> bool {
     if whole && (is_check(&r.kind()) || matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)) {
         return true;
     }
-    if entries.iter().any(|e| settings::fits(e)) {
+    if entries.iter().any(settings::fits) {
         return true;
     }
     custom::written(&entries, names, &|n| n.to_string(), None).is_ok()
+}
+
+/// The rules of a settings file, as they are matched against the board one at a time.
+struct Take<'a> {
+    file: &'a str,
+    board: &'a Board,
+    /// The board's rules that KiCad cannot express.
+    rules: &'a [(usize, Rule)],
+    native: Option<&'a [Rule]>,
+    /// By board rule: whether the file has an entry for it.
+    board_taken: Vec<bool>,
+    kept: Vec<(usize, Value)>,
+    origins: Vec<(String, Origin)>,
+    conflicts: Vec<(usize, Rule)>,
+    warnings: Vec<String>,
+    dropped: bool,
+    edited: bool,
+}
+
+impl Take<'_> {
+    /// Whether KiCad cannot express board rule `i`.
+    fn is_ours(&self, i: usize) -> bool {
+        self.rules.iter().any(|(at, _)| *at == i)
+    }
+
+    fn keep(&mut self, at: usize, value: Value, rule: &Rule, origin: Origin) {
+        self.kept.push((at, value));
+        self.origins.push((rule_key(rule), origin));
+    }
+
+    fn warn(&mut self, rule: &Rule, what: &str) {
+        say_once(&mut self.warnings, format!("{}: rule {} ({}) {what}", self.file, rule_name(rule), rule.kind()));
+    }
+
+    fn entry(&mut self, entry: &StoredItem, origin: Option<Origin>) {
+        let board = self.board;
+        let matches: Vec<usize> = board.rules.iter().enumerate().filter(|(_, r)| same_rule(r, &entry.rule)).map(|(i, _)| i).collect();
+        let native_conflict = self.native.is_some_and(|was| was.iter().any(|r| same_rule(r, &entry.rule) && *r != entry.rule));
+        if matches.is_empty() {
+            return self.gone(entry, origin, native_conflict);
+        }
+        matches.iter().for_each(|&i| self.board_taken[i] = true);
+        if matches.iter().any(|&i| board.rules[i] == entry.rule) {
+            // It is in the board as it was saved. Keep it only while KiCad cannot express it.
+            if !matches.iter().any(|&i| board.rules[i] == entry.rule && self.is_ours(i)) {
+                self.dropped = true;
+                return;
+            }
+            self.edited |= entry.dormant();
+            let value = if entry.dormant() { entry.item_without_dormant() } else { entry.item() };
+            return self.keep(entry.at, value, &entry.rule, Origin::Sidecar);
+        }
+        let local = !entry.dormant() && match origin {
+            Some(origin) => origin == Origin::Sidecar,
+            None if native_conflict => false,
+            None if self.native.is_some() => true,
+            // A rule KiCad can express is the KiCad files' own; one it cannot only came from here.
+            None => matches.iter().all(|&i| self.is_ours(i)),
+        };
+        if !local {
+            // The KiCad files have another definition of this name: the saved one stays unused, or dormant.
+            self.conflicts.extend(matches.iter().map(|&i| (i, entry.rule.clone())));
+            return self.keep(entry.at, entry.item(), &entry.rule, Origin::Native);
+        }
+        let Some(at) = matches.iter().copied().find(|&i| self.is_ours(i)) else {
+            // KiCad can write it itself now, so it no longer needs the .ccset.
+            self.dropped = true;
+            return;
+        };
+        // KiCad still cannot express it: the rule's new values are saved here.
+        let rule = &board.rules[at];
+        if let Some(value) = entry.with_rule(at, rule) {
+            self.edited = true;
+            return self.keep(at, value, rule, Origin::Sidecar);
+        }
+        self.warn(&entry.rule, "was not saved in the .ccset file: it could not be written there");
+        self.keep(entry.at, entry.item(), &entry.rule, Origin::Sidecar);
+    }
+
+    /// An entry whose rule is not in the board.
+    fn gone(&mut self, entry: &StoredItem, origin: Option<Origin>, native_conflict: bool) {
+        let dormant = entry.dormant();
+        let unchecked = self.native.is_none() && origin.is_none();
+        if !(dormant || origin == Some(Origin::Native) || native_conflict || unchecked) {
+            // A rule that is no longer in the board was taken away here.
+            self.dropped = true;
+            return;
+        }
+        // Keep the .ccset entry as it was, or make it dormant, so that deleting a
+        // native rule cannot put its old conflicting definition into the board.
+        let value = if dormant { entry.item() } else { entry.dormant_item() };
+        self.keep(entry.at, value, &entry.rule, Origin::Native);
+        self.edited |= !dormant;
+        self.warn(&entry.rule, if dormant {
+            "is kept dormant in the .ccset file and is not put back into the board; add it again where it is wanted, or remove it from the .ccset file"
+        } else if unchecked && !native_conflict {
+            "is kept dormant in the .ccset file: the KiCad files could not be checked to tell whether it is still used"
+        } else {
+            "is kept dormant in the .ccset file: the KiCad rule of that name was deleted here, and its .ccset definition was not put into the board"
+        });
+    }
 }
 
 /// One rule as the rules entry holds it, with the value to write back as it was.
@@ -675,8 +691,11 @@ fn same_rule(a: &Rule, b: &Rule) -> bool {
     !a.unique_id().is_empty() && a.unique_id().eq_ignore_ascii_case(b.unique_id())
 }
 
+/// The entries of a settings file by file, object and setting.
+type Entries = BTreeMap<(String, String, String), Entry>;
+
 /// The header keys beyond `format`, the entries and any warnings of a settings file.
-fn parse(text: &str, name: &str) -> Result<(BTreeMap<String, Value>, BTreeMap<(String, String, String), Entry>, Vec<String>), String> {
+fn parse(text: &str, name: &str) -> Result<(BTreeMap<String, Value>, Entries, Vec<String>), String> {
     let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
     let Some((at, first)) = lines.next() else { return Err(format!("{name}: the file is empty; delete it or restore it from a backup")) };
     let head: Value = serde_json::from_str(first).map_err(|e| format!("{name}:{}: {e}", at + 1))?;
@@ -684,7 +703,7 @@ fn parse(text: &str, name: &str) -> Result<(BTreeMap<String, Value>, BTreeMap<(S
     let tag = obj.get("format").and_then(Value::as_str).ok_or_else(|| format!("{name}: not a CopperCraft settings file (there is no format)"))?;
     check_format(tag, name)?;
     let header: BTreeMap<String, Value> = obj.iter().filter(|(k, _)| k.as_str() != "format").map(|(k, v)| (k.clone(), v.clone())).collect();
-    let mut entries: BTreeMap<(String, String, String), Entry> = BTreeMap::new();
+    let mut entries: Entries = BTreeMap::new();
     let mut warnings = vec![];
     for (at, line) in lines {
         let value: Value = serde_json::from_str(line).map_err(|e| format!("{name}:{}: {e}", at + 1))?;

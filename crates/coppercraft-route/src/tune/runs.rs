@@ -221,7 +221,7 @@ impl<'a> RunSelector<'a> {
             }
         }
         if good.is_empty() {
-            bad.sort_by(|(a, _), (b, _)| priority(a, site).cmp(&priority(b, site)));
+            bad.sort_by_key(|(c, _)| priority(c, site));
             let reasons: Vec<String> = bad.iter().take(4).map(|(_, r)| r.reason.clone()).collect();
             let more = if bad.len() > reasons.len() { format!(" (and {} more)", bad.len() - reasons.len()) } else { String::new() };
             return Err(format!("no room to match {name} to {}: {}{more}", millimetres(target as f64), reasons.join("; ")));
@@ -235,7 +235,7 @@ impl<'a> RunSelector<'a> {
         let (chosen, room) = good.swap_remove(best);
         let chosen_priority = priority(&chosen, site);
         let mut skipped: Vec<(Candidate, NoRoom)> = bad.into_iter().filter(|(c, _)| priority(c, site) < chosen_priority && c.distance < chosen.distance).collect();
-        skipped.sort_by(|(a, _), (b, _)| priority(a, site).cmp(&priority(b, site)));
+        skipped.sort_by_key(|(c, _)| priority(c, site));
         let fallback_distance = (!skipped.is_empty()).then_some(chosen.distance);
         let no_room: Vec<NoRoom> = skipped.into_iter().map(|(_, r)| r).collect();
         Ok(Run { track: chosen.track, layer: chosen.layer, range: chosen.range, room, distance: chosen.distance, fallback_distance, no_room })
@@ -276,20 +276,23 @@ fn reject(c: Candidate, reason: String) -> (Candidate, NoRoom) {
     (c, no)
 }
 
-fn range_order(c: &Candidate) -> (Coord, Coord, Coord, Coord) {
+/// The two ends of a range, to put ranges in order.
+type RangeKey = (Coord, Coord, Coord, Coord);
+
+fn range_order(c: &Candidate) -> RangeKey {
     let (a, b) = c.range;
     (a.x, a.y, b.x, b.y)
 }
 
-fn priority(c: &Candidate, site: Option<(Point, Layer)>) -> (u8, Coord, Id, (Coord, Coord, Coord, Coord)) {
+fn priority(c: &Candidate, site: Option<(Point, Layer)>) -> (u8, Coord, Id, RangeKey) {
     (u8::from(site.is_some() && !c.same_layer), c.distance, c.track, range_order(c))
 }
 
-fn intra_key(c: &Candidate, room: Coord) -> (Coord, u8, Reverse<Coord>, Id, (Coord, Coord, Coord, Coord)) {
+fn intra_key(c: &Candidate, room: Coord) -> (Coord, u8, Reverse<Coord>, Id, RangeKey) {
     (c.distance, u8::from(!c.forward), Reverse(room), c.track, range_order(c))
 }
 
-fn inter_key(c: &Candidate, room: Coord, site: Option<(Point, Layer)>) -> (Reverse<Coord>, u8, Coord, Id, (Coord, Coord, Coord, Coord)) {
+fn inter_key(c: &Candidate, room: Coord, site: Option<(Point, Layer)>) -> (Reverse<Coord>, u8, Coord, Id, RangeKey) {
     let (layer_penalty, distance, track, range) = priority(c, site);
     (Reverse(room), layer_penalty, distance, track, range)
 }
@@ -484,7 +487,7 @@ fn exact_fit(board: &Board, net: NetId, partner: Option<NetId>, c: &Candidate, t
     let why = |e: String| format!("no room on track {} for the {} target: {e}", c.track.0, millimetres(target as f64));
     let fitted = match partner {
         Some(other) => {
-            let tuned = tune_pair(board, net, other, &o).map_err(|e| why(e))?;
+            let tuned = tune_pair(board, net, other, &o).map_err(&why)?;
             let [a, b] = tuned.as_slice() else { return Err(why("pair tuning did not return both nets".into())) };
             fit_pair((a.before, a.after), (b.before, b.after), target)
         }

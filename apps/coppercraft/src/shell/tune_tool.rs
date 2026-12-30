@@ -433,9 +433,12 @@ fn target_for(b: &Board, net: NetId, typed: &str, mode: Mode) -> Result<Target, 
     }
 }
 
-/// The routed track nearest `at` within `tol` of its edge, on a layer `seen` lets through: (id, ends, width, net).
-fn track_at(b: &Board, at: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<(u64, Point, Point, Coord, NetId)> {
-    let mut best: Option<(f64, (u64, Point, Point, Coord, NetId))> = None;
+/// A track: its id, ends, width and net.
+type TrackHit = (u64, Point, Point, Coord, NetId);
+
+/// The routed track nearest `at` within `tol` of its edge, on a layer `seen` lets through.
+fn track_at(b: &Board, at: Point, tol: Coord, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<TrackHit> {
+    let mut best: Option<(f64, TrackHit)> = None;
     for i in &b.items {
         let (pcb::Kind::Track { layer, a, b: e, width }, Some(net)) = (&i.kind, i.net) else { continue };
         if !seen(*layer) {

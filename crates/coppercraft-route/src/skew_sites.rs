@@ -81,12 +81,13 @@ impl Builder {
         self.graph.nodes.len() - 1
     }
 
-    fn add_edge(&mut self, a: usize, b: usize, geom: EdgeGeom, len: f64, layer: Layer, layer_pos: Option<usize>, width: Coord, id: Option<Id>, from_layer: Option<usize>, to_layer: Option<usize>) {
+    fn add_edge(&mut self, edge: Edge) {
+        let (a, b) = (edge.a, edge.b);
         if a == b {
             return;
         }
         let i = self.graph.edges.len();
-        self.graph.edges.push(Edge { a, b, geom, len, layer, layer_pos, width, id, from_layer, to_layer });
+        self.graph.edges.push(edge);
         self.graph.adj[a].push(i);
         self.graph.adj[b].push(i);
     }
@@ -116,7 +117,7 @@ impl Builder {
                 }
             }
         }
-        spots.sort_by(|a, b| (a.at.x, a.at.y, a.layers.first().copied()).cmp(&(b.at.x, b.at.y, b.layers.first().copied())));
+        spots.sort_by_key(|p| (p.at.x, p.at.y, p.layers.first().copied()));
         for p in spots {
             self.graph.nodes.push(Node { at: p.at, layers: p.layers.clone(), pad: true });
             self.graph.adj.push(vec![]);
@@ -139,7 +140,7 @@ impl Builder {
                 }
             }
         }
-        vias.sort_by(|a, b| (a.0.x, a.0.y, a.1, a.2, a.3).cmp(&(b.0.x, b.0.y, b.1, b.2, b.3)));
+        vias.sort_by_key(|v| (v.0.x, v.0.y, v.1, v.2, v.3));
         for (at, a, b, _) in vias {
             let mut ids = vec![];
             for k in a..=b {
@@ -148,7 +149,7 @@ impl Builder {
             for k in a..b {
                 let len = (self.heights[k + 1] - self.heights[k]).abs();
                 let layer = self.layers[k];
-                self.add_edge(ids[k - a], ids[k - a + 1], EdgeGeom::Via(at), len, layer, None, 0, None, Some(k), Some(k + 1));
+                self.add_edge(Edge { a: ids[k - a], b: ids[k - a + 1], geom: EdgeGeom::Via(at), len, layer, layer_pos: None, width: 0, id: None, from_layer: Some(k), to_layer: Some(k + 1) });
             }
         }
     }
@@ -180,7 +181,7 @@ impl Builder {
                     let na = self.find_or_make(layer_pos, a);
                     let nb = self.find_or_make(layer_pos, b);
                     let layer = self.layers[layer_pos];
-                    self.add_edge(na, nb, EdgeGeom::Line(a, b), a.distance(b), layer, Some(layer_pos), width, Some(Id(id)), None, None);
+                    self.add_edge(Edge { a: na, b: nb, geom: EdgeGeom::Line(a, b), len: a.distance(b), layer, layer_pos: Some(layer_pos), width, id: Some(Id(id)), from_layer: None, to_layer: None });
                 }
                 Piece::Arc { arc, layer_pos, width, id } => {
                     let (a, b) = (arc.start_point(), arc.end_point());
@@ -188,7 +189,7 @@ impl Builder {
                     let nb = self.find_or_make(layer_pos, b);
                     let len = arc.radius as f64 * arc.sweep.abs().to_radians();
                     let layer = self.layers[layer_pos];
-                    self.add_edge(na, nb, EdgeGeom::Arc(arc), len, layer, Some(layer_pos), width, Some(Id(id)), None, None);
+                    self.add_edge(Edge { a: na, b: nb, geom: EdgeGeom::Arc(arc), len, layer, layer_pos: Some(layer_pos), width, id: Some(Id(id)), from_layer: None, to_layer: None });
                 }
             }
         }
@@ -219,7 +220,7 @@ impl Builder {
             if let Some((d, to, lp)) = best {
                 let target = self.graph.nodes[to].at;
                 let layer = self.layers[lp];
-                self.add_edge(pad_node, to, EdgeGeom::Line(at, target), d, layer, Some(lp), 0, None, None, None);
+                self.add_edge(Edge { a: pad_node, b: to, geom: EdgeGeom::Line(at, target), len: d, layer, layer_pos: Some(lp), width: 0, id: None, from_layer: None, to_layer: None });
             }
         }
     }
@@ -677,17 +678,10 @@ struct RawSite {
     downstream: Option<(Id, Point, Point)>,
 }
 
-fn pick_feature(
-    a: &Chain,
-    b: &Chain,
-    fa: &[Feature],
-    fb: &[Feature],
-    a_net: NetId,
-    shorter: NetId,
-    sa: (f64, f64),
-    sb: (f64, f64),
-) -> (Point, Layer, FeatureKind, Option<(Id, Point, Point)>) {
-    let (short_chain, short_s, short_f, other_lo, other_hi) = if shorter == a_net { (a, sa, fa, sb.0, sb.1) } else { (b, sb, fb, sa.0, sa.1) };
+/// Where on the shorter net to make up the difference. Each net is its chain, the features on it
+/// and the stretch of it to look in; `a_shorter` when that is `a`.
+fn pick_feature((a, fa, sa): (&Chain, &[Feature], (f64, f64)), (b, fb, sb): (&Chain, &[Feature], (f64, f64)), a_shorter: bool) -> (Point, Layer, FeatureKind, Option<(Id, Point, Point)>) {
+    let (short_chain, short_s, short_f, other_lo, other_hi) = if a_shorter { (a, sa, fa, sb.0, sb.1) } else { (b, sb, fb, sa.0, sa.1) };
     let (short_lo, short_hi) = short_s;
     let in_range = |f: &Feature| f.s >= short_lo - 1.0 && f.s <= short_hi + 1.0;
     let in_a = |f: &Feature| f.s >= sa.0 - 1.0 && f.s <= sa.1 + 1.0;
@@ -921,7 +915,7 @@ pub fn skew_sites(board: &Board, pos: NetId, neg: NetId) -> Result<Vec<SkewSite>
             continue;
         }
         let shorter = if delta > 0.0 { pos } else { neg };
-        let (at, layer, kind, downstream) = pick_feature(&a, &b, &fa, &fb, pos, shorter, (sa1, sa2), (sb1, sb2));
+        let (at, layer, kind, downstream) = pick_feature((&a, &fa, (sa1, sa2)), (&b, &fb, (sb1, sb2)), shorter == pos);
         raws.push(RawSite { at, layer, shorter, amount: delta.abs(), progress: ((sa1 + sa2) / 2.0, (sb1 + sb2) / 2.0), sign: if shorter == pos { 1 } else { -1 }, kind, downstream });
     }
     let kept = merge_and_cancel(raws);

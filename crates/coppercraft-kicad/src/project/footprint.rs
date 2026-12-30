@@ -15,11 +15,14 @@ use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, I
 use coppercraft_model::sch::PartType;
 use coppercraft_model::{Id, Origin, Param};
 
+/// Board edges drawn in a part, by where each came from.
+pub(super) type Cuts = Vec<(Origin, Vec<Edge>)>;
+
 /// A part and what of it the board needs.
 pub(super) struct Part {
     pub component: Component,
     /// What it draws on Edge.Cuts, on the board, each shape with where it came from.
-    pub edges: Vec<(Origin, Vec<Edge>)>,
+    pub edges: Cuts,
     pub not_fitted: bool,
 }
 
@@ -97,7 +100,7 @@ impl Cx<'_> {
     }
 
     /// What is drawn in a part, what of it is the board's edge, and its 3D models.
-    fn part_items<'n>(&mut self, n: &'n Node, frame: &Frame, who: &str) -> (Vec<Item>, Vec<(Origin, Vec<Edge>)>, Vec<(&'n Node, String)>) {
+    fn part_items<'n>(&mut self, n: &'n Node, frame: &Frame, who: &str) -> (Vec<Item>, Cuts, Vec<(&'n Node, String)>) {
         let around = margins(n, self.margins);
         let (mut items, mut cut, mut models) = (vec![], vec![], vec![]);
         let Node::List(children) = n else { return (items, cut, models) };

@@ -185,6 +185,54 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone:
     install_after(target, temp, written, gone, kept, || {})
 }
 
+/// Take away the new files that are in place and put the old ones back. Returns the names of
+/// those that could not be.
+fn put_back(swaps: &[Swap]) -> Vec<String> {
+    let mut stuck = vec![];
+    for s in swaps.iter().rev() {
+        if s.installed {
+            match std::fs::symlink_metadata(&s.to) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(m) if m.is_file() => {
+                    let ours = match &s.source {
+                        Some(source) => matches!((std::fs::read(&s.to), std::fs::read(source)), (Ok(a), Ok(b)) if a == b),
+                        None => false,
+                    };
+                    if ours {
+                        if let Err(e) = std::fs::remove_file(&s.to)
+                            && e.kind() != std::io::ErrorKind::NotFound
+                        {
+                            stuck.push(s.name.clone());
+                        }
+                    } else {
+                        stuck.push(s.name.clone());
+                    }
+                }
+                _ => stuck.push(s.name.clone()),
+            }
+        }
+        if s.moved_old {
+            match std::fs::symlink_metadata(&s.to) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if move_to_vacant(&s.old, &s.to).is_err() {
+                        stuck.push(s.name.clone());
+                    }
+                }
+                _ => stuck.push(s.name.clone()),
+            }
+        }
+        if let Some(new) = &s.new
+            && let Err(e) = std::fs::remove_file(new)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            stuck.push(s.name.clone());
+        }
+    }
+    stuck.sort();
+    stuck.dedup();
+    stuck
+}
+
 fn install_after(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)], gone: &[String], kept: &[Kept], after_check: impl FnOnce()) -> Result<()> {
     std::fs::create_dir_all(target).map_err(|e| Error::Refused(format!("could not make {}: {e}", target.display())))?;
     check_writable(target)?;
@@ -242,48 +290,7 @@ fn install_after(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)],
         }
     }
     if let Some(message) = failure {
-        let mut stuck = vec![];
-        for s in swaps.iter().rev() {
-            if s.installed {
-                match std::fs::symlink_metadata(&s.to) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Ok(m) if m.is_file() => {
-                        let ours = match &s.source {
-                            Some(source) => matches!((std::fs::read(&s.to), std::fs::read(source)), (Ok(a), Ok(b)) if a == b),
-                            None => false,
-                        };
-                        if ours {
-                            if let Err(e) = std::fs::remove_file(&s.to)
-                                && e.kind() != std::io::ErrorKind::NotFound
-                            {
-                                stuck.push(s.name.clone());
-                            }
-                        } else {
-                            stuck.push(s.name.clone());
-                        }
-                    }
-                    _ => stuck.push(s.name.clone()),
-                }
-            }
-            if s.moved_old {
-                match std::fs::symlink_metadata(&s.to) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        if move_to_vacant(&s.old, &s.to).is_err() {
-                            stuck.push(s.name.clone());
-                        }
-                    }
-                    _ => stuck.push(s.name.clone()),
-                }
-            }
-            if let Some(new) = &s.new
-                && let Err(e) = std::fs::remove_file(new)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                stuck.push(s.name.clone());
-            }
-        }
-        stuck.sort();
-        stuck.dedup();
+        let stuck = put_back(&swaps);
         return Err(Error::Refused(if stuck.is_empty() { message } else { format!("{message}; could not put {} back", stuck.join(", ")) }));
     }
     for s in &swaps {

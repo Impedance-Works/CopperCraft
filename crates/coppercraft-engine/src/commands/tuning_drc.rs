@@ -153,13 +153,16 @@ impl FaultGeom {
     }
 }
 
-fn order_key(geom: &FaultGeom) -> (Option<Layer>, Option<String>, Option<Coord>, u8, i64, i64, i64, i64, u64, u64, String) {
+/// What a fault's copper is on (layer, net and width), then its shape: the kind, points, angles and text.
+type OrderKey = ((Option<Layer>, Option<String>, Option<Coord>), (u8, [i64; 4], [u64; 2], String));
+
+fn order_key(geom: &FaultGeom) -> OrderKey {
     let (rank, x1, y1, x2, y2, bits1, bits2, text) = match &geom.shape {
         FaultShape::Line { a, b } => (0, a.x, a.y, b.x, b.y, 0, 0, String::new()),
         FaultShape::Arc { arc } => (1, arc.centre.x, arc.centre.y, arc.radius, 0, arc.start.to_bits(), arc.sweep.to_bits(), String::new()),
         FaultShape::Other(text) => (2, 0, 0, 0, 0, 0, 0, text.clone()),
     };
-    (geom.layer, geom.net.clone(), geom.width, rank, x1, y1, x2, y2, bits1, bits2, text)
+    ((geom.layer, geom.net.clone(), geom.width), (rank, [x1, y1, x2, y2], [bits1, bits2], text))
 }
 
 fn fault_geoms(b: &Board, v: &Violation) -> Vec<FaultGeom> {

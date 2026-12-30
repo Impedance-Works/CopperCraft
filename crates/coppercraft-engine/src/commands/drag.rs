@@ -334,7 +334,7 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
         if others.len() == rest.len() && let Some((name, what)) = crests(b, pairs, &lands, &[&[i][..], &others].concat()) {
             let mut out = match what {
                 Ok(pair) => {
-                    let mut out = drag_tracks(s, *board, Dragging::Tracks(&pair.items), &lands, d, check, pairs, true)?;
+                    let mut out = drag_tracks(s, *board, Dragging::Tracks(&pair.items), &lands, d, (check, true), pairs)?;
                     out["bumps"] = json!(2);
                     out
                 }
@@ -347,7 +347,7 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
         if others.len() == rest.len() && let Some((name, what)) = bumpy(b, pairs, &lands, &[&[i][..], &others].concat()) {
             let mut out = match what {
                 Ok(whole) => {
-                    let mut out = drag_tracks(s, *board, Dragging::Whole(&whole), &lands, d, check, pairs, false)?;
+                    let mut out = drag_tracks(s, *board, Dragging::Whole(&whole), &lands, d, (check, false), pairs)?;
                     out["bumps"] = json!(whole.bumps());
                     out
                 }
@@ -359,15 +359,15 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
         // A pair's other half comes along, whether it was picked too or not.
         match partner(b, pairs, &lands, i) {
             Some(half) if rest.iter().all(|r| *r == Sel::Board { board: *board, id: half.id }) => {
-                let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, check, pairs, false)?;
+                let mut out = drag_tracks(s, *board, Dragging::Tracks(&[*id, half.id]), &lands, d, (check, false), pairs)?;
                 // No room for the two at their gap: the one that was picked moves alone.
                 if out["note"] == NO_ROOM && rest.is_empty() {
-                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pairs, false).map(Some);
+                    return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, (check, false), pairs).map(Some);
                 }
                 out["pair"] = json!(half.name);
                 return Ok(Some(out));
             }
-            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, check, pairs, false).map(Some),
+            _ if rest.is_empty() => return drag_tracks(s, *board, Dragging::Tracks(&[*id]), &lands, d, (check, false), pairs).map(Some),
             _ => {}
         }
     }

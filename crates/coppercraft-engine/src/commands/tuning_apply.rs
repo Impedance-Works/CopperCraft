@@ -93,19 +93,13 @@ impl IdentityInput {
         .into_iter()
         .filter_map(|(name, absent)| absent.then_some(name))
         .collect();
-        if !missing.is_empty() {
+        let (Some(net_id), Some(track), Some(range), Some(amount), Some(position)) = (self.net_id, self.track, self.range, self.amount, self.position) else {
             return Err(Error::Refused(format!(
                 "the suggestion identity in {where_} needs all of `net_id`, `track`, `range`, `amount` and `position` (missing {})",
                 missing.join(", ")
             )));
-        }
-        Ok(Identity {
-            net_id: self.net_id.unwrap(),
-            track: self.track.unwrap(),
-            range: self.range.unwrap(),
-            amount: self.amount.unwrap(),
-            position: self.position.unwrap(),
-        })
+        };
+        Ok(Identity { net_id, track, range, amount, position })
     }
 }
 

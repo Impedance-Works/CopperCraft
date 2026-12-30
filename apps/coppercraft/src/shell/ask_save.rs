@@ -32,6 +32,9 @@ impl Choice {
     }
 }
 
+/// What to do after the save, told whether it was done.
+type Then = Box<dyn FnOnce(&mut Shell, bool)>;
+
 /// State kept for the Save window and the answer given in this session.
 #[derive(Default)]
 pub struct State {
@@ -46,7 +49,7 @@ pub struct State {
     project: String,
     backup: PathBuf,
     choice: Option<Choice>,
-    pub(in crate::shell) then: Option<Box<dyn FnOnce(&mut Shell, bool)>>,
+    pub(in crate::shell) then: Option<Then>,
 }
 
 impl State {
@@ -62,7 +65,7 @@ impl State {
     }
 
     /// Open a new question, so an older save finishing later cannot answer for it.
-    fn begin(&mut self, s: &Session, backup: PathBuf, project: String, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
+    fn begin(&mut self, s: &Session, backup: PathBuf, project: String, then: Option<Then>) {
         self.epoch = self.epoch.wrapping_add(1);
         self.open = true;
         self.answered = None;
@@ -84,7 +87,7 @@ impl State {
     }
 
     /// Close the question, dropping its pending choice and handing back any caller still waiting.
-    fn close(&mut self) -> Option<Box<dyn FnOnce(&mut Shell, bool)>> {
+    fn close(&mut self) -> Option<Then> {
         self.open = false;
         self.answered = None;
         self.answer_path = None;
@@ -97,7 +100,7 @@ impl State {
     }
 
     /// A project was loaded fresh: forget the old answer, close any prompt for it and hand back its caller.
-    fn forget(&mut self) -> Option<Box<dyn FnOnce(&mut Shell, bool)>> {
+    fn forget(&mut self) -> Option<Then> {
         self.epoch = self.epoch.wrapping_add(1);
         self.close()
     }
@@ -231,7 +234,7 @@ impl Shell {
     }
 
     /// Open the Save window for a project from KiCad files, unless it has been answered for.
-    pub(super) fn ask_save_open(&mut self, backup: PathBuf, then: Option<Box<dyn FnOnce(&mut Shell, bool)>>) {
+    pub(super) fn ask_save_open(&mut self, backup: PathBuf, then: Option<Then>) {
         let from_kicad = self.session.came_from_kicad();
         let has_project_file = super::convert::has_project_file(&self.session);
         if must_ask(from_kicad, has_project_file, self.ask_save.answer_for(&self.session)) {
