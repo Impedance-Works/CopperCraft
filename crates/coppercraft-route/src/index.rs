@@ -328,6 +328,8 @@ impl<'a> Field<'a> {
                     continue;
                 }
                 self.looked.set(self.looked.get() + 1);
+                #[cfg(test)]
+                crate::count();
                 let k = Key::Ob(i);
                 if self.near_to(&cap, k) && f(k) {
                     return;
@@ -341,6 +343,8 @@ impl<'a> Field<'a> {
             }
             // It takes as long to measure as an obstacle of the board.
             self.ix.use_up(1);
+            #[cfg(test)]
+            crate::count();
             let k = Key::Wall(i);
             if self.near_to(&cap, k) && f(k) {
                 return;
