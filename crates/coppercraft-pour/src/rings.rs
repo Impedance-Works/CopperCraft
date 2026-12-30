@@ -112,18 +112,27 @@ impl Near<'_> {
         let edge = |o: &Polygon| coppercraft_model::outline::at_edge(&o.outline, c.at, SURE as Coord);
         let owner = self.pours[layer].iter().find(|p| p.0.contains(c.at) || edge(&p.0));
         let lands = owner.is_some_and(|p| p.1 == c.net && !edge(&p.0));
-        self.copper[layer].any_candidate(around(&c.geo).inflate(1), |i, _| {
+        let mut touches = false;
+        // A track that ends in the hole connects the layer whatever the ring does: a tool with
+        // pads then draws the ring there, and what only meets the ring still joins.
+        !self.copper[layer].any_candidate(around(&c.geo).inflate(1), |i, _| {
             let o = &self.cu[i];
             if o.net != c.net || (o.item, o.footprint_item) == (c.item, c.footprint_item) {
                 return false;
             }
-            let poured = o.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_)));
-            if poured && lands {
-                return false;
+            if let Geo::Cap(a, b, _) = o.geo
+                && a != b
+                && [a, b].into_iter().any(|end| segment_distance(end, end, c.at, c.at) + SURE <= hole)
+            {
+                return true;
             }
-            let far = gap(&o.geo, c.at, c.at);
-            far + SURE <= half && (poured || far + SURE > hole)
-        })
+            let poured = o.item.is_some_and(|i| matches!(board.items[i].kind, Kind::Pour(_)));
+            if !(poured && lands) {
+                let far = gap(&o.geo, c.at, c.at);
+                touches |= far + SURE <= half && (poured || far + SURE > hole);
+            }
+            false
+        }) && touches
     }
 }
 

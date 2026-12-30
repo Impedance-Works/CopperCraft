@@ -274,6 +274,20 @@ fn a_ring_its_net_needs_stays_and_is_warned_of() {
     assert!(warnings[0].contains("rings of 4 pads or vias") && warnings[0].contains("5, 20 mm") && warnings[0].contains("25, 20 mm") && warnings[0].contains("and 1 more") && warnings[0].contains("do not make the board from this file") && warnings[0].contains("make the fab files in CopperCraft"), "{warnings:?}");
 }
 
+/// As a teardrop does: copper on the ring of a via that a track to its centre already joins.
+#[test]
+fn copper_on_a_ring_keeps_nothing_where_a_track_reaches_the_hole() {
+    let mut b = board(true);
+    b.items.extend(
+        [
+            item(30, SIG, Kind::Track { layer: INNER, a: pt(mm(5.0), mm(20.0)), b: pt(mm(5.0), mm(25.0)), width: mm(0.2) }),
+            item(31, SIG, Kind::Fill { layer: INNER, a: pt(mm(5.3), mm(19.5)), b: pt(mm(7.0), mm(20.5)), angle: 0.0 }),
+        ]
+        .map(Into::into),
+    );
+    assert_eq!(rings(b), rings(board(true)));
+}
+
 /// KiCad's faults about copper that touches or does not, each its kind and the things it is between.
 /// Copper that is too near but does not touch is left out: until a refill, rings are.
 fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path, refill: bool) -> Vec<(String, String)> {
