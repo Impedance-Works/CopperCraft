@@ -445,6 +445,28 @@ fn pair_tuning_example_reports_then_applies_intra_and_inter_suggestions() {
     let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
 
+    let nets = ["A_P", "A_N", "B_P", "B_N"];
+    let lengths = |s: &Session| -> Vec<Coord> {
+        let b = &s.project.boards[0];
+        nets.iter().map(|n| coppercraft_drc::net_length(b, b.net(n).unwrap_or_else(|| panic!("no net {n}")))).collect()
+    };
+    let pads = |s: &Session| -> Vec<Id> {
+        let mut ids: Vec<Id> = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Pad(_))).map(|i| i.id).collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    };
+    let before = s.project.clone();
+    let before_lengths = lengths(&s);
+    let before_pads = pads(&s);
+    assert_eq!(before_pads.len(), 8, "the example has eight pads");
+    let before_drc = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    assert_eq!(before_drc["capped"], json!(false), "{before_drc}");
+    let found = before_drc["violations"].as_array().unwrap();
+    assert!(!found.is_empty(), "the example starts with matched-length violations: {before_drc}");
+    assert!(found.iter().all(|v| v["kind"] == "matched_length"), "only matched-length violations before tuning: {before_drc}");
+    assert!(before_drc["errors"].as_u64().unwrap() > 0, "{before_drc}");
+    let undo = s.undo.len();
+
     let intra = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "intra", "pair": "A"})).unwrap();
     assert_eq!(intra["board"], json!(0));
     assert_eq!(intra["mode"], json!("intra"));
@@ -465,6 +487,7 @@ fn pair_tuning_example_reports_then_applies_intra_and_inter_suggestions() {
     assert_eq!(intra_applied["mode"], json!("intra"));
     assert_eq!(intra_applied["all"], json!(true));
     assert!(!intra_applied["patterns"].as_array().unwrap().is_empty(), "{intra_applied}");
+    assert_eq!(s.undo.len(), undo + 1, "intra Fix All is one undo step");
 
     let inter = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
     assert_eq!(inter["board"], json!(0));
@@ -482,13 +505,33 @@ fn pair_tuning_example_reports_then_applies_intra_and_inter_suggestions() {
     assert!(pair["reason"].is_null(), "{pair}");
     assert!(pair["target"].as_i64().unwrap() > pair["current"].as_i64().unwrap());
     assert!(pair["track"].is_number() && pair["range"].as_array().map(|r| r.len()) == Some(2), "{pair}");
-    let inter_applied = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "suggestion": pair})).unwrap();
+    let inter_applied = s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true})).unwrap();
     assert_eq!(inter_applied["mode"], json!("inter"));
-    assert_eq!(inter_applied["kind"], json!("pair"));
-    assert_eq!(inter_applied["pair"], json!("A"));
+    assert_eq!(inter_applied["all"], json!(true));
+    assert_eq!(inter_applied["group"], json!("Bus"));
+    let applied = inter_applied["applied"].as_array().unwrap();
+    assert!(applied.iter().any(|x| x["kind"] == "pair" && x["pair"] == "A"), "{inter_applied}");
     assert!(!inter_applied["patterns"].as_array().unwrap().is_empty(), "{inter_applied}");
+    assert_eq!(s.undo.len(), undo + 2, "group Fix All is one undo step");
     let done = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
     assert!(done["suggestions"].as_array().unwrap().is_empty(), "{done}");
+
+    let after_lengths = lengths(&s);
+    for (i, name) in nets.iter().enumerate() {
+        assert!(after_lengths[i] >= before_lengths[i], "copper must not go missing on {name}: {} -> {}", before_lengths[i], after_lengths[i]);
+        assert!(after_lengths[i] > 0, "net {name} still has copper");
+    }
+    assert!(after_lengths[0] > before_lengths[0] && after_lengths[1] > before_lengths[1], "pair A grew: {before_lengths:?} -> {after_lengths:?}");
+    assert_eq!(pads(&s), before_pads, "no pad went missing");
+    let after_drc = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+    assert_eq!(after_drc["capped"], json!(false), "{after_drc}");
+    assert_eq!(after_drc["count"], json!(0), "{after_drc}");
+    assert_eq!(after_drc["errors"], json!(0), "{after_drc}");
+    assert_eq!(after_drc["violations"].as_array().map(|v| v.len()), Some(0), "the pair example is DRC clean after Fix All: {after_drc}");
+
+    s.undo();
+    s.undo();
+    assert_eq!(s.project, before, "undo restores the example board and its copper");
 }
 
 #[test]
