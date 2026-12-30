@@ -742,7 +742,7 @@ fn synthetic_square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<coppercraft_model
     vec![synthetic_edge((x0, y0), (x1, y0)), synthetic_edge((x1, y0), (x1, y1)), synthetic_edge((x1, y1), (x0, y1)), synthetic_edge((x0, y1), (x0, y0))]
 }
 
-fn synthetic_via(id: u64, x: f64, y: f64) -> coppercraft_model::pcb::Item {
+fn synthetic_via(id: u64, x: f64, y: f64) -> coppercraft_model::Shared<coppercraft_model::pcb::Item> {
     use coppercraft_model::Id;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{Item, Kind, Layer, Via};
@@ -752,9 +752,10 @@ fn synthetic_via(id: u64, x: f64, y: f64) -> coppercraft_model::pcb::Item {
         net: None,
         kind: Kind::Via(Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
     }
+    .into()
 }
 
-fn synthetic_pad(id: u64, x: f64, y: f64, hole: coppercraft_model::pcb::Hole) -> coppercraft_model::pcb::Item {
+fn synthetic_pad(id: u64, x: f64, y: f64, hole: coppercraft_model::pcb::Hole) -> coppercraft_model::Shared<coppercraft_model::pcb::Item> {
     use coppercraft_model::Id;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{Item, Kind, Layer, Pad, PadShape};
@@ -776,6 +777,7 @@ fn synthetic_pad(id: u64, x: f64, y: f64, hole: coppercraft_model::pcb::Hole) ->
             net: None,
         }),
     }
+    .into()
 }
 
 /// Synthetic missing plane pixels: near via and pad drill holes, on the outer perimeter or a
