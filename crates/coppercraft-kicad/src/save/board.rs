@@ -139,9 +139,40 @@ fn zone_name_generated(zone: &Node, name: &Node) -> bool {
     zone.head() == Some("zone") && name.head() == Some("name") && name.arg(0) == Some("keepout") && zone.find("keepout").is_some()
 }
 
+fn zone_keepout(n: &Node) -> bool {
+    n.head() == Some("zone") && n.find("keepout").is_some()
+}
+
+fn zone_teardrop(n: &Node) -> bool {
+    n.head() == Some("zone") && n.find("attr").is_some_and(|a| a.find("teardrop").is_some())
+}
+
+/// Whether two `keepout` fields match. The footprints flag is not kept in our model, so its raw
+/// value stays as written and is not compared; every copper kind that is kept out still is.
+fn keepout_matches(model: &Node, raw: &Node) -> bool {
+    if model.head() != Some("keepout") || raw.head() != Some("keepout") {
+        return false;
+    }
+    let Node::List(m) = model else { return false };
+    for c in m.iter().skip(1) {
+        let Some(h) = c.head() else { return false };
+        if h == "footprints" {
+            continue;
+        }
+        let model_children: Vec<&Node> = m.iter().filter(|n| n.head() == Some(h)).collect();
+        let raw_children: Vec<&Node> = raw.find_all(h).collect();
+        if raw_children.len() != model_children.len() || model_children.iter().zip(&raw_children).any(|(a, b)| !shape_matches(a, b)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether two KiCad nodes say the same shape. Fields that the raw node has and our writer does
 /// not are unknown to us and are left out. Known fields must be there, except defaults our writer
-/// always adds and KiCad may leave out.
+/// always adds and KiCad may leave out. A zone's hatch is not kept in our model, nor are a region's
+/// (rule area or teardrop) min_thickness, connect_pads, filled_areas_thickness or keepout
+/// footprints flag: those raw settings stay as written and are not compared.
 fn shape_matches(model: &Node, raw: &Node) -> bool {
     match (model, raw) {
         (Node::Atom(_), Node::Atom(_)) | (Node::Str(_), Node::Str(_)) => shape_key(model) == shape_key(raw),
@@ -155,6 +186,11 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
             if zone && !same_zone_layers(model, raw) {
                 return false;
             }
+            let rule_area = zone && zone_keepout(model);
+            let teardrop = zone && zone_teardrop(model);
+            if zone && (rule_area != zone_keepout(raw) || teardrop != zone_teardrop(raw)) {
+                return false;
+            }
             let mut heads: Vec<String> = vec![];
             for h in m.iter().filter_map(|c| c.head()).filter(|h| !NOT_SHAPE.contains(h)) {
                 if !heads.iter().any(|k| k == h) {
@@ -166,8 +202,20 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 if zone && matches!(h.as_str(), "layer" | "layers") {
                     continue;
                 }
+                if zone && h == "hatch" {
+                    continue;
+                }
+                if zone && (rule_area || teardrop) && matches!(h.as_str(), "min_thickness" | "connect_pads" | "filled_areas_thickness") {
+                    continue;
+                }
                 let model_children: Vec<&Node> = m.iter().filter(|c| c.head() == Some(h.as_str())).collect();
                 let raw_children: Vec<&Node> = r.iter().filter(|c| c.head() == Some(h.as_str())).collect();
+                if zone && h == "keepout" {
+                    if raw_children.len() != model_children.len() || model_children.iter().zip(&raw_children).any(|(a, b)| !keepout_matches(a, b)) {
+                        return false;
+                    }
+                    continue;
+                }
                 if raw_children.is_empty() {
                     let default = (h == "filled_areas_thickness" && model_children.iter().all(|c| c.arg(0) == Some("no")))
                         || model_children.iter().all(|c| zone_name_default(model, *c));
@@ -1081,5 +1129,24 @@ mod tests {
             "(gr_poly (layer \"F.Cu\") (name \"keepout\"))",
             "(gr_poly (layer \"F.Cu\") (name \"Zone one\"))"
         ));
+    }
+
+    /// Region zones match across raw settings our model does not keep, while keepout kind flags
+    /// still tell rule areas apart and a pour's own minimum thickness is still compared.
+    #[test]
+    fn region_zones_match_across_unkept_raw_settings() {
+        let same = |a: &str, b: &str| shape_matches(&crate::sexpr::parse(a).unwrap(), &crate::sexpr::parse(b).unwrap());
+        let model = "(zone (layer \"F.Cu\") (name \"keepout\") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.2) (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints not_allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        let raw = "(zone (layers \"F.Cu\") (name \"Zone one\") (hatch full 0.25) (connect_pads (clearance 0.3)) (min_thickness 0.35) (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        assert!(same(model, raw));
+        assert!(!same(model, &raw.replace("(tracks not_allowed)", "(tracks allowed)")));
+        assert!(!same(model, &raw.replace("(keepout", "(other")));
+        let pour = "(zone (layer \"F.Cu\") (hatch edge 0.5) (min_thickness 0.2) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        assert!(!same(pour, &pour.replace("(min_thickness 0.2)", "(min_thickness 0.3)")));
+        assert!(same(pour, &pour.replace("(hatch edge 0.5)", "(hatch full 0.25)")));
+        let teardrop = "(zone (layer \"F.Cu\") (hatch edge 0.5) (min_thickness 0.0254) (attr (teardrop (type padvia))) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        let raw_tear = "(zone (layer \"F.Cu\") (hatch full 0.25) (min_thickness 0.35) (attr (teardrop (type padvia))) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        assert!(same(teardrop, raw_tear));
+        assert!(!same(teardrop, &raw_tear.replace("(attr (teardrop (type padvia)))", "")));
     }
 }

@@ -65,6 +65,17 @@ fn unknowns(text: &str, n: u32, head: &str) -> Vec<String> {
     out
 }
 
+/// Each field with that head inside the keepout of every object with that id, in file order.
+fn keepout_fields(text: &str, n: u32, head: &str) -> Vec<String> {
+    let doc = Doc::parse(text).unwrap();
+    doc.root().lists().filter(|o| o.value("uuid").as_deref() == Some(&*uid(n))).map(|o| {
+        let keepout = o.find("keepout").expect("a keepout field");
+        let found: Vec<String> = keepout.find_all(head).map(|f| f.raw().to_string()).collect();
+        assert_eq!(found.len(), 1, "{n}: one keepout {head} field in {}", o.raw());
+        found.into_iter().next().unwrap()
+    }).collect()
+}
+
 fn is(i: &Item, n: u32) -> bool {
     i.origin.as_ref().is_some_and(|o| o.stream == uid(n))
 }
@@ -95,6 +106,8 @@ const DUP_TRACK: u32 = 300;
 const DUP_REGION: u32 = 301;
 const UNNAMED_REGION: u32 = 302;
 const NAMED_REGION: u32 = 303;
+const CUSTOM_REGION: u32 = 304;
+const COINCIDENT_CUSTOM_REGION: u32 = 305;
 
 /// The small board with two coincident objects of one KiCad id and shape, each with its own unknown field.
 fn duplicate_source(id: u32, first: &str, second: &str) -> String {
@@ -200,6 +213,45 @@ fn named_regions_source(id: u32) -> String {
     regions_source(id, "(layers \"F.Cu\")", Some(["Zone one", "Zone two", "Zone three"]))
 }
 
+/// Three regions with shapes of their own and raw hatch, minimum thickness, clearance and keepout
+/// settings that our model does not store.
+fn custom_regions_source(id: u32) -> String {
+    let raw = |which: u32, extra: &str| {
+        let (a, b) = [(108, 110), (112, 114), (116, 118)][which as usize];
+        let (hatch, thickness, footprints) = [("edge 0.25", "0.35", "allowed"), ("edge 0.1", "0.15", "not_allowed"), ("edge 0.4", "0.3", "allowed")][which as usize];
+        format!(
+            "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"Zone {which}\")\n\t\t(hatch {hatch})\n\t\t(connect_pads\n\t\t\t(clearance 0.3)\n\t\t)\n\t\t(min_thickness {thickness})\n\t\t(keepout\n\t\t\t(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints {footprints})\n\t\t)\n\t\t{extra}\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 {a}) (xy 122 {a}) (xy 122 {b}) (xy 120 {b})\n\t\t\t)\n\t\t)\n\t)\n",
+            uid(id)
+        )
+    };
+    let nodes = [raw(0, "(mystery \"one\")"), raw(1, "(mystery \"two\")"), raw(2, "(mystery \"three\")")].concat();
+    let board = small::board();
+    let end = board.rfind("\n)\n").expect("the board's closing paren");
+    assert_eq!(&board[end..], "\n)\n", "the board ends with its closing paren");
+    let out = format!("{}\n{nodes})\n", &board[..end]);
+    assert_eq!(objects(&out, id).len(), 3, "{id}: three custom regions selected by uid");
+    out
+}
+
+/// Two coincident regions with one id and shape, whose raw hatch, minimum thickness and keepout
+/// settings differ.
+fn coincident_custom_regions_source(id: u32) -> String {
+    let raw = |which: u32, extra: &str| {
+        let (hatch, thickness, footprints) = if which == 0 { ("edge 0.25", "0.35", "allowed") } else { ("edge 0.1", "0.15", "not_allowed") };
+        format!(
+            "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layer \"F.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"Zone {which}\")\n\t\t(hatch {hatch})\n\t\t(connect_pads\n\t\t\t(clearance 0.3)\n\t\t)\n\t\t(min_thickness {thickness})\n\t\t(keepout\n\t\t\t(tracks not_allowed)\n\t\t\t(vias allowed)\n\t\t\t(pads allowed)\n\t\t\t(copperpour allowed)\n\t\t\t(footprints {footprints})\n\t\t)\n\t\t{extra}\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 108) (xy 122 108) (xy 122 110) (xy 120 110)\n\t\t\t)\n\t\t)\n\t)\n",
+            uid(id)
+        )
+    };
+    let nodes = [raw(0, "(mystery \"one\")"), raw(1, "(mystery \"two\")")].concat();
+    let board = small::board();
+    let end = board.rfind("\n)\n").expect("the board's closing paren");
+    assert_eq!(&board[end..], "\n)\n", "the board ends with its closing paren");
+    let out = format!("{}\n{nodes})\n", &board[..end]);
+    assert_eq!(objects(&out, id).len(), 2, "{id}: two coincident custom regions selected by uid");
+    out
+}
+
 /// Import, edit, save and open the result again, then save that too.
 fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) -> (Saved, String, Project, Saved, String) {
     let dir = temp_dir("ids-again");
@@ -213,7 +265,7 @@ fn save_again(read: &str, id: u32, count: usize, edit: &dyn Fn(&mut Project)) ->
     for item in imported {
         match (id, &item.kind) {
             (DUP_TRACK, Kind::Track { a, b, .. }) => assert_ne!(a, b, "{id}: a valid track"),
-            (DUP_REGION | UNNAMED_REGION | NAMED_REGION, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
+            (DUP_REGION | UNNAMED_REGION | NAMED_REGION | CUSTOM_REGION | COINCIDENT_CUSTOM_REGION, Kind::Region { polygon, .. }) => assert!(polygon.outline.len() >= 3, "{id}: a valid region"),
             (_, kind) => panic!("{id}: duplicate parsed as {kind:?}"),
         }
     }
@@ -453,6 +505,119 @@ fn named_regions_with_a_shared_id_keep_their_names() {
     assert_eq!(unknowns(&text, id, "mystery"), want_unknowns, "{id}: each named region keeps its own unknown field");
     let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
     assert_eq!(kinds, want, "{id}: all three have their new shapes");
+}
+
+#[test]
+fn regions_with_custom_hatch_thickness_and_keepout_keep_them_when_moved() {
+    let id = CUSTOM_REGION;
+    let read = custom_regions_source(id);
+    let want = std::cell::RefCell::new(None);
+    let edit = |p: &mut Project| {
+        let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+        assert_eq!(targets.len(), 3, "three custom regions");
+        let expected: Vec<Kind> = targets.iter().enumerate().map(|(k, &at)| {
+            let mut item = p.boards[0].items[at].clone();
+            let Kind::Region { polygon, .. } = &mut item.kind else { panic!("not a region") };
+            let dx = (k as i64 + 1) * 1_000_000;
+            polygon.outline.iter_mut().for_each(|q| q.x += dx);
+            let kind = item.kind.clone();
+            p.boards[0].items[at] = item;
+            kind
+        }).collect();
+        *want.borrow_mut() = Some(expected);
+    };
+    let (s, text, again, s2, stable) = save_again(&read, id, 3, &edit);
+    let want = want.borrow_mut().take().expect("the expected shapes");
+    assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+    assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+    assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+    let before = objects(&read, id);
+    let after = objects(&text, id);
+    assert_eq!((before.len(), after.len()), (3, 3), "{id}");
+    for head in ["name", "hatch", "min_thickness", "connect_pads", "mystery"] {
+        assert_eq!(unknowns(&text, id, head), unknowns(&read, id, head), "{id}: raw {head} kept exact");
+    }
+    for head in ["tracks", "vias", "pads", "copperpour", "footprints"] {
+        assert_eq!(keepout_fields(&text, id, head), keepout_fields(&read, id, head), "{id}: keepout {head} kept exact");
+    }
+    assert_eq!(unknowns(&read, id, "hatch"), vec!["(hatch edge 0.25)".to_string(), "(hatch edge 0.1)".to_string(), "(hatch edge 0.4)".to_string()], "{id}: distinct raw hatch fields");
+    assert_eq!(unknowns(&read, id, "min_thickness"), vec!["(min_thickness 0.35)".to_string(), "(min_thickness 0.15)".to_string(), "(min_thickness 0.3)".to_string()], "{id}: distinct raw thickness fields");
+    assert_eq!(keepout_fields(&read, id, "footprints"), vec!["(footprints allowed)".to_string(), "(footprints not_allowed)".to_string(), "(footprints allowed)".to_string()], "{id}: distinct raw keepout fields");
+    let bands = [(108, 110), (112, 114), (116, 118)];
+    for at in 0..3 {
+        let (a, b) = bands[at];
+        let (x0, x1) = (121 + at, 123 + at);
+        for (x, y) in [(x0, a), (x1, a), (x1, b), (x0, b)] {
+            assert!(after[at].contains(&format!("(xy {x} {y})")), "{id}: region {at} moved to its own shape: {}", after[at]);
+        }
+        assert_ne!(after[at], before[at], "{id}");
+    }
+    let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+    assert_eq!(kinds, want, "{id}: all three have their new shapes");
+}
+
+#[test]
+fn coincident_regions_with_different_raw_settings_move_together() {
+    let id = COINCIDENT_CUSTOM_REGION;
+    let read = coincident_custom_regions_source(id);
+    let want = std::cell::RefCell::new(None);
+    let edit = |p: &mut Project| {
+        let targets: Vec<usize> = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).collect();
+        assert_eq!(targets.len(), 2, "two coincident custom regions");
+        let mut expected = p.boards[0].items[targets[0]].clone();
+        shift(&mut expected);
+        *want.borrow_mut() = Some(expected.kind.clone());
+        for at in targets {
+            shift(&mut p.boards[0].items[at]);
+        }
+    };
+    let (s, text, again, s2, stable) = save_again(&read, id, 2, &edit);
+    let want = want.borrow_mut().take().expect("the expected shape");
+    assert!(s.unwritten.is_empty(), "{id}: {:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"], "{id}");
+    assert!(s2.changed.is_empty(), "{id}: {:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{id}: {:?}", s2.unwritten);
+    assert_eq!(stable, text, "{id}: a second save writes the same bytes");
+    let before = objects(&read, id);
+    let after = objects(&text, id);
+    assert_eq!((before.len(), after.len()), (2, 2), "{id}");
+    for head in ["name", "hatch", "min_thickness", "connect_pads", "mystery"] {
+        assert_eq!(unknowns(&text, id, head), unknowns(&read, id, head), "{id}: raw {head} kept exact");
+    }
+    for head in ["tracks", "vias", "pads", "copperpour", "footprints"] {
+        assert_eq!(keepout_fields(&text, id, head), keepout_fields(&read, id, head), "{id}: keepout {head} kept exact");
+    }
+    assert_eq!(unknowns(&read, id, "hatch"), vec!["(hatch edge 0.25)".to_string(), "(hatch edge 0.1)".to_string()], "{id}: distinct raw hatch fields");
+    assert_eq!(unknowns(&read, id, "min_thickness"), vec!["(min_thickness 0.35)".to_string(), "(min_thickness 0.15)".to_string()], "{id}: distinct raw thickness fields");
+    assert_eq!(keepout_fields(&read, id, "footprints"), vec!["(footprints allowed)".to_string(), "(footprints not_allowed)".to_string()], "{id}: distinct raw keepout fields");
+    for at in 0..2 {
+        assert!(after[at].contains("(xy 121 108)") && after[at].contains("(xy 123 110)"), "{id}: {}", after[at]);
+        assert_ne!(after[at], before[at], "{id}");
+    }
+    let kinds: Vec<_> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| it.kind.clone()).collect();
+    assert_eq!(kinds.len(), 2, "{id}");
+    assert!(kinds.iter().all(|k| *k == want), "{id}: both coincident regions moved alike");
+}
+
+#[test]
+fn partial_move_of_ambiguous_regions_with_different_settings_is_refused() {
+    let id = COINCIDENT_CUSTOM_REGION;
+    let read = coincident_custom_regions_source(id);
+    let (s, text, again, s2, stable) = save_again(&read, id, 2, &|p| {
+        let at = p.boards[0].items.iter().enumerate().filter(|(_, it)| is(it, id)).map(|(at, _)| at).next().unwrap();
+        shift(&mut p.boards[0].items[at]);
+    });
+    assert!(told(&s).contains("region"), "{}", told(&s));
+    assert_eq!(s.unwritten.len(), 1, "one refusal for the group: {:?}", s.unwritten);
+    assert!(s.unwritten[0].kind.contains("give the objects separate ids in KiCad"), "{}", s.unwritten[0].kind);
+    assert_eq!(text, read, "the file is left as it was");
+    assert_eq!(stable, text, "saving the reopened file writes the same bytes");
+    assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{:?} {:?}", s2.changed, s2.unwritten);
+    let reopened: Vec<&Item> = again.boards[0].items.iter().filter(|it| is(it, id)).map(|it| &**it).collect();
+    assert_eq!(reopened.len(), 2, "both regions reopen");
+    assert_eq!(object(&text, id), object(&read, id));
 }
 
 /// A group with two equal parts and one of another place moves together and reopens as the same
