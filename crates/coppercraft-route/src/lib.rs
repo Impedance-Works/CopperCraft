@@ -340,7 +340,9 @@ impl InteractiveRoute {
     /// Start routing from a pad, item or point. `layer` defaults to the pad's or the top layer.
     pub fn start(board: &Board, from: Start, layer: Option<Layer>, opts: Options) -> Result<InteractiveRoute, String> {
         let ix = Index::new(board);
-        let (at, own_layer, net) = match &from {
+        let is_item = matches!(from, Start::Item(_));
+        let is_point = matches!(from, Start::Point(_));
+        let (at, own_layer, net) = match from {
             Start::Pad(r) => {
                 let (des, num) = r.rsplit_once('.').ok_or_else(|| format!("`{r}` is not a pad reference like \"R1.2\""))?;
                 let c = board.components.iter().find(|c| c.designator == des).ok_or_else(|| format!("no component {des} on the board (update the PCB first)"))?;
@@ -352,7 +354,7 @@ impl InteractiveRoute {
                 (c.placement.apply(pad.at), l, pad.net.or(item.net))
             }
             Start::Item(id) => {
-                let it = board.items.iter().find(|i| i.id == *id).ok_or_else(|| format!("no item {} on the board", id.0))?;
+                let it = board.items.iter().find(|i| i.id == id).ok_or_else(|| format!("no item {} on the board", id.0))?;
                 match &it.kind {
                     pcb::Kind::Track { layer, a, .. } => (*a, Some(*layer), it.net),
                     pcb::Kind::Via(v) => (v.at, None, it.net),
@@ -362,26 +364,26 @@ impl InteractiveRoute {
             }
             Start::Point(p) => {
                 let l = layer.and_then(|l| ix.world.layer_pos(l)).unwrap_or(0);
-                let probe = Shape::capsule(*p, *p, 0);
+                let probe = Shape::capsule(p, p, 0);
                 let mut hit: Option<&Ob> = None;
-                for i in ix.near(l, coppercraft_geom::Rect::new(*p, *p)) {
+                for i in ix.near(l, coppercraft_geom::Rect::new(p, p)) {
                     let o = &ix.obs[i];
                     if o.info.is_some() && coppercraft_drc::world::distance(&probe, &o.shape).0 <= 0.0 && hit.is_none_or(|h| !h.key.as_ref().is_some_and(is_pad) && o.key.as_ref().is_some_and(is_pad)) {
                         hit = Some(o);
                     }
                 }
-                (*p, Some(ix.world.layers[l]), hit.and_then(|o| o.net))
+                (p, Some(ix.world.layers[l]), hit.and_then(|o| o.net))
             }
         };
         let want = layer.or(own_layer).unwrap_or(ix.world.layers[0]);
         let layer = ix.world.layer_pos(want).ok_or_else(|| format!("{want:?} is not a copper layer of this board"))?;
         // A track that is on a plane already can still be moved.
-        if !matches!(from, Start::Item(_)) {
+        if !is_item {
             signal(board, want)?;
         }
         if let (Some(l), Some(own)) = (own_layer.and_then(|l| ix.world.layer_pos(l)), &own_layer)
             && l != layer
-            && !matches!(from, Start::Point(_))
+            && !is_point
         {
             return Err(format!("the start is on {own:?}, not {want:?} (start on a through pad or via to change layer)"));
         }
@@ -664,10 +666,10 @@ impl InteractiveRoute {
             Mode::Stop => search::stop(&f, self.anchor, p, corner, self.flip),
             _ => search::walk(&f, self.anchor, p, corner, self.flip),
         };
-        self.head_from(&f, found, Pushed::default())
+        self.head_from(&f, &found, Pushed::default())
     }
 
-    fn head_from(&self, f: &Field, found: search::Found, moved: Pushed) -> Head {
+    fn head_from(&self, f: &Field, found: &search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
         let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
             search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)

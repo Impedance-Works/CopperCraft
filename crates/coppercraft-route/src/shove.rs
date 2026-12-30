@@ -73,7 +73,7 @@ impl InteractiveRoute {
             }
             let victims = self.movables_hit(self.layer, self.width, &self.infos[self.layer], self.net, &found.path, &HashSet::new(), &walls);
             if victims.is_empty() {
-                return self.head_from(&f, found, Pushed::default());
+                return self.head_from(&f, &found, Pushed::default());
             }
             let mut own = self.own_walls(&found.path);
             own.extend(walls.iter().cloned());
@@ -94,7 +94,7 @@ impl InteractiveRoute {
                 }
             }
             if failed.is_empty() {
-                return self.head_from(&f, found, done);
+                return self.head_from(&f, &found, done);
             }
             for it in failed {
                 stuck.extend(self.line(it).0);
@@ -108,7 +108,7 @@ impl InteractiveRoute {
         let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, walls);
         let found = search::walk(&f, self.anchor, p, self.opts.corner, self.flip);
-        self.head_from(&f, found, Pushed::default())
+        self.head_from(&f, &found, Pushed::default())
     }
 
     /// Push each victim clear of `walls`; on failure returns an item that would not move.
