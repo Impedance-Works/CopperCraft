@@ -169,7 +169,7 @@ fn holds(path: &Path, link: &KicadLink) -> bool {
     coppercraft_kicad::save::manifest(&link.path, &files).is_ok_and(|source| source == held)
 }
 
-fn not_refreshed(to: &Path, why: String) -> String {
+fn not_refreshed(to: &Path, why: &str) -> String {
     if to.is_file() {
         format!("the kept KiCad files beside this project are out of date and could not be refreshed ({why}): the old copy is kept, and an export to KiCad will be written new; save again once the KiCad files can be read, or import the project again (project.import_kicad)")
     } else {
@@ -184,10 +184,10 @@ pub(crate) fn keep(s: &Session) -> Option<String> {
     match actual(link) {
         Ok(files) => match coppercraft_kicad::save::pack_if_changed(&link.path, &files, &to) {
             Ok(_) => None,
-            Err(why) => Some(not_refreshed(&to, why)),
+            Err(why) => Some(not_refreshed(&to, &why)),
         },
         Err(_) if holds(&to, link) => None,
-        Err(why) => Some(not_refreshed(&to, why)),
+        Err(why) => Some(not_refreshed(&to, &why)),
     }
 }
 
@@ -197,10 +197,9 @@ pub(crate) fn after_save(s: &Session, from: Option<&Path>, out: &mut Value) {
         if let Some((old, new)) = from
             .and_then(coppercraft_model::file::kept_kicad_path)
             .zip(s.path.as_deref().and_then(coppercraft_model::file::kept_kicad_path))
+            && old.is_file() && old != new && !new.exists()
         {
-            if old.is_file() && old != new && !new.exists() {
-                let _ = std::fs::copy(&old, &new);
-            }
+            let _ = std::fs::copy(&old, &new);
         }
         if let Some(w) = keep(s) {
             match out["warnings"].as_array_mut() {
