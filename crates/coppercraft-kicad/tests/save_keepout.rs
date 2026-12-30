@@ -158,6 +158,103 @@ fn an_unrepresentable_keepout_edit_is_refused_without_changing_the_file() {
     assert_eq!(stable, text);
 }
 
+#[test]
+fn smd_and_through_pads_to_smd_pads_alone_is_refused_without_changing_the_file() {
+    let keepout = "\t\t\t(pads not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let (s, text, again, s2, stable) = save_keepout_edit(908, keepout, &|p, id| {
+        let entry = p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id).expect("its keepout kinds");
+        assert_eq!(entry.kinds, vec![KeptOut::SmdPad, KeptOut::ThroughPad]);
+        entry.kinds = vec![KeptOut::SmdPad];
+    });
+    assert!(s.unwritten.iter().any(|u| u.object == "keepouts"), "{:?}", s.unwritten);
+    assert!(s.changed.is_empty(), "{:?}", s.changed);
+    assert_fields(&text, 908, "pads", &["(pads not_allowed)"]);
+    assert_fields(&text, 908, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, 908, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, 908, "mystery", &["(mystery \"inside\")"]);
+    assert_fields(&text, 908, "tracks", &[]);
+    assert_fields(&text, 908, "vias", &[]);
+    assert_fields(&text, 908, "copperpour", &[]);
+    let reopened = keepout_kinds(&again, 908);
+    assert_eq!(reopened.len(), 2, "{reopened:?}");
+    assert!(reopened.contains(&KeptOut::SmdPad) && reopened.contains(&KeptOut::ThroughPad), "{reopened:?}");
+    assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{:?} {:?}", s2.changed, s2.unwritten);
+    assert_eq!(stable, text);
+}
+
+#[test]
+fn smd_pads_to_through_pads_alone_is_refused_without_changing_the_file() {
+    let keepout = "\t\t\t(pads not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let (s, text, again, s2, stable) = save_keepout_edit(909, keepout, &|p, id| {
+        let entry = p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id).expect("its keepout kinds");
+        assert_eq!(entry.kinds, vec![KeptOut::SmdPad, KeptOut::ThroughPad]);
+        entry.kinds = vec![KeptOut::SmdPad];
+        assert_eq!(entry.kinds, vec![KeptOut::SmdPad]);
+        entry.kinds = vec![KeptOut::ThroughPad];
+    });
+    assert!(s.unwritten.iter().any(|u| u.object == "keepouts"), "{:?}", s.unwritten);
+    assert!(s.changed.is_empty(), "{:?}", s.changed);
+    assert_fields(&text, 909, "pads", &["(pads not_allowed)"]);
+    assert_fields(&text, 909, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, 909, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, 909, "mystery", &["(mystery \"inside\")"]);
+    assert_fields(&text, 909, "tracks", &[]);
+    assert_fields(&text, 909, "vias", &[]);
+    assert_fields(&text, 909, "copperpour", &[]);
+    let reopened = keepout_kinds(&again, 909);
+    assert_eq!(reopened.len(), 2, "{reopened:?}");
+    assert!(reopened.contains(&KeptOut::SmdPad) && reopened.contains(&KeptOut::ThroughPad), "{reopened:?}");
+    assert!(s2.changed.is_empty() && s2.unwritten.is_empty(), "{:?} {:?}", s2.changed, s2.unwritten);
+    assert_eq!(stable, text);
+}
+
+#[test]
+fn all_five_keepout_permissions_are_written_and_reopen_as_all_five() {
+    let keepout = "\t\t\t(tracks not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let (s, text, again, s2, stable) = save_keepout_edit(910, keepout, &|p, id| {
+        let entry = p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id).expect("its keepout kinds");
+        assert_eq!(entry.kinds, vec![KeptOut::Track]);
+        // All five forbidden is how the model reads a keepout with no kinds entry.
+        p.boards[0].keepout_kinds.retain(|k| k.id != id);
+    });
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(stable, text, "a second save writes the same bytes");
+    assert_fields(&text, 910, "tracks", &["(tracks not_allowed)"]);
+    assert_fields(&text, 910, "vias", &["(vias not_allowed)"]);
+    assert_fields(&text, 910, "pads", &["(pads not_allowed)"]);
+    assert_fields(&text, 910, "copperpour", &["(copperpour not_allowed)"]);
+    assert_fields(&text, 910, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, 910, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, 910, "mystery", &["(mystery \"inside\")"]);
+    assert!(keepout_kinds(&again, 910).is_empty(), "all five reopens with no kinds entry");
+}
+
+#[test]
+fn duplicate_keepout_permissions_are_deduplicated_when_written_and_compared() {
+    let keepout = "\t\t\t(tracks not_allowed)\n\t\t\t(footprints allowed)\n\t\t\t(placement (enabled yes))\n\t\t\t(mystery \"inside\")\n";
+    let (s, text, again, s2, stable) = save_keepout_edit(911, keepout, &|p, id| {
+        let entry = p.boards[0].keepout_kinds.iter_mut().find(|k| k.id == id).expect("its keepout kinds");
+        assert_eq!(entry.kinds, vec![KeptOut::Track]);
+        entry.kinds = vec![KeptOut::Track, KeptOut::Track, KeptOut::Via, KeptOut::Via];
+    });
+    assert!(s.unwritten.is_empty(), "{:?}", s.unwritten);
+    assert_eq!(s.changed, ["small.kicad_pcb"]);
+    assert!(s2.changed.is_empty(), "{:?}", s2.changed);
+    assert!(s2.unwritten.is_empty(), "{:?}", s2.unwritten);
+    assert_eq!(stable, text, "a second save writes the same bytes");
+    assert_fields(&text, 911, "tracks", &["(tracks not_allowed)"]);
+    assert_fields(&text, 911, "vias", &["(vias not_allowed)"]);
+    assert_fields(&text, 911, "footprints", &["(footprints allowed)"]);
+    assert_fields(&text, 911, "placement", &["(placement (enabled yes))"]);
+    assert_fields(&text, 911, "mystery", &["(mystery \"inside\")"]);
+    let reopened = keepout_kinds(&again, 911);
+    assert_eq!(reopened.len(), 2, "{reopened:?}");
+    assert!(reopened.contains(&KeptOut::Track) && reopened.contains(&KeptOut::Via), "{reopened:?}");
+}
+
 fn multilayer_area(n: u32, keepout: &str) -> String {
     format!(
         "\t(zone\n\t\t(net 0)\n\t\t(net_name \"\")\n\t\t(layers \"F.Cu\" \"B.Cu\")\n\t\t(uuid \"{}\")\n\t\t(name \"Rule {n}\")\n\t\t(hatch edge 0.5)\n\t\t(connect_pads\n\t\t\t(clearance 0)\n\t\t)\n\t\t(min_thickness 0.25)\n\t\t(keepout\n{keepout}\t\t)\n\t\t(note \"outside\")\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 120 120) (xy 124 120) (xy 124 124) (xy 120 124)\n\t\t\t)\n\t\t)\n\t)\n",
