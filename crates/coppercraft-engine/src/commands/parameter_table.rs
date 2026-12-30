@@ -134,7 +134,7 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
                 continue;
             }
             order.push(json!({"designator": c.designator, "sheet": sheet, "id": id, "name": name, "from": from, "to": ch.value}));
-            super::set_sch_param(&mut draft, sheet, id, &name, ch.value.clone())?;
+            super::set_sch_param(&mut draft, sheet, id, &name, &ch.value)?;
         }
         if !a.preview && !order.is_empty() {
             s.project = draft.project;

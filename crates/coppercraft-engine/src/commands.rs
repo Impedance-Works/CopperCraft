@@ -972,15 +972,15 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             }
             (None, None) => return Err(Error::Refused("say which component: `designator` (\"R1\") or `sheet` and `id`".into())),
         };
-        set_sch_param(s, sheet, id, &a.name, a.value)?;
+        set_sch_param(s, sheet, id, &a.name, &a.value)?;
         Ok(json!({}))
     });
 
 /// Set a parameter on a schematic part and on every other unit of its package (a multi-part
 /// component shares them); `Designator` renames them all.
-pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: String) -> Result<()> {
+pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: &str) -> Result<()> {
     if name.eq_ignore_ascii_case("designator") {
-        return rename_sch_component(s, sheet, id, &value);
+        return rename_sch_component(s, sheet, id, value);
     }
     let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
@@ -989,7 +989,7 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
     edit_sch_items(s, hit, |it| {
         if let sch::Kind::Component(u) = &mut it.kind {
-            sheets::set_param(&mut u.params, &name, value.clone());
+            sheets::set_param(&mut u.params, &name, value.to_string());
         }
     });
     Ok(())
