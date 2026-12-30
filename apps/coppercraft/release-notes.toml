@@ -19,7 +19,12 @@ title = "Save back into your KiCad files"
 [[release.item]]
 title = "Save into your KiCad files"
 topic = "Boards you have or import"
-about = "File > Save on a project opened from KiCad files asks where the design goes before anything is written: save only what you changed into the KiCad files after a backup, or make a CopperCraft project in Convert. The choice is asked once for each project while it is open. Cancel or Esc writes nothing, leaves the project unsaved and asks again on the next Save. Save As and exports do not answer that question: Save As writes a CopperCraft project where you pick and leaves the KiCad files alone, while Export > KiCad Project lists its folder and files, copying to a new folder or overwriting the KiCad files' own folder without a backup."
+about = "File > Save on a project opened from KiCad files asks the first time where the design goes. Choose to save only what you changed into the KiCad files after a backup, or to make a CopperCraft project in Convert. Press Continue to go ahead. Nothing is written before that. The question is asked once for each project while it is open. Opening it again asks again. Cancel or Esc writes nothing. The project stays unsaved and the next Save asks again. A refused save leaves the original files unchanged and keeps your unsaved work. If the first Save is refused, the next Save asks again. A backup may have been made before the refusal and may remain. Save As and exports do not answer the question. Save As writes a CopperCraft project where you pick and leaves the KiCad files alone. Export > KiCad Project lists its folder and files. It copies to a new folder or overwrites the KiCad files' own folder without a backup."
+
+[[release.item]]
+title = "COMMENTS field in KiCad exports"
+topic = "Boards you have or import"
+about = "A project parameter named Comments is now written to KiCad exports as the text variable COMMENTS, so a drawing sheet that uses it shows the value. Thanks to sarthakshetty94 for this."
 
 [[release]]
 version = "0.2.3"
