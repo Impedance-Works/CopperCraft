@@ -9,7 +9,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 
 ## Working in this repo
 
-Make a branch from `staging` for each task, and open a pull request into `staging` when its tests pass. `staging` goes into `main` for a release. [CONTRIBUTING.md](CONTRIBUTING.md) says what we can take from outside now.
+All work happens on GitHub: issues, branches, pull requests and releases. Make a branch from `staging` for each task, one task to a branch, and open a pull request into `staging` when its tests pass. Name the issue it closes (`Fixes #<n>`) and say how you tested it. Two checks must pass before it merges: **All tests**, and **Clippy and limits**, whose limits only ever go down. `staging` goes into `main` for a release, with one review by someone who wrote none of it. [CONTRIBUTING.md](CONTRIBUTING.md) says what we can take from outside now.
 
 ```sh
 cargo build                       # whole workspace
@@ -22,7 +22,7 @@ cargo clippy --workspace --all-targets
 - Rust 2024, `unsafe_code = "forbid"`, workspace lints. Keep code compact and match the style around it.
 - Units are integer nanometres, Y up, angles in degrees counter-clockwise. Never store floats for positions.
 - The desktop app takes headless screenshots for checking UI work: `COPPERCRAFT_SHOT=out.png [COPPERCRAFT_DOC=1] [COPPERCRAFT_KEYS="P,W"] [COPPERCRAFT_CLICKS="x,y;r"] ./target/debug/coppercraft <project or script>`. Look at the picture before saying a UI change works. A `COPPERCRAFT_CLICKS` step the runner cannot read stops the run before any step, prints the fix and exits with status 2. Automated runs (any of those variables, or `COPPERCRAFT_NO_PROMPT=1`) skip autosave, crash recovery and the unsaved-changes prompt.
-- Commit messages describe the change.
+- Commit messages describe the change, without AI attribution lines.
 - Look for an existing function before writing one, and share code instead of copying it.
 - Private design files never go into the repo. `COPPERCRAFT_CORPUS` points the tests at a folder of your own designs, and tests print only counts and pass/fail, never their contents.
 
