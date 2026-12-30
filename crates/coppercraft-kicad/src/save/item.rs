@@ -148,7 +148,7 @@ fn keepout_writable(it: &Item, kept: &[KeptOut]) -> bool {
         return false;
     }
     match &it.kind {
-        Kind::Region { kind: RegionKind::KeepOut, .. } => !kept.is_empty() && !(kept.len() == 1 && kept[0] == KeptOut::Copper),
+        Kind::Region { kind: RegionKind::KeepOut, .. } => !kept.is_empty() && (kept.len() != 1 || kept[0] != KeptOut::Copper),
         _ => true,
     }
 }

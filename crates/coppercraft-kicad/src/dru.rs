@@ -184,7 +184,7 @@ fn keepout_rules_for(b: &Board, names: &HashMap<String, String>, text: &mut Stri
         let area = crate::pcb::keepout_area_name(it.id);
         let rule_name = crate::pcb::keepout_rule_name(it.id);
         text.push_str(&format!("(rule \"{}\"\n", quote(&rule_name)));
-        if !(!(*layer).is_copper() || *layer == Layer::MultiLayer) {
+        if (*layer).is_copper() && *layer != Layer::MultiLayer {
             text.push_str(&format!("\t(layer \"{}\")\n", lm.name(*layer, false)));
         }
         let cond = format!("A.intersectsArea('{}') && A.NetName != '{}'", condition_name(&area), condition_name(&net_name));
