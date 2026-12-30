@@ -686,8 +686,19 @@ fn synthetic_copper_differences_split_missing_and_extra() {
     assert_eq!((extra.missing, extra.extra), (0, 4));
     let other = picture(&block(0, 0));
     let both = difference_counts(&square, &other);
-    assert_eq!((both.missing, both.extra), (4, 4));
-    assert_eq!(differences(&square, &other).len(), 8);
+    // The blocks overlap at (3, 3), so the 3 by 3 centre beside that corner no longer differs.
+    assert_eq!((both.missing, both.extra), (3, 3));
+    assert_eq!(differences(&square, &other).len(), 6);
+    // Fully separated 4 by 4 blocks still count all four centre pixels on each side.
+    let apart = picture(&block(5, 0));
+    let separated = difference_counts(&other, &apart);
+    assert_eq!((separated.missing, separated.extra), (4, 4));
+    assert_eq!(differences(&other, &apart).len(), 8);
+    // A one-pixel pinhole has no 3 by 3 square of differences, so it is ignored.
+    let pinhole = picture(&block(3, 3).into_iter().filter(|&p| p != (4, 4)).collect::<Vec<_>>());
+    let holed = difference_counts(&square, &pinhole);
+    assert_eq!((holed.missing, holed.extra), (0, 0));
+    assert_eq!(differences(&square, &pinhole).len(), 0);
 }
 
 /// Copper layers are marked as plane or signal from the board's stack, with counts only.
