@@ -861,8 +861,8 @@ fn groups(p: &Project) -> Groups {
     coppercraft_connect::netlist(p).nets.iter().map(pins).filter(|g| g.len() > 1).collect()
 }
 
-/// The harness designs, and each again with unrelated nets on the top sheet labelled with the very
-/// names that the labels of the harness fill in.
+/// The harness designs, and each again with unrelated nets using the generated labels and their
+/// first two fallback names.
 fn harness_designs() -> Vec<(String, Project)> {
     let mut out = vec![];
     for (tag, p, _) in renamed().into_iter().filter(|d| d.0.starts_with("harness")) {
@@ -870,8 +870,10 @@ fn harness_designs() -> Vec<(String, Project)> {
         let mut clash = p.clone();
         let mut d = Draw::new(1, "A");
         for (k, name) in names.iter().enumerate() {
-            let y = -40.0 * k as f64;
+            let y = -120.0 * k as f64;
             d.pair(&format!("X{k}"), &format!("Y{k}"), y).label(120.0, y, name);
+            d.pair(&format!("M{k}"), &format!("N{k}"), y - 40.0).power(120.0, y - 40.0, &format!("{name}_harness"));
+            d.pair(&format!("P{k}"), &format!("Q{k}"), y - 80.0).label(120.0, y - 80.0, &format!("{name}_harness_2"));
         }
         for (n, mut i) in d.0.items.into_iter().enumerate() {
             i.id = Id(1000 + n as u64);
@@ -893,9 +895,12 @@ fn harness_labels_survive_kicad_and_come_back() {
         let dir = temp_dir(&tag);
         let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
         let ours = groups(&p);
-        let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
-        if groups(&back.project) != ours {
-            wrong += &format!("{tag}: imported as {:?}, not {ours:?}\n", groups(&back.project));
+        let comes_back = |when: &str| {
+            let got = groups(&coppercraft_kicad::project::import_project(&files.project).unwrap().project);
+            (got != ours).then(|| format!("{tag}{when}: imported as {got:?}, not {ours:?}\n"))
+        };
+        if let Some(line) = comes_back("") {
+            wrong += &line;
         }
         if let Some(cli) = &cli {
             let read = |name: &str| -> Groups {
@@ -908,6 +913,9 @@ fn harness_labels_survive_kicad_and_come_back() {
                 assert!(out.status.success(), "{tag}: {}", out_text(&out));
             }
             let saved = read("saved.net");
+            if let Some(line) = comes_back(" after KiCad") {
+                wrong += &line;
+            }
             if written != ours || saved != ours {
                 wrong += &format!("{tag}: ours {ours:?}\n written {written:?}\n saved {saved:?}\n");
             }
@@ -918,6 +926,170 @@ fn harness_labels_survive_kicad_and_come_back() {
     if cli.is_none() {
         coppercraft_skips::skip("harness_labels_survive_kicad_and_come_back", "kicad-cli");
     }
+}
+
+/// A harness fallback label takes no member of an expanded bus range: KiCad would join them.
+#[test]
+fn a_harness_label_avoids_an_expanded_bus_member() {
+    let (_, base, _) = renamed().into_iter().find(|d| d.0 == "harness").unwrap();
+    let names: Vec<String> = coppercraft_connect::netlist(&base).nets.into_iter().filter(|n| n.pins.len() > 1).map(|n| n.name).collect();
+    let fallback = format!("{}_harness", names[0]);
+    let at = fallback.find(|c: char| c.is_ascii_digit()).unwrap();
+    let digit = fallback[at..].chars().next().unwrap();
+    let bus = format!("{}[{digit}..{}]{}", &fallback[..at], digit.to_digit(10).unwrap() + 1, &fallback[at + digit.len_utf8()..]);
+    assert!(coppercraft_connect::expand(&bus).contains(&fallback), "{bus} does not include {fallback}");
+    let mut clash = base.clone();
+    let mut d = Draw::new(1, "A");
+    let y = -40.0;
+    d.pair("X0", "Y0", y).label(120.0, y, &names[0]);
+    let bus_y = y - 40.0;
+    d.add(item(d.next(), Kind::Bus { points: vec![pt(mm(80.0), mm(bus_y)), pt(mm(140.0), mm(bus_y))], style: Default::default() }));
+    d.label(80.0, bus_y, &bus);
+    for (n, mut i) in d.0.items.into_iter().enumerate() {
+        i.id = Id(1000 + n as u64);
+        clash.sheets[0].items.push(i);
+    }
+    let dir = temp_dir("harness-bus-member");
+    let files = coppercraft_kicad::write_project(&clash, &dir, "demo").unwrap();
+    let members = coppercraft_connect::expand(&bus);
+    let mut labels = vec![];
+    for sheet in &files.schematics {
+        let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sheet).unwrap()).unwrap();
+        labels.extend(root.find_all("global_label").filter_map(|n| n.arg(0).map(str::to_string)));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(!labels.is_empty(), "{bus}: no harness global label was written");
+    let clashes: Vec<&String> = labels.iter().filter(|l| members.contains(l)).collect();
+    assert!(clashes.is_empty(), "harness labels {clashes:?} are members of bus {bus}");
+}
+
+/// A harness label takes no name another net has after KiCad escaping, including literal brace words and private-use characters.
+#[test]
+fn a_harness_label_avoids_a_name_after_kicad_escaping() {
+    let mut d = Draw::new(1, "A");
+    d.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
+    d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+    d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]);
+    d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]);
+    for i in &mut d.0.items {
+        if let Kind::Component(c) = &mut i.kind && c.designator == "R1" {
+            c.symbol.pins[1].number = "A/B".into();
+        }
+    }
+    d.pair("R5", "R6", 40.0).label(120.0, 40.0, "NetR1_A{slash}B");
+    d.pair("R7", "R8", 20.0).label(120.0, 20.0, "NetR1_A\u{e000}\u{e001}B");
+    let p = project(vec![d]);
+    let names: BTreeSet<String> = coppercraft_connect::netlist(&p).nets.into_iter().filter(|n| n.pins.len() > 1).map(|n| n.name).collect();
+    assert!(names.contains("NetR1_A/B") && names.contains("NetR1_A{slash}B") && names.contains("NetR1_A\u{e000}\u{e001}B"), "{names:?}");
+    let dir = temp_dir("harness-escaped");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let mut labels = vec![];
+    for sheet in &files.schematics {
+        let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sheet).unwrap()).unwrap();
+        for kind in ["label", "global_label"] {
+            labels.extend(root.find_all(kind).filter_map(|n| n.arg(0).map(str::to_string)));
+        }
+    }
+    assert!(labels.iter().any(|l| l == "NetR1_A{slash}B"), "harness label is not escaped once: {labels:?}");
+    assert!(labels.iter().any(|l| l == "NetR1_A{brace}slash}B"), "a literal escape word is not kept apart: {labels:?}");
+    assert!(labels.iter().any(|l| l == "NetR1_A\u{e000}\u{e001}B"), "private-use characters changed: {labels:?}");
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(groups(&back.project), groups(&p), "a harness label collides with another net after KiCad escaping");
+}
+
+/// A harness fallback label skips ordinary names and an expanded bus member after KiCad escaping.
+#[test]
+fn a_harness_label_suffix_avoids_a_name_after_kicad_escaping() {
+    let mut d = Draw::new(1, "A");
+    d.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
+    d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+    let harness = "NetR1_A{slash}\u{e000}B1";
+    d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).label(120.0, 95.0, harness);
+    d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]);
+    let bus = "NetR1_A{slash}\u{e000}B[0..2]";
+    assert!(coppercraft_connect::expand(bus).iter().any(|m| m == harness), "{bus} does not include {harness}");
+    let y = -40.0;
+    d.add(item(d.next(), Kind::Bus { points: vec![pt(mm(80.0), mm(y)), pt(mm(140.0), mm(y))], style: Default::default() }));
+    d.label(80.0, y, bus);
+    d.pair("R5", "R6", y - 40.0).label(120.0, y - 40.0, &format!("{harness}_harness"));
+    d.pair("R7", "R8", y - 80.0).label(120.0, y - 80.0, &format!("{harness}_harness_2"));
+    let p = project(vec![d]);
+    let names: BTreeSet<String> = coppercraft_connect::netlist(&p).nets.into_iter().filter(|n| n.pins.len() > 1).map(|n| n.name).collect();
+    assert!(names.contains(harness) && names.contains(&format!("{harness}_harness")) && names.contains(&format!("{harness}_harness_2")), "{names:?}");
+    let dir = temp_dir("harness-escaped-suffix");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let (mut labels, mut globals) = (vec![], vec![]);
+    for sheet in &files.schematics {
+        let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sheet).unwrap()).unwrap();
+        for kind in ["label", "global_label"] {
+            labels.extend(root.find_all(kind).filter_map(|n| n.arg(0).map(str::to_string)));
+        }
+        globals.extend(root.find_all("global_label").filter_map(|n| n.arg(0).map(str::to_string)));
+    }
+    let want = "NetR1_A{brace}slash}\u{e000}B1_harness_3";
+    let typed = [
+        "NetR1_A{brace}slash}\u{e000}B1".to_string(),
+        "NetR1_A{brace}slash}\u{e000}B[0..2]".to_string(),
+        "NetR1_A{brace}slash}\u{e000}B1_harness".to_string(),
+        "NetR1_A{brace}slash}\u{e000}B1_harness_2".to_string(),
+    ];
+    let (mut got, mut want_all) = (labels.clone(), typed.to_vec());
+    got.sort();
+    want_all.extend([want.to_string(), want.to_string()]);
+    want_all.sort();
+    assert_eq!(got, want_all, "written labels are not the typed names and two harness labels: {labels:?}");
+    let generated: Vec<String> = globals.iter().filter(|l| !typed.contains(*l)).cloned().collect();
+    assert_eq!(generated.len(), 2, "harness global labels are not two: {globals:?}");
+    assert!(generated.iter().all(|l| l.as_str() == want), "harness labels {generated:?}");
+    let members: BTreeSet<String> = coppercraft_connect::expand(bus).iter().map(|m| m.replace("{slash}", "{brace}slash}")).collect();
+    let clashes: Vec<&String> = generated.iter().filter(|l| members.contains(*l)).collect();
+    assert!(clashes.is_empty(), "harness labels {clashes:?} are members of bus {bus}");
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(groups(&back.project), groups(&p), "a harness label suffix collides with another net after KiCad escaping");
+}
+
+/// A harness label stays apart from a hierarchical name after KiCad escaping.
+#[test]
+fn a_harness_label_avoids_a_hierarchical_name_after_kicad_escaping() {
+    let mut top = Draw::new(1, "A");
+    top.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
+    top.add(item(top.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+    top.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]);
+    top.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]);
+    for i in &mut top.0.items {
+        if let Kind::Component(c) = &mut i.kind && c.designator == "R1" {
+            c.symbol.pins[1].number = "A/B\u{e000}\u{e001}".into();
+        }
+    }
+    let port = "NetR1_A{slash}B\u{e000}\u{e001}";
+    top.r("R5", 100.0, 60.0).wire(&[(105.08, 60.0), (150.0, 60.0)]);
+    let entry = sch::SheetEntry { name: port.into(), side: sch::Side::Left, offset: mm(10.0), io: PortIo::Bidirectional, ..Default::default() };
+    let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(70.0)), size: pt(mm(30.0), mm(20.0)), name: "Child".into(), file: "Child.SchDoc".into(), entries: vec![entry], ..Default::default() };
+    top.add(item(top.next(), Kind::SheetSymbol(symbol)));
+    let mut child = Draw::new(2, "Child");
+    child.r("R6", 100.0, 60.0).wire(&[(94.92, 60.0), (70.0, 60.0)]);
+    let p = sch::Port { at: pt(mm(60.0), mm(60.0)), name: port.into(), io: PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false, ..Default::default() };
+    child.add(item(child.next(), Kind::Port(p)));
+    let p = project(vec![top, child]);
+    let dir = temp_dir("harness-hier-escaped");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let mut labels = vec![];
+    for sheet in &files.schematics {
+        let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(sheet).unwrap()).unwrap();
+        for kind in ["label", "global_label", "hierarchical_label"] {
+            labels.extend(root.find_all(kind).filter_map(|n| n.arg(0).map(str::to_string)));
+        }
+        for s in root.find_all("sheet") {
+            labels.extend(s.find_all("pin").filter_map(|n| n.arg(0).map(str::to_string)));
+        }
+    }
+    assert!(labels.iter().any(|l| l == "NetR1_A{slash}B\u{e000}\u{e001}"), "harness label changed: {labels:?}");
+    assert!(labels.iter().any(|l| l == "NetR1_A{brace}slash}B\u{e000}\u{e001}"), "hierarchical name changed: {labels:?}");
+    let back = coppercraft_kicad::project::import_project(&files.project).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(groups(&back.project), groups(&p), "a harness label collides with a hierarchical net after KiCad escaping");
 }
 
 #[test]
