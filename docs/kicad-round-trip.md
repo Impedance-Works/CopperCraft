@@ -74,7 +74,7 @@ Nothing is dropped silently.
 3. An edit made here that KiCad has no place for is reported by the save as not written, by object, and stays in the `.ccprj`.
 4. If the nets KiCad would see after the save are not the nets here, the save is refused.
 
-`project.save_kicad` (File > Save to KiCad Files) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it. What KiCad has no place for (impedance profiles, for one) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
+`project.save_kicad` (File > Save to KiCad Files) saves over the originals: the save is made in a folder apart first, then the changed files are replaced, all or none. A read-only file or a link to a file elsewhere refuses it, and so does a project whose imported board was removed or replaced, since another board would be written over the original. Boards added beside the imported one, and their settings, are reported as unwritten and keep the project unsaved. What KiCad has no place for (impedance profiles, for one) is kept in a `.ccset` file beside the project, by KiCad's ids; an entry that matches nothing is listed at import and kept.
 
 ## Saving in the app
 

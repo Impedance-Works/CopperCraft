@@ -95,7 +95,7 @@ pub(super) fn from_project(project: Option<&Path>, path: &Path) -> PathBuf {
 /// Put what the settings file beside `source` holds into the design, and say what it could not.
 fn kept_settings(imp: &mut coppercraft_kicad::project::Imported, source: &Path, link: &mut coppercraft_model::KicadLink) {
     let path = coppercraft_kicad::save::settings_of(source);
-    link.settings = super::save_kicad::settings_print(&path);
+    link.settings = super::save_kicad::settings_print(&path).unwrap_or_default();
     let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
     match coppercraft_kicad::save::Extra::read(&path) {
         Ok(extra) => {
@@ -133,6 +133,7 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         let source = ["kicad_pro", "kicad_pcb", "kicad_sch"].into_iter().map(|ext| imp.dir.join(format!("{}.{ext}", imp.project.name))).find(|p| p.is_file()).unwrap_or_else(|| imp.dir.join(format!("{}.kicad_pro", imp.project.name)));
         let read = std::mem::take(&mut imp.read);
         let mut link = coppercraft_model::KicadLink::now(&source, read);
+        link.board = imp.project.boards.first().map(|b| b.id);
         kept_settings(&mut imp, &source, &mut link);
         imp.project.kicad = Some(link);
         // KiCad's own models are found by their variable; the others go with the design. One that is

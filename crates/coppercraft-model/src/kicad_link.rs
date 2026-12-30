@@ -1,6 +1,7 @@
 //! The KiCad project a project was imported from, remembered in its `.ccprj`. The hashes are those
 //! of [`crate::altium_link::fingerprint`], the function the KiCad save compares with.
 
+use crate::Id;
 use crate::altium_link::{Differs, full, hash, local, name, read, real, shared};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,6 +23,10 @@ pub struct KicadLink {
     /// The fingerprint of the settings file beside it (see the KiCad save), when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<String>,
+    /// The id of the board that was imported from those files, so that a board which replaced it
+    /// is not written over the originals. Missing in projects saved before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Id>,
 }
 
 impl KicadLink {

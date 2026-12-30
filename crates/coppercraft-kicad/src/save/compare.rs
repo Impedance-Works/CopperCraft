@@ -543,10 +543,12 @@ fn order(now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut Report) {
 
 /// What a design has besides its first board and its sheets: its other boards and its settings. `again` is what the files say after the save.
 pub(super) fn project(was: &Project, now: &Project, again: &Project, r: &mut Report) {
-    match (was.boards.len(), now.boards.len()) {
-        (1, 0) => r.say(told::BOARD_LEFT, "board", "was taken out here and is still in the KiCad file"),
-        (was, now) if now > was => r.say(told::BOARD_NEW, "board", "a board that was added here is not in the KiCad files, which hold the one they had"),
-        _ => {}
+    if was.boards.len() == 1 && now.boards.is_empty() {
+        r.say(told::BOARD_LEFT, "board", "was taken out here and is still in the KiCad file");
+    }
+    for b in now.boards.iter().skip(was.boards.len()) {
+        let who = if b.name.trim().is_empty() { "board".to_string() } else { b.name.clone() };
+        r.say(told::BOARD_NEW, who, "a board that was added here and its settings are not in the KiCad files, which hold the one they had");
     }
     // What a save of our own files sets is no change to the design.
     const DONE: [&str; 5] = ["sheets", "boards", "next_id", "models", "variants"];

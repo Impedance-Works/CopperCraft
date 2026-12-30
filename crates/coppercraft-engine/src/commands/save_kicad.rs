@@ -5,6 +5,7 @@ use crate::{Command, Error, Result, Session, params};
 use coppercraft_kicad::save::{Extra, Saved, grouped, native_rules, save_over_with_sidecar, settings_of};
 use coppercraft_model::KicadLink;
 use coppercraft_model::altium_link::{KICAD_BACKUPS, fingerprint};
+use coppercraft_model::pcb::Board;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,12 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The fingerprint of the settings file at `path`, when there is one.
-pub(super) fn settings_print(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| fingerprint(&b))
+pub(super) fn settings_print(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(fingerprint(&bytes))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The KiCad project file to write into: the one given, else the one the link names.
@@ -36,12 +41,73 @@ fn target(s: &Session, link: &KicadLink, given: Option<PathBuf>) -> Result<PathB
     Ok(path)
 }
 
+/// The name of the board file the KiCad project at `source` has.
+fn board_file(source: &Path) -> String {
+    source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// A refusal naming the board that the project has instead of the one imported from `source`.
+fn replacement_refusal(s: &Session, source: &Path, board_file: &str) -> Error {
+    let here: Vec<String> = s.project.boards.iter().map(|b| if b.name.trim().is_empty() { b.file.clone() } else { format!("{} ({})", b.name, b.file) }).collect();
+    let here = if here.is_empty() { "no board".to_string() } else { here.join(", ") };
+    Error::Refused(format!(
+        "nothing was written: the board imported from {} ({board_file}) is no longer in this project (it was removed or replaced; the project has {here}); saving would write another board over the original KiCad files, which still hold the imported board; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)",
+        source.display()
+    ))
+}
+
+/// Whether `board` has objects that came from the KiCad board file `board_file`.
+fn from_kicad_board(board: &Board, board_file: &str) -> bool {
+    let from = |o: Option<&coppercraft_model::Origin>| {
+        o.is_some_and(|o| {
+            let name = o.file.rsplit(['/', '\\']).next().unwrap_or(&o.file);
+            o.is_kicad() && name.eq_ignore_ascii_case(board_file)
+        })
+    };
+    board.items.iter().any(|i| from(i.origin.as_ref())) || board.components.iter().any(|c| from(c.origin.as_ref()))
+}
+
+/// The index of the board that came from the KiCad project at `source`, if it is still here.
+fn imported_board(s: &Session, link: &KicadLink, source: &Path) -> Result<Option<usize>> {
+    let board_file = board_file(source);
+    let had_board = link.board.is_some() || link.files.keys().any(|f| f.to_ascii_lowercase().ends_with(".kicad_pcb")) || source.with_extension("kicad_pcb").is_file();
+    if let Some(id) = link.board {
+        if let Some(at) = s.project.boards.iter().position(|b| b.id == id) {
+            return Ok(Some(at));
+        }
+        return if s.project.boards.is_empty() { Ok(None) } else { Err(replacement_refusal(s, source, &board_file)) };
+    }
+    if !had_board {
+        return Ok(None);
+    }
+    let from_origins: Vec<usize> = s.project.boards.iter().enumerate().filter(|(_, b)| from_kicad_board(b, &board_file)).map(|(at, _)| at).collect();
+    match from_origins[..] {
+        [at] => return Ok(Some(at)),
+        [] => {}
+        _ => return Err(Error::Refused(format!("nothing was written: more than one board here has objects from {} ({board_file}); import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)", source.display()))),
+    }
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ccpcb = format!("{stem}.ccpcb");
+    let named: Vec<usize> = s.project.boards.iter().enumerate().filter(|(_, b)| {
+        let name = b.file.rsplit(['/', '\\']).next().unwrap_or(&b.file);
+        name.eq_ignore_ascii_case(&ccpcb)
+    }).map(|(at, _)| at).collect();
+    match named[..] {
+        [] if s.project.boards.is_empty() => Ok(None),
+        [] => Err(replacement_refusal(s, source, &board_file)),
+        _ => Err(Error::Refused(format!("nothing was written: this project was saved before it recorded which board came from {} ({board_file}), and the board with file {ccpcb} has no KiCad origin to show it is the one imported (it may have been removed or replaced); saving would write another board over the original KiCad files, which still hold the imported board; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)", source.display()))),
+    }
+}
+
 /// What goes into the settings file beside `source`, the lines that say what was kept, and the
-/// warnings for rules that failed, were invalid, or conflict.
-fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Option<Vec<u8>>, Vec<String>, Vec<String>)> {
+/// warnings for rules that failed, were invalid, or conflict. `imported` is the board from the
+/// KiCad files, when it is still here; settings of other boards are not merged into the original.
+fn settings(link: &KicadLink, source: &Path, imported: Option<&Board>) -> Result<(String, Option<Vec<u8>>, Vec<String>, Vec<String>)> {
     let path = settings_of(source);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let now = settings_print(&path);
+    let now = settings_print(&path).map_err(|e| Error::Refused(format!(
+        "nothing was written: the KiCad settings file {name} could not be read ({e}); check that it is a readable file and not a folder, or import the project again (project.import_kicad) and save"
+    )))?;
     if now != link.settings {
         let what = match (&link.settings, &now) {
             (Some(_), None) => "was deleted",
@@ -52,8 +118,8 @@ fn settings(s: &Session, link: &KicadLink, source: &Path) -> Result<(String, Opt
     }
     let mut extra = Extra::read(&path).map_err(Error::Refused)?;
     let mut warnings = extra.warnings.clone();
-    let board = source.with_extension("kicad_pcb").file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (held, more) = if let Some(b) = s.project.boards.first() {
+    let board = board_file(source);
+    let (held, more) = if let Some(b) = imported {
         let taken = extra.take_for_save(b, &board, || {
             native_rules(source)
                 .map(|rules| rules.into_iter().next().unwrap_or_default())
@@ -93,7 +159,13 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let moved = given.is_some();
     let source = target(s, &link, given)?;
     let store = s.altium_originals.as_ref().ok_or_else(|| Error::Refused("nothing was written: there is no folder here to keep a backup of the KiCad files in".into()))?.join(KICAD_BACKUPS);
-    let (name, text, held, setting_warnings) = settings(s, &link, &source)?;
+    let imported = imported_board(s, &link, &source)?;
+    if let Some(at) = imported && at != 0 {
+        let first = s.project.boards.first().map(|b| b.name.clone()).unwrap_or_default();
+        return Err(Error::Refused(format!("nothing was written: the board imported from {} is board {at} here, not board 0 ({first}), so the save would pair the wrong board with the KiCad original; import the project again (project.import_kicad) and make your changes in that, or keep this design as new KiCad files (export.kicad)", source.display())));
+    }
+    let board = imported.and_then(|at| s.project.boards.get(at).map(|b| &**b));
+    let (name, text, held, setting_warnings) = settings(&link, &source, board)?;
     let print = text.as_deref().map(fingerprint);
     let over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text)], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
     let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
@@ -130,7 +202,7 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(PROJECT_SAVE_KICAD, "project.save_kicad", "Save to KiCad Files", "Write the design back into the KiCad 10 project it was imported from (project.import_kicad), over those files; Save (project.save) never does this. Only the files that change are written, all of them or none, and what was not edited keeps its text. The files as they were are copied first to a folder outside the project, named in `backup`. Refused, with nothing written, when the KiCad files or the `.ccset` file beside them changed since they were read, or when a net would change. `written` lists the files written, `removed` the files taken away (such as a `.ccset` file left with nothing to hold), `unwritten` what of the design KiCad's files do not say, `unwritten_by_kind` those grouped by kind with the most frequent first, `taken_out` what was deleted here and so from the board, and `settings` what was kept in the `.ccset` file because KiCad has no place for it. A project opened from its .ccprj is saved too, so that it knows what the KiCad files now hold. `source` is the .kicad_pro, needed when the design's project does not say where that is (it is not in the project's folder).", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_KICAD, "project.save_kicad", "Save to KiCad Files", "Write the design back into the KiCad 10 project it was imported from (project.import_kicad), over those files; Save (project.save) never does this. Only the files that change are written, all of them or none, and what was not edited keeps its text. The files as they were are copied first to a folder outside the project, named in `backup`. Refused, with nothing written, when the KiCad files or the `.ccset` file beside them changed since they were read, when the board imported from them is no longer in the project (so a replacement board cannot overwrite the original), or when a net would change. Boards added beside the imported one, with their settings, are listed in `unwritten` and leave the project with unsaved changes. `written` lists the files written, `removed` the files taken away (such as a `.ccset` file left with nothing to hold), `unwritten` what of the design KiCad's files do not say, `unwritten_by_kind` those grouped by kind with the most frequent first, `taken_out` what was deleted here and so from the board, and `settings` what was kept in the `.ccset` file because KiCad has no place for it. A project opened from its .ccprj is saved too, so that it knows what the KiCad files now hold. `source` is the .kicad_pro, needed when the design's project does not say where that is (it is not in the project's folder).", edits: false, effect: Files,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]

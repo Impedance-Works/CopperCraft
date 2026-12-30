@@ -212,7 +212,7 @@ fn the_settings_file_keeps_what_it_does_not_know_and_stops_when_changed() {
     s2.run("pcb.impedance.profile", json!({"name": "90R", "target": 90})).unwrap();
     let held = files(&from);
     let e = save_kicad(&mut s2).unwrap_err().to_string();
-    assert!(e.contains("small.ccset") && e.contains("nothing was written"), "{e}");
+    assert!(e.contains("small.ccset") && e.contains("nothing was written") && e.contains("was changed") && e.contains("import the project again"), "{e}");
     assert_eq!(files(&from), held);
 
     rewrite(&set, "small.kicad_pcb", "gone.kicad_pcb");
@@ -220,6 +220,57 @@ fn the_settings_file_keeps_what_it_does_not_know_and_stops_when_changed() {
     assert!(s.project.boards[0].impedance.is_empty());
     let warned = r["warnings"].to_string();
     assert!(warned.contains("matches nothing"), "{r}");
+}
+
+#[test]
+fn unreadable_sidecars_are_refused_clearly_and_write_nothing() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::remove_file(&set).unwrap();
+    std::fs::create_dir(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("could not be read") && e.contains("import the project again"), "{e}");
+    assert!(!e.contains("was deleted"), "an unreadable sidecar was mistaken for a deleted one: {e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::create_dir(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("could not be read") && e.contains("import the project again"), "{e}");
+    assert!(!e.contains("was added"), "an unreadable sidecar was mistaken for a newly added one: {e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+}
+
+#[test]
+fn deleted_and_newly_added_sidecars_are_refused_differently() {
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::remove_file(&set).unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was deleted") && e.contains("import the project again"), "{e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
+
+    let (_dir, from, store) = bench();
+    let set = from.with_extension("ccset");
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    std::fs::write(&set, "{\"format\":\"ccset 1\"}\n").unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.ccset") && e.contains("was added") && e.contains("import the project again"), "{e}");
+    assert_eq!(files(&from), before, "a refused save wrote files");
 }
 
 #[test]
@@ -495,6 +546,143 @@ fn save_kicad_after_editing_a_conflicting_native_rule_keeps_the_sidecar_original
     assert_eq!(stored[0].get("rule"), Some(&serde_json::to_value(&tall).unwrap()), "the original sidecar definition changed: {stored:?}");
     assert_eq!(stored[0].get("future"), Some(&json!({"keep": true})), "{stored:?}");
     assert_eq!(sidecar.get("gone-uuid", "small.kicad_pcb", "mystery"), Some(&json!({"keep": true})));
+}
+
+#[test]
+fn replacing_the_imported_board_refuses_without_touching_the_originals() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    assert_eq!(s.project.kicad.as_ref().and_then(|l| l.board), Some(s.project.boards[0].id), "the import did not remember which board it made");
+    s.run("pcb.impedance.profile", json!({"name": "50R", "target": 50})).unwrap();
+    assert_eq!(save_kicad(&mut s).unwrap()["written"], json!(["small.ccset"]));
+    let original = files(&from);
+    let set_before = std::fs::read(from.with_extension("ccset")).unwrap();
+    s.run("pcb.board.remove", json!({"board": 0})).unwrap();
+    s.run("pcb.board.add", json!({"name": "small"})).unwrap();
+    s.run("pcb.impedance.profile", json!({"name": "90R", "target": 90})).unwrap();
+    assert!(s.dirty);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb") && e.contains("import the project again") && e.contains("export.kicad"), "{e}");
+    assert_eq!(files(&from), original, "a replacement board changed the original KiCad files");
+    assert_eq!(std::fs::read(from.with_extension("ccset")).unwrap(), set_before, "a replacement board changed the settings file");
+    assert!(s.dirty, "the refused save cleared unsaved changes");
+    assert_eq!(s.project.boards[0].impedance[0].name.as_str(), "90R", "the replacement board's settings were lost");
+}
+
+#[test]
+fn removing_the_imported_board_keeps_the_originals_and_reports_it_left() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.run("pcb.impedance.profile", json!({"name": "50R", "target": 50})).unwrap();
+    assert_eq!(save_kicad(&mut s).unwrap()["written"], json!(["small.ccset"]));
+    let original = files(&from);
+    s.run("pcb.board.remove", json!({"board": 0})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!((&r["written"], &r["removed"]), (&json!([]), &json!([])), "{r}");
+    let said = r["unwritten"].to_string();
+    assert!(said.contains("deleted") && said.contains("KiCad files"), "{r}");
+    assert_eq!(files(&from), original, "removing the board changed the original KiCad files");
+    assert!(s.dirty, "the removed board is still in the KiCad files, so the project is not saved");
+}
+
+#[test]
+fn adding_a_board_reports_it_and_its_settings_as_unwritten_and_keeps_the_project_dirty() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 1, "name": "90R", "target": 90})).unwrap();
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+    assert_eq!(r["settings"], json!([]), "{r}");
+    let unwritten = r["unwritten"].to_string();
+    assert!(unwritten.contains("board that was added") && unwritten.contains("settings") && unwritten.contains("\"B\""), "{r}");
+    assert!(s.dirty, "the added board and its settings are not in the KiCad files");
+    assert_eq!(s.project.boards.len(), 2, "the added board was lost");
+    assert_eq!(s.project.boards[1].impedance[0].name.as_str(), "90R", "the added board's settings were lost");
+}
+
+#[test]
+fn removing_the_imported_board_beside_another_refuses_without_touching_the_originals() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.impedance.profile", json!({"board": 1, "name": "90R", "target": 90})).unwrap();
+    let original = files(&from);
+    s.run("pcb.board.remove", json!({"board": 0})).unwrap();
+    assert!(s.dirty);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb") && e.contains("import the project again"), "{e}");
+    assert_eq!(files(&from), original, "the remaining board was written over the imported board's original");
+    assert!(s.dirty, "the refused save cleared unsaved changes");
+    assert_eq!(s.project.boards[0].impedance[0].name.as_str(), "90R");
+}
+
+#[test]
+fn a_link_without_a_recorded_board_refuses_a_replacement() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.project.kicad.as_mut().unwrap().board = None;
+    let original = files(&from);
+    s.run("pcb.board.remove", json!({"board": 0})).unwrap();
+    s.run("pcb.board.add", json!({"name": "Other"})).unwrap();
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb"), "{e}");
+    assert_eq!(files(&from), original, "a replacement board changed the original KiCad files");
+    assert!(s.dirty, "the refused save cleared unsaved changes");
+}
+
+#[test]
+fn a_legacy_link_refuses_a_same_name_replacement_without_touching_the_originals() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.project.kicad.as_mut().unwrap().board = None;
+    let ours = from.with_extension("ccprj");
+    s.run("project.save", json!({"path": ours})).unwrap();
+
+    let mut s = session(&store);
+    s.run("project.open", json!({"path": ours})).unwrap();
+    assert_eq!(s.project.kicad.as_ref().and_then(|l| l.board), None);
+    let original = files(&from);
+    s.run("pcb.board.remove", json!({"board": 0})).unwrap();
+    s.run("pcb.board.add", json!({"name": "small"})).unwrap();
+    s.project.boards[0].file = "small.ccpcb".into();
+    s.run("pcb.impedance.profile", json!({"name": "90R", "target": 90})).unwrap();
+    assert!(s.dirty);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("small.kicad_pcb") && e.contains("import the project again") && e.contains("export.kicad"), "{e}");
+    assert!(e.contains("no KiCad origin") && e.contains("removed or replaced"), "{e}");
+    assert_eq!(files(&from), original, "a same-name replacement changed the original KiCad files");
+    assert!(!store.join(KICAD_BACKUPS).exists(), "the refused save made a backup before deciding which board was imported");
+    assert!(s.dirty, "the refused save cleared unsaved changes");
+    assert_eq!(s.project.boards[0].impedance[0].name.as_str(), "90R", "the replacement board's settings were lost");
+}
+
+#[test]
+fn a_legacy_link_with_origins_still_saves_its_edits() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    s.project.kicad.as_mut().unwrap().board = None;
+    let ours = from.with_extension("ccprj");
+    s.run("project.save", json!({"path": ours})).unwrap();
+
+    let mut s = session(&store);
+    s.run("project.open", json!({"path": ours})).unwrap();
+    assert_eq!(s.project.kicad.as_ref().and_then(|l| l.board), None);
+    let board = &s.project.boards[0];
+    let origin = |o: Option<&coppercraft_model::Origin>| o.is_some_and(|o| o.is_kicad() && o.file.eq_ignore_ascii_case("small.kicad_pcb"));
+    assert!(board.items.iter().any(|i| origin(i.origin.as_ref())) || board.components.iter().any(|c| origin(c.origin.as_ref())), "the reopened board lost its KiCad origin data");
+    let start = text(&s).1;
+    let before = files(&from);
+    edit(&mut s);
+    assert!(s.dirty);
+    let r = save_kicad(&mut s).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+    let backup = PathBuf::from(r["backup"].as_str().unwrap());
+    assert_eq!(std::fs::read(backup.join("small.kicad_pcb")).unwrap(), before["small.kicad_pcb"], "the backup does not hold the original board");
+    assert_ne!(std::fs::read(from.with_extension("kicad_pcb")).unwrap(), before["small.kicad_pcb"], "the legacy board's edit was not written to the KiCad original");
+    assert_eq!(text(&s).1.x, start.x + 1_000_000, "the legacy board's edit was lost");
+    assert!(!s.dirty, "the saved legacy board is not in the KiCad files");
 }
 
 #[test]
