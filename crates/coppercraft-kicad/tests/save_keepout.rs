@@ -404,5 +404,9 @@ fn a_multilayer_keepout_permission_edit_on_both_layers_keeps_raw_unknown_fields(
     assert!(text.contains("(note \"outside\")"), "{text}");
     let reopened = keepout_layers(&again, n);
     assert_eq!(reopened.len(), 2, "{reopened:?}");
-    assert!(reopened.iter().all(|(_, kinds)| *kinds == [KeptOut::Track, KeptOut::Via]), "{reopened:?}");
+    for ((layer, kinds), expected) in reopened.iter().zip([Layer::Copper(0), Layer::Copper(3)]) {
+        assert_eq!(*layer, expected, "{reopened:?}");
+        assert_eq!(kinds.len(), 2, "{reopened:?}");
+        assert!(kinds.contains(&KeptOut::Track) && kinds.contains(&KeptOut::Via), "{reopened:?}");
+    }
 }
