@@ -20,19 +20,20 @@ impl Shell {
         if b.tunings.is_empty() { None } else { b.tuning_of(Id(item)).map(|t| t.id.0) }
     }
 
-    /// Properties of the one selected pattern. False when something else is selected.
-    pub(super) fn tune_select_props(&mut self, ui: &mut egui::Ui) -> bool {
-        let now = self.tune_one().map(|(board, _, t)| (board, t.id.0, t.settings.clone()));
-        let picked = self.tune.picked.take();
-        // A change still in its box or slider is kept when something else is picked.
-        if let Some(p) = &picked
-            && now.as_ref().is_none_or(|n| (n.0, n.1) != (p.edit.board, p.edit.id))
-            && p.edit.settings != p.was
-            && self.session.project.boards.get(p.edit.board).and_then(|b| b.tuning(Id(p.edit.id))).is_some_and(|t| t.settings == p.was)
-        {
+    /// Keeps a change still in its box or slider when something else, or nothing, is picked.
+    pub(super) fn tune_keep_left(&mut self) {
+        let now = self.tune_one().map(|(board, _, t)| (board, t.id.0));
+        let Some(p) = self.tune.picked.take_if(|p| now != Some((p.edit.board, p.edit.id))) else { return };
+        let unchanged = self.session.project.boards.get(p.edit.board).and_then(|b| b.tuning(Id(p.edit.id))).is_some_and(|t| t.settings == p.was);
+        if p.edit.settings != p.was && unchanged {
             self.tune_keep_edit(&p.edit);
         }
-        let Some((board, id, was)) = now else { return false };
+    }
+
+    /// Properties of the one selected pattern. False when something else is selected.
+    pub(super) fn tune_select_props(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some((board, id, was)) = self.tune_one().map(|(board, _, t)| (board, t.id.0, t.settings.clone())) else { return false };
+        let picked = self.tune.picked.take();
         let kept = picked.filter(|p| (p.edit.board, p.edit.id) == (board, id) && p.was == was);
         let mut edit = kept.map_or_else(|| Edit::new(board, id, was.clone()), |p| p.edit);
         let help = "Drag the handles on the board, or change it here. Size Auto fits the target; editing amplitude or space selects Manual.";

@@ -956,6 +956,7 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        self.tune_keep_left();
         if !self.doc_open() {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
             return;
