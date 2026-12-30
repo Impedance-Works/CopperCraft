@@ -10,7 +10,7 @@
 //! Clicking a placed pattern picks it up: the same keys change its miter and space, comma/full
 //! stop its amplitude, Space its corners (S toggles Single Side on a Sawtooth) and its preview shows
 //! the live length; click or Enter keeps it as one `pcb.tuning.set` undo step while Esc drops the
-//! change.
+//! change. Properties also offers Delete Pattern and Convert to Tracks.
 
 use super::Shell;
 use super::prop_rows as rows;
@@ -97,6 +97,22 @@ pub struct Edit {
     pub id: u64,
     pub settings: TuningSettings,
     pub(super) preview: RefCell<Option<EditPreview>>,
+}
+
+/// What a picked pattern's Properties can do to it besides changing its settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PatternAction {
+    Delete,
+    Convert,
+}
+
+impl PatternAction {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Delete => "pcb.tuning.delete",
+            Self::Convert => "pcb.tuning.convert",
+        }
+    }
 }
 
 /// What `pcb.tuning.set` would draw for the picked pattern with its settings as they stand now.
@@ -505,6 +521,21 @@ impl Shell {
         true
     }
 
+    /// Delete or convert a picked pattern through its command, closing editing only on success.
+    fn tune_pattern_action(&mut self, action: PatternAction, board: usize, id: u64) {
+        self.engine_job(action.command(), json!({"board": board, "id": id}), move |shell, r| {
+            if r.is_none() {
+                return;
+            }
+            if let Tool::Tune(t) = &mut shell.tool
+                && t.edit.as_ref().is_some_and(|e| e.board == board && e.id == id)
+            {
+                t.edit = None;
+                *t.preview.borrow_mut() = None;
+            }
+        });
+    }
+
     /// Keep the picked pattern's changes as one `pcb.tuning.set` undo step.
     fn tune_confirm_edit(&mut self) -> bool {
         let Tool::Tune(t) = &mut self.tool else { return false };
@@ -778,8 +809,12 @@ impl Shell {
         let Tool::Tune(t) = &self.tool else { return false };
         let mut t = (**t).clone();
         if t.edit.is_some() {
-            self.tune_edit_props(ui, &mut t);
+            let action = self.tune_edit_props(ui, &mut t);
+            let target = t.edit.as_ref().map(|e| (e.board, e.id));
             self.tool = Tool::Tune(Box::new(t));
+            if let (Some(action), Some((board, id))) = (action, target) {
+                self.tune_pattern_action(action, board, id);
+            }
             return true;
         }
         let focus = std::mem::take(&mut self.opts.focus);
@@ -876,11 +911,12 @@ impl Shell {
     }
 
     /// Properties for a picked pattern: its live length and gauge, then its shape settings.
-    fn tune_edit_props(&mut self, ui: &mut egui::Ui, t: &mut Tune) {
+    fn tune_edit_props(&mut self, ui: &mut egui::Ui, t: &mut Tune) -> Option<PatternAction> {
         let title = t.name();
-        let Some(e) = t.edit.as_mut() else { return };
+        let Some(e) = t.edit.as_mut() else { return None };
         let v = self.edit_preview(e);
         let before = e.settings.clone();
+        let mut action = None;
         let names: Vec<String> = self.session.project.boards.get(e.board).and_then(|b| {
             b.tuning(Id(e.id)).map(|p| {
                 p.lanes.iter().filter_map(|l| {
@@ -972,10 +1008,23 @@ impl Shell {
                     e.settings.single_side = on;
                 }
             });
+            rows::section(ui, |ui| {
+                rows::heading(ui, "Actions");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    if rows::button(ui, "Delete Pattern", 14.0).on_hover_text("Remove the bumps and put the original straight copper back").clicked() {
+                        action = Some(PatternAction::Delete);
+                    }
+                    if rows::button(ui, "Convert to Tracks", 14.0).on_hover_text("Keep the copper as free tracks and arcs, no longer a pattern").clicked() {
+                        action = Some(PatternAction::Convert);
+                    }
+                });
+            });
         });
         if e.settings != before {
             *e.preview.borrow_mut() = None;
         }
+        action
     }
 
     /// Keys while a tuning tool runs: amplitude, gap, corners, miter and Single Side, and on a
@@ -1026,6 +1075,7 @@ fn tuning_corners_name(c: TuningCorners) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::popout::fake;
     use super::*;
     use coppercraft_model::geom::{mm as nm, pt};
     use coppercraft_model::tuning::{Lane, Straight, TargetFrom};
@@ -1641,6 +1691,98 @@ mod tests {
         assert_eq!(preview.paths, tuning_paths(b, t), "edit preview copper equals committed copper");
         s.dispatch("edit.undo");
         assert_eq!(*s.session.project.boards[0], before, "undo restores the bent pattern: {}", all_messages(&s));
+    }
+
+    fn tune_panel_frame(s: &mut Shell, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        fake::pass(ctx, events, |ui| {
+            s.tune_props(ui);
+        })
+        .0
+    }
+
+    fn click_tune_panel(s: &mut Shell, ctx: &egui::Context, label: &str) {
+        let shown = tune_panel_frame(s, ctx, vec![]);
+        let at = shown.iter().rfind(|t| t.0 == label).unwrap_or_else(|| panic!("{label} is not in {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
+        for events in fake::click(at) {
+            tune_panel_frame(s, ctx, events);
+        }
+    }
+
+    #[test]
+    fn delete_pattern_button_restores_straight_copper_closes_edit_and_undoes() {
+        let (mut s, id) = shell_with_pattern();
+        let ctx = s.jobs.ctx().clone();
+        let at = pattern_point(&s, id);
+        let before = (*s.session.project.boards[0]).clone();
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        assert!(tool_tune(&s).edit.is_some());
+        s.jobs.wait_not_at_all();
+        click_tune_panel(&mut s, &ctx, "Delete Pattern");
+        assert!(s.job_running(), "Delete Pattern runs through an engine job");
+        assert!(tool_tune(&s).edit.is_some(), "edit stays while the command runs");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos), "the board waits for the job");
+        wait_for_job(&mut s, &ctx, "delete pattern");
+        assert!(tool_tune(&s).edit.is_none(), "edit closes once Delete Pattern succeeds: {}", all_messages(&s));
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits + 1, undos + 1), "one undo step: {}", all_messages(&s));
+        let b = &s.session.project.boards[0];
+        assert!(b.tunings.is_empty());
+        let tracks: Vec<_> = b.items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Track { a, b, .. } => Some(a.distance(*b).round() as i64),
+            _ => None,
+        }).collect();
+        assert_eq!(tracks, vec![20 * nm(1.0)], "the original straight track takes the bumps' place");
+        s.dispatch("edit.undo");
+        assert_eq!(*s.session.project.boards[0], before, "undo brings the pattern back");
+    }
+
+    #[test]
+    fn convert_to_tracks_button_keeps_the_copper_closes_edit_and_undoes() {
+        let (mut s, id) = shell_with_pattern();
+        let ctx = s.jobs.ctx().clone();
+        let at = pattern_point(&s, id);
+        let before = (*s.session.project.boards[0]).clone();
+        let items = s.session.project.boards[0].items.clone();
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        assert!(tool_tune(&s).edit.is_some());
+        s.jobs.wait_not_at_all();
+        click_tune_panel(&mut s, &ctx, "Convert to Tracks");
+        assert!(s.job_running(), "Convert to Tracks runs through an engine job");
+        assert!(tool_tune(&s).edit.is_some(), "edit stays while the command runs");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos), "the board waits for the job");
+        wait_for_job(&mut s, &ctx, "convert to tracks");
+        assert!(tool_tune(&s).edit.is_none(), "edit closes once Convert to Tracks succeeds: {}", all_messages(&s));
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits + 1, undos + 1), "one undo step: {}", all_messages(&s));
+        let b = &s.session.project.boards[0];
+        assert!(b.tunings.is_empty());
+        assert_eq!(b.items, items, "the copper is unchanged");
+        s.dispatch("edit.undo");
+        assert_eq!(*s.session.project.boards[0], before, "undo brings the pattern back");
+    }
+
+    #[test]
+    fn a_refused_pattern_action_keeps_editing_its_error_and_undo() {
+        let (mut s, id) = shell_with_pattern();
+        let ctx = s.jobs.ctx().clone();
+        let at = pattern_point(&s, id);
+        s.tool = Tool::Tune(Box::new(Tune::new(Mode::Single)));
+        assert!(s.tune_click(at, Click::Left, nm(0.5)));
+        assert!(tool_tune(&s).edit.is_some());
+        s.session.run("pcb.tuning.delete", json!({"board": 0, "id": id})).unwrap();
+        let before = (*s.session.project.boards[0]).clone();
+        let (edits, undos) = (s.session.edits, s.session.undo.len());
+        s.messages.items.clear();
+        s.jobs.wait_not_at_all();
+        click_tune_panel(&mut s, &ctx, "Delete Pattern");
+        assert!(s.job_running());
+        wait_for_job(&mut s, &ctx, "refused Delete Pattern");
+        assert!(tool_tune(&s).edit.is_some(), "a refused action leaves edit open");
+        assert_eq!(*s.session.project.boards[0], before, "a refused action changes nothing");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undos), "a refused action adds no undo step");
+        assert!(s.messages.items.iter().any(|m| m.source == "Delete Pattern" && m.text.contains("not a length tuning pattern")), "the refusal stays in Messages: {}", all_messages(&s));
     }
 
     #[test]
