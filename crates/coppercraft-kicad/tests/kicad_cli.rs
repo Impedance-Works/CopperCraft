@@ -1039,7 +1039,7 @@ fn invalid_outline_diagnostic_localises_synthetic_self_intersections() {
         ("l2", (10.0, 10.0), (10.0, 0.0)),
         ("l3", (10.0, 0.0), (0.0, 10.0)),
         ("l4", (0.0, 10.0), (0.0, 0.0)),
-        ("decoy", (98765.4321, 100.0), (98775.4321, 100.0)),
+        ("decoy", (8765.4321, 100.0), (8775.4321, 100.0)),
     ]);
     let same_ring_report = synthetic_self_intersection_report(&[("secret-line-uuid", (98765.4321, 100.0), "l3", (98775.4321, 100.0))]);
     let c = synthetic_self_intersection_counts(&same_ring_report, &same_ring_board);
