@@ -196,6 +196,78 @@ fn custom_rules_changed_renamed_and_deleted() {
     check(&|b| b.rules.retain(|r| r.name() != "apart"), &["(rule \"apart\"", "(severity warning)", "(condition \"A.NetName == 'GND' && B.NetName == '/A'\")", "(constraint clearance (min 0.35mm)))"], &[]);
 }
 
+/// One rule changes: the save and reopen keep every other rule, what we do not read, and opaque settings.
+#[test]
+fn one_rule_edit_keeps_opaque_settings_and_other_rules() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    rule(c.board(), "apart").set_gap("0.4mm");
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    let read = |ext: &str| std::fs::read_to_string(to.join("small").with_extension(ext)).unwrap();
+    assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+    assert_eq!(saved.changed, vec!["small.kicad_dru".to_string()]);
+    assert_eq!(read("kicad_pro"), PRO, "the project's opaque keys stay");
+    assert_eq!(read("kicad_dru"), DRU.replace("(constraint clearance (min 0.35mm)))", "(constraint clearance (min 0.4mm)))"), "only the edited rule changes");
+    assert_eq!(read("kicad_pcb"), four());
+    let mut again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
+    let changed = rule(c.board(), "apart").get("GAP").map(str::to_string);
+    assert_eq!(rule(&mut again.boards[0], "apart").get("GAP").map(str::to_string), changed);
+    assert_eq!(rules(&again.boards[0]), rules(&c.p.boards[0]));
+    assert_eq!(classes(&again.boards[0]), classes(&c.p.boards[0]));
+    accepted(&to);
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
+/// Changing a rule's scope keeps its unknown fields, the other rules and the opaque settings.
+#[test]
+fn a_scope_edit_keeps_unknown_rule_fields_and_other_rules() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    rule(c.board(), "apart").set_scope1("InNetClass('Power')");
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    let read = |ext: &str| std::fs::read_to_string(to.join("small").with_extension(ext)).unwrap();
+    assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+    assert_eq!(saved.changed, vec!["small.kicad_dru".to_string()]);
+    assert_eq!(read("kicad_pro"), PRO, "the project's opaque keys stay");
+    assert_eq!(read("kicad_pcb"), four());
+    let was = "(rule \"apart\"\n\t(severity warning)\n\t(condition \"A.NetName == 'GND' && B.NetName == '/A'\")\n\t(constraint clearance (min 0.35mm)))";
+    let now = "(rule \"apart\"\n\t(severity warning)\n\t(constraint clearance (min 0.35mm))\n\t(constraint hole_clearance (min 0.35mm))\n\t(condition \"A.hasNetclass('Power') && B.NetName == '/A'\"))";
+    assert!(DRU.contains(was));
+    assert_eq!(read("kicad_dru"), DRU.replacen(was, now, 1), "only the edited rule changes");
+    let mut i = import_project(&to.join("small.kicad_pcb")).unwrap();
+    let scopes = {
+        let apart = rule(&mut i.project.boards[0], "apart");
+        (apart.scope1().to_string(), apart.scope2().to_string())
+    };
+    assert_eq!((scopes.0.as_str(), scopes.1.as_str()), ("InNetClass('Power')", "InNet('/A')"));
+    assert_eq!(rules(&i.project.boards[0]), rules(&c.p.boards[0]));
+    assert_eq!(classes(&i.project.boards[0]), classes(&c.p.boards[0]));
+    let twice = save_into(&i.project, &to.join("small.kicad_pcb"), &i.read, &c.dir.join("twice")).unwrap();
+    assert!(twice.changed.is_empty() && twice.unwritten.is_empty(), "{:?} {:?}", twice.changed, twice.unwritten);
+    accepted(&to);
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
+/// A scope KiCad has no words for is named, and its rule is not rewritten with a wider scope.
+#[test]
+fn an_unrepresentable_scope_is_named_and_not_broadened() {
+    let mut c = case([Some(PRO), Some(DRU), Some(&four())]);
+    rule(c.board(), "apart").set_scope1("InNetClass('Power') and InComponent('R1')");
+    let to = c.dir.join("out");
+    let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
+    let read = |ext: &str| std::fs::read_to_string(to.join("small").with_extension(ext)).unwrap();
+    assert!(saved.changed.is_empty(), "{:?}", saved.changed);
+    let told: Vec<String> = saved.unwritten.iter().map(|u| format!("{} {}: {}", u.file, u.object, u.what)).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("small.kicad_pro rule apart: ") && told[0].contains("another scope"), "{told:?}");
+    assert_eq!(read("kicad_pro"), PRO);
+    assert_eq!(read("kicad_dru"), DRU, "the unrepresentable scope is not written as a wider one");
+    assert_eq!(read("kicad_pcb"), four());
+    let mut again = import_project(&to.join("small.kicad_pcb")).unwrap().project;
+    assert_eq!(rule(&mut again.boards[0], "apart").scope1(), "InNet('GND')");
+    std::fs::remove_dir_all(&c.dir).unwrap();
+}
+
 #[test]
 fn a_new_rule_is_a_custom_one() {
     let o = save(&|b| above(b, RuleKind::Clearance, "vias", ["IsVia", "InNet('/A')"], &[("GAP", "0.5mm"), ("GENERICCLEARANCE", "0.5mm")]));
