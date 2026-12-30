@@ -294,6 +294,8 @@ impl Items<'_> {
     /// is, and in the file.
     fn compare<'b>(&self, ours: impl Iterator<Item = &'b Item>, file: impl Iterator<Item = &'b Item>, who: &str, parts: Option<[&Component; 3]>, r: &mut Report) -> HashMap<Id, Id> {
         let within = parts.map(|p| p[1].id);
+        let refused = |i: &Item| i.origin.as_ref().is_some_and(|o| self.log.is_refused(within, &o.stream));
+        let (ours, file): (Vec<&Item>, Vec<&Item>) = (ours.filter(|i| !refused(*i)).collect(), file.filter(|i| !refused(*i)).collect());
         let other = |a: &Item, b: &Item| {
             let mut out = self.followed(a, b).map_or_else(|| differences(&a.kind, &b.kind), |k| differences(&k, &b.kind));
             // Whether islands stay in a zone, and which of its corners KiCad does not round, hangs on
@@ -483,17 +485,38 @@ fn part(was: &Component, a: &Component, b: &Component) -> Vec<String> {
 pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut Report) {
     let pours = was.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some((key(&i.origin)?, p)) } else { None }).collect();
     let items = Items { now, again, log, pours, rules: coppercraft_pour::Settings::from_board(now) };
+    let mut said: Vec<_> = log.refused.iter().collect();
+    said.sort_by(|a, b| (a.within, &a.id).cmp(&(b.within, &b.id)));
+    for f in said {
+        r.say(told::REPEATED, f.object.clone(), "the change is not written: change it in KiCad, or give the object an id of its own there");
+    }
     edges(was, now, again, r);
     let mut ids = items.compare(now.items.iter().map(|i| &**i), again.items.iter().map(|i| &**i), "", None, r);
+    let refused: HashSet<String> = log.refused.iter().filter(|r| r.within.is_none()).map(|r| r.id.clone()).collect();
     let (mut n, mut m) = (Count::default(), Count::default());
     let mut there: HashMap<Nth, &Component> = again.components.iter().filter_map(|c| Some((n.next(&c.origin)?, &**c))).collect();
     // By their KiCad ids: ours are others when the file was changed since it was imported.
     let before: HashMap<Key, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?, &**c))).collect();
     let mut inner = vec![];
     for c in &now.components {
+        if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream)) {
+            continue;
+        }
         let who = if c.designator.is_empty() { c.footprint.name.clone() } else { c.designator.clone() };
         let k = log.placed.get(&(None, c.id)).and_then(|u| Some((u.last()?.clone(), 0, 0))).or_else(|| m.next(&c.origin));
-        let Some(twin) = k.and_then(|k| there.remove(&k)) else {
+        let twin = if let Some(twin) = k.as_ref().and_then(|key| there.remove(key)) {
+            Some(twin)
+        } else {
+            // A duplicate that is left after another with its id was taken out has the first place now.
+            k.as_ref().and_then(|key| {
+                let found: Vec<Nth> = there.iter().filter(|(t, twin)| t.0 == key.0 && twin.placement == c.placement && twin.footprint.name == c.footprint.name).map(|(t, _)| t.clone()).collect();
+                match &found[..] {
+                    [at] => there.remove(at),
+                    _ => None,
+                }
+            })
+        };
+        let Some(twin) = twin else {
             r.say(told::PART.missing, who, "is not in the KiCad file");
             continue;
         };
@@ -504,6 +527,38 @@ pub(super) fn board(was: &Board, now: &Board, again: &Board, log: &Log, r: &mut 
     }
     // An item of a part can have the id of something on the board, which is the one that is meant.
     inner.into_iter().for_each(|(ours, file)| { ids.entry(ours).or_insert(file); });
+    // Refused changes kept the file's objects: map them so groups and keepouts stay as they are.
+    let by_item: HashMap<Key, Id> = again.items.iter().filter_map(|i| Some((key(&i.origin)?, i.id))).collect();
+    let by_part: HashMap<Key, Id> = again.components.iter().filter_map(|c| Some((key(&c.origin)?, c.id))).collect();
+    for i in was.items.iter().map(|i| &**i) {
+        if i.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&i.origin).and_then(|k| by_item.get(&k))
+        {
+            ids.entry(i.id).or_insert(*id);
+        }
+    }
+    for i in now.items.iter().map(|i| &**i) {
+        if i.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&i.origin).and_then(|k| by_item.get(&k))
+        {
+            ids.entry(i.id).or_insert(*id);
+        }
+    }
+    for c in was.components.iter().map(|c| &**c) {
+        if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&c.origin).and_then(|k| by_part.get(&k))
+        {
+            ids.entry(c.id).or_insert(*id);
+        }
+    }
+    for c in now.components.iter().map(|c| &**c) {
+        if c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream))
+            && let Some(id) = key(&c.origin).and_then(|k| by_part.get(&k))
+        {
+            ids.entry(c.id).or_insert(*id);
+        }
+    }
+    there.retain(|_, c| !c.origin.as_ref().is_some_and(|o| refused.contains(&o.stream)));
     let mut left: Vec<&Component> = there.into_values().collect();
     left.sort_by_key(|c| c.id);
     left.into_iter().for_each(|c| r.say(told::PART.left, c.designator.clone(), "was taken out here and is still in the KiCad file"));
@@ -594,7 +649,12 @@ fn rest(was: &Board, now: &Board, again: &Board, ids: &HashMap<Id, Id>, r: &mut 
         r.say(told::UNIONS, "unions", "which objects are in a union is not the same in KiCad's groups");
     }
     let kinds = |b: &Board, map: &dyn Fn(&Id) -> Option<Id>| {
-        let mut all: Vec<(Id, String)> = b.keepout_kinds.iter().filter_map(|k| Some((map(&k.id)?, format!("{:?}", k.kinds)))).collect();
+        let mut all: Vec<(Id, Vec<String>)> = b.keepout_kinds.iter().filter_map(|k| {
+            let mut kinds: Vec<String> = k.kinds.iter().map(|x| format!("{x:?}")).collect();
+            kinds.sort();
+            kinds.dedup();
+            Some((map(&k.id)?, kinds))
+        }).collect();
         all.sort();
         all
     };

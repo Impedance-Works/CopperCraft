@@ -115,7 +115,7 @@ const LEFT_OUT: [(&str, &str); 4] = [
 /// board's own edges, and the parts not fitted.
 struct Read {
     parts: Vec<coppercraft_model::pcb::Component>,
-    part_edges: Vec<(usize, Vec<Edge>)>,
+    part_edges: Vec<(usize, Vec<(Origin, Vec<Edge>)>)>,
     edges: Vec<Edge>,
     not_fitted: Vec<String>,
     /// By designator: each variant name of its footprint and the dnp it gives.
@@ -293,10 +293,15 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
         cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
     }
-    let shape = outline::shape(std::mem::take(&mut read.edges), std::mem::take(&mut read.part_edges));
+    let part_edges = std::mem::take(&mut read.part_edges);
+    let shape = outline::shape(
+        std::mem::take(&mut read.edges),
+        part_edges.iter().map(|(part, shapes)| (*part, shapes.iter().flat_map(|(_, edges)| edges.iter().cloned()).collect())).collect(),
+    );
     for (part, edges) in shape.inner {
         let id = cx.project.new_id();
-        let item = cutout(&read.parts[part], &edges, id);
+        let shapes = part_edges.iter().find_map(|(p, shapes)| (*p == part).then_some(&shapes[..])).unwrap_or(&[]);
+        let item = cutout(&read.parts[part], &edges, id, shapes);
         read.parts[part].footprint.items.push(item);
     }
     if shape.outline.is_empty() {
