@@ -125,11 +125,13 @@ pub(crate) fn joined_edges(edges: &[Edge]) -> Vec<Joined> {
     let gone: Vec<[Point; 2]> = edges.iter().filter(tiny).map(ends).collect();
     // Where a left-out piece's far end has moved to: the start of its run.
     let moved = |mut p: Point| {
-        for _ in &gone {
-            match gone.iter().find(|[a, b]| *a != *b && near(*b, p)) {
-                Some([a, _]) => p = *a,
-                None => break,
+        let mut seen = HashSet::new();
+        while seen.insert((p.x, p.y)) {
+            let Some(&[a, _]) = gone.iter().find(|[a, b]| *a != *b && near(*b, p)) else { break };
+            if a == p {
+                break;
             }
+            p = a;
         }
         p
     };
@@ -203,10 +205,14 @@ fn same_edge(a: &Edge, [a0, a1]: [Point; 2], b: &Edge, [b0, b1]: [Point; 2]) -> 
     let ends = near(a0, b0) && near(a1, b1) || near(a0, b1) && near(a1, b0);
     match (a, b) {
         (Edge::Line { .. }, Edge::Line { .. }) => ends,
-        (Edge::Arc { arc: x }, Edge::Arc { arc: y }) => {
-            ends && near(x.centre, y.centre) && (x.radius - y.radius).abs() <= SAME
-                && (x.is_circle() && y.is_circle() || near(x.mid_point(), y.mid_point()))
-        }
+        (Edge::Arc { arc: x }, Edge::Arc { arc: y }) => match (x.is_circle(), y.is_circle()) {
+            (true, true) => near(x.centre, y.centre) && (x.radius - y.radius).abs() <= SAME,
+            (false, false) => {
+                ends && near(x.centre, y.centre) && (x.radius - y.radius).abs() <= SAME
+                    && near(x.mid_point(), y.mid_point())
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -247,8 +253,8 @@ impl Seen {
 
     fn has(&self, out: &[Joined], edge: &Edge, ends: [Point; 2]) -> bool {
         match edge {
-            Edge::Arc { arc } if arc.is_circle() => self.by_circles(out, edge, arc.centre, arc.radius, ends) || self.by_ends(out, edge, ends),
-            Edge::Arc { arc } => self.by_ends(out, edge, ends) || self.by_circles(out, edge, arc.centre, arc.radius, ends),
+            Edge::Arc { arc } if arc.is_circle() => self.by_circles(out, edge, arc.centre, arc.radius, ends),
+            Edge::Arc { .. } => self.by_ends(out, edge, ends),
             Edge::Line { .. } => self.by_ends(out, edge, ends),
         }
     }
@@ -691,5 +697,31 @@ mod tests {
         assert_eq!(joined[0].edge, one);
         assert_eq!(joined[1].edge, wider);
         assert_eq!(joined[2].edge, moved);
+    }
+
+    #[test]
+    fn circles_ignore_start_and_never_merge_with_a_near_full_arc() {
+        let centre = at(0, 0);
+        let radius = 1_000_000;
+        let circle = |start: f64| Edge::Arc { arc: Arc { centre, radius, start, sweep: 360.0 } };
+        let almost = Edge::Arc { arc: Arc { centre, radius, start: 0.0, sweep: 359.99 } };
+        let first = circle(0.0);
+        let turned = circle(123.45);
+        let ends = |e: &Edge| match e {
+            Edge::Arc { arc } => [arc.start_point(), arc.end_point()],
+            _ => unreachable!(),
+        };
+        assert!(super::same_edge(&first, ends(&first), &turned, ends(&turned)));
+        assert!(!super::same_edge(&first, ends(&first), &almost, ends(&almost)));
+
+        let joined = super::joined_edges(&[first.clone(), turned, almost.clone()]);
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined[0].edge, first);
+        assert_eq!(joined[1].edge, almost);
+
+        let joined = super::joined_edges(&[almost.clone(), first.clone()]);
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined[0].edge, almost);
+        assert_eq!(joined[1].edge, first);
     }
 }
