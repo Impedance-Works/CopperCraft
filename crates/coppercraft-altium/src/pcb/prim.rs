@@ -192,13 +192,13 @@ pub trait Primitive: Sized {
     /// The number of the union a track or arc is in: the `UNIONINDEX` of its SmartUnions record.
     /// Records from old versions of Altium are too short to have one.
     fn union(&self) -> Option<u32> {
-        let at = Self::UNION?;
-        self.main().get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|&n| n != 0 && n != u32::MAX)
+        Some(self.union_index()).filter(|&n| n != 0 && n != u32::MAX)
     }
 
-    /// [`Primitive::union`], 0 for none.
+    /// The raw number stored for the union, 0 when the record has none: `u32::MAX` where an older
+    /// Altium wrote that for none.
     fn union_index(&self) -> u32 {
-        self.union().unwrap_or(0)
+        Self::UNION.map_or(0, |at| rd_u32(self.main(), at))
     }
 
     /// False (and nothing changes) when the record cannot hold it.
@@ -300,6 +300,23 @@ macro_rules! f64_field {
 }
 pub(crate) use f64_field;
 
+/// The union a track or arc belongs to (0 for none): the `UNIONINDEX` of its SmartUnions record.
+/// Records from old versions of Altium are too short to have one.
+macro_rules! union_field {
+    () => {
+        /// The raw number it stores for the union (0 for none, or `u32::MAX` where an older Altium
+        /// wrote that for none).
+        pub fn union_index(&self) -> u32 {
+            <Self as $crate::pcb::prim::Primitive>::union_index(self)
+        }
+        /// False (and nothing changes) when the record cannot hold it.
+        pub fn set_union_index(&mut self, v: u32) -> bool {
+            <Self as $crate::pcb::prim::Primitive>::set_union_index(self, v)
+        }
+    };
+}
+pub(crate) use union_field;
+
 #[cfg(test)]
 mod tests {
     use super::Primitive;
@@ -320,12 +337,14 @@ mod tests {
         assert_eq!((t.union(), a.union()), (Some(7), Some(7)));
         assert!(t.set_union_index(0) && a.set_union_index(9));
         assert_eq!((t.union(), a.union(), a.union_index()), (None, Some(9), 9));
+        assert!(t.set_union_index(u32::MAX) && a.set_union_index(u32::MAX));
+        assert_eq!((t.union(), a.union(), t.union_index(), a.union_index()), (None, None, u32::MAX, u32::MAX));
         // Other records have it elsewhere, if at all.
         let mut v = with(build::via(), 36);
         assert_eq!((v.union(), v.set_union_index(5), v.set_union_index(0)), (None, false, true));
         // One of an old version of Altium ends before it.
         let short = t.main()[..36].to_vec();
         t.prim_mut().replace_sub(0, &short);
-        assert_eq!((t.union(), t.set_union_index(5)), (None, false));
+        assert_eq!((t.union(), t.union_index(), t.set_union_index(5)), (None, 0, false));
     }
 }

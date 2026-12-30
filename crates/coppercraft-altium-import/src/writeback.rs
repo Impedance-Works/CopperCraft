@@ -591,7 +591,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
         warn(report, w);
     }
-    tunings::drop_changed(board, &reference, doc, (&cur, &old), file, report);
+    let tuning_kept = tunings::drop_changed(board, &reference, doc, (&cur, &old), file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -828,7 +828,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut unflagged = unflagged;
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
-    unflagged.extend(add_new(board, known, doc, &cv, report, file, place));
+    let mut added_records = BTreeMap::new();
+    unflagged.extend(add_new(board, known, doc, &cv, report, file, place, &mut added_records));
+    tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {
         new::bodies(board, models, |c| c.origin.is_none() || place(c).is_some_and(|(_, swapped)| swapped), doc, file, report);
