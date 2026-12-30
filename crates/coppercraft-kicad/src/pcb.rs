@@ -305,10 +305,14 @@ pub fn footprint_items(
     let mut out = vec![];
     let mut has_hole = false;
     let items = drawn(lm, items);
+    let repeated = if lm.tidy() { tidy::courtyard_duplicates(&items) } else { Default::default() };
     let open = if lm.tidy() { tidy::open_courtyard(&items) } else { Default::default() };
     let courtyard = if lm.tidy() { tidy::courtyard_joins(&items, &open) } else { Default::default() };
     let joined = if lm.tidy() { netcopper::of_pads(&items) } else { vec![None; items.len()] };
     for (i, it) in items.iter().enumerate() {
+        if repeated.contains(&i) {
+            continue;
+        }
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
         let drawn_on = |l: Layer| if open.contains(&i) { lm.name(l, fl).replace("CrtYd", "Fab") } else { lm.name(l, fl) };

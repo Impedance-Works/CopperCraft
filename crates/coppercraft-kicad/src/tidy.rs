@@ -25,10 +25,48 @@ fn courtyard_ends(kind: &Kind) -> Option<(Layer, [Point; 2])> {
     matches!(layer, Layer::COURTYARD | Layer::BOTTOM_COURTYARD).then_some((layer, ends))
 }
 
+#[derive(Hash, PartialEq, Eq)]
+enum CourtyardShape {
+    Line(Layer, Point, Point, Coord),
+    Circle(Layer, Point, Coord, Coord),
+}
+
+fn courtyard_shape(kind: &Kind) -> Option<CourtyardShape> {
+    match kind {
+        Kind::Track { layer, a, b, width } if layer.is_courtyard() => {
+            let (a, b) = if (a.x, a.y) <= (b.x, b.y) { (*a, *b) } else { (*b, *a) };
+            Some(CourtyardShape::Line(*layer, a, b, *width))
+        }
+        Kind::Arc { layer, arc, width } if layer.is_courtyard() && arc.is_circle() => Some(CourtyardShape::Circle(*layer, arc.centre, arc.radius, *width)),
+        _ => None,
+    }
+}
+
+/// The courtyard lines and circles beyond the first with the same geometry and stroke width on the
+/// same layer. Front and back are apart, and shapes other than lines and full circles are left alone.
+pub(crate) fn courtyard_duplicates(items: &[Item]) -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    let mut out = HashSet::new();
+    for (i, it) in items.iter().enumerate() {
+        if let Some(shape) = courtyard_shape(&it.kind)
+            && !seen.insert(shape)
+        {
+            out.insert(i);
+        }
+    }
+    out
+}
+
 /// The lines and arcs (by index) on a courtyard layer that are no part of a closed loop, such as
 /// a crosshair at the part's centre. KiCad calls a courtyard with any of them malformed.
 pub(crate) fn open_courtyard(items: &[Item]) -> HashSet<usize> {
-    let mut left: Vec<_> = items.iter().enumerate().filter_map(|(i, it)| courtyard_ends(&it.kind).map(|e| (i, e))).collect();
+    let repeated = courtyard_duplicates(items);
+    let mut left: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !repeated.contains(i))
+        .filter_map(|(i, it)| courtyard_ends(&it.kind).map(|e| (i, e)))
+        .collect();
     let mut open = HashSet::new();
     loop {
         // An end nothing else meets, or a line too short to be a side.
@@ -346,6 +384,83 @@ mod tests {
             let text = format!("{} {}", mm(p.x), -mm(p.y));
             assert_eq!(joined.matches(&text).count(), 1, "{text} in {joined}");
         }
+    }
+
+    fn courtyard_square(layer: Layer) -> Vec<Kind> {
+        let c = [at(0, 0), at(2_000_000, 0), at(2_000_000, 2_000_000), at(0, 2_000_000)];
+        (0..4).map(|i| Kind::Track { layer, a: c[i], b: c[(i + 1) % 4], width: 50_000 }).collect()
+    }
+
+    fn circle(layer: Layer, radius: i64, start: f64) -> Kind {
+        Kind::Arc { layer, arc: Arc::from_angles(at(0, 0), radius, start, start + 360.0), width: 50_000 }
+    }
+
+    #[test]
+    fn repeated_courtyard_lines_are_written_once_in_a_new_file_only() {
+        let mut kinds = courtyard_square(Layer::COURTYARD);
+        let mut reversed = courtyard_square(Layer::COURTYARD);
+        for k in &mut reversed {
+            if let Kind::Track { a, b, .. } = k {
+                std::mem::swap(a, b);
+            }
+        }
+        kinds.extend(reversed);
+        kinds.extend(courtyard_square(Layer::BOTTOM_COURTYARD));
+        let new = in_part_items(false, kinds.clone());
+        assert_eq!(new.matches("(fp_line").count(), 8, "{new}");
+        assert_eq!(new.matches("F.CrtYd").count(), 4, "{new}");
+        assert_eq!(new.matches("B.CrtYd").count(), 4, "{new}");
+        let saved = in_part_items(true, kinds);
+        assert_eq!(saved.matches("(fp_line").count(), 12, "{saved}");
+    }
+
+    #[test]
+    fn repeated_courtyard_circles_keep_other_layers_sizes_and_shapes() {
+        let kinds = || vec![
+            circle(Layer::COURTYARD, 2_000_000, 0.0),
+            circle(Layer::COURTYARD, 2_000_000, 90.0),
+            circle(Layer::COURTYARD, 3_000_000, 0.0),
+            circle(Layer::BOTTOM_COURTYARD, 2_000_000, 0.0),
+            Kind::Arc { layer: Layer::COURTYARD, arc: Arc::from_angles(at(0, 0), 2_000_000, 0.0, 90.0), width: 50_000 },
+            Kind::Arc { layer: Layer::COURTYARD, arc: Arc::from_angles(at(0, 0), 2_000_000, 0.0, 90.0), width: 50_000 },
+            Kind::Fill { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 1_000_000), angle: 0.0 },
+            Kind::Fill { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 1_000_000), angle: 0.0 },
+        ];
+        let new = in_part_items(false, kinds());
+        assert_eq!(new.matches("(fp_circle").count(), 3, "{new}");
+        assert_eq!(new.matches("(fp_arc").count(), 2, "{new}");
+        assert_eq!(new.matches("(fp_poly").count(), 2, "{new}");
+        let saved = in_part_items(true, kinds());
+        assert_eq!(saved.matches("(fp_circle").count(), 4, "{saved}");
+        assert_eq!(saved.matches("(fp_arc").count(), 2, "{saved}");
+        assert_eq!(saved.matches("(fp_poly").count(), 2, "{saved}");
+    }
+
+    #[test]
+    fn repeated_courtyard_lines_and_circles_keep_different_stroke_widths() {
+        let line = |width| Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width };
+        let ring = |width| Kind::Arc { layer: Layer::COURTYARD, arc: Arc::from_angles(at(0, 0), 2_000_000, 0.0, 360.0), width };
+        let kinds = vec![line(50_000), line(80_000), ring(50_000), ring(80_000)];
+        let items: Vec<_> = kinds.iter().cloned().map(item).collect();
+        let repeated = super::courtyard_duplicates(&items);
+        assert!(repeated.is_empty(), "{repeated:?}");
+        let new = in_part_items(false, kinds);
+        assert_eq!(new.matches("(fp_line").count(), 2, "{new}");
+        assert_eq!(new.matches("(fp_circle").count(), 2, "{new}");
+        assert_eq!(new.matches("(width 0.05)").count(), 2, "{new}");
+        assert_eq!(new.matches("(width 0.08)").count(), 2, "{new}");
+    }
+
+    #[test]
+    fn a_repeated_open_courtyard_line_is_open_once() {
+        let line = || Kind::Track { layer: Layer::COURTYARD, a: Point::ZERO, b: at(1_000_000, 0), width: 50_000 };
+        let items: Vec<_> = [line(), line()].into_iter().map(item).collect();
+        let open = super::open_courtyard(&items);
+        assert!(open.contains(&0));
+        assert!(!open.contains(&1));
+        let new = in_part_items(false, vec![line(), line()]);
+        assert_eq!(new.matches("(fp_line").count(), 1, "{new}");
+        assert!(new.contains("F.Fab") && !new.contains("F.CrtYd"), "{new}");
     }
 
     #[test]
