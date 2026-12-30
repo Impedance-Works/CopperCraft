@@ -579,6 +579,8 @@ fn inter_group_fix_all_applies_every_suggestion_and_is_one_undo_step() {
     assert_eq!(s.undo.len(), undo + 1, "Fix All is one undo step");
     let b = &s.project.boards[0];
     assert_eq!(coppercraft_drc::check(b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(), 0);
+    let fresh = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
+    assert!(fresh["suggestions"].as_array().unwrap().is_empty(), "group Fix All leaves no stale viable suggestion: {fresh}");
     s.undo();
     assert_eq!(s.project, before, "one undo restores the board");
 }
@@ -613,6 +615,7 @@ fn inter_group_fix_all_failure_after_success_restores_state_and_redo_history() {
     s.undo();
     let first_id = s.project.boards[0].items.first().map(|i| i.id.0).unwrap();
     s.selection = vec![coppercraft_engine::Sel::Board { board: 0, id: first_id }];
+    let report = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
     let before = s.project.clone();
     let edits = s.edits;
     let undo: Vec<String> = s.undo.iter().map(|(name, ..)| name.clone()).collect();
@@ -629,6 +632,8 @@ fn inter_group_fix_all_failure_after_success_restores_state_and_redo_history() {
     assert_eq!(s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
     assert_eq!(s.selection, selection, "selection unchanged");
     assert_eq!(s.dirty, dirty, "dirty state unchanged");
+    let after = s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap();
+    assert_eq!(after, report, "refused Fix All leaves fresh suggestion state unchanged");
 }
 
 #[test]

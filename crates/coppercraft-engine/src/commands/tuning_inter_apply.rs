@@ -522,9 +522,39 @@ fn fixable(v: &Value) -> bool {
     })
 }
 
+fn malformed_report(group: &str, detail: String) -> Error {
+    Error::Refused(format!(
+        "could not fix group {group}: pcb.tuning.suggest returned a malformed suggestion report: {detail} (nothing was changed; ask for pcb.tuning.suggest again, then try Fix All again)"
+    ))
+}
+
+/// The next fresh suggestion Fix All should apply, or `None` when the group is already matched.
+/// A missing or non-list `suggestions` field, or a non-empty list with no actionable entry and no
+/// reason, is a malformed report and is refused instead of looking like a matched group.
+fn next_fixable<'a>(group: &str, report: &'a Value) -> Result<Option<&'a Value>> {
+    let list = report
+        .get("suggestions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed_report(group, "no `suggestions` list".into()))?;
+    if let Some(suggestion) = list.iter().find(|v| fixable(v)) {
+        return Ok(Some(suggestion));
+    }
+    if let Some(reason) = list.iter().find_map(|v| v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty())) {
+        return Err(Error::Refused(format!(
+            "could not fix group {group}: {reason} (nothing was changed; resolve it or tune in smaller steps with pcb.route.tune_length, then try Fix All again)"
+        )));
+    }
+    if list.is_empty() {
+        return Ok(None);
+    }
+    Err(malformed_report(group, format!("{} suggestion(s) are not actionable and none gives a reason", list.len())))
+}
+
 /// Fix All for one inter MatchedLengths group rule: recompute `pcb.tuning.suggest` after every
 /// edit and apply the first fresh viable suggestion with [`apply`] until none remain or a blocking
 /// reason is left. On any error the board is restored to how it was before the group was started.
+/// Production always runs with [`MAX_FIX_ALL_STEPS`]; the shared loop takes its cap so small-board
+/// tests can exercise the exact boundary without the slow 64-net fixture.
 pub(super) fn fix_all(s: &mut Session, board: usize, group: &str) -> Result<Value> {
     fix_all_with_limit(s, board, group, MAX_FIX_ALL_STEPS)
 }
@@ -544,13 +574,7 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
             let report = s
                 .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "group": group}))
                 .map_err(|e| Error::Refused(format!("could not fix group {group}: {e} (nothing was changed)")))?;
-            let list = report.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
-            let Some(suggestion) = list.iter().find(|v| fixable(v)).cloned() else {
-                if let Some(reason) = list.iter().find_map(|v| v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty())) {
-                    return Err(Error::Refused(format!(
-                        "could not fix group {group}: {reason} (nothing was changed; resolve it or tune in smaller steps with pcb.route.tune_length, then try Fix All again)"
-                    )));
-                }
+            let Some(suggestion) = next_fixable(group, &report)?.cloned() else {
                 break;
             };
             if applied.len() >= max_edits {
@@ -1054,6 +1078,37 @@ mod tests {
     }
 
     #[test]
+    fn fix_all_next_suggestion_fails_closed_on_malformed_reports() {
+        let e = next_fixable("Bus", &json!({})).unwrap_err().to_string();
+        assert!(e.contains("Bus") && e.contains("suggestions") && e.contains("nothing was changed"), "{e}");
+
+        let e = next_fixable("Bus", &json!({"suggestions": "none"})).unwrap_err().to_string();
+        assert!(e.contains("Bus") && e.contains("malformed") && e.contains("nothing was changed"), "{e}");
+
+        let e = next_fixable("Bus", &json!({"suggestions": [{"kind": "pair", "net": "A_P", "net_id": "bad"}]})).unwrap_err().to_string();
+        assert!(e.contains("Bus") && e.contains("not actionable") && e.contains("none gives a reason") && e.contains("nothing was changed"), "{e}");
+
+        let e = next_fixable("Bus", &json!({"suggestions": [42]})).unwrap_err().to_string();
+        assert!(e.contains("Bus") && e.contains("not actionable") && e.contains("nothing was changed"), "{e}");
+
+        let e = next_fixable("Bus", &json!({"suggestions": [{"kind": "pair", "reason": "pair A is over its own MatchedLengths limit"}]})).unwrap_err().to_string();
+        assert!(e.contains("Bus") && e.contains("own MatchedLengths limit") && e.contains("nothing was changed"), "{e}");
+
+        assert!(next_fixable("Bus", &json!({"suggestions": []})).unwrap().is_none(), "an empty report means the group is matched");
+        let report = json!({"suggestions": [{"kind": "net", "net": "A", "net_id": 1, "track": 2, "target": 3, "range": [[0, 0], [1, 1]]}]});
+        let picked = next_fixable("Bus", &report).unwrap().expect("an actionable suggestion is still picked");
+        assert_eq!(picked["net"], json!("A"));
+    }
+
+    fn group_report(s: &mut Session) -> Value {
+        s.run("pcb.tuning.suggest", json!({"board": 0, "mode": "inter", "group": "Bus"})).unwrap()
+    }
+
+    fn no_viable_suggestions(report: &Value) -> bool {
+        report["suggestions"].as_array().is_some_and(|list| list.iter().all(|v| !fixable(v)))
+    }
+
+    #[test]
     fn fix_all_with_limit_completes_at_the_boundary_and_keeps_drc_clean() {
         assert_eq!(MAX_FIX_ALL_STEPS, 64, "production Fix All keeps its 64-edit cap");
         let mut s = board_for_fix_all();
@@ -1066,14 +1121,55 @@ mod tests {
             coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::MatchedLength).count(),
             0
         );
+        let fresh = group_report(&mut s);
+        assert!(no_viable_suggestions(&fresh), "the exact-limit fix leaves no stale viable suggestion: {fresh}");
+    }
+
+    #[test]
+    fn production_fix_all_uses_the_64_cap_and_leaves_fresh_suggestion_state() {
+        assert_eq!(MAX_FIX_ALL_STEPS, 64, "production Fix All keeps its 64-edit cap");
+        let mut s = board_for_fix_all();
+        let r = fix_all(&mut s, 0, "Bus").unwrap();
+        assert_eq!(r["applied"].as_array().unwrap().len(), 2, "{r}");
+        let fresh = group_report(&mut s);
+        assert!(no_viable_suggestions(&fresh), "production Fix All leaves no stale viable suggestion: {fresh}");
     }
 
     #[test]
     fn fix_all_with_limit_refuses_past_the_boundary_and_restores_the_board() {
         let mut s = board_for_fix_all();
+        let first = s.project.boards[0].items.first().map(|i| i.id.0).unwrap();
+        s.selection = vec![crate::Sel::Board { board: 0, id: first }];
+        s.run(
+            "rules.set",
+            json!({
+                "board": 0,
+                "name": "Dummy",
+                "kind": "Length",
+                "scope1": "InNet('C_P')",
+                "values": {"MAXLIMIT": "50mm"}
+            }),
+        )
+        .unwrap();
+        s.undo();
+        let report = group_report(&mut s);
         let before = s.project.clone();
+        let edits = s.edits;
+        let undo: Vec<String> = s.undo.iter().map(|(name, ..)| name.clone()).collect();
+        let redo: Vec<_> = s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect();
+        let selection = s.selection.clone();
+        let dirty = s.dirty;
+        assert!(!redo.is_empty(), "the test has redo history to lose");
+        assert!(!selection.is_empty(), "the test has a selection to keep");
+
         let e = fix_all_with_limit(&mut s, 0, "Bus", 1).unwrap_err().to_string();
         assert!(e.contains("more than 1 edits") && e.contains("nothing was changed"), "{e}");
         assert_eq!(s.project, before, "a refused limited Fix All restores the board");
+        assert_eq!(s.edits, edits, "a refused limited Fix All adds no edit");
+        assert_eq!(s.undo.iter().map(|(name, ..)| name.clone()).collect::<Vec<_>>(), undo, "undo history unchanged");
+        assert_eq!(s.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
+        assert_eq!(s.selection, selection, "selection unchanged");
+        assert_eq!(s.dirty, dirty, "dirty state unchanged");
+        assert_eq!(group_report(&mut s), report, "a refused limited Fix All leaves fresh suggestion state unchanged");
     }
 }

@@ -452,7 +452,7 @@ A project imported by an older version keeps the pin's own name: import it again
    gap and reaching the target without a new DRC error. In inter mode `"all": true` with `"group": "Bus"` (or
    `"rule": "Bus"`) is Fix All for one MatchedLengths group: fresh viable suggestions are applied one by one,
    recomputing the report after every edit, up to 64 edits (exactly 64 is allowed when the group then matches). A
-   blocking suggestion reason, a failed step or needing more edits refuses the whole Fix All with nothing changed;
+   blocking suggestion reason, a malformed suggestion report, a failed step or needing more edits refuses the whole Fix All with nothing changed;
    on success it is one undo step and the result has `all`, `rule`/`group`, `applied` and `patterns`. The result
    names `rule` (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step
    changes nothing.
