@@ -1202,7 +1202,7 @@ mod tests {
         assert_eq!(s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
         assert_eq!(s.session.selection, selection, "selection unchanged");
         assert_eq!(s.session.dirty, dirty, "dirty state unchanged");
-        assert_eq!(s.selected_tuning_suggestion(), Some(selected), "the preview selection survives the refusal");
+        assert_eq!(s.selected_tuning_suggestion().as_ref(), Some(&selected), "the preview selection survives the refusal");
 
         assert!(s.tune_suggest_fix_all(), "Fix All runs for the current pair");
         assert!(s.messages.last().is_some_and(|m| m.contains("DRC") && m.contains("nothing was changed")), "{:?}", s.messages.last());
@@ -1212,7 +1212,7 @@ mod tests {
         assert_eq!(s.session.redo.iter().map(|(name, project, ..)| (name.clone(), project.clone())).collect::<Vec<_>>(), redo, "existing redo history unchanged");
         assert_eq!(s.session.selection, selection, "selection unchanged");
         assert_eq!(s.session.dirty, dirty, "dirty state unchanged");
-        assert_eq!(s.selected_tuning_suggestion(), Some(selected), "the preview selection survives the refusal");
+        assert_eq!(s.selected_tuning_suggestion().as_ref(), Some(&selected), "the preview selection survives the refusal");
     }
 
     #[test]
