@@ -916,7 +916,7 @@ fn unreadable_rules_stay_unchanged_and_a_new_rule_is_reported_not_saved() {
 fn save_into_keeps_sidecar_bytes_and_unknown_keys_when_editing() {
     let c = case([Some(PRO), Some(DRU), Some(&four())]);
     let sidecar = c.from.with_extension("ccset");
-    let header_only = "{\n  \"format\": \"ccset 1\",\n  \"future\": {\"keep\": true}\n}\n\n";
+    let header_only = "{\"format\": \"ccset 1\", \"future\": {\"keep\": true}}\n\n";
     std::fs::write(&sidecar, header_only).unwrap();
     let to = c.dir.join("out");
     let saved = save_into(&c.p, &c.from, &c.read, &to).unwrap();
