@@ -458,6 +458,68 @@ fn a_new_single_side_sawtooth_spans_a_45_degree_bend_and_undoes() {
 }
 
 #[test]
+fn editing_a_tuned_45_degree_bend_stays_drc_clean_and_undoes_one_step() {
+    let (mut s, first) = bend_tracks();
+    let before = board(&s).clone();
+    let drc = |s: &mut Session| -> Vec<String> {
+        let r = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        let listed = r["violations"].as_array().unwrap();
+        assert_eq!(r["count"].as_u64().unwrap() as usize, listed.len(), "{r}");
+        listed.iter().map(|v| v["message"].as_str().unwrap().to_string()).collect()
+    };
+    let baseline = drc(&mut s);
+    let no_new = |now: &[String], at: &str| {
+        let new: Vec<&str> = now.iter().filter(|m| !baseline.contains(*m)).map(|m| m.as_str()).collect();
+        assert!(new.is_empty(), "{at}: new DRC violations {new:?} (before {baseline:?})");
+    };
+
+    let r = s.run("pcb.route.tune_length", json!({
+        "board": 0, "item": first, "from": ["2mm", 0], "to": ["18mm", "8mm"], "target": "28mm",
+        "amplitude": "1.2mm", "spacing": "0.6mm", "style": "sawtooth", "corners": "mitered_lines",
+        "miter": 30.0, "single_side": true,
+    })).unwrap_or_else(|e| panic!("{e}"));
+    let id = r["tuned"][0]["patterns"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let created = board(&s).clone();
+    let loose_ends = |s: &Session| -> Vec<Point> {
+        let b = board(s);
+        let t = b.tuning(Id(id)).unwrap();
+        let points: Vec<Point> = t.lanes.iter().flat_map(|l| b.lane_items(l)).filter_map(|i| ends(&i.kind)).flat_map(|(p, q)| [p, q]).collect();
+        let near = |p: Point| points.iter().filter(|q| p.distance(**q) <= 4.0).count();
+        let mut out: Vec<Point> = points.iter().copied().filter(|p| near(*p) == 1).collect();
+        out.sort_by_key(|p| (p.x, p.y));
+        out
+    };
+    let want_ends = vec![pt(2 * MM, 0), pt(18 * MM, 8 * MM)];
+    let after_create = drc(&mut s);
+    no_new(&after_create, "create");
+    assert_eq!(loose_ends(&s), want_ends, "endpoints moved when creating the pattern");
+    assert_eq!(run(&s, 0), [(2_000, 0), (10_000, 0), (18_000, 8_000)]);
+    joined(board(&s), id);
+
+    let r = s.run("pcb.tuning.set", json!({"id": id, "miter": 10.0})).unwrap_or_else(|e| panic!("edit: {e}"));
+    assert_eq!(r["redrawn"], json!(true), "{r}");
+    let edited = board(&s).clone();
+    assert!(edited != created, "the edit changed nothing");
+    let after_edit = drc(&mut s);
+    no_new(&after_edit, "edit");
+    assert_eq!(loose_ends(&s), want_ends, "endpoints moved when editing the pattern");
+    assert_eq!(run(&s, 0), [(2_000, 0), (10_000, 0), (18_000, 8_000)]);
+    joined(board(&s), id);
+
+    assert!(s.undo().is_some(), "editing the pattern is one undo step");
+    assert_eq!(*board(&s), created, "one undo does not return to the created pattern");
+    let after_undo = drc(&mut s);
+    no_new(&after_undo, "undo edit");
+    assert_eq!(loose_ends(&s), want_ends, "endpoints moved when undoing the edit");
+    assert_eq!(run(&s, 0), [(2_000, 0), (10_000, 0), (18_000, 8_000)]);
+    joined(board(&s), id);
+
+    assert!(s.undo().is_some(), "creating the pattern is one undo step");
+    assert_eq!(*board(&s), before);
+    no_new(&drc(&mut s), "undo create");
+}
+
+#[test]
 fn a_run_across_a_bend_refuses_ambiguity_layers_pads_and_collisions_without_changes() {
     // A branch meets the joint: the run is not unbranched.
     let (mut s, first) = bend_tracks();

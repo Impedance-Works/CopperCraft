@@ -18,12 +18,12 @@ After building (`cargo build`), open the script:
 ./target/debug/coppercraft examples/bent-tuning/design.json
 ```
 
-Use the board document (index 1 if opened by tab number). Then:
+Open the board document: click its PCB tab in the Projects panel if no tabs are open (a script opens with no tabs in the app). Automated runs select documents by zero-based index rather than by tab: `COPPERCRAFT_DOC=1` (or the `doc:1` click step) picks the board, index 0 being the `Main` schematic sheet. Then:
 
 1. Press **T**, then **R** to start Interactive Length Tuning (Altium keymap).
 2. Left-click any copper of the pattern, such as its start at **`-1000, 0` mils** (`TP1`) or its diagonal part near `TP2`.
-3. The Properties panel should show Sawtooth, Mitered lines, Miter 30%, Single Side on, Amplitude 1.200 mm and Target 47.700 mm.
-4. Press **2** to raise the amplitude by one track width to 1.400 mm: the preview redraws across both straight parts of the run, still single-side and mitered, while the 45 degree bend at `(0, 0)` stays in place. (Press **1** to lower it to 1.000 mm for more, shorter teeth.)
+3. The Properties panel shows lengths in the current units (press **Q** to switch; Tools > Preferences > General sets the units new windows start in, imperial mil by default). With metric (mm) selected it should show Sawtooth, 45 degrees, Miter 30%, Single Side on, Amplitude 1.200 mm and Target 47.700 mm; in imperial (mil) those lengths read 47.24 mil and 1877.95 mil.
+4. Press **2** to raise the amplitude by one track width, from 1.200 mm to 1.400 mm (47.24 mil to 55.12 mil): the preview redraws across both straight parts of the run, still single-side and mitered, while the 45 degree bend at `(0, 0)` stays in place. (Press **1** to lower it back to 1.200 mm for more, shorter teeth.)
 5. Press **Enter** (or left-click) to keep the edit as one undo step, or **Esc** to cancel it. Undo with Ctrl+Z.
 
 The script is opened in memory and is not saved; no project or KiCad original is written.

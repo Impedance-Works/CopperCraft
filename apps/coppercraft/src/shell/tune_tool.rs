@@ -57,7 +57,7 @@ pub struct Tune {
     pub start: Option<Start>,
     /// Typed target length; empty takes it from the rules.
     pub target: String,
-    /// How far a bump stands out; empty is four track widths.
+    /// How far a bump stands out; empty is four track widths (ten for a trombone).
     pub amplitude: String,
     /// Space between a bump's legs; empty is three track widths.
     pub gap: String,
@@ -663,7 +663,7 @@ impl Shell {
                     let settings = pattern.settings.clone();
                     t.edit = Some(Edit { board, id, settings, target_changed: false, preview: RefCell::default() });
                     *t.preview.borrow_mut() = None;
-                    self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side; click or Enter to keep it, Esc to cancel", t.name()));
+                    self.messages.push(format!("{}: pattern {id} picked; 1/2 miter, 3/4 space, comma and full stop amplitude, Space corners, S single side on a Sawtooth; click or Enter to keep it, Esc to cancel", t.name()));
                     self.tool = Tool::Tune(Box::new(t));
                     return true;
                 }
@@ -1099,7 +1099,7 @@ impl Shell {
     }
 
     /// Keys while a tuning tool runs: amplitude, gap, corners, miter and Single Side, and on a
-    /// picked pattern its miter, corners and Single Side. False for other keys or tools.
+    /// picked pattern its miter, corners and Single Side on a Sawtooth. False for other keys or tools.
     pub(super) fn tune_key(&mut self, key: &str) -> bool {
         let key = key.to_ascii_uppercase();
         if matches!(&self.tool, Tool::Tune(t) if t.edit.is_some()) && matches!(key.as_str(), "ENTER" | "RETURN") {
@@ -1177,7 +1177,7 @@ mod tests {
         click_properties(&ctx, &mut s, "Rounded");
         properties_frame(&ctx, &mut s, vec![]);
         let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
-        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "the Properties selection survives redraw");
+        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_model::tuning::TuningCorners::Rounded), "the Properties selection survives redraw");
 
         let from = pt(nm(4.0), 0);
         let to = pt(nm(16.0), 0);
@@ -1192,7 +1192,7 @@ mod tests {
         click_properties(&ctx, &mut s, "Square");
         {
             let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
-            assert_eq!(t.corners, coppercraft_route::Corners::Square, "editing corners in Properties updates the tool");
+            assert_eq!(t.corners, coppercraft_model::tuning::TuningCorners::Square, "editing corners in Properties updates the tool");
             assert!(t.preview.borrow().is_none(), "editing corners drops the stale preview");
         }
         let square = {
@@ -1205,7 +1205,7 @@ mod tests {
         click_properties(&ctx, &mut s, "Rounded");
         {
             let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
-            assert_eq!(t.corners, coppercraft_route::Corners::Rounded, "the rounded choice is edited back in");
+            assert_eq!(t.corners, coppercraft_model::tuning::TuningCorners::Rounded, "the rounded choice is edited back in");
             assert!(t.preview.borrow().is_none(), "switching corners back drops the square preview");
         }
 
@@ -1219,9 +1219,9 @@ mod tests {
         assert!(radii.iter().all(|&r| r > 0), "the rounded corners keep a positive radius: {radii:?}");
         assert!(s.tune_tool("pcb.route.diff_pair_length_tuning"));
         let Tool::Tune(t) = &s.tool else { panic!("the tuning tool is active") };
-        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "switching tuning tools keeps the pattern properties");
+        assert_eq!((t.style, t.corners), (coppercraft_route::Style::Trombone, coppercraft_model::tuning::TuningCorners::Rounded), "switching tuning tools keeps the pattern properties");
         let dropped = t.dropped();
-        assert_eq!((dropped.style, dropped.corners), (coppercraft_route::Style::Trombone, coppercraft_route::Corners::Rounded), "dropping the run keeps the pattern properties");
+        assert_eq!((dropped.style, dropped.corners), (coppercraft_route::Style::Trombone, coppercraft_model::tuning::TuningCorners::Rounded), "dropping the run keeps the pattern properties");
     }
 
     fn shell_board() -> Shell {

@@ -185,7 +185,7 @@ fn a_rule_target_already_met_or_overshot_is_a_clean_no_op() {
     for ask in asks {
         let report = f.s.run("pcb.route.tune_length", ask.clone()).unwrap_or_else(|e| panic!("{ask}: {e}"));
         assert_eq!(report["tuned"].as_array().unwrap().len(), 0, "{ask}: {report}");
-        assert_eq!(&*f.s.project.boards[0], &before, "{ask}");
+        assert_eq!(f.s.project.boards[0], before, "{ask}");
         assert!(!f.s.dirty, "{ask} dirtied the board");
         assert_eq!(f.s.edits, edits, "{ask} added history");
         assert!(f.s.history().0.is_empty(), "{ask} kept history: {:?}", f.s.history().0);
@@ -207,7 +207,7 @@ fn negative_targets_are_refused_without_touching_the_board_or_history() {
     ] {
         let e = f.s.run("pcb.route.tune_length", ask.clone()).unwrap_err().to_string();
         assert!(e.contains("negative"), "{ask}: {e}");
-        assert_eq!(&*f.s.project.boards[0], &before, "{ask}");
+        assert_eq!(f.s.project.boards[0], before, "{ask}");
         assert!(!f.s.dirty, "{ask}");
         assert_eq!(f.s.edits, edits, "{ask}");
         assert!(f.s.history().0.is_empty(), "{ask}");
