@@ -209,9 +209,10 @@ fn keepout_matches(model: &Node, raw: &Node) -> bool {
 
 /// Whether two KiCad nodes say the same shape. Fields that the raw node has and our writer does
 /// not are unknown to us and are left out. Known fields must be there, except defaults our writer
-/// always adds and KiCad may leave out. A zone's hatch is not kept in our model, nor are a region's
-/// (rule area or teardrop) min_thickness, connect_pads, filled_areas_thickness or keepout
-/// footprints flag: those raw settings stay as written and are not compared.
+/// always adds and KiCad may leave out. A region's (rule area or teardrop) hatch, min_thickness,
+/// connect_pads and filled_areas_thickness are not kept in our model, nor is a keepout's
+/// footprints flag: those raw settings stay as written and are not compared. An ordinary pour's
+/// hatch is compared, so pours that differ only in it are not matched as one.
 fn shape_matches(model: &Node, raw: &Node) -> bool {
     match (model, raw) {
         (Node::Atom(_), Node::Atom(_)) | (Node::Str(_), Node::Str(_)) => shape_key(model) == shape_key(raw),
@@ -245,10 +246,7 @@ fn shape_matches(model: &Node, raw: &Node) -> bool {
                 if zone && matches!(h.as_str(), "layer" | "layers") {
                     continue;
                 }
-                if zone && h == "hatch" {
-                    continue;
-                }
-                if zone && (rule_area || teardrop) && matches!(h.as_str(), "min_thickness" | "connect_pads" | "filled_areas_thickness") {
+                if zone && (rule_area || teardrop) && matches!(h.as_str(), "hatch" | "min_thickness" | "connect_pads" | "filled_areas_thickness") {
                     continue;
                 }
                 if keepout && (KEEPOUT_PERMISSIONS.contains(&h.as_str()) || h == "footprints") {
@@ -1178,7 +1176,8 @@ mod tests {
     }
 
     /// Region zones match across raw settings our model does not keep, while keepout kind flags
-    /// still tell rule areas apart and a pour's own minimum thickness is still compared.
+    /// still tell rule areas apart, a pour's own minimum thickness is still compared, and ordinary
+    /// pours with different hatch stay distinct.
     #[test]
     fn region_zones_match_across_unkept_raw_settings() {
         let same = |a: &str, b: &str| shape_matches(&crate::sexpr::parse(a).unwrap(), &crate::sexpr::parse(b).unwrap());
@@ -1188,8 +1187,9 @@ mod tests {
         assert!(!same(model, &raw.replace("(tracks not_allowed)", "(tracks allowed)")));
         assert!(!same(model, &raw.replace("(keepout", "(other")));
         let pour = "(zone (layer \"F.Cu\") (hatch edge 0.5) (min_thickness 0.2) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
+        assert!(same(pour, &pour.replace("(layer \"F.Cu\")", "(layers \"F.Cu\")")));
         assert!(!same(pour, &pour.replace("(min_thickness 0.2)", "(min_thickness 0.3)")));
-        assert!(same(pour, &pour.replace("(hatch edge 0.5)", "(hatch full 0.25)")));
+        assert!(!same(pour, &pour.replace("(hatch edge 0.5)", "(hatch full 0.25)")));
         let teardrop = "(zone (layer \"F.Cu\") (hatch edge 0.5) (min_thickness 0.0254) (attr (teardrop (type padvia))) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
         let raw_tear = "(zone (layer \"F.Cu\") (hatch full 0.25) (min_thickness 0.35) (attr (teardrop (type padvia))) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))";
         assert!(same(teardrop, raw_tear));
