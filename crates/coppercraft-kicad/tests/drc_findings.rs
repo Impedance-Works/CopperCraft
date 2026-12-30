@@ -219,7 +219,7 @@ fn a_copper_shape_on_the_board_keeps_its_net() {
     let mut p = project(vec![], vec![region, fill, netted(mark)]);
     p.boards[0].nets = vec![Net { name: "GND".into() }];
     let (text, _) = checked(&p, "shapenet");
-    assert_eq!(text.matches("(net 1)").count(), 2, "{text}");
+    assert_eq!(text.matches("(net \"GND\")").count(), 2, "{text}");
     let dir = temp_dir("shapenet-back");
     coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let back = coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pcb")).unwrap();

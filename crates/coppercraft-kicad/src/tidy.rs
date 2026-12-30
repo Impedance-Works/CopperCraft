@@ -165,7 +165,7 @@ mod tests {
     /// `kind` as a part's item.
     fn in_part(imported: bool, kind: Kind) -> String {
         let frame = Frame::placed(Placement { at: Point::ZERO, rotation: 0.0, mirror: false });
-        footprint_items(&map(imported), &frame, None, &[item(kind)], "s", &|_| vec![]).0.iter().map(|n| n.to_text()).collect()
+        footprint_items(&map(imported), &frame, None, &[item(kind)], "s", &|_| Default::default()).0.iter().map(|n| n.to_text()).collect()
     }
 
     fn pad(paste: Option<i64>) -> Pad {
@@ -199,7 +199,7 @@ mod tests {
 
     /// The items of `b` the way the two writers make them.
     fn on_board(imported: bool, b: &Board, i: usize) -> String {
-        let (lm, names, removed) = (map(imported), Default::default(), |_: Id, _: Point, _: Option<&str>| vec![]);
+        let (lm, names, removed) = (map(imported), Default::default(), |_: Id, _: Point, _: Option<&str>| Default::default());
         let writer = BoardItems::new(&lm, b, &names, &removed);
         let writer = if imported { writer } else { writer.join_arcs(b) };
         writer.nodes(&b.items[i], 0, "s").iter().map(|n| n.to_text()).collect()

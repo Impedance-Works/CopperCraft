@@ -165,6 +165,18 @@ fn spelled() -> Project {
     p
 }
 
+/// A sheet symbol with no entries under which ports of one name still join: Automatic scope
+/// reads this project as Flat.
+fn automatic_flat_ports() -> Project {
+    let mut top = Draw::new(1, "Top");
+    let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(110.0)), size: pt(mm(30.0), mm(20.0)), name: "Child".into(), file: "Child.SchDoc".into(), ..Default::default() };
+    top.add(item(1, Kind::SheetSymbol(symbol)));
+    top.r("R1", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, "SIG");
+    let mut child = Draw::new(2, "Child");
+    child.r("R2", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, "SIG");
+    project(vec![top, child])
+}
+
 /// Two children that both have a port SIG and a label LOC, each a net of its own.
 fn children() -> Project {
     let mut top = Draw::new(1, "Top");
@@ -190,9 +202,28 @@ fn kicad_reads_the_same_netlist() {
         ("spelled", spelled()),
         ("children", children()),
         ("children-global", scoped(children(), "Global")),
+        ("automatic-flat-ports", automatic_flat_ports()),
     ];
     let wrong: String = designs.iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn automatic_scope_with_ports_and_empty_sheet_symbols_writes_global_labels() {
+    let p = automatic_flat_ports();
+    let nl = coppercraft_connect::netlist(&p);
+    assert_eq!(nl.net_of("R1", "1"), nl.net_of("R2", "1"), "{:?}", nl.nets);
+    assert_eq!(nl.net_of("R1", "1"), Some("SIG"));
+    let dir = temp_dir("automatic-flat-ports");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let top = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
+    let child = std::fs::read_to_string(dir.join("Child.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+    for text in [&top, &child] {
+        assert!(text.contains("(global_label \"SIG\""), "{text}");
+        assert!(!text.contains("(hierarchical_label \"SIG\""), "{text}");
+    }
 }
 
 #[test]
@@ -1015,8 +1046,9 @@ fn board_against_kicad(cli: &Path, p: &Project, tag: &str) -> String {
     let text = std::fs::read_to_string(&files.boards[0]).unwrap();
     let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
     let mut out = String::new();
+    let kicad_names = coppercraft_kicad::kicad_net_names(p);
     let mut seen = std::collections::BTreeMap::<String, usize>::new();
-    root.find_all("net").for_each(|n| *seen.entry(n.arg(1).unwrap_or("").into()).or_default() += 1);
+    p.boards[0].nets.iter().for_each(|n| *seen.entry(kicad_names.get(&n.name).cloned().unwrap_or_else(|| n.name.clone())).or_default() += 1);
     for (n, k) in seen.iter().filter(|x| *x.1 > 1) {
         out += &format!("  MERGED {k} board nets are called {n}\n");
     }
@@ -1024,7 +1056,7 @@ fn board_against_kicad(cli: &Path, p: &Project, tag: &str) -> String {
     for f in root.find_all("footprint") {
         let d = f.find_all("property").find(|x| x.arg(0) == Some("Reference")).and_then(|x| x.arg(1)).unwrap_or("").to_string();
         for pad in f.find_all("pad") {
-            pads.insert((d.clone(), pad.arg(0).unwrap_or("").to_string()), pad.find("net").and_then(|n| n.arg(1)).unwrap_or("").to_string());
+            pads.insert((d.clone(), pad.arg(0).unwrap_or("").to_string()), pad.find("net").and_then(|n| n.arg(1).or_else(|| n.arg(0))).unwrap_or("").to_string());
         }
     }
     for (name, pins) in &theirs {
@@ -1164,12 +1196,29 @@ fn review_the_boards_nets_are_kicads() {
     assert!(wrong.is_empty(), "{} of {} designs\n{}", wrong.len(), all.len(), wrong.concat());
 }
 
-fn board_net_names(p: &Project, tag: &str) -> Vec<String> {
+/// The KiCad 10 net name on each of the `ys` probe segments, one per intended board net, in order.
+/// A missing probe, a probe with no net and a probe written twice are errors, not skipped.
+fn board_probe_nets(p: &Project, tag: &str, ys: &[i64]) -> Result<Vec<String>, String> {
     let dir = temp_dir(tag);
     let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
     let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
     std::fs::remove_dir_all(&dir).ok();
-    root.find_all("net").skip(1).map(|n| n.arg(1).unwrap_or("").to_string()).collect()
+    let at = |seg: &coppercraft_kicad::sexpr::Node, which: &str| -> Option<(i64, i64)> {
+        let point = seg.find(which)?;
+        Some((coppercraft_kicad::sexpr::nanometres(point.arg(0)?)?, coppercraft_kicad::sexpr::nanometres(point.arg(1)?)?))
+    };
+    let mut found: Vec<Option<String>> = vec![None; ys.len()];
+    for seg in root.find_all("segment") {
+        let (Some((sx, sy)), Some((ex, ey))) = (at(seg, "start"), at(seg, "end")) else { continue };
+        if sx != 0 || ex != mm(5.0) || sy != ey { continue; }
+        let Some(k) = ys.iter().position(|&y| -y == sy) else { continue };
+        if found[k].is_some() {
+            return Err(format!("the probe for board net {k} is written more than once"));
+        }
+        let name = seg.find("net").and_then(|n| n.arg(0)).filter(|name| !name.is_empty());
+        found[k] = Some(name.ok_or_else(|| format!("the probe for board net {k} has no net"))?.to_string());
+    }
+    found.into_iter().enumerate().map(|(k, name)| name.ok_or_else(|| format!("the probe for board net {k} is missing"))).collect()
 }
 
 /// Two nets of the board stay two nets, whatever the schematic calls them.
@@ -1178,12 +1227,31 @@ fn review_two_board_nets_never_get_one_name() {
     use coppercraft_model::pcb::Net;
     let mut wrong = String::new();
     let mut check = |tag: &str, p: Project, more: &[&str]| {
+        use coppercraft_model::pcb::{Item, Kind as PcbKind, Layer, NetId};
         let mut p = with_board(p);
         p.boards[0].nets.extend(more.iter().map(|n| Net { name: n.to_string() }));
+        let ys: Vec<i64> = (0..p.boards[0].nets.len()).map(|k| mm(40.0 + 2.0 * k as f64)).collect();
+        for (k, &y) in ys.iter().enumerate() {
+            let id = p.new_id();
+            let kind = PcbKind::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) };
+            p.boards[0].items.push(Item { id, origin: None, net: Some(NetId(k as u32)), kind }.into());
+        }
         let ours: Vec<String> = p.boards[0].nets.iter().map(|n| n.name.clone()).collect();
-        let names = board_net_names(&p, tag);
-        if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
-            wrong += &format!("{tag}: {ours:?} became {names:?}\n");
+        let expected = coppercraft_kicad::kicad_net_names(&p);
+        match board_probe_nets(&p, tag, &ys) {
+            Ok(names) => {
+                let mut called: std::collections::BTreeMap<&str, usize> = Default::default();
+                for (k, name) in names.iter().enumerate() {
+                    let want = expected.get(&ours[k]).map(String::as_str).unwrap_or(&ours[k]);
+                    if name != want {
+                        wrong += &format!("{tag}: board net {k} ({}) is {name} on the board, not {want}\n", ours[k]);
+                    }
+                    if let Some(j) = called.insert(name, k) {
+                        wrong += &format!("{tag}: board nets {j} ({}) and {k} ({}) are both called {name}\n", ours[j], ours[k]);
+                    }
+                }
+            }
+            Err(e) => wrong += &format!("{tag}: {e}\n"),
         }
     };
     let pair = |label: Option<&str>| { let mut d = Draw::new(1, "A"); d.pair("R1", "R2", 100.0); if let Some(l) = label { d.label(120.0, 100.0, l); } project(vec![d]) };

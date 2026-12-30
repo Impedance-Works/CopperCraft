@@ -218,7 +218,7 @@ pub(super) fn save(text: &str, was: &Board, now: &Board, names: &[String], extra
     let (uuids, twice) = repeated(root);
     log.uuids.extend(uuids);
     let mut e = Edits::new(&doc);
-    let removed = [was, now].map(|b| move |id: Id, _: Point, pad: Option<&str>| b.stripped_layers(id, pad).to_vec());
+    let removed = [was, now].map(|b| move |id: Id, _: Point, pad: Option<&str>| b.stripped_layers(id, pad).to_vec().into());
     let w = OnBoard { s: &s, items: [BoardItems::new(s.lm(false), was, &s.none, &removed[0]), BoardItems::new(s.lm(true), now, &s.none, &removed[1])] };
     let Grouped { of: mut groups, new, gone } = grouped(&w, was.items.iter().map(|i| &**i), now.items.iter().map(|i| &**i));
     let parts: HashMap<String, &Component> = was.components.iter().filter_map(|c| Some((key(&c.origin)?.0, &**c))).collect();

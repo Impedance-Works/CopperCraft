@@ -594,7 +594,7 @@ fn a_clearance_that_was_exported_can_be_raised() {
     let text = |dir: &std::path::Path| std::fs::read_to_string(dir.join("small.kicad_dru")).unwrap();
     let said = |v: &str| [format!("(constraint clearance (min {v}mm))"), format!("(constraint hole_clearance (min {v}mm))")];
     assert!(said("0.6").iter().all(|w| text(&ours).contains(w)), "{}", text(&ours));
-    // The export is in KiCad 9's form; the board here is as KiCad 10 saves it.
+    // The export and the board here are both as KiCad 10 saves them.
     let exported = [std::fs::read_to_string(ours.join("small.kicad_pro")).unwrap(), text(&ours)];
     std::fs::remove_dir_all(&c.dir).unwrap();
     let mut c = case([Some(&exported[0]), Some(&exported[1]), Some(&four())]);

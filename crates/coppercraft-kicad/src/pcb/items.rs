@@ -77,6 +77,12 @@ impl<'a> BoardItems<'a> {
             }
             Kind::Via(v) => {
                 let mut vn = node("via");
+                let pads = (self.removed)(it.id, v.at, None);
+                let stack = (!pads.thermal.is_empty()).then(|| {
+                    node("padstack").child(node("mode").atom("custom")).children(lm.copper.iter().skip(1).map(|(layer, name, ..)| {
+                        node("layer").str(name).child(node("size").num(mm(pads.diameter(*layer).unwrap_or(v.diameter))))
+                    }))
+                });
                 let through = lm.is_through(v.from, v.to);
                 if !through {
                     let top = |l: Layer| lm.name(l, false) == "F.Cu";
@@ -91,7 +97,8 @@ impl<'a> BoardItems<'a> {
                         .child(node("drill").num(mm(v.hole)))
                         .child(if through { node("layers").str("F.Cu").str("B.Cu") } else { node("layers").str(&a).str(&z) })
                         .children(via_tenting(v))
-                        .children(removed_pads(lm, &(self.removed)(it.id, v.at, None)))
+                        .children(removed_pads(lm, &pads.off))
+                        .children(stack)
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(s))),
                 );
@@ -148,7 +155,7 @@ fn netted(shape: Node, net: i64, copper: bool) -> Node {
 }
 
 /// A pad on the board by itself (a mounting hole) is a one-pad footprint in KiCad.
-fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, number: usize, seed: &str, removed: &[Layer]) -> Node {
+fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, number: usize, seed: &str, removed: &PadLayers) -> Node {
     let frame = Frame::placed(Placement { at: pad.at, rotation: 0.0, mirror: false });
     let local = Pad { at: Point::ZERO, ..pad.clone() };
     let name = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "MountingHole" } else { "Pad" };

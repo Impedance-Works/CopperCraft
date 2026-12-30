@@ -143,7 +143,7 @@ impl<'a> Library<'a> {
             }
             file = format!("{base}_{k}");
         }
-        let text = crate::pcb::footprint_file(&LayerMap::new(board), &part.footprint, &file, &Written::default(), &|_| vec![]).to_text();
+        let text = crate::pcb::footprint_file(&LayerMap::new(board), &part.footprint, &file, &Written::default(), &|_| Default::default()).to_text();
         self.made.push((folder.join(format!("{file}.kicad_mod")), text));
         let full = format!("{}:{file}", self.nick);
         self.footprints.insert(name.clone(), full.clone());

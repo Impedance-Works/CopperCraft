@@ -42,6 +42,11 @@ fn svg(cli: &Path, dir: &Path) -> String {
     std::fs::read_to_string(dir.join("demo.svg")).unwrap()
 }
 
+/// Whether a property is hidden: KiCad 10 writes `(hide yes)` on it, older files in its effects.
+fn hidden_property(p: &Node) -> bool {
+    p.find("hide").is_some() || p.find("effects").is_some_and(|e| e.find("hide").is_some())
+}
+
 /// Parts at every rotation, mirrored or not, a small one and a chip-like one with text at its corner.
 fn turned() -> Project {
     let mut items = vec![];
@@ -152,7 +157,7 @@ fn hidden_part_text_and_pin_text_stay_hidden() {
     };
     let hidden = |s: &Node, name: &str| {
         let p = s.find("symbol").unwrap().find_all("property").find(|p| p.arg(0) == Some(name)).unwrap();
-        p.find("effects").unwrap().find("hide").is_some()
+        hidden_property(p)
     };
     let pins = |s: &Node, head: &str| s.find("lib_symbols").unwrap().find("symbol").unwrap().find(head).is_some_and(|n| n.find("hide").is_some());
     let s = symbol(&c);
@@ -186,7 +191,7 @@ fn the_value_shows_what_our_sheet_shows() {
         let word = |n: &Node, k| n.arg(k).unwrap().to_string();
         let all: Vec<(String, String)> = part.find_all("property").map(|p| (word(p, 0), word(p, 1))).collect();
         assert_eq!(all.iter().map(|p| p.0.to_lowercase()).collect::<std::collections::BTreeSet<_>>().len(), all.len(), "each property once: {all:?}");
-        let seen: Vec<_> = part.find_all("property").filter(|p| p.find("effects").unwrap().find("hide").is_none() && p.arg(0) != Some("Reference")).map(|p| (word(p, 0), word(p, 1))).collect();
+        let seen: Vec<_> = part.find_all("property").filter(|p| !hidden_property(p) && p.arg(0) != Some("Reference")).map(|p| (word(p, 0), word(p, 1))).collect();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].1, ours);
         (seen[0].0.clone(), seen[0].1.clone(), all)

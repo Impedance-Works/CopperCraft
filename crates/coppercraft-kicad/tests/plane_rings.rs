@@ -5,8 +5,8 @@
 mod common;
 use common::*;
 use coppercraft_kicad::sexpr::{self, Node};
-use coppercraft_model::geom::{BoardPlacement, Placement, Point, mm, pt};
-use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, Kind, Layer, Net, NetId, Pad, PadShape, Pour, PourConnect, StackKind, StackLayer, Via};
+use coppercraft_model::geom::{BoardPlacement, Placement, Point, Polygon, mm, pt};
+use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, Kind, Layer, Net, NetId, Pad, PadShape, Pour, PourConnect, RegionKind, Rule, RuleKind, StackKind, StackLayer, Via};
 use coppercraft_model::{Id, Project};
 
 const TOP: Layer = Layer::Copper(0);
@@ -133,6 +133,121 @@ fn a_ring_goes_only_where_it_comes_too_near_a_plane_of_another_net() {
     assert!(kept.iter().all(Option::is_none) && warnings.is_empty(), "a board without planes changed");
 }
 
+/// An Altium plane's antipads come from PlaneClearance, which clears the hole, and PlaneConnect
+/// joins its net's holes. The export drops rings by those, not by the board's Clearance (10 mil).
+#[test]
+fn a_plane_ring_follows_the_planes_clearance_and_connection_rules() {
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = Board { id: Id(51), name: "Plane rules".into(), ..Default::default() };
+    b.stack.layers = vec![layer(TOP, "Top", StackKind::Signal), layer(Layer::Plane(1), "P1", StackKind::Plane), layer(BOTTOM, "Bottom", StackKind::Signal)];
+    b.nets = ["GND", "SIG"].map(|n| Net { name: n.into() }).to_vec();
+    let edge = square(0.0, 0.0, 40.0, 40.0);
+    b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+    let mut clearance = Rule::new(RuleKind::Clearance, "Clearance", 1);
+    clearance.set("GAP", "10mil");
+    let mut plane_clearance = Rule::new(RuleKind::PlaneClearance, "PlaneClearance", 1);
+    plane_clearance.set("CLEARANCE", "20mil");
+    let mut no_connect = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+    no_connect.set("PLANECONNECTSTYLE", "NoConnect");
+    b.rules = vec![clearance, plane_clearance, no_connect];
+    let via = |id: u64, net: Option<NetId>, x: f64, dia: f64| item(id, net, Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(dia), hole: mm(0.3), from: TOP, to: BOTTOM, mask: Default::default() }));
+    b.items = [
+        pour(200, "plane", Layer::Plane(1), GND, square(1.0, 1.0, 38.0, 38.0), None, None),
+        // Other net: 0.6 mm pad round a 0.3 mm hole, so a 0.15 mm ring. The 0.508 mm antipad from
+        // the hole puts the fill 0.358 mm past the ring, over the 0.254 mm Clearance and under the
+        // 0.508 mm PlaneClearance.
+        via(7, SIG, 5.0, 0.6),
+        // The plane's own net, which PlaneConnect NoConnect clears as well.
+        via(8, GND, 15.0, 0.6),
+    ].map(Into::into).to_vec();
+    let (kept, warnings) = rings(b);
+    assert_eq!(kept, vec![Some(vec![]), Some(vec![])], "each via loses its ring on the only inner plane");
+    assert_eq!(warnings, Vec::<String>::new());
+}
+
+/// A plane listed on a numbered copper layer with kind Plane, as older saves and some Altium
+/// stacks name their inner plane layers: antipad rules must still clear its rings.
+#[test]
+fn a_plane_ring_follows_the_rules_on_a_numbered_copper_layer_of_kind_plane() {
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = Board { id: Id(52), name: "Numbered plane".into(), ..Default::default() };
+    b.stack.layers = vec![layer(TOP, "Top", StackKind::Signal), layer(INNER, "Copper", StackKind::Plane), layer(BOTTOM, "Bottom", StackKind::Signal)];
+    b.nets = ["GND", "SIG"].map(|n| Net { name: n.into() }).to_vec();
+    let edge = square(0.0, 0.0, 40.0, 40.0);
+    b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+    let mut clearance = Rule::new(RuleKind::Clearance, "Clearance", 1);
+    clearance.set("GAP", "10mil");
+    let mut plane_clearance = Rule::new(RuleKind::PlaneClearance, "PlaneClearance", 1);
+    plane_clearance.set("CLEARANCE", "20mil");
+    let mut no_connect = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+    no_connect.set("PLANECONNECTSTYLE", "NoConnect");
+    b.rules = vec![clearance, plane_clearance, no_connect];
+    let via = |id: u64, net: Option<NetId>, x: f64| item(id, net, Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: TOP, to: BOTTOM, mask: Default::default() }));
+    b.items = [
+        pour(200, "plane", INNER, GND, square(1.0, 1.0, 38.0, 38.0), None, Some(PourConnect::None)),
+        via(7, SIG, 5.0),
+        via(8, GND, 15.0),
+    ].map(Into::into).to_vec();
+    let (kept, warnings) = rings(b);
+    assert_eq!(kept, vec![Some(vec![]), Some(vec![])], "each via loses its ring on the numbered plane layer");
+    assert_eq!(warnings, Vec::<String>::new());
+}
+
+#[test]
+fn wide_thermal_flashes_fit_the_fill_and_leave_signal_layers_alone() {
+    let mut b = board(true);
+    b.components.clear();
+    b.items = [
+        pour(200, "ground", Layer::Plane(1), GND, square(1.0, 1.0, 50.0, 38.0), None, None),
+        pad(2, "1", GND, 15.0, 5.0, 0.6),
+        item(3, GND, Kind::Via(Via { at: pt(mm(25.0), mm(5.0)), diameter: mm(1.6), hole: mm(0.4), from: TOP, to: BOTTOM, mask: Default::default() })),
+    ].map(Into::into).to_vec();
+    let (dir, files) = write(b, "thermal-flashes");
+    let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
+    std::fs::remove_dir_all(dir).ok();
+    for (n, drill, outer) in [(root.find("footprint").unwrap().find("pad").unwrap(), 1.0, 2.2), (root.find("via").unwrap(), 0.4, 1.6)] {
+        let stack = n.find("padstack").expect("a thermal flash needs a layer-specific size");
+        let size = |n: &Node| n.find("size").unwrap().arg(0).unwrap().parse::<f64>().unwrap();
+        let at = |name: &str| size(stack.find_all("layer").find(|l| l.arg(0) == Some(name)).unwrap());
+        assert!(at("In1.Cu") > drill && at("In1.Cu") <= drill + 1.016);
+        assert_eq!([size(n), at("In2.Cu"), at("B.Cu")], [outer; 3]);
+        let kept = n.find("zone_layer_connections").unwrap();
+        assert_eq!([kept.arg(0), kept.arg(1), kept.arg(2)], [Some("In1.Cu"), Some("In2.Cu"), None]);
+    }
+}
+
+#[test]
+fn direct_rings_stay_inside_the_fill_even_with_many_antipads() {
+    let mut b = board(true);
+    b.components.clear();
+    b.items = [
+        pour(200, "ground", Layer::Plane(1), GND, square(5.0, 1.0, 50.0, 38.0), None, Some(PourConnect::Direct)),
+        // The barrel is in the plane, but its ring crosses the left edge.
+        via(1, GND, 5.3, 5.0, TOP, BOTTOM),
+        via(2, GND, 15.0, 5.0, TOP, BOTTOM),
+    ].map(Into::into).to_vec();
+    for n in 0..12 {
+        b.items.push(via(10 + n, SIG, 8.0 + n as f64 * 3.0, 25.0, TOP, BOTTOM).into());
+    }
+    let (kept, warnings) = rings(b);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(kept[0], Some(vec!["In2.Cu".into()]));
+    assert_eq!(kept[1], Some(vec!["In1.Cu".into(), "In2.Cu".into()]));
+    assert!(kept[2..].iter().all(|k| k == &kept[0]));
+}
+
+#[test]
+fn an_empty_plane_gains_no_pad_or_via_flashes() {
+    let mut b = board(true);
+    b.items.retain(|it| !matches!(&it.kind, Kind::Pour(p) if matches!(p.layer, Layer::Plane(_))));
+    let (kept, warnings) = rings(b);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(kept.len(), 13);
+    // The last via ends on the inner signal layer. All through holes keep that signal layer.
+    assert!(kept[..12].iter().all(|v| v.as_deref() == Some(&["In2.Cu".to_string()][..])), "{kept:?}");
+    assert_eq!(kept[12], Some(vec!["In2.Cu".into(), "In3.Cu".into()]));
+}
+
 #[test]
 fn a_ring_its_net_needs_stays_and_is_warned_of() {
     let (kept, warnings) = rings(needed());
@@ -147,13 +262,25 @@ fn a_ring_its_net_needs_stays_and_is_warned_of() {
 /// Copper that is too near but does not touch is left out: until a refill, rings are.
 fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path, refill: bool) -> Vec<(String, String)> {
     let out = dir.join("drc.json");
+    match std::fs::remove_file(&out) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("cannot remove the old KiCad DRC report {}: {e}", out.display()),
+    }
     let mut args = vec!["pcb", "drc", "--format", "json", "-o", out.to_str().unwrap()];
     if refill {
         args.extend(["--refill-zones", "--save-board"]);
     }
     args.push(board.to_str().unwrap());
     let o = run(cli, &args);
-    let text = std::fs::read_to_string(&out).unwrap_or_else(|_| panic!("{}", out_text(&o)));
+    let output = out_text(&o);
+    assert!(o.status.success(), "kicad-cli pcb drc failed: {output}");
+    assert!(!output.contains("Failed to load"), "kicad-cli pcb drc could not load the board: {output}");
+    if refill {
+        let root = sexpr::parse(&std::fs::read_to_string(board).unwrap()).unwrap();
+        assert_eq!(root.find("generator").and_then(|g| g.arg(0)), Some("pcbnew"), "KiCad did not save the refilled board {}", board.display());
+    }
+    let text = std::fs::read_to_string(&out).unwrap_or_else(|_| panic!("{output}"));
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     let all = ["violations", "unconnected_items"].into_iter().flat_map(|k| report[k].as_array().unwrap());
     let between = |v: &serde_json::Value| v["items"].as_array().unwrap().iter().map(|i| i["description"].as_str().unwrap()).collect::<Vec<_>>().join(" / ");
@@ -163,10 +290,7 @@ fn faults(cli: &std::path::Path, dir: &std::path::Path, board: &std::path::Path,
 
 #[test]
 fn kicad_finds_no_short_before_or_after_a_refill() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_finds_no_short_before_or_after_a_refill", "kicad-cli") };
     let (dir, files) = write(board(true), "rings-drc");
     // The SIG pads and vias have no tracks. Until a refill KiCad does not see that the barrel of the
     // pad at the split's edge joins the split.
@@ -177,6 +301,39 @@ fn kicad_finds_no_short_before_or_after_a_refill() {
         assert_eq!((sig.len(), other.len()), (4, edge), "refill {refill}: {faults:#?}");
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// A plane joins its own net's pads and vias by relief or directly, and KiCad's refill keeps them
+/// joined: a normal ring and a small annulus both stay connected (#1041).
+#[test]
+fn same_net_via_and_pad_plane_connections_survive_refill() {
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("same_net_via_and_pad_plane_connections_survive_refill", "kicad-cli") };
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    for style in ["Relief", "Direct"] {
+        let mut b = Board { id: Id(52), name: format!("Same net {style}"), ..Default::default() };
+        b.stack.layers = vec![layer(TOP, "Top", StackKind::Signal), layer(Layer::Plane(1), "P1", StackKind::Plane), layer(BOTTOM, "Bottom", StackKind::Signal)];
+        b.nets = vec![Net { name: "GND".into() }];
+        let edge = square(0.0, 0.0, 40.0, 40.0);
+        b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+        let mut connect = Rule::new(RuleKind::PlaneConnect, "PlaneConnect", 1);
+        connect.set("PLANECONNECTSTYLE", style);
+        b.rules = vec![connect];
+        let hole_via = |id, x, diameter| item(id, GND, Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(diameter), hole: mm(0.4), from: TOP, to: BOTTOM, mask: Default::default() }));
+        b.items = [
+            pour(200, "plane", Layer::Plane(1), GND, square(1.0, 1.0, 38.0, 38.0), None, None),
+            // Rings that stand past the plane's relief copper, and a small annulus inside it.
+            hole_via(1, 5.0, 1.6),
+            pad(2, "1", GND, 15.0, 5.0, 0.6),
+            hole_via(3, 25.0, 0.6),
+            pad(4, "1", GND, 35.0, 5.0, 0.1),
+        ].map(Into::into).to_vec();
+        let (dir, files) = write(b, &format!("rings-same-net-{style}"));
+        let before = faults(&cli, &dir, &files.boards[0], false);
+        let after = faults(&cli, &dir, &files.boards[0], true);
+        std::fs::remove_dir_all(dir).ok();
+        assert!(before.is_empty(), "{style} before a refill: {before:#?}, after: {after:#?}");
+        assert!(after.is_empty(), "{style} after a refill: {after:#?}");
+    }
 }
 
 /// A zone has no word for the angle of its spokes: KiCad does not open a board that gives one.
@@ -193,17 +350,14 @@ fn kicad_opens_a_pour_with_turned_spokes() {
     assert!(text.contains("(thermal_gap 0.25)") && text.contains("(thermal_bridge_width 0.3)") && !text.contains("thermal_bridge_angle"), "{text}");
     match kicad_cli() {
         Some(cli) => drop(faults(&cli, &dir, &files.boards[0], false)),
-        None => eprintln!("kicad-cli not found, skipping"),
+        None => coppercraft_skips::skip("kicad_opens_a_pour_with_turned_spokes", "kicad-cli"),
     }
     std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn kicad_keeps_what_a_ring_joins_after_a_refill() {
-    let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
-        return;
-    };
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_keeps_what_a_ring_joins_after_a_refill", "kicad-cli") };
     let (dir, files) = write(needed(), "rings-needed");
     let nets = || {
         let root = sexpr::parse(&std::fs::read_to_string(&files.boards[0]).unwrap()).unwrap();
@@ -221,4 +375,138 @@ fn kicad_keeps_what_a_ring_joins_after_a_refill() {
     // and the fill joins the new via to its pad, which leaves the two one more to make.
     assert!(faults.iter().all(|(t, w)| t == "unconnected_items" && w.contains("[SIG]")), "{faults:#?}");
     assert_eq!(faults.len(), 4, "{faults:#?}");
+}
+
+fn turn(a: Point, b: Point, c: Point) -> i128 {
+    (b.x - a.x) as i128 * (c.y - a.y) as i128 - (b.y - a.y) as i128 * (c.x - a.x) as i128
+}
+
+fn segments_cross(a: [Point; 2], b: [Point; 2]) -> bool {
+    let side = |v: i128| v.signum();
+    side(turn(a[0], a[1], b[0])) * side(turn(a[0], a[1], b[1])) < 0 && side(turn(b[0], b[1], a[0])) * side(turn(b[0], b[1], a[1])) < 0
+}
+
+fn segments_overlap(a: [Point; 2], b: [Point; 2]) -> bool {
+    if turn(a[0], a[1], b[0]) != 0 || turn(a[0], a[1], b[1]) != 0 {
+        return false;
+    }
+    let along_x = a[0].x != a[1].x;
+    let (a0, a1) = if along_x { (a[0].x.min(a[1].x), a[0].x.max(a[1].x)) } else { (a[0].y.min(a[1].y), a[0].y.max(a[1].y)) };
+    let (b0, b1) = if along_x { (b[0].x.min(b[1].x), b[0].x.max(b[1].x)) } else { (b[0].y.min(b[1].y), b[0].y.max(b[1].y)) };
+    a0.max(b0) < a1.min(b1)
+}
+
+fn ring_contains(ring: &[Point], p: Point) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+            if (p.x as f64) < x {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn ring_double_area(ring: &[Point]) -> i128 {
+    (0..ring.len()).map(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        a.x as i128 * b.y as i128 - b.x as i128 * a.y as i128
+    }).sum()
+}
+
+fn plane_with_aligned_cutouts() -> Board {
+    let layer = |l, name: &str, kind| StackLayer { layer: Some(l), name: name.into(), kind, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut b = Board { id: Id(50), name: "Main".into(), ..Default::default() };
+    b.stack.layers = vec![
+        layer(TOP, "Top", StackKind::Signal),
+        layer(Layer::Plane(1), "P1", StackKind::Plane),
+        layer(BOTTOM, "Bottom", StackKind::Signal),
+    ];
+    b.nets = vec![Net { name: "GND".into() }];
+    let edge = square(0.0, 0.0, 40.0, 30.0);
+    b.outline = (0..4).map(|k| Edge::Line { a: edge[k], b: edge[(k + 1) % 4] }).collect();
+    let mut plane = pour(200, "plane", Layer::Plane(1), GND, square(1.0, 1.0, 38.0, 28.0), Some(0.2), None);
+    if let Kind::Pour(p) = &mut plane.kind {
+        p.settings.min_width = Some(0);
+    }
+    let cutout = |id, x| item(id, None, Kind::Region { layer: Layer::Plane(1), polygon: Polygon::new(square(x, 8.0, 6.0, 4.0)), kind: RegionKind::Cutout });
+    b.items = vec![plane, cutout(201, 4.0), cutout(202, 14.0)].into_iter().map(Into::into).collect();
+    b
+}
+
+/// The plane fill of `path`, each filled polygon with its corners in board coordinates.
+fn plane_fills(path: &std::path::Path) -> Vec<Vec<Point>> {
+    let root = sexpr::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let zone = root.find_all("zone").find(|z| z.find("name").and_then(|n| n.arg(0)) == Some("plane")).expect("plane zone");
+    zone.find_all("filled_polygon").map(|f| {
+        f.find("pts").unwrap().find_all("xy").map(|xy| {
+            let x = sexpr::nanometres(xy.arg(0).unwrap()).unwrap();
+            let y = sexpr::nanometres(xy.arg(1).unwrap()).unwrap();
+            pt(x, -y)
+        }).collect()
+    }).collect()
+}
+
+/// `fills` is the plane with its two aligned rectangular cutouts: one fill, the right copper, and
+/// no slit running along or across another edge. `slack` is twice the allowed area difference in
+/// square nanometres, zero for the exact fill we write and a little for KiCad's refill.
+fn check_aligned_cutout_fill(fills: &[Vec<Point>], what: &str, slack: i128) {
+    assert_eq!(fills.len(), 1, "{what} should remain one connected fill");
+    let ring = &fills[0];
+    let inside = mm(38.0) as i128 * mm(28.0) as i128;
+    let cutout = mm(6.0) as i128 * mm(4.0) as i128;
+    let area = ring_double_area(ring).abs();
+    let want = 2 * (inside - 2 * cutout);
+    assert!((area - want).abs() <= slack, "{what} must keep its copper and both holes: double area {area}, wanted {want}");
+    for hole in [pt(mm(7.0), mm(10.0)), pt(mm(17.0), mm(10.0))] {
+        assert!(!ring_contains(ring, hole), "{what} fills the cutout at {:.1}, {:.1} mm", hole.x as f64 / 1e6, hole.y as f64 / 1e6);
+    }
+    for copper in [pt(mm(3.0), mm(20.0)), pt(mm(12.0), mm(15.0)), pt(mm(25.0), mm(10.0))] {
+        assert!(ring_contains(ring, copper), "{what} is missing the copper at {:.1}, {:.1} mm", copper.x as f64 / 1e6, copper.y as f64 / 1e6);
+    }
+    let edges: Vec<[Point; 2]> = (0..ring.len()).map(|i| [ring[i], ring[(i + 1) % ring.len()]]).collect();
+    let mut bad = None;
+    'edges: for i in 0..edges.len() {
+        for j in i + 1..edges.len() {
+            let (a, b) = (edges[i], edges[j]);
+            if a[0] == b[1] && a[1] == b[0] {
+                continue;
+            }
+            if segments_cross(a, b) {
+                bad = Some(format!("edges {i} {a:?} and {j} {b:?} cross"));
+                break 'edges;
+            }
+            if segments_overlap(a, b) {
+                bad = Some(format!("edges {i} {a:?} and {j} {b:?} overlap along a line"));
+                break 'edges;
+            }
+        }
+    }
+    assert!(bad.is_none(), "{what} lets a slit run along or across another edge: {bad:?}");
+}
+
+#[test]
+fn exported_plane_with_aligned_rectangular_holes_has_no_slit_along_a_hole() {
+    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts");
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    check_aligned_cutout_fill(&fills, "the exported plane ring", 0);
+}
+
+/// KiCad finds nothing wrong with the exported plane before or after its own refill, and the refill
+/// keeps one connected fill with both holes and no slit.
+#[test]
+fn kicad_refills_plane_with_aligned_cutouts_without_a_slit() {
+    let Some(cli) = kicad_cli() else { return coppercraft_skips::skip("kicad_refills_plane_with_aligned_cutouts_without_a_slit", "kicad-cli") };
+    let (dir, files) = write(plane_with_aligned_cutouts(), "rings-cutouts-drc");
+    let before = faults(&cli, &dir, &files.boards[0], false);
+    let after = faults(&cli, &dir, &files.boards[0], true);
+    let fills = plane_fills(&files.boards[0]);
+    std::fs::remove_dir_all(dir).ok();
+    assert!(before.is_empty(), "KiCad finds a fault in the plane before a refill: {before:#?}");
+    assert!(after.is_empty(), "KiCad finds a fault in the plane after a refill: {after:#?}");
+    check_aligned_cutout_fill(&fills, "KiCad's refilled plane", 2 * mm(0.1) as i128 * mm(0.1) as i128);
 }
