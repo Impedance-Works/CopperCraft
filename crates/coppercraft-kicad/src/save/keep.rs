@@ -851,13 +851,14 @@ mod tests {
             let file = block.join(Path::new(&slug).with_extension("kicad_sch"));
             let setup = std::fs::create_dir_all(&block).and_then(|()| std::fs::write(&file, body));
             if let Err(e) = setup {
-                let eilseq = if cfg!(target_vendor = "apple") { 92 } else if cfg!(any(target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd", target_os = "netbsd")) { 86 } else if cfg!(any(target_os = "solaris", target_os = "illumos")) { 88 } else { 84 };
-                if e.raw_os_error() != Some(eilseq) {
-                    panic!("creating non-UTF-8 design block fixture in {}: {e}", lib.display());
+                // APFS on macOS refuses names that are not UTF-8 text with EILSEQ; Linux filesystems accept them.
+                #[cfg(target_vendor = "apple")]
+                if e.raw_os_error() == Some(libc::EILSEQ) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    coppercraft_skips::skip("non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack", "a filesystem that accepts non-UTF-8 file names");
+                    return;
                 }
-                let _ = std::fs::remove_dir_all(&dir);
-                coppercraft_skips::skip("non_utf8_design_block_names_copy_exactly_and_are_refused_by_pack", "a filesystem that accepts non-UTF-8 file names");
-                return;
+                panic!("creating non-UTF-8 design block fixture in {}: {e}", lib.display());
             }
             made.insert(file, body.to_vec());
         }
