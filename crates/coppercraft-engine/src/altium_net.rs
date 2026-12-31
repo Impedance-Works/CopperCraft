@@ -275,7 +275,7 @@ pub fn check(s: &Sides, new: &Project) -> Result<(), String> {
                 }
                 let h = s.drawn.get(&id).map(|c| boxed(serde_json::json!({ "kind": c })));
                 if let Some(what) = dropped([&was, &there, &here], h.as_ref()) {
-                    let what = if what.is_empty() { "a change".into() } else { format!("a change of its {what}") + &format!("DBG {} | {} | {}", was["part"], t.json()["part"], here["part"]) + &s.theirs.sheets.iter().flat_map(|x| &x.items).filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(format!(" {}={}/{}", i.id.0, c.designator, c.unique_id)) } else { None }).collect::<String>() + &format!(" B {} {}", t.json()["unique_id"], was["unique_id"]) };
+                    let what = if what.is_empty() { "a change".into() } else { format!("a change of its {what}") };
                     wrong.push(format!("{} ({what} in Altium would not be loaded)", b.name(&s.base, id)));
                 }
             }
@@ -381,6 +381,8 @@ mod tests {
         let gone = |p: &mut Project| p.sheets[0].items.retain(|i| !matches!(&i.kind, sch::Kind::Component(c) if c.designator == "R1"));
         let mut theirs = was.clone();
         gone(&mut theirs);
+        // As an import reads a board part that no sheet has.
+        theirs.boards[0].components.iter_mut().filter(|c| c.designator == "R1").for_each(|c| c.part.clear());
         let mut loaded = ours.clone();
         gone(&mut loaded);
         let said = check(&line_up(&ours, was.clone(), theirs.clone(), &[], None).unwrap(), &loaded).unwrap_err();

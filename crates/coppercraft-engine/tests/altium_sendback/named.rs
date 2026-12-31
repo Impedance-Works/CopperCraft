@@ -546,3 +546,28 @@ fn a_new_part_is_not_linked_to_one_left_on_the_board() {
     assert!(left.part.is_empty(), "{}", left.part);
     _ = std::fs::remove_dir_all(dir);
 }
+
+/// Altium's sheets hold no lock of a part. Locked here and deleted there, the part is asked about.
+#[test]
+fn a_locked_part_deleted_there_is_named() {
+    for sent in [false, true] {
+        let (mut s, dir) = begun(if sent { "locked-sent" } else { "locked" });
+        let id = find(&s, |k| matches!(k, sch::Kind::Component(c) if c.designator == "R1"));
+        run(&mut s, "sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": true}));
+        if sent {
+            let said = send(&mut s, &dir);
+            assert!(said.contains("lock"), "{said}");
+        }
+        there(&dir, |a| delete(a, "R1"));
+        let was = s.project.clone();
+        let said = match s.run(RELOAD, json!({"keep": true})) {
+            Ok(r) => r.to_string(),
+            Err(e) => {
+                assert!(s.project == was);
+                e.to_string()
+            }
+        };
+        assert!(said.contains("R1"), "sent: {sent}: {said}");
+        _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -338,7 +338,7 @@ fn settings<T: Serialize + DeserializeOwned>(base: T, ours: &T, theirs: T) -> (T
 /// same way, is in `theirs` as it is here, and a document that is new on both has an empty one to
 /// start from. With the ids of the new objects that both have and that are not the same.
 pub fn settle(s: &Sides) -> (Project, Project, Vec<Id>) {
-    let (mut base, theirs, differ) = settled(&s.base, &s.ours, &s.theirs);
+    let (mut base, theirs, differ) = settled(&s.base, &s.ours, &s.theirs, true);
     // What Altium removed was not changed here when only the trip changed it.
     for b in &mut base.sheets {
         let Some(q) = s.quiet.sheets.iter().find(|q| q.id == b.id) else { continue };
@@ -476,7 +476,7 @@ pub fn quiet(base: &Project, ours: &Project) -> Project {
     // Beside empty documents everything is new on both sides.
     let sheets = base.sheets.iter().map(|s| Sheet { id: s.id, ..Default::default() }.into()).collect();
     let boards = base.boards.iter().map(|b| Board { id: b.id, ..Default::default() }.into()).collect();
-    settled(&Project { sheets, boards, ..Default::default() }, ours, base).1
+    settled(&Project { sheets, boards, ..Default::default() }, ours, base, false).1
 }
 
 /// A board part of which one side changed parameters and the other the rest: both changes in one.
@@ -507,7 +507,12 @@ fn apart(b: &pcb::Component, o: &pcb::Component, t: &pcb::Component) -> Option<p
     Some(out)
 }
 
-fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Project, Vec<Id>) {
+fn locked(i: &sch::Item) -> bool {
+    matches!(&i.kind, sch::Kind::Component(c) if c.attrs.locked)
+}
+
+/// `lock`: whether a lock is the same without it, as Altium's sheets hold none.
+fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Project, Project, Vec<Id>) {
     let (mut base, mut theirs, mut differ) = (base.clone(), theirs.clone(), vec![]);
     for t in &mut theirs.sheets {
         let Some(o) = ours.sheets.iter().find(|o| o.id == t.id && *o != t) else { continue };
@@ -525,7 +530,7 @@ fn settled(base: &Project, ours: &Project, theirs: &Project) -> (Project, Projec
         let written = std::cell::OnceCell::new();
         let written = || &written.get_or_init(|| there_and_back(ours, o).map_or(vec![], |s| s.items))[..];
         let mut was = b.items.clone();
-        objects(&mut was, &o.items, &mut items, |i| i.id, |x, y| near(&plain(x), &plain(y)), |o, t| same_item(o, t, written()), &mut differ);
+        objects(&mut was, &o.items, &mut items, |i| i.id, |x, y| near(&plain(x), &plain(y)), |o, t| (lock || locked(o) == locked(t)) && same_item(o, t, written()), &mut differ);
         let (b, new) = settings(head(b), &head(o), head(t));
         *t = Sheet { items, ..new }.into();
         base.sheets[k] = Sheet { items: was, ..b }.into();
