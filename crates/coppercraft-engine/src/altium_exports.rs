@@ -184,20 +184,23 @@ fn newest(all: &mut Vec<Export>) {
 }
 
 /// Take the exports beside the project `file`, which `p` was read from, into `store`: others who
-/// have the project made them. `edited` says that `p` is not as it is in that file.
-pub fn adopt(link: &AltiumLink, store: &Path, file: &Path, p: &Project, edited: bool) {
+/// have the project made them. `edited` says that `p` is not as it is in that file. What to say when
+/// they could not be written there: without them there, a reload does not know what the others made.
+pub fn adopt(link: &AltiumLink, store: &Path, file: &Path, p: &Project, edited: bool) -> Option<String> {
     let own = key(&link.files);
-    merge(link, store, &beside(&folder_of(file), |of| of == own), &holder_at(file), p, edited);
+    let e = merge(link, store, &beside(&folder_of(file), |of| of == own), &holder_at(file), p, edited).1.err()?;
+    Some(format!("what others exported from these Altium files could not be kept on this computer ({e}): an object made there and then moved in Altium may be there twice when the files are loaded again. Free some space on the disk (or check that {} can be written to), then open the project again", link.folder(store).display()))
 }
 
 fn folder_of(file: &Path) -> PathBuf {
     file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
 }
 
-fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)], who: &str, p: &Project, edited: bool) -> Vec<Export> {
+/// All that are known now, and whether `store` has them.
+fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)], who: &str, p: &Project, edited: bool) -> (Vec<Export>, Result<(), String>) {
     let was = stored(link, store);
     if !link.folder(store).is_dir() {
-        return was;
+        return (was, Ok(()));
     }
     let mut all = was.clone();
     for (_, e) in there {
@@ -213,10 +216,8 @@ fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)], who: &str
     }
     newest(&mut all);
     let marks = |v: &[Export]| v.iter().map(|e| (e.files.clone(), e.at, e.taken, e.unsaved.len())).collect::<Vec<_>>();
-    if marks(&all) != marks(&was) {
-        let _ = save(link, store, &all);
-    }
-    all
+    let saved = if marks(&all) != marks(&was) { save(link, store, &all) } else { Ok(()) };
+    (all, saved)
 }
 
 /// Put the exports of the project `file`, just written from `p`, beside it, for whoever gets the
@@ -231,7 +232,8 @@ pub fn share(link: &AltiumLink, store: &Path, file: &Path, p: &Project) {
     let own = key(&link.files);
     let there = beside(&dir, |of| of == own);
     // One that came while the project was open is not of what is open.
-    let all = merge(link, store, &there, &who, p, true);
+    // Beside the project is where they are put next, so a `store` that cannot take them is no loss here.
+    let all = merge(link, store, &there, &who, p, true).0;
     for e in all.iter().filter(|e| e.held_by(&who)) {
         let all_saved = e.by.contains(&who) && !e.unsaved.contains_key(&who) || there.iter().any(|(_, old)| old.files == e.files && old.all_saved);
         let e = Export { all_saved, ..e.record() };

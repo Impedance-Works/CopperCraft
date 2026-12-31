@@ -210,7 +210,7 @@ fn changes(s: &Session) -> crate::Result<Value> {
         Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "asks": [], "warnings": Vec::from_iter(keep_originals(s))})),
         Ok(f) => f,
     };
-    crate::altium_kept::ready(s);
+    let unkept = crate::altium_kept::ready(s);
     let mut look = Look::at(&s.project, &holder(s), link, s.altium_originals.as_deref(), None)?;
     let next = match &look.here {
         Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
@@ -222,7 +222,7 @@ fn changes(s: &Session) -> crate::Result<Value> {
     if let (Some((_, both)), Some(here)) = (&look.sides, &mut look.here) {
         here.iter_mut().filter(|h| both.removed.contains(h)).for_each(|h| h.push_str(" (the next export removes it in Altium too)"));
     }
-    let warnings: Vec<String> = look.says_otherwise(false).into_iter().chain(damaged_exports(s)).collect();
+    let warnings: Vec<String> = look.says_otherwise(false).into_iter().chain(damaged_exports(s)).chain(unkept).collect();
     let asks: Vec<Value> = look.asks().map(|a| if a.document { json!({"document": a.object}) } else { json!({"object": a.object, "here": a.here, "there": a.there}) }).collect();
     Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "asks": asks, "why": look.why, "warnings": warnings, "next": next}))
 }
@@ -270,7 +270,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         struct A { #[serde(default)] keep: Option<bool>, #[serde(default)] from_export: Option<bool> }
         let a: A = params("project.reload_altium", v)?;
         let (link, files) = changed(&s.project)?;
-        crate::altium_kept::ready(s);
+        let unkept = crate::altium_kept::ready(s);
         let look = Look::at(&s.project, &holder(s), &link, s.altium_originals.as_deref(), a.from_export)?;
         let untouched = look.here.as_ref().is_some_and(Vec::is_empty);
         match a.keep {
@@ -306,7 +306,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         // Of the files that were loaded until now.
         let damaged = damaged_exports(s).filter(|_| kept);
         s.swap_project(project);
-        let warnings: Vec<String> = look.now.warnings.into_iter().chain(otherwise).chain(damaged).chain(no_top).chain(keep_imported(s)).collect();
+        let warnings: Vec<String> = look.now.warnings.into_iter().chain(otherwise).chain(damaged).chain(no_top).chain(keep_imported(s)).chain(unkept).collect();
         Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
     });
 

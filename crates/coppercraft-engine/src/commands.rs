@@ -406,7 +406,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
             link.used(store);
         }
-        crate::altium_kept::opened(s);
+        let unkept = crate::altium_kept::opened(s);
         if let Some(found) = &recovery {
             crate::autosave::wait_for(s, &a.path, found);
         }
@@ -417,6 +417,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .chain(clashes)
+            .chain(unkept)
             .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
