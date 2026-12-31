@@ -47,11 +47,26 @@ fn on_board(s: &mut Session, from: &str, to: &str) {
     s.project.boards[0] = b.into();
 }
 
+/// The folders of a test, which are gone when its thread ends, also when it fails.
+#[derive(Default)]
+struct Made(Vec<PathBuf>);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
+    }
+}
+
+thread_local! {
+    static MADE: std::cell::RefCell<Made> = Default::default();
+}
+
 /// R1 to R4 in a row on Main, and R5 and R6 on Channel, which Main opens twice. The Altium
 /// project of it is in a folder of the test's own.
 fn drawn(name: &str) -> (Session, PathBuf) {
     let dir = std::env::temp_dir().join(format!("coppercraft-sendback-{name}-{}", std::process::id()));
     _ = std::fs::remove_dir_all(&dir);
+    MADE.with_borrow_mut(|m| m.0.push(dir.clone()));
     let mut s = coppercraft_engine::session();
     run(&mut s, "project.new", json!({"name": "S"}));
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));

@@ -78,7 +78,7 @@ fn a_part_loses_a_parameter_gets_another_and_has_another_footprint() {
     let c = part(&mut back, 0);
     let mut names: Vec<_> = c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (p.name.as_str(), p.value.as_str())).collect();
     names.sort_unstable();
-    assert_eq!(names, [("Rated", "50V"), ("Shelf", "A3"), ("Value", "10k")]);
+    assert_eq!(names, [("Comment", "=Value"), ("Rated", "50V"), ("Shelf", "A3"), ("Value", "10k")], "with the Comment a new file gives a part");
     assert_eq!((c.footprints.as_slice(), c.description.as_str()), (["R0603".to_string()].as_slice(), "A bigger one"));
     // Only what was asked: every other record is there as it was, and every owner is a record before its own.
     let [was, now] = ["in", "out"].map(|d| SchDoc::read(&dir.join(d).join("Top.SchDoc")).unwrap());
