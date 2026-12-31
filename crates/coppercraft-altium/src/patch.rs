@@ -280,13 +280,18 @@ mod tests {
     #[test]
     fn corpus_unedited_write_back_is_identical() {
         let mut n = 0;
-        for path in crate::corpus_files(&["PcbDoc"]) {
+        let (pcbs, sheets) = (crate::corpus_files(&["PcbDoc"]), crate::corpus_files(&["SchDoc"]));
+        if pcbs.is_empty() && sheets.is_empty() {
+            coppercraft_skips::skip("corpus_unedited_write_back_is_identical", "COPPERCRAFT_CORPUS");
+            return;
+        }
+        for path in pcbs {
             let bytes = std::fs::read(&path).unwrap();
             let doc = PcbDoc::from_bytes(&bytes).unwrap();
             assert!(pcb_doc(&doc, &bytes).unwrap() == bytes, "a corpus PcbDoc changed without an edit");
             n += 1;
         }
-        for path in crate::corpus_files(&["SchDoc"]) {
+        for path in sheets {
             let bytes = std::fs::read(&path).unwrap();
             let doc = SchDoc::from_compound(Compound::from_bytes(&bytes).unwrap()).unwrap();
             assert!(sch_doc(&doc, &bytes).unwrap() == bytes, "a corpus SchDoc changed without an edit");

@@ -320,7 +320,7 @@ fn a_footprint_has_the_fields_of_its_symbol() {
 #[test]
 fn kicad_is_given_no_limit_the_board_does_not_have() {
     let via = |at: Point, diameter: i64| pcb::Item { net: Some(NetId(0)), ..item(0, pcb::Kind::Via(pcb::Via { at, diameter, hole: mm(0.2), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })) };
-    let text = item(0, pcb::Kind::Text(pcb::Text { at: pt(mm(30.0), mm(30.0)), text: "C1".into(), height: mm(0.5), stroke: mm(0.05), angle: 0.0, layer: Layer::TopOverlay, mirror: false, font: Default::default(), text_box: Default::default() }));
+    let text = item(0, pcb::Kind::Text(pcb::Text { at: pt(mm(30.0), mm(30.0)), text: "C1".into(), height: mm(0.5), width: None, stroke: mm(0.05), angle: 0.0, layer: Layer::TopOverlay, mirror: false, font: Default::default(), text_box: Default::default() }));
     // A ring a nanometre under KiCad's least, as sizes from mils come out.
     let under = via(pt(mm(10.0), mm(10.0)), mm(0.4) - 2);
     let mut p = project(vec![], vec![under, text]);

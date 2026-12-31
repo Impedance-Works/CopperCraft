@@ -64,8 +64,13 @@ fn edit(p: &mut Project, k: usize) {
 #[test]
 fn the_corpus_takes_edits_of_its_sheets() {
     let all = corpus();
-    let Some(cli) = kicad_cli().filter(|_| !all.is_empty()) else {
-        return eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
+    if all.is_empty() {
+        coppercraft_skips::skip("the_corpus_takes_edits_of_its_sheets", "COPPERCRAFT_KICAD_CORPUS");
+        return;
+    }
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("the_corpus_takes_edits_of_its_sheets", "kicad-cli");
+        return;
     };
     let (mut run, mut skipped, mut unread, mut sheets, mut failed) = (0, 0, 0, 0, vec![]);
     for (n, pro) in all.iter().enumerate() {

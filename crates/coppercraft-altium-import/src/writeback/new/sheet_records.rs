@@ -330,7 +330,7 @@ impl W {
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
         let (auto_d, auto_k) = room.labels(c);
-        let drawn = if coppercraft_model::param(&c.params, "Comment").is_some() { "Comment" } else { "Value" };
+        let drawn = if coppercraft_model::param(&c.params, "Comment").is_some_and(|v| !v.is_empty()) { "Comment" } else { "Value" };
         let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
         // Text placed or sized by hand is written as it draws, not as it was imported.
         let by_hand = |name: &str| {
@@ -373,10 +373,16 @@ impl W {
         let d = place(self, d, "Designator").done();
         self.push(d);
         // Names starting with `_` are our own notes on the part.
+        let needs_comment = super::super::needs_comment(c);
         for (k, p) in c.params.iter().filter(|p| !p.name.starts_with('_')).enumerate() {
-            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", &p.name).value(&p.value).s("UNIQUEID", self.unique("", &format!("{seed}/param/{k}")));
+            let text = if needs_comment && p.name.eq_ignore_ascii_case("Comment") && p.value.is_empty() { "=Value" } else { p.value.as_str() };
+            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", &p.name).value(text).s("UNIQUEID", self.unique("", &format!("{seed}/param/{k}")));
             let r = if p.name.eq_ignore_ascii_case("Comment") { r.s("INDEXINSHEET", -1) } else { r };
             let r = place(self, r, &p.name).done();
+            self.push(r);
+        }
+        if needs_comment && coppercraft_model::param(&c.params, "Comment").is_none() {
+            let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", "Comment").text("TEXT", "=Value").at(pl.at).flag("ISHIDDEN", true).s("UNIQUEID", self.unique("", &format!("{seed}/param/comment"))).s("INDEXINSHEET", -1).done();
             self.push(r);
         }
         if !c.footprints.is_empty() {
@@ -522,7 +528,7 @@ pub(super) fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file:
             }
             // Written to a stream of their own below; a name becomes a net label on the harness.
             Kind::HarnessConnector(_) => continue,
-            Kind::SignalHarness { points, name } => {
+            Kind::SignalHarness { points, name, .. } => {
                 let Some(l) = harness::label(points, name) else { continue };
                 w.net_label(&l, None)
             }
