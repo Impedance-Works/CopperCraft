@@ -1082,7 +1082,7 @@ pub(super) fn named(it: &Item) -> String {
     if !name.starts_with("a ") && !name.starts_with("an ") {
         return name;
     }
-    let at = coppercraft_model::frame::item_box(it).centre();
+    let at = super::stacking::area(it).centre();
     format!("{name} at {:.2}, {:.2} mm", at.x as f64 / 1e6, at.y as f64 / 1e6)
 }
 
@@ -1318,6 +1318,11 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         if n > 0 {
             *map.entry("FileHeader".into()).or_default() += n;
         }
+    }
+    let lies: BTreeMap<(String, usize), usize> = reference.items.iter().enumerate().filter_map(|(n, it)| Some((key(it)?, n))).collect();
+    let restacked = super::stacking::changed(&sheet.items, |n, it| key(it).filter(|_| !again.contains_key(&n)).and_then(|k| lies.get(&k).copied()));
+    if !restacked.is_empty() {
+        stuck.entry("changes to what is drawn over what").or_default().extend(restacked);
     }
     report.warnings.extend(older::warning(file, &kept));
     for (what, objects) in stuck {

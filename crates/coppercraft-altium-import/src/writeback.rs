@@ -58,6 +58,7 @@ mod setup;
 mod shapes;
 mod shown;
 mod stack_v8;
+mod stacking;
 mod tunings;
 mod fields;
 mod carry;

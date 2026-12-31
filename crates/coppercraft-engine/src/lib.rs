@@ -15,6 +15,7 @@ mod altium_heads;
 pub mod altium_merge;
 mod altium_names;
 mod altium_net;
+mod altium_order;
 mod altium_rest;
 mod altium_saved;
 mod altium_twins;

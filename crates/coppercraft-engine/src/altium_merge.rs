@@ -8,7 +8,7 @@
 
 use crate::altium_exports::{Drawn, Export, Start, start_from};
 use crate::altium_rest::rest;
-use crate::{altium_names, altium_net};
+use crate::{altium_names, altium_net, altium_order};
 use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
@@ -943,11 +943,14 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
                 let bare = |s: &Sheet| Sheet { items: vec![], ..s.clone() };
                 let head = heads([&bare(sb), &bare(so), &bare(st)], &format!("sheet {name}"), &["items", "imported"], &mut clashes)?;
                 let text = |s: &Sheet| write_sheet(&by_id(&Sheet { items: s.items.clone(), ..head.clone() })).map_err(err);
+                let order = altium_order::joined([sb, so, st]);
+                if order.is_none() {
+                    clashes.push(format!("the drawing order of sheet {name}"));
+                }
                 let m = merge_prefer(&text(sb)?, &text(so)?, &text(st)?, None);
                 if m.conflicts.is_empty() && clashes.len() == before {
                     let mut new = read_sheet(&m.text).map_err(err)?;
-                    let mut place: HashMap<Id, usize> = HashMap::new();
-                    so.items.iter().chain(&st.items).enumerate().for_each(|(k, i)| { place.entry(i.id).or_insert(k); });
+                    let place: HashMap<Id, usize> = order.into_iter().flatten().enumerate().map(|(k, i)| (i, k)).collect();
                     new.items.sort_by_key(|i| place.get(&i.id).copied());
                     p.sheets.push(new.into());
                 }
