@@ -4,7 +4,7 @@
 
  PDFs for people: `export.pdf.schematic {}` (every sheet, vector, full-resolution pictures, one PDF layer per object kind; options `include_hover_notes`, `include_bookmarks`, and `variant` to cross out the parts it leaves off), `export.pdf.assembly {"board": 0}` (top and,
  if any parts are there, bottom views with courtyards, designators and pin-1 dots, then a BOM table) and
- `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template).
+ `export.pdf.fab_drawing {"board": 0}` (outline with dimensions, drill table, stackup, notes from the rules template; `variant`, if given, must be one the project has).
  Each takes an optional `path` (file or folder, relative to the project; default `Project Outputs`) and `variant`, and
  returns `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
  (`+` when there are unsaved or uncommitted changes), so commit first. The default export set puts the fab drawing
@@ -30,7 +30,7 @@
  test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm (from the board's user origin, as the
  Gerbers are; pass `"absolute": true` if the Gerbers were written that way), side (Top, Bottom, Both for
  through-hole), pad size and hole, and returns `nets_without_test_point` (nets with two or more pads and no probe):
- place `TP-1.5` parts on those nets when the assembler tests boards.
+ place `TP-1.5` parts on those nets when the assembler tests boards. `preview: true` writes nothing and lists the file in `list`.
 
 ## Schematic PDF page setup
 

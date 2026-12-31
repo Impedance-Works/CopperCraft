@@ -83,6 +83,9 @@ pub enum Error {
     /// A variant the project does not have, and those it has.
     #[error("there is no variant `{0}` in the project ({1}), and the base design is not built in its place: choose the variant again (outjob.set_variant for an export set)")]
     NoVariant(String, String),
+    /// `only` named no container or output of the job, and the names there are.
+    #[error("the job has no container or output `{0}`: {1}")]
+    NoOutput(String, String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -737,11 +740,11 @@ impl OutJob {
 
     /// The job in `path`, a .ccoutjob or an Altium .OutJob, with what the import left out.
     pub fn read(path: &std::path::Path) -> std::result::Result<(OutJob, Vec<String>), String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e} (check the path, or add one with project.add_template)", path.display()))?;
         if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("outjob")) {
             return Ok(import_altium(&text));
         }
-        OutJob::parse(&text).map(|j| (j, vec![])).map_err(|e| e.to_string())
+        OutJob::parse(&text).map(|j| (j, vec![])).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn parse(text: &str) -> Result<OutJob> {

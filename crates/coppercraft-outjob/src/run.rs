@@ -441,6 +441,12 @@ pub fn variants_exist(job: &OutJob, project: &Project, only: Option<&str>) -> Re
 
 /// [`run`], with `made` making the check reports and `open` finding the nets the fab outputs warn of.
 pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &Path, only: Option<&str>, made: &Made, open: &OpenNets) -> Result<Report> {
+    if let Some(want) = only {
+        let names: Vec<&str> = job.containers.iter().flat_map(|c| std::iter::once(c.name.as_str()).chain(c.outputs.iter().map(|o| o.name.as_str()))).collect();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(want)) {
+            return Err(Error::NoOutput(want.into(), if names.is_empty() { "the job has no containers or outputs".into() } else { format!("use one of {}", names.join(", ")) }));
+        }
+    }
     variants_exist(job, project, only)?;
     // A project with no board yet still makes its schematic outputs (BOM, netlist, PDF, ERC) on a
     // blank board.
@@ -484,6 +490,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let drawn = Drawn::default();
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today(), drawn: &drawn, beside: vec![], open, spool_in: Path::new("") };
     let mut report = Report::default();
+    let mut ready = vec![];
     let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
         let chosen: Vec<&Output> = c.outputs.iter().filter(|o| selected(c, o, only)).collect();
@@ -519,6 +526,10 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
             let files = generate(&on_one_origin(o, &from.boards[bi], &origins(&whole_job), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, variant, warnings));
         }
+        ready.push((c, folder, generated));
+    }
+    // Make every output before writing any container, so a refusal late in the job writes nothing.
+    for (c, folder, generated) in ready {
         report.outputs.extend(write_container(c, &folder, generated)?);
     }
     Ok(report)

@@ -134,10 +134,13 @@ cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Export 
             })?,
             None => match job.containers.iter().position(|c| c.outputs.iter().any(|o| o.kind.category() == group)) {
                 Some(ci) => ci,
-                None => {
-                    job.containers.push(coppercraft_outjob::Container { name: group.into(), folder: format!("{group}/{{project}}-{{date}}"), zip: false, outputs: vec![], extra: Default::default() });
-                    job.containers.len() - 1
-                }
+                None => match job.containers.iter().position(|c| c.name.eq_ignore_ascii_case(group)) {
+                    Some(ci) => ci,
+                    None => {
+                        job.containers.push(coppercraft_outjob::Container { name: group.into(), folder: format!("{group}/{{project}}-{{date}}"), zip: false, outputs: vec![], extra: Default::default() });
+                        job.containers.len() - 1
+                    }
+                },
             },
         };
         let base = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(kind.default_name()).to_string();
@@ -196,7 +199,7 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         let a: A = params("outjob.output.move", v)?;
         let (path, mut job, ci, oi) = open(s, &a.job, &a.output)?;
         let list = &mut job.containers[ci].outputs;
-        let to = (oi as i64 + a.by).clamp(0, list.len() as i64 - 1) as usize;
+        let to = (oi as i64).saturating_add(a.by).clamp(0, list.len() as i64 - 1) as usize;
         let o = list.remove(oi);
         list.insert(to, o);
         let full = full_name(&job, ci, to);
@@ -239,12 +242,25 @@ cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's
         for (k, val) in &a.settings {
             now.insert(k.clone(), val.clone());
         }
-        let kind: Kind = serde_json::from_value(whole).map_err(|e| Error::Refused(format!("{}: {e} (the settings are {})", o.name, known.join(", "))))?;
-        // Settings are read with defaults, so a misspelt name would be dropped without a word: a
-        // name must come back out, unless it was set to the empty value a file leaves out.
+        let kind: Kind = serde_json::from_value(whole.clone()).map_err(|e| {
+            let asked = a.settings.keys().cloned().collect::<Vec<_>>().join(", ");
+            Error::Refused(format!("{}: {e} (setting {asked}; the settings are {})", o.name, known.join(", ")))
+        })?;
+        // Settings are read with defaults, so a misspelt name would be dropped without a word.
+        // A key the parsed output does not show is either a setting left at its default (a value
+        // that is not of its type fails to parse) or a name the output has not got.
         let back = serde_json::to_value(&kind).map_err(|e| Error::Refused(e.to_string()))?;
-        let empty = |x: &Value| x.is_null() || *x == json!([]) || *x == json!(false);
-        if let Some(k) = a.settings.iter().find(|(k, x)| back["settings"].get(k.as_str()).is_none() && !empty(x)).map(|(k, _)| k) {
+        let unknown = a.settings.keys().map(String::as_str).find(|k| {
+            if back.get("settings").and_then(|s| s.get(*k)).is_some() {
+                return false;
+            }
+            let mut probe = whole.clone();
+            if let Some(s) = probe.get_mut("settings").and_then(Value::as_object_mut) {
+                s.insert((*k).to_string(), json!([[[{}]]]));
+            }
+            serde_json::from_value::<Kind>(probe).is_ok()
+        });
+        if let Some(k) = unknown {
             return Err(Error::Refused(format!("{} has no setting {k}: use one of {}", o.name, known.join(", "))));
         }
         if let Kind::Gerber(g) = &kind {
@@ -584,7 +600,7 @@ mod tests {
         assert_eq!(again["output"], r["output"]);
         assert_eq!(again["settings"]["mask_expansion_mm"], json!(0.1));
         assert!(s.run("outjob.setup", json!({"kind": "step"})).is_err());
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -749,5 +765,80 @@ mod tests {
         let error = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "board": 1})).unwrap_err();
         assert!(error.to_string().contains("no board 1"), "{error}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn settings_at_their_defaults_are_known_and_unknown_ones_are_refused_whatever_their_value() {
+        let (dir, mut s) = project("settings");
+        let outputs = || -> Vec<(String, coppercraft_outjob::Kind)> {
+            let j = job(&dir);
+            j.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (format!("{}/{}", c.name, o.name), o.kind.clone()))).collect()
+        };
+        let bom = outputs().into_iter().find(|(_, k)| matches!(k, coppercraft_outjob::Kind::Bom(_))).unwrap().0;
+        s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": bom, "settings": {"group_by": ["Comment", "Footprint", "MPN"]}})).unwrap();
+        let now = job(&dir);
+        let b = now.containers.iter().flat_map(|c| &c.outputs).find_map(|o| match &o.kind { coppercraft_outjob::Kind::Bom(b) => Some(b), _ => None }).unwrap();
+        assert_eq!(b.group_by, ["Comment", "Footprint", "MPN"]);
+        let added = s.run("outjob.output.add", json!({"job": "JLCPCB.ccoutjob", "kind": "netlist"})).unwrap();
+        let net = added["output"].as_str().unwrap().to_string();
+        s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": net, "settings": {"format": "text"}})).unwrap();
+        for bad in [json!(false), json!([]), json!(null), json!(1)] {
+            let e = s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": bom, "settings": {"nope": bad}})).unwrap_err().to_string();
+            assert!(e.contains("no setting nope"), "{bad}: {e}");
+        }
+        let gerber = outputs().into_iter().find(|(_, k)| matches!(k, coppercraft_outjob::Kind::Gerber(_))).unwrap().0;
+        s.run("outjob.output.set", json!({"job": "JLCPCB.ccoutjob", "output": gerber, "settings": {"exclude": [], "absolute": false}})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_output_move_by_a_huge_number_stays_in_its_container() {
+        let (dir, mut s) = project("movehuge");
+        let j = job(&dir);
+        let c = j.containers.iter().find(|c| c.outputs.len() > 1).unwrap();
+        let (cname, oname, last) = (c.name.clone(), c.outputs[1].name.clone(), c.outputs.len() - 1);
+        let output = format!("{cname}/{oname}");
+        let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": output, "by": i64::MAX})).unwrap();
+        assert_eq!(r["index"], last);
+        assert_eq!(job(&dir).containers.iter().find(|c| c.name == cname).unwrap().outputs[last].name, oname);
+        let r = s.run("outjob.output.move", json!({"job": "JLCPCB.ccoutjob", "output": output, "by": i64::MIN})).unwrap();
+        assert_eq!(r["index"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_to_a_group_uses_a_container_with_that_name() {
+        let (dir, mut s) = project("samename");
+        let mut j = coppercraft_outjob::OutJob::new("e");
+        j.containers.push(coppercraft_outjob::Container { name: "Validation".into(), folder: "Validation/{project}-{date}".into(), zip: false, outputs: vec![], extra: Default::default() });
+        std::fs::write(dir.join("empty.ccoutjob"), j.to_text()).unwrap();
+        let r = s.run("outjob.output.add", json!({"job": "empty.ccoutjob", "kind": "design_check"})).unwrap();
+        assert_eq!(r["output"], "Validation/Design Check");
+        let now = coppercraft_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("empty.ccoutjob")).unwrap()).unwrap();
+        assert_eq!(now.containers.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_job_that_refuses_halfway_writes_no_output() {
+        let (dir, mut s) = project("atomic");
+        let mut j = coppercraft_outjob::OutJob::new("a");
+        j.containers.push(coppercraft_outjob::Container { name: "Fab".into(), folder: "fab".into(), zip: false, outputs: vec![coppercraft_outjob::Output::new("G", coppercraft_outjob::Kind::Gerber(Default::default()))], extra: Default::default() });
+        j.containers.push(coppercraft_outjob::Container { name: "Model".into(), folder: "model".into(), zip: false, outputs: vec![coppercraft_outjob::Output::new("S", coppercraft_outjob::Kind::Step)], extra: Default::default() });
+        std::fs::write(dir.join("atomic.ccoutjob"), j.to_text()).unwrap();
+        let out = dir.join("out");
+        let e = s.run("outjob.run", json!({"job": "atomic.ccoutjob", "dir": out})).unwrap_err().to_string();
+        assert!(e.contains("no outline"), "{e}");
+        assert!(!out.exists(), "an output before the refusal was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_a_job_with_an_unknown_only_refuses_and_names_the_choices() {
+        let (dir, mut s) = project("onlyname");
+        let e = s.run("outjob.run", json!({"job": "JLCPCB.ccoutjob", "only": "Nope"})).unwrap_err().to_string();
+        assert!(e.contains("Nope") && e.contains("Gerber"), "{e}");
+        assert!(!dir.join("Project Outputs").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

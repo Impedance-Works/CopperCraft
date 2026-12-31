@@ -322,7 +322,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "export.pdf.fab_drawing" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("path", Kind::Text, false, "PDF file or folder to write; default Project Outputs/<project>-Fab-Drawing.pdf."),
-            p("variant", Kind::Text, false, "Variant to build for; default the active variant."),
+            p("variant", Kind::Text, false, "Variant name to check against the project; the drawing is the same for all."),
         ] }),
         "export.ipc2581" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
