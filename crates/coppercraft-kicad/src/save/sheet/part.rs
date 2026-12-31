@@ -222,7 +222,7 @@ fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variant
             } else { None };
             match at {
                 Some((path, d, u)) if put.insert(path.to_string()) => {
-                    let old: Vec<Node> = c.find_all("variant").map(|v| v.to_node()).collect();
+                    let old: Vec<Node> = c.find_all("variant").cloned().collect();
                     let merged = crate::vars::merge(&old, &vars(d), variants, &[0, 1, 2, 3]);
                     out = out.child(path_node(path, d, u).children(merged));
                 }
