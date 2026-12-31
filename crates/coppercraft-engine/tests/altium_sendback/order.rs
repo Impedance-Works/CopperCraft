@@ -27,9 +27,13 @@ fn move_to(s: &mut Session, x: i64, to: &str) {
 
 /// Three overlapping fills that are in Altium's files.
 fn begun(name: &str) -> (Session, PathBuf) {
+    begun_with(name, &[5000, 5100, 5200])
+}
+
+fn begun_with(name: &str, lefts: &[i64]) -> (Session, PathBuf) {
     let (mut s, dir) = drawn(name);
-    for x in [5000, 5100, 5200] {
-        fill(&mut s, x);
+    for x in lefts {
+        fill(&mut s, *x);
     }
     imported(&mut s, &dir);
     (opened(&dir), dir)
@@ -37,14 +41,18 @@ fn begun(name: &str) -> (Session, PathBuf) {
 
 fn fill_records(d: &mut SchDoc) -> Vec<usize> {
     let at: Vec<usize> = d.objects_mut().iter().enumerate().filter(|(_, r)| r.get_str("RECORD").as_deref() == Some("14") && r.owner_index().is_none()).map(|(k, _)| k).collect();
-    assert_eq!(at.len(), 3);
+    assert!(at.len() >= 3);
     at
 }
 
 /// Draw the undermost of the fills over the one above it.
 fn swap(d: &mut SchDoc) {
+    swap_at(d, 0);
+}
+
+fn swap_at(d: &mut SchDoc, k: usize) {
     let at = fill_records(d);
-    d.objects_mut().swap(at[0], at[1]);
+    d.objects_mut().swap(at[k], at[k + 1]);
 }
 
 #[test]
@@ -94,11 +102,40 @@ fn an_order_changed_in_altium_is_taken_beside_edits_here() {
 #[test]
 fn an_order_changed_on_both_sides_is_a_clash() {
     let (mut s, dir) = begun("order-both");
-    move_to(&mut s, 5000, "edit.move.bring_to_front");
-    in_altium(&dir, swap);
+    // 5100 under 5000 here and over 5200 there, which is over 5000.
+    move_to(&mut s, 5100, "edit.move.send_to_back");
+    in_altium(&dir, |d| swap_at(d, 1));
     let why = s.run(RELOAD, json!({"keep": true})).unwrap_err().to_string();
     assert!(why.contains("the drawing order of sheet"), "{why}");
-    assert_eq!(fills(&s), [5100, 5200, 5000]);
+    assert_eq!(fills(&s), [5100, 5000, 5200]);
+}
+
+/// The order that the export asked for was made in Altium, or each side turned round other shapes:
+/// both hold, so nothing stops the load.
+#[test]
+fn orders_changed_on_both_sides_that_go_together_are_no_clash() {
+    for (lefts, front, at, both) in [
+        // The same look, in another order of what is apart from it.
+        (&[5000, 5100, 8000][..], 5000, 0, &[5100, 8000, 5000][..]),
+        // What was moved here hides nothing.
+        (&[5000, 5100, 8000, 11000], 8000, 0, &[5100, 5000, 8000, 11000]),
+        // Two that lie on each other here, and two others there.
+        (&[5000, 5100, 8000, 8100], 5000, 2, &[5100, 8100, 8000, 5000]),
+        // What was done there is part of what was done here.
+        (&[5000, 5100, 5200], 5000, 0, &[5100, 5200, 5000]),
+    ] {
+        let (mut s, dir) = begun_with("order-together", lefts);
+        move_to(&mut s, front, "edit.move.bring_to_front");
+        send(&mut s, &dir);
+        in_altium(&dir, |d| {
+            swap_at(d, at);
+            super::rounds::relabel(d, "SCK", "SCLK");
+        });
+        run(&mut s, RELOAD, json!({"keep": true}));
+        assert_eq!(fills(&s), both);
+        assert!(super::rounds::labels(&s).contains(&"SCLK".into()));
+        _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]

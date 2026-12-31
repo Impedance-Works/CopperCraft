@@ -4,7 +4,7 @@
 use coppercraft_altium_import::writeback::Cover;
 use coppercraft_model::sch::{Item, Sheet};
 use coppercraft_model::{Id, Shared};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Covers = HashMap<Id, Cover>;
 
@@ -33,21 +33,57 @@ pub(crate) fn restacked(a: &Sheet, b: &Sheet) -> bool {
     was != is && differ(&was, &is, &covers(b.items.iter()))
 }
 
-/// The items of `ours` and `theirs` from the undermost to the topmost, or `None` when both sides
-/// restacked what was there before, each in another way.
+/// The items of `ours` and `theirs` from the undermost to the topmost, or `None` when no order has
+/// every two that one side turned round the way that side has them.
 pub(crate) fn joined([base, ours, theirs]: [&Sheet; 3]) -> Option<Vec<Id>> {
-    let [was, here, there] = common([base, ours, theirs]);
+    let orders = common([base, ours, theirs]);
+    let [was, here, there] = &orders;
     // Each item where it will be: as here when it was changed here.
     let old: HashMap<Id, &Shared<Item>> = base.items.iter().map(|i| (i.id, i)).collect();
     let covers = covers(theirs.items.iter().chain(ours.items.iter().filter(|i| old.get(&i.id).is_none_or(|b| b != i) || !there.contains(&i.id))));
-    let [by_us, by_them] = [&here, &there].map(|v| differ(&was, v, &covers));
-    if by_us && by_them && differ(&here, &there, &covers) {
-        return None;
+    let [by_us, by_them] = [here, there].map(|v| differ(was, v, &covers));
+    let [mine, its] = [ours, theirs].map(|s| s.items.iter().map(|i| i.id).collect::<Vec<Id>>());
+    if by_us && by_them && differ(here, there, &covers) {
+        let mut all = turned(&orders, &covers)?;
+        put_in(&mut all, &mine, &covers);
+        put_in(&mut all, &its, &covers);
+        return Some(all);
     }
-    let ids = |s: &Sheet| s.items.iter().map(|i| i.id).collect::<Vec<Id>>();
-    let (mut all, second) = if by_us || here != was && !by_them { (ids(ours), ids(theirs)) } else { (ids(theirs), ids(ours)) };
-    // What only the other side has goes right above what it lies on there: also when that went up
-    // or down, it is still over all it hides and under all that hides it.
+    let (mut all, second) = if by_us || here != was && !by_them { (mine, its) } else { (its, mine) };
+    put_in(&mut all, &second, &covers);
+    Some(all)
+}
+
+/// The items of `was` with each two that hide each other the way round that `here` or `there`
+/// turned them, and otherwise as near to `here` as that allows. `None` when they go in a circle.
+fn turned([was, here, there]: &[Vec<Id>; 3], covers: &Covers) -> Option<Vec<Id>> {
+    let [before, theirs] = [was, there].map(|v| v.iter().enumerate().map(|(k, i)| (*i, k)).collect::<HashMap<Id, usize>>());
+    let (mut above, mut below) = (vec![vec![]; here.len()], vec![0_usize; here.len()]);
+    for (n, top) in here.iter().enumerate() {
+        for (k, low) in here[..n].iter().enumerate().filter(|(_, low)| covers[*low].meets(&covers[top])) {
+            // Turned there alone: it was as it is here, and is not so there.
+            let (under, over) = if before[low] < before[top] && theirs[low] > theirs[top] { (n, k) } else { (k, n) };
+            above[under].push(over);
+            below[over] += 1;
+        }
+    }
+    let mut free: BTreeSet<usize> = (0..here.len()).filter(|k| below[*k] == 0).collect();
+    let mut all = Vec::with_capacity(here.len());
+    while let Some(k) = free.pop_first() {
+        all.push(here[k]);
+        for o in &above[k] {
+            below[*o] -= 1;
+            if below[*o] == 0 {
+                free.insert(*o);
+            }
+        }
+    }
+    (all.len() == here.len()).then_some(all)
+}
+
+/// Put what only `second` has into `all`: right above what it lies on there, over all it hides or
+/// lies on, also when that went up, and else under all that hides it.
+fn put_in(all: &mut Vec<Id>, second: &[Id], covers: &Covers) {
     let level: HashMap<Id, usize> = second.iter().enumerate().map(|(k, i)| (*i, k)).collect();
     let has: HashSet<Id> = all.iter().copied().collect();
     for (n, i) in second.iter().enumerate().filter(|(_, i)| !has.contains(i)) {
@@ -63,5 +99,4 @@ pub(crate) fn joined([base, ours, theirs]: [&Sheet; 3]) -> Option<Vec<Id>> {
         }
         all.insert(on.min(under).max(over), *i);
     }
-    Some(all)
 }

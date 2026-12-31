@@ -75,12 +75,20 @@ impl Sides {
         let (there, theirs) = rows(&said(&self.base), &said(&self.theirs));
         [(there, self.moved.iter().cloned().chain(theirs).collect()), rows(&said(&self.quiet), &said(&self.ours))]
     }
+
+    /// Those of the rows of `mine`, the changes made here, that tell of something removed.
+    pub(crate) fn removed(&self, mine: &[Change]) -> Vec<String> {
+        let said = |p| altium_names::said(p, &self.called);
+        lines(&said(&self.quiet), &said(&self.ours), mine.iter().filter(|c| c.change == ChangeKind::Removed && (c.id.is_some() || c.object == "net")))
+    }
 }
 
 /// Both sets of changes in one design, and what could not be: changed on both sides.
 pub struct Both {
     pub project: Project,
     pub clashes: Vec<String>,
+    /// What was removed here, in the words of the rows.
+    pub removed: Vec<String>,
 }
 
 // ---------------------------------------------------------------- one set of ids
@@ -1026,7 +1034,7 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
     if clashes.is_empty() {
         altium_net::check(s, &p)?;
     }
-    Ok(Both { project: p, clashes })
+    Ok(Both { project: p, clashes, removed: s.removed(here) })
 }
 
 // ---------------------------------------------------------------- in a few words
@@ -1045,6 +1053,12 @@ fn many(object: &str) -> String {
 pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
     let mut changes = diff(a, b);
     changes.extend(rest(a, b, &changes));
+    let lines = lines(a, b, changes.iter());
+    (changes, lines)
+}
+
+/// The rows that tell of `changes` from `a` to `b`.
+fn lines<'a>(a: &Project, b: &Project, changes: impl Iterator<Item = &'a Change>) -> Vec<String> {
     let mut nets: HashMap<Id, String> = HashMap::new();
     for board in b.boards.iter().chain(&a.boards) {
         for i in board.items.iter().chain(&board.shelved) {
@@ -1059,7 +1073,7 @@ pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
     let verb = |k: ChangeKind| match k { ChangeKind::Added => "added", ChangeKind::Removed => "removed", ChangeKind::Changed => "changed" };
     let (mut parts, mut rest) = (vec![], vec![]);
     let mut groups: BTreeMap<(&str, &str, &str), Vec<&Change>> = BTreeMap::new();
-    for c in &changes {
+    for c in changes {
         match (c.object, c.change) {
             ("component", ChangeKind::Changed) if c.on == "sheet" => parts.push(format!("{} on {}", c.summary, place(c))),
             ("component", ChangeKind::Changed) => parts.push(c.summary.clone()),
@@ -1074,7 +1088,7 @@ pub fn rows(a: &Project, b: &Project) -> (Vec<Change>, Vec<String>) {
     parts.extend(rest);
     let mut seen = BTreeSet::new();
     parts.retain(|r| seen.insert(r.clone()));
-    (changes, parts)
+    parts
 }
 
 #[cfg(test)]

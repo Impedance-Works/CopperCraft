@@ -137,3 +137,27 @@ fn a_copy_made_again_keeps_what_was_sent() {
     assert!(std::fs::read(&copy[0]).unwrap() == good && whole[0].is_file());
     _ = std::fs::remove_dir_all(dir);
 }
+
+/// The project as it was before it was sent, as an older version in git is: what is not in it is in
+/// Altium's files, and the list before the load says that the next export takes it out there.
+#[test]
+fn an_older_version_of_the_project_says_what_the_next_export_removes() {
+    let (mut s, dir) = begun("other-older");
+    save(&mut s, &dir);
+    copy_dir(&dir.join("one"), &dir.join("older"));
+    super::label(&mut s, 0, 500, 6000, "MINE");
+    res(&mut s, 0, "R7", 1000, 6000);
+    run(&mut s, UPDATE, json!({}));
+    save(&mut s, &dir);
+    send(&mut s, &dir);
+    in_altium(&dir, |d| revalue(d, "R1", "25M"));
+    for e in std::fs::read_dir(dir.join("older")).unwrap().flatten().filter(|e| e.path().is_file()) {
+        std::fs::copy(e.path(), dir.join("one").join(e.file_name())).unwrap();
+    }
+    let mut s = opened_at(&dir, "one/S.ccprj");
+    let r = run(&mut s, "project.altium_changes", json!({}));
+    let rows: Vec<&str> = r["here"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(rows.contains(&"R7 removed (the next export removes it in Altium too)"), "{r:#}");
+    assert!(rows.iter().all(|h| !h.contains("removed") || h.ends_with("in Altium too)")), "{r:#}");
+    _ = std::fs::remove_dir_all(dir);
+}
