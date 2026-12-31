@@ -2,9 +2,9 @@
 //! made in a folder apart first, its checks run there, and the originals are backed up before
 //! they are replaced.
 
-use super::{Saved, done_since, save_into};
+use super::{Saved, done_since, save_into_kept};
 use crate::project::{Fingerprints, files as project_files};
-use coppercraft_model::Project;
+use coppercraft_model::{KicadRemoved, Project};
 use coppercraft_model::altium_link::fingerprint;
 use coppercraft_model::date::today;
 use coppercraft_model::file;
@@ -239,10 +239,16 @@ pub fn save_over(project: &Project, source: &Path, read: &Fingerprints, store: &
 /// it found, and checks the source and sidecar again after copying the originals; if any differs,
 /// it refuses before writing any of them, and names the backup if one was made.
 pub fn save_over_with_sidecar(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)], sidecar: Option<(&str, Option<&str>)>) -> Result<Over, String> {
+    save_over_with_sidecar_kept(project, source, read, store, also, sidecar, &KicadRemoved::new())
+}
+
+/// [`save_over_with_sidecar`], with the raw text of the objects earlier saves took out (`kept`), so
+/// that a save can put them back when the design has them again.
+pub fn save_over_with_sidecar_kept(project: &Project, source: &Path, read: &Fingerprints, store: &Path, also: &[(String, Option<Vec<u8>>)], sidecar: Option<(&str, Option<&str>)>, kept: &KicadRemoved) -> Result<Over, String> {
     let root = root_of(source)?;
     same_sidecar(&root, sidecar)?;
     let temp = temp()?;
-    let saved = save_into(project, source, read, &temp.0)?;
+    let saved = save_into_kept(project, source, read, &temp.0, kept)?;
     let mut new: Vec<(String, Option<Vec<u8>>)> = vec![];
     for name in &saved.changed {
         if also.iter().any(|(listed, _)| listed == name) {

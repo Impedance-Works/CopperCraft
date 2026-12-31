@@ -2,7 +2,7 @@
 //! Save and the autosave write CopperCraft's files and nothing else.
 
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_kicad::save::{Extra, Saved, Taken, grouped, native_rules, save_over_with_sidecar, settings_of};
+use coppercraft_kicad::save::{Extra, Saved, Taken, grouped, native_rules, save_over_with_sidecar_kept, settings_of};
 use coppercraft_model::KicadLink;
 use coppercraft_model::altium_link::{KICAD_BACKUPS, fingerprint};
 use coppercraft_model::pcb::Board;
@@ -168,7 +168,10 @@ fn save(s: &mut Session, given: Option<PathBuf>) -> Result<Value> {
     let board = imported.and_then(|at| s.project.boards.get(at).map(|b| &**b));
     let (name, text, taken) = settings(&link, &source, board)?;
     let print = text.as_deref().map(fingerprint);
-    let mut over = save_over_with_sidecar(&s.project, &source, &link.files, &store, &[(name.clone(), text)], Some((name.as_str(), link.settings.as_deref()))).map_err(Error::Refused)?;
+    let mut over = save_over_with_sidecar_kept(&s.project, &source, &link.files, &store, &[(name.clone(), text)], Some((name.as_str(), link.settings.as_deref())), &s.kicad_removed).map_err(Error::Refused)?;
+    for (file, nodes) in std::mem::take(&mut over.saved.removed_nodes) {
+        s.kicad_removed.entry(file).or_default().extend(nodes);
+    }
     let ours = s.path.as_deref().is_some_and(|p| p.extension().is_some_and(|e| e == "ccprj"));
     // What the settings file beside the KiCad files holds is saved.
     over.saved.unwritten.retain(|u| !taken.objects.contains(&u.object));

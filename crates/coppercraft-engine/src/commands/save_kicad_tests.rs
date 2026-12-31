@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "../../../coppercraft-kicad/tests/common/small.rs"]
 mod small;
+#[path = "../../../coppercraft-kicad/tests/common/page.rs"]
+mod page;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -75,6 +77,21 @@ fn text(s: &Session) -> (u64, coppercraft_model::geom::Point, String) {
 fn edit(s: &mut Session) {
     let (id, at, _) = text(s);
     s.run("pcb.text.set", json!({"items": [{"in": "board", "board": 0, "id": id}], "x": at.x + 1_000_000})).unwrap();
+}
+
+/// A schematic with one part symbol, so that a symbol can be deleted and undone.
+fn with_symbol(from: &Path) {
+    let mut p = page::Page::new();
+    let root = format!("/{}", p.id);
+    p.part("R", (25.4, 25.4), 1, "(fields_autoplaced yes)", &[(&root, "R1", "")]);
+    let pins = page::pin("passive", 0.0, "~", "1", "") + &page::pin("passive", 4.0, "~", "2", "");
+    p.save(&from.with_extension("kicad_sch"), &[page::symbol("R", "", &[(1, pins)])]);
+}
+
+/// The raw KiCad text of the top-level node with `uuid`.
+fn raw_node(text: &str, uuid: &str) -> String {
+    let doc = coppercraft_kicad::sexpr::Doc::parse(text).unwrap();
+    doc.root().lists().find(|n| n.value("uuid").as_deref() == Some(uuid)).unwrap_or_else(|| panic!("no node {uuid}")).raw().to_string()
 }
 
 fn rewrite(path: &Path, from: &str, to: &str) {
@@ -908,4 +925,40 @@ fn an_edit_made_while_a_save_runs_is_in_the_next_one() {
     assert_eq!(tracks(), before + 1);
     save_twice(&mut s, &from, "both lines");
     assert_eq!(tracks(), before + 2);
+}
+
+#[test]
+fn undoing_a_deleted_part_symbol_and_track_puts_their_kicad_text_back() {
+    let (_dir, from, store) = bench();
+    with_symbol(&from);
+    let board_path = from.with_extension("kicad_pcb");
+    let sheet_path = from.with_extension("kicad_sch");
+    // A setting only KiCad keeps, so that a rewritten track cannot be the same text.
+    rewrite(&board_path, &format!("\t\t(net \"/A\")\n\t\t(uuid \"{}\")", small::uid(6)), &format!("\t\t(net \"/A\")\n\t\t(locked yes)\n\t\t(uuid \"{}\")", small::uid(6)));
+    let before = (std::fs::read_to_string(&board_path).unwrap(), std::fs::read_to_string(&sheet_path).unwrap());
+    let (mut s, _) = import(&from, &store);
+    let part_id = s.project.boards[0].components.iter().find(|c| c.origin.as_ref().is_some_and(|o| o.stream == small::uid(100))).unwrap().id.0;
+    let track_id = s.project.boards[0].items.iter().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == small::uid(6))).unwrap().id.0;
+    let symbol = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(_))).expect("the schematic symbol");
+    let symbol_id = symbol.id.0;
+    let symbol_uuid = symbol.origin.as_ref().unwrap().stream.clone();
+    let (part_raw, track_raw) = (raw_node(&before.0, &small::uid(100)), raw_node(&before.0, &small::uid(6)));
+    let symbol_raw = raw_node(&before.1, &symbol_uuid);
+    s.run("edit.delete", json!({"items": [
+        {"in": "board", "board": 0, "id": part_id},
+        {"in": "board", "board": 0, "id": track_id},
+        {"in": "sheet", "sheet": 0, "id": symbol_id},
+    ]})).unwrap();
+    let first = save_kicad(&mut s).unwrap();
+    assert!(first["written"].to_string().contains("small.kicad_pcb") && first["written"].to_string().contains("small.kicad_sch"), "{first}");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&part_raw), "the part was not taken out");
+    assert!(!std::fs::read_to_string(&board_path).unwrap().contains(&track_raw), "the track was not taken out");
+    assert!(!std::fs::read_to_string(&sheet_path).unwrap().contains(&symbol_raw), "the symbol was not taken out");
+    step(&mut s, true);
+    save_twice(&mut s, &from, "undo delete");
+    let board_now = std::fs::read_to_string(&board_path).unwrap();
+    let sheet_now = std::fs::read_to_string(&sheet_path).unwrap();
+    assert!(board_now.contains(&part_raw), "the part lost KiCad's own text: {board_now}");
+    assert!(board_now.contains(&track_raw), "the track lost KiCad's own text: {board_now}");
+    assert!(sheet_now.contains(&symbol_raw), "the symbol lost KiCad's own text: {sheet_now}");
 }
