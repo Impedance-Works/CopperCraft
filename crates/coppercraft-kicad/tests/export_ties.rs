@@ -69,7 +69,7 @@ fn an_exported_net_tie_is_no_short() {
         let bare = faults(&cli, &files.boards[0]);
         assert!(bare.iter().any(|t| t != "lib_footprint_mismatch"), "{bare:?}");
     } else {
-        eprintln!("skipped the check by KiCad: kicad-cli is not here");
+        coppercraft_skips::skip("an_exported_net_tie_is_no_short", "kicad-cli");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

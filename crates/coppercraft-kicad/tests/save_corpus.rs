@@ -339,9 +339,14 @@ fn edits(cli: &Path, b: &Path, only: &str) -> Option<Tally> {
 /// Every edit on every board of the corpus is in the file KiCad reads afterwards, or is told of.
 #[test]
 fn edits_of_the_corpus_are_written() {
-    let (Some(cli), boards) = (kicad_cli(), corpus()) else { return eprintln!("skipped: kicad-cli is not here") };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("edits_of_the_corpus_are_written", "kicad-cli");
+        return;
+    };
+    let boards = corpus();
     if boards.is_empty() {
-        return eprintln!("skipped: COPPERCRAFT_KICAD_CORPUS is not set");
+        coppercraft_skips::skip("edits_of_the_corpus_are_written", "COPPERCRAFT_KICAD_CORPUS");
+        return;
     }
     let only = std::env::var("COPPERCRAFT_KICAD_EDIT").unwrap_or_default();
     let (next, all) = (AtomicUsize::new(0), Mutex::new(vec![]));

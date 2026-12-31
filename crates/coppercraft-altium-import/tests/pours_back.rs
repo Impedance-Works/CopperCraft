@@ -207,7 +207,12 @@ fn an_arc_moved_with_its_side_is_still_an_arc_and_one_that_was_bent_has_its_new_
 /// Pours with arcs on real boards: one straight corner moved, and everything else as it was.
 #[test]
 fn real_pours_keep_their_arcs() {
-    for f in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("real_pours_keep_their_arcs", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let d = PcbDoc::read(&f).unwrap();
         let was = import(&f).unwrap().project;
         let (mut n, mut kept, mut all, mut worst) = (0, 0, 0, 0.0f64);
