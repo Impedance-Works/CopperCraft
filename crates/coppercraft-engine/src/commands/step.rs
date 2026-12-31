@@ -18,8 +18,11 @@ pub fn all() -> Vec<&'static Command> {
 /// A failed write leaves no file at `path` and nothing beside it. A preview writes no folder and
 /// removes the temporary file. Returns the writer's result and whether a file was there before.
 fn write_beside<T>(path: &std::path::Path, preview: bool, write: impl FnOnce(&mut dyn std::io::Write) -> Result<T, String>) -> Result<(T, bool), Error> {
-    let folder = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    let folder = folder.ancestors().find(|d| !d.as_os_str().is_empty() && d.is_dir()).unwrap_or(std::path::Path::new("."));
+    use std::io::Write as _;
+    // A preview keeps nothing, so it writes in the system's temporary folder and needs no right to the target's.
+    let system = std::env::temp_dir();
+    let parent = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let folder = if preview { system.as_path() } else { parent.ancestors().find(|d| !d.as_os_str().is_empty() && d.is_dir()).unwrap_or(std::path::Path::new(".")) };
     let prefix = format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy());
     // A temporary file is private to its owner unless told otherwise; the system's umask still applies.
     #[cfg(unix)]
@@ -38,10 +41,9 @@ fn write_beside<T>(path: &std::path::Path, preview: bool, write: impl FnOnce(&mu
     if preview {
         return Ok((made, path.is_file()));
     }
-    match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => return Err(Error::Refused(format!("nothing was written: {} is a link to a file elsewhere; put the file itself there, or export to another folder", path.display()))),
-        Ok(m) if !m.is_file() => return Err(Error::Refused(format!("nothing was written: {} is not a file; move it away or export to another folder", path.display()))),
-        _ => {}
+    // A link is replaced by the new file, as the other exports do; the file it points to is left alone.
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() && !m.is_symlink()) {
+        return Err(Error::Refused(format!("nothing was written: {} is not a file; move it away or export to another folder", path.display())));
     }
     if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| Error::Refused(format!("could not make {}: {e}", parent.display())))?;
@@ -105,7 +107,6 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use std::io::Write;
 
     #[test]
     fn a_failed_step_write_leaves_no_partial_file_and_writes_beside_the_target() {
@@ -131,6 +132,17 @@ mod tests {
         let (_, replaces) = super::write_beside(&new_file, true, |out| out.write_all(b"preview").map_err(|e| e.to_string())).unwrap();
         assert!(!replaces && !new_dir.exists(), "a preview wrote a folder");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A folder in the way is refused; a link is replaced and what it points to is left alone.
+        std::fs::create_dir(&new_dir).unwrap();
+        assert!(super::write_beside(&new_dir, false, |out| out.write_all(b"x").map_err(|e| e.to_string())).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.step");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            super::write_beside(&link, false, |out| out.write_all(b"new").map_err(|e| e.to_string())).unwrap();
+            assert!(!link.is_symlink() && std::fs::read(&link).unwrap() == b"new");
+            assert_eq!(std::fs::read(&file).unwrap(), b"whole", "the linked file changed");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
