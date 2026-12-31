@@ -617,9 +617,14 @@ pub(super) fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: 
     let f = |q: Point| c.placement.apply(q);
     for (i, s) in c.symbol.shapes.iter().enumerate() {
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
-        if !matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
-            shape(p, xf, s, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
+        if matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
+            continue;
         }
+        let resolved = match s {
+            sch::Shape::Text(t) => sch::Shape::Text(sch::Text { text: coppercraft_model::params::special(&t.text, &[&c.params]), ..t.clone() }),
+            other => other.clone(),
+        };
+        shape(p, xf, &resolved, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
     }
     if xf.len(look::LINE_W) >= 2.0 {
         for (at, width) in symbol_stroke_joins(&c.symbol) {

@@ -11,7 +11,10 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => {
+                let text = coppercraft_model::params::special(&t.text, &[&c.params]);
+                v.text_in(&t.font, &text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR);
+            }
             _ => shape(v, s, &f),
         }
     }

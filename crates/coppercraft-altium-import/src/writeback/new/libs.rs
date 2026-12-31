@@ -169,25 +169,19 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
-    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out, mut nets) = (vec![], 0, 0, 0, 0, 0);
+    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out) = (vec![], 0, 0, 0, 0);
     let mut head: Vec<(String, Vec<u8>)> = vec![];
     for (i, p) in parts.iter().enumerate() {
         // A stand-in header record at 0 so the component is object 0, as in a SchLib stream.
         w.recs = vec![R(vec![]).done()];
         let units = p.unit_count();
-        // A library's pins have not been seen with a Connect To net, so none is written.
-        let symbol = |u: u32| {
-            let mut s = p.unit(u);
-            s.pins.iter_mut().for_each(|pin| pin.hidden_net = None);
-            s
-        };
         let place = |u: u32| places.get(&(p.id.clone(), u)).copied().unwrap_or_default();
         let comp = Component {
             designator: format!("{}?", if p.prefix.is_empty() { "U" } else { &p.prefix }),
             part: 1,
             part_count: units,
             placement: place(1),
-            symbol: symbol(1),
+            symbol: p.unit(1),
             lib_ref: p.id.clone(),
             description: p.description.clone(),
             params: symbol_params(p),
@@ -198,12 +192,11 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
         };
         w.component(Id::default(), &comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &symbol(u), u, true, &Frame(place(u)), "");
+            w.unit(0, &p.unit(u), u, true, &Frame(place(u)), "");
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
             sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
             power_out += usize::from(pin.electrical == PinType::PowerOutput);
-            nets += usize::from(pin.hidden && pin.hidden_net.is_some_and(|n| n != pin.name));
         }
         let mut recs: Vec<Record> = w.recs.drain(1..).collect();
         // The symbol itself is at the origin of the library, whatever its first unit is moved by.
@@ -239,7 +232,6 @@ pub(super) fn schlib(parts: &[Part], places: &super::fit::Places, file: &str, re
     for (n, what) in [
         (off_grid, "pins off the 10 mil grid were written as text records, which Altium may not read in a library"),
         (sized, "pins lose the text size set for their name or number (a library pin record has no place for it)"),
-        (nets, "hidden pins lose the net they connect to and join the net of their own name instead: set Connect To in Altium"),
         (power_out, "power output pins are written as power pins (Altium has no power output type)"),
     ] {
         if n > 0 {
@@ -412,7 +404,8 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
         cut(doc.pads(), own, |_| true, &mut data, &mut count);
         cut(doc.vias(), own, |_| true, &mut data, &mut count);
         cut(doc.tracks(), own, |_| true, &mut data, &mut count);
-        cut(doc.texts(), own, |t| !label(t), &mut data, &mut count);
+        let special = |t: &coppercraft_altium::pcb::Text| doc.text_string(t).starts_with('.');
+        cut(doc.texts(), own, |t| !label(t) || special(t), &mut data, &mut count);
         cut(doc.fills(), own, |_| true, &mut data, &mut count);
         cut(doc.regions(), own, |_| true, &mut data, &mut count);
         cut(doc.bodies(), own, |_| true, &mut data, &mut count);
@@ -420,7 +413,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
         let wide: Vec<(String, String)> = doc
             .texts()
             .iter()
-            .filter(|t| t.component() == own && !label(t))
+            .filter(|t| t.component() == own && (!label(t) || special(t)))
             .filter_map(|t| t.wide_index().map(|n| (format!("ENCODEDTEXT{n}"), doc.text_string(t).encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))))
             .collect();
         let height = f.bodies.iter().map(|b| b.standoff + b.height).max().unwrap_or(0);

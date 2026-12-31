@@ -10,7 +10,8 @@ use super::ends::{Ends, e5};
 use super::{Conv, Rendered, Report, altium_id, copper::Known, letters, settings, write_board};
 use crate::{Error, pcb::Ctx};
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, nm_to_units};
+use coppercraft_altium::ole::Stream;
+use coppercraft_altium::pcb::{Data, OutlineArc, OutlineVertex, PcbDoc, Primitive, PropRecord, Records, nm_to_units};
 use coppercraft_altium::sch::{PLAIN_POINTS, Record, RecordType as T, point_names};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::expansion::{Expansions, MASK_GROWTH};
@@ -264,7 +265,39 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
         rec.set("SOURCELIBREFERENCE", lib_refs.get(&c.id).map_or("", String::as_str));
     }
     bodies(&nb, models, |_| true, &mut doc, file, report);
+    primitive_parameters(&nb, &mut doc);
     doc.to_bytes().map_err(|e| e.to_string())
+}
+
+/// PrimitiveParameters: the parameters of each part other than those its record and texts hold.
+fn primitive_parameters(b: &Board, doc: &mut PcbDoc) {
+    let base = ["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND, coppercraft_model::pcb::COMPONENT_HEIGHT];
+    let mut items = vec![];
+    let mut lists = 0;
+    for (k, c) in b.components.iter().enumerate() {
+        let Some(uid) = doc.components().get(k).and_then(|r| r.get("UNIQUEID")) else { continue };
+        let ps: Vec<_> = c.params.iter().filter(|p| !p.name.is_empty() && !p.name.starts_with('_') && !base.iter().any(|n| p.name.eq_ignore_ascii_case(n))).collect();
+        if ps.is_empty() {
+            continue;
+        }
+        lists += 1;
+        let id = format!("Component#{k}");
+        let count = ps.len().to_string();
+        items.push(PropRecord::from_pairs(&[("PRIMITIVEID", uid.as_str()), ("ID", id.as_str()), ("VARIANTGUID", ""), ("COUNT", count.as_str())]));
+        for p in ps {
+            items.push(PropRecord::from_pairs(&[("NAME", p.name.as_str()), ("VALUE", p.value.as_str()), ("ISIMPORTED", "TRUE")]));
+        }
+    }
+    if items.is_empty() {
+        return;
+    }
+    let data = Data::Props(Records { items, ..Default::default() }).encode();
+    if !doc.compound.storages.iter().any(|s| s == "/PrimitiveParameters") {
+        doc.compound.storages.push("/PrimitiveParameters".into());
+    }
+    doc.compound.streams.retain(|s| !s.path.starts_with("/PrimitiveParameters/"));
+    doc.compound.streams.push(Stream { path: "/PrimitiveParameters/Data".into(), data });
+    doc.compound.streams.push(Stream { path: "/PrimitiveParameters/Header".into(), data: (lists as u32).to_le_bytes().to_vec() });
 }
 
 /// ComponentBodies6 and its shape based twin for every footprint body of the parts `of`, each distinct STEP model

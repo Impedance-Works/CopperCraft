@@ -16,7 +16,7 @@ In the app, File > Save on a project opened from KiCad files asks once for each 
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save {"path": "design.ccprj"}` (an imported project has no path yet, so give one). From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
-parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its
+parameters from the schematic part with the same designator (the comment, description and footprint parameters a PcbDoc itself holds are kept). The import fills no library: its
 `warnings` names the parts missing, and after `project.save`, `library.import.altium {"files": "design.PrjPcb"}` adds them (in the app: File > Import > Altium Library...).
 When the Altium files change after the import (someone goes on in Altium), `project.altium_changes {}` says so: `state` is `same`, `changed`,
 `missing` (then `project.find_altium` says where they are) or `none`, `theirs` lists what changed in Altium, `here` what changed in this design, and `both` what was changed in both.

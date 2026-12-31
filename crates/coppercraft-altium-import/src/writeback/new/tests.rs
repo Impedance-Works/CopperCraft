@@ -459,7 +459,7 @@ fn an_untouched_project_name_label_is_not_written_back() {
     let imported = Project::new("Board");
     let mut p = imported.clone();
     let sheet = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
-    assert!(matches!(&sheet.items[0].kind, Kind::Text(t) if t.text == "Board.PrjPcb"), "{:?}", sheet.items[0].kind);
+    assert!(matches!(&sheet.items[0].kind, Kind::Text(t) if t.text == "=ProjectName"), "{:?}", sheet.items[0].kind);
     let before = doc.header.records.clone();
     for name in ["Board", "Renamed"] {
         p.name = name.into();

@@ -93,12 +93,8 @@ fn a_part_has_one_designator_and_keeps_its_other_texts() {
     assert_eq!(on("NAMEON"), [true, true, false, true]);
     assert_eq!(on("COMMENTON"), [false, true, false, false]);
 
-    let mut want = texts(&p.boards[0]);
-    // The designator made here comes back as the words it shows.
-    let top = format!("{:?}", Layer::TopOverlay);
-    want.remove(&("R1".into(), top.clone(), ".Designator".into())).unwrap();
-    want.insert(("R1".into(), top, "R1".into()), 1);
-    assert_eq!(texts(&back.boards[0]), want);
+    // A special string such as .Designator stays as it was typed.
+    assert_eq!(texts(&back.boards[0]), texts(&p.boards[0]));
     assert!(back.boards[0].components.iter().zip(&p.boards[0].components).all(|(a, b)| a.params.iter().any(|x| x.name == "Comment") && a.designator == b.designator));
 }
 

@@ -547,28 +547,17 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     }
     attach_to_blankets(&mut sh.items);
     let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
-    // Special strings (=Title) show their parameter's value.
+    // Special strings (=Title) stay as typed, so a new file has them again; a parameter that
+    // names another part parameter, or one of the sheet or project, keeps its value.
     for it in &mut sh.items {
-        match &mut it.kind {
-            Kind::Text(t) | Kind::Shape(Shape::Text(t)) => t.text = special(&t.text, &sh.params, &project.params, file, &pname),
-            // A part's own texts and `=Name` parameters naming none of its own (a title block
-            // drawn as a part) show the sheet's or the project's parameter.
-            Kind::Component(c) => {
-                let sheet: Vec<Param> = c.params.iter().chain(&sh.params).cloned().collect();
-                for s in &mut c.symbol.shapes {
-                    if let Shape::Text(t) = s {
-                        t.text = special(&t.text, &sheet, &project.params, file, &pname);
-                    }
-                }
-                let own: Vec<Param> = c.params.clone();
-                for p in &mut c.params {
-                    let named = p.value.strip_prefix('=').map(str::trim).unwrap_or("");
-                    if !named.is_empty() && coppercraft_model::param(&own, named).is_none() && !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(named)) {
-                        p.value = special(&p.value, &sh.params, &project.params, file, &pname);
-                    }
+        if let Kind::Component(c) = &mut it.kind {
+            let own: Vec<Param> = c.params.clone();
+            for p in &mut c.params {
+                let named = p.value.strip_prefix('=').map(str::trim).unwrap_or("");
+                if !named.is_empty() && coppercraft_model::param(&own, named).is_none() && !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(named)) {
+                    p.value = special(&p.value, &sh.params, &project.params, file, &pname);
                 }
             }
-            _ => {}
         }
     }
     // Harness objects live in /FileHeader in old files and in /Additional in new ones.

@@ -903,7 +903,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
                 if rec.get_bool("NAMEON") == Some(false) {
                     continue;
                 }
-                text = b.components[c].designator.clone();
+                // A special string such as .Designator is kept as it was typed.
+                if !text.starts_with('.') {
+                    text = b.components[c].designator.clone();
+                }
             }
             if is_comment {
                 b.components[c].params.insert(0, Param { name: "Comment".into(), value: text.clone() });
@@ -1014,7 +1017,32 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     if rev >= crate::TUNING_REV {
         crate::tuning::read(d, &mut b, project, file, warnings);
     }
+    read_primitive_parameters(d, &mut b);
     (b, made)
+}
+
+/// The parameters of each footprint that its record and texts do not carry, from
+/// PrimitiveParameters: a list for a part names its unique id, and sometimes its number too.
+fn read_primitive_parameters(d: &PcbDoc, b: &mut Board) {
+    let Some(ap::Data::Props(r)) = d.streams.get("PrimitiveParameters") else { return };
+    let raw = d.components();
+    let mut items = r.items.iter();
+    while let Some(head) = items.next() {
+        let n = head.get_i64("COUNT").unwrap_or(0).max(0) as usize;
+        let id = head.get("PRIMITIVEID");
+        let k = head.get("ID").and_then(|v| v.strip_prefix("Component#")?.trim().parse::<usize>().ok())
+            .filter(|&k| k < b.components.len())
+            .or_else(|| id.as_deref().and_then(|id| raw.iter().position(|c| c.get("UNIQUEID").is_some_and(|u| u == id))))
+            .or_else(|| id.as_deref().and_then(|id| raw.iter().position(|c| c.get("SOURCEUNIQUEID").is_some_and(|s| s.rsplit('\\').next() == Some(id)))));
+        for p in items.by_ref().take(n) {
+            let Some(k) = k else { continue };
+            let (Some(name), Some(value)) = (p.get("NAME"), p.get("VALUE")) else { continue };
+            if name.is_empty() || b.components[k].params.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            b.components[k].params.push(Param { name, value });
+        }
+    }
 }
 
 /// The place in the pour order that polygon record `i` gives itself.

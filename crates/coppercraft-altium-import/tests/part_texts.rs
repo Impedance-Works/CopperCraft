@@ -55,7 +55,7 @@ fn a_part_with_a_hidden_designator_keeps_its_name_and_comment() {
     let doc = board();
     // Bytes 40 and 41 mark a part's comment and designator.
     let texts = |k: u16| -> Vec<(u8, u8, String)> { doc.texts().iter().filter(|t| t.component() == Some(k)).map(|t| (t.prim().sub(0)[40], t.prim().sub(0)[41], doc.text_string(t))).collect() };
-    assert_eq!(texts(0), [(0, 1, "R1".into()), (1, 0, "R1 comment".into())]);
+    assert_eq!(texts(0), [(0, 1, ".Designator".into()), (1, 0, "R1 comment".into())]);
     assert_eq!(texts(1), [(0, 1, "MTG1".into()), (1, 0, "MTG1 comment".into())]);
     let on = |key: &str| doc.components().iter().map(|c| c.get_bool(key)).collect::<Vec<_>>();
     assert_eq!((on("NAMEON"), on("COMMENTON")), (vec![Some(true), Some(false)], vec![Some(false); 2]));
@@ -83,10 +83,10 @@ fn a_part_with_no_designator_is_written_as_altium_does() {
     let (files, _) = render_new(&p).unwrap();
     let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0 == "B.PcbDoc").unwrap().1).unwrap();
     let raw: Vec<(String, usize)> = doc.wide_strings().iter().map(|w| (w.text(), w.raw().len())).collect();
-    assert_eq!(raw, [(String::new(), 8), (" comment".into(), 26), ("R1".into(), 14), ("R1 comment".into(), 30)]);
+    assert_eq!(raw, [(String::new(), 8), (" comment".into(), 26), (".Designator".into(), 32), ("R1 comment".into(), 30)]);
     assert_eq!(doc.wide_strings()[0].raw()[4..], 2u32.to_le_bytes());
     let texts = |k: u16| doc.texts().iter().filter(|t| t.component() == Some(k)).map(|t| doc.text_string(t)).collect::<Vec<_>>();
-    assert_eq!((texts(0), texts(1)), (vec![String::new(), " comment".into()], vec!["R1".into(), "R1 comment".into()]));
+    assert_eq!((texts(0), texts(1)), (vec![String::new(), " comment".into()], vec![".Designator".into(), "R1 comment".into()]));
 }
 
 /// A model that cannot be unpacked leaves its bodies plain, and the import says so.
