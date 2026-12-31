@@ -224,7 +224,7 @@ fn owned_lists(name: &str, mut recs: Vec<Rec>) -> Vec<Rec> {
             r.class = 1;
             r.kind = "Footprint/Parameter".into();
         }
-        i += n + 1;
+        i = (i + 1).saturating_add(n);
     }
     recs
 }
@@ -390,4 +390,20 @@ fn identify(rec: &mut Rec, kind: u8) {
     let owned = owner("polygon", "Polygons6").or_else(|| owner("component", "Components6"));
     rec.name = format!("layer {layer}\u{1}{}", name.unwrap_or_default());
     (rec.at, rec.owner) = (at, owned);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_parameter_count_stops_at_the_last_record() {
+        let mut head = Rec::default();
+        head.put("COUNT", Value::Text(usize::MAX.to_string()));
+        let mut param = Rec::default();
+        param.put("NAME", Value::Text("value".into()));
+        let recs = owned_lists("PrimitiveParameters", vec![head, param]);
+        assert_eq!(recs.len(), 2);
+        assert_eq!((recs[0].kind.as_str(), recs[1].owner, recs[1].class), ("Parameter list of a footprint", Some(("PrimitiveParameters", 0)), 1));
+    }
 }

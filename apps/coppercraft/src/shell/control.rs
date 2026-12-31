@@ -61,7 +61,7 @@ impl Protocol for Coppercraft {
         "crates/coppercraft-mcp/src/attach.rs"
     }
     fn capabilities(&self) -> Value {
-        json!({"version": crate::version(), "methods": ["command.run", "command.script", "project.get"]})
+        json!({"version": crate::version::label(), "methods": ["command.run", "command.script", "project.get"]})
     }
     fn is_read_only(&self, method: &str, _: &Value) -> bool {
         method == "project.get"

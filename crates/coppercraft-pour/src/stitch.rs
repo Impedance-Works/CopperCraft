@@ -124,12 +124,11 @@ mod tests {
             ring(&[(100, 0), (200, 0), (200, 100), (150, 100), (150, 50), (100, 50)]),
             ring(&[(150, 100), (200, 100), (200, 200), (100, 200), (100, 150), (150, 150)]),
             ring(&[(0, 100), (50, 100), (50, 150), (100, 150), (100, 170), (0, 170)]),
-            ring(&[(20, 170), (100, 170), (100, 200), (20, 200)]),
         ];
         // Two that meet in one point only, and one that a nanometre keeps from lining up.
         let corner = [ring(&[(0, 0), (100, 0), (100, 100), (0, 100)]), ring(&[(100, 100), (200, 100), (200, 200), (100, 200)])];
         let off = [ring(&[(0, 0), (100, 0), (100, 61), (0, 60)]), ring(&[(100, 1), (200, 0), (200, 60), (100, 60)])];
-        for (rings, outlines) in [(&four[..4], 2), (&corner[..], 2), (&off[..], 1)] {
+        for (rings, outlines) in [(&four[..], 2), (&corner[..], 2), (&off[..], 1)] {
             let got = stitch(rings, seam).unwrap();
             assert_eq!(got.len(), outlines);
             let rest = geo::combine(&got, rings, OverlayRule::Xor, NonZero);

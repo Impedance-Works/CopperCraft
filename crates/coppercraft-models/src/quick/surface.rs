@@ -366,8 +366,7 @@ impl Surface {
         }
     }
 
-    /// Adds to the sorted `have` the lines across `axis` a mesh needs between its ends.
-    /// `far` is the largest radius the face reaches.
+    /// Adds to the sorted `have` the lines across `axis` a mesh needs between its ends, for the range `across` in the other direction.
     pub fn lines(&self, axis: usize, have: &mut Vec<f64>, across: (f64, f64), tol: f64) {
         let (Some(lo), Some(hi)) = (have.first().copied(), have.last().copied()) else { return };
         let radius = |v: f64| len(self.at([0.0, v]).1);
