@@ -154,6 +154,33 @@ fn a_changed_outline_is_written() {
 }
 
 #[test]
+fn an_unreadable_corner_value_stays_unless_the_outline_changes() {
+    let (_, src) = board("unreadable", 0);
+    let mut d = PcbDoc::read(&src).unwrap();
+    d.board_records_mut().first_mut().unwrap().set("VX1", "not a length");
+    d.to_compound().write(&src).unwrap();
+    let before = PcbDoc::read(&src).unwrap();
+    let imported = import(&src).unwrap();
+    assert!(imported.warnings.iter().any(|w| w.contains("board outline corner 1") && w.contains("not a length") && w.contains("left out")), "{:?}", imported.warnings);
+    // Another edit writes the file, but the outline is not edited: the value stays as it was.
+    let mut p = imported.project;
+    let mut t = (*p.boards[0].items[0]).clone();
+    let Kind::Track { width, .. } = &mut t.kind else { panic!("track expected") };
+    *width += 10_000;
+    p.boards[0].items[0] = t.into();
+    let (now, _) = written(&p, &src);
+    assert_eq!(now.board().unwrap().raw(), before.board().unwrap().raw());
+    // Editing the outline replaces the value it could not read with the edited outline.
+    let mut p = import(&src).unwrap().project;
+    p.boards[0].outline = ring(&[(0, 0), (40, 0), (40, 25), (0, 25)]);
+    let (now, r) = written(&p, &src);
+    assert!(r.warnings.iter().any(|w| w.contains("could not be read") && w.contains("replaced")), "{:?}", r.warnings);
+    let vals = now.board().unwrap().pairs().into_iter().filter(|(k, _)| k.starts_with("VX") || k.starts_with("VY")).collect::<Vec<_>>();
+    assert!(vals.iter().all(|(_, v)| coppercraft_altium::pcb::units::parse_length(v).is_some()), "{vals:?}");
+    assert!(close(&back(&now, &src).boards[0].outline, &p.boards[0].outline));
+}
+
+#[test]
 fn an_untouched_board_stays_byte_for_byte() {
     let (p, src) = board("same", 1);
     let (now, r) = written(&p, &src);
@@ -260,7 +287,12 @@ fn a_cutout_drawn_as_a_region_is_written() {
 /// deleted there, and each time every other record is as it was. Only counts are printed.
 #[test]
 fn corpus_cutouts_come_and_go() {
-    for (n, file) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_cutouts_come_and_go", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, file) in files.into_iter().enumerate() {
         let was = PcbDoc::read(&file).unwrap();
         let mut p = import(&file).unwrap().project;
         let had = p.boards[0].cutouts.clone();
@@ -298,7 +330,12 @@ fn corpus_cutouts_come_and_go() {
 /// record as it was. Only counts are printed.
 #[test]
 fn corpus_outlines_come_back() {
-    for file in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_outlines_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for file in files {
         let was = PcbDoc::read(&file).unwrap();
         let p = import(&file).unwrap().project;
         let b = &p.boards[0];

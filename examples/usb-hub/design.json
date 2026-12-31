@@ -61,7 +61,7 @@
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "CAP-0805", "at": ["11000mil", "9000mil"], "designator": "C16", "rotation": 90, "value": "10u"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "CAP-0805", "at": ["11600mil", "9000mil"], "designator": "C17", "rotation": 90, "value": "10u"}},
   {"command": "sch.place.part", "params": {"sheet": 0, "part": "CAP-0805", "at": ["12200mil", "9000mil"], "designator": "C18", "rotation": 90, "value": "10u"}},
-  {"command": "sch.place.part", "params": {"sheet": 0, "part": "CopperCraft-Logo-M", "at": ["11500mil", "1900mil"], "designator": "LOGO1"}},
+  {"command": "sch.place.part", "params": {"sheet": 0, "part": "CopperCraft-Badge-M", "at": ["11500mil", "1900mil"], "designator": "LOGO1"}},
   {"command": "sch.place.wire", "params": {"sheet": 0, "points": [["2000mil", "9800mil"], ["2000mil", "9700mil"]]}},
   {"command": "sch.place.wire", "params": {"sheet": 0, "points": [["2000mil", "9700mil"], ["1900mil", "9700mil"]]}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["1900mil", "9700mil"], "net": "VBUS", "angle": 90}},

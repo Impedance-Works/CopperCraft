@@ -723,3 +723,41 @@ fn inter_group_fix_all_undo_restores_the_board_at_the_history_cap() {
     s.undo();
     assert_eq!(s.project, before, "one undo restores the board");
 }
+
+#[test]
+fn fix_all_reports_rounds_and_cancelling_restores_the_board() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let mut s = inter_three_pairs();
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    let to: progress::Sink = Arc::new(move |step, done, total| {
+        to.lock().unwrap().push((step.to_string(), done, total));
+        true
+    });
+    let r = progress::watch(to, || s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true})));
+    assert!(r.is_ok(), "{r:?}");
+    let heard = heard.lock().unwrap();
+    assert!(heard.iter().any(|h| h.0.contains("round 1 of")), "{heard:?}");
+    assert!(heard.iter().any(|h| h.0.contains("nets done")), "{heard:?}");
+    drop(heard);
+
+    let mut s = inter_three_pairs();
+    let before = s.project.clone();
+    let edits = s.edits;
+    let stop: progress::Sink = Arc::new(|step, _, _| !step.contains("round 2"));
+    let e = progress::watch(stop, || s.run("pcb.tuning.apply", json!({"board": 0, "mode": "inter", "group": "Bus", "all": true}))).unwrap_err().to_string();
+    assert!(e.contains("cancelled"), "{e}");
+    assert_eq!(s.project, before, "cancelling Fix All restores the board");
+    assert_eq!(s.edits, edits, "cancelling Fix All adds no edit");
+
+    let mut s = session();
+    two_bends(&mut s);
+    let before = s.project.clone();
+    let edits = s.edits;
+    let stop: progress::Sink = Arc::new(|step, _, _| !step.contains("round 2"));
+    let e = progress::watch(stop, || s.run("pcb.tuning.apply", json!({"board": 0, "mode": "intra", "pair": "D", "all": true}))).unwrap_err().to_string();
+    assert!(e.contains("cancelled"), "{e}");
+    assert_eq!(s.project, before, "cancelling intra Fix All restores the board");
+    assert_eq!(s.edits, edits, "cancelling intra Fix All adds no edit");
+}

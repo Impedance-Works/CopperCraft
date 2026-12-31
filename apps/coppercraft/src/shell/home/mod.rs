@@ -99,28 +99,48 @@ pub struct State {
     pub(super) resuming: bool,
 }
 
+/// Recent, when each was opened, and the pins as the files in `dir` hold them now.
+fn read_lists(dir: Option<&Path>) -> (Vec<PathBuf>, HashMap<PathBuf, u64>, Vec<PathBuf>) {
+    let text = |name: &str| dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok()).unwrap_or_default();
+    let pinned = text("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+    let (mut recent, mut opened) = (vec![], HashMap::new());
+    for line in text("recent.txt").lines() {
+        if let Some((secs, path)) = line.split_once('\t')
+            && let Ok(secs) = secs.parse()
+        {
+            opened.insert(PathBuf::from(path), secs);
+            recent.push(PathBuf::from(path));
+        }
+    }
+    (recent, opened, pinned)
+}
+
 impl State {
     pub fn new(show: bool) -> Self {
         Self::at(data_dir(), show)
     }
 
     fn at(dir: Option<PathBuf>, show: bool) -> Self {
-        let lines = |name: &str| dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(name)).ok()).unwrap_or_default();
-        let pinned: Vec<PathBuf> = lines("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
-        let (mut recent, mut opened) = (vec![], HashMap::new());
-        for line in lines("recent.txt").lines() {
-            if let Some((secs, path)) = line.split_once('\t')
-                && let Ok(secs) = secs.parse()
-            {
-                opened.insert(PathBuf::from(path), secs);
-                recent.push(PathBuf::from(path));
-            }
-        }
+        let (recent, opened, pinned) = read_lists(dir.as_deref());
         let used = !recent.is_empty() || has_settings(dir.as_deref());
         let pictures = pictures::Pictures::new(dir.as_deref());
         let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, hero: hero::Hero::new(), examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
-        state.trim();
+        let gone = state.trim();
+        if !gone.is_empty() {
+            state.write();
+            for path in gone {
+                state.pictures.remove(&path);
+            }
+        }
         state
+    }
+
+    /// Read the lists as they are on disk now: another window may have changed them.
+    fn reload(&mut self) {
+        if self.dir.is_some() {
+            let (recent, opened, pinned) = read_lists(self.dir.as_deref());
+            (self.recent, self.opened, self.pinned) = (recent, opened, pinned);
+        }
     }
 
     /// Keep note of the project that is open, for the next start.
@@ -146,10 +166,11 @@ impl State {
 
     /// File > Recent Projects > Clear Recent Projects. Pinned projects stay.
     pub fn clear_recent(&mut self) {
+        self.reload();
         self.recent.retain(|p| self.pinned.contains(p));
         self.opened.retain(|p, _| self.pinned.contains(p));
-        self.pictures.keep(&self.recent);
         self.write();
+        self.pictures.keep(&self.recent);
     }
 
     /// Put a project at the top of Recent, unless nobody is watching: an automated run opens files
@@ -159,44 +180,58 @@ impl State {
             return None;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.reload();
         self.recent.retain(|p| *p != path);
         self.opened.insert(path.clone(), now());
         self.recent.insert(0, path.clone());
-        self.trim();
+        let gone = self.trim();
         self.write();
+        for path in gone {
+            self.pictures.remove(&path);
+        }
         // A save may have put a file where there was none.
         self.real = None;
         Some(path)
     }
 
     /// Drop the oldest projects that are not pinned once there are more than [`RECENT_MAX`].
-    fn trim(&mut self) {
+    fn trim(&mut self) -> Vec<PathBuf> {
+        let mut gone = vec![];
         while self.recent.len() > RECENT_MAX {
             let Some(i) = (1..self.recent.len()).rev().find(|&i| !self.pinned.contains(&self.recent[i])) else { break };
-            let gone = self.recent.remove(i);
-            self.opened.remove(&gone);
-            self.pictures.remove(&gone);
+            let path = self.recent.remove(i);
+            self.opened.remove(&path);
+            gone.push(path);
         }
+        gone
     }
 
     fn toggle_pin(&mut self, path: &Path) {
-        match self.pinned.iter().position(|p| p == path) {
+        self.reload();
+        let gone = match self.pinned.iter().position(|p| p == path) {
             Some(i) => {
                 self.pinned.remove(i);
-                self.trim();
+                self.trim()
             }
-            None => self.pinned.push(path.to_path_buf()),
-        }
+            None => {
+                self.pinned.push(path.to_path_buf());
+                vec![]
+            }
+        };
         self.write();
+        for path in gone {
+            self.pictures.remove(&path);
+        }
     }
 
     /// Take a project off the list.
     fn forget(&mut self, path: &Path) {
+        self.reload();
         self.recent.retain(|p| p != path);
         self.pinned.retain(|p| p != path);
         self.opened.remove(path);
-        self.pictures.remove(path);
         self.write();
+        self.pictures.remove(path);
     }
 
     /// Pictures are still being read or made.
@@ -206,8 +241,8 @@ impl State {
 
     /// Take the projects off the list whose temporary folder was cleaned away, unless pinned.
     fn forget_temporary(&mut self) {
-        let gone = |p: &&PathBuf| self.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p) && !self.pinned.contains(p);
-        for path in self.recent.iter().filter(gone).cloned().collect::<Vec<_>>() {
+        let gone: Vec<PathBuf> = self.recent.iter().filter(|p| self.pictures.card(p).is_some_and(|c| c.missing == Some(pictures::NO_FOLDER)) && temporary(p) && !self.pinned.contains(p)).cloned().collect();
+        for path in gone {
             self.forget(&path);
         }
     }
@@ -988,8 +1023,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         shell.home = State::at(Some(dir.join("data")), true);
-        shell.home.recent = std::iter::once(&gone).chain(&stay).cloned().collect();
-        shell.home.pinned = vec![stay[0].clone()];
+        for p in [&stay[2], &stay[1], &stay[0], &gone] {
+            shell.home.remember(p).unwrap();
+        }
+        shell.home.toggle_pin(&stay[0]);
         for p in &stay {
             show(&ctx, &mut shell, p);
         }
@@ -1060,6 +1097,86 @@ mod tests {
             show(&ctx, &mut shell, &project);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two windows share the lists on disk: each change starts from what is there now, and a
+    /// picture goes only when neither list names its project.
+    #[test]
+    fn two_windows_keep_each_others_lists_and_pictures() {
+        let dir = scratch("windows");
+        let data = dir.join("data");
+        let pictures_dir = data.join("pictures");
+        std::fs::create_dir_all(&pictures_dir).unwrap();
+        let paths: Vec<PathBuf> = (0..3).map(|i| { let p = dir.join(format!("p{i}.ccprj")); std::fs::write(&p, "").unwrap(); p }).collect();
+        let mut a = State::at(Some(data.clone()), true);
+        let mut b = State::at(Some(data.clone()), true);
+        a.remember(&paths[0]).unwrap();
+        b.remember(&paths[1]).unwrap();
+        let mut stale = State::at(Some(data.clone()), true);
+        a.toggle_pin(&paths[0]);
+        b.toggle_pin(&paths[1]);
+        let both = State::at(Some(data.clone()), true);
+        assert_eq!(both.recent(), [paths[1].clone(), paths[0].clone()], "a project from one window is lost");
+        assert_eq!(both.pinned, [paths[0].clone(), paths[1].clone()], "a pin from one window is lost");
+        for p in &paths {
+            std::fs::write(pictures::file(&pictures_dir, p), "x").unwrap();
+        }
+        stale.clear_recent();
+        stale.pictures.settle();
+        assert_eq!(stale.recent(), [paths[1].clone(), paths[0].clone()], "a pin from the other window was cleared");
+        assert_eq!(stale.pinned, [paths[0].clone(), paths[1].clone()]);
+        let kept = |p: &Path| pictures::file(&pictures_dir, p).is_file();
+        assert!(kept(&paths[0]) && kept(&paths[1]), "a picture a list still names was deleted");
+        assert!(!kept(&paths[2]), "a picture neither list names stayed");
+        a.forget(&paths[0]);
+        a.pictures.settle();
+        let after = State::at(Some(data.clone()), true);
+        assert_eq!(after.recent(), [paths[1].clone()]);
+        assert_eq!(after.pinned, [paths[1].clone()], "forgetting in one window lost the other pin");
+        assert!(kept(&paths[1]) && !kept(&paths[0]), "the forgotten project's picture stayed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A save by a command, and the Save of the question asked on quitting, both update the
+    /// picture just as the normal Save does.
+    #[test]
+    fn every_kind_of_save_draws_the_home_picture() {
+        let dir = scratch("saves");
+        let data = dir.join("data");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        let path = dir.join("board/Board.ccprj");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let picture = pictures::file(&data.join("pictures"), &path);
+        // A command that saves, as the recovery question and the Save Over question do.
+        shell.engine_now("project.save", serde_json::json!({"path": &path})).unwrap();
+        shell.home.pictures.settle();
+        assert!(picture.is_file(), "a save by a command left no picture");
+        assert_eq!(shell.home.recent(), [path.clone()]);
+        // Give the answer Save to the unsaved-changes question on quitting.
+        std::fs::remove_file(&picture).unwrap();
+        shell.session.run("sch.sheet.add", serde_json::json!({"name": "More"})).unwrap();
+        shell.guard(super::super::recovery::After::Window);
+        shell.guard_save(&ctx);
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60);
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        shell.home.pictures.settle();
+        assert!(picture.is_file(), "a save from the quit question left no picture");
+        // A copy is another folder: it does not join the list.
+        let copy = dir.join("copy/Copy.ccprj");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        shell.engine_now("project.save_copy", serde_json::json!({"path": &copy})).unwrap();
+        assert_eq!(shell.home.recent(), [path.clone()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -107,6 +107,7 @@ mod stale_order_fields;
 mod stitch;
 mod stitch_area;
 mod symbol_editor;
+mod teardrop_timing;
 mod tune_corners;
 mod tune_inter_pair_gap;
 mod tune_interactive;
