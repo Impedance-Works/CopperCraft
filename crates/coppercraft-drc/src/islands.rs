@@ -163,14 +163,14 @@ mod tests {
 
     #[test]
     fn one_piece_of_a_pour_or_one_joined_to_another_pour_is_not_counted_twice() {
-        // Two pieces of the same pour that touch are one piece.
+        // Two pieces of the same pour that touch and no other copper are one piece, reported once.
         let b = with_items(vec![
-            track(1, Some(NetId(0)), (0.5, 2.0), (3.5, 2.0)),
-            pour(2, "GND", Some(NetId(0)), false, vec![rect(0.0, 0.0, 4.0, 4.0), rect(2.0, 0.0, 6.0, 4.0), rect(10.0, 0.0, 14.0, 4.0)]),
+            track(1, Some(NetId(0)), (20.0, 2.0), (23.0, 2.0)),
+            pour(2, "GND", Some(NetId(0)), false, vec![rect(0.0, 0.0, 4.0, 4.0), rect(2.0, 0.0, 6.0, 4.0)]),
         ]);
         let v = unrouted(&b);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert_eq!(v[0].at, pt(mm(12.0), mm(2.0)));
+        assert_eq!(v[0].at, pt(mm(2.0), mm(2.0)));
         // A piece that touches another pour's fill is copper of its net.
         let b = with_items(vec![
             track(1, Some(NetId(0)), (0.5, 2.0), (3.5, 2.0)),
