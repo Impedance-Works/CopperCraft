@@ -31,14 +31,15 @@ fn here(s: &Session) -> Option<(&AltiumLink, PathBuf)> {
 }
 
 /// After a project was opened: on a computer that has no unpacked copy of its Altium files, make
-/// one, and take in what others exported. What cannot be read is said when it is needed.
-pub fn opened(s: &Session) {
-    let (Some((link, dir)), Some(store)) = (here(s), &s.altium_originals) else { return };
+/// one, and take in what others exported. What cannot be read is said when it is needed, and what
+/// cannot be written now.
+pub fn opened(s: &Session) -> Option<String> {
+    let (Some((link, dir)), Some(store)) = (here(s), &s.altium_originals) else { return None };
     if !link.folder(store).is_dir() && kept::listed(link, &dir) {
         let _ = kept::unpack(link, &dir, store);
     }
     others::follow(link, &dir, store);
-    adopt(link, store, &dir);
+    adopt(link, store, &dir)
 }
 
 /// Before the project is written to `file`: give its folder a copy of each Altium file. What to
@@ -106,12 +107,11 @@ pub fn copy(s: &Session) -> Result<(PathBuf, Option<tempfile::TempDir>), String>
 
 /// [`copy`], and what others exported, for looking at what changed in Altium: a session can get its
 /// store after the project was opened. Without a copy the look says so.
-pub fn ready(s: &Session) {
-    let Some(store) = &s.altium_originals else { return };
+pub fn ready(s: &Session) -> Option<String> {
+    let store = s.altium_originals.as_ref()?;
     let _ = copy(s);
-    if let Some((link, dir)) = here(s) {
-        adopt(link, store, &dir);
-    }
+    let (link, dir) = here(s)?;
+    adopt(link, store, &dir)
 }
 
 /// Whether there is a copy of all the Altium files, by name alone.
