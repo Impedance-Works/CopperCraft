@@ -236,7 +236,7 @@ impl Page {
     }
 
     /// Rewrite every colour on the page: `gray` keeps its lightness, `mono` makes anything but
-    /// near-white black. Pictures are left as they are.
+    /// near-white black.
     pub fn recolour(&mut self, mono: bool) {
         let lines: Vec<String> = self.content.split('\n').map(|line| {
             let mut t: Vec<String> = line.split(' ').map(String::from).collect();
@@ -459,12 +459,6 @@ impl Page {
     /// A clickable rectangle (corners in any order) that jumps to `to`.
     pub fn link(&mut self, a: Xy, b: Xy, to: Dest) {
         self.links.push(Link { rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), to });
-    }
-
-    /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
-    /// shape, at full resolution; false when it does not decode.
-    pub fn png(&mut self, png: &[u8], at: Xy, size: Xy) -> bool {
-        self.png_box(png, at, size, true)
     }
 
     /// A PNG in the box at `at` (bottom-left) of `size`: fitted and centred when `keep_aspect`,
@@ -880,9 +874,9 @@ mod tests {
         pm.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
         let png = pm.encode_png().unwrap();
         let mut p = Page::new(A4_PORTRAIT);
-        assert!(!p.png(b"not a png", (0.0, 0.0), (10.0, 10.0)));
+        assert!(!p.png_box(b"not a png", (0.0, 0.0), (10.0, 10.0), true));
         // 3 x 2 into a 30 x 30 box: 30 wide, 20 high, centred.
-        assert!(p.png(&png, (10.0, 10.0), (30.0, 30.0)));
+        assert!(p.png_box(&png, (10.0, 10.0), (30.0, 30.0), true));
         assert!(p.content.contains("q 30.000 0 0 20.000 10.00 15.00 cm /Im0 Do Q"), "{}", p.content);
         let mut d = Doc::new("Logo");
         d.pages.push(p);

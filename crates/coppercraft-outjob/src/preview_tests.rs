@@ -4,12 +4,6 @@
 use super::*;
 use coppercraft_gerber::read::{self, Kind, Side};
 
-fn led_project() -> coppercraft_model::Project {
-    let mut s = coppercraft_engine::session();
-    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
-    s.project
-}
-
 fn zips(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
@@ -23,10 +17,9 @@ fn zips(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 
 #[test]
 fn the_jlc_zip_reads_back_as_the_board() {
-    let p = led_project();
+    let p = crate::tests::led_project();
     let job = OutJob::parse(include_str!("../../../templates/outjobs/JLCPCB.ccoutjob")).unwrap();
-    let root = std::env::temp_dir().join(format!("coppercraft-outjob-preview-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::tests::scratch("preview");
     run(&job, &p, 0, &root, Some("Fabrication")).unwrap();
     let mut found = vec![];
     zips(&root, &mut found);
