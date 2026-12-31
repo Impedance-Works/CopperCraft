@@ -627,11 +627,12 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut unread_bottoms = vec![];
     let mut written_pours = BTreeSet::new();
+    let (locked, was_locked) = (board.locked_ids(), reference.locked_ids());
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
         let stream = key.0.as_str();
-        let lock_now = board.imported >= crate::pcb::LOCK_REV && matches!(stream, "Tracks6" | "Arcs6" | "Vias6" | "Fills6");
-        let lock_changed = lock_now && board.is_locked(it.id) != reference.is_locked(was.id);
+        let lock_now = board.imported >= crate::pcb::LOCK_REV && matches!(stream, "Tracks6" | "Arcs6" | "Vias6" | "Fills6" | "Polygons6");
+        let lock_changed = lock_now && locked.contains(&it.id) != was_locked.contains(&was.id);
         if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl && !lock_changed {
             continue;
         }
@@ -666,9 +667,16 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         if let (Kind::Pour(a), Kind::Pour(b)) = (&it.kind, &was.kind)
             && stream == "Polygons6"
         {
-            if write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report) {
-                *report.changed.entry(stream.into()).or_default() += 1;
+            if lock_changed && let Some(pr) = doc.polygons_mut().get_mut(key.1 as usize) {
+                pr.set("LOCKED", if locked.contains(&it.id) { "TRUE" } else { "FALSE" });
+            }
+            // A lock alone is not an edit of the pour: its copper stays as it is.
+            let edited = (as_written(&it.kind) != as_written(&was.kind) || it.net != was.net) && write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report);
+            if edited {
                 written_pours.insert(key.1);
+            }
+            if edited || lock_changed {
+                *report.changed.entry(stream.into()).or_default() += 1;
             }
             continue;
         }
@@ -702,7 +710,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         }
         let mut any = false;
         if lock_changed {
-            let want = board.is_locked(it.id);
+            let want = locked.contains(&it.id);
             match stream {
                 "Tracks6" => doc.tracks_mut()[i].set_locked(want),
                 "Arcs6" => doc.arcs_mut()[i].set_locked(want),

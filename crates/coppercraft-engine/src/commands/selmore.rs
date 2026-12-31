@@ -276,7 +276,10 @@ fn hits(s: &Session, a: &A, board: usize, how: How, id: &str) -> Result<Vec<Sel>
             out
         }
         How::Free => b.items.iter().map(|i| Sel::Board { board, id: i.id.0 }).collect(),
-        How::Locked => b.components.iter().filter(|c| c.locked).map(|c| Sel::Board { board, id: c.id.0 }).chain(b.items.iter().filter(|i| b.is_locked(i.id)).map(|i| Sel::Board { board, id: i.id.0 })).collect(),
+        How::Locked => {
+            let locked = b.locked_ids();
+            b.components.iter().filter(|c| c.locked).map(|c| Sel::Board { board, id: c.id.0 }).chain(b.items.iter().filter(|i| locked.contains(&i.id)).map(|i| Sel::Board { board, id: i.id.0 })).collect()
+        }
         How::Physical => {
             if let Some(scope) = a.scope {
                 return scoped_connection(s, a, board, scope, id);

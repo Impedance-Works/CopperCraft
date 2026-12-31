@@ -1005,7 +1005,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             poured: 0,
         };
         warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
-        put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
+        let new = put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
+        if rev >= LOCK_REV && pr.get_bool("LOCKED") == Some(true) {
+            b.locked.push(Locked { id: new });
+        }
         if shelved && let Some(it) = b.items.pop() {
             b.shelved.push(it);
         }

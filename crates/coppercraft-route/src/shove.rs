@@ -157,7 +157,7 @@ impl InteractiveRoute {
         let net = self.board.items[it].net;
         let ends = |p: Point| -> Vec<usize> {
             let all = self.ends.get(&(layer, p)).map_or(&[][..], |v| v.as_slice());
-            all.iter().copied().filter(|&i| (i == it || !self.board.is_locked(self.board.items[i].id)) && self.board.items[i].net == net && matches!(self.board.items[i].kind, pcb::Kind::Track { width: w, .. } if w == width)).collect()
+            all.iter().copied().filter(|&i| (i == it || !self.locked.contains(&self.board.items[i].id)) && self.board.items[i].net == net && matches!(self.board.items[i].kind, pcb::Kind::Track { width: w, .. } if w == width)).collect()
         };
         let lp = self.ix.world.layer_pos(layer);
         let joint = |p: Point| -> bool {
@@ -331,7 +331,7 @@ impl InteractiveRoute {
             _ => 0..=n - 1,
         };
         // The lines that end on the via, in board order, each oriented to finish there. A locked line stays behind.
-        let mut ending: Vec<usize> = self.ends.iter().filter(|((_, p), _)| *p == v.at).flat_map(|(_, items)| items.iter().copied()).filter(|&i| !self.board.is_locked(self.board.items[i].id)).collect();
+        let mut ending: Vec<usize> = self.ends.iter().filter(|((_, p), _)| *p == v.at).flat_map(|(_, items)| items.iter().copied()).filter(|&i| !self.locked.contains(&self.board.items[i].id)).collect();
         ending.sort_unstable();
         ending.dedup();
         let conns: Vec<(Vec<usize>, Vec<Point>)> = ending.into_iter().filter(|&i| self.board.items[i].net == net).map(|i| {

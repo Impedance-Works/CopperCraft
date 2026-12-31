@@ -193,8 +193,8 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
         } else {
             b.items.iter().filter(|i| routing(&i.kind)).map(|i| i.id).collect()
         };
-        let left_locked: Vec<Id> = gone.iter().copied().filter(|id| b.is_locked(*id)).collect();
-        let gone: Vec<Id> = gone.into_iter().filter(|id| !b.is_locked(*id)).collect();
+        let locked = b.locked_ids();
+        let (left_locked, gone): (Vec<Id>, Vec<Id>) = gone.into_iter().partition(|id| locked.contains(id));
         let b = board_mut(s, a.board)?;
         b.items.retain(|i| !gone.contains(&i.id));
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(&Id(*id))));

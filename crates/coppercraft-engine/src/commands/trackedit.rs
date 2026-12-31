@@ -134,7 +134,7 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         Ok(json!({"moved": moved, "from": [at.x, at.y], "to": [to.x, to.y]}))
     });
 
-cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight track that the line from `a` to `b` crosses, on every layer or only `layer`, into two tracks that meet at the crossing. With `gap` the cut leaves that much space between the two halves (Edit > Slice Tracks).", edits: true,
+cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight track that the line from `a` to `b` crosses, on every layer or only `layer`, into two tracks that meet at the crossing. Locked tracks are left whole (`left_locked`). With `gap` the cut leaves that much space between the two halves (Edit > Slice Tracks).", edits: true,
     example: json!({"board": 0, "a": ["5mm", "0mm"], "b": ["5mm", "20mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -146,7 +146,8 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         }
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let only = a.layer.as_ref().map(|l| super::board::layer(b, l)).transpose()?;
-        let cuts: Vec<(Id, Point, Point, Point)> = b
+        let locked = b.locked_ids();
+        let mut cuts: Vec<(Id, Point, Point, Point)> = b
             .items
             .iter()
             .filter_map(|i| match &i.kind {
@@ -157,6 +158,13 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         if cuts.is_empty() {
             return Err(Error::Refused("the line crosses no track: draw it across the tracks to cut".into()));
         }
+        let held = cuts.iter().find(|c| locked.contains(&c.0)).map(|c| c.0);
+        let crossed = cuts.len();
+        cuts.retain(|c| !locked.contains(&c.0));
+        if let (true, Some(id)) = (cuts.is_empty(), held) {
+            return Err(super::locked_item_error(b, id));
+        }
+        let left_locked = crossed - cuts.len();
         let mut made = vec![];
         for (id, at, p, q) in cuts {
             let new = split(s, a.board, id, at)?;
@@ -179,7 +187,7 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
             }
             made.push(json!([id.0, new.0]));
         }
-        Ok(json!({"cut": made.len(), "pairs": made}))
+        Ok(json!({"cut": made.len(), "pairs": made, "left_locked": left_locked}))
     });
 
 #[cfg(test)]

@@ -58,6 +58,8 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut warnings = vec![];
         // Where each item is, so a large selection does not search the board once an item.
         let mut at: std::collections::HashMap<usize, std::collections::HashMap<Id, usize>> = Default::default();
+        let mut held: std::collections::HashMap<usize, std::collections::HashSet<Id>> = Default::default();
+        let mut lock: std::collections::HashMap<usize, Vec<Id>> = Default::default();
         for sel in items {
             if let Sel::Part { board, id, item } = sel {
                 let (c, i) = super::part_item(s, board, id, item)?;
@@ -66,7 +68,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
             let moving = a.start.is_some() || a.end.is_some() || a.centre.is_some() || a.radius.is_some() || a.start_angle.is_some() || a.end_angle.is_some() || a.at.is_some();
-            if moving && a.locked != Some(false) && b.is_locked(Id(id)) {
+            if moving && a.locked != Some(false) && held.entry(board).or_insert_with(|| b.locked_ids()).contains(&Id(id)) {
                 return Err(super::locked_item_error(b, Id(id)));
             }
             let last = b.stack.copper_count().max(2) as u8 - 1;
@@ -211,14 +213,17 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                 item.net = n;
                 hit("net");
             }
-            if let Some(on) = a.locked {
+            if a.locked.is_some() {
                 if !is_lockable {
                     return Err(Error::Refused(format!("item {id} is not a track, arc, via, fill or pour, so it cannot be locked")));
                 }
-                b.set_locked(item_id, on);
+                lock.entry(board).or_default().push(item_id);
                 hit("locked");
             }
             changed += 1;
+        }
+        for (board, ids) in lock {
+            board_mut(s, board)?.set_locked_all(&ids, a.locked == Some(true));
         }
         if let Some((k, what, _)) = given.iter().find(|g| !g.2) {
             return Err(Error::Refused(format!("none of the items takes `{k}` (it is for {what}): select those first")));

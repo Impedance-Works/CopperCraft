@@ -100,7 +100,7 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
 /// What the route `new` replaces, if anything.
 pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let fresh: BTreeSet<Id> = new.iter().copied().collect();
-    let locked: BTreeSet<Id> = b.items.iter().filter(|i| b.is_locked(i.id)).map(|i| i.id).collect();
+    let locked: BTreeSet<Id> = b.locked.iter().map(|l| l.id).collect();
     let routing = |k: &pcb::Kind| matches!(k, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. });
     let net = b.items.iter().find(|i| fresh.contains(&i.id) && routing(&i.kind))?.net?;
     // Nothing older to replace, as when a net is routed for the first time.

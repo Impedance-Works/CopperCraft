@@ -104,6 +104,7 @@ impl Index {
     pub fn new(board: &Board) -> Index {
         let world = World::new(board);
         let ids: HashMap<coppercraft_model::Id, usize> = board.items.iter().enumerate().map(|(i, it)| (it.id, i)).collect();
+        let locked = board.locked_ids();
         let mut obs = vec![];
         for o in &world.objs {
             if world.infos[o.info].kind() == ObjectKind::Polygon {
@@ -115,7 +116,7 @@ impl Index {
                 _ => None,
             };
             let movable = src.and_then(|i| match &board.items[i].kind {
-                _ if board.is_locked(board.items[i].id) => None,
+                _ if locked.contains(&board.items[i].id) => None,
                 pcb::Kind::Track { .. } => Some(Mov::Track),
                 pcb::Kind::Via(_) => Some(Mov::Via),
                 _ => None,

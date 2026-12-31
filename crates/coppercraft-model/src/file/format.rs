@@ -47,10 +47,16 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), in a footprint too, and the fonts of [`for_fonts`].
 ///
-/// `ccpcb 5`: length tuning patterns, and locked tracks, arcs, vias, fills and pours.
+/// `ccpcb 5`: length tuning patterns.
+///
+/// `ccpcb 6`: locked tracks, arcs, vias, fills and pours. 0.2.4 reads `ccpcb 5` and would drop
+/// the locks without saying, so it has to refuse the file.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    if !b.tunings.is_empty() || !b.locked.is_empty() {
+    if !b.live_locks().is_empty() {
         return BOARD_FORMAT;
+    }
+    if !b.tunings.is_empty() {
+        return "ccpcb 5";
     }
     let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
     if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(|i| closed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(closed)) {

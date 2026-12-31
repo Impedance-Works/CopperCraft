@@ -62,7 +62,7 @@ pub const BOARD_EXT: &str = "ccpcb";
 /// all it holds: see [`format`].
 pub const PROJECT_FORMAT: &str = "ccprj 3";
 pub const SHEET_FORMAT: &str = "ccsch 3";
-pub const BOARD_FORMAT: &str = "ccpcb 5";
+pub const BOARD_FORMAT: &str = "ccpcb 6";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -411,9 +411,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for o in own {
         doc.line("own_settings", o)?;
     }
-    let mut locked: Vec<&pcb::Locked> = board.locked.iter().collect();
-    locked.sort_by_key(|l| l.id);
-    for l in locked {
+    for l in &board.live_locks() {
         doc.line("locked", l)?;
     }
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();

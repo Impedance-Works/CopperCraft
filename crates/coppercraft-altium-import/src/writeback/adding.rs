@@ -12,16 +12,17 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     let removed = removed_pads(board);
     let rules = connect::Rules::of(board);
     let mut fresh = Fresh::new(doc, known);
+    let locked = board.locked_ids();
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
-            Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
+            Kind::Pour(p) => pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report)),
             Kind::Region { layer, polygon, kind } if copper::add_region(doc, cv, None, *layer, polygon, *kind, cv.net(it.net)) => {
                 known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
             Kind::Region { .. } => regions += 1,
             _ => {
-                fresh.locked = board.is_locked(it.id);
+                fresh.locked = locked.contains(&it.id);
                 match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
@@ -44,7 +45,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     }
     for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
         if let Kind::Pour(p) = &it.kind {
-            add_pour(doc, cv, p, it.net, None, file, report);
+            pour_locked(doc, locked.contains(&it.id), |doc| add_pour(doc, cv, p, it.net, None, file, report));
         }
     }
     for c in &board.components {
@@ -80,7 +81,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 regions += 1;
                 continue;
             }
-            fresh.locked = board.is_locked(it.id);
+            fresh.locked = locked.contains(&it.id);
             match add_item(doc, cv, it, Some(owner), removed.get(&it.id), file, &mut fresh) {
                 Ok(flagged) => {
                     rules.fill(doc, it, Some(owner));
@@ -288,4 +289,13 @@ fn component_record(fresh: &mut Fresh, c: &coppercraft_model::pcb::Component, fi
         kv.push((k, n.to_string()));
     }
     PropRecord::from_pairs(&kv)
+}
+
+/// Run `add`, and lock the pour record it adds, if `locked` and it added one.
+fn pour_locked(doc: &mut PcbDoc, locked: bool, add: impl FnOnce(&mut PcbDoc)) {
+    let before = doc.polygons().len();
+    add(doc);
+    if locked && let Some(pr) = doc.polygons_mut().get_mut(before) {
+        pr.set("LOCKED", "TRUE");
+    }
 }

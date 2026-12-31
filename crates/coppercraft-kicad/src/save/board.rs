@@ -707,6 +707,8 @@ pub(super) struct Sides<'a> {
     lm: [LayerMap; 2],
     /// KiCad's names of the nets of each.
     names: [Vec<String>; 2],
+    /// The locked objects of each.
+    locked: [std::collections::HashSet<coppercraft_model::Id>; 2],
     /// The writer's own table of net names, empty as [`ten`] puts in KiCad's.
     pub none: HashMap<String, String>,
 }
@@ -719,7 +721,7 @@ pub(super) fn named(was: &Board, now: &Board, names: &[String]) -> Vec<String> {
 
 impl<'a> Sides<'a> {
     fn new(was: &'a Board, now: &'a Board, names: &[String]) -> Sides<'a> {
-        Sides { was, now, lm: [was, now].map(|b| LayerMap { imported: true, ..LayerMap::new(b) }), names: [names.to_vec(), named(was, now, names)], none: HashMap::new() }
+        Sides { was, now, lm: [was, now].map(|b| LayerMap { imported: true, ..LayerMap::new(b) }), names: [names.to_vec(), named(was, now, names)], locked: [was, now].map(Board::locked_ids), none: HashMap::new() }
     }
 
     pub fn board(&self, now: bool) -> &'a Board {
@@ -797,7 +799,7 @@ impl Writer for OnBoard<'_> {
     }
 
     fn locked(&self, now: bool, it: &Item) -> bool {
-        self.s.board(now).is_locked(it.id)
+        self.s.locked[usize::from(now)].contains(&it.id)
     }
 
     fn point(&self, p: Point) -> (f64, f64) {

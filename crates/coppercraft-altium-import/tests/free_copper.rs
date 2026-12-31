@@ -221,3 +221,28 @@ fn tracks_arcs_vias_and_fills_keep_their_lock_in_new_files_and_writeback() {
     assert!(locked(|k| matches!(k, Kind::Arc { .. })) && locked(|k| matches!(k, Kind::Via(_))) && locked(|k| matches!(k, Kind::Fill { .. })));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_pour_keeps_its_lock_both_ways() {
+    let outline = vec![pt(2 * MM, 2 * MM), pt(20 * MM, 2 * MM), pt(20 * MM, 12 * MM), pt(2 * MM, 12 * MM)];
+    let pour = coppercraft_model::pcb::Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    let mut b = board(vec![(None, Kind::Pour(pour))]);
+    let id = b.items[0].id;
+    b.set_locked(id, true);
+    let dir = std::env::temp_dir().join(format!("coppercraft-altium-pour-lock-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    export_new(&project(b), &dir).unwrap();
+    let prj = dir.join("P.PrjPcb");
+    let mut back = coppercraft_altium_import::import(&prj).unwrap().project;
+    let pour_of = |b: &Board| b.items.iter().find(|i| matches!(i.kind, Kind::Pour(_))).map(|i| i.id).unwrap();
+    assert!(back.boards[0].is_locked(pour_of(&back.boards[0])), "not locked in the new file");
+    for (round, on) in [false, true].into_iter().enumerate() {
+        let id = pour_of(&back.boards[0]);
+        back.boards[0].set_locked(id, on);
+        let out = dir.join(format!("out{round}"));
+        coppercraft_altium_import::writeback::export(&back, &dir.join("P.PrjPcb"), &out).unwrap();
+        let again = coppercraft_altium_import::import(&out.join("P.PrjPcb")).unwrap().project;
+        assert_eq!(again.boards[0].is_locked(pour_of(&again.boards[0])), on, "round {round}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -5,7 +5,7 @@ use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
 use coppercraft_rules::query::{names_net, rename_nets};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
 /// `Copper(n - 1)` the bottom, so stacks of any depth need no renumbering.
@@ -1271,21 +1271,41 @@ impl Item {
 }
 
 impl Board {
-    /// Whether board object `id` is locked.
+    /// Whether board object `id` is locked. In a loop over objects, ask [`Board::locked_ids`] once.
     pub fn is_locked(&self, id: Id) -> bool {
         self.locked.iter().any(|l| l.id == id)
     }
 
+    /// The ids of the locked board objects.
+    pub fn locked_ids(&self) -> HashSet<Id> {
+        self.locked.iter().map(|l| l.id).collect()
+    }
+
     /// Lock board object `id`, or unlock it.
     pub fn set_locked(&mut self, id: Id, on: bool) {
+        self.set_locked_all(&[id], on);
+    }
+
+    /// Lock or unlock every object of `ids` in one pass.
+    pub fn set_locked_all(&mut self, ids: &[Id], on: bool) {
+        let ids: HashSet<Id> = ids.iter().copied().collect();
+        self.locked.retain(|l| !ids.contains(&l.id));
         if on {
-            if !self.is_locked(id) {
-                self.locked.push(Locked { id });
-            }
-        } else {
-            self.locked.retain(|l| l.id != id);
+            self.locked.extend(ids.into_iter().map(|id| Locked { id }));
         }
         self.locked.sort_by_key(|l| l.id);
+    }
+
+    /// The locks of objects still on the board, in id order: what a file holds. A lock whose
+    /// object was deleted is left out.
+    pub fn live_locks(&self) -> Vec<Locked> {
+        if self.locked.is_empty() {
+            return vec![];
+        }
+        let here: HashSet<Id> = self.items.iter().chain(&self.shelved).map(|i| i.id).collect();
+        let mut live: Vec<Locked> = self.locked.iter().filter(|l| here.contains(&l.id)).cloned().collect();
+        live.sort_by_key(|l| l.id);
+        live
     }
 
     /// Every net number on the board: free items, shelved pours and footprint primitives.
@@ -1350,7 +1370,7 @@ impl Board {
 
     /// How many vias and pads that are still on the board have pad shapes removed.
     pub fn stripped_count(&self) -> usize {
-        let here: std::collections::HashSet<Id> = self.items.iter().map(|i| i.id).chain(self.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).collect();
+        let here: HashSet<Id> = self.items.iter().map(|i| i.id).chain(self.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).collect();
         self.stripped.iter().filter(|s| !s.layers.is_empty() && here.contains(&s.id)).count()
     }
 

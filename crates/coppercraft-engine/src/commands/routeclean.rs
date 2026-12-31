@@ -478,7 +478,7 @@ fn loops(b: &pcb::Board, world: &World, pads: &Pads, net: pcb::NetId) -> Vec<u64
     let mids = part_way(world, net, &mut g);
     let joins = joins_of(&g, &mids);
     let on = routes::on_routes(&g, &joins, net, &routes::quick);
-    let locked: HashSet<u64> = b.items.iter().filter(|i| b.is_locked(i.id)).map(|i| i.id.0).collect();
+    let locked: HashSet<u64> = b.locked.iter().map(|l| l.id.0).collect();
     let keep = |e: usize| locked.contains(&g.edges[e].0);
     let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|_| false, &keep, &|| Touching::new(b, world, net, &g));
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
@@ -707,7 +707,7 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     let world = World::new(b);
     let pads = Pads::of(&world);
     let ok = |id: u64| only.as_ref().is_none_or(|o| o.contains(&id));
-    let locked: HashSet<u64> = b.items.iter().filter(|i| b.is_locked(i.id)).map(|i| i.id.0).collect();
+    let locked: HashSet<u64> = b.locked.iter().map(|l| l.id.0).collect();
     let own: HashSet<u64> = b.own_settings.iter().map(|o| o.id.0).chain(b.tunings.iter().flat_map(|t| t.members()).map(|m| m.0)).collect();
     let how = Joining { may: &|ids, _, _| ids.into_iter().all(|id| ok(id) && !own.contains(&id) && !locked.contains(&id)), fresh: &|_| false, off: 500.0, empty: &|id| ok(id) && !locked.contains(&id) };
     let (mut merged, mut removed) = (0, vec![]);
@@ -744,6 +744,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         let ids: BTreeSet<u64> = a.items.clone().map(|v| v.into_iter().collect()).unwrap_or_else(|| s.selection.iter().filter_map(|x| match x { Sel::Board { board, id } if *board == a.board => Some(*id), _ => None }).collect());
         let b = board_mut(s, a.board)?;
         let w = World::new(b);
+        let locked = b.locked_ids();
         let mut new: Vec<(u64, Coord)> = vec![];
         let mut seen = 0;
         for i in b.items.iter().filter(|i| ids.contains(&i.id.0)) {
@@ -753,7 +754,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
                 _ => continue,
             };
             seen += 1;
-            if b.is_locked(i.id) {
+            if locked.contains(&i.id) {
                 continue;
             }
             let info = w.info(b, kind, i.net, w.layer_pos(l), None);

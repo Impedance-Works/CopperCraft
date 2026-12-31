@@ -45,7 +45,8 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     let r = s.run("edit.select.physical_connection", json!({"board": a.board, "item": Sel::Board { board: a.board, id: item }, "replace": true}))?;
     let all: BTreeSet<u64> = r["items"].as_array().into_iter().flatten().filter_map(|x| x["id"].as_u64()).collect();
     let b = board_mut(s, a.board)?;
-    let run: BTreeSet<u64> = all.iter().copied().filter(|id| !b.is_locked(coppercraft_model::Id(*id))).collect();
+    let locked = b.locked_ids();
+    let run: BTreeSet<u64> = all.iter().copied().filter(|id| !locked.contains(&coppercraft_model::Id(*id))).collect();
     // The part pads the run touches; it must join exactly two.
     let (ps, at) = (pieces(b, a.board), copper(b));
     let mut pads = BTreeSet::new();

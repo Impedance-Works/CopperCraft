@@ -85,6 +85,7 @@ struct SchDragArgs {
 
 /// A component or board object whose Properties Locked box is ticked stays where it is until it is unticked.
 pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
+    let mut held: std::collections::HashMap<usize, std::collections::HashSet<Id>> = Default::default();
     for &sel in items {
         if let Some(name) = locked_part(s, sel) {
             return Err(locked_error(&name));
@@ -95,7 +96,7 @@ pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
             if c.locked {
                 return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
             }
-        } else if b.is_locked(Id(id)) {
+        } else if held.entry(board).or_insert_with(|| b.locked_ids()).contains(&Id(id)) {
             return Err(super::locked_item_error(b, Id(id)));
         }
     }
@@ -311,12 +312,11 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
         let items = super::bare::with_openings(s, targets(s, a.t)?);
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
         refuse_locked(s, &items)?;
-        let mut locked_before: Vec<(usize, Id, pcb::Kind, String)> = vec![];
+        let mut locked_before: Vec<(usize, Id, pcb::Kind)> = vec![];
         for &board in &boards {
             if let Some(b) = s.project.boards.get(board) {
-                for i in b.items.iter().filter(|i| b.is_locked(i.id)) {
-                    locked_before.push((board, i.id, i.kind.clone(), super::locked_item_error(b, i.id).to_string()));
-                }
+                let locked = b.locked_ids();
+                locked_before.extend(b.items.iter().filter(|i| locked.contains(&i.id)).map(|i| (board, i.id, i.kind.clone())));
             }
         }
         let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect() } else { vec![] };
@@ -327,11 +327,13 @@ cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy ke
             _ => Check::All,
         };
         let mut out = drag_board(s, &items, d, a.pair, check)?;
-        for (board, id, kind, msg) in &locked_before {
-            let now = s.project.boards.get(*board).and_then(|b| b.items.iter().find(|i| i.id == *id)).map(|i| &i.kind);
-            if now != Some(kind) {
-                return Err(Error::Refused(msg.clone()));
-            }
+        let mut now: std::collections::HashMap<(usize, Id), &pcb::Kind> = Default::default();
+        for &board in &boards {
+            now.extend(s.project.boards.get(board).into_iter().flat_map(|b| &b.items).map(|i| ((board, i.id), &i.kind)));
+        }
+        if let Some(&(board, id, _)) = locked_before.iter().find(|(board, id, kind)| now.get(&(*board, *id)) != Some(&kind)) {
+            let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+            return Err(super::locked_item_error(b, id));
         }
         let mut pushed = 0;
         for (b, was) in &before {
