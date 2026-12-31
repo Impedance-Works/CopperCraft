@@ -256,7 +256,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),
             p("dx", Kind::Length, true, "How far to drag along X."),
             p("dy", Kind::Length, true, "How far to drag along Y."),
-            p("mode", Kind::Choice(&["walkaround", "shove", "stop", "ignore"]), false, "How to get past other copper; default walkaround."),
+            p("mode", Kind::Choice(&["walkaround", "shove", "hug_push", "stop", "ignore"]), false, "How to get past other copper; default walkaround."),
             p("pair", Kind::Yes, false, "Take the other half of a differential pair along; default true."),
         ] }),
         "pcb.select_connected" => Some(const { &[
