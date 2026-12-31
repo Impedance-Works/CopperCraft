@@ -122,7 +122,7 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
         // A comparison gives the pours and tracks of an older import what was not read, and it the
         // tuning patterns.
-        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV => None,
+        pcb::ISLANDS_REV | pcb::OWN_REV | TUNING_REV | pcb::LOCK_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }

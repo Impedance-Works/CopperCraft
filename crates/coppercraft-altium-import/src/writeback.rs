@@ -629,10 +629,12 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut written_pours = BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
-        if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl {
+        let stream = key.0.as_str();
+        let lock_now = board.imported >= crate::pcb::LOCK_REV && matches!(stream, "Tracks6" | "Arcs6" | "Vias6" | "Fills6");
+        let lock_changed = lock_now && board.is_locked(it.id) != reference.is_locked(was.id);
+        if as_written(&it.kind) == as_written(&was.kind) && it.net == was.net && pl == wpl && !lock_changed {
             continue;
         }
-        let stream = key.0.as_str();
         // A footprint region or keepout that only rode along with its component was moved by `carry`.
         if matches!(was.kind, Kind::Region { .. }) && it.kind == was.kind && it.net == was.net {
             continue;
@@ -699,6 +701,17 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             continue;
         }
         let mut any = false;
+        if lock_changed {
+            let want = board.is_locked(it.id);
+            match stream {
+                "Tracks6" => doc.tracks_mut()[i].set_locked(want),
+                "Arcs6" => doc.arcs_mut()[i].set_locked(want),
+                "Vias6" => doc.vias_mut()[i].set_locked(want),
+                "Fills6" => doc.fills_mut()[i].set_locked(want),
+                _ => {}
+            }
+            any = true;
+        }
         if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind)
             && a.name != b.name
         {

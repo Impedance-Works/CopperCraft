@@ -21,7 +21,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
             }
             Kind::Region { .. } => regions += 1,
             _ => {
-                match add_item(doc, cv, it, None, removed.get(&it.id), file, &mut fresh) {
+                match add_item(doc, cv, it, None, removed.get(&it.id), board.is_locked(it.id), file, &mut fresh) {
                     Err(e) => report.warnings.push(format!("{file}: a new {} was not written: {e}", kind_name(&it.kind))),
                     Ok(flagged) => {
                         rules.fill(doc, it, None);
@@ -79,7 +79,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                 regions += 1;
                 continue;
             }
-            match add_item(doc, cv, it, Some(owner), removed.get(&it.id), file, &mut fresh) {
+            match add_item(doc, cv, it, Some(owner), removed.get(&it.id), board.is_locked(it.id), file, &mut fresh) {
                 Ok(flagged) => {
                     rules.fill(doc, it, Some(owner));
                     unflagged.extend((!flagged).then_some(it.id));
@@ -126,7 +126,7 @@ pub(super) fn kind_name(k: &Kind) -> &'static str {
 /// Append one primitive. Free tracks, arcs and vias copy a free record of the file when it has
 /// one (so flags we do not model keep the file's habits); everything else is built from scratch.
 /// On the keepout layer everything is a keepout; `fresh` knows those on a copper layer.
-fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: Option<&BTreeSet<Layer>>, file: &str, fresh: &mut Fresh) -> Result<bool, String> {
+fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, removed: Option<&BTreeSet<Layer>>, locked: bool, file: &str, fresh: &mut Fresh) -> Result<bool, String> {
     use ap::build;
     let keepout = fresh.known.keepouts.contains(&it.id);
     let kinds = fresh.known.kinds(it.id);
@@ -214,6 +214,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             let t = &mut doc.vias_mut()[n];
             build::simple_via(t);
             t.set_removed_entry(!mid_ids(cv, &removed).is_empty());
+            t.set_locked(locked);
             flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
         Kind::Pad(p) => {
@@ -225,9 +226,21 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             }
             flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
-        Kind::Track { layer, .. } => keepout::set(&mut doc.tracks_mut()[n], keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds),
-        Kind::Arc { layer, .. } => keepout::set(&mut doc.arcs_mut()[n], keepout || *layer == Layer::KeepOut, keepout::ARC, kinds),
-        Kind::Fill { layer, .. } => keepout::set(&mut doc.fills_mut()[n], keepout || *layer == Layer::KeepOut, keepout::FILL, kinds),
+        Kind::Track { layer, .. } => {
+            let t = &mut doc.tracks_mut()[n];
+            keepout::set(t, keepout || *layer == Layer::KeepOut, keepout::TRACK, kinds);
+            t.set_locked(locked);
+        }
+        Kind::Arc { layer, .. } => {
+            let t = &mut doc.arcs_mut()[n];
+            keepout::set(t, keepout || *layer == Layer::KeepOut, keepout::ARC, kinds);
+            t.set_locked(locked);
+        }
+        Kind::Fill { layer, .. } => {
+            let t = &mut doc.fills_mut()[n];
+            keepout::set(t, keepout || *layer == Layer::KeepOut, keepout::FILL, kinds);
+            t.set_locked(locked);
+        }
         _ => {}
     }
     fresh.give_unique_id(doc, stream, n, file);

@@ -439,8 +439,10 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`].
-pub(crate) const BOARD_REV: u32 = crate::TUNING_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`LOCK_REV`].
+pub(crate) const BOARD_REV: u32 = LOCK_REV;
+/// The [`BOARD_REV`] from which the lock of a track, an arc, a via and a fill is read.
+pub const LOCK_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
 /// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
@@ -800,14 +802,20 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             None => (a, bb),
         };
         let layer = side(comp, cx.of(t));
-        put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
+        let new = put(&mut b, project, comp, "Tracks6", i, net(t.net()), kept(Kind::Track { layer, a, b: bb, width: nm(t.width()) }, t.is_keepout()));
+        if rev >= LOCK_REV && t.is_locked() {
+            b.locked.push(Locked { id: new });
+        }
     }
     for (i, t) in d.arcs().iter().enumerate() {
         let comp = owner(t.component(), n);
         let arc = Arc::from_angles(p(t.cx(), t.cy()), nm(t.radius()), t.start_angle(), t.end_angle());
         let arc = comp.map_or(arc, |c| frames[c].arc(arc));
         let layer = side(comp, cx.of(t));
-        put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
+        let new = put(&mut b, project, comp, "Arcs6", i, net(t.net()), kept(Kind::Arc { layer, arc, width: nm(t.width()) }, t.is_keepout()));
+        if rev >= LOCK_REV && t.is_locked() {
+            b.locked.push(Locked { id: new });
+        }
     }
     for (i, v) in d.vias().iter().enumerate() {
         let comp = owner(v.component(), n);
@@ -816,6 +824,9 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()), mask: if rev >= MASK_REV { crate::mask::of_via(v) } else { Default::default() } };
         let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
+        if rev >= LOCK_REV && v.is_locked() {
+            b.locked.push(Locked { id: new });
+        }
         let layers = cx.removed(v.unused_layer_ids());
         if !layers.is_empty() {
             b.stripped.push(Stripped { id: new, pad: None, layers });
@@ -878,7 +889,10 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             angle = norm(if fr.pl.mirror { -d } else { d });
         }
         let layer = side(comp, cx.of(f));
-        put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
+        let new = put(&mut b, project, comp, "Fills6", i, net(f.net()), kept(Kind::Fill { layer, a, b: bb, angle }, f.is_keepout()));
+        if rev >= LOCK_REV && f.is_locked() {
+            b.locked.push(Locked { id: new });
+        }
     }
     // Texts: designator and comment strings are flagged at bytes 41 and 40 of the main block.
     for (i, t) in d.texts().iter().enumerate() {

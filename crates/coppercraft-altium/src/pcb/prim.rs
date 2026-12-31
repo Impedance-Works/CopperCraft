@@ -189,6 +189,10 @@ pub trait Primitive: Sized {
         self.flags() & 0x04 == 0
     }
 
+    fn set_locked(&mut self, v: bool) {
+        self.set_flags(if v { self.flags() & !0x04 } else { self.flags() | 0x04 });
+    }
+
     /// The number of the union a track or arc is in: the `UNIONINDEX` of its SmartUnions record.
     /// Records from old versions of Altium are too short to have one.
     fn union(&self) -> Option<u32> {
