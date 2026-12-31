@@ -104,7 +104,7 @@ pub(super) fn by_boundary(r: &Rule) -> bool {
 }
 
 /// Whether `r` is still the disabled rule the import `added` for a kind the Altium design has none of.
-fn filler(r: &Rule, added: &[Rule]) -> bool {
+pub(super) fn filler(r: &Rule, added: &[Rule]) -> bool {
     let same = |a: &Rule| {
         let of = |r: &Rule| r.props().iter().filter(|p| !["UNIQUEID", "PRIORITY", "DRCCHECK"].contains(&p.0.as_str())).cloned().collect::<BTreeSet<_>>();
         of(a) == of(r)
