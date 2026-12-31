@@ -865,6 +865,14 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
             }
         }
     }
+    if !plane && p.remove_islands && s.remove_islands && p.net.or(item.net).is_some() {
+        for other in &board.items {
+            if other.id != item.id && let Kind::Pour(q) = &other.kind
+                && q.net.or(other.net) == p.net.or(item.net) && layers.pos(q.layer) == Some(layer) {
+                q.outline.hash(&mut h);
+            }
+        }
+    }
     let near = Near::new(&p.outline, &s, gaps.reach(), &book.connect);
     let stray = Stray::of(&p.outline, fill).filter(|_| !plane);
     let later = |i: usize| book.rank(i).is_some_and(|r| Some(r) >= book.rank(idx));
@@ -957,6 +965,15 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
                 if let Connect::Relief { .. } = connect {
                     reliefs.push((c, connect));
                 }
+            }
+        }
+    }
+    if islands {
+        // Another pour of the same net joins this one whatever their order: its outline is copper
+        // enough to keep an island that reaches into it, also when it has not been filled yet.
+        for other in &board.items {
+            if other.id != item.id && let Kind::Pour(q) = &other.kind && q.net.or(other.net) == net && layers.pos(q.layer) == Some(layer) {
+                own.extend(geo::union(&geo::polygon(std::slice::from_ref(&q.outline))).into_iter().flatten());
             }
         }
     }

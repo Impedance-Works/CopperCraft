@@ -51,8 +51,10 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
             rec.set("NAME", &crate::pcb::polygon_codes(&name));
             any = true;
         }
-        if now.remove_islands != was.remove_islands {
-            set_bool(rec, "REMOVEDEAD", now.remove_islands);
+        let dead = now.remove_islands && (now.net.or(net).is_some() || now.settings.remove_dead);
+        let was_dead = was.remove_islands && (was.net.or(was_net).is_some() || was.settings.remove_dead);
+        if dead != was_dead || (now.net.or(net).is_none() && !dead && was.remove_islands) {
+            set_bool(rec, "REMOVEDEAD", dead);
             any = true;
         }
         if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
