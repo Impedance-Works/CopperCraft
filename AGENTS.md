@@ -23,6 +23,7 @@ cargo clippy --workspace --all-targets
 - Units are integer nanometres, Y up, angles in degrees counter-clockwise. Never store floats for positions.
 - The desktop app takes headless screenshots for checking UI work: `COPPERCRAFT_SHOT=out.png [COPPERCRAFT_DOC=1] [COPPERCRAFT_KEYS="P,W"] [COPPERCRAFT_CLICKS="x,y;r"] ./target/debug/coppercraft <project or script>`. Look at the picture before saying a UI change works. A `COPPERCRAFT_CLICKS` step the runner cannot read stops the run before any step, prints the fix and exits with status 2. Automated runs (any of those variables, or `COPPERCRAFT_NO_PROMPT=1`) skip autosave, crash recovery and the unsaved-changes prompt.
 - Commit messages describe the change, without AI attribution lines.
+- Something slow is found and fixed by the steps in [docs/performance.md](docs/performance.md), with `scripts/bench/perf.py`.
 - Look for an existing function before writing one, and share code instead of copying it.
 - Private design files never go into the repo. `COPPERCRAFT_CORPUS` points the tests at a folder of your own designs, and tests print only counts and pass/fail, never their contents.
 

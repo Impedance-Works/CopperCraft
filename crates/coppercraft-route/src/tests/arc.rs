@@ -1,0 +1,131 @@
+//! Walking around arcs.
+
+use super::*;
+use coppercraft_geom::Arc;
+
+fn arc(b: &mut Board, centre: Point, radius: f64, start: f64, sweep: f64) {
+    let id = Id(next_id(b));
+    let arc = Arc { centre, radius: mm(radius), start, sweep };
+    b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Arc { layer: Layer::Copper(0), arc, width: mm(0.25) } }.into());
+}
+
+/// No rule is broken but the ones the test's own loose arcs break.
+fn assert_clear(b: &Board) {
+    let v: Vec<_> = coppercraft_drc::check(b).into_iter().map(|v| v.message).filter(|m| !m.starts_with("NetAntennae") && !m.starts_with("UnRoutedNet")).collect();
+    assert!(v.is_empty(), "DRC: {v:#?}");
+}
+
+/// Route from pad to pad past what `b` holds, and check the result against the rules.
+fn goes_round(b: &Board, mode: Mode, what: &str) {
+    let mut r = route(b, mode);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached, "{what} {mode:?}: stopped at {:?}", prop.end);
+    let (b, c) = commit(b, r);
+    assert_45(&c);
+    assert_clear(&b);
+}
+
+#[test]
+fn goes_round_a_full_circle_of_any_size() {
+    for radius in [0.5, 1.0, 1.5, 2.0, 3.0, 6.0, 9.0] {
+        for mode in [Mode::Walkaround, Mode::Shove] {
+            let mut b = board();
+            arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+            goes_round(&b, mode, &format!("radius {radius}"));
+        }
+    }
+}
+
+/// Arcs that are not whole circles, starting between the octagon's own directions.
+#[test]
+fn goes_round_part_circles() {
+    for (start, sweep) in [(90.0, 180.0), (270.0, 180.0), (10.0, 300.0), (133.0, 97.0), (200.0, -260.0)] {
+        for radius in [1.5, 4.0] {
+            for mode in [Mode::Walkaround, Mode::Shove] {
+                let mut b = board();
+                arc(&mut b, p(15.0, 10.0), radius, start, sweep);
+                goes_round(&b, mode, &format!("radius {radius} from {start} by {sweep}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn goes_round_two_arcs_and_into_a_c_shape() {
+    for mode in [Mode::Walkaround, Mode::Shove] {
+        let mut b = board();
+        arc(&mut b, p(11.0, 10.0), 2.0, 0.0, 360.0);
+        arc(&mut b, p(19.0, 10.0), 3.0, 0.0, 360.0);
+        goes_round(&b, mode, "two circles");
+        // The target is inside a C open on the far side.
+        let mut b = board();
+        arc(&mut b, p(25.0, 10.0), 2.5, 45.0, 270.0);
+        goes_round(&b, mode, "into a C");
+    }
+}
+
+#[test]
+fn goes_round_in_every_corner_style() {
+    for corner in [Corner::D90, Corner::Any, Corner::Arc45, Corner::Arc90] {
+        let mut b = board();
+        arc(&mut b, p(15.0, 10.0), 4.0, 0.0, 360.0);
+        let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner, ..Default::default() }).expect("start");
+        assert!(r.move_to(p(25.0, 10.0)).reached, "{corner:?}");
+        assert_clear(&commit(&b, r).0);
+    }
+}
+
+/// The only way past is between the circle and a pad close to it, off the 45 degree directions.
+#[test]
+fn goes_through_a_narrow_gap_beside_an_arc() {
+    for mode in [Mode::Walkaround, Mode::Shove] {
+        let mut b = board();
+        arc(&mut b, p(15.0, 10.0), 5.0, 0.0, 360.0);
+        let at = Point::polar(p(15.0, 10.0), mm(6.3), 112.5);
+        pad(&mut b, 1, at, 1.0);
+        // Closed above the pad and below the circle.
+        track(&mut b, 1, &[at, pt(at.x, mm(19.5))]);
+        track(&mut b, 1, &[p(15.0, 5.0), p(15.0, 0.5)]);
+        goes_round(&b, mode, "narrow gap");
+    }
+}
+
+#[test]
+fn refuses_where_there_is_no_way_round() {
+    for mode in [Mode::Walkaround, Mode::Shove] {
+        let mut b = board();
+        arc(&mut b, p(25.0, 10.0), 2.5, 0.0, 360.0);
+        let mut r = route(&b, mode);
+        let prop = r.move_to(p(25.0, 10.0));
+        assert!(!prop.reached && !prop.blocked.is_empty(), "{mode:?}: {prop:?}");
+        assert_clear(&commit(&b, r).0);
+    }
+}
+
+/// A line drawn on the KeepOut layer as an arc is walked round like copper.
+#[test]
+fn goes_round_an_arc_that_keeps_copper_out() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let arc = Arc { centre: p(15.0, 10.0), radius: mm(4.0), start: 0.0, sweep: 360.0 };
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Arc { layer: Layer::KeepOut, arc, width: mm(0.25) } }.into());
+    goes_round(&b, Mode::Walkaround, "keepout arc");
+}
+
+/// Both walls of a channel are arcs: each arc's corners must not all fall inside the other.
+#[test]
+fn follows_a_curved_channel() {
+    for (radius, width) in [(2.0, 0.8), (3.0, 0.9), (5.0, 1.5)] {
+        let mut b = board();
+        b.items.clear();
+        let (inner, outer) = (radius - width / 2.0 - 0.125, radius + width / 2.0 + 0.125);
+        arc(&mut b, p(15.0, 10.0), inner, -4.0, 188.0);
+        arc(&mut b, p(15.0, 10.0), outer, -4.0, 188.0);
+        // Closed below, so the only way is round.
+        track(&mut b, 1, &[p(15.0 - outer, 9.3), p(15.0 - inner, 9.3)]);
+        track(&mut b, 1, &[p(15.0 + inner, 9.3), p(15.0 + outer, 9.3)]);
+        let mut r = InteractiveRoute::start(&b, Start::Point(p(15.0 - radius, 10.0)), None, Options { net: Some(NetId(0)), ..Default::default() }).expect("start");
+        assert!(r.move_to(p(15.0 + radius, 10.0)).reached, "radius {radius} width {width}");
+        assert_clear(&commit(&b, r).0);
+    }
+}

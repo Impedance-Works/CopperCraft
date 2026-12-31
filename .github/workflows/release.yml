@@ -11,11 +11,6 @@ permissions:
   contents: read
 
 env:
-  RUSTUP_TOOLCHAIN: 1.96.0
-  CARGO_INCREMENTAL: '0'
-  CARGO_TERM_COLOR: always
-  # A runner has 14 to 16 GB, and one crate (solidcore-kernel) takes 10 of it to optimise.
-  CARGO_BUILD_JOBS: '2'
   # Where installed copies download from.
   DOWNLOADS_ADDRESS: https://downloads.coppercraft.app
 
@@ -59,163 +54,25 @@ jobs:
             echo "::error::The tag v$version is already on another commit, $tagged. Raise the version in Cargo.toml, or delete that tag, then run this again."
             exit 1
           fi
-          # Installed copies take a build only when its number is higher than theirs. Releases made before
-          # this repository are numbered below 100000.
-          build="$(date -u +%Y.%m.%d).$((100000 + GITHUB_RUN_NUMBER))"
+          # Installed copies take a build only when its number is higher than theirs, a beta's too.
+          build=$(python3 scripts/ci/build_number.py)
           printf '%s\n' "version=$version" "build=$build" "time=$(date -u +%H%M)" "channel=$channel" "new=$new" >>"$GITHUB_OUTPUT"
 
-  linux:
-    name: Package linux-amd64
+  # Shared with beta.yml.
+  packages:
+    name: Package
     needs: version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      COPPERCRAFT_VERSION: ${{ needs.version.outputs.version }}
-      COPPERCRAFT_BUILD: ${{ needs.version.outputs.build }}
-      COPPERCRAFT_BUILD_TIME: ${{ needs.version.outputs.time }}
-      COPPERCRAFT_CHANNEL: ${{ needs.version.outputs.channel }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Make room, and set up Rust
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          scripts/ci/gate-tools.sh native
-
-      - run: scripts/ci/package-linux.sh
-
-      - name: The same program as an AppImage, for systems without apt
-        run: |
-          sudo apt-get install -y --no-install-recommends squashfs-tools
-          scripts/ci/package-appimage.sh "dist/CopperCraft-$COPPERCRAFT_VERSION-linux-amd64.deb" "dist/CopperCraft-$COPPERCRAFT_VERSION-linux-x86_64.AppImage"
-
-      - name: Keep the picture of the window
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux-window
-          path: linux-window.png
-          if-no-files-found: warn
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-linux
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
-
-  windows:
-    name: Package windows-x64
-    needs: version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      COPPERCRAFT_VERSION: ${{ needs.version.outputs.version }}
-      COPPERCRAFT_BUILD: ${{ needs.version.outputs.build }}
-      COPPERCRAFT_BUILD_TIME: ${{ needs.version.outputs.time }}
-      COPPERCRAFT_CHANNEL: ${{ needs.version.outputs.channel }}
-      COPPERCRAFT_UPDATE_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Make room, and set up Rust
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          scripts/ci/gate-tools.sh native
-
-      - run: scripts/ci/package-windows.sh
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-windows
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
-
-  # Each processor type is compiled in a job of its own, both at the same time. Both are built on an
-  # Intel Mac, which has twice the memory of the free Apple Silicon one.
-  macos-compile:
-    name: Compile for ${{ matrix.name }}
-    needs: version
-    runs-on: macos-15-intel
-    timeout-minutes: 180
-    strategy:
-      matrix:
-        include:
-          - name: Apple Silicon
-            file: arm64
-            compile: ONLY_OTHER=mac/arm64 bash scripts/bundle-macos.sh
-          - name: Intel
-            file: x86_64
-            compile: cargo build --locked --release -p coppercraft && mkdir mac && cp target/release/coppercraft mac/x86_64
-    env:
-      COPPERCRAFT_VERSION: ${{ needs.version.outputs.version }}
-      COPPERCRAFT_BUILD: ${{ needs.version.outputs.build }}
-      COPPERCRAFT_BUILD_TIME: ${{ needs.version.outputs.time }}
-      COPPERCRAFT_CHANNEL: ${{ needs.version.outputs.channel }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-
-      - run: ${{ matrix.compile }}
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mac-binary-${{ matrix.file }}
-          path: mac/
-          if-no-files-found: error
-
-  macos:
-    name: Package macOS
-    needs: [version, macos-compile]
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    env:
-      COPPERCRAFT_VERSION: ${{ needs.version.outputs.version }}
-      COPPERCRAFT_BUILD: ${{ needs.version.outputs.build }}
-      COPPERCRAFT_BUILD_TIME: ${{ needs.version.outputs.time }}
-      COPPERCRAFT_CHANNEL: ${{ needs.version.outputs.channel }}
-      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
-      OWN_BINARY: mac/x86_64
-      OTHER_BINARY: mac/arm64
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: mac-binary-*
-          path: mac
-          merge-multiple: true
-
-      - run: scripts/ci/package-macos.sh
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-macos
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      build: ${{ needs.version.outputs.build }}
+      time: ${{ needs.version.outputs.time }}
+      channel: ${{ needs.version.outputs.channel }}
 
   # The only job that sees a key. It compiles nothing.
   sign:
     name: Sign
-    needs: [version, linux, windows, macos]
+    needs: [version, packages]
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -243,6 +100,13 @@ jobs:
             exit 1
           fi
           bash scripts/ci/sign_feed.sh dist
+
+      # Linux copies update with apt, which has a list and a key of its own.
+      - name: Sign the apt list
+        env:
+          DOWNLOADS_APT_SIGNING_KEY: ${{ secrets.DOWNLOADS_APT_SIGNING_KEY }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: python3 scripts/ci/apt_repository.py dist "$TAG" main
 
       - name: Check the addresses, add the other files
         env:
