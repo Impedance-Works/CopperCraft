@@ -1172,12 +1172,11 @@ mod tests {
         }
         shell.home.pictures.settle();
         assert!(picture.is_file(), "a save from the quit question left no picture");
-        // A copy made by a command draws its own picture too.
+        // A copy is another folder: it does not join the list.
         let copy = dir.join("copy/Copy.ccprj");
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         shell.engine_now("project.save_copy", serde_json::json!({"path": &copy})).unwrap();
-        shell.home.pictures.settle();
-        assert!(pictures::file(&data.join("pictures"), &copy).is_file(), "a copied project left no picture");
+        assert_eq!(shell.home.recent(), [path.clone()]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

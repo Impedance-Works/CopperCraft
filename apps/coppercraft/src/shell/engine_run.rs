@@ -171,7 +171,8 @@ impl Shell {
             Ok(v) => {
                 if save {
                     self.save_succeeded();
-                    if let Some(path) = v["path"].as_str() {
+                    // A copy is not the project that is open, so it stays off the Home list.
+                    if id != "project.save_copy" && let Some(path) = v["path"].as_str() {
                         self.home_keep(std::path::Path::new(path));
                     }
                 } else if id == "project.save_kicad" && let Some(path) = self.session.path.clone() {
