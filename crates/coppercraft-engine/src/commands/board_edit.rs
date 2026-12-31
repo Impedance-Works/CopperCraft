@@ -220,7 +220,7 @@ impl Shape {
     }
 }
 
-cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer (the hole must not be negative and must be smaller than the pad); without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
+cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` above zero it goes through every layer (`hole` 0 or left out is a surface pad; the hole must be smaller than the pad); without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
     example: json!({"board": 0, "at": ["20mm", "10mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -233,16 +233,17 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         if let Some(h) = a.hole
             && h.0 < 0
         {
-            return Err(Error::Refused(format!("the hole ({:.3} mm) cannot be negative: give a hole of 0 or more, or leave `hole` out for a surface pad", h.0 as f64 / 1e6)));
+            return Err(Error::Refused(format!("the hole ({:.3} mm) cannot be negative (must be above zero): give a hole of 0 or more, or leave `hole` out for a surface pad", h.0 as f64 / 1e6)));
         }
-        if let Some(h) = a.hole
+        let hole = a.hole.filter(|h| h.0 > 0);
+        if let Some(h) = hole
             && h.0 >= size.x.min(size.y)
         {
             return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the pad ({:.3} mm): make `size` bigger or `hole` smaller", h.0 as f64 / 1e6, size.x.min(size.y) as f64 / 1e6)));
         }
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
-        let l = match (&a.hole, &a.layer) {
+        let l = match (&hole, &a.layer) {
             (Some(_), Some(l)) => { layer(b, l)?; pcb::Layer::MultiLayer }
             (Some(_), None) => pcb::Layer::MultiLayer,
             (None, Some(l)) => layer(b, l)?,
@@ -254,7 +255,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let net = net_id(b, a.net);
         let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
-        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
+        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) }.into());
         Ok(json!({"id": id.0}))
     });
@@ -551,5 +552,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.run("pcb.diff_pair.delete", json!({"board": 0, "name": "clk"})).unwrap();
         assert_eq!(s.project.boards[0].pairs.len(), 1);
+    }
+
+    #[test]
+    fn a_zero_hole_is_surface_mount_and_a_negative_hole_is_refused() {
+        let mut s = board();
+        let pad = |s: &Session, id: u64| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            pcb::Kind::Pad(p) => p.clone(),
+            _ => panic!("not a pad"),
+        };
+        let id = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": 0, "layer": "top"})).unwrap()["id"].as_u64().unwrap();
+        let p = pad(&s, id);
+        assert_eq!(p.layer, pcb::Layer::Copper(0));
+        assert!(p.hole.is_none());
+        let before = s.project.boards[0].items.len();
+        let e = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": "-0.25mm", "layer": "top"})).unwrap_err().to_string();
+        assert!(e.contains("hole") && e.contains("above zero"), "{e}");
+        assert_eq!(s.project.boards[0].items.len(), before);
+        let id = s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1mm", "1mm"], "hole": "0.5mm", "layer": "top"})).unwrap()["id"].as_u64().unwrap();
+        let p = pad(&s, id);
+        assert_eq!(p.layer, pcb::Layer::MultiLayer);
+        assert_eq!(p.hole.as_ref().map(|h| h.diameter), Some(500_000));
     }
 }

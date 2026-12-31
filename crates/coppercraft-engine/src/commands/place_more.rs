@@ -18,6 +18,11 @@ pub fn all() -> Vec<&'static Command> {
     ]
 }
 
+/// The first default room name not yet used by a rule on the board.
+fn default_room_name(b: &pcb::Board) -> String {
+    (1u32..).map(|n| format!("Room{n}")).find(|n| b.rules.iter().all(|r| r.name() != n.as_str())).unwrap_or_default()
+}
+
 fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
     s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
@@ -289,7 +294,7 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
         let name = match a.name {
             Some(n) if n.trim().is_empty() => return Err(Error::Refused("a room needs a name, such as \"Power\" (or leave `name` out for Room1)".into())),
             Some(n) => n.trim().to_string(),
-            None => format!("Room{}", rooms::rooms(b).len() + 1),
+            None => default_room_name(b),
         };
         // The designators as the board spells them, so the scope reads like the board.
         let mut parts = vec![];
@@ -674,6 +679,15 @@ mod tests {
         assert!(s.run("pcb.place.room", json!({"name": "Power", "a": [0, 0], "b": ["1mm", "1mm"]})).is_err());
         s.undo();
         assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 1);
+    }
+
+    #[test]
+    fn a_default_room_name_skips_names_already_taken() {
+        let mut s = board();
+        assert_eq!(s.run("pcb.place.room", json!({"name": "Room2", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room2");
+        assert_eq!(s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room1");
+        assert_eq!(s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap()["name"], "Room3");
+        assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 3);
     }
 
     /// Four tracks making a 10 x 5 mm rectangle on `layer` (0 = top copper, or a silk layer).

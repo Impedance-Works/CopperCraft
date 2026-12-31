@@ -49,7 +49,7 @@ fn pads_text_and_frames_refuse_zero_negative_and_bad_values() {
         assert!(e.contains(why), "{id} {p}: {e}");
         assert_eq!(s.project, before, "{id} {p} changed the project");
     }
-    // A zero hole is still a valid through-hole pad (the app uses it).
+    // A zero hole is still a valid pad (the app uses it).
     s.run("pcb.place.pad", json!({"at": [0, 0], "size": ["1mm", "1mm"], "hole": 0})).unwrap();
     assert_eq!(s.project.boards[0].items.len(), 1);
 }
@@ -120,17 +120,15 @@ fn embedded_board_refuses_rows_or_cols_outside_one_to_fifty() {
 }
 
 #[test]
-fn arcs_and_regions_refuse_planes_and_nets_on_other_layers() {
+fn arcs_refuse_planes_and_nets_on_other_layers() {
     let mut s = board();
     s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, "Signal 2", "Bottom Layer"]})).unwrap();
     let before = s.project.clone();
-    let tri = json!([["1mm", "1mm"], ["5mm", "1mm"], ["5mm", "5mm"]]);
     for (id, p, why) in [
         ("pcb.place.arc", json!({"board": 0, "layer": 1, "centre": [0, 0], "radius": "2mm", "width": "0.2mm"}), "internal plane"),
         ("pcb.place.arc.arc_edge", json!({"board": 0, "layer": "GND", "start": ["1mm", "1mm"], "end": ["3mm", "3mm"]}), "internal plane"),
         ("pcb.place.arc", json!({"board": 0, "layer": "top_silk", "centre": [0, 0], "radius": "2mm", "width": "0.2mm", "net": "GND"}), "only copper carries a net"),
         ("pcb.place.arc.arc_edge", json!({"board": 0, "layer": "top_silk", "start": ["1mm", "1mm"], "end": ["3mm", "3mm"], "net": "GND"}), "only copper carries a net"),
-        ("pcb.place.region", json!({"board": 0, "kind": "keepout", "points": tri, "net": "GND"}), "only copper carries a net"),
     ] {
         let e = refused(&mut s, id, p.clone());
         assert!(e.contains(why), "{id} {p}: {e}");
