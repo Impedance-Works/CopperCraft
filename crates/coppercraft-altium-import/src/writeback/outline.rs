@@ -75,9 +75,14 @@ fn shape(edges: &[Edge], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     if now.len() == was.len() && now.iter().zip(&was).all(|(a, b)| same(a, b)) {
         return;
     }
+    let unreadable = doc.board_records().first().map(PropRecord::outline_unreadable).unwrap_or_default();
     let Some(rec) = doc.board_records_mut().first_mut() else { return };
     put(rec, &now, &was);
     *report.changed.entry("Board6".into()).or_default() += 1;
+    if !unreadable.is_empty() {
+        let list = unreadable.iter().map(|(i, key, text)| format!("corner {i} ({key}{i} = {text})")).collect::<Vec<_>>().join(", ");
+        report.warnings.push(format!("{file}: the board outline was changed here, so the value that could not be read in the original ({list}) could not be kept and was replaced by the edited outline"));
+    }
     // Older files have no such region, and asking for them to edit would add an empty stream.
     for r in if regions > 0 { doc.board_regions_mut().as_mut_slice() } else { &mut [] } {
         let old = r.outline(false);
@@ -93,9 +98,12 @@ fn shape(edges: &[Edge], doc: &mut PcbDoc, file: &str, report: &mut Report) {
 /// Set the vertices of a Board6 or Polygons6 record. One that was there keeps its text to the letter.
 pub(super) fn put(rec: &mut PropRecord, now: &[OutlineVertex], was: &[OutlineVertex]) {
     let old: Vec<[Option<String>; 8]> = (0..was.len()).map(|k| VERTEX_KEYS.map(|key| rec.get(&format!("{key}{k}")))).collect();
+    // A vertex whose coordinate could not be read is not matched to a new one: its text would
+    // move a value that is not a length to another corner.
+    let bad: Vec<bool> = old.iter().map(|texts| (0..2).any(|i| texts[i].as_deref().is_none_or(|s| ap::units::parse_length(s).is_none()))).collect();
     let angle = |v: f64| fmt_float(v, old.first().and_then(|o| o[5].as_deref()).unwrap_or_default());
     for (k, v) in now.iter().enumerate() {
-        let from = std::iter::once(k).chain(0..was.len()).find(|&j| was.get(j).is_some_and(|w| same(v, w)));
+        let from = std::iter::once(k).chain(0..was.len()).find(|&j| !bad.get(j).copied().unwrap_or(false) && was.get(j).is_some_and(|w| same(v, w)));
         let texts = from.map_or_else(
             || {
                 let a = v.arc.clone().unwrap_or(ap::OutlineArc { cx: 0, cy: 0, radius: 0, start_angle: 0.0, end_angle: 0.0 });
