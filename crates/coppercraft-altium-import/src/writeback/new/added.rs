@@ -121,6 +121,8 @@ pub(in crate::writeback) struct Added<'a> {
     /// Unique ids of parts in the project file. It can have one of a part that is gone, which a
     /// new part must not get: what a variant said of that one would be said of it.
     pub said: BTreeSet<String>,
+    /// The unique ids of the sheet files and of what has been written to them.
+    used: BTreeSet<String>,
 }
 
 impl<'a> Added<'a> {
@@ -134,7 +136,26 @@ impl<'a> Added<'a> {
         let boards = project.boards.iter().enumerate().filter(|(k, b)| is_new(*k, &b.file, board_of(project, &b.file))).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
         // A sheet symbol with a shared name opens the one that is there.
         let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).filter(|(was, _)| !there.contains(was)).collect();
-        Added { project, sheets, boards, renamed, flow: None, links: Links::default(), turned: false, said: BTreeSet::new() }
+        let mut links = Links::default();
+        links.ids.extend(project.sheets.iter().flat_map(|s| links::native_ids(s)));
+        Added { project, sheets, boards, renamed, flow: None, links, turned: false, said: BTreeSet::new(), used: BTreeSet::new() }
+    }
+
+    /// The unique ids no new object may be given: those of the parts of the project, and of
+    /// every object of a sheet file.
+    pub fn ids(&self) -> &BTreeSet<String> {
+        &self.links.ids
+    }
+
+    /// An object of a file has `id`, so a new part that wants it gets another one.
+    pub fn has(&self, id: &str) -> bool {
+        self.used.contains(id)
+    }
+
+    /// Objects of a sheet file have `ids`.
+    pub fn uses(&mut self, ids: BTreeSet<String>) {
+        self.links.ids.extend(ids.iter().cloned());
+        self.used.extend(ids);
     }
 
     /// Write no new files: only one document is exported.
@@ -226,14 +247,14 @@ impl<'a> Added<'a> {
         self.boards.iter().map(|(&k, file)| Ok((file.clone(), board(self.project, &self.project.boards[k], file, &self.links, report)?))).collect()
     }
 
-    /// Append `items` of `sheet` to `doc`, the file it came from, whose unique ids are `ids`. A part
-    /// keeps its own when it is one of `own`.
-    pub fn append(&mut self, sheet: &Sheet, items: &[usize], own: &BTreeSet<usize>, doc: &mut SchDoc, ids: &mut BTreeSet<String>, report: &mut Report) -> Result<usize, String> {
+    /// Append `items` of `sheet` to `doc`, the file it came from, where no new object may have
+    /// one of the unique ids `ids`. A part keeps its own when it is one of `own`.
+    pub fn append(&mut self, sheet: &Sheet, items: &[usize], own: &BTreeSet<usize>, doc: &mut SchDoc, ids: &BTreeSet<String>, report: &mut Report) -> Result<usize, String> {
         let si = self.project.sheets.iter().position(|s| s.id == sheet.id).unwrap_or(usize::MAX);
         self.prepare();
         let of = self.flow.as_ref().map(|f| carried(f, si)).unwrap_or_default();
         self.links.carried = of.iter().filter_map(|((n, k), t)| Some(((items.iter().position(|i| i == n)?, *k), t.clone()))).collect();
-        self.links.ids = std::mem::take(ids);
+        self.links.ids.extend(ids.iter().cloned());
         let one = |&i: &usize| {
             let mut it = sheet.items[i].clone();
             if let Kind::Component(c) = &it.kind && !c.unique_id.is_empty() && !own.contains(&i) && let Kind::Component(c) = &mut it.kind {
@@ -243,7 +264,6 @@ impl<'a> Added<'a> {
         };
         let alone = Sheet { items: items.iter().map(one).collect(), params: vec![], ..sheet.clone() };
         let bytes = sheet_doc(&alone, &self.project.images, &sheet.file, &self.renamed, &mut self.links, report).map_err(|e| e.to_string())?;
-        *ids = std::mem::take(&mut self.links.ids);
         let new = Compound::from_bytes(&bytes).and_then(SchDoc::from_compound).map_err(|e| e.to_string())?;
         let base = doc.objects().len() - 1;
         for r in &new.objects()[1..] {

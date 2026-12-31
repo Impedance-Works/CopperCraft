@@ -837,7 +837,7 @@ fn is_pin_id(r: &Record) -> bool {
 }
 
 /// Every unique id in the file, those of pins too.
-fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
+pub(super) fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
     doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).flat_map(|r| [r.get_str("UNIQUEID"), r.get_str("TEXT").filter(|_| is_pin_id(r))]).flatten().collect()
 }
 
@@ -1152,10 +1152,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut stuck: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
-    // A part on a board whose part on the sheets is gone still has that one's id: a new part must
-    // not get it, or Altium would take the two for one.
-    ids.extend(project.boards.iter().flat_map(|b| &b.components).flat_map(|c| c.unique_id.split('\\')).filter(|i| !i.is_empty()).map(str::to_string));
-    ids.extend(whole.said.iter().cloned());
+    ids.extend(whole.ids().iter().cloned());
     let new_system = reference.system_font != sheet.system_font;
     let mut pics = Pictures::default();
     let ends = Ends::new(sheet);
@@ -1177,6 +1174,18 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let mut again: BTreeMap<usize, (String, usize)> = sheet.items.iter().enumerate().filter_map(|(n, it)| Some((n, is_replaced(it)?))).collect();
     // Where none can be drawn, the old part stays whole: it is not to get the new one's value.
     let stays = if owned_elsewhere { std::mem::take(&mut again) } else { BTreeMap::new() };
+    // A part drawn anew keeps the id it has here, unless an object of a file has it.
+    for (_, it) in sheet.items.iter().enumerate().filter(|(n, i)| i.origin.is_none() || again.contains_key(n)) {
+        if let Kind::Component(c) = &it.kind
+            && !whole.has(&super::altium_id(&c.unique_id))
+        {
+            ids.remove(&super::altium_id(&c.unique_id));
+        }
+    }
+    // A part on a board whose part on the sheets is gone still has that one's id: a new part must
+    // not get it, or Altium would take the two for one.
+    ids.extend(project.boards.iter().flat_map(|b| &b.components).flat_map(|c| c.unique_id.split('\\')).filter(|i| !i.is_empty()).map(str::to_string));
+    ids.extend(whole.said.iter().cloned());
     let own = part_edits::own_ids(doc, sheet, &again, &mut ids);
     let settings = super::settings::write(doc, &reference, sheet, &mut ids, &mut kept);
     report.warnings.extend(settings.warnings);
@@ -1286,11 +1295,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             stuck.entry(what).or_default().push(named(it));
         }
     }
+    // With the new ones, for the sheets written after this one.
+    whole.uses(unique_ids(doc));
     if !alone.is_empty() {
         let snapshot = doc.header.records.clone();
-        match whole.append(sheet, &alone, &own, doc, &mut ids, report) {
+        match whole.append(sheet, &alone, &own, doc, &ids, report) {
             Ok(n) => {
                 added += n;
+                whole.uses(unique_ids(doc));
                 report.warnings.extend(bar_warning(file, alone.iter().map(|&n| &*sheet.items[n])));
                 report.warnings.extend(alone.iter().filter_map(|&n| if let Kind::Component(c) = &sheet.items[n].kind { left_out(file, c, &[unwritten(None, c), own_colours(c)].concat()) } else { None }));
             }

@@ -135,6 +135,7 @@ DimKind::Linear
 DimKind::Ordinate
 DimKind::Radial
 DimUnit rename_all=snake_case
+DimUnit::Cm
 DimUnit::In
 DimUnit::Mil
 DimUnit::Mm

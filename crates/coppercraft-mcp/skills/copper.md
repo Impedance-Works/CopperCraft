@@ -47,7 +47,7 @@ stays clean; a via goes only inside the net's pour, so pour the net first.
 
 **Dimensions for the fab drawing (optional).** `pcb.place.dimension {"board": 0, "a": [0, 0], "b": ["25mm", 0], "offset": "-3mm"}`
 measures a to b and draws it on Mechanical 1 (`layer` for another non-copper layer): extension lines, arrows and the value.
-`direction` is horizontal, vertical or aligned (default: by how a and b line up), `unit` mm, mil or in, `precision`
+`direction` is horizontal, vertical or aligned (default: by how a and b line up), `unit` mm, cm, mil or in, `precision`
 decimals, `format` plain, unit or brackets, plus `prefix`, `suffix` and `text`. Each one is a single dimension object
 (returned `id`) that keeps its points and redraws its value when they move: `pcb.dimension.set {"board": 0, "id": 7,
 "point": [1, ["30mm", 0]]}` moves one point (or `points`, `offset`, `angle`, `unit`, `precision`, `format`, `layer`...) and

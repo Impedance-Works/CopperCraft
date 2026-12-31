@@ -13,7 +13,7 @@ use crate::altium_heads::heads;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
 use coppercraft_pour::{adopt, inner_first, pour_ids};
-use coppercraft_altium_import::{ISLANDS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{DIMENSION_REV, ISLANDS_REV, TUNING_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_connect::erc_options::is_stock;
 use coppercraft_model::altium_link::base_name;
@@ -541,6 +541,15 @@ fn give_tunings(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for the dimensions, none of which were read.
+fn give_dimensions(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        let Some(from) = base.boards.iter().find(|x| x.id == b.id) else { continue };
+        let have: HashSet<Id> = b.items.iter().map(|i| i.id).collect();
+        b.items.extend(from.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Dimension(_)) && !have.contains(&i.id)).cloned());
+    }
+}
+
 /// A board imported before inner pours were put first ([`inner_first`]) has the pour order of the
 /// file, as has one where somebody chose that again. That is no change made here or in Altium, so
 /// the imports made now get the order of ours.
@@ -646,7 +655,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ours = ours.clone();
     let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
-    let (islands, tuned) = (older(ISLANDS_REV), older(TUNING_REV));
+    let (islands, tuned, undimensioned) = (older(ISLANDS_REV), older(TUNING_REV), older(DIMENSION_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -704,6 +713,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_islands(&mut ours, &base, &islands);
     give_own(&mut ours, &base, &tuned);
     give_tunings(&mut ours, &base, &tuned);
+    give_dimensions(&mut ours, &base, &undimensioned);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = asks.into_iter().map(|(here, there)| Ask {
