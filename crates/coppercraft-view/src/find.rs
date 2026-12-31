@@ -54,19 +54,19 @@ pub(super) fn blanket_flag(b: &sch::Blanket, value: Option<&str>) -> Option<Blan
     Some(BlanketFlag { triangle: l.triangle, lines, circle, label, diff_pair })
 }
 
-fn direct_diff_pair_value(item: &sch::Item) -> Option<String> {
-    look::direct_impedance(item)
+/// The impedance value of a differential pair mark: its own `Impedance`, else the one in `values`.
+pub(super) fn diff_pair_value(item: &sch::Item, values: &std::collections::HashMap<u64, String>) -> Option<String> {
+    look::direct_impedance(item).or_else(|| values.get(&item.id.0).cloned())
 }
 
 /// The box a selected sheet item covers, with the impedance `value` of a differential pair mark
 /// from the sheet cache or its own parameter.
 pub fn sheet_item_box_cached(item: &sch::Item, values: &std::collections::HashMap<u64, String>) -> coppercraft_model::geom::Rect {
-    let value = values.get(&item.id.0).cloned().or_else(|| direct_diff_pair_value(item));
-    sheet_item_box_with_value(item, value.as_deref())
+    sheet_item_box_with_value(item, diff_pair_value(item, values).as_deref())
 }
 
 /// [`sheet_item_box`] with a differential pair mark's impedance value, when known.
-pub fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppercraft_model::geom::Rect {
+fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppercraft_model::geom::Rect {
     let at = |q: Point, d: Coord| coppercraft_model::geom::Rect::new(q, q).inflate(d);
     match &item.kind {
         sch::Kind::Component(c) => component_box(c),
@@ -93,8 +93,7 @@ pub fn sheet_item_box_with_value(item: &sch::Item, value: Option<&str>) -> coppe
 
 /// The box a selected sheet item is outlined with.
 pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
-    let value = direct_diff_pair_value(item);
-    sheet_item_box_with_value(item, value.as_deref())
+    sheet_item_box_with_value(item, look::direct_impedance(item).as_deref())
 }
 
 /// The outline `line` of each of `sels`, objects of board `index` or ones inside a part of it:
@@ -268,7 +267,7 @@ pub fn pick_sheet_where_cached(sheet: &sch::Sheet, q: Point, tol: Coord, allow: 
 }
 
 /// [`pick_sheet_where`] with differential pair mark values by item id.
-pub fn pick_sheet_where_with(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool, values: &std::collections::HashMap<u64, String>) -> Option<u64> {
+fn pick_sheet_where_with(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool, values: &std::collections::HashMap<u64, String>) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,

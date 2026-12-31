@@ -34,7 +34,7 @@ pub use board_draw::{board, board_cached};
 pub mod budget;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
-pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_cached, pick_sheet_entry, pick_sheet_where, pick_sheet_where_cached, pick_sheet_where_with, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, sheet_item_box_cached, sheet_item_box_with_value, text_ring};
+pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_cached, pick_sheet_entry, pick_sheet_where, pick_sheet_where_cached, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, sheet_item_box_cached, text_ring};
 
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
@@ -400,8 +400,10 @@ pub struct SheetCache {
     /// indexes, and the text it changes.
     built: std::collections::HashMap<usize, coppercraft_model::Shared<sch::Item>>,
     changed: Vec<coppercraft_model::geom::Rect>,
-    /// Impedance values of the sheet's differential pair marks, by item id; looked up once per change.
+    /// Impedance values of the sheet's differential pair marks, by item id, and the sheet and edit
+    /// count they were looked up for.
     diff_pairs: std::collections::HashMap<u64, String>,
+    diff_pairs_of: Option<(coppercraft_model::Id, u64)>,
 }
 
 /// Bounds for primitives whose entire drawing stays close to their model geometry.
@@ -413,87 +415,29 @@ fn sheet_cull_box(item: &sch::Item) -> Option<coppercraft_model::geom::Rect> {
     }
 }
 
-fn diff_pair_key(project: &coppercraft_model::Project, sheet: usize) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for b in &project.boards {
-        b.id.0.hash(&mut h);
-        for n in &b.nets {
-            n.name.hash(&mut h);
-        }
-        for c in &b.classes {
-            c.name.hash(&mut h);
-            c.nets.hash(&mut h);
-        }
-        for p in &b.pairs {
-            p.name.hash(&mut h);
-            p.positive.hash(&mut h);
-            p.negative.hash(&mut h);
-        }
-        for c in &b.pair_classes {
-            c.name.hash(&mut h);
-            c.pairs.hash(&mut h);
-        }
-        for p in &b.impedance {
-            p.name.hash(&mut h);
-            p.differential.hash(&mut h);
-            p.target.to_bits().hash(&mut h);
-        }
-        for r in &b.rules {
-            r.name().hash(&mut h);
-            r.enabled().hash(&mut h);
-            for (k, v) in r.props() {
-                k.hash(&mut h);
-                v.hash(&mut h);
-            }
-        }
-    }
-    if let Some(sh) = project.sheets.get(sheet) {
-        for i in &sh.items {
-            match &i.kind {
-                sch::Kind::ParameterSet(p) if p.is_diff_pair() => {
-                    p.name.hash(&mut h);
-                    p.at.x.hash(&mut h);
-                    p.at.y.hash(&mut h);
-                    p.angle.to_bits().hash(&mut h);
-                    for q in &p.params {
-                        q.name.hash(&mut h);
-                        q.value.hash(&mut h);
-                    }
-                }
-                sch::Kind::Blanket(b) if b.is_diff_pair() => {
-                    b.name.hash(&mut h);
-                    for q in &b.points {
-                        q.x.hash(&mut h);
-                        q.y.hash(&mut h);
-                    }
-                    for q in &b.params {
-                        q.name.hash(&mut h);
-                        q.value.hash(&mut h);
-                    }
-                    if let Some((at, angle)) = b.tag {
-                        at.x.hash(&mut h);
-                        at.y.hash(&mut h);
-                        angle.to_bits().hash(&mut h);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    h.finish()
-}
-
 impl SheetCache {
     /// The impedance values of the sheet's differential pair marks, by item id.
     pub fn diff_pair_values(&self) -> &std::collections::HashMap<u64, String> {
         &self.diff_pairs
     }
 
+    /// Look up the differential pair marks' values once `nets`, the netlist of edit `edits`, is
+    /// known. Until then (while dragging, or before the background check is done) the sheet keeps
+    /// the values it had, so no frame waits for a netlist.
+    pub fn update_diff_pairs(&mut self, edits: u64, project: &coppercraft_model::Project, index: usize, nets: Option<&coppercraft_connect::Netlist>) {
+        let id = project.sheets[index].id;
+        if self.diff_pairs_of.is_some_and(|(sheet, _)| sheet != id) {
+            (self.diff_pairs, self.diff_pairs_of) = Default::default();
+        }
+        if let Some(nets) = nets && self.diff_pairs_of != Some((id, edits)) {
+            self.diff_pairs = coppercraft_connect::directives::diff_pair_values(project, nets, index);
+            self.diff_pairs_of = Some((id, edits));
+        }
+    }
+
     /// Rebuild for `sheet` unless `key` (anything that changes when the sheet does, such as the
-    /// session's edit count), the net colour settings, the board's rules and the sheet's
-    /// differential pair marks are the ones it was built for; says whether it rebuilt. With
-    /// `built` it draws the sheet as the active variant builds it.
+    /// session's edit count) and the net colour settings are the ones it was built for; says
+    /// whether it rebuilt. With `built` it draws the sheet as the active variant builds it.
     pub fn update(
         &mut self, key: u64, project: &coppercraft_model::Project, index: usize,
         compiled: Option<&coppercraft_connect::Netlist>, built: Option<&coppercraft_connect::built::Built>,
@@ -503,7 +447,7 @@ impl SheetCache {
         let (auto, over_on) = (SHOW_NET_COLORS.load(std::sync::atomic::Ordering::Relaxed), NET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed));
         let over = if over_on { NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Default::default() };
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (key, auto, over_on, &over, built.is_some(), diff_pair_key(project, index)).hash(&mut h);
+        (key, auto, over_on, &over, built.is_some()).hash(&mut h);
         let key = h.finish();
         if self.key == Some(key) {
             return false;
@@ -530,20 +474,6 @@ impl SheetCache {
             junction_colours(sheet, &self.junctions, colors)
         });
         self.boxes = sheet.items.iter().map(|i| sheet_cull_box(i)).collect();
-        let any_marks = shown.items.iter().any(|i| matches!(&i.kind, sch::Kind::ParameterSet(p) if p.is_diff_pair()) || matches!(&i.kind, sch::Kind::Blanket(b) if b.is_diff_pair()));
-        self.diff_pairs = if any_marks {
-            let preview;
-            let netlist = match compiled {
-                Some(compiled) => compiled,
-                None => {
-                    preview = coppercraft_connect::netlist(project);
-                    &preview
-                }
-            };
-            coppercraft_connect::directives::diff_pair_values(project, netlist, index)
-        } else {
-            Default::default()
-        };
         self.harness = harness_view::connectors(shown);
         (self.built, self.changed) = drawn.map(|d| (d.sheet.items.into_iter().enumerate().filter(|(k, i)| *i != sheet.items[*k]).collect(), d.changed)).unwrap_or_default();
         true

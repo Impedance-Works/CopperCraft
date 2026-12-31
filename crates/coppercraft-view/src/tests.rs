@@ -299,26 +299,38 @@ fn a_differential_pair_value_is_cached_and_its_click_box_follows_the_rule_and_th
         ..Default::default()
     };
     let mut project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], boards: vec![board(vec![rule("90R", 1)]).into()], ..Default::default() };
+    let nets = coppercraft_connect::netlist(&project);
     let mut cache = SheetCache::default();
-    assert!(cache.update(7, &project, 0, None, None));
-    assert_eq!(cache.diff_pair_values().get(&4).map(String::as_str), Some("90Ω"));
+    let value = |c: &SheetCache| c.diff_pair_values().get(&4).cloned();
+    cache.update_diff_pairs(1, &project, 0, None);
+    assert_eq!(value(&cache), None, "no netlist yet: the plain mark");
+    cache.update_diff_pairs(1, &project, 0, Some(&nets));
+    assert_eq!(value(&cache).as_deref(), Some("90Ω"));
     // The longer mark reaches 248 mil from its anchor; the unvalued click box stops at 224.
     let loner = pt(500 * mil + 240 * mil, 39 * mil);
     assert_eq!(pick_sheet(&sheet, loner, 0), None);
     assert_eq!(pick_sheet_cached(&sheet, loner, 0, &cache), Some(4));
-    // The same key rebuilds when the board's rules change.
-    assert!(!cache.update(7, &project, 0, None, None));
+    // After an edit the value stays until the new netlist is in.
     project.boards[0].rules = vec![rule("100R", 1)];
-    assert!(cache.update(7, &project, 0, None, None));
-    assert_eq!(cache.diff_pair_values().get(&4).map(String::as_str), Some("100Ω"));
+    cache.update_diff_pairs(2, &project, 0, None);
+    assert_eq!(value(&cache).as_deref(), Some("90Ω"));
+    cache.update_diff_pairs(2, &project, 0, Some(&nets));
+    assert_eq!(value(&cache).as_deref(), Some("100Ω"));
     // Two rules that agree still show one value; two that differ give the plain mark.
     project.boards[0].rules.push(rule("100R", 2));
-    assert!(cache.update(7, &project, 0, None, None));
-    assert_eq!(cache.diff_pair_values().get(&4).map(String::as_str), Some("100Ω"));
+    cache.update_diff_pairs(3, &project, 0, Some(&nets));
+    assert_eq!(value(&cache).as_deref(), Some("100Ω"));
     project.boards[0].rules.push(rule("90R", 3));
-    assert!(cache.update(7, &project, 0, None, None));
-    assert_eq!(cache.diff_pair_values().get(&4), None);
+    cache.update_diff_pairs(4, &project, 0, Some(&nets));
+    assert_eq!(value(&cache), None);
     assert_eq!(pick_sheet_cached(&sheet, loner, 0, &cache), None);
+    // Another sheet starts without this one's values.
+    project.boards[0].rules.truncate(1);
+    cache.update_diff_pairs(5, &project, 0, Some(&nets));
+    let other = sch::Sheet { id: coppercraft_model::Id(77), ..Default::default() };
+    project.sheets.push(other.into());
+    cache.update_diff_pairs(5, &project, 1, None);
+    assert!(cache.diff_pair_values().is_empty());
 }
 
 #[test]

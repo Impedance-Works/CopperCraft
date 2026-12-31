@@ -175,15 +175,10 @@ pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(p
 
 /// The sheet items a box `r` selects: parts, wires, labels, ports, junctions, text and the rest.
 pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
-    let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
-    let touches = |i: &sch::Item| match i.kind.path() {
-        Some(pts) => pts.windows(2).any(|w| seg_hits(w[0], w[1], r)),
-        None => view::sheet_item_box(i).intersects(&r),
-    };
-    s.items.iter().filter(|i| view::sch_shown(&i.kind)).filter(|i| if window { within(view::sheet_item_box(i)) } else { touches(i) }).map(|i| i.id.0).collect()
+    sheet_hits_cached(s, r, window, &Default::default())
 }
 
-/// [`sheet_hits`] with the sheet cache's differential pair mark values.
+/// [`sheet_hits`] with the differential pair mark values `cache` looked up.
 pub fn sheet_hits_cached(s: &sch::Sheet, r: Rect, window: bool, cache: &view::SheetCache) -> Vec<u64> {
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
     let values = cache.diff_pair_values();

@@ -345,8 +345,7 @@ pub(super) fn sheet_items(
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
             sch::Kind::Image(m) => picture(p, xf, m),
             sch::Kind::ParameterSet(ps) => {
-                let owned = if cache.diff_pairs.contains_key(&item.id.0) { None } else { look::direct_impedance(item) };
-                parameter_set(p, xf, ps, &sheet.system_font, cache.diff_pairs.get(&item.id.0).map(String::as_str).or(owned.as_deref()));
+                parameter_set(p, xf, ps, &sheet.system_font, super::find::diff_pair_value(item, &cache.diff_pairs).as_deref());
             }
             sch::Kind::Blanket(bl) => {
                 // Altium's look: a fine dashed outline in the blanket's own colour, a triangle at
@@ -357,9 +356,8 @@ pub(super) fn sheet_items(
                 let mut ring: Vec<_> = bl.points.iter().map(|q| xf.p(*q)).collect();
                 ring.extend(ring.first().copied());
                 p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
-                let owned = if cache.diff_pairs.contains_key(&item.id.0) { None } else { look::direct_impedance(item) };
-                let value = cache.diff_pairs.get(&item.id.0).map(String::as_str).or(owned.as_deref());
-                if let Some(m) = super::find::blanket_flag(bl, value) {
+                let value = super::find::diff_pair_value(item, &cache.diff_pairs);
+                if let Some(m) = super::find::blanket_flag(bl, value.as_deref()) {
                     p.add(Shape::closed_line(m.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
                     if bl.is_diff_pair() {
                         let s = xf.stroke(look::DIFF_PAIR_W, 1.0, c);
@@ -367,7 +365,7 @@ pub(super) fn sheet_items(
                             sheet_line(p, line.iter().map(|q| xf.p(*q)), false, s);
                         }
                         if let Some((at, angle)) = m.diff_pair
-                            && let Some(text) = value.filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0)
+                            && let Some(text) = value.as_deref().filter(|_| xf.len(look::DIFF_PAIR_TEXT_H) >= 3.0)
                         {
                             text_in(p, xf, &look::diff_pair_font(), look::diff_pair_text_at(at, angle), text, look::DIFF_PAIR_TEXT_H, Align2::CENTER_CENTER, angle, c);
                         }
