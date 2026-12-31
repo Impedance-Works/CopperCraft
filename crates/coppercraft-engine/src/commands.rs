@@ -62,6 +62,7 @@ mod altium_planes;
 mod bare;
 pub mod altium_reload;
 mod dimension_more;
+mod driving;
 mod fab_table;
 mod impedance;
 mod impedance_suggest;
@@ -247,6 +248,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(reroute::all());
     v.extend(dim_object::all());
     v.extend(dimension_more::all());
+    v.extend(driving::all());
     v.extend(fab_table::all());
     v.extend(impedance::all());
     v.extend(impedance_suggest::all());

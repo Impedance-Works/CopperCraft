@@ -147,6 +147,7 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
         }
     }
     super::impedance::after_edit(before, after, result);
+    super::driving::after_edit(before, after, result);
     super::variants::after_edit(before, after, result);
     super::pour::after_edit(before, after, result);
     super::tuning::after_edit(before, after, result);

@@ -72,6 +72,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("offset", Kind::Length, false, "Line offset, arc radius or arm length; default keep it."),
             p("step", Kind::Length, false, "Spacing between dimensions; default keep it."),
             p("label_at", Kind::Any, false, "Point [x, y] for the label, or null to clear it; default keep it."),
+            p("value", Kind::Length, false, "New distance for a driving dimension: moves its part on the same side of the edge; default keep it."),
             p("layer", Kind::Layer, false, "Layer for the dimension; default keep the current layer."),
             p("unit", Kind::Text, false, "Unit: mm, mil or in; default keep the current unit."),
             p("precision", Kind::Whole, false, "Decimals to show, 0 to 6; default keep it."),
@@ -81,6 +82,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("text_height", Kind::Length, false, "Text height; default keep it."),
             p("line_width", Kind::Length, false, "Line width; default keep it."),
             p("text", Kind::Text, false, "Text to show instead of the value, or \"\" for the measured value; default keep it."),
+        ] }),
+        "pcb.dimension.list" => Some(const { &[
+            p("board", Kind::Whole, false, "Board index; default 0."),
         ] }),
         "pcb.table.list" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),

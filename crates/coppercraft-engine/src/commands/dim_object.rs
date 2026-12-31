@@ -88,7 +88,7 @@ fn apply(s: &Session, board: usize, d: &mut Dimension, look: Look) -> crate::Res
 }
 
 /// What a dimension says about itself in a result.
-fn report(d: &Dimension) -> Map<String, Value> {
+pub(super) fn report(d: &Dimension) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("kind".into(), json!(d.kind.name()));
     m.insert("value".into(), json!(d.label()));
@@ -287,17 +287,23 @@ cmd!(PCB_PLACE_CENTER, "pcb.place.dimension.center_dimension", "Center Dimension
         Ok(out)
     });
 
-cmd!(PCB_DIMENSION_SET, "pcb.dimension.set", "Set Dimension Properties", "Change a placed dimension (`id`), as its Properties panel does: `points` (all of them, in the order its kind takes: two measured points; corner then the two legs; center then a point on the edge; arrow tip, bends, text point; base then the measured points), or `point` [index, [x, y]] to move one; `angle` (Linear and Baseline: 0 measures along x, 90 along y), `offset` (line offset, arc radius or arm length), `step`, `label_at` (Radial and Diameter, null for the default), and the label settings `unit`, `precision`, `format`, `prefix`, `suffix`, `text` (empty for the measured value), `text_height`, `line_width` and `layer`. It refuses a change it could not draw. Returns its new `value`.", edits: true,
+cmd!(PCB_DIMENSION_SET, "pcb.dimension.set", "Set Dimension Properties", "Change a placed dimension (`id`), as its Properties panel does: `points` (all of them, in the order its kind takes: two measured points; corner then the two legs; center then a point on the edge; arrow tip, bends, text point; base then the measured points), or `point` [index, [x, y]] to move one; `angle` (Linear and Baseline: 0 measures along x, 90 along y), `offset` (line offset, arc radius or arm length), `step`, `label_at` (Radial and Diameter, null for the default), and the label settings `unit`, `precision`, `format`, `prefix`, `suffix`, `text` (empty for the measured value), `text_height`, `line_width` and `layer`. On a driving dimension, `value` sets the distance from its board edge and moves the part on the same side; its points follow the part and edge. It refuses a change it could not draw, a locked part or a change that would break another driving dimension, and says what to do. Returns its new `value`.", edits: true,
     example: json!({"board": 0, "id": 1, "point": [1, ["30mm", 0]], "unit": "mil", "precision": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, id: u64, points: Option<Vec<P>>, point: Option<(usize, P)>, angle: Option<f64>, offset: Option<Len>, step: Option<Len>, #[serde(default, with = "double")] label_at: Option<Option<P>> }
+        struct A { #[serde(default)] board: usize, id: u64, points: Option<Vec<P>>, point: Option<(usize, P)>, angle: Option<f64>, offset: Option<Len>, step: Option<Len>, #[serde(default, with = "double")] label_at: Option<Option<P>>, value: Option<Len> }
         let (a, look): (A, Look) = split("pcb.dimension.set", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let Some(pcb::Kind::Dimension(old)) = b.items.iter().find(|i| i.id.0 == a.id).map(|i| &i.kind) else {
             return Err(Error::Refused(format!("board item {} is not a dimension (place one with pcb.place.dimension, or pick its id from pcb.objects)", a.id)));
         };
         let mut d = old.clone();
+        if d.drive.is_some() && (a.points.is_some() || a.point.is_some() || a.angle.is_some()) {
+            return Err(Error::Refused(format!("dimension {} is driving, so its points follow its part and board edge: set `value` to move the part, or change only its label and line settings", a.id)));
+        }
+        if a.value.is_some() && d.drive.is_none() {
+            return Err(Error::Refused(format!("dimension {} is not driving: `value` moves the part of a driving dimension; move its measured points with `point` or `points`, or place a driving dimension with pcb.place.dimension.driving_dimension", a.id)));
+        }
         if let Some(ps) = a.points {
             d.points = ps.iter().map(|p| p.pt()).collect();
         }
@@ -321,6 +327,9 @@ cmd!(PCB_DIMENSION_SET, "pcb.dimension.set", "Set Dimension Properties", "Change
             d.label_at = l.map(|p| p.pt());
         }
         apply(s, a.board, &mut d, look)?;
+        if let Some(value) = a.value {
+            return super::driving::set_value(s, a.board, a.id, d, value.0);
+        }
         if let Some(p) = d.problem() {
             return Err(Error::Refused(p));
         }

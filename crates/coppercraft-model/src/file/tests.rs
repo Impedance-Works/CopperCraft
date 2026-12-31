@@ -855,8 +855,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A
@@ -1262,6 +1262,29 @@ fn a_tuning_pattern_is_one_line_and_saves_the_same_twice() {
     // A board without patterns has nothing new in its file.
     let plain = write_board(&pcb::Board { tunings: vec![], ..b }).unwrap();
     assert_eq!((tag(&text).as_str(), tag(&plain).as_str(), plain.contains("tuning")), ("ccpcb 5", "ccpcb 1", false));
+}
+
+#[test]
+fn a_driving_dimension_needs_the_newest_board_number_and_round_trips() {
+    use crate::dimension::{DimKind, Dimension, Drive, DriveAxis};
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), outline: vec![pcb::Edge::Line { a: pt(0, 0), b: pt(0, 10) }], ..Default::default() };
+    b.items.push(pcb::Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Dimension(Dimension::new(DimKind::Linear, pcb::Layer::Mechanical(1), vec![pt(0, 5), pt(5, 5)])) }.into());
+    let plain = board_text(&b).unwrap();
+    assert!(plain.starts_with(r#"{"format":"ccpcb 1","#) && !plain.contains("\"drive\""), "{plain}");
+    if let Some(pcb::Kind::Dimension(d)) = b.items.iter_mut().find(|i| i.id == Id(9)).map(|i| &mut i.kind) {
+        d.drive = Some(Drive { component: Id(2), axis: DriveAxis::Horizontal, edge: 0 });
+    }
+    let text = board_text(&b).unwrap();
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert!(text.contains(r#""drive":{"component":2,"axis":"horizontal","edge":0}"#), "{text}");
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!(back, b);
+    assert_eq!(board_text(&back).unwrap(), text);
+    // An older version reads up to ccpcb 5 and refuses a driving dimension's board cleanly.
+    let e = check_format("ccpcb 6", "ccpcb 5", "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 6", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 #[test]

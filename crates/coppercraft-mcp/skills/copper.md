@@ -64,6 +64,14 @@ params, `datum` for the reference; one dimension object, its `id` returned) puts
 "origin": [0, 0], "points": [...], "direction": "vertical"}` writes each distance at the end of a leader, no arrows;
 `pcb.place.dimension.center_dimension {"board": 0, "center": [...], "radius": "1.6mm"}` crosses a hole's center;
 `pcb.place.coordinate {"board": 0, "at": ["12mm", "5mm"]}` writes `12.00, 5.00 mm` beside a cross.
+**Driving dimensions (optional).** `pcb.place.dimension.driving_dimension {"board": 0, "part": "R1", "direction": "horizontal", "edge": "left"}`
+holds the distance from a straight board edge to the part's centre (`direction` horizontal or vertical; `edge` an outline segment index,
+or left/right for horizontal and top/bottom for vertical) and returns its `value` and `id`. `pcb.dimension.set {"board": 0, "id": 7,
+"value": "25mm"}` moves the part to that distance on the same side of the edge and returns the new `value`; undo and redo cover it.
+Moving the part by hand (`edit.move`, `pcb.component.place`) makes the dimension show the new distance. `pcb.dimension.list
+{"board": 0}` lists every dimension and gives a `problem` when a driving dimension's part or edge is gone, its part is locked, or two
+driving dimensions on one part and axis cannot both hold; `design.check` reports the same under `dimensions`, and setting an
+unusable one refuses with what to do.
 **Drill and stack tables.** `pcb.place.drill_table {"board": 0}` and `pcb.place.layer_stack_table {"board": 0}` put live
 tables on Mechanical 1 (default right of the board; `at` is the top left corner). They are board objects, not lines: they
 recount the holes and reread the stack every time the board is drawn or plotted, and the Mechanical 1 Gerber carries them.

@@ -139,6 +139,7 @@ DimUnit::In
 DimUnit::Mil
 DimUnit::Mm
 Dimension.angle:f64 skip_serializing_if=is_zero_f
+Dimension.drive:Option<Drive> skip_serializing_if=Option::is_none
 Dimension.format:DimFormat
 Dimension.kind:DimKind
 Dimension.label_at:Option<Point> skip_serializing_if=Option::is_none
@@ -161,6 +162,12 @@ DrcWaiver.items:Vec<String>
 DrcWaiver.kind:String
 DrcWaiver.message:String
 DrcWaiver.reason:String
+Drive.axis:DriveAxis
+Drive.component:Id
+Drive.edge:usize
+DriveAxis rename_all=snake_case
+DriveAxis::Horizontal
+DriveAxis::Vertical
 Edge rename_all=snake_case
 Edge tag=edge
 Edge::Arc

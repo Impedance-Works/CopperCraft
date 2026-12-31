@@ -3,7 +3,7 @@
 //! plain lines, arcs and text on the dimension's layer ([`Dimension::shapes`]), which is what the
 //! view, the Gerber and the PDF plot.
 
-use crate::pcb::{Kind, Layer, Text};
+use crate::{Id, pcb::{Kind, Layer, Text}};
 use crate::stroke_font::width as text_width;
 use coppercraft_geom::{Arc, Coord, Placement, Point, Rect, mm, pt};
 use serde::{Deserialize, Serialize};
@@ -162,6 +162,24 @@ fn is_zero_f(a: &f64) -> bool {
     *a == 0.0
 }
 
+/// Which way a driving dimension measures: across x from a vertical board edge, or across y from a
+/// horizontal one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// What a driving dimension is tied to: the part it moves, the direction it measures and the
+/// board outline segment it measures from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Drive {
+    pub component: Id,
+    pub axis: DriveAxis,
+    pub edge: usize,
+}
+
 /// A dimension on a board layer (Mechanical 1 unless placed elsewhere).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dimension {
@@ -169,6 +187,10 @@ pub struct Dimension {
     pub layer: Layer,
     /// The points it measures; see [`DimKind`] for what each kind expects.
     pub points: Vec<Point>,
+    /// When set, it is a driving dimension: it measures from a board edge to its part's centre and
+    /// setting its value moves the part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<Drive>,
     /// Linear, Baseline, Datum and Ordinate: the direction measured, degrees (0 along x, 90 along y).
     #[serde(default, skip_serializing_if = "is_zero_f")]
     pub angle: f64,
@@ -315,6 +337,7 @@ impl Dimension {
             kind,
             layer,
             points,
+            drive: None,
             angle: 0.0,
             offset,
             step: 0,
