@@ -234,14 +234,6 @@ impl Run {
         }
         (merged, least)
     }
-
-    /// How much of this run lies beside `others` at an edge-to-edge gap of at most `max_gap`, and
-    /// the smallest such gap with where it is.
-    fn coupled(&self, others: &[Run], max_gap: f64) -> (f64, Option<(f64, Point, Id)>) {
-        let (spans, least) = self.coupled_spans(others, max_gap);
-        let total: f64 = spans.iter().map(|(lo, hi)| hi - lo).sum();
-        (total.min(self.len), least)
-    }
 }
 
 /// A pad at one end of a pair: where it is and how far its copper reaches.
