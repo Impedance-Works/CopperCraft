@@ -108,7 +108,9 @@ impl Room {
     /// The track or arc of the other half of a pair, on `net`, that the lines `now` would come closer
     /// to than `gap`, the rules' gap, or than the lines `was` were to that half when that is less.
     /// `rounding` is what the corners may take of it.
-    pub fn narrowed(&self, like: Id, (was, now): (&Lines, &Lines), gone: &HashSet<Id>, (net, gap): (NetId, Coord), rounding: f64) -> Option<ItemRef> {
+    ///
+    /// Lines that were already within `keep` of that half may come no closer than they were.
+    pub fn narrowed(&self, like: Id, (was, now): (&Lines, &Lines), gone: &HashSet<Id>, (net, gap): (NetId, Coord), (keep, rounding): (f64, f64)) -> Option<ItemRef> {
         let layer = self.item(like)?.layer?;
         let was: Vec<Shape> = was.iter().map(|((a, b), w)| Shape::capsule(*a, *b, *w)).collect();
         let before = |o: &Ob| was.iter().map(|w| distance(w, &o.shape).0).fold(f64::INFINITY, f64::min);
@@ -117,9 +119,10 @@ impl Room {
         now.iter().find_map(|&((a, b), width)| {
             let new = Shape::capsule(a, b, width);
             let stays = |o: &&Ob| wiring(o) && !o.src.is_some_and(|s| gone.contains(&self.board.items[s].id));
-            self.ix.near(layer, new.bbox.inflate(gap)).map(|o| &self.ix.obs[o]).filter(stays).find(|o| {
+            self.ix.near(layer, new.bbox.inflate(gap.max(keep.ceil() as Coord))).map(|o| &self.ix.obs[o]).filter(stays).find(|o| {
                 let d = distance(&new, &o.shape).0;
-                d + rounding < gap as f64 && d + 2.0 < before(o) && d + rounding < *had
+                let floor = if *had <= keep { *had } else { gap as f64 };
+                d + rounding < floor && d + 2.0 < before(o) && d + rounding < *had
             })?.key.clone()
         })
     }

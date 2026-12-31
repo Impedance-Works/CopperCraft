@@ -374,6 +374,9 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
 
 /// Drag board `items` by `d`, keeping connections.
 fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<serde_json::Value> {
+    if items.iter().any(|i| matches!(i, Sel::Sheet { .. })) {
+        return Err(Error::Refused("pcb.drag moves board objects only: use sch.drag for schematic items, or edit.move for both".into()));
+    }
     // Picked in any order is the same drag.
     let mut order = items.to_vec();
     order.sort_by_key(|i| match *i {
@@ -387,6 +390,10 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
         [Sel::Board { board, .. }] | [Sel::Board { board, .. }, _] if pair => s.project.boards.get(*board).map(|b| super::drag_track::Pairs::of(b)).unwrap_or_default(),
         _ => super::drag_track::Pairs::default(),
     };
+    // Zero length tracks that were there before are not this drag's to remove.
+    let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| i.board()).collect();
+    let empty = |b: &pcb::Board| b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == b)).map(|i| i.id).collect::<std::collections::HashSet<_>>();
+    let had: Vec<_> = boards.iter().filter_map(|&bi| Some((bi, empty(s.project.boards.get(bi)?)))).collect();
     let mut out = drag_beside(s, items, d, &pairs, check)?;
     if out.is_none()
         && !pairs.is_empty()
@@ -403,9 +410,11 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super
         None => drag_all(s, items, d)?,
     };
     if d != Point::ZERO && out["moved"].as_u64() != Some(0) {
-        for bi in items.iter().filter_map(|i| i.board()).collect::<std::collections::BTreeSet<_>>() {
-            if let Some(b) = s.project.boards.get_mut(bi) {
-                b.items.retain(|i| !matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == b));
+        for (bi, had) in &had {
+            let Some(b) = s.project.boards.get_mut(*bi) else { continue };
+            let made: std::collections::HashSet<_> = empty(b).difference(had).copied().collect();
+            if !made.is_empty() {
+                b.items.retain(|i| !made.contains(&i.id));
             }
         }
     }
@@ -495,6 +504,7 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
         }
         let mut joins: Vec<(Option<pcb::NetId>, pcb::Layer, Point, Point, i64)> = vec![];
         // Ends of picked tracks on copper that stays get a piece across to where they went.
+        let unpicked: Vec<_> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }) && !selected(*bi, i.id) && !carried.contains(&(*bi, i.id))).collect();
         for (_, (net, layer, (from, to), _, width)) in taken_along.iter().filter(|t| t.0 == *bi) {
             let (net, layer, width) = (*net, *layer, *width);
             for q in [*from, *to] {
@@ -502,7 +512,7 @@ fn drag_all(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Valu
                     continue;
                 }
                 let port = lands.iter().any(|p| p.reaches(layer, net) && p.holds(layer, net, q));
-                let held = b.items.iter().filter(|i| !selected(*bi, i.id) && !carried.contains(&(*bi, i.id)) && same_net(i.net, net)).any(|i| {
+                let held = unpicked.iter().filter(|i| same_net(i.net, net)).any(|i| {
                     let end_goes = |e: Point| e.distance(q) <= TOUCH as f64 && goes(layer, net, e);
                     match &i.kind {
                         pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => on_segment(q, (*a, *b)) && !end_goes(*a) && !end_goes(*b),
@@ -1443,6 +1453,20 @@ mod board_tests {
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a}, {"in": "board", "board": 0, "id": b}], "dx": 0, "dy": "5mm"})).unwrap();
         let zero = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == b)).count();
         assert_eq!(zero, 0, "{r}");
+    }
+
+    #[test]
+    fn a_zero_length_track_the_drag_did_not_make_stays() {
+        let mut s = board();
+        let a = line(&mut s, 0, (0, 0), (5 * MM, 0), "A");
+        let dot = line(&mut s, 0, (20 * MM, 0), (25 * MM, 0), "B");
+        for i in &mut s.project.boards[0].items {
+            if i.id == Id(dot) && let pcb::Kind::Track { a, b, .. } = &mut i.kind {
+                *b = *a;
+            }
+        }
+        drag(&mut s, a, 2 * MM);
+        assert!(s.project.boards[0].items.iter().any(|i| i.id == Id(dot)), "it is not this drag's to remove");
     }
 
     #[test]

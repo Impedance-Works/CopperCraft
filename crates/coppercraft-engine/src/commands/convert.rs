@@ -83,10 +83,13 @@ cmd!(TRACKS_TO_LINES, "pcb.tools.convert.convert_selected_tracks_to_lines", "Con
     example: json!({"board": 0, "items": [12], "layer": "mechanical1"}),
     run: |s, v| relayer(s, "pcb.tools.convert.convert_selected_tracks_to_lines", v, signal, pcb::Layer::Mechanical(1), "tracks"));
 
-cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Convert Selected Arcs To Tracks", "Replace each selected arc with straight tracks that follow it to within `max_error` (default 0.025mm), on the same layer, width and net. Returns the new track `ids`.", edits: true,
+cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Convert Selected Arcs To Tracks", "Replace each selected arc with straight tracks that follow it to within `max_error` (default 0.025mm, above zero), on the same layer, width and net. Returns the new track `ids`.", edits: true,
     example: json!({"board": 0, "items": [12], "max_error": "0.025mm"}),
     run: |s, v| {
         let a: A = params("pcb.tools.convert.convert_selected_arcs_to_tracks", v)?;
+        if a.max_error.is_some_and(|l| l.0 <= 0) {
+            return Err(Error::Refused("max_error must be more than 0 (for example \"0.025mm\")".into()));
+        }
         let err = a.max_error.map_or(25_000, |l| l.0).max(1_000);
         let ids = picked(s, a.board, &a.items);
         let arcs: Vec<(Id, Option<pcb::NetId>, pcb::Layer, Arc, i64)> = s.project.boards.get(a.board).map(|b| b.items.iter().filter(|i| ids.contains(&i.id.0)).filter_map(|i| match &i.kind {
@@ -261,7 +264,9 @@ cmd!(CREATE_UNION, "pcb.tools.convert.create_union_from_selected_objects", "Crea
         let ids = picked(s, a.board, &a.items);
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
-        let known: Vec<Id> = ids.iter().filter(|x| b.items.iter().any(|i| i.id.0 == **x) || b.components.iter().any(|c| c.id.0 == **x)).map(|x| Id(*x)).collect();
+        let mut known: Vec<Id> = ids.iter().filter(|x| b.items.iter().any(|i| i.id.0 == **x) || b.components.iter().any(|c| c.id.0 == **x)).map(|x| Id(*x)).collect();
+        known.sort_unstable();
+        known.dedup();
         if known.len() < 2 {
             return Err(Error::Refused("select two or more board objects to make a union".into()));
         }
