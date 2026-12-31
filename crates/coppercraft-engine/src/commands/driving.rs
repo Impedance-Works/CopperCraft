@@ -7,7 +7,7 @@ use super::Len;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::dimension::{DimKind, Dimension, Drive, DriveAxis};
 use coppercraft_model::geom::{Coord, pt, to_mm};
-use coppercraft_model::{Id, Project, pcb};
+use coppercraft_model::{Id, Project, Shared, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -240,13 +240,37 @@ cmd!(PCB_DIMENSION_LIST, "pcb.dimension.list", "List Dimensions", "List a board'
         Ok(json!({"dimensions": rows, "problems": bad}))
     });
 
+#[cfg(test)]
+thread_local! {
+    static SYNCS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+fn sync_count() -> usize {
+    SYNCS.with(|c| c.get())
+}
+
+fn sync(b: &mut pcb::Board, id: Id) {
+    #[cfg(test)]
+    SYNCS.with(|c| c.set(c.get() + 1));
+    b.sync_driving_dimensions(id);
+}
+
 /// Keep every driving dimension of a moved part showing its new distance.
 pub(crate) fn after_edit(before: &Project, after: &mut Project, _result: &mut Value) {
     for b in &mut after.boards {
-        let Some(old) = before.boards.iter().find(|o| o.id == b.id) else { continue };
-        let moved: Vec<Id> = b.components.iter().filter(|c| old.components.iter().find(|o| o.id == c.id).is_some_and(|o| o.placement.at != c.placement.at)).map(|c| c.id).collect();
-        for id in moved {
-            b.sync_driving_dimensions(id);
+        let Some(old) = before.boards.iter().find(|o| o.id == b.id && !Shared::same(o, b)) else { continue };
+        let mut watched: Vec<Id> = b.items.iter().filter_map(|it| match &it.kind {
+            pcb::Kind::Dimension(d) => d.drive.as_ref().map(|x| x.component),
+            _ => None,
+        }).collect();
+        watched.sort_by_key(|id| id.0);
+        watched.dedup();
+        for id in watched {
+            let Some(before_at) = old.components.iter().find(|c| c.id == id).map(|c| c.placement.at) else { continue };
+            if b.components.iter().find(|c| c.id == id).is_some_and(|c| c.placement.at != before_at) {
+                sync(b, id);
+            }
         }
     }
 }
@@ -254,6 +278,7 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, _result: &mut Va
 
 #[cfg(test)]
 mod tests {
+    use super::sync_count;
     use crate::Session;
     use coppercraft_model::dimension::DimKind;
     use coppercraft_model::geom::{mm, pt};
@@ -439,5 +464,17 @@ mod tests {
         // Setting the value still moves it from its new place, and the dimension measures the same.
         let r = s.run("pcb.dimension.set", json!({"board": 0, "id": id, "value": "30mm"})).unwrap();
         assert_eq!((r["value"].as_str(), at(&s).0), (Some("30.00 mm"), mm(30.0)), "{r}");
+    }
+
+    #[test]
+    fn editing_a_board_without_driving_dimensions_does_not_sync_a_moved_part() {
+        let mut s = board();
+        let before = sync_count();
+        let comp = part_id(&s);
+        s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": comp}], "dx": "1mm", "dy": 0})).unwrap();
+        assert_eq!(sync_count(), before, "no driving dimension needs keeping");
+        s.run("pcb.place.dimension.driving_dimension", json!({"board": 0, "part": "R1", "direction": "horizontal", "edge": "left"})).unwrap();
+        s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": comp}], "dx": "1mm", "dy": 0})).unwrap();
+        assert_eq!(sync_count(), before + 1, "a driving dimension still follows its part");
     }
 }
