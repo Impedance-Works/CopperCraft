@@ -23,6 +23,9 @@ cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library par
 
 fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, designator: Option<String>) -> Result<serde_json::Value> {
     let part = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
+    if designator.as_deref().is_some_and(|d| d.trim().is_empty()) {
+        return Err(Error::Refused("a footprint needs a designator, such as \"R1\": give one, or leave `designator` out for the part's prefix with ?".into()));
+    }
     let designator = designator.unwrap_or_else(|| format!("{}?", part.prefix));
     let id = s.project.new_id();
     let b = board_mut(s, board)?;

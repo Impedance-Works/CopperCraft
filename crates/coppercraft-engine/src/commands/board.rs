@@ -307,6 +307,9 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         let glyph = a.width.map_or(height, |w| w.0);
         let mirror = a.mirror.unwrap_or(below);
         let stroke = a.stroke.map_or(default_stroke(height), |w| w.0);
+        if stroke <= 0 {
+            return Err(Error::Refused("text `stroke` must be more than 0, e.g. \"0.15mm\"".into()));
+        }
         // Mirrored text grows left from its anchor; shift the anchor so `at` stays the lower left
         // corner as seen from the top, like unmirrored text.
         let angle = a.rotation.rem_euclid(360.0);
@@ -422,19 +425,14 @@ cmd!(PCB_PLACE_KEEPOUT, "pcb.place.keepout", "Keepout", "Mark an area where no c
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, layer: Option<LayerArg> }
         let a: A = params("pcb.place.keepout", v)?;
-        let ring: Vec<Point> = match (a.a, a.b) {
+        let ring = match (a.a, a.b) {
             (Some(p), Some(q)) => {
                 let r = Rect::new(p.pt(), q.pt());
                 Polygon::rect(r).outline
             }
             _ => a.points.iter().map(|p| p.pt()).collect(),
         };
-        if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-            return Err(Error::Refused("a keepout needs an area: give corners `a` and `b`, or three or more `points`".into()));
-        }
-        if self_intersection(&ring).is_some() {
-            return Err(Error::Refused("the keepout's sides cross: reorder the points".into()));
-        }
+        let ring = super::areas::clean_ring(ring, "keepout", "give corners `a` and `b`, or three or more `points`")?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("all".into())))?;
         if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {

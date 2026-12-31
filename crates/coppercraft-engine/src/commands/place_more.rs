@@ -42,6 +42,8 @@ fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc,
     if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
         return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
     }
+    coppercraft_route::signal(b, l).map_err(Error::Refused)?;
+    if net.is_some() && !l.is_copper() { return Err(Error::Refused("only copper carries a net: leave `net` out, or put the arc on a copper layer".into())); }
     let net = if l.is_copper() { net_id(b, net) } else { None };
     b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
     let (p, q) = (arc.start_point(), arc.end_point());
@@ -215,6 +217,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
         if height < mm(0.5) {
             return Err(Error::Refused("text under 0.5 mm high will not print legibly (most fabs want 0.8 mm or more)".into()));
         }
+        if margin < 0 { return Err(Error::Refused("the frame `margin` cannot be negative: give 0 or more, e.g. \"0.5mm\"".into())); }
         super::strip_text::check(&s.project, &coppercraft_model::frame::Fields::of_board(&s.project, a.board), &a.text)?;
         let b = board_ref(s, a.board)?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
@@ -272,20 +275,22 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String>, #[serde(default)] parts: Vec<String> }
         let a: A = params("pcb.place.room", v)?;
-        let ring: Vec<Point> = match (a.a, a.b) {
+        let ring = match (a.a, a.b) {
             (Some(p), Some(q)) => Polygon::rect(Rect::new(p.pt(), q.pt())).outline,
             _ => a.points.iter().map(|p| p.pt()).collect(),
         };
-        if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-            return Err(Error::Refused("a room needs an area: give corners `a` and `b`, or three or more `points`".into()));
-        }
+        let ring = super::areas::clean_ring(ring, "room", "give corners `a` and `b`, or three or more `points`")?;
         let bottom = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("top") => false,
             Some("bottom") => true,
             Some(x) => return Err(Error::Refused(format!("side `{x}` is not top or bottom"))),
         };
         let b = board_mut(s, a.board)?;
-        let name = a.name.unwrap_or_else(|| format!("Room{}", rooms::rooms(b).len() + 1));
+        let name = match a.name {
+            Some(n) if n.trim().is_empty() => return Err(Error::Refused("a room needs a name, such as \"Power\" (or leave `name` out for Room1)".into())),
+            Some(n) => n.trim().to_string(),
+            None => format!("Room{}", rooms::rooms(b).len() + 1),
+        };
         // The designators as the board spells them, so the scope reads like the board.
         let mut parts = vec![];
         for d in &a.parts {

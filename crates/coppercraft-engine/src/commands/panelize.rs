@@ -618,7 +618,7 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
             "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": fiducial_count, "fiducial_advice": advice, "tooling_holes": m.tooling, "strip_text": texts, "preset": r.name, "warnings": warnings}))
 }
 
-cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes; the child must have as many copper layers as the panel. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
+cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies (1 to 50 each) of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes; the child must have as many copper layers as the panel. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
     example: json!({"board": 1, "child": "Main", "at": ["5mm", "5mm"], "rows": 2, "cols": 2}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -646,12 +646,21 @@ cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Pl
         }
         panel::check_layers(&s.project.boards[a.board], child).map_err(Error::Refused)?;
         let bb = panel::outline_box(child);
+        if a.id.is_none() && a.spacing.is_none() && bb.is_empty() {
+            return Err(Error::Refused(format!("board `{}` has no outline (Design > Board Shape first): draw its outline, or give `spacing` between the copies", child.name)));
+        }
+        if let Some(n) = a.rows && !(1..=50).contains(&n) {
+            return Err(Error::Refused(format!("`rows` is a number of copies from 1 to 50, not {n}: give a number from 1 to 50")));
+        }
+        if let Some(n) = a.cols && !(1..=50).contains(&n) {
+            return Err(Error::Refused(format!("`cols` is a number of copies from 1 to 50, not {n}: give a number from 1 to 50")));
+        }
         if let Some(p) = a.at { arr.at = p.pt(); }
-        if let Some(n) = a.rows { arr.rows = n.clamp(1, 50); }
-        if let Some(n) = a.cols { arr.cols = n.clamp(1, 50); }
+        if let Some(n) = a.rows { arr.rows = n; }
+        if let Some(n) = a.cols { arr.cols = n; }
         if let Some(r) = a.rotation { arr.rotation = r.rem_euclid(360.0); }
         arr.spacing = match a.spacing { Some(p) => p.pt(), None if a.id.is_none() => pt(bb.width(), bb.height()), None => arr.spacing };
-        let copies = arr.rows * arr.cols;
+        let copies = arr.rows.saturating_mul(arr.cols);
         let board = super::board_mut(s, a.board)?;
         let id = match a.id {
             Some(_) => {

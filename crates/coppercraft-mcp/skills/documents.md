@@ -76,7 +76,7 @@
  V-scores. Each copy's pads keep the solder and paste mask expansion of their own board's rules; the panel's rules
  cover its rails (and the pads of a board that has no such rule). `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
  design.check's `panel` gives the copies and size. By hand: `pcb.place.embedded_board {board, child, at, rows, cols,
- spacing?, rotation?}` adds an array to a panel; with `id` (from its result) it edits that array, changing only the
+ spacing?, rotation?}` adds an array to a panel (rows and cols 1 to 50); with `id` (from its result) it edits that array, changing only the
  fields given. An array is one object, `{"in": "board", "board": <panel>, "id": <array>}`, for edit.select, edit.move,
  edit.rotate (90, 180 or 270 degrees; one copy by any angle) and edit.delete; the panel's outline, rails, slots and
  tabs do not follow it, so lay the panel out again with `pcb.panel.auto`, or move them too. Bottom-side (mirrored)

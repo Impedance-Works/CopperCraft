@@ -231,6 +231,11 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
             return Err(Error::Refused("a pad needs a size above zero, e.g. \"size\": [\"1.5mm\", \"1.5mm\"]".into()));
         }
         if let Some(h) = a.hole
+            && h.0 < 0
+        {
+            return Err(Error::Refused(format!("the hole ({:.3} mm) cannot be negative: give a hole above zero, or leave `hole` out for a surface pad", h.0 as f64 / 1e6)));
+        }
+        if let Some(h) = a.hole
             && h.0 >= size.x.min(size.y)
         {
             return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the pad ({:.3} mm): make `size` bigger or `hole` smaller", h.0 as f64 / 1e6, size.x.min(size.y) as f64 / 1e6)));
@@ -238,7 +243,8 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
         let l = match (&a.hole, &a.layer) {
-            (Some(_), _) => pcb::Layer::MultiLayer,
+            (Some(_), Some(l)) => { layer(b, l)?; pcb::Layer::MultiLayer }
+            (Some(_), None) => pcb::Layer::MultiLayer,
             (None, Some(l)) => layer(b, l)?,
             (None, None) => pcb::Layer::Copper(0),
         };
@@ -253,7 +259,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         Ok(json!({"id": id.0}))
     });
 
-cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radius`, and `start` to `end` in degrees counter-clockwise (0 is +x; equal angles give a full circle). On copper it can carry a `net`; on silk or mechanical layers it is drawing.", edits: true,
+cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radius`, and `start` to `end` in degrees counter-clockwise (0 is +x; equal angles give a full circle). On a copper signal layer it can carry a `net`; on silk or mechanical layers it is drawing. Internal planes take no arcs.", edits: true,
     example: json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 0, "end": 180, "width": "0.2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -275,7 +281,12 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
         if l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut {
             return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
         }
-        let net = if l.is_copper() { net_id(b, a.net) } else { None };
+        coppercraft_route::signal(b, l).map_err(Error::Refused)?;
+        let net = match (l.is_copper(), a.net) {
+            (true, net) => net_id(b, net),
+            (false, Some(_)) => return Err(Error::Refused("only copper carries a net: leave `net` out, or put the arc on a copper layer".into())),
+            (false, None) => None,
+        };
         let arc = Arc::from_angles(a.centre.pt(), a.radius.0, a.start.rem_euclid(360.0), a.end.rem_euclid(360.0));
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
         let (p, q) = (arc.start_point(), arc.end_point());

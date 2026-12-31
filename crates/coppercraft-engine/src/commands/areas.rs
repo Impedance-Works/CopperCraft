@@ -13,20 +13,24 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_PLACE_DRAWING_LINE, &PCB_PLACE_RECTANGLE, &PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK, &PCB_BOARD_CUTOUT]
 }
 
-/// The closed ring through `points`, refused when it has no area or its sides cross.
-pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
-    let mut ring: Vec<Point> = points.iter().map(|p| p.pt()).collect();
+/// The closed ring, without repeated corners, refused when it has no area or its sides cross.
+pub(crate) fn clean_ring(mut ring: Vec<Point>, what: &str, hint: &str) -> Result<Vec<Point>> {
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
         ring.pop();
     }
     if ring.len() < 3 || coppercraft_model::geom::ring_area(&ring).abs() < 1.0 {
-        return Err(Error::Refused(format!("a {what} needs an area: give three or more `points` that are not in a line")));
+        return Err(Error::Refused(format!("a {what} needs an area: {hint}")));
     }
     if self_intersection(&ring).is_some() {
         return Err(Error::Refused(format!("the {what}'s sides cross: reorder the points")));
     }
     Ok(ring)
+}
+
+/// The closed ring through `points`, refused when it has no area or its sides cross.
+pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
+    clean_ring(points.iter().map(|p| p.pt()).collect(), what, "give three or more `points` that are not in a line")
 }
 
 /// Whether `p` is inside (or on) the board outline. A board without an outline holds everything.
@@ -136,8 +140,10 @@ cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polyg
             _ => LayerArg::N(0),
         };
         let l = layer(b, a.layer.as_ref().unwrap_or(&default))?;
+        if a.net.is_some() && (kind != pcb::RegionKind::Copper || !l.is_copper()) {
+            return Err(Error::Refused("only copper carries a net: leave `net` out, or put a copper region on a copper layer".into()));
+        }
         match kind {
-            pcb::RegionKind::Copper if a.net.is_some() && !l.is_copper() => return Err(Error::Refused("only copper carries a net: leave `net` out, or put the region on a copper layer".into())),
             pcb::RegionKind::Cutout if !l.is_copper() => return Err(Error::Refused("a pour cutout goes on the copper layer of the pour it cuts (top, bottom or a number)".into())),
             pcb::RegionKind::KeepOut if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) => return Err(Error::Refused("a keepout goes on a copper layer or \"all\"".into())),
             pcb::RegionKind::BoardCutout => {

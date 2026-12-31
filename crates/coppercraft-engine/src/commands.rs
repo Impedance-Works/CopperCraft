@@ -1058,16 +1058,20 @@ fn net_of(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     }))
 }
 
-cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks. pcb.place.drawing_line draws a plain line on any layer.", edits: true,
+cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks, and the width must be above zero. pcb.place.drawing_line draws a plain line on any layer.", edits: true,
     example: json!({"board": 0, "layer": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]], "width": "10mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { board: usize, layer: board::LayerArg, points: Vec<P>, width: Len, net: Option<String> }
         let a: A = params("pcb.place.line", v)?;
-        if a.points.len() < 2 {
-            return Err(Error::Refused("a track needs two points".into()));
+        if a.width.0 <= 0 {
+            return Err(Error::Refused("a track needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
         }
-        let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
+        let segs: Vec<(Point, Point)> = a.points.windows(2).map(|w| (w[0].pt(), w[1].pt())).filter(|(p, q)| p != q).collect();
+        if segs.is_empty() {
+            return Err(Error::Refused("a track needs two different `points`".into()));
+        }
+        let ids: Vec<Id> = segs.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         let layer = board::copper_layer(b, &a.layer).map_err(|e| match board::layer(b, &a.layer) {
             Ok(_) => Error::Refused(format!("{e}; to draw a plain line on that layer use pcb.place.drawing_line")),
@@ -1075,18 +1079,27 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         })?;
         coppercraft_route::signal(b, layer).map_err(Error::Refused)?;
         let net = net_of(b, a.net);
-        for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
+        for ((p, q), id) in segs.into_iter().zip(&ids) {
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer, a: p, b: q, width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via whose hole is above zero and smaller than its diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
+        if a.diameter.0 <= 0 {
+            return Err(Error::Refused("a via needs a diameter above zero, e.g. \"diameter\": \"0.6mm\"".into()));
+        }
+        if a.hole.0 <= 0 {
+            return Err(Error::Refused("a via needs a hole above zero, e.g. \"hole\": \"0.3mm\"".into()));
+        }
+        if a.hole.0 >= a.diameter.0 {
+            return Err(Error::Refused(format!("the via hole ({:.3} mm) must be smaller than its diameter ({:.3} mm): make `hole` smaller or `diameter` bigger", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
+        }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
