@@ -170,6 +170,14 @@ fn altium_repeated_channel_nets_take_the_channel_name() {
 }
 
 #[test]
+fn nets_of_nested_rooms_share_whole_rooms_only() {
+    let at = |rooms: &[&str]| rooms.iter().map(|r| format!("{}{r}", crate::channels::ROOM)).collect::<String>();
+    assert_eq!(crate::channels::common(&at(&["CH_A", "X"]), &at(&["CH_A", "Y"])), at(&["CH_A"]));
+    assert_eq!(crate::channels::common(&at(&["CH_A"]), &at(&["CH_B"])), "");
+    assert_eq!(crate::channels::common(".1.2", ".1.3"), ".1");
+}
+
+#[test]
 fn repeats_nest_and_loops_are_refused() {
     // Top has two Mid; Mid has two Child, whose part is R2.
     let mut p = repeated(&[("A", &[]), ("B", &[])]);

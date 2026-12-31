@@ -204,7 +204,9 @@ cmd!(MARK_PAIRS, "sch.tools.mark_differential_pair_nets", "Mark Differential Pai
             if pos { e.0 = Some(n.name.clone()) } else { e.1 = Some(n.name.clone()) }
         }
         // On a repeated sheet one directive marks the pair of every channel, which adds its own number.
-        let suffixes: Vec<String> = coppercraft_connect::channels::expand(&s.project).instances.into_iter().map(|i| i.suffix).filter(|x| !x.is_empty()).collect();
+        let instances = coppercraft_connect::channels::expand(&s.project).instances;
+        let rooms = instances.iter().map(|i| i.net_suffix.replace(coppercraft_connect::channels::ROOM, "_"));
+        let suffixes: Vec<String> = instances.iter().map(|i| i.suffix.clone()).chain(rooms).filter(|x| !x.is_empty()).collect();
         let mut marked = vec![];
         let (mut pairs, mut skipped) = (vec![], vec![]);
         for (base, (p, n)) in found {

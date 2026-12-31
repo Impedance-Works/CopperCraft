@@ -124,9 +124,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let named = hz.group_of.get(&(si, ii)).and_then(|g| harness_named.get(g)).map(|(h, s)| (h.as_str(), *s));
                     for e in &c.entries {
                         let n = uf.add();
-                        if let Some((harness, sheet)) = named.filter(|_| !e.name.is_empty()) {
-                            let strength = if from_altium { Strength::Harness } else { Strength::Entry };
-                            names.push((n, strength, format!("{harness}.{}", e.name), sheet));
+                        if let Some((harness, sheet)) = named.filter(|_| from_altium && !e.name.is_empty()) {
+                            names.push((n, Strength::Harness, format!("{harness}.{}", e.name), sheet));
                         }
                         points.push((n, harness::entry_point(c, e), false));
                         harness_nodes.push((si, ii, e.name.clone(), n));
@@ -493,7 +492,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     warnings.push(said);
                 }
                 // A channel's own name already keeps its nets apart, so it takes no number too.
-                (number.filter(|_| suffix.is_empty()).map_or_else(|| channels::net_name(n, &suffix), |number| naming::numbered(n, number)), si)
+                (number.filter(|_| suffix.is_empty()).map_or_else(|| channels::net_name(n, &suffix.replace(channels::ROOM, "_")), |number| naming::numbered(n, number)), si)
             }
             None if pins.len() < 2 => continue,
             None => {

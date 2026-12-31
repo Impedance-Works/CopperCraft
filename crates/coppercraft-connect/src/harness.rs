@@ -182,7 +182,11 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                     if at.iter().any(|p| touch(*p, l)) {
                         held.extend(entry.map(|(e, below)| ((si, ii, e), below, l.0)));
                         if let Some((name, strength)) = name {
-                            named.entry(fold(name)).or_default().push(l.0);
+                            // A sheet entry's name says what the harness is called, not what
+                            // `NAME.SIGNAL` labels may use.
+                            if strength != Strength::Entry {
+                                named.entry(fold(name)).or_default().push(l.0);
+                            }
                             found.push((si, strength, name.to_string(), l.0));
                         }
                         for k in &keys_ {
@@ -231,7 +235,6 @@ pub(crate) fn analyse_scoped(project: &Project, local_labels: bool, global_ports
                             let here: Vec<_> = ss.entries.iter().enumerate().filter(|(_, e)| crate::entry_point(ss, e).distance(ex) < 1.0).collect();
                             held.extend(here.iter().map(|(k, _)| ((si, ii, *k), Some(child), n)));
                             for (_, e) in &here {
-                                named.entry(fold(&e.name)).or_default().push(n);
                                 found.push((si, Strength::Entry, e.name.clone(), n));
                             }
                             here.iter().map(|(_, e)| format!("P/{child}/{}", fold(&e.name))).collect()
@@ -758,5 +761,6 @@ mod tests {
         // A design made here keeps its own net label.
         let n = netlist(&make(false));
         assert_eq!((n.net_of("R1", "2"), n.net_of("R2", "1")), (Some("SCK"), Some("SCK")));
+        assert!(!n.net_of("R3", "1").is_some_and(|net| net.starts_with("SPI0.")), "{:#?}", n.nets);
     }
 }

@@ -26,7 +26,8 @@ pub struct Instance {
     /// What its designators end in, and its nets in a design made here: `.2`, `.1.2` when nested,
     /// empty for a sheet used once.
     pub suffix: String,
-    /// What its nets end in on a board from Altium: `_<room>`, or empty for a sheet used once.
+    /// What its nets end in on a board from Altium: [`ROOM`] and the room for each repeated
+    /// level (written `_<room>`), or empty for a sheet used once.
     pub net_suffix: String,
     /// The channel, where the project's own format names its parts.
     pub channel: Option<Channel>,
@@ -359,9 +360,9 @@ impl Walk<'_> {
                 if self.count[child] < 2 {
                     net_suffix.to_string()
                 } else if let Some(room) = room.as_deref().filter(|r| !r.is_empty()) {
-                    if net_suffix.is_empty() { format!("_{room}") } else { format!("{net_suffix}_{room}") }
+                    format!("{net_suffix}{ROOM}{room}")
                 } else {
-                    format!("_{number}")
+                    format!("{net_suffix}{ROOM}{number}")
                 }
             } else {
                 suffix.clone()
@@ -623,9 +624,13 @@ fn loops(symbols: &[(usize, usize, usize)], sheets: usize) -> bool {
     gone < sheets
 }
 
-/// The part of two channel suffixes both share, whole numbers at a time: `.1.2` and `.1.3` give `.1`.
+/// Stands before each room in a net suffix; a room's own name may hold `_`.
+pub const ROOM: char = '\u{1f}';
+
+/// The part of two channel suffixes both share, whole levels at a time: `.1.2` and `.1.3` give `.1`.
 pub(crate) fn common(a: &str, b: &str) -> String {
-    a.split('.').zip(b.split('.')).take_while(|(x, y)| x == y).map(|x| x.0).collect::<Vec<_>>().join(".")
+    let level = if a.starts_with(ROOM) { ROOM } else { '.' };
+    a.split(level).zip(b.split(level)).take_while(|(x, y)| x == y).map(|x| x.0).collect::<Vec<_>>().join(&level.to_string())
 }
 
 /// A net's name in a channel. The channel goes before `_P`/`_N` and `+`/`-`, so both sides of a
