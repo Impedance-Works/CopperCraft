@@ -7,6 +7,8 @@
 //! Main.ccsch            a schematic sheet (like .SchDoc)
 //! LED Board.ccpcb       a board (like .PcbDoc)
 //! models/<sha256>.step  3D model bytes, named by content
+//! altium-originals/     compressed copies of the Altium files it was imported from, written by
+//!                       the engine's save, not here
 //! ```
 //!
 //! Documents may live anywhere the project's relative paths point. A new sheet or board is
