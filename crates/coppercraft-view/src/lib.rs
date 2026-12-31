@@ -834,8 +834,8 @@ pub struct BoardCache {
     tess: Vec<Option<Tess>>,
     /// The longer side of each primitive's bounds.
     across: Vec<Coord>,
-    /// [`budget::heavy`].
-    heavy: bool,
+    /// [`budget::load`] of all the primitives.
+    load: usize,
     tree: rstar::RTree<Entry>,
     layers: Vec<(pcb::Layer, Vec<usize>)>,
     /// The board less its cutouts, and every edge of it: the outline's and the openings'.
@@ -873,8 +873,12 @@ impl BoardCache {
     }
 
     /// [`Self::build`], taking from `old` the triangles of what `b` draws as `old` did.
-    fn build_from(old: Self, key: u64, b: &pcb::Board) -> Self {
+    fn build_from(mut old: Self, key: u64, b: &pcb::Board) -> Self {
         let special = show_special();
+        if old.patch(b, special) {
+            old.key = Some(key);
+            return old;
+        }
         let old = match old.source {
             Some((board, was)) if was == special && board.flip() == b.flip() => reuse::Old { board, prims: old.prims, tess: old.tess },
             _ => reuse::Old::default(),
@@ -889,31 +893,22 @@ impl BoardCache {
         // Only what has no triangles yet is spread over the cores, so that a drag step, which
         // cuts next to nothing, starts no threads.
         let wanted: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].is_none()).collect();
-        let cut = par::map(&wanted, |&i| match &self.prims[i].1 {
-            pcb::Kind::Arc { arc, .. } => Some(Tess::lines(arc.flatten(2_540))),
-            pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon]).tiled()),
-            // A cutout or keepout keeps its hatch lines here, as pairs of points.
-            pcb::Kind::Region { polygon, .. } => Some(Tess::lines(coppercraft_render::hatch(polygon))),
-            pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill).tiled()),
-            pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess::lines(coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect())),
-            pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
-            _ => None,
-        });
+        let cut = par::map(&wanted, |&i| cut(&self.prims[i].1));
         self.tess = kept.into_iter().map(Option::flatten).collect();
         for (i, tess) in wanted.into_iter().zip(cut) {
             self.tess[i] = tess;
         }
         self.across = vec![0; self.prims.len()];
-        self.heavy = budget::heavy(self.prims.iter().zip(&self.tess).map(|((_, k, _), t)| (k, t.as_ref())));
+        self.load = self.prims.iter().zip(&self.tess).map(|((_, k, _), t)| budget::load(k, t.as_ref())).sum();
         let entries: Vec<Entry> = self
             .prims
             .iter()
             .zip(&self.tess)
             .enumerate()
             .filter_map(|(i, ((_, k, _), t))| {
-                let r = bounds(k, t.as_ref());
-                self.across[i] = if r.is_empty() { 0 } else { r.width().max(r.height()) };
-                (!r.is_empty()).then(|| Entry::new(rstar::primitives::Rectangle::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y]), i))
+                let (entry, across) = entry(i, k, t.as_ref())?;
+                self.across[i] = across;
+                Some(entry)
             })
             .collect();
         self.tree = rstar::RTree::bulk_load(entries);
@@ -922,12 +917,7 @@ impl BoardCache {
         self.layers.clear();
         for group in 0..3 {
             for (i, (l, k, _)) in self.prims.iter().enumerate() {
-                let part = match k {
-                    pcb::Kind::Pour(_) => 0,
-                    pcb::Kind::Pad(_) | pcb::Kind::Via(_) => 2,
-                    _ => 1,
-                };
-                if part != group {
+                if paint_group(k) != group {
                     continue;
                 }
                 match self.layers.iter_mut().find(|x| x.0 == *l) {
@@ -936,10 +926,44 @@ impl BoardCache {
                 }
             }
         }
+        self.shape_up(b);
+    }
+
+    /// The board less its cutouts, and every edge of it.
+    fn shape_up(&mut self, b: &pcb::Board) {
         let shape = coppercraft_render::board_shape(b);
         self.shape = Tess::polygons(&shape);
         self.edges = if self.shape.tris.is_empty() { vec![] } else { shape.into_iter().flat_map(|p| [vec![p.outline], p.holes].concat()).collect() };
     }
+}
+
+/// When a primitive is painted among those of its layer: pours first, pads and vias last.
+fn paint_group(k: &pcb::Kind) -> u8 {
+    match k {
+        pcb::Kind::Pour(_) => 0,
+        pcb::Kind::Pad(_) | pcb::Kind::Via(_) => 2,
+        _ => 1,
+    }
+}
+
+/// The triangles or lines of a primitive that is drawn with any.
+fn cut(k: &pcb::Kind) -> Option<Tess> {
+    match k {
+        pcb::Kind::Arc { arc, .. } => Some(Tess::lines(arc.flatten(2_540))),
+        pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon]).tiled()),
+        // A cutout or keepout keeps its hatch lines here, as pairs of points.
+        pcb::Kind::Region { polygon, .. } => Some(Tess::lines(coppercraft_render::hatch(polygon))),
+        pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill).tiled()),
+        pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess::lines(coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect())),
+        pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
+        _ => None,
+    }
+}
+
+/// Primitive `i` in the tree, and the longer side of its bounds; none for one with no size.
+fn entry(i: usize, k: &pcb::Kind, t: Option<&Tess>) -> Option<(Entry, Coord)> {
+    let r = bounds(k, t);
+    (!r.is_empty()).then(|| (Entry::new(rstar::primitives::Rectangle::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y]), i), r.width().max(r.height())))
 }
 
 impl BoardCache {

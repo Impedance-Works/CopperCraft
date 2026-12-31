@@ -3,7 +3,7 @@
 
 use super::{PadSide, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
-use coppercraft_model::Id;
+use coppercraft_model::{Id, Shared};
 use coppercraft_model::flip::Flip;
 use coppercraft_model::pcb::{Board, Component, Item, Kind, Layer, NetId};
 use std::collections::HashMap;
@@ -15,6 +15,8 @@ pub struct BoardPickCache {
     key: Option<(u64, usize, bool)>,
     text: HashMap<u64, Outline>,
     parts: HashMap<u64, Part>,
+    /// The flip and the special strings [`Self::parts`] were made with.
+    made: Option<(Flip, bool)>,
     /// The box round each board item, in the order of the board's items: a click looks closely only
     /// at the few whose box it is in, not at every object of the board.
     boxes: Vec<Rect>,
@@ -24,11 +26,14 @@ pub struct BoardPickCache {
 }
 
 struct Part {
+    /// The component this was made from: while the board still shares it, this still holds.
+    of: Shared<Component>,
     body: Outline,
     /// Its placed texts (designator, comment and others) by footprint item id.
     texts: Vec<(u64, Outline)>,
 }
 
+#[derive(Debug, PartialEq)]
 struct Outline {
     ring: Vec<Point>,
     bounds: Rect,
@@ -42,6 +47,18 @@ impl Outline {
 
     fn near(&self, q: Point, tol: Coord) -> bool {
         self.bounds.inflate(tol).contains(q) && shape::near(&self.ring, q, tol)
+    }
+}
+
+impl Part {
+    fn new(c: &Shared<Component>, flip: Flip, special: bool) -> Self {
+        let texts = c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_)));
+        let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, flip, special) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
+        // A pad larger inside or at the bottom than on top is part of the body too.
+        let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || p.mid.is_some()));
+        let deep = deep.flat_map(|i| [PadSide::Mid, PadSide::Bottom].map(|s| s.see(&i.kind).into_owned())).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
+        let rings: Vec<_> = shape::component_rings(c, 0).into_iter().chain(deep).collect();
+        Part { of: c.clone(), body: Outline::new(shape::hull(&rings)), texts: texts.collect() }
     }
 }
 
@@ -59,15 +76,15 @@ impl BoardPickCache {
         self.text = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some((i.id.0, Outline::new(text_ring(t)))) } else { None }).collect();
         self.boxes = b.items.iter().map(|i| self.text.get(&i.id.0).map_or_else(|| reach(&i.kind), |t| t.bounds)).collect();
         self.ids = b.items.iter().map(|i| i.id.0).collect();
-        let flip = b.flip();
+        // Outlining a part takes long, so only the parts that changed are outlined again.
+        let made = (b.flip(), key.2);
+        let mut old = std::mem::take(&mut self.parts);
+        if self.made.replace(made) != Some(made) {
+            old.clear();
+        }
         self.parts = b.components.iter().map(|c| {
-            let texts = c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_)));
-            let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, flip, key.2) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
-            // A pad larger inside or at the bottom than on top is part of the body too.
-            let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || p.mid.is_some()));
-            let deep = deep.flat_map(|i| [PadSide::Mid, PadSide::Bottom].map(|s| s.see(&i.kind).into_owned())).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
-            let rings: Vec<_> = shape::component_rings(c, 0).into_iter().chain(deep).collect();
-            (c.id.0, Part { body: Outline::new(shape::hull(&rings)), texts: texts.collect() })
+            let kept = old.remove(&c.id.0).filter(|p| Shared::same(&p.of, c));
+            (c.id.0, kept.unwrap_or_else(|| Part::new(c, made.0, made.1)))
         }).collect();
     }
 
@@ -656,5 +673,49 @@ mod tests {
         b.items = [track(20, Layer::Copper(0), MM / 10), item(23, Kind::Via(Via { at: pt(0, 0), diameter: 2 * MM, hole: MM, from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }))].map(Into::into).into();
         b.components.clear();
         assert_eq!(at_origin(&b, Layer::Copper(0), &|_| true), [(23, None), (20, None)]);
+    }
+
+    #[test]
+    fn what_is_kept_for_picking_is_what_one_built_from_nothing_has() {
+        let mut s = coppercraft_engine::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+        let mut kept = BoardPickCache::default();
+        let mut mark = 0;
+        // Returns how many parts were outlined again: those that lost the mark put on each before.
+        let mut check = |s: &coppercraft_engine::Session, step: &str| {
+            mark += 1;
+            kept.parts.values_mut().for_each(|p| p.texts.push((u64::MAX, Outline::new(vec![]))));
+            let b = &s.project.boards[0];
+            kept.update(mark, 0, b);
+            let mut again = 0;
+            for p in kept.parts.values_mut() {
+                again += usize::from(p.texts.pop_if(|t| t.0 == u64::MAX).is_none());
+            }
+            let mut fresh = BoardPickCache::default();
+            fresh.update(mark, 0, b);
+            let parts = |c: &BoardPickCache| c.parts.iter().map(|(id, p)| (*id, format!("{:?} {:?}", p.body, p.texts))).collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(parts(&kept), parts(&fresh), "{step}");
+            assert_eq!((&kept.text, &kept.boxes, &kept.ids), (&fresh.text, &fresh.boxes, &fresh.ids), "{step}");
+            again
+        };
+        let parts = s.project.boards[0].components.len();
+        assert_eq!(check(&s, "the first board"), parts);
+        let run = |s: &mut coppercraft_engine::Session, id: &str, p: serde_json::Value| drop(s.run(id, p).unwrap());
+        run(&mut s, "pcb.component.place", serde_json::json!({"board": 0, "designator": "R1", "at": ["14mm", "9mm"], "rotation": 90}));
+        assert_eq!(check(&s, "a part moved and turned"), 1);
+        run(&mut s, "pcb.component.set", serde_json::json!({"board": 0, "designator": "R1", "new_designator": "R100"}));
+        assert_eq!(check(&s, "a part renamed"), 1);
+        s.undo().unwrap();
+        assert_eq!(check(&s, "undo"), 1);
+        s.redo().unwrap();
+        assert_eq!(check(&s, "redo"), 1);
+        run(&mut s, "pcb.component.place", serde_json::json!({"board": 0, "designator": "R100", "at": ["14mm", "9mm"], "bottom": true}));
+        assert_eq!(check(&s, "a part on the other side"), 1);
+        run(&mut s, "pcb.place.via", serde_json::json!({"board": 0, "at": ["2mm", "2mm"], "net": "GND", "diameter": "0.6mm", "hole": "0.3mm"}));
+        assert_eq!(check(&s, "a via"), 0);
+        let mut pairs = s.project.boards[0].clone();
+        pairs.layer_pairs = vec![(1, 2)];
+        s.project.boards[0] = pairs;
+        assert_eq!(check(&s, "other layer pairs"), parts);
     }
 }
