@@ -229,6 +229,12 @@ pub fn text(text: &str, wide: u32, special: Option<bool>) -> Text {
     wr(&mut m, 115, &wide.to_le_bytes());
     // The anchor is the bottom left corner.
     m[132] = 3;
+    // The sizes and look of a bar code, which Altium gives any text.
+    for (at, v) in [(137, 10_500_000i32), (141, 2_100_000), (145, 200_000), (149, 200_000)] {
+        wr(&mut m, at, &v.to_le_bytes());
+    }
+    m[158] = 1;
+    m[159] = 1;
     wr(&mut m, 161, &utf16_64("Arial"));
     // The layer id after this and the wide copy count: without it Altium shows a special string as
     // it is written, and the first 255 letters of a long text.

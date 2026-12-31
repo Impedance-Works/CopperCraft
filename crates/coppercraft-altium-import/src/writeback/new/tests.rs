@@ -150,7 +150,7 @@ fn a_blank_comment_is_written_as_the_value_on_a_new_sheet() {
     let Kind::Component(c) = &back.items[0].kind else { panic!("no part") };
     assert_eq!(coppercraft_model::param(&c.params, "Comment"), Some("=Value"));
     assert_eq!(coppercraft_model::params::comment(c).as_deref(), Some("5.1k"));
-    let again = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes(c.clone()).unwrap()).unwrap()).unwrap();
+    let again = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes(c.clone())).unwrap()).unwrap();
     assert!(doc.objects() == again.objects(), "exporting the imported sheet again changes nothing");
 }
 
