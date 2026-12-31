@@ -72,7 +72,7 @@ impl Shell {
         let ran = updates::version_file().and_then(|f| std::fs::read_to_string(f).ok());
         let last = last_ran(&prefs::get(), ran.as_deref(), self.home.used);
         self.set_up_after_start(last.is_none());
-        self.whats_new_due(release_notes::all(), last.as_deref(), &crate::version_label());
+        self.whats_new_due(release_notes::all(), last.as_deref(), crate::version::NUMBER);
     }
 
     /// Show the notes of `version` once nothing is in the way, if `last` ran before it and there are any to show.
@@ -99,7 +99,7 @@ impl Shell {
 
     /// Help > Release Notes and the card on Home: the notes of this version from the start.
     pub(super) fn whats_new_show(&mut self) {
-        self.whats_new.open = release_notes::for_version(&crate::version_label()).map(|(r, _)| (r, 0));
+        self.whats_new.open = release_notes::for_version(crate::version::NUMBER).map(|(r, _)| (r, 0));
     }
 
     /// Each frame, before the keys go to the document.
@@ -111,7 +111,7 @@ impl Shell {
             self.whats_new.open = self.whats_new.due.take().map(|r| (r, 0));
             // The window says it.
             self.updates.cards.updated = None;
-            self.whats_new_seen(&crate::version_label());
+            self.whats_new_seen(crate::version::NUMBER);
         }
         let Some((release, step)) = self.whats_new.open else { return };
         let (heads, steps) = (release.headlines(), steps(release));
@@ -158,8 +158,7 @@ impl Shell {
     /// What's new in the running version, or every release after "All release notes".
     pub(super) fn home_news(&mut self, ui: &mut Ui, w: f32) -> Option<Act> {
         let t = solidcraft_theme::Tokens::get();
-        let version = crate::version_label();
-        let Some((release, exact)) = release_notes::for_version(&version) else {
+        let Some((release, exact)) = release_notes::for_version(crate::version::NUMBER) else {
             heading(ui, "What's New");
             ui.label(RichText::new("No release notes are bundled with this build.").color(t.file_dim));
             return None;
@@ -185,7 +184,7 @@ impl Shell {
                 }
                 if !exact && !all {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(format!("This is development build {version}; these are the notes for the newest release.")).size(11.5).color(t.file_dim));
+                    ui.label(RichText::new(format!("This is {}; these are the notes for the newest release.", crate::version::label())).size(11.5).color(t.file_dim));
                 }
                 if all && ui.link("Show only this version").clicked() {
                     act = Some(Act::Notes);
