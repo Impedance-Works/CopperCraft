@@ -22,8 +22,8 @@ pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, tailed_box, text_mark};
 #[cfg(test)]
-use sheet_draw::{laid_out, symbol_stroke_joins, text_frame, underline};
-use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape, sheet_items, text};
+use sheet_draw::{laid_out, text_frame, underline};
+use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, pin_line, shape, sheet_items, text};
 pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, port, power_port, sheet_cached};
 pub use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
@@ -32,7 +32,6 @@ pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_poin
 use board_draw::{bounds, drill, owners, prim, primitives};
 pub use board_draw::{board, board_cached};
 pub mod budget;
-use find::wire_joints;
 #[cfg(any(test, feature = "test-helpers"))]
 pub use find::pads;
 pub use find::{anchors, board_item_box, board_selected, component_box, inside, kind_box, kind_outline, label_owner, no_erc, owners_box, pads_near, part_item, part_item_of, pick_sheet, pick_sheet_entry, pick_sheet_where, sch_label_at, sch_labels_in, seg_dist, sheet_entry, sheet_entry_ref, sheet_item_box, text_ring};
@@ -387,8 +386,6 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
-    /// Where a wire end meets a pin or another wire's end, so its corner is drawn filled.
-    wire_joints: std::collections::HashSet<Point>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -432,7 +429,6 @@ impl SheetCache {
         let room = sch::LabelRoom::new(shown);
         self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
-        self.wire_joints = wire_joints(sheet);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -467,7 +463,6 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
-            wire_joints: wire_joints(&sheet),
             boxes: vec![None; sheet.items.len()],
             ..Default::default()
         };
@@ -616,35 +611,51 @@ impl PadSide {
     }
 }
 
-/// The closed line through `pts` (screen points), its corners kept to the line. egui joins two
-/// edges in a point as long as they are sharp, so where a line turns back on itself the join runs
-/// right across the window. Points too close to tell apart are dropped, the last against the
-/// first too, and at a corner sharper than about 30 degrees the line ends and starts again.
+/// The closed line through `pts` (screen points), its corners kept to the line. At a corner
+/// sharper than about 30 degrees the line ends and starts again (see [`pieces`]).
 pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape {
+    let (mut runs, looped) = pieces(pts, true, SHARP);
+    match runs.pop() {
+        Some(ring) if looped && ring.len() > 1 => Shape::closed_line(ring, stroke),
+        Some(_) if looped => Shape::Noop,
+        last => Shape::Vec(runs.into_iter().chain(last).map(|r| Shape::line(r, stroke)).collect()),
+    }
+}
+
+/// The cosine of a turn of about 150 degrees: past it a mitred corner runs well off its line.
+const SHARP: f32 = -0.87;
+
+/// The line through `pts` (screen points) in pieces, each ending where it turns further than the
+/// angle with cosine `cut`: egui joins two edges in a point as long as they are sharp, so where a
+/// line turns back on itself the join runs right across the window. Points too close to tell apart
+/// are dropped, on a closed line the last against the first too. `true` with a closed line that
+/// has no such corner: its one piece is the ring.
+fn pieces(pts: impl IntoIterator<Item = Pos2>, closed: bool, cut: f32) -> (Vec<Vec<Pos2>>, bool) {
     const APART: f32 = 0.25;
-    let mut ring: Vec<Pos2> = vec![];
+    let mut line: Vec<Pos2> = vec![];
     for q in pts {
-        if ring.last().is_none_or(|l| l.distance(q) >= APART) {
-            ring.push(q);
+        if line.last().is_none_or(|l| l.distance(q) >= APART) {
+            line.push(q);
         }
     }
-    while ring.len() > 1 && ring[0].distance(ring[ring.len() - 1]) < APART {
-        ring.pop();
+    while closed && line.len() > 1 && line[0].distance(line[line.len() - 1]) < APART {
+        line.pop();
     }
-    let n = ring.len();
-    if n < 2 {
-        return Shape::Noop;
+    let n = line.len();
+    let turns = |i: usize| (line[i] - line[(i + n - 1) % n]).normalized().dot((line[(i + 1) % n] - line[i]).normalized()) < cut;
+    let inner = if closed { 0..n } else { 1..n.saturating_sub(1) };
+    let mut ends: Vec<usize> = inner.filter(|&i| turns(i)).collect();
+    if n == 0 {
+        return (vec![], closed);
     }
-    let sharp = |i: usize| (ring[i] - ring[(i + n - 1) % n]).normalized().dot((ring[(i + 1) % n] - ring[i]).normalized()) < -0.87;
-    let ends: Vec<usize> = (0..n).filter(|&i| sharp(i)).collect();
-    if ends.is_empty() {
-        return Shape::closed_line(ring, stroke);
+    if closed {
+        let Some(&first) = ends.first() else { return (vec![line], true) };
+        ends.push(first + n);
+    } else {
+        ends.insert(0, 0);
+        ends.push(n - 1);
     }
-    let run = |k: usize| {
-        let (from, to) = (ends[k], ends.get(k + 1).copied().unwrap_or(ends[0] + n));
-        Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
-    };
-    Shape::Vec((0..ends.len()).map(run).collect())
+    (ends.windows(2).map(|w| (w[0]..=w[1]).map(|i| line[i % n]).collect()).collect(), false)
 }
 
 /// The dashes of the line through `pts` (screen points) that `clip` shows. A line is as many dashes
@@ -1070,7 +1081,7 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
         }
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
-        p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
+        pin_line(p, xf.p(f(pin.at)), xf.p(f(pin.hot())), xf.stroke(254_000, 1.0, rgb(PIN)));
         let label = if editing { sch::pin_name_label(pin, pl) } else { sch::pin_label(symbol, pin, pl) };
         pin_name(p, xf, label, pin, &sch::Font::default());
     }
