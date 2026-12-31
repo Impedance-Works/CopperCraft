@@ -3,7 +3,7 @@
  Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
  (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
  More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
- (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between (0.2 mm prepreg, Dk 4.4, outside the cores, Dk 4.6),
+ (or `"layers": 4`) rebuilds the stack top to bottom with FR-4 between (0.2 mm prepreg, Dk 4.4, outside the cores, Dk 4.6; copper layer names must differ),
  keeping the finished thickness; tracks and vias on the old bottom move to the new bottom layer (number 3 on 4 layers).
  Copper goes with its layer: an inner layer of the same name keeps what is on it wherever you list it, planes of an Altium
  import too, and a new name renames the layer in that place. An inner layer you leave out must be empty, or the change is refused.
@@ -22,7 +22,7 @@
  USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
  One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
  `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
- dielectric (by name or row number; `dk` is for impedance; `"kind": "core"` or `"prepreg"` sets its type), and `{"layer": 2, "thickness": "2oz", "kind": "plane"}` a
+ dielectric (by name or row number; `dk` is for impedance and only on a dielectric; `"kind": "core"` or `"prepreg"` sets its type), and `{"layer": 2, "thickness": "2oz", "kind": "plane"}` a
  copper layer (a weight like "1oz" is for copper only; other layers take a length and refuse it). To route on an internal plane make it a signal layer first, with `"kind": "signal"`: its polygons stay, as
  ordinary ones to repour after routing. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`
  or `{"name": "90R USB", "target": "90R", "differential": true}` (the pair is solved at a 0.15 mm gap; `"gap": "0.2mm"`

@@ -450,7 +450,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.stackup" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("preset", Kind::Text, false, "Stackup preset name or id to apply first; default none."),
-            p("layers", Kind::Any, false, "Number of copper layers, or a list of layer names and {name, kind} objects top to bottom; default keep the stack."),
+            p("layers", Kind::Any, false, "Number of copper layers, or a list of distinct layer names and {name, kind} objects top to bottom; default keep the stack."),
             p("thickness", Kind::Length, false, "Finished board thickness; default keep it."),
             p("copper", Kind::Any, false, "Outer copper weight as \"1oz\", \"2oz\" or a length such as \"35um\"; default keep it."),
             p("inner_copper", Kind::Any, false, "Inner copper weight as \"1oz\", \"0.5oz\" or a length such as \"17.5um\"; default keep it."),
@@ -460,9 +460,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "pcb.stackup.presets" => Some(const { &[
             p("fab", Kind::Text, false, "Fab name such as JLCPCB or PCBWay, or \"any\" for portable stackups; default any when no other filter is given."),
-            p("layers", Kind::Whole, false, "Number of copper layers; default any."),
-            p("thickness", Kind::Length, false, "Finished thickness, such as \"1.6mm\"; default any."),
-            p("outer_copper", Kind::Any, false, "Outer copper weight such as \"1oz\" or a length such as \"35um\"; default any."),
+            p("layers", Kind::Whole, false, "Number of copper layers, 2 or more; default any."),
+            p("thickness", Kind::Length, false, "Finished thickness more than zero, such as \"1.6mm\"; default any."),
+            p("outer_copper", Kind::Any, false, "Outer copper weight more than zero, such as \"1oz\" or a length such as \"35um\"; default any."),
             p("search", Kind::Text, false, "Words from the name, purpose or glass style to search for; default empty."),
             p("limit", Kind::Whole, false, "Most stackups to list; default 20."),
         ] }),
@@ -478,9 +478,9 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("layer", Kind::Any, false, "Layer name or row number from the top; leave it out to list the layers."),
             p("thickness", Kind::Any, false, "New thickness as a length such as \"0.2mm\", or a weight such as \"1oz\" on copper; default keep it."),
-            p("dk", Kind::Any, false, "Dielectric constant, such as 4.6; default keep it."),
+            p("dk", Kind::Any, false, "Dielectric constant on a dielectric, such as 4.6; default keep it."),
             p("material", Kind::Text, false, "Material name such as \"FR-4\"; default keep it."),
-            p("name", Kind::Text, false, "New layer name; default keep it."),
+            p("name", Kind::Text, false, "New layer name, not used by another layer; default keep it."),
             p("kind", Kind::Text, false, "Layer kind: \"signal\" or \"plane\" for copper, \"core\" or \"prepreg\" for a dielectric; default keep it."),
         ] }),
         "pcb.select.all" => Some(const { &[

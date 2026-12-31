@@ -15,7 +15,7 @@ lines and text too thin or small to print. Change a rule by name, or add a scope
 `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}` (for every layer: a width the rule had for one layer
 alone, such as TOPLAYER_MAXWIDTH, is replaced too, and `warnings` names it),
 `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
-Give every length a unit (`"0.3mm"`, `"12mil"`; a bare JSON number is nanometres). A new rule must be given its
+Give every length a unit (`"0.3mm"`, `"12mil"`; a bare JSON number is nanometres); a rule needs a name, and `priority` is 1 or more. A new rule must be given its
 limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does not have is refused with the
 list of those it has. A Width rule's `MINLIMIT`, `PREFEREDWIDTH` and `MAXLIMIT` are for every layer; give
 `TOPLAYER_MINWIDTH` (`_PREFWIDTH`, `_MAXWIDTH`; also `BOTTOMLAYER`, `MIDLAYER1`) after or with them for one layer.
@@ -30,7 +30,7 @@ controlled impedance traces, run `rules.set {"name": "PourOffPairs", "kind": "Cl
 Net classes group nets for such rules: `pcb.class.set {"board": 0, "name": "Power", "nets": ["GND", "VCC"]}`
 (after Update PCB, so the nets exist; `add`, `remove` and `rename` change one; `pcb.class.delete` drops it).
 Component classes group parts the same way: `pcb.component_class.set {"board": 0, "name": "Power", "components": ["U1", "C1"]}`
-(same `add`, `remove`, `rename`; with only `board` it lists them; `pcb.component_class.delete` drops one), used as
+(same `add`, `remove`, `rename`, and rule scopes that name a renamed class follow it; with only `board` it lists them; `pcb.component_class.delete` drops one), used as
 `InComponentClass('Power')` in any rule scope and by the room of that name. A renamed part stays in its classes, a
 deleted one leaves them, and they go to and from Altium with the board. Members keep their order and new ones
 go on the end. Altium's own classes (`All Components`, `Top Side Components`, `Bottom Side Components`,

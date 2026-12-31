@@ -568,3 +568,41 @@ fn a_class_rename_moves_rule_scopes_and_undo_puts_them_back() {
     assert_eq!(scope, "InNetClass('Power') and OnLayer('Top Layer')");
     assert_eq!(s.project.boards[0].classes[0].name, "Power");
 }
+
+#[test]
+fn rules_set_refuses_empty_names_bad_types_and_bad_priorities() {
+    let mut s = session();
+    let before = s.project.clone();
+    for (v, want) in [
+        (json!({"name": "  ", "kind": "Clearance", "values": {"GAP": "0.2mm"}}), "name"),
+        (json!({"name": "BadBool", "kind": "SolderMaskExpansion", "values": {"EXPANSION": true}}), "EXPANSION"),
+        (json!({"name": "Low", "kind": "Width", "priority": 0, "values": {"MINLIMIT": "0.1mm"}}), "priority"),
+    ] {
+        let e = s.run("rules.set", v).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+        assert!(s.project == before, "a refused rule changed the board");
+    }
+    let n = s.project.boards[0].rules.len();
+    s.run("rules.set", json!({"name": " Clearance ", "values": {"GAP": "0.6mm"}})).unwrap();
+    assert_eq!(s.project.boards[0].rules.len(), n);
+}
+
+#[test]
+fn rules_set_survives_a_huge_priority() {
+    let mut s = session();
+    let huge = i64::MAX;
+    let values = json!({"MINLIMIT": "0.1mm", "MAXLIMIT": "1mm"});
+    let r = s.run("rules.set", json!({"name": "Huge", "kind": "Width", "priority": huge, "values": values.clone()})).unwrap();
+    assert_eq!(r["rule"]["priority"], json!(huge));
+    let r = s.run("rules.set", json!({"name": "Next", "kind": "Width", "values": values})).unwrap();
+    assert_eq!(r["rule"]["priority"], json!(huge));
+}
+
+#[test]
+fn rules_replace_requires_a_rule_kind() {
+    let mut s = session();
+    let before = s.project.boards[0].rules.len();
+    let e = s.run("rules.replace", json!({"rules": [["NAME=NoKind", "SCOPE1EXPRESSION=All", "SCOPE2EXPRESSION=All"]]})).unwrap_err().to_string();
+    assert!(e.contains("RULEKIND"), "{e}");
+    assert_eq!(s.project.boards[0].rules.len(), before);
+}

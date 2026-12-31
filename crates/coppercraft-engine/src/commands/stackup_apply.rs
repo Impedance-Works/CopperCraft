@@ -311,7 +311,7 @@ fn stackup_json(s: &Stackup) -> Value {
     v
 }
 
-cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stackups for pcb.stackup.apply: what fabs publish, ply by ply, and portable ones close to what several fabs build. Narrow the list with `fab` (\"JLCPCB\", \"PCBWay\"..., or \"any\" for the portable ones, which it lists when no filter is given), `layers` (copper layers), `thickness` (\"1.6mm\"), `outer_copper` (\"1oz\") and `search` (words from the name, purpose or glass style); at most `limit` (20) come back, a fab's default first, and `total` says how many match. Each has its plies with thickness, material and Dk (`dk_assumed` where the fab gives none and it is our estimate), the 50 ohm outer track width, the page it was read from and the day, and its `status` (Fab default, Standard, Ask the fab, Extra cost). Fabs change their stackups: check the source before ordering controlled impedance, and use the fab's own stackup for it, not a portable one.", edits: false, effect: Reads,
+cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stackups for pcb.stackup.apply: what fabs publish, ply by ply, and portable ones close to what several fabs build. Narrow the list with `fab` (\"JLCPCB\", \"PCBWay\"..., or \"any\" for the portable ones, which it lists when no filter is given), `layers` (copper layers, 2 or more), `thickness` (\"1.6mm\", more than zero), `outer_copper` (\"1oz\", more than zero) and `search` (words from the name, purpose or glass style); at most `limit` (20) come back, a fab's default first, and `total` says how many match. Each has its plies with thickness, material and Dk (`dk_assumed` where the fab gives none and it is our estimate), the 50 ohm outer track width, the page it was read from and the day, and its `status` (Fab default, Standard, Ask the fab, Extra cost). Fabs change their stackups: check the source before ordering controlled impedance, and use the fab's own stackup for it, not a portable one.", edits: false, effect: Reads,
     example: json!({"fab": "JLCPCB", "layers": 4}),
     run: |_s, v| {
         #[derive(Deserialize)]
@@ -328,6 +328,12 @@ cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List stacku
                 Some(hit.ok_or_else(|| Error::Refused(format!("no stackups from `{f}`: use \"any\" for portable ones, or one of {}", c.fabs.iter().map(|x| x.name).collect::<Vec<_>>().join(", "))))?.to_string())
             }
         };
+        if let Some(t) = a.thickness && t.0 <= 0 {
+            return Err(Error::Refused("thickness must be more than zero: write it like \"1.6mm\"".into()));
+        }
+        if a.layers == Some(0) {
+            return Err(Error::Refused("layers: a stackup has 2 or more copper layers".into()));
+        }
         let outer = a.outer_copper.as_ref().map(super::stackup::copper).transpose()?.map(|t| (t as f64 / 17_500.0).round() / 2.0);
         let filter = Filter { fab, layers: a.layers.map(|n| (n, n)), thickness: a.thickness.map(|t| t.0), outer, search: a.search };
         let list = filter.list();
@@ -509,5 +515,18 @@ mod tests {
         }
         assert!(s.run("pcb.stackup.presets", json!({"fab": "acme"})).unwrap_err().to_string().contains("OSH Park"));
         assert!(s.run("pcb.stackup.presets", json!({"search": "zzz"})).unwrap()["hint"].is_string());
+    }
+    #[test]
+    fn preset_filters_refuse_impossible_sizes() {
+        let mut s = crate::session();
+        for (params, want) in [
+            (json!({"outer_copper": "-1oz"}), "copper weight"),
+            (json!({"outer_copper": "0oz"}), "copper weight"),
+            (json!({"thickness": "-1mm"}), "thickness"),
+            (json!({"layers": 0}), "copper layers"),
+        ] {
+            let e = s.run("pcb.stackup.presets", params).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }
