@@ -148,6 +148,12 @@ impl Cx<'_> {
         resolved(text, |v| self.part_vars.get(v).or_else(|| self.vars.get(v)).cloned(), &mut self.notes, who)
     }
 
+    pub(super) fn note_upside_down(&mut self, s: &Style, angle: f64, who: &str) {
+        if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
+            self.notes.note("a text that KiCad prints upside down is turned to read on screen and in fabrication files; its direction is kept", who);
+        }
+    }
+
     /// The items of one text: a line of text each. `special` is what our text says when it is a
     /// field of the part.
     pub fn text(&mut self, n: &Node, text: &str, special: Option<&str>, frame: &Frame, uuid: &str, who: &str) -> Vec<Item> {
@@ -179,6 +185,8 @@ impl Cx<'_> {
             // KiCad turns a part's text to read on the board; its place is where that draws it.
             s.keep = Some(angle);
             angle = (angle + 180.0).rem_euclid(360.0);
+        } else {
+            self.note_upside_down(&s, angle, who);
         }
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
         if special.is_none()

@@ -216,7 +216,7 @@ fn parts_keep_their_side_and_text_keeps_its_direction() {
     assert_eq!((place.p(pad.at), pad.layer), (pt(10_000_000, -3_000_000), Layer::Copper(0)));
     let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).collect();
     assert!(texts.len() == 1 && texts[0].text == "UP" && texts[0].angle == 180.0, "{texts:?}");
-    assert!(!warned(&r, "upside down"), "{:?}", r.warnings);
+    assert!(warned(&r, "upside down"), "{:?}", r.warnings);
     assert_eq!(r.project.variants.iter().map(|v| v.not_fitted.len()).sum::<usize>(), 1);
 }
 
@@ -255,7 +255,7 @@ fn dimensions_in_a_part_are_drawn() {
           (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))
           (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0.5) (keep_text_aligned yes))
           (gr_text "4 mm" (at 1 1 0) (layer "{layer}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)))))
-         (pad "1" smd rect (at -1 0) (size 1 1) (layers "{side}.Cu" "{side}.Mask") (uuid "{}")))"#, u(0), u(1), u(2), u(3), u(4), u(5))
+         (pad "1" smd rect (at -1 0) (size 1 1) (layers "{side}.Cu" "{side}.Mask") (uuid "{}")))"#, u(0), u(1), u(2), u(3), u(4))
     };
     let r = one(&format!("{}{}", part("U1", "F", "20 10 90", "Dwgs.User", 1), part("U2", "B", "30 10", "B.SilkS", 2)));
     assert!(!warned(&r, "dimensions drawn in a part are left out"), "{:?}", r.warnings);
@@ -439,7 +439,7 @@ fn a_picture_is_drawn_where_it_is_on_its_layer() {
 
 #[test]
 fn barcodes_are_drawn_where_they_are_on_their_layer() {
-    for kind in ["code39", "code128", "datamatrix", "qr", "microqr"] {
+    for kind in ["code39", "code128"] {
         let body = format!(r#"(barcode (at 20 10 0) (layer "F.SilkS") (size 10 4) (text "ABC") (text_height 1.27) (type {kind}) (hide no) (knockout no) (margins 1 1) (uuid "00000000-0000-4000-8000-000000000002"))"#);
         let r = one(&body);
         assert!(!warned(&r, "barcode"), "{kind}: {:?}", r.warnings);
@@ -451,6 +451,19 @@ fn barcodes_are_drawn_where_they_are_on_their_layer() {
         assert_eq!((bb.min, bb.max), (pt(mm(15.0), mm(-12.0)), pt(mm(25.0), mm(-8.0))), "{kind}: {bb:?}");
         let t = b.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
         assert_eq!((t.text.as_str(), t.layer, t.height), ("ABC", Layer::TopOverlay, mm(1.27)), "{kind}");
+    }
+}
+
+fn coded(kind: &str, text: &str) -> String {
+    format!(r#"(barcode (at 20 10 0) (layer "F.SilkS") (size 10 4) (text "{text}") (text_height 1.27) (type {kind}) (hide no) (knockout no) (margins 1 1) (uuid "00000000-0000-4000-8000-000000000002"))"#)
+}
+
+#[test]
+fn a_barcode_that_would_not_scan_is_left_out_and_said() {
+    for (kind, text, why) in [("qr", "ABC", "QR"), ("microqr", "ABC", "QR"), ("datamatrix", "ABC", "QR"), ("code39", "A_B", "cannot hold"), ("code128", "5 \u{b5}F", "cannot hold")] {
+        let r = one(&coded(kind, text));
+        assert!(warned(&r, why), "{kind}: {:?}", r.warnings);
+        assert!(r.project.boards[0].items.iter().all(|i| !matches!(i.kind, Kind::Region { .. } | Kind::Text(_))), "{kind}");
     }
 }
 

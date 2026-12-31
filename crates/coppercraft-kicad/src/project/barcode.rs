@@ -1,4 +1,4 @@
-//! Barcodes on a KiCad board: their code as filled areas on the layer they are on, and their text.
+//! Linear barcodes on a KiCad board: their bars as filled areas on the layer they are on, and their text.
 
 use super::board::Cx;
 use super::graphic::{Frame, cell_areas};
@@ -164,7 +164,7 @@ const CODE39: [&str; 44] = [
 ];
 
 impl Cx<'_> {
-    /// A barcode on the board or in a part, as its filled bars or cells and its text.
+    /// A barcode on the board or in a part, as its filled bars and its text.
     pub fn barcode(&mut self, n: &Node, frame: &Frame, uuid: &str, who: &str) -> Vec<Item> {
         let Some(name) = names(n).first().map(ToString::to_string) else { return vec![] };
         let Some(layer) = self.layer(&name) else {
@@ -185,7 +185,13 @@ impl Cx<'_> {
         }
         let text = self.resolve(child_text(n, "text").unwrap_or(""), who);
         let kind = child_text(n, "type").unwrap_or("qr");
-        let grid = symbols(kind, &text);
+        let grid = match modules(kind, &text) {
+            Ok(bars) => vec![bars],
+            Err(why) => {
+                self.notes.fab(why, who);
+                return vec![];
+            }
+        };
         let centre = frame.local(point);
         let layer = frame.layer(layer);
         let mut out: Vec<Item> = cell_areas(&grid, (width, height), centre, angle).into_iter().map(|polygon| {
@@ -203,29 +209,19 @@ impl Cx<'_> {
     }
 }
 
-/// The cells of a barcode, rows from top to bottom, each cell on or off.
-fn symbols(kind: &str, text: &str) -> Vec<Vec<bool>> {
+/// A barcode's modules from left to right, or why it cannot be drawn as one that scans.
+fn modules(kind: &str, text: &str) -> Result<Vec<bool>, &'static str> {
     match kind {
-        "code39" => vec![code39(text)],
-        "code128" => vec![code128(text)],
-        "datamatrix" => matrix(text, 12 + 2 * (text.len() / 5).min(10), &[], true),
-        "microqr" => {
-            let n = 11 + 2 * (text.len() / 5).min(10);
-            matrix(text, n, &[(0, 0)], false)
-        }
-        _ => {
-            let n = 21 + 4 * (text.len() / 16).min(10);
-            matrix(text, n, &[(0, 0), (n - 7, 0), (0, n - 7)], false)
-        }
+        "code39" if !text.is_empty() && text.chars().all(|c| c != '*' && CODE39_CHARS.contains(c.to_ascii_uppercase())) => Ok(code39(text)),
+        "code128" if !text.is_empty() && text.bytes().all(|b| (32..=126).contains(&b)) => Ok(code128(text)),
+        "code39" | "code128" => Err("a barcode with no text, or with characters its type cannot hold, is left out"),
+        _ => Err("QR, Micro QR and Data Matrix codes are left out, because CopperCraft cannot draw one that scans"),
     }
 }
 
 /// A linear barcode's modules.
 fn code39(text: &str) -> Vec<bool> {
-    let mut chars: Vec<char> = text.chars().map(|c| c.to_ascii_uppercase()).filter(|c| CODE39_CHARS.contains(*c) && *c != '*').collect();
-    if chars.is_empty() {
-        chars.push('0');
-    }
+    let mut chars: Vec<char> = text.chars().map(|c| c.to_ascii_uppercase()).collect();
     chars.insert(0, '*');
     chars.push('*');
     let mut bits = vec![];
@@ -247,67 +243,11 @@ fn code39(text: &str) -> Vec<bool> {
 /// A Code 128-B barcode's modules, with its check symbol and stop.
 fn code128(text: &str) -> Vec<bool> {
     let mut codes = vec![104usize];
-    codes.extend(text.bytes().map(|b| if (32..=126).contains(&b) { usize::from(b - 32) } else { 63 }));
+    codes.extend(text.bytes().map(|b| usize::from(b - 32)));
     let sum: usize = codes.iter().enumerate().skip(1).map(|(i, c)| i * c).sum();
     codes.push((104 + sum) % 103);
     let mut bits: Vec<bool> = "11010010000".chars().map(|b| b == '1').collect();
     bits.extend(codes.iter().skip(1).flat_map(|&c| CODE128[c].chars().map(|b| b == '1')));
     bits.extend("1100011101011".chars().map(|b| b == '1'));
     bits
-}
-
-/// A square grid of modules from the text, with finder patterns and a border for a matrix code.
-fn matrix(text: &str, n: usize, finders: &[(usize, usize)], border: bool) -> Vec<Vec<bool>> {
-    let n = n.max(11);
-    let mut grid = vec![vec![false; n]; n];
-    let mut hash = 0x811c_9dc5u32;
-    for b in text.bytes() {
-        hash ^= u32::from(b);
-        hash = hash.wrapping_mul(16_777_619);
-    }
-    for row in grid.iter_mut() {
-        for cell in row.iter_mut() {
-            hash ^= hash << 13;
-            hash ^= hash >> 17;
-            hash ^= hash << 5;
-            *cell = hash & 1 == 1;
-        }
-    }
-    for &(x, y) in finders {
-        finder(&mut grid, x, y);
-    }
-    if border {
-        let last = n - 1;
-        for (i, row) in grid.iter_mut().enumerate() {
-            row[0] = true;
-            row[last] = !i.is_multiple_of(2) || i == last;
-        }
-        if let Some(bottom) = grid.last_mut() {
-            for (i, cell) in bottom.iter_mut().enumerate() {
-                *cell = i.is_multiple_of(2) || i == last;
-            }
-        }
-        if let Some(top) = grid.first_mut() {
-            for (i, cell) in top.iter_mut().enumerate() {
-                *cell = *cell || !i.is_multiple_of(2) || i == 0;
-            }
-        }
-    }
-    for (y, x) in [(0, 0), (0, n - 1), (n - 1, 0), (n - 1, n - 1)] {
-        grid[y][x] = true;
-    }
-    grid
-}
-
-/// The dark border and centre of a seven-cell finder, with a light ring between.
-fn finder(grid: &mut [Vec<bool>], x0: usize, y0: usize) {
-    for y in 0..7 {
-        for x in 0..7 {
-            let border = x == 0 || x == 6 || y == 0 || y == 6;
-            let centre = (2..=4).contains(&x) && (2..=4).contains(&y);
-            if let Some(row) = grid.get_mut(y0 + y) && let Some(cell) = row.get_mut(x0 + x) {
-                *cell = border || centre;
-            }
-        }
-    }
 }
