@@ -12,7 +12,7 @@ use crate::shell::{DocKind, Fit, Shell};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::eco::heading;
 use coppercraft_engine::commands::vcs::Release;
-use coppercraft_model::Project;
+use coppercraft_model::{Id, Project};
 use coppercraft_model::change_order::{ChangeOrder, Made};
 use coppercraft_outjob::csv_field;
 use coppercraft_vcs::{ChangeKind, Commit, FileStatus};
@@ -73,9 +73,13 @@ fn changed(path: &Path, commit: &Commit, mm: bool) -> Result<Changed, String> {
     let changes = coppercraft_vcs::diff(&from, &to);
     let rows = rows::rows(&from, &to, &changes, mm);
     let mut files: Vec<File> = vec![];
-    for (id, name, glyph) in to.sheets.iter().chain(from.sheets.iter()).map(|s| (s.id, &s.name, Glyph::Sheet)).chain(to.boards.iter().chain(from.boards.iter()).map(|b| (b.id, &b.name, Glyph::Board))) {
+    let mut seen: HashSet<(Id, bool)> = HashSet::new();
+    for (id, name, glyph, is_board) in to.sheets.iter().chain(from.sheets.iter()).map(|s| (s.id, &s.name, Glyph::Sheet, false)).chain(to.boards.iter().chain(from.boards.iter()).map(|b| (b.id, &b.name, Glyph::Board, true))) {
+        if !seen.insert((id, is_board)) {
+            continue;
+        }
         let mut here = changes.iter().filter(|c| c.doc == Some(id)).peekable();
-        if here.peek().is_none() || files.iter().any(|f| f.name == *name && f.glyph == Some(glyph)) {
+        if here.peek().is_none() {
             continue;
         }
         let whole = here.clone().find(|c| c.id.is_none() && ["sheet", "board"].contains(&c.object)).map(|c| c.change);
@@ -393,8 +397,10 @@ impl Shell {
             return;
         };
         let b = &p.boards[board];
-        // `C18.1` is a pad of C18.
-        let names: HashSet<&str> = o.changes.iter().flat_map(|c| [c.object.as_str(), c.object.split('.').next().unwrap_or_default()]).collect();
+        // `C18.1` is a pad of C18, and `R1.2.1` one of the channel part R1.2: the longest name that is a part.
+        let all: HashSet<&str> = b.components.iter().map(|c| c.designator.as_str()).collect();
+        let part = |name| std::iter::successors(Some(name), |n: &&str| n.rsplit_once('.').map(|(d, _)| d)).find(|n| all.contains(n));
+        let names: HashSet<&str> = o.changes.iter().filter_map(|c| part(c.object.as_str())).collect();
         let parts: Vec<u64> = b.components.iter().filter(|c| names.contains(c.designator.as_str())).map(|c| c.id.0).collect();
         let net = o.changes.iter().find(|c| b.nets.iter().any(|n| n.name == c.object)).map(|c| c.object.clone());
         if parts.is_empty() && net.is_none() {
@@ -420,5 +426,116 @@ impl Shell {
             self.messages.push(said.clone());
             self.notice = said;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_engine::Session;
+    use coppercraft_model::change_order::Direction;
+    use coppercraft_model::pcb;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn show_on_board_selects_a_channel_part_named_by_a_pad_change() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let board = 0;
+        let board_id = s.session.project.boards[board].id;
+        let board_name = s.session.project.boards[board].name.clone();
+        let id = s.session.project.new_id();
+        let component = pcb::Component {
+            id,
+            origin: None,
+            designator: "R1.2".into(),
+            placement: Default::default(),
+            footprint: Default::default(),
+            params: vec![],
+            unique_id: String::new(),
+            locked: false,
+            part: String::new(),
+        };
+        let mut b = (*s.session.project.boards[board]).clone();
+        b.components.push(component.into());
+        s.session.project.boards[board] = b.into();
+        let order = ChangeOrder {
+            id: 7,
+            date: String::new(),
+            by: "Tester".into(),
+            direction: Direction::ToBoard,
+            board: board_id,
+            board_name,
+            after: String::new(),
+            undone: false,
+            changes: vec![Made { kind: "change_pad_net".into(), object: "R1.2.1".into(), from: None, to: Some("GND".into()) }],
+            left_out: vec![],
+            warnings: vec![],
+        };
+        s.session.project.change_orders.push(order);
+        s.store_on_board(7);
+        assert_eq!(s.session.selection, vec![Sel::Board { board, id: id.0 }]);
+        assert!(!s.messages.last().is_some_and(|m| m.contains("nothing this change order names")), "{:?}", s.messages.last());
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("coppercraft-detail-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        s.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"))
+    }
+
+    /// The sheet names a revision's file list shows.
+    fn changed_sheets(path: &Path) -> Vec<String> {
+        let file = coppercraft_model::file::locate(path).unwrap();
+        let repo = coppercraft_vcs::open(&file).unwrap();
+        let commit = repo.log(1).unwrap().remove(0);
+        changed(path, &commit, true).unwrap().files.into_iter().filter(|f| f.glyph == Some(Glyph::Sheet)).map(|f| f.name).collect()
+    }
+
+    #[test]
+    fn a_renamed_sheet_is_listed_once_under_its_new_name() {
+        let dir = Folder::new("rename");
+        let path = dir.0.join("P.ccprj");
+        let mut s = coppercraft_engine::session();
+        run(&mut s, "project.new", json!({"name": "P"}));
+        run(&mut s, "sch.sheet.add", json!({"name": "Power"}));
+        run(&mut s, "project.save_as", json!({"path": path}));
+        run(&mut s, "vcs.commit", json!({"message": "First"}));
+        run(&mut s, "sch.sheet.set", json!({"sheet": 0, "name": "Supply"}));
+        run(&mut s, "vcs.commit", json!({"message": "Rename"}));
+        assert_eq!(changed_sheets(&path), ["Supply"]);
+    }
+
+    #[test]
+    fn two_sheets_with_one_name_are_both_listed_when_both_changed() {
+        let dir = Folder::new("same-name");
+        let path = dir.0.join("P.ccprj");
+        let mut s = coppercraft_engine::session();
+        run(&mut s, "project.new", json!({"name": "P"}));
+        run(&mut s, "sch.sheet.add", json!({"name": "Power"}));
+        run(&mut s, "sch.sheet.add", json!({"name": "Power"}));
+        run(&mut s, "project.save_as", json!({"path": path}));
+        run(&mut s, "vcs.commit", json!({"message": "First"}));
+        for (sheet, value) in [(0, "one"), (1, "two")] {
+            run(&mut s, "sch.sheet.set", json!({"sheet": sheet, "params": [{"name": "Changed", "value": value}]}));
+        }
+        run(&mut s, "vcs.commit", json!({"message": "Both"}));
+        let mut sheets = changed_sheets(&path);
+        sheets.sort();
+        assert_eq!(sheets, ["Power", "Power"]);
     }
 }

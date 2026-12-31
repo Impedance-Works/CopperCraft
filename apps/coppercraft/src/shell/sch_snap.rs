@@ -193,12 +193,7 @@ impl Shell {
         if self.kind() != DocKind::Schematic || self.sheet_index().is_none() {
             return false;
         }
-        let command = match command {
-            "sch.move.move" => "edit.move.move",
-            "sch.move.drag" => "edit.move.drag",
-            "sch.move.selection" => "edit.move.move_selection",
-            other => other,
-        };
+        let command = super::tool_bar::same(command);
         let ids = self.snap_ids();
         let held = self.drag.is_some() && self.opts.drag_text.is_none() && !ids.is_empty();
         match command {

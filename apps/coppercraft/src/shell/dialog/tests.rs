@@ -1,5 +1,13 @@
 //! That every popup is the shared one.
 
+#[test]
+fn picking_several_folders_uses_the_multi_folder_dialog() {
+    let _ = super::take_log();
+    let picked = super::FileDialog::new().set_title("Footprint folders").pick_folders().expect("an automated run answers with a folder");
+    assert_eq!(picked.len(), 1);
+    assert!(super::take_log().iter().any(|line| line.starts_with("folders: Footprint folders")), "it asks for folders, not a single folder");
+}
+
 /// Every popup is a [`super::Popup`]: none builds an egui window, a modal, a window of the
 /// system or a system message box by hand.
 #[test]

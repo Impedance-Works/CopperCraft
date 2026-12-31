@@ -223,11 +223,7 @@ impl Shell {
         }
         let Some(report) = self.docs.get(self.active).and_then(|d| d.page.report()).and_then(|k| self.check_reports.get(k)).cloned() else { return false };
         let t = solidcraft_theme::Tokens::get();
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, t.file_background);
-        let area = super::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
-        ui.allocate_rect(full, Sense::hover());
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let ui = &mut super::stack_doc::page(ui);
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
         let pass = PASS;
         let total = report.found();
