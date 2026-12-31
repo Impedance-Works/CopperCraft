@@ -5,6 +5,7 @@ use coppercraft_altium::ole::Compound;
 use std::collections::BTreeMap;
 
 mod others;
+mod scratch;
 
 const FILES: [&str; 3] = ["L.PrjPcb", "Main.SchDoc", "Board.PcbDoc"];
 
