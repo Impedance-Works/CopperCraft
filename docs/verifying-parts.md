@@ -27,4 +27,4 @@ library.verify {part, by, notes, datasheet, datasheet_rev}
 
 ## Starter and generated libraries
 
-The footprint generators work from public IPC-7351 rules and datasheet dimensions you pass in. Parts built from them are Unverified. The shipped starter set is small and Unverified; verify each part you use in a design before ordering boards.
+The footprint generators work from public IPC-7351 rules and datasheet dimensions you pass in. Parts built from them are Unverified. The shipped starter set is small and none of it is Verified; verify each part you use in a design before ordering boards.
