@@ -108,7 +108,7 @@ for des, (p, x, y, rot, value, extra) in AT.items():
         prm["rotation"] = rot
     prm["value"] = value
     cmd("sch.place.part", **prm, **extra)
-cmd("sch.place.part", sheet=0, part="CopperCraft-Logo-M", at=pos(11500, 1900), designator="LOGO1")
+cmd("sch.place.part", sheet=0, part="CopperCraft-Badge-M", at=pos(11500, 1900), designator="LOGO1")
 
 # Connectors, ESD arrays and CC resistors.
 for j, d, (p, n), y in ports:
