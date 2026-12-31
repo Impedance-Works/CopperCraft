@@ -10,6 +10,8 @@ use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::json;
 
+mod around;
+
 pub fn all() -> Vec<&'static Command> {
     vec![&SCH_DRAG, &PCB_DRAG]
 }
@@ -292,28 +294,38 @@ pub(super) fn left_off(b: &pcb::Board, wiring: &[usize], lands: &[&Port], but: &
     lost.chain(on).max_by(|p, q| far.distance(*p).total_cmp(&far.distance(*q)))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. A rounded corner at its end (an arc between it and one other track, smooth at both) moves along that track and keeps its radius, or gets a smaller one before it stops the drag; `round_corners` says so. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole; dragging a crest of a coupled U-shaped bump moves both crests' heights together with their feet fixed, and `length_delta` gives each dragged net's length change in nm. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself: its neighbours stretch and shrink along their own lines, one that is used up makes way for a straight piece to the pad at 45 degrees to the dragged track, and whatever is joined to it stays joined. A rounded corner at its end (an arc between it and one other track, smooth at both) moves along that track and keeps its radius, or gets a smaller one before it stops the drag; `round_corners` says so. The track beside it that is the other half of its differential pair moves with it, the gap and widths kept, unless `pair` is false; length matching bumps (where one half goes round while the other runs straight on) move along whole; dragging a crest of a coupled U-shaped bump moves both crests' heights together with their feet fixed, and `length_delta` gives each dragged net's length change in nm. Such a drag ends for both halves at the first via, pad or branch on either, and stops short where a corner reaches a bump. `mode` is how the drag gets past other copper: \"walkaround\" (the default) sends the tracks stretched by a dragged part around it, \"shove\" pushes other nets' tracks and vias aside ahead of the drag, \"hug_push\" goes around where it can and pushes where it cannot, \"stop\" refuses the drag naming the first thing in the way, and \"ignore\" goes straight through. Unless `mode` is \"ignore\", a drag of one track or of parts of a pair also stops short where it would come too close to other copper or narrow the gap of the pair; `note` says why. A drag that moves nothing says why in `note` too. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way, or when dragged tracks and vias of different nets would end up too close to each other and there is no way round.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
         let d = pt(a.dx.0, a.dy.0);
         let items = super::bare::with_openings(s, targets(s, a.t)?);
         let boards: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| if let Sel::Board { board, .. } = i { Some(*board) } else { None }).collect();
-        let before: Vec<_> = if a.mode == Some(coppercraft_route::Mode::Shove) { boards.iter().filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect() } else { vec![] };
+        let components: std::collections::BTreeSet<usize> = items.iter().filter_map(|i| {
+            let Sel::Board { board, id } = *i else { return None };
+            s.project.boards.get(board)?.components.iter().any(|c| c.id == Id(id)).then_some(board)
+        }).collect();
+        let mode = a.mode.unwrap_or_default();
+        let reroutes = matches!(mode, coppercraft_route::Mode::Walkaround | coppercraft_route::Mode::HugPush | coppercraft_route::Mode::Stop);
+        let before: Vec<_> = boards.iter().filter(|b| mode == coppercraft_route::Mode::Shove || reroutes && components.contains(b)).filter_map(|&b| Some((b, s.project.boards.get(b)?.clone()))).collect();
         use super::drag_track::Check;
-        let check = match a.mode {
-            Some(coppercraft_route::Mode::Ignore) => Check::No,
-            Some(coppercraft_route::Mode::Shove) => Check::Fixed,
+        let check = match mode {
+            coppercraft_route::Mode::Ignore => Check::No,
+            coppercraft_route::Mode::Shove => Check::Fixed,
             _ => Check::All,
         };
         let mut out = drag_board(s, &items, d, a.pair, check)?;
         let mut pushed = 0;
         for (b, was) in &before {
-            // Tracks that stretch with a part may cross: a part is often put down before it is routed.
-            let apart = items.iter().any(|i| matches!(i, Sel::Board { board, id } if board == b && was.items.iter().any(|t| t.id == Id(*id))));
-            pushed += super::drag_push::push_changed(s, *b, was, d, apart, out["bumps"].is_number() || out["round_corners"] == true)?;
+            if mode == coppercraft_route::Mode::Shove {
+                // Tracks that stretch with a part may cross: a part is often put down before it is routed.
+                let apart = items.iter().any(|i| matches!(i, Sel::Board { board, id } if board == b && was.items.iter().any(|t| t.id == Id(*id))));
+                pushed += super::drag_push::push_changed(s, *b, was, d, apart, out["bumps"].is_number() || out["round_corners"] == true)?;
+            } else if reroutes && components.contains(b) {
+                around::reroute(s, *b, was, &items, mode)?;
+            }
         }
-        if !before.is_empty() {
+        if !before.is_empty() && mode == coppercraft_route::Mode::Shove {
             out["pushed"] = json!(pushed);
         }
         Ok(out)
