@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Sign the packages in a folder and write two signed feeds that name them, because an installed copy only
-# takes packages from the address it knows: feed.xml with links to DOWNLOADS_ADDRESS, and appcast.xml for
-# copies from before 0.2 with links to the repository itself, DOWNLOADS_URL.
-#   SPARKLE_SIGNING_KEY=... DOWNLOADS_ADDRESS=... DOWNLOADS_URL=... TAG=v0.1.2 scripts/ci/sign_feed.sh dist
+# Sign the packages in a folder and write feed.xml, the signed feed that names them for installed copies, at
+# DOWNLOADS_ADDRESS. The /github/ in its links tells that address to take them from this release.
+#   SPARKLE_SIGNING_KEY=... DOWNLOADS_ADDRESS=... TAG=v0.3.0 scripts/ci/sign_feed.sh dist
 set -euo pipefail
 dist="${1:?name the folder with the packages}"
-: "${SPARKLE_SIGNING_KEY:?the signing key is missing}" "${DOWNLOADS_ADDRESS:?}" "${DOWNLOADS_URL:?}" "${TAG:?}"
+: "${SPARKLE_SIGNING_KEY:?the signing key is missing}" "${DOWNLOADS_ADDRESS:?}" "${TAG:?}"
 key="$SPARKLE_SIGNING_KEY"
 unset SPARKLE_SIGNING_KEY
 scripts="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,9 +53,6 @@ for file in "${macs[0]}" "$dist"/*-windows-x64-Setup.exe "$dist"/*-linux-amd64.d
   signature=$(sign "$file")
   packages+=("$file=$signature")
 done
-feed() { # name address
-  python3 "$scripts/sparkle-appcast.py" "$work/Info.plist" "$2/releases/download/$TAG" "$dist/$1" "${packages[@]}"
-  sign_feed "$dist/$1"
-}
-feed feed.xml "$DOWNLOADS_ADDRESS"
-feed appcast.xml "$DOWNLOADS_URL"
+python3 "$scripts/sparkle-appcast.py" "$work/Info.plist" "$DOWNLOADS_ADDRESS/releases/download/$TAG/github" \
+  "$dist/feed.xml" "${packages[@]}"
+sign_feed "$dist/feed.xml"

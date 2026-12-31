@@ -93,6 +93,7 @@ fn walkaround_counted(f: &Field, s: Point, e: Point, corner: Corner, budget: Bud
         return (stop(f, s, e, corner, false), 1);
     }
     let mut nodes = vec![s, e];
+    let mut stretches: HashSet<usize> = HashSet::new();
     let mut have: HashSet<Key> = HashSet::new();
     let mut edges: HashMap<(usize, usize, usize), bool> = HashMap::new();
     let mut blockers: Vec<Key> = vec![];
@@ -175,6 +176,10 @@ fn walkaround_counted(f: &Field, s: Point, e: Point, corner: Corner, budget: Bud
                 continue;
             }
             blockers.push(k);
+            // The other chords of a stretch of arc would only add the same corners again.
+            if f.stretch(k).is_some_and(|n| !stretches.insert(n)) {
+                continue;
+            }
             for &p in f.hull(k).iter() {
                 if nodes.len() < MAX_NODES && !f.ix.spent() && f.clear(p, p) {
                     nodes.push(p);
