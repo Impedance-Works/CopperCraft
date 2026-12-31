@@ -127,6 +127,7 @@ fn straight(d: &Dimension) -> Option<Own> {
     let unit = match d.unit {
         DimUnit::Mm => "Millimeters",
         DimUnit::Mil => "Mils",
+        DimUnit::Cm => "Centimeters",
         DimUnit::In => return None,
     };
     let around = format!("{}{}", d.prefix, d.suffix);
