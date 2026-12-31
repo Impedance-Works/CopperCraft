@@ -392,7 +392,7 @@ fn drag_beside(s: &mut Session, items: &[Sel], d: Point, pairs: &super::drag_tra
 
 /// Drag board `items` by `d`, keeping connections.
 fn drag_board(s: &mut Session, items: &[Sel], d: Point, pair: bool, check: super::drag_track::Check) -> Result<serde_json::Value> {
-    if items.iter().any(|i| !matches!(i, Sel::Board { .. })) {
+    if items.iter().any(|i| matches!(i, Sel::Sheet { .. })) {
         return Err(Error::Refused("pcb.drag moves board objects only: use sch.drag for schematic items, or edit.move for both".into()));
     }
     // Looked up once: that takes a while on a board of many nets.
