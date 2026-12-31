@@ -212,7 +212,7 @@ fn path_vars(path: &str, designator: &str, unit: u32, vars: &[Node]) -> Node {
 }
 
 /// The `project` node of `existing`, with the names and variants of `named` and the other uses kept.
-fn project_node(existing: Option<&Node>, project: &str, named: &[Named], vars: &dyn Fn(&str) -> Vec<Node>) -> Node {
+fn project_node(existing: Option<&Node>, project: &str, named: &[Named], variants: &[String], vars: &dyn Fn(&str) -> Vec<Node>) -> Node {
     let mut out = node("project").str(project);
     let mut put = HashSet::new();
     if let Some(Node::List(items)) = existing {
@@ -221,7 +221,11 @@ fn project_node(existing: Option<&Node>, project: &str, named: &[Named], vars: &
                 c.arg(0).and_then(|p| named.iter().find(|x| x.0.as_str() == p)).map(|x| (x.0.as_str(), x.1.as_str(), x.2))
             } else { None };
             match at {
-                Some((path, d, u)) if put.insert(path.to_string()) => out = out.child(path_vars(path, d, u, &vars(d))),
+                Some((path, d, u)) if put.insert(path.to_string()) => {
+                    let old: Vec<Node> = c.find_all("variant").map(|v| v.to_node()).collect();
+                    let merged = crate::vars::merge(&old, &vars(d), variants, &[0, 1, 2, 3]);
+                    out = out.child(path_node(path, d, u).children(merged));
+                }
                 _ => out = out.child(c.clone()),
             }
         }
@@ -236,12 +240,12 @@ fn project_node(existing: Option<&Node>, project: &str, named: &[Named], vars: &
 
 /// Write the names and variant nodes of the uses `named` on symbol `n`, keeping another project's
 /// instances. Writes nothing when they are already that.
-pub(super) fn with_variants<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, named: &[Named], vars: &dyn Fn(&str) -> Vec<Node>) {
+pub(super) fn with_variants<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, named: &[Named], variants: &[String], vars: &dyn Fn(&str) -> Vec<Node>) {
     let all = n.find("instances");
     let existing: Vec<(bool, Node)> = all.map(|i| i.find_all("project").map(|p| (p.word(0) == project, p.to_node())).collect()).unwrap_or_default();
     let mine = existing.iter().position(|(is, _)| *is);
     let conflict = mine.is_some_and(|i| existing[i + 1..].iter().any(|(_, node)| node.find_all("path").any(|p| named.iter().any(|x| p.arg(0) == Some(x.0.as_str())))));
-    let own = project_node(mine.map(|i| &existing[i].1), project, named, vars);
+    let own = project_node(mine.map(|i| &existing[i].1), project, named, variants, vars);
     let mut want = node("instances");
     let mut placed = false;
     for (k, (is, node)) in existing.iter().enumerate() {

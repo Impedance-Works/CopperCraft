@@ -919,6 +919,25 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_board_keeps_a_variant_field_it_cannot_hold() {
+        let board = board_of(&footprint("R1", "smd", &var("V", None, &[("Value", "9k"), ("Footprint", "X")])));
+        let root = std::env::temp_dir().join(format!("coppercraft-kicad-variant-field-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("in");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pcb"), &board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let from = dir.join("Demo.kicad_pro");
+        let i = coppercraft_kicad::project::import_project(&from).unwrap();
+        let saved = coppercraft_kicad::save::save_into(&i.project, &from, &i.read, &root.join("out")).unwrap();
+        let text = std::fs::read_to_string(root.join("out/Demo.kicad_pcb")).unwrap();
+        assert!(text.contains("\"Footprint\"") && text.contains("\"X\""), "{text}");
+        assert!(text.contains("\"Value\"") && text.contains("\"9k\""), "{text}");
+        assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_board_only_do_not_populate_part_is_left_out_of_an_unknown_variant() {
         let root = "00000000-0000-4000-8000-000000000016";
         let rp = format!("/{root}");

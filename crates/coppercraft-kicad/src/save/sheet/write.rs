@@ -247,11 +247,12 @@ impl<'a> Writer<'_, 'a> {
                     part::edit(e, n, a, b, &x, &mut |n| log.anonymous(n));
                 }
                 let (variants, off) = (&self.s.variants, &self.s.off[1]);
+                let names: Vec<String> = variants.iter().map(|(n, _)| n.clone()).collect();
                 let vars = |d: &str| crate::vars::symbol(variants, d, off.contains(d));
                 let has_vars = named[1].iter().any(|x| !vars(&x.1).is_empty())
                     || n.find("instances").is_some_and(|i| i.find_all("project").any(|p| p.word(0) == self.s.name && p.find_all("path").any(|path| path.find("variant").is_some())));
                 if has_vars {
-                    part::with_variants(e, n, self.s.name, &named[1], &vars);
+                    part::with_variants(e, n, self.s.name, &named[1], &names, &vars);
                 } else {
                     part::name(e, n, self.s.name, &named[0], &named[1]);
                 }
