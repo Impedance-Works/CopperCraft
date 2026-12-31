@@ -460,17 +460,7 @@ pub(super) fn outline_ring(b: &pcb::Board) -> Vec<Point> {
 
 /// A closed run of edges as points, its arcs flattened.
 pub(super) fn edge_ring(edges: &[pcb::Edge]) -> Vec<Point> {
-    let mut ring = vec![];
-    for e in edges {
-        match e {
-            pcb::Edge::Line { a, .. } => ring.push(*a),
-            pcb::Edge::Arc { arc } => {
-                let pts = arc.flatten(10_000);
-                ring.extend(pts[..pts.len().saturating_sub(1)].iter().copied());
-            }
-        }
-    }
-    ring
+    pcb::edge_ring(edges, 10_000)
 }
 
 /// How far a connector may sit inside the outline before a cable cannot reach it.

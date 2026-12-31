@@ -3,8 +3,9 @@
 //! The kernel builds an exact solid from a file first, which takes seconds for some connectors.
 //! A picture needs only the triangles, so this reads the usual kinds of solid, surface and curve
 //! and meshes each face over its own outline. Anything it doesn't fully understand is an error
-//! for the whole file, and the kernel reads that file instead. Checks and exports always use the
-//! kernel.
+//! for the whole file, and the kernel reads that file instead. Exports always use the kernel. The
+//! body clearance check uses these meshes only for rough bounds: parts that could clash are meshed
+//! by the kernel.
 
 mod curve;
 mod solid;

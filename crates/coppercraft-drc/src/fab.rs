@@ -190,17 +190,7 @@ impl Ctx<'_> {
 
 /// The board outline as one ring of points (arcs flattened).
 pub(crate) fn outline_ring(board: &Board) -> Vec<Point> {
-    let mut ring: Vec<Point> = vec![];
-    for e in &board.outline {
-        match e {
-            Edge::Line { a, .. } => ring.push(*a),
-            Edge::Arc { arc } => {
-                let pts = arc.flatten(2000);
-                ring.extend(&pts[..pts.len().saturating_sub(1)]);
-            }
-        }
-    }
-    ring
+    coppercraft_model::pcb::edge_ring(&board.outline, 2000)
 }
 
 /// The footprint marks the board edge (a [`Layer::BOARD_EDGE`] line, or a "PCB Edge" note as in

@@ -334,21 +334,6 @@ fn rules_reach(b: &pcb::Board) -> (i64, Option<i64>) {
     (gap, Some(vertical.unwrap_or(0).max(0)))
 }
 
-/// The board outline as the DRC check sees it (arcs flattened to 2 um).
-fn edge_ring(b: &pcb::Board) -> Vec<Point> {
-    let mut ring = vec![];
-    for e in &b.outline {
-        match e {
-            pcb::Edge::Line { a, .. } => ring.push(*a),
-            pcb::Edge::Arc { arc } => {
-                let pts = arc.flatten(2000);
-                ring.extend(&pts[..pts.len().saturating_sub(1)]);
-            }
-        }
-    }
-    ring
-}
-
 /// Whether `r` is wholly inside the ring, clear of its edge.
 fn away_from_edge(ring: &[Point], r: Rect) -> bool {
     if r.is_empty() || !coppercraft_geom::ring_contains(ring, r.min) {
@@ -395,7 +380,8 @@ fn needed(b: &pcb::Board, approx: &[Vec<Slab>]) -> Vec<bool> {
             out[j] |= c.models;
         }
     }
-    let ring = edge_ring(b);
+    // Flattened as the design rule check does it (2 um).
+    let ring = pcb::edge_ring(&b.outline, 2000);
     if ring.len() >= 3 {
         for (i, r) in reach.iter().enumerate() {
             if let Some(r) = r && r.models && !away_from_edge(&ring, r.rect.inflate(r.err)) {
