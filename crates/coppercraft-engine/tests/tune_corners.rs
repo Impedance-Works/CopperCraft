@@ -1,11 +1,11 @@
 //! Length matching draws arcs in the corners of its bumps: they keep clear of everything around
 //! them, the length is exact, undo takes them away, and each export writes them as arcs.
 
+use super::drag_round_corners::faults;
 use coppercraft_engine::Session;
 use coppercraft_model::geom::{Arc, Coord, Point, mm, pt};
 use coppercraft_model::pcb::{self, Kind, Layer, NetId};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 const TOP: Layer = Layer::Copper(0);
 
@@ -28,12 +28,6 @@ fn board() -> (Session, u64) {
     s.project.boards[0].nets = ["D+", "D-", "GND"].map(|n| pcb::Net { name: n.into() }).to_vec();
     let id = track(&mut s, 0, pt(0, 0), pt(mm(20.0), 0));
     (s, id)
-}
-
-/// The rule check's messages, but those about dead ends and lengths.
-fn faults(s: &Session) -> BTreeSet<String> {
-    use coppercraft_drc::Kind as K;
-    coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| matches!(v.kind, K::Clearance | K::Short | K::Unrouted)).map(|v| v.message).collect()
 }
 
 fn len(s: &Session, net: u32) -> Coord {
@@ -108,8 +102,11 @@ fn a_pair_with_round_bumps_keeps_clear_too() {
             let before = faults(&s);
             if let Ok(r) = s.run("pcb.route.tune_length", json!({"item": id, "pair": "D", "target": "22mm"})) {
                 tuned += 1;
+                assert_eq!(r["tuned"].as_array().map(Vec::len), Some(2), "{what} {step}: {r}");
                 assert_eq!(faults(&s), before, "{what} {step}: {r}");
                 assert!((len(&s, 0) - len(&s, 1)).abs() <= 100, "{what} {step}: {} and {}", len(&s, 0), len(&s, 1));
+                let longest = len(&s, 0).max(len(&s, 1));
+                assert!((longest - mm(22.0)).abs() <= 1000, "{what} {step}: {longest} is not the 22mm target: {r}");
             }
         }
     }

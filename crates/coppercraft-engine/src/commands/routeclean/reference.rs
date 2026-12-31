@@ -15,8 +15,7 @@ thread_local!(
     pub(super) static OLD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 );
 
-/// The pad and via payloads only tell nodes apart.
-#[allow(dead_code)]
+/// A node of the routing graph.
 #[derive(Clone, Copy, PartialEq)]
 enum Node {
     Pad(usize),
@@ -366,11 +365,9 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
     let mut order: Vec<usize> = (0..g.edges.len()).filter(|e| may(*e)).collect();
     order.sort_by_key(|&e| g.edges[e].0);
     let mut gone = vec![false; g.edges.len()];
-    // Oldest first: a track goes when everything it leads to stays joined without it.
-    for e in order {
-        let need = leads(&gone, e);
-        if need.len() < 2 && joins[e].len() > 1 {
-            continue;
+    let joined = |gone: &[bool], e: usize, need: &[usize]| -> bool {
+        if need.len() < 2 {
+            return true;
         }
         let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
         for (_, j) in joins.iter().enumerate().filter(|(k, _)| *k != e && !gone[*k]) {
@@ -379,7 +376,12 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
                 parent[ru] = rv;
             }
         }
-        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied(), &jog) {
+        need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0]))
+    };
+    // Oldest first: a track goes when everything it leads to stays joined without it.
+    for e in order {
+        let need = leads(&gone, e);
+        if (need.len() > 1 || joins[e].len() == 1) && joined(&gone, e, &need) && touching().holds(joins, &gone, e, need.first().copied(), &jog) {
             gone[e] = true;
         }
     }
@@ -400,7 +402,7 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
             if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && !jog(e) && joins[e].contains(&n))
                 && stub(e)
                 && let need = leads(&gone, e)
-                && need.len() < 2
+                && joined(&gone, e, &need)
                 && touching().holds(joins, &gone, e, need.first().copied(), &jog)
             {
                 gone[e] = true;
@@ -568,7 +570,7 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
     let held = super::auto::holding(b, net);
-    g.nodes.iter().enumerate().filter(|(_, n)| matches!(n, Node::Via(v) if g.vias.iter().filter(|h| h.node == *v).all(|h| !fresh.contains(&Id(h.id)) && !held(h.at)))).map(|n| n.0).collect()
+    g.nodes.iter().enumerate().filter(|(_, n)| matches!(n, Node::Via(v) if g.vias.iter().filter(|h| h.node == *v).all(|h| !fresh.contains(&Id(h.id)) && !held(h.at, h.radius)))).map(|n| n.0).collect()
 }
 
 /// Of the older edges on a way between places the new route passes, with no other pad or held via on

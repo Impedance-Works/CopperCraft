@@ -66,10 +66,13 @@ pub(crate) fn net_id(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::Ne
     }))
 }
 
-pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb::Kind) -> Result<Value> {
+pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, mut kind: pcb::Kind) -> Result<Value> {
     let id = s.project.new_id();
     let b = board_mut(s, board)?;
     let net = net_id(b, net);
+    if let pcb::Kind::Pad(p) = &mut kind {
+        p.net = net;
+    }
     b.items.push(pcb::Item { id, origin: None, net, kind }.into());
     Ok(json!({"id": id.0}))
 }
@@ -202,13 +205,7 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
             name: "MH".into(), at: a.at.pt(), angle: 0.0, layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(pad, pad),
             bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: d, slot: None, plated: a.plated }), net: None,
         });
-        let out = push(s, a.board, a.net, kind)?;
-        // Keep the pad's own net in step with the item's.
-        let b = board_mut(s, a.board)?;
-        if let Some(it) = b.items.last_mut().map(|it| &mut **it) && let pcb::Kind::Pad(p) = &mut it.kind {
-            p.net = it.net;
-        }
-        Ok(out)
+        push(s, a.board, a.net, kind)
     });
 
 // ---- text
@@ -651,7 +648,9 @@ mod tests {
         assert!(get("NPTH.drl").contains("X3.5Y3.5") && get("PTH.drl").contains("X26.5Y3.5"));
         assert!(get("B_Silkscreen.gbr").matches("D01").count() > 10);
         assert!(get("B_Cu.gbr").contains("G36"));
-        // A non-plated hole is not copper, so a track near it on no net is not a short.
+        // A non-plated hole is not copper, so a track crossing it on no net is not a short.
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "3.5mm"], ["5mm", "3.5mm"]], "width": "0.2mm"})).unwrap();
+        let b = &s.project.boards[0];
         assert_eq!(coppercraft_drc::check(b).iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).count(), 0);
     }
 

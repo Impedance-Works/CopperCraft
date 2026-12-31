@@ -1,9 +1,9 @@
 //! IPC-2581C export: the whole board (stackup, layers, drills, components, nets and BOM) in one
 //! XML file that fabricators and assemblers read instead of Gerbers plus a BOM and pick and place.
 
-use super::design::project_dir;
 use super::objects::variant_or_active;
 use super::pdf::document_project;
+use super::target;
 use crate::{Command, Error, params};
 use serde::Deserialize;
 use serde_json::json;
@@ -43,13 +43,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
         let xml = coppercraft_outjob::ipc2581::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
         warnings.extend(coppercraft_drc::open_nets(&p.boards[a.board]));
         super::bom_checks::warn(s, &p, a.board, variant.as_deref(), &mut warnings)?;
-        let base = s.path.as_deref().map(project_dir).unwrap_or_default();
-        let path = match a.path {
-            Some(p) if p.is_relative() => base.join(p),
-            Some(p) => p,
-            None => base.join("Project Outputs"),
-        };
-        let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) { path } else { path.join(format!("{}-IPC-2581C.xml", p.name)) };
+        let path = target(s, a.path, &format!("{}-IPC-2581C.xml", p.name), &["xml"]);
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
         let (_, list, _) = super::staged::export(&dir, &[], a.preview, |out| {

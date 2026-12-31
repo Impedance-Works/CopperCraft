@@ -26,7 +26,7 @@ fn storage_within(stream: &[u8], mut left: usize) -> Vec<(String, Vec<u8>)> {
         let nlen = nlen as usize;
         let Some(name) = block.get(2..2 + nlen) else { continue };
         let rest = &block[2 + nlen..];
-        let data = if le(rest, 0).is_some_and(|c| c as usize == rest.len() - 4) { &rest[4..] } else { rest.get(4..).unwrap_or_default() };
+        let data = rest.get(4..).unwrap_or_default();
         let name = String::from_utf8_lossy(name).into_owned();
         if let Ok(raw) = coppercraft_altium::read_unpacked(flate2::read::ZlibDecoder::new(data), &name, left)
             && !raw.is_empty()

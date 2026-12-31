@@ -32,24 +32,6 @@ const fn yes() -> bool {
     true
 }
 
-/// Drop repeated points and the middles of straight runs.
-pub fn tidy(points: &[Point]) -> Vec<Point> {
-    let mut out: Vec<Point> = vec![];
-    for &q in points {
-        if out.last() == Some(&q) {
-            continue;
-        }
-        if out.len() >= 2 {
-            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
-            if (b - a).cross(q - b) == 0 && (b - a).dot(q - b) > 0 {
-                out.pop();
-            }
-        }
-        out.push(q);
-    }
-    out
-}
-
 pub(super) fn on_segment(q: Point, (a, b): (Point, Point)) -> bool {
     coppercraft_model::geom::distance_to_segment(q, a, b) < 1.0
 }
@@ -591,7 +573,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    fn track(s: &Session, id: u64) -> (Point, Point) {
+    pub(super) fn track(s: &Session, id: u64) -> (Point, Point) {
         match s.project.boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| &i.kind) {
             Some(pcb::Kind::Track { a, b, .. }) => (*a, *b),
             _ => panic!("no track {id}"),
@@ -836,8 +818,8 @@ mod tests {
     }
 
     #[test]
-    fn tidy_drops_repeats_and_straight_middles() {
-        assert_eq!(tidy(&[pt(0, 0), pt(0, 0), pt(5, 0), pt(10, 0), pt(10, 5)]), vec![pt(0, 0), pt(10, 0), pt(10, 5)]);
+    fn dedup_drops_repeats_and_straight_middles() {
+        assert_eq!(coppercraft_route::dedup(vec![pt(0, 0), pt(0, 0), pt(5, 0), pt(10, 0), pt(10, 5)]), vec![pt(0, 0), pt(10, 0), pt(10, 5)]);
     }
 
     #[test]
@@ -1138,6 +1120,7 @@ mod follow_tests {
 #[cfg(test)]
 mod board_tests {
     use super::*;
+    use super::tests::track as ends;
     use serde_json::Value;
 
     const MM: i64 = 1_000_000;
@@ -1155,12 +1138,6 @@ mod board_tests {
     }
     fn arc(s: &mut Session, centre: (i64, i64), start: f64, end: f64) {
         s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": [centre.0, centre.1], "radius": "2mm", "start": start, "end": end, "width": "0.2mm", "net": "A"})).unwrap();
-    }
-    fn ends(s: &Session, id: u64) -> (Point, Point) {
-        match s.project.boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| &i.kind) {
-            Some(pcb::Kind::Track { a, b, .. }) => (*a, *b),
-            _ => panic!("no track {id}"),
-        }
     }
     fn joined(s: &Session, p: Point, q: Point) -> bool {
         s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if (a, b) == (p, q) || (a, b) == (q, p)))
@@ -1401,12 +1378,7 @@ mod board_tests {
         line(&mut s, 0, (0, -5 * MM), (0, 5 * MM), "A");
         let other = line(&mut s, 0, (2 * MM, 0), (2 * MM, 3 * MM), "A");
         arc(&mut s, (5 * MM, 2 * MM), 270.0, 0.0);
-        for i in &mut s.project.boards[0].items {
-            i.net = None;
-            if let pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } = &mut i.kind {
-                *layer = pcb::Layer::TopOverlay;
-            }
-        }
+        to_overlay(&mut s);
         assert_eq!(drag(&mut s, t, -MM)["tracks_added"], 0);
         // Nor when it goes as part of a selection.
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t}, {"in": "board", "board": 0, "id": other}], "dx": 0, "dy": "1mm"})).unwrap();

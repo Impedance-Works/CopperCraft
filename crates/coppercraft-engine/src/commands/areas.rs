@@ -41,25 +41,7 @@ pub(crate) fn on_board(b: &pcb::Board, p: Point) -> bool {
             }
         }
     }
-    o.len() < 3 || inside(&o, p)
-}
-
-/// Even-odd point in polygon; points on an edge count as inside.
-pub(crate) fn inside(ring: &[Point], p: Point) -> bool {
-    let mut odd = false;
-    for i in 0..ring.len() {
-        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-        if coppercraft_model::geom::distance_to_segment(p, a, b) < 1.0 {
-            return true;
-        }
-        if (a.y > p.y) != (b.y > p.y) {
-            let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
-            if (p.x as f64) < x {
-                odd = !odd;
-            }
-        }
-    }
-    odd
+    o.len() < 3 || coppercraft_model::outline::near(&o, p, 1)
 }
 
 /// A line through `points` on any one layer: tracks on no net, or keepout regions on the keep-out
@@ -108,7 +90,7 @@ cmd!(PCB_PLACE_RECTANGLE, "pcb.place.rectangle", "Rectangle", "Draw the outline 
         draw(s, a.board, &a.layer, &ring, a.width)
     });
 
-cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polygon through `points`. `kind` is \"copper\" (a solid region on any layer, with an optional `net` on copper), \"pour_cutout\" (an area pours on that copper layer leave empty), \"board_cutout\" (a hole cut through the board, inside the outline: it goes in the Gerber outline and DRC keeps copper the edge clearance from it) or \"keepout\" (no copper on that layer, or on every layer with \"all\"). Run pcb.pour.repour after a cutout.", edits: true,
+cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polygon through `points`. `kind` is \"copper\" (a solid region on any layer), \"pour_cutout\" (an area pours on that copper layer leave empty), \"board_cutout\" (a hole cut through the board, inside the outline: it goes in the Gerber outline and DRC keeps copper the edge clearance from it) or \"keepout\" (no copper on that layer, or on every layer with \"all\"; a keepout on a `net` lets that net's copper in). Any kind keeps a `net`; a copper region takes one only on copper. Run pcb.pour.repour after a cutout.", edits: true,
     example: json!({"board": 0, "kind": "copper", "layer": "top", "net": "GND", "points": [["5mm", "5mm"], ["12mm", "5mm"], ["12mm", "9mm"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -147,9 +129,8 @@ cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polyg
             }
             _ => {}
         }
-        let net = if kind == pcb::RegionKind::Copper { a.net } else { None };
         let l = if kind == pcb::RegionKind::BoardCutout { pcb::Layer::MultiLayer } else { l };
-        push(s, a.board, net, pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind })
+        push(s, a.board, a.net, pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind })
     });
 
 /// A keepout region along each of `segs`, `w` wide.
@@ -298,6 +279,17 @@ mod tests {
         // A fill goes on a paste layer too.
         s.run("pcb.place.fill", json!({"a": ["1mm", "1mm"], "b": ["3mm", "3mm"], "layer": "top_paste"})).unwrap();
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Fill { layer: pcb::Layer::TopPaste, .. })));
+    }
+
+    #[test]
+    fn regions_keep_the_net_for_every_kind() {
+        let mut s = board();
+        let tri = json!([["5mm", "5mm"], ["12mm", "5mm"], ["12mm", "9mm"]]);
+        for (kind, layer) in [("pour_cutout", "top"), ("board_cutout", "top"), ("keepout", "all")] {
+            let id = s.run("pcb.place.region", json!({"points": tri, "kind": kind, "layer": layer, "net": "GND"})).unwrap()["id"].as_u64().unwrap();
+            let it = s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap();
+            assert_eq!(it.net.and_then(|n| s.project.boards[0].net_name(n)), Some("GND"), "{kind}");
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ fn board(s: &Session, i: usize) -> Result<&coppercraft_model::pcb::Board> {
 /// A relative path is taken from the project's folder (or the working folder when unsaved).
 fn resolve(s: &Session, p: &Path) -> PathBuf {
     match (&s.path, p.is_relative()) {
-        (Some(proj), true) => proj.parent().map(|d| d.join(p)).unwrap_or(p.to_path_buf()),
+        (Some(proj), true) => super::design::project_dir(proj).join(p),
         _ => p.to_path_buf(),
     }
 }
@@ -31,7 +31,9 @@ fn resolve(s: &Session, p: &Path) -> PathBuf {
 /// One rule as JSON: its common fields, then its own values as Altium keys.
 fn rule_json(r: &Rule) -> Value {
     let common = coppercraft_model::rules::rule::COMMON_KEYS;
-    let values: Map<String, Value> = r.props().iter().filter(|(k, _)| !common.iter().any(|c| c.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    // Every rule has a LAYERKIND. For a parallel segment rule it is a setting that rules.set takes.
+    let shown = |k: &str| !common.iter().any(|c| c.eq_ignore_ascii_case(k)) || (r.kind() == RuleKind::ParallelSegment && k.eq_ignore_ascii_case("LAYERKIND"));
+    let values: Map<String, Value> = r.props().iter().filter(|(k, _)| shown(k)).map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     let mut o = json!({"name": r.name(), "kind": r.kind().to_string(), "enabled": r.enabled(), "priority": r.priority(), "scope1": r.scope1()});
     if r.kind().is_binary() {
         o["scope2"] = json!(r.scope2());
@@ -83,7 +85,7 @@ fn known_keys(kind: &RuleKind) -> Vec<(&'static str, bool)> {
     match kind {
         RuleKind::Width | RuleKind::DiffPairsRouting => keys.push(("IMPEDANCEPROFILE", false)),
         // The checker also takes these spellings.
-        RuleKind::ParallelSegment => keys.extend([("GAP", true), ("LIMIT", true)]),
+        RuleKind::ParallelSegment => keys.extend([("GAP", true), ("LIMIT", true), ("LAYERKIND", false)]),
         _ => {}
     }
     keys
@@ -308,6 +310,9 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
         values.sort_by_key(|(key, _)| layer_width(key).is_some());
         for (key, val) in values {
             check_key(r, &kind, &key)?;
+            // Two names of one setting, stored under Altium's. A rule that came with the other keeps it, in step.
+            let layers = kind == RuleKind::ParallelSegment && ["LAYERCHECKING", "LAYERKIND"].contains(&key.as_str());
+            let key = if layers { "LAYERKIND".to_string() } else { key };
             let text = value_text(&kind, &key, val)?;
             // GENERICCLEARANCE is Altium's second copy of GAP. Its table by object type wins over
             // both: a new GAP is for every pair, so the table goes.
@@ -323,6 +328,9 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
                 r.set_gap(&text);
                 gap = Some(text);
                 continue;
+            }
+            if layers && r.get("LAYERCHECKING").is_some() {
+                r.set("LAYERCHECKING", &text);
             }
             let lost: Vec<String> = r.set_everywhere(&key, &text).into_iter().filter(|(k, _)| !a.values.keys().any(|g| g.eq_ignore_ascii_case(k))).map(|(k, v)| format!("{k} {v}")).collect();
             if !lost.is_empty() {
@@ -491,3 +499,26 @@ cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules
         write_rules(&path, &rules)?;
         Ok(json!({"path": path, "rules": b.rules.len()}))
     });
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn rules_paths_are_relative_to_a_project_opened_as_a_folder() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-rules-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Demo")).unwrap();
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("Demo/one.ccprj")})).unwrap();
+        let mut t = crate::session();
+        t.run("project.open", json!({"path": dir.join("Demo")})).unwrap();
+        let r = t.run("rules.export", json!({"path": "r.ccrules"})).unwrap();
+        assert!(dir.join("Demo/r.ccrules").is_file() && !dir.join("r.ccrules").exists(), "{r}");
+        std::fs::write(dir.join("Demo/in.ccrules"), "{\"format\":\"ccrules 1\"}\n").unwrap();
+        let r = t.run("rules.import", json!({"path": "in.ccrules"})).unwrap();
+        assert_eq!((&r["added"], &r["replaced"]), (&json!(0), &json!(0)), "the file holds no rules: {r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

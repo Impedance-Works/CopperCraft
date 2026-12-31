@@ -7,12 +7,8 @@ use coppercraft_geom::{Coord, Point};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::i_float::int::point::IntPoint;
 
-pub type Ip = IntPoint<i64>;
-pub type Contour = Vec<Ip>;
-pub type Shape = Vec<Contour>;
-pub type Shapes = Vec<Shape>;
+pub use coppercraft_shapes::overlay::{Contour, Ip, Shape, Shapes, ip, ipf, rewind, ring, signed_area};
 
 /// Point count below which subdividing a planar polygon is unnecessary.
 pub const FACE_REGION_VERTICES: usize = 2_048;
@@ -63,32 +59,6 @@ fn visit_region(shape: &Shape, splits_left: u8, visit: &mut impl FnMut(&Shape)) 
 
 /// How far a flattened arc may stray from the true one: 10 um.
 pub const TOL: f64 = 10_000.0;
-
-pub fn ip(p: Point) -> Ip {
-    IntPoint::new(p.x, p.y)
-}
-
-fn ipf(x: f64, y: f64) -> Ip {
-    IntPoint::new(x.round() as i64, y.round() as i64)
-}
-
-fn area(c: &[Ip]) -> f64 {
-    let mut a = 0.0;
-    for i in 0..c.len() {
-        let (p, q) = (c[i], c[(i + 1) % c.len()]);
-        a += p.x as f64 * q.y as f64 - q.x as f64 * p.y as f64;
-    }
-    a / 2.0
-}
-
-/// A ring wound counter-clockwise (`ccw`) or clockwise.
-pub fn ring(pts: &[Point], ccw: bool) -> Contour {
-    let mut c: Contour = pts.iter().map(|p| ip(*p)).collect();
-    if (area(&c) > 0.0) != ccw {
-        c.reverse();
-    }
-    c
-}
 
 /// A polygon with holes: outline counter-clockwise, holes clockwise.
 pub fn polygon(outline: &[Point], holes: &[Vec<Point>], out: &mut Vec<Contour>) {
@@ -247,9 +217,7 @@ impl Builder {
         for shape in shapes {
             for (i, c) in shape.iter().enumerate() {
                 let mut c = c.clone();
-                if (area(&c) > 0.0) != (i == 0) {
-                    c.reverse();
-                }
+                rewind(&mut c, i == 0);
                 self.ring_wall_but(&c, z0, z1, &skip);
             }
         }
