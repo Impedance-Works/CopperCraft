@@ -39,6 +39,8 @@ fn same_nets(what: &str, e: &Edited) {
     assert_eq!(apart(&our_nets(&import_project(&e.pro).unwrap().project), &ours), (vec![], vec![]), "{what}");
     if let Some(cli) = kicad_cli() {
         assert_eq!(apart(&kicad_nets(&cli, &e.pro.with_extension("kicad_sch"), &e.pro.with_extension("net")), &ours), (vec![], vec![]), "{what}, by KiCad");
+    } else {
+        coppercraft_skips::skip("save_sheets: KiCad reads the same nets", "kicad-cli");
     }
 }
 

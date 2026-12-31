@@ -765,6 +765,9 @@ mod tests {
 
     #[test]
     fn the_led_board_matches_itself_and_a_changed_copy_fails() {
+        if !poppler() {
+            coppercraft_skips::skip("the_led_board_matches_itself_and_a_changed_copy_fails", "poppler");
+        }
         let (p, d) = led();
         let (a, b) = (d.join("a"), d.join("b"));
         make(&p, &a);
