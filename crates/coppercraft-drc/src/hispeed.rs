@@ -296,7 +296,7 @@ pub fn pair_apart_with_pads(pos: &[coppercraft_model::Shared<Item>], neg: &[copp
 /// as far as the pad separation needs.
 fn apart_runs(mine: &[Run], other: &[Run], mine_pads: &[PairPad], other_pads: &[PairPad], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> Vec<f64> {
     let spans: Vec<Option<Vec<(f64, f64)>>> = mine.iter().map(|r| max_gap(r.layer).map(|g| r.coupled_spans(other, g as f64).0)).collect();
-    let lead = lead_in(mine, &spans, mine_pads, other_pads, max_gap);
+    let lead = lead_in(mine, &spans, mine_pads, other_pads, &|layer| max_gap(layer).map(|g| g as f64));
     mine.iter().enumerate().map(|(i, r)| match &spans[i] {
         None => 0.0,
         Some(sp) => (r.len - sp.iter().map(|(lo, hi)| hi - lo).sum::<f64>()).max(0.0) - lead[i],
@@ -304,7 +304,7 @@ fn apart_runs(mine: &[Run], other: &[Run], mine_pads: &[PairPad], other_pads: &[
 }
 
 /// The lead-in length of each run from pads of the pair, capped by the pad separation.
-fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], other_pads: &[PairPad], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> Vec<f64> {
+fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], other_pads: &[PairPad], max_gap: &dyn Fn(Layer) -> Option<f64>) -> Vec<f64> {
     let ends: Vec<(Point, Point)> = runs.iter().map(Run::ends).collect();
     let mut intervals: Vec<Vec<(f64, f64)>> = vec![vec![]; runs.len()];
     for pad in pads {
@@ -313,7 +313,7 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
             if spans[i].is_none() {
                 continue;
             }
-            let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0) as f64;
+            let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
             let bound = if sep > pitch { sep } else { 0.0 };
             let mut starts = vec![];
             if ends[i].0.distance(pad.at) <= pad.reach + SLACK {
