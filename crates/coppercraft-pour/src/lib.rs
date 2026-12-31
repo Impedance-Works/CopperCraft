@@ -427,7 +427,7 @@ fn repour_layer(book: &Book, was: Option<&Before>, (layer, pours, mut cu): Job, 
         for (idx, fill) in &done {
             let at = cu.partition_point(|c| c.item.is_some_and(|i| i < *idx));
             let end = at + cu[at..].iter().take_while(|c| c.item == Some(*idx)).count();
-            cu.splice(at..end, flat::fill(&board.items[*idx], Some(*idx), layer, fill));
+            cu.splice(at..end, flat::fill(&board.items[*idx], *idx, layer, fill));
         }
         filled.extend(done);
     }

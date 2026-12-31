@@ -2,7 +2,6 @@
 
 use crate::kind::RuleKind;
 use crate::query::ObjectInfo;
-use crate::rul::RulFile;
 use crate::rule::Rule;
 use crate::units::Length;
 use crate::values::*;
@@ -19,7 +18,8 @@ pub fn of_kind<'a>(rules: &'a [Rule], kind: &RuleKind) -> Vec<&'a Rule> {
     v
 }
 
-/// [`RuleSet::applicable`] over a slice (a board's rules).
+/// The rule Altium would apply from `rules`: the highest priority enabled rule of `kind` whose
+/// scopes match (both orders for binary rules).
 pub fn applicable<'a>(rules: &'a [Rule], kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Option<&'a Rule> {
     of_kind(rules, kind).into_iter().find(|r| r.applies(a, b))
 }
@@ -32,39 +32,6 @@ pub fn board_wide<'a>(rules: &'a [Rule], kind: &RuleKind) -> Option<&'a Rule> {
 }
 
 impl RuleSet {
-    pub fn new(rules: Vec<Rule>) -> RuleSet {
-        RuleSet { rules }
-    }
-
-    pub fn from_rul(f: &RulFile) -> RuleSet {
-        RuleSet { rules: f.rules().cloned().collect() }
-    }
-
-    pub fn to_rul(&self) -> RulFile {
-        RulFile::from_rules(self.rules.iter().cloned())
-    }
-
-    /// Enabled rules of `kind`, highest priority (lowest number) first; ties keep file order.
-    pub fn of_kind(&self, kind: &RuleKind) -> Vec<&Rule> {
-        of_kind(&self.rules, kind)
-    }
-
-    /// The rule Altium would apply: the highest priority enabled rule of `kind` whose scopes
-    /// match (both orders for binary rules).
-    pub fn applicable(&self, kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Option<&Rule> {
-        applicable(&self.rules, kind, a, b)
-    }
-
-    /// Every matching enabled rule of `kind`, highest priority first.
-    pub fn all_applicable(&self, kind: &RuleKind, a: &dyn ObjectInfo, b: Option<&dyn ObjectInfo>) -> Vec<&Rule> {
-        self.of_kind(kind).into_iter().filter(|r| r.applies(a, b)).collect()
-    }
-
-    /// Scope warnings across all rules (unsupported functions, syntax errors).
-    pub fn warnings(&self) -> Vec<String> {
-        self.rules.iter().flat_map(Rule::warnings).collect()
-    }
-
     /// Altium's default rules for a new PCB document.
     pub fn altium_defaults() -> RuleSet {
         let mil = Length::mil;
