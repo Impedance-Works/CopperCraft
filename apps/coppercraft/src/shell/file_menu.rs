@@ -122,9 +122,7 @@ impl Shell {
             return then(self, false);
         }
         self.engine_job("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)}), move |shell, saved| {
-            if saved.is_some() {
-                shell.home_keep(&path);
-            } else {
+            if saved.is_none() {
                 shell.not_saved();
             }
             then(shell, saved.is_some());
@@ -246,11 +244,7 @@ impl Shell {
         if self.job_refuses("Save Project As") {
             return;
         }
-        self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
-            if let Some(v) = saved {
-                shell.home_keep(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
-            }
-        });
+        self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), |_, _| {});
     }
 
     /// Refresh menu data even when Home is the active tab.
