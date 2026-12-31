@@ -337,7 +337,8 @@ fn a_directive_on_an_unlabelled_bus_sets_the_entrys_nets() {
     let mut top = sheet("Top", &[Bus(&[], &[], &["A:TXD[0..1]", "B:RXD[0..1]"])]);
     add(&mut top, Kind::ParameterSet(coppercraft_model::sch::ParameterSet { at: at(0.0, 3000.0), params: vec![coppercraft_model::Param { name: "ClassName".into(), value: "Fast".into() }], ..Default::default() }));
     let n = netlist(&project(vec![top, child("A", "TXD[0..1]"), child("B", "RXD[0..1]")]));
-    assert_eq!(n.params.len(), 2, "{:?} {:?}", n.params, n.warnings);
+    let got: Vec<(&str, Vec<(&str, &str)>)> = n.params.iter().map(|(k, ps)| (k.as_str(), ps.iter().map(|p| (p.name.as_str(), p.value.as_str())).collect())).collect();
+    assert_eq!(got, vec![("RXD0", vec![("ClassName", "Fast")]), ("RXD1", vec![("ClassName", "Fast")])], "{:?} {:?}", n.params, n.warnings);
 }
 
 /// Two sheets with no symbols: the port D[0..1] on buses of the names `a` and `b`, in `scope`.

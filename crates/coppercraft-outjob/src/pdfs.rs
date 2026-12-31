@@ -854,7 +854,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         tables.extend(b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![] }));
         let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).chain(&tables).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
         let fit = mech.iter().fold(bbox, |r, k| match k {
-            pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.height * t.text.chars().count() as i64)),
+            pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.wide() * t.text.chars().count() as i64)),
             k => r.union(kind_bbox(k)),
         });
         let mut v = View::fit(&mut p, fit, area, false, false);
@@ -880,7 +880,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
             match k {
                 pcb::Kind::Track { a, b, width, .. } => v.segments(&[(*a, *b)], v.len(*width).max(0.4), INK),
                 pcb::Kind::Arc { arc, width, .. } => v.polyline(&arc.flatten(coppercraft_geom::mm(0.01)), v.len(*width).max(0.4), INK, 255, false),
-                pcb::Kind::Text(t) => v.text(&t.text, t.at, t.height, t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
+                pcb::Kind::Text(t) => v.text_sized(&t.text, t.at, t.height, t.wide(), t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
                 _ => {}
             }
         }
@@ -968,7 +968,6 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
     Ok(doc.to_bytes())
 }
 
-/// The fab notes: what to build, from the stack, the fab spec and the rules in force.
 /// The board's V-score lines (tracks on [`Layer::VSCORE`]).
 fn vscores(b: &Board) -> Vec<(Point, Point)> {
     b.items.iter().filter_map(|i| match i.kind {
@@ -977,6 +976,7 @@ fn vscores(b: &Board) -> Vec<(Point, Point)> {
     }).collect()
 }
 
+/// The fab notes: what to build, from the stack, the fab spec and the rules in force.
 pub(crate) fn notes(b: &Board) -> Vec<String> {
     let fab = b.fab.clone().unwrap_or_default();
     let cu = b.stack.copper_count();
@@ -1033,6 +1033,17 @@ mod tests {
         assert!(marked.matches(" S Q\n").count() > plain.matches(" S Q\n").count(), "no new strokes for {label}");
     }
 
+    fn outlined(project: &str, date: &str) -> (Project, Vec<u8>) {
+        use coppercraft_geom::{mm, pt};
+        use coppercraft_model::pcb::Edge;
+        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
+        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
+        let mut p = Project::new(project);
+        p.boards.push(Board { name: project.into(), outline, ..Default::default() }.into());
+        let plain = fab_drawing(&p, 0, date).unwrap();
+        (p, plain)
+    }
+
     #[test]
     fn smart_pdf_places_notes_on_compiled_wires_and_pins() {
         use coppercraft_model::sch::Kind;
@@ -1064,17 +1075,13 @@ mod tests {
     #[test]
     fn the_fab_drawing_shows_mechanical_1() {
         use coppercraft_geom::{mm, pt};
-        use coppercraft_model::pcb::{Edge, Item, Kind, Text};
-        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
-        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
-        let mut p = Project::new("M");
-        p.boards.push(Board { name: "M".into(), outline, ..Default::default() }.into());
-        let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
+        use coppercraft_model::pcb::{Item, Kind, Text};
+        let (mut p, plain) = outlined("M", "2026-12-20");
         let l = DRAWING_LAYER;
         let item = |kind| Item { id: coppercraft_model::Id(0), origin: None, net: None, kind };
         p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }).into());
         let label = "Mechanical 1 note";
-        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
+        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
         let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
         assert_fab_annotation(&plain, &marked, label);
         if let Ok(out) = std::env::var("COPPERCRAFT_FAB_PDF") {
@@ -1087,12 +1094,8 @@ mod tests {
     fn the_fab_drawing_shows_dimension_objects() {
         use coppercraft_geom::{mm, pt};
         use coppercraft_model::dimension::{DimKind, Dimension};
-        use coppercraft_model::pcb::{Edge, Item, Kind};
-        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
-        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
-        let mut p = Project::new("D");
-        p.boards.push(Board { name: "D".into(), outline, ..Default::default() }.into());
-        let plain = fab_drawing(&p, 0, "2026-12-21").unwrap();
+        use coppercraft_model::pcb::{Item, Kind};
+        let (mut p, plain) = outlined("D", "2026-12-21");
         let mut d = Dimension::new(DimKind::Linear, DRAWING_LAYER, vec![pt(0, 0), pt(mm(40.0), 0)]);
         d.offset = mm(-5.0);
         d.prefix = "Placed span ".into();
@@ -1106,12 +1109,8 @@ mod tests {
     #[test]
     fn the_fab_drawing_shows_a_placed_layer_stack_table() {
         use coppercraft_geom::{mm, pt};
-        use coppercraft_model::pcb::{Edge, FabTable, TableKind};
-        let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
-        let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
-        let mut p = Project::new("T");
-        p.boards.push(Board { name: "T".into(), outline, ..Default::default() }.into());
-        let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
+        use coppercraft_model::pcb::{FabTable, TableKind};
+        let (mut p, plain) = outlined("T", "2026-12-20");
         p.boards[0].tables.push(FabTable { id: coppercraft_model::Id(9), kind: TableKind::LayerStack, layer: DRAWING_LAYER, at: pt(mm(45.0), mm(25.0)), height: mm(1.0) });
         let tabled = fab_drawing(&p, 0, "2026-12-20").unwrap();
         assert_fab_annotation(&plain, &tabled, "LAYER STACK");

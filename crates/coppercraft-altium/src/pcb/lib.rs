@@ -15,11 +15,6 @@ use std::path::Path;
 /// One footprint of a library, as a one-component board.
 #[derive(Debug, Clone)]
 pub struct LibFootprint {
-    /// PATTERN from `Parameters`, else the name in `Data`.
-    pub name: String,
-    pub description: String,
-    /// Storage the footprint came from (Altium truncates long names to 31 characters here).
-    pub storage: String,
     pub doc: PcbDoc,
 }
 
@@ -109,7 +104,7 @@ impl PcbLib {
                 streams.push(stream("/WideStrings6/Data", wide_strings(w)));
             }
             streams.extend(models.iter().cloned());
-            out.push(LibFootprint { name, description, storage: storage.to_string(), doc: PcbDoc::from_compound(Compound { storages: vec![], streams }) });
+            out.push(LibFootprint { doc: PcbDoc::from_compound(Compound { storages: vec![], streams }) });
         }
         out
     }
@@ -138,9 +133,9 @@ mod tests {
         let lib = PcbLib::from_compound(Compound { storages: vec![], streams: vec![stream("/MH_M3/Data", data), stream("/MH_M3/Parameters", pbytes), stream("/Library/Data", vec![])] });
         let fps = lib.footprints();
         assert_eq!(fps.len(), 1);
-        assert_eq!((fps[0].name.as_str(), fps[0].description.as_str()), ("MH_M3 long", "Hole"));
         let doc = &fps[0].doc;
         assert_eq!(doc.components().len(), 1);
+        assert_eq!((doc.components()[0].get("PATTERN").as_deref(), doc.components()[0].get("FOOTPRINTDESCRIPTION").as_deref()), (Some("MH_M3 long"), Some("Hole")));
         assert_eq!(doc.tracks().len(), 1);
         assert_eq!(doc.tracks()[0].component(), Some(0));
     }

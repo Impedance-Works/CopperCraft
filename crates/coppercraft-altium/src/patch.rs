@@ -9,18 +9,11 @@
 
 use crate::ole::Compound;
 use crate::pcb::PcbDoc;
+use crate::pcb::record::{rd_u16, rd_u32};
 use crate::sch::SchDoc;
 use std::io::{Cursor, Seek, SeekFrom, Write};
 
 const FREE_OR_END: u32 = 0xFFFF_FFFA;
-
-fn u16_at(b: &[u8], at: usize) -> u16 {
-    b.get(at..at + 2).map_or(0, |s| u16::from_le_bytes([s[0], s[1]]))
-}
-
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    b.get(at..at + 4).map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-}
 
 fn err(msg: impl Into<String>) -> crate::Error {
     crate::Error::Format { stream: "compound file".into(), at: 0, msg: msg.into() }
@@ -45,8 +38,8 @@ impl<'a> Layout<'a> {
         if file.len() < 512 || file[..8] != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
             return Err(err("not an OLE compound file"));
         }
-        let shift = u32::from(u16_at(file, 0x1E));
-        let mini_shift = u32::from(u16_at(file, 0x20));
+        let shift = u32::from(rd_u16(file, 0x1E));
+        let mini_shift = u32::from(rd_u16(file, 0x20));
         if !(7..=16).contains(&shift) || mini_shift >= shift {
             return Err(err("unsupported sector size"));
         }
@@ -56,34 +49,34 @@ impl<'a> Layout<'a> {
             file.get(at..at + ssize).ok_or_else(|| err(format!("sector {id} is past the end of the file")))
         };
         // DIFAT: 109 entries in the header, then chained DIFAT sectors.
-        let mut fat_sectors: Vec<u32> = (0..109).map(|i| u32_at(file, 0x4C + 4 * i)).filter(|&s| s < FREE_OR_END).collect();
-        let (mut next, mut guard) = (u32_at(file, 0x44), 0);
+        let mut fat_sectors: Vec<u32> = (0..109).map(|i| rd_u32(file, 0x4C + 4 * i)).filter(|&s| s < FREE_OR_END).collect();
+        let (mut next, mut guard) = (rd_u32(file, 0x44), 0);
         while next < FREE_OR_END && guard < 1 << 16 {
             let s = sector(next)?;
             let per = ssize / 4 - 1;
-            fat_sectors.extend((0..per).map(|i| u32_at(s, 4 * i)).filter(|&v| v < FREE_OR_END));
-            next = u32_at(s, 4 * per);
+            fat_sectors.extend((0..per).map(|i| rd_u32(s, 4 * i)).filter(|&v| v < FREE_OR_END));
+            next = rd_u32(s, 4 * per);
             guard += 1;
         }
         let mut fat = Vec::with_capacity(fat_sectors.len() * ssize / 4);
         for &f in &fat_sectors {
             let s = sector(f)?;
-            fat.extend((0..ssize / 4).map(|i| u32_at(s, 4 * i)));
+            fat.extend((0..ssize / 4).map(|i| rd_u32(s, 4 * i)));
         }
-        let mut out = Layout { file, shift, mini_shift, cutoff: u64::from(u32_at(file, 0x38)), fat, minifat: vec![], mini_container: vec![], streams: vec![] };
-        for s in out.chain(u32_at(file, 0x3C))? {
+        let mut out = Layout { file, shift, mini_shift, cutoff: u64::from(rd_u32(file, 0x38)), fat, minifat: vec![], mini_container: vec![], streams: vec![] };
+        for s in out.chain(rd_u32(file, 0x3C))? {
             let d = sector(s)?;
-            out.minifat.extend((0..ssize / 4).map(|i| u32_at(d, 4 * i)));
+            out.minifat.extend((0..ssize / 4).map(|i| rd_u32(d, 4 * i)));
         }
         let mut dir = vec![];
-        for s in out.chain(u32_at(file, 0x30))? {
+        for s in out.chain(rd_u32(file, 0x30))? {
             dir.extend_from_slice(sector(s)?);
         }
         let entry = |i: u32| dir.get(i as usize * 128..i as usize * 128 + 128);
         let root = entry(0).ok_or_else(|| err("no root directory entry"))?;
-        out.mini_container = out.chain(u32_at(root, 0x74))?.into_iter().map(|s| (s as usize + 1) << shift).collect();
+        out.mini_container = out.chain(rd_u32(root, 0x74))?.into_iter().map(|s| (s as usize + 1) << shift).collect();
         // Walk the tree: each storage's children form a binary tree through left/right links.
-        let mut stack = vec![(u32_at(root, 0x4C), String::new())];
+        let mut stack = vec![(rd_u32(root, 0x4C), String::new())];
         let mut seen = 0usize;
         while let Some((id, parent)) = stack.pop() {
             if id >= FREE_OR_END {
@@ -94,16 +87,16 @@ impl<'a> Layout<'a> {
             if seen > dir.len() / 128 + 1 {
                 return Err(err("the directory has a loop"));
             }
-            let nlen = (usize::from(u16_at(e, 0x40)) / 2).saturating_sub(1).min(31);
-            let name = String::from_utf16_lossy(&(0..nlen).map(|k| u16_at(e, 2 * k)).collect::<Vec<_>>());
+            let nlen = (usize::from(rd_u16(e, 0x40)) / 2).saturating_sub(1).min(31);
+            let name = String::from_utf16_lossy(&(0..nlen).map(|k| rd_u16(e, 2 * k)).collect::<Vec<_>>());
             let path = format!("{parent}/{name}");
-            stack.push((u32_at(e, 0x44), parent.clone()));
-            stack.push((u32_at(e, 0x48), parent));
+            stack.push((rd_u32(e, 0x44), parent.clone()));
+            stack.push((rd_u32(e, 0x48), parent));
             match e[0x42] {
-                1 => stack.push((u32_at(e, 0x4C), path)),
+                1 => stack.push((rd_u32(e, 0x4C), path)),
                 2 => {
-                    let size = u64::from(u32_at(e, 0x78)) | if shift == 12 { u64::from(u32_at(e, 0x7C)) << 32 } else { 0 };
-                    out.streams.push((path, u32_at(e, 0x74), size));
+                    let size = u64::from(rd_u32(e, 0x78)) | if shift == 12 { u64::from(rd_u32(e, 0x7C)) << 32 } else { 0 };
+                    out.streams.push((path, rd_u32(e, 0x74), size));
                 }
                 _ => {}
             }

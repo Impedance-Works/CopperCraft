@@ -25,10 +25,6 @@ impl Body {
         self.props().get("MODELID")
     }
 
-    pub fn identifier(&self) -> Option<String> {
-        self.props().get("IDENTIFIER")
-    }
-
     /// `OVERALLHEIGHT` in Altium units.
     pub fn overall_height(&self) -> Option<i32> {
         parse_length(&self.props().get("OVERALLHEIGHT")?)

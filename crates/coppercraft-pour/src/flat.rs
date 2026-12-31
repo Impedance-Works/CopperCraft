@@ -161,11 +161,11 @@ pub fn flatten_on(board: &Board, tol: Coord, want: impl Fn(usize) -> bool) -> Ve
 }
 
 /// The copper [`flatten`] makes of board pour `item` on copper layer `layer`, if it held `fill`.
-pub fn fill(item: &Item, idx: Option<usize>, layer: usize, fill: &[Polygon]) -> Vec<Cu> {
+pub fn fill(item: &Item, idx: usize, layer: usize, fill: &[Polygon]) -> Vec<Cu> {
     let Kind::Pour(p) = &item.kind else { return vec![] };
     fill.iter().map(|g| {
         let rings = std::iter::once(&g.outline).chain(&g.holes).cloned().collect();
-        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, drilled: false, footprint_item: None }
+        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: Some(idx), drilled: false, footprint_item: None }
     }).collect()
 }
 
@@ -181,13 +181,13 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
 fn text_box(t: &Text, xf: Place) -> Vec<Geo> {
     let (lo, hi, s) = match &t.font {
         TextFont::Stroke | TextFont::StrokeAltium => {
-            let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
+            let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.wide(), t.font.altium_spacing());
             let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
             // Strokes reach half their width past the glyph box.
             (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
         }
         TextFont::TrueType { family, bold, italic } => {
-            let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+            let drawn = coppercraft_shapes::ttf::outlines_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror);
             let points = || drawn.iter().flat_map(|p| p.outline.iter().copied());
             let Some(first) = points().next() else { return vec![] };
             let lo = points().fold(first, |m, p| pt(m.x.min(p.x), m.y.min(p.y)));

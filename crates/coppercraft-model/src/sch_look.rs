@@ -13,7 +13,8 @@ pub const LINE_W: Coord = UNIT;
 pub const BLANKET_W: Coord = 25_400;
 pub const BLANKET_DASH: Coord = 14 * 25_400;
 pub const BUS_W: Coord = 3 * UNIT;
-pub const HARNESS_W: Coord = 6 * UNIT;
+/// A signal harness with no width of its own: Altium's Medium, 30 mil.
+pub const HARNESS_W: Coord = 3 * UNIT;
 /// Measured from Altium's PDF of its automatic junctions.
 pub const JUNCTION_R: Coord = 2 * UNIT;
 
@@ -479,10 +480,21 @@ mod tests {
         assert_eq!(labels[0].rect.max.y, look.label.y);
         assert!((labels[0].rect.centre().x - look.label.x).abs() <= 1);
     }
+
+    #[test]
+    fn hex_colours_need_one_hash_and_six_hex_digits() {
+        assert_eq!(parse_hex6("FFCC00"), Some(0xFFCC00));
+        assert_eq!(parse_hex6(" #ffcc00 "), Some(0xFFCC00));
+        assert_eq!(parse_hex6("+12345"), None);
+        assert_eq!(parse_hex6("###123456"), None);
+        assert_eq!(parse_hex6("#12345g"), None);
+        assert_eq!(parse_hex6("FFCC0"), None);
+    }
 }
 
 /// `#RRGGBB` or `RRGGBB` (exactly six hex digits) as a number; the one hex colour parser.
 pub fn parse_hex6(s: &str) -> Option<u32> {
-    let t = s.trim().trim_start_matches('#');
-    (t.len() == 6 && t.is_ascii()).then(|| u32::from_str_radix(t, 16).ok()).flatten()
+    let s = s.trim();
+    let t = s.strip_prefix('#').unwrap_or(s);
+    (t.len() == 6 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(t, 16).ok()).flatten()
 }

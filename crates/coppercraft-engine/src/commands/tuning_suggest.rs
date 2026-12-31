@@ -289,6 +289,9 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
             };
             let mut suggestions = vec![];
             let total = pairs.len();
+            if total == 0 && !progress::report("Suggesting skew tuning (0 of 0 pairs done)", 0, 0) {
+                return Err(Error::Refused("cancelled".into()));
+            }
             for (i, pair) in pairs.into_iter().enumerate() {
                 let step = format!("Suggesting skew tuning for pair {} ({} of {} pairs done)", pair.pair.name, i, total);
                 if !progress::report(&step, i, total) {
@@ -336,6 +339,9 @@ cmd!(PCB_TUNING_SUGGEST, "pcb.tuning.suggest", "Suggest Tuning", "Report where t
                 group.nets.len().saturating_sub(pairs_here)
             })
             .sum();
+        if total == 0 && !progress::report("Suggesting length tuning (0 of 0 nets done)", 0, 0) {
+            return Err(Error::Refused("cancelled".into()));
+        }
         let mut done = 0usize;
         for group in &limits.inter {
             if let Some(want) = filter && group.rule != want {

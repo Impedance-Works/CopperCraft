@@ -479,7 +479,7 @@ pub fn drawing_area(project: &Project, sheet: &Sheet) -> Option<(Rect, Rect)> {
 
 /// The box an item covers on its sheet (empty for a free shape).
 pub fn item_box(item: &crate::sch::Item) -> Rect {
-    use crate::sch::{Kind, Shape};
+    use crate::sch::{Kind, LabelPlace, Shape, label_rect, upright};
     let at = |q: Point, d: Coord| Rect::new(q, q).inflate(d);
     match &item.kind {
         Kind::Component(c) => {
@@ -488,10 +488,12 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
                 r.add(c.placement.apply(pin.at));
                 r.add(c.placement.apply(pin.hot()));
             }
-            for sh in &c.symbol.shapes {
-                if let Shape::Rect { a, b, .. } | Shape::Line { a, b, .. } | Shape::RoundRect { a, b, .. } = sh {
-                    r.add(c.placement.apply(*a));
-                    r.add(c.placement.apply(*b));
+            r = r.union(crate::sch::body_box(c));
+            for t in c.symbol.shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t) } else { None }) {
+                // The designator's placeholder is not drawn; the part's own label is.
+                if !t.text.is_empty() && !t.text.contains(".Designator") {
+                    let (angle, anchor) = upright(c.placement.angle(t.angle), justify_anchor(t.justify));
+                    r = r.union(label_rect(&LabelPlace { text: t.text.clone(), at: c.placement.apply(t.at), anchor, size: crate::sch_look::text_height(t.size), angle, flipped: false }));
                 }
             }
             r
@@ -668,7 +670,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let block = t.block();
     if !block.is_empty() {
         // The block's paper shows through: nothing on the sheet is drawn under it by the frame.
-        out.insert(0, Prim::Rect { min: block.min + o, max: block.max + o, width: 0, rgb: INK, fill: Some(0xFFFFFF) });
+        out.insert(0, Prim::Rect { min: block.min + o, max: block.max + o, width: 0, rgb: INK, fill: Some(paper_color(sheet)) });
     }
     for obj in &t.objects {
         match obj {
@@ -865,11 +867,56 @@ mod tests {
         let l: Vec<String> = (0..16).map(zone_letter).collect();
         assert_eq!(l.join(""), "ABCDEFGHJKLMNPQR");
     }
+
+    #[test]
+    fn component_box_covers_every_shape_of_its_symbol() {
+        use crate::sch::{Component, Item, Kind, Shape, Symbol, Text};
+        let make = |shapes: Vec<Shape>| -> Item {
+            let symbol = Symbol { shapes, ..Default::default() };
+            let c = Component { designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "U".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+            Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::Component(c) }
+        };
+        let points = vec![pt(10_000_000, 10_000_000), pt(12_000_000, 4_000_000)];
+        let arc = crate::geom::Arc { centre: pt(0, 0), radius: 8_000_000, start: 0.0, sweep: 90.0 };
+        let shapes = vec![
+            Shape::Polyline { points: points.clone(), width: 100_000 },
+            Shape::Polygon { points: points.clone(), width: 100_000, filled: true },
+            Shape::Bezier { points: points.clone(), width: 100_000 },
+            Shape::Ellipse { centre: pt(10_000_000, 6_000_000), radius: pt(2_000_000, 3_000_000), width: 100_000, filled: true },
+            Shape::Arc { arc, width: 100_000 },
+        ];
+        for shape in shapes {
+            let want = shape.bbox();
+            let r = item_box(&make(vec![shape]));
+            assert!(r.contains(want.min) && r.contains(want.max), "{r:?} misses {want:?}");
+        }
+        let text = Text { at: pt(10_000_000, 10_000_000), text: "OUT".into(), size: 2_000_000, angle: 0.0, justify: Default::default(), font: Default::default() };
+        let want = crate::sch::label_rect(&text.place());
+        let r = item_box(&make(vec![Shape::Text(text)]));
+        assert!(r.contains(want.min) && r.contains(want.max), "{r:?} misses {want:?}");
+    }
 }
 
 #[cfg(test)]
 mod sheet_frame_tests {
     use super::*;
+
+    #[test]
+    fn the_title_block_uses_the_sheets_paper_colour() {
+        let project = Project::default();
+        let t = template(&project, DEFAULT).unwrap();
+        assert!(!t.block().is_empty(), "the default template has a title block");
+        for (colour, want) in [(None, PAPER), (Some(0xF0F8FF), 0xF0F8FF)] {
+            let mut sheet = Sheet { size: pt(280_000_000, 200_000_000), ..Default::default() };
+            sheet.frame.sheet_color = colour;
+            let (_, block) = drawing_area(&project, &sheet).unwrap();
+            let fill = draw_with(&sheet, &t, &Fields::default()).into_iter().find_map(|p| match p {
+                Prim::Rect { min, max, width: 0, fill, .. } if min == block.min && max == block.max => fill,
+                _ => None,
+            });
+            assert_eq!(fill, Some(want), "the title block's fill follows the sheet colour");
+        }
+    }
 
     #[test]
     fn a_sheet_sets_its_own_zones_margin_and_border_colour() {
