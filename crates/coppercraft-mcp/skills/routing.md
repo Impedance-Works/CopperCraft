@@ -77,7 +77,8 @@ the point before them. Settings hold from the stop they stand at: `"width:0.2mm"
 goes back), `"via_size:0.45mm/0.2mm"`, `"via_spacing:0.6mm"`, `"gather:1mm"` (how far from the pads the two come together),
 `"mode:hug_push"` (also walkaround, shove, stop, and ignore, which goes straight over other copper and names it in `blocked`),
 `"corner:arc45"`, `"ground_vias:on"`. `warnings` names the sizes you asked for that a rule does not allow. Check `impedance` against `target`,
-`mismatch` against `tolerance` and `apart` against `apart_limit` in the result. To stop half way, end on a point: the
+`mismatch` against `tolerance` and `apart` against `apart_limit` in the result (the unavoidable fan-in from pads to
+where the pair couples does not count as apart). To stop half way, end on a point: the
 result's `ends` say where the two tracks are, and `"from": [x, y]` at one of them carries on later, also after
 saving. A stop that cannot be reached is refused with what is in the way (`"partial": true` keeps what fits): put a
 point before it, add a via, or use another mode. When a corner turns out to be a dead end the pair goes on from
