@@ -388,22 +388,22 @@ fn part_of(id: String, s: Sym, fp: Footprint) -> Part {
 /// reference on a sheet with its symbol and the footprint its board has. A part already in a
 /// library is left to the caller, as are parts whose pins have no pad on their footprint.
 pub fn from_project(p: &Project) -> Vec<Part> {
-    let mut groups: BTreeMap<&str, Vec<&Component>> = BTreeMap::new();
-    for (_, c) in p.sch_components() {
+    let mut groups: BTreeMap<&str, Vec<(&str, &Component)>> = BTreeMap::new();
+    for (sheet, c) in p.sch_components() {
         if !c.lib_ref.is_empty() {
-            groups.entry(c.lib_ref.as_str()).or_default().push(c);
+            groups.entry(c.lib_ref.as_str()).or_default().push((sheet.file.as_str(), c));
         }
     }
     let mut out = vec![];
     for (lib_ref, comps) in groups {
         // The first designator placed, with all its units.
-        let designator = comps[0].designator.as_str();
-        let mut units: Vec<&Component> = comps.iter().copied().filter(|c| c.designator == designator).collect();
+        let designator = comps[0].1.designator.as_str();
+        let mut units: Vec<&Component> = comps.iter().map(|(_, c)| *c).filter(|c| c.designator == designator).collect();
         units.sort_by_key(|c| c.part);
         units.dedup_by_key(|c| c.part);
         let first = units[0];
         let symbols: Vec<coppercraft_model::sch::Symbol> = units.iter().map(|c| c.symbol.clone()).collect();
-        let uids: Vec<&str> = comps.iter().map(|c| c.unique_id.as_str()).filter(|u| !u.is_empty()).collect();
+        let uids: Vec<&str> = comps.iter().map(|(_, c)| c.unique_id.as_str()).filter(|u| !u.is_empty()).collect();
         let same_name = |bc: &&coppercraft_model::Shared<coppercraft_model::pcb::Component>| first.footprints.is_empty() || first.footprints.iter().any(|n| n.eq_ignore_ascii_case(&bc.footprint.name));
         let placed = p.boards.iter().flat_map(|b| &b.components).find(|bc| same_name(bc) && uids.iter().any(|u| bc.unique_id.ends_with(u)))
             .or_else(|| p.boards.iter().flat_map(|b| &b.components).find(|bc| same_name(bc) && bc.designator == designator));
@@ -416,7 +416,7 @@ pub fn from_project(p: &Project) -> Vec<Part> {
         if !fp.name.is_empty() && pairing(&symbols, &fp).is_err() {
             continue;
         }
-        let file = first.origin.as_ref().map_or("", |o| o.file.as_str());
+        let file = comps[0].0;
         let sym = Sym {
             lib_ref: lib_ref.to_string(),
             description: first.description.clone(),
