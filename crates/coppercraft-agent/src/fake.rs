@@ -30,7 +30,11 @@ pub fn serve(input: impl BufRead, mut out: impl Write, signed_out: bool, mut run
                     match word {
                         "say" => {
                             let rest = rest.replace("\\n", "\n");
-                            let (a, b) = rest.split_at(rest.len() / 2);
+                            let mut mid = rest.len() / 2;
+                            while !rest.is_char_boundary(mid) {
+                                mid -= 1;
+                            }
+                            let (a, b) = rest.split_at(mid);
                             for t in [a, b] {
                                 send(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}})));
                             }
@@ -67,5 +71,26 @@ pub fn serve(input: impl BufRead, mut out: impl Write, signed_out: bool, mut run
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn say_splits_text_on_a_character_boundary() {
+        let prompt = json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": {"prompt": [{"text": "say é"}]}});
+        let mut out = Vec::new();
+        serve(std::io::Cursor::new(format!("{prompt}\n")), &mut out, false, |_, _| Ok(String::new()));
+        let text = String::from_utf8(out).unwrap();
+        let chunks: Vec<String> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["method"] == "session/update")
+            .filter_map(|v| v["params"]["update"]["content"]["text"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(chunks.concat(), "é");
+        assert_eq!(chunks.len(), 2, "say streams text in two pieces");
     }
 }

@@ -2,7 +2,7 @@
 //! on its pins and entries stretch square, marks on them go along, and a new line is drawn where
 //! two things sat straight on each other.
 
-use super::drag::{nearest_on, on_segment, tidy};
+use super::drag::{nearest_on, on_segment};
 use super::{push_sch, sheet_mut, transform};
 use crate::{Error, Result, Sel, Session};
 use coppercraft_connect::{entry_point, harness, port_ends};
@@ -64,7 +64,7 @@ fn stretch(points: &mut Vec<Point>, first: bool, d: Point, busy: impl Fn(Point, 
         points[0] = corner;
         points.insert(0, e2);
     }
-    *points = tidy(points);
+    *points = coppercraft_route::dedup(std::mem::take(points));
     if !first {
         points.reverse();
     }

@@ -181,7 +181,7 @@ fn courtyard(f: &Footprint) -> Option<Point> {
 type PadChange = (&'static str, Option<String>, String);
 
 /// What is different about `new`, in the words of a change list: pads first, alike changes together.
-pub fn changes(old: &Footprint, new: &Footprint) -> Vec<Change> {
+fn changes(old: &Footprint, new: &Footprint) -> Vec<Change> {
     let mut found: Vec<(PadChange, Vec<&str>)> = vec![];
     let mut add = |name, change| match found.iter_mut().find(|(c, _)| *c == change) {
         Some((_, names)) => names.push(name),

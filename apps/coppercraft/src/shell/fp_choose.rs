@@ -124,7 +124,7 @@ impl Target {
             Target::Part(id) => (id.clone(), s.editing.iter().find(|p| p.id == *id).or_else(|| s.library.get(id)).map(numbers).unwrap_or_default()),
             Target::Component(d) => {
                 let c = s.project.sch_components().map(|(_, c)| c).find(|c| c.designator == *d);
-                let from = c.map(|c| choosefp::chosen_part(c).unwrap_or(&c.lib_ref).to_string()).unwrap_or_default();
+                let from = c.map(|c| choosefp::chosen_id(c).unwrap_or(&c.lib_ref).to_string()).unwrap_or_default();
                 (from, choosefp::component_pins(s, d).unwrap_or_default().into_iter().collect())
             }
             Target::Placed(..) => (String::new(), self.placed(s).map(|f| pads(f).map(|p| p.name.clone()).filter(|n| !n.is_empty()).collect()).unwrap_or_default()),

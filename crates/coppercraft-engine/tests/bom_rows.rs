@@ -96,7 +96,9 @@ fn a_job_of_the_base_design_is_not_built_as_the_active_variant() {
     // An Altium job says so too.
     std::fs::write(dir.join("a.OutJob"), "[OutputJobFile]\nVersion=1.0\nVariantName=[No Variations]\n[OutputGroup1]\nName=G\nOutputType1=BOM_PartType\nOutputName1=BOM\nOutputEnabled1=1\nOutputType2=Pick Place\nOutputName2=PnP\nOutputEnabled2=1\n").unwrap();
     let r = s.run("outjob.run", json!({"job": dir.join("a.OutJob"), "dir": dir})).unwrap();
-    for o in r["outputs"].as_array().unwrap() {
+    let outputs = r["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 2, "{r}");
+    for o in outputs {
         let text = std::fs::read_to_string(Path::new(o["path"].as_str().unwrap()).join(o["files"][0].as_str().unwrap())).unwrap();
         assert!(text.contains("R2"), "{o}: {text}");
     }
