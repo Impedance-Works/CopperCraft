@@ -1,20 +1,20 @@
-//! Keys on a single track under way: the layer keys drop a via and carry on, and undo takes a
-//! corner back, as they do for a pair.
+//! Keys on a single track under way: the layer keys drop a via and carry on, undo takes a
+//! corner back and redo does nothing, as for a pair.
 
 use super::Shell;
 use super::tools::Tool;
 use coppercraft_model::pcb::Layer;
 
 impl Shell {
-    /// The tab `which` of View > Layers names: `top_layer` and `bottom_layer` are the outer copper
-    /// whatever the board calls them.
-    pub(super) fn outer_layer_tab(&self, which: &str) -> Option<usize> {
-        let mut copper = self.layers.iter().enumerate().filter(|(_, l)| matches!(l.id, Layer::Copper(_))).map(|(i, _)| i);
+    /// The first or last layer of the stack that takes tracks, whatever it is called.
+    pub(super) fn end_signal_layer(&self, which: &str) -> Option<u8> {
+        let (_, signal) = self.route_layers();
         match which {
-            "top_layer" => copper.next(),
-            "bottom_layer" => copper.next_back(),
+            "top_layer" => signal.first(),
+            "bottom_layer" => signal.last(),
             _ => None,
         }
+        .map(|l| l.0)
     }
 
     /// A key while a single track is under way. False for one that means nothing to it.
@@ -25,6 +25,10 @@ impl Shell {
             self.live_back();
             return true;
         }
+        // Nothing older may come back under the track.
+        if command == "edit.redo" {
+            return true;
+        }
         let Some(which) = command.strip_prefix("view.switch_layer.") else { return false };
         // The layers that take tracks, top down.
         let signal: Vec<u8> = self.route_layers().1.iter().map(|l| l.0).collect();
@@ -32,8 +36,7 @@ impl Shell {
         let to = match which {
             "next_layer" => signal.get((at + 1) % signal.len()),
             "previous_layer" | "previous_signal_layer" => signal.get((at + signal.len() - 1) % signal.len()),
-            "top_layer" => signal.first(),
-            "bottom_layer" => signal.last(),
+            "top_layer" | "bottom_layer" => return self.end_signal_layer(which).inspect(|&n| if Layer::Copper(n) != on { self.route_layer_picked(n) }).is_some(),
             _ => return false,
         };
         if let Some(&n) = to.filter(|&&n| Layer::Copper(n) != on) {
@@ -47,6 +50,8 @@ impl Shell {
 mod tests {
     use super::super::{DocKind, Shell};
     use super::Tool;
+    use crate::shell::keys::Keys;
+    use crate::shell::presets::{Preset, builtin};
     use crate::shell::tools::Click;
     use coppercraft_model::geom::Point;
     use coppercraft_model::pcb::{Kind, Layer};
@@ -106,15 +111,88 @@ mod tests {
         assert_eq!(s.session.project.boards[0].items.len(), before);
     }
 
+    /// Stacks by name, with the layers that take tracks: two layers, and six with two planes.
+    /// The names are as an import brings them, none of them the app's own.
+    fn stacks() -> [(serde_json::Value, Vec<u8>); 2] {
+        let plane = |name: &str| json!({"name": name, "kind": "plane"});
+        [(json!(["TOP", "BTM"]), vec![0, 1]), (json!(["L1_Sig", plane("L2_GND"), "L3", "L4", plane("L5_PWR"), "L6_Sig"]), vec![0, 2, 3, 5])]
+    }
+
+    fn stacked(layers: &serde_json::Value, preset: Preset) -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.keys = Keys::new(builtin(preset));
+        s.session.run("pcb.stackup", json!({"board": 0, "layers": layers})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["40mm", "40mm"], ["45mm", "40mm"]], "width": "0.25mm"})).unwrap();
+        let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+        let copper = layers.as_array().map_or(0, Vec::len);
+        super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, copper);
+        s.dispatch("pcb.route.interactive");
+        s
+    }
+
+    /// The stroke as typed, through the keymap.
+    fn press(s: &mut Shell, stroke: &str) {
+        let command = s.press_text(stroke).unwrap_or_else(|| panic!("{stroke} is bound"));
+        s.dispatch(&command);
+    }
+
     #[test]
-    fn page_up_and_down_find_the_outer_copper_whatever_it_is_called() {
-        let mut s = shell();
-        for (l, name) in s.layers.iter_mut().filter(|l| matches!(l.id, Layer::Copper(_))).zip(["TOP", "BTM"]) {
-            l.name = name;
+    fn the_routing_keys_in_both_keymaps_on_two_and_six_layers() {
+        for (layers, signal) in stacks() {
+            for preset in [Preset::Altium, Preset::KiCad] {
+                let mut s = stacked(&layers, preset);
+                let older = s.session.project.boards[0].items.len();
+                s.live_click(p(20.0, 20.0), None);
+                s.live_move(p(30.0, 20.0));
+                let at = |s: &Shell, n: u8, key: &str| {
+                    assert_eq!(on(s), Some(Layer::Copper(n)), "{key} {preset:?} {layers}: {:?}", s.messages.items.last().map(|m| &m.text));
+                    assert_eq!(s.layers[s.active_layer].id, Layer::Copper(n), "{key}");
+                };
+                // Each step a little further on, so that every via has room.
+                let mut x = 30.0;
+                let mut step = |s: &mut Shell, key: &str, n: u8| {
+                    x += 2.0;
+                    s.live_move(p(x, 20.0));
+                    press(s, key);
+                    at(s, n, key);
+                };
+                for &n in signal.iter().skip(1) {
+                    step(&mut s, "+", n);
+                }
+                step(&mut s, "+", signal[0]);
+                step(&mut s, "-", *signal.last().unwrap());
+                if preset == Preset::KiCad {
+                    step(&mut s, "PageUp", signal[0]);
+                    step(&mut s, "PageDown", *signal.last().unwrap());
+                }
+                // Redo does nothing, undo and Backspace take back the same step.
+                let stops = |s: &Shell| s.live.as_ref().map(|l| l.stops.clone());
+                let before = stops(&s);
+                press(&mut s, "Ctrl+Y");
+                assert_eq!(stops(&s), before);
+                press(&mut s, "Ctrl+Z");
+                let undone = stops(&s).unwrap();
+                assert_eq!(undone.len(), before.as_ref().unwrap().len() - 1);
+                press(&mut s, "Backspace");
+                assert_eq!(stops(&s).unwrap().len(), undone.len() - 1);
+                for _ in 0..undone.len() {
+                    press(&mut s, "Ctrl+Z");
+                }
+                assert!(s.live.is_none() && matches!(s.tool, Tool::Route { .. }), "{preset:?}");
+                assert_eq!(s.session.project.boards[0].items.len(), older, "the older track stays");
+            }
         }
-        for (key, to) in [("bottom_layer", Layer::Copper(1)), ("top_layer", Layer::Copper(0))] {
-            assert!(s.tool_key(&format!("view.switch_layer.{key}")));
-            assert_eq!(s.layers[s.active_layer].id, to);
+    }
+
+    #[test]
+    fn page_up_and_down_go_to_the_end_signal_layers_when_nothing_is_under_way() {
+        for (layers, signal) in stacks() {
+            let mut s = stacked(&layers, Preset::KiCad);
+            for (key, n) in [("PageDown", *signal.last().unwrap()), ("PageUp", signal[0])] {
+                press(&mut s, key);
+                assert_eq!(s.layers[s.active_layer].id, Layer::Copper(n), "{key} {layers}");
+            }
         }
     }
 

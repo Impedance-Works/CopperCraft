@@ -294,7 +294,7 @@ impl Shell {
             let to = match which {
                 "next_layer" => Some((at + 1) % n),
                 "previous_layer" | "previous_signal_layer" => Some((at + n - 1) % n),
-                _ => self.outer_layer_tab(which),
+                _ => self.end_signal_layer(which).and_then(|n| self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n))),
             };
             if let Some(i) = to {
                 self.active_layer = i;
