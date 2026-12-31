@@ -144,7 +144,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("a", Kind::Point, true, "One corner [x, y] of the rectangle."),
             p("b", Kind::Point, true, "The opposite corner [x, y]."),
-            p("corner_radius", Kind::Length, false, "Corner radius; default 0 for sharp corners."),
+            p("corner_radius", Kind::Length, false, "Corner radius, 0 or more; default 0 for sharp corners."),
         ] }),
         "pcb.drc" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
