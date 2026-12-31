@@ -14,6 +14,7 @@ coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-pour = { path = "../coppercraft-pour" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde_json.workspace = true
 thiserror.workspace = true
 

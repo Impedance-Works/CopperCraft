@@ -8,7 +8,7 @@ use super::outline::{ring, same_edge};
 use super::pad::{margins, more_of_a_pad};
 use super::text::hidden;
 use super::unused::point;
-use crate::import::{child_text, model_or_why, num};
+use crate::import::{child_text, model_or_why_board, num};
 use crate::sexpr::Node;
 use coppercraft_model::geom::{BoardPlacement, Polygon};
 use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, Item, Kind, Layer, RegionKind};
@@ -146,7 +146,7 @@ impl Cx<'_> {
     fn bodies(&mut self, models: Vec<(&Node, String)>) -> Vec<Body> {
         let mut out = vec![];
         for (m, _) in models {
-            match model_or_why(m) {
+            match model_or_why_board(m) {
                 Ok(Some((file, place))) => out.push(Body { file, ..Body::for_model(vec![], Some(place)) }),
                 Ok(None) => {}
                 Err((file, why)) => {

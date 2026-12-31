@@ -3,7 +3,7 @@
 use super::board::{Grouped, Sides, duplicate_items, grouped, item_group_change, net_of, nodes_by_uuid};
 use super::item::{Log, Writer, faced, object};
 use super::merge::{identified, merge, place as place_at, points, points_but, ten, with, without};
-use crate::import::model_or_why;
+use crate::import::model_or_why_board;
 use crate::models::{Written, model_node};
 use crate::pcb::{Frame, Nets, component_node, field, footprint_items};
 use crate::sexpr::{Doc, Edits, Node, Ref, node};
@@ -135,7 +135,7 @@ fn models<'a>(e: &mut Edits<'a>, old: Ref<'a>, was: &Component, now: &Component)
     if was == new {
         return;
     }
-    let there = old.find_all("model").filter(|m| matches!(model_or_why(&m.to_node()), Ok(Some(_))));
+    let there = old.find_all("model").filter(|m| matches!(model_or_why_board(&m.to_node()), Ok(Some(_))));
     let mut other = vec![];
     for (at, was) in there.zip(&was) {
         match new.iter().position(|n| n == was) {

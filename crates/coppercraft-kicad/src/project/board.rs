@@ -211,7 +211,6 @@ impl Cx<'_> {
                 }
                 // Read once the board has all its tracks.
                 "generated" => {}
-                "embedded_files" if matches!(n, Node::List(v) if v.len() > 1) => self.notes.note("files embedded in the board are left out", ""),
                 _ => match LEFT_OUT.iter().find(|(h, _)| *h == head) {
                     Some((_, text)) => self.notes.fab(text, ""),
                     None if !head.starts_with("gr_") => {}
@@ -274,6 +273,8 @@ fn shared_names(parts: &[coppercraft_model::pcb::Component]) -> Vec<String> {
 }
 
 pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<(), String> {
+    let (models, other_files) = super::embedded::models(root);
+    out.embedded_models = models;
     let copper = layers::copper(root);
     if copper.len() < 2 {
         return Err(format!("{} has no copper layers: the file is damaged; open and save it in KiCad", src.file));
@@ -292,6 +293,9 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         items: vec![], pours: Pours::default(), keepouts: vec![], keepout_rules: crate::dru::keepout_rules(src.rules), unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
+    if other_files > 0 {
+        cx.notes.note("files embedded in the board are left out", "");
+    }
     if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
         cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
     }

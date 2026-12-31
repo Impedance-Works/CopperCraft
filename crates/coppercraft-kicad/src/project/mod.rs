@@ -4,6 +4,7 @@
 mod board;
 mod dimension;
 mod drawing_sheet;
+mod embedded;
 mod footprint;
 pub(crate) mod graphic;
 pub(crate) mod layers;
@@ -59,6 +60,8 @@ pub struct Imported {
     pub(crate) files: Vec<PathBuf>,
     /// KiCad's own names of the board's nets, by their place in its list.
     pub(crate) net_names: Vec<String>,
+    /// STEP models embedded in the board, by the name KiCad gives them.
+    pub embedded_models: BTreeMap<String, Vec<u8>>,
     /// The file each sheet of the project is from. Two sheets can be from one.
     pub(crate) sheets: Vec<SheetText>,
 }

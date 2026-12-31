@@ -6,7 +6,7 @@ use super::told;
 use super::custom::{Custom, names_class, sayable};
 use super::item::Log;
 use super::rules::Files;
-use crate::import::model_or_why;
+use crate::import::model_or_why_board;
 use crate::sexpr::{Doc, Node, Ref};
 use coppercraft_model::pcb::Board;
 use serde_json::Value;
@@ -128,7 +128,7 @@ impl Check<'_, '_, '_> {
         if words(x.get("attr")) != words(y.get("attr")) {
             out.push("attr".into());
         }
-        let hidden = |n: Option<&Vec<Ref>>| n.into_iter().flatten().filter(|m| !edited.contains("model") || model_or_why(&m.to_node()).is_err()).map(|m| m.raw().to_string()).collect::<Vec<_>>();
+        let hidden = |n: Option<&Vec<Ref>>| n.into_iter().flatten().filter(|m| !edited.contains("model") || model_or_why_board(&m.to_node()).is_err()).map(|m| m.raw().to_string()).collect::<Vec<_>>();
         if hidden(x.get("model")) != hidden(y.get("model")) {
             out.push("model".into());
         }

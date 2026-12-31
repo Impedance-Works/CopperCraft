@@ -193,16 +193,20 @@ pub(super) fn whole_model_paths(s: &Session, part: &mut Part, into: Option<PathB
     if let Some(file) = into { Carry::new(s, &file).take(part.models_mut(), false) }
 }
 
-pub(super) fn check_step(path: &Path) -> Result<Vec<u8>> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+fn checked_step(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext != "step" && ext != "stp" {
-        return Err(Error::Refused(format!("{} is not a STEP file (.step or .stp); export the model from your CAD tool as STEP AP214 or AP203", path.display())));
+        return Err(Error::Refused(format!("{name} is not a STEP file (.step or .stp); export the model from your CAD tool as STEP AP214 or AP203")));
     }
-    let bytes = std::fs::read(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
     if !bytes.iter().take(64).copied().collect::<Vec<u8>>().windows(12).any(|w| w == b"ISO-10303-21") {
-        return Err(Error::Refused(format!("{} does not start like a STEP file (ISO-10303-21); export it again as STEP", path.display())));
+        return Err(Error::Refused(format!("{name} does not start like a STEP file (ISO-10303-21); export it again as STEP")));
     }
     Ok(bytes)
+}
+
+pub(super) fn check_step(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
+    checked_step(&path.display().to_string(), bytes)
 }
 
 cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. It gets another name when a part there names a missing file of that name. Save the project first so the library folder is known. With `copy` false a model inside the library's or the project's folder stays a link, and one outside is copied there at the next save. A `${VAR}` path (a KiCad model folder) is kept as given, and a file of KiCad's own model folder is named by such a path, never copied. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`, `scale`) once the part has a body (part.body.add). A part can have more models: give the `body` (numbered from 1, see part.body.set) that places each further one, and an empty `path` with a `body` takes it off again. The part turns Unverified.", edits: true, effect: Files,
@@ -327,15 +331,25 @@ fn embed_model(project: &mut Project, dir: Option<&Path>, part: &Part) -> (pcb::
     (fp, (!why.is_empty()).then(|| why.join("; ")))
 }
 
-/// The STEP file at `path` as a model of `project`, added unless it has it.
-fn embed(project: &mut Project, dir: Option<&Path>, path: &str, kicad: Option<String>) -> Result<coppercraft_model::Id> {
-    let (bytes, name) = read_model(dir, path)?;
+fn remember(project: &mut Project, name: String, bytes: Vec<u8>, kicad: Option<String>) -> coppercraft_model::Id {
     if let Some(m) = project.models.iter().find(|m| m.name == name && m.step == bytes && (kicad.is_none() || m.kicad == kicad)) {
-        return Ok(m.id);
+        return m.id;
     }
     let id = project.new_id();
     project.models.push(Model { kicad, ..Model::new(id, name, bytes) });
-    Ok(id)
+    id
+}
+
+/// The STEP file at `path` as a model of `project`, added unless it has it.
+fn embed(project: &mut Project, dir: Option<&Path>, path: &str, kicad: Option<String>) -> Result<coppercraft_model::Id> {
+    let (bytes, name) = read_model(dir, path)?;
+    Ok(remember(project, name, bytes, kicad))
+}
+
+/// A STEP model given by its bytes, as one embedded in a KiCad board, added unless the project has it.
+pub(super) fn embed_bytes(project: &mut Project, name: &str, bytes: Vec<u8>, kicad: Option<String>) -> Result<coppercraft_model::Id> {
+    let bytes = checked_step(name, bytes)?;
+    Ok(remember(project, name.to_string(), bytes, kicad))
 }
 
 /// A model file's bytes and name.
@@ -363,6 +377,33 @@ pub(super) fn embed_named(project: &mut Project, place: impl Fn(&str) -> Option<
                 if id.is_some() {
                     let b = &mut project.boards[bi].components[ci].footprint.bodies[i];
                     (b.model, b.file) = (id, String::new());
+                }
+            }
+        }
+    }
+    done.into_iter().filter(|(_, id)| id.is_none()).map(|(file, _)| file).collect()
+}
+
+/// Embed the `kicad-embed://` models of a KiCad board whose bytes `read` gives. Returns the files
+/// no model could be made from.
+pub(super) fn embed_embedded(project: &mut Project, read: impl Fn(&str) -> Option<Vec<u8>>, kicad: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut done: std::collections::BTreeMap<String, Option<coppercraft_model::Id>> = Default::default();
+    for bi in 0..project.boards.len() {
+        for ci in 0..project.boards[bi].components.len() {
+            for i in 0..project.boards[bi].components[ci].footprint.bodies.len() {
+                let b = &project.boards[bi].components[ci].footprint.bodies[i];
+                let file = b.file.clone();
+                if b.model.is_some() || !file.starts_with("kicad-embed://") {
+                    continue;
+                }
+                let id = *done.entry(file.clone()).or_insert_with(|| {
+                    let name = file.strip_prefix("kicad-embed://")?;
+                    let bytes = read(name)?;
+                    embed_bytes(project, name, bytes, kicad(&file)).ok()
+                });
+                if let Some(id) = id {
+                    let b = &mut project.boards[bi].components[ci].footprint.bodies[i];
+                    (b.model, b.file) = (Some(id), String::new());
                 }
             }
         }

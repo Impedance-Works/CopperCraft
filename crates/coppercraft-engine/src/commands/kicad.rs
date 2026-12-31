@@ -137,16 +137,18 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         // KiCad's own models are found by their variable; the others go with the design. One that is
         // not there keeps its file name alone, as its folder tells of the computer it was on.
         let dir = std::mem::take(&mut imp.dir);
+        let embedded = std::mem::take(&mut imp.embedded_models);
         fn name(file: &str) -> &str {
             file.rsplit(['/', '\\', ':']).next().unwrap_or_default()
         }
         let paths = kicad_paths();
         let env = |var: &str| std::env::var_os(var).map(PathBuf::from).or_else(|| paths.get(var).cloned());
-        let mut missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)), |file| Some(coppercraft_model::Model::kicad_tag(file)));
+        let mut missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file) && !file.starts_with("kicad-embed://")).then(|| model_file(&dir, file, &env)), |file| Some(coppercraft_model::Model::kicad_tag(file)));
+        missing.extend(super::part_3d::embed_embedded(&mut imp.project, |n| embedded.get(n).cloned(), |file| Some(coppercraft_model::Model::kicad_tag(file))));
         for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
             if let Some(stock) = stock_for(&body.file, &stock_there) {
                 body.file = stock;
-            } else if !stock_model(&body.file) {
+            } else if !stock_model(&body.file) && !body.file.starts_with("kicad-embed://") {
                 body.file = name(&body.file).to_string();
             }
         }
@@ -592,8 +594,10 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    const EMBEDDED_STEP: &str = "KLUv/QRghQEAZAJJU08tMTAzMDMtMjE7CkhFQURFUjsKRU5EU0VDOwpEQVRBRU5ELQIAU0migOcTvJ1J5A==";
+
     #[test]
-    fn hidden_and_embedded_models_are_said_once_by_reason() {
+    fn hidden_models_are_said_once_and_embedded_ones_are_found() {
         let dir = std::env::temp_dir().join(format!("coppercraft-kicad-hidden-models-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -602,19 +606,55 @@ mod tests {
             model_tag("two.step", "(hide yes)"),
             model_tag("kicad-embed://in.step", ""),
         ]);
+        let at = board.rfind(')').unwrap();
+        let board = format!("{}{})", &board[..at], format!("(embedded_files (file (name \"in.step\") (type model) (data |{EMBEDDED_STEP}|)))"));
         std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
         std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
         let mut s = crate::session();
         let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
         let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
         let why: Vec<&str> = said.iter().copied().filter(|w| w.contains("3D models were left out")).collect();
-        assert_eq!(why.len(), 2, "{why:?}");
-        let hidden = why.iter().copied().find(|w| w.contains("hidden")).unwrap();
-        assert!(hidden.contains("they are hidden in KiCad") && hidden.contains("one.step") && hidden.contains("two.step"), "{hidden}");
-        let embedded = why.iter().copied().find(|w| w.contains("embedded")).unwrap();
-        assert!(embedded.contains("they are embedded in the KiCad file") && embedded.contains("in.step"), "{embedded}");
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].contains("they are hidden in KiCad") && why[0].contains("one.step") && why[0].contains("two.step"), "{why:?}");
         assert!(!said.iter().any(|w| w.contains("could not be read as STEP")), "{said:?}");
+        let body = &s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().footprint.bodies[0];
+        assert!(body.model.is_some() && body.file.is_empty());
+        assert_eq!(s.project.models[0].step, b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn variable_and_embedded_models_are_found_and_missing_ones_are_listed_together() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-var-embed-{}", std::process::id()));
+        let dir = top.join("board");
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("here.step"), "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n").unwrap();
+        let board = board_with_models(&[
+            model_tag("${KIPRJMOD}/here.step", ""),
+            model_tag("${KIPRJMOD}/gone.step", ""),
+            model_tag("kicad-embed://in.step", ""),
+            model_tag("kicad-embed://missing.step", ""),
+        ]);
+        let at = board.rfind(')').unwrap();
+        let embed = format!("(embedded_files (file (name \"in.step\") (type model) (data |{EMBEDDED_STEP}|)))");
+        std::fs::write(dir.join("Demo.kicad_pcb"), format!("{}{})", &board[..at], embed)).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        for d in ["R1", "R3"] {
+            let b = &s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().footprint.bodies[0];
+            assert!(b.model.is_some() && b.file.is_empty(), "{d}");
+        }
+        for d in ["R2", "R4"] {
+            let b = &s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().footprint.bodies[0];
+            assert!(b.model.is_none(), "{d}");
+        }
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].starts_with("2 3D models") && missing[0].ends_with(": gone.step, missing.step"), "{}", missing[0]);
+        std::fs::remove_dir_all(top).ok();
     }
 
     #[test]
