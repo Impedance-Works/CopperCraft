@@ -648,6 +648,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_route_to_a_taller_bump_corner_leaves_no_piece_beside_it() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        pad(&mut s, "J", [10000, 20000]);
+        pad(&mut s, "R", [40000, 20000]);
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [um([10000, 20000]), um([40000, 20000])], "width": "0.2mm", "net": "N"})).unwrap();
+        s.run("pcb.route.tune_length", json!({"net": "N", "target": 30_300_000, "style": "accordion", "corners": "square"})).unwrap();
+        let old: Vec<u64> = s.project.boards[0].items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect();
+        let r_pad = pt(40_000_000, 20_000_000);
+        let (last, corner) = s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, b, .. } if *a == r_pad => Some((i.id.0, *b)),
+            pcb::Kind::Track { a, b, .. } if *b == r_pad => Some((i.id.0, *a)),
+            _ => None,
+        }).unwrap();
+        let at = [corner.x / 1000, corner.y / 1000];
+        let new = [[10000, 20000], [10000, 10000], [at[0], 10000], at];
+        let r = route(&mut s, &new);
+        let stayed: Vec<u64> = s.project.boards[0].items.iter().filter(|i| old.contains(&i.id.0)).map(|i| i.id.0).collect();
+        assert_eq!(stayed, vec![last], "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
+        for i in &s.project.boards[0].items {
+            if let pcb::Kind::Track { a, b, width, .. } = i.kind {
+                assert!(a.distance(b) > width as f64, "{r}: short piece {} left", i.id.0);
+            }
+        }
+        let rest = long(&[at, [40000, 20000]]);
+        assert_eq!(copper(&s), long(&new) + rest, "{r}");
+    }
+
+    #[test]
     fn a_new_route_keeps_an_arc_way_to_a_branch() {
         let mut s = board(&[[15000, 20000], [15000, 18000]]);
         arc(&mut s, [14000, 18000], 1000, 0.0, 270.0);
@@ -720,6 +751,21 @@ mod tests {
             s.undo();
             assert!(s.project == was, "{jog} {at}: one undo step brings all of it back");
         }
+    }
+
+    #[test]
+    fn a_route_replaced_takes_a_last_bend_just_outside_the_pad_along() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        for (name, at) in [("A", [5000, 5000]), ("B", [15000, 5000])] {
+            s.run("pcb.place.pad", json!({"at": um(at), "layer": 0, "name": name, "net": "N", "size": ["0.4mm", "0.4mm"]})).unwrap();
+        }
+        line(&mut s, 0, &[[5000, 5000], [6000, 7500], [10000, 10000], [14780, 5000], [15000, 5000]]);
+        let old: Vec<u64> = s.project.boards[0].items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect();
+        let r = route(&mut s, &[[5000, 5000], [5000, 13000], [15000, 13000], [15000, 5000]]);
+        assert!(old.iter().all(|id| s.project.boards[0].items.iter().all(|i| i.id.0 != *id)), "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
     }
 
     #[test]

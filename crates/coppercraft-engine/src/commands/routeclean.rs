@@ -518,6 +518,12 @@ impl Left<'_> {
         self.joins[e].iter().copied().filter(|&n| !self.passing(n) || self.degree[n] > 1).collect()
     }
 
+    /// Whether everything track `e` leads to stays joined without it.
+    fn joined(&mut self, e: usize, need: &[usize]) -> bool {
+        let nodes = self.g.nodes.len();
+        need.len() < 2 || self.ways.joined_without(nodes + e, |n| need.binary_search(&n).is_ok())
+    }
+
     /// Take track `e` out, unless something it touches then no longer reaches `to`, a node it leads to.
     fn take(&mut self, e: usize, to: Option<usize>) -> bool {
         let nodes = self.g.nodes.len();
@@ -579,7 +585,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
     // Oldest first: a track goes when everything it leads to stays joined without it.
     for e in order {
         let need = left.leads(e);
-        if (need.len() > 1 || joins[e].len() == 1) && left.ways.joined_without(nodes + e, |n| need.binary_search(&n).is_ok()) {
+        if (need.len() > 1 || joins[e].len() == 1) && left.joined(e, &need) {
             left.take(e, need.first().copied());
         }
     }
@@ -596,7 +602,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
             from = n + 1;
             let Some(e) = left.ways.beside(n).map(|x| x - nodes).find(|e| !left.jogs.contains(e)) else { continue };
             let need = left.leads(e);
-            if stub(e) && need.len() < 2 && left.take(e, need.first().copied()) {
+            if stub(e) && left.joined(e, &need) && left.take(e, need.first().copied()) {
                 changed = true;
                 joins[e].iter().for_each(|n| { ends.remove(n); });
                 ends.extend(joins[e].iter().filter(|&&n| hangs(&left, n)));

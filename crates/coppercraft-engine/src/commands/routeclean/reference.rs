@@ -366,20 +366,23 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
     let mut order: Vec<usize> = (0..g.edges.len()).filter(|e| may(*e)).collect();
     order.sort_by_key(|&e| g.edges[e].0);
     let mut gone = vec![false; g.edges.len()];
-    // Oldest first: a track goes when everything it leads to stays joined without it.
-    for e in order {
-        let need = leads(&gone, e);
-        if need.len() < 2 && joins[e].len() > 1 {
-            continue;
+    let joined = |gone: &[bool], e: usize, need: &[usize]| -> bool {
+        if need.len() < 2 {
+            return true;
         }
         let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
-        for (_, j) in joins.iter().enumerate().filter(|(k, _)| *k != e && !gone[*k]) {
+        for (k, j) in joins.iter().enumerate().filter(|(k, _)| *k != e && !gone[*k]) {
             for &n in &j[1..] {
                 let (ru, rv) = (find(&mut parent, j[0]), find(&mut parent, n));
                 parent[ru] = rv;
             }
         }
-        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied(), &jog) {
+        need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0]))
+    };
+    // Oldest first: a track goes when everything it leads to stays joined without it.
+    for e in order {
+        let need = leads(&gone, e);
+        if (need.len() > 1 || joins[e].len() == 1) && joined(&gone, e, &need) && touching().holds(joins, &gone, e, need.first().copied(), &jog) {
             gone[e] = true;
         }
     }
@@ -400,7 +403,7 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
             if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && !jog(e) && joins[e].contains(&n))
                 && stub(e)
                 && let need = leads(&gone, e)
-                && need.len() < 2
+                && joined(&gone, e, &need)
                 && touching().holds(joins, &gone, e, need.first().copied(), &jog)
             {
                 gone[e] = true;
