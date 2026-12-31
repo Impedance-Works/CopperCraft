@@ -2,6 +2,7 @@
 //! becomes a footprint, and the two are checked against each other.
 
 use crate::generate::{Side, footprint_for, ic_symbol};
+use crate::pintable::is_ground;
 use crate::{Part, pin_type_name};
 use coppercraft_model::pcb::{Footprint, Kind};
 use coppercraft_model::sch::{PinType, Symbol};
@@ -64,13 +65,6 @@ impl Kind2 {
             Kind2::Passive | Kind2::Nc => PinType::Passive,
         }
     }
-}
-
-fn is_ground(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    ["GND", "VSS", "AGND", "DGND", "PGND", "EP", "PAD", "THERMAL"].iter().any(|g| n == *g || n.starts_with(g) && n[g.len()..].chars().all(|c| !c.is_alphabetic()))
-        || n.starts_with("GND")
-        || n.starts_with("VSS")
 }
 
 fn is_supply(name: &str) -> bool {
@@ -309,6 +303,15 @@ mod tests {
         assert_eq!(p[0].kind, Kind2::PowerIn);
         assert_eq!(g, vec!["1", "3"]);
         assert!(parse_pin_table("1, A, wobble").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn negative_supplies_and_ground_names_are_guessed_as_power() {
+        for name in ["VEE", "V-", "0V", "AGND", "THERMAL", "GND", "VSS", "EP", "PAD", "GROUND"] {
+            assert_eq!(guess_kind(name), Kind2::PowerIn, "{name}");
+        }
+        let (p, _) = parse_pin_table("1, VEE\n2, V-\n3, 0V").unwrap();
+        assert!(p.iter().all(|r| r.kind == Kind2::PowerIn));
     }
 
     #[test]
