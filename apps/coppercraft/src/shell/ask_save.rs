@@ -709,6 +709,7 @@ mod tests {
         let seen = confirm_frame(&ctx, &mut shell, vec![]);
         assert!(seen.iter().any(|t| t.0.contains("A.kicad_pcb")), "{seen:?}");
         assert!(seen.iter().any(|t| t.0 == "Save Anyway"), "{seen:?}");
+        assert!(!seen.iter().any(|t| t.0.contains("even_if_open")), "a parameter name is shown to the person: {seen:?}");
         assert_eq!(files(&root), before, "nothing was written while asking");
         confirm_click(&ctx, &mut shell, "Cancel");
         assert_eq!(heard.get(), Some(false), "Cancel does not save");

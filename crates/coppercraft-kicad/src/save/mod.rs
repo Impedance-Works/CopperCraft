@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 
 pub use extra::{Entry, Extra, Taken, native_rules, settings_of};
 pub use keep::{kept_fingerprints, manifest, pack, pack_if_changed, unpack};
-pub use over::{Options, Over, save_over, save_over_with_options, save_over_with_sidecar, save_over_with_sidecar_kept};
+pub use over::{Options, Over, save_over, save_over_with_options, save_over_with_sidecar};
 pub use told::{Group, Unwritten, grouped};
 pub use written::Written;
 

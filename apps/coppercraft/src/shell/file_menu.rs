@@ -145,7 +145,8 @@ impl Shell {
                 if error.contains("even_if_open: true") {
                     shell.confirm(Confirm {
                         title: "KiCad Files Are Open",
-                        text: error,
+                        // The way round for a command is the button here.
+                        text: error.replace(", or give even_if_open: true to write it anyway", "").replace(", or give even_if_open: true to write them anyway", ""),
                         yes: "Save Anyway",
                         run: ("project.save_kicad", json!({"even_if_open": true})),
                         reload: None,
