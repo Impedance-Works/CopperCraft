@@ -354,7 +354,7 @@ struct Trip {
 
 impl Trip {
     fn new(seed: u64, update: bool) -> Trip {
-        let (mut s, dir) = drawn(&format!("wide-{seed}"));
+        let (mut s, dir) = drawn(&format!("wide-{update}-{seed}"));
         run(&mut s, "project.variant.add", json!({"name": "Lite"}));
         imported(&mut s, &dir);
         Trip { s: opened(&dir), dir, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)), n: 0, update, log: vec![] }

@@ -338,9 +338,31 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
         }
         super::silk::callout::set(c, &[]);
     }
+    keep_pad_ids(&c.footprint, &mut fp);
     carry_pad_nets(&c.footprint, &mut fp);
     coppercraft_parts::label::name_texts(&mut fp, &c.designator, &c.placement.xf());
     c.footprint = fp;
+}
+
+/// A pad of the same footprint that is still where it was, as it was, is the same pad and keeps
+/// its id, whatever it is called now: its pad classes follow that.
+fn keep_pad_ids(old: &pcb::Footprint, fp: &mut pcb::Footprint) {
+    if !fp.name.eq_ignore_ascii_case(&old.name) {
+        return;
+    }
+    let pads = |f: &pcb::Footprint| -> Vec<(coppercraft_model::Id, pcb::Pad)> {
+        f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((i.id, p.clone())) } else { None }).collect()
+    };
+    let (was, now) = (pads(old), pads(fp));
+    for item in &mut fp.items {
+        let pcb::Kind::Pad(p) = &item.kind else { continue };
+        let mut same = was.iter().filter(|(_, o)| o.same_geometry(p));
+        if let (Some((id, _)), None) = (same.next(), same.next())
+            && now.iter().filter(|(_, n)| n.same_geometry(p)).count() == 1
+        {
+            item.id = *id;
+        }
+    }
 }
 
 /// Give each pad of `fp` the net of its old pad in `old`: exact names first, then pads that are

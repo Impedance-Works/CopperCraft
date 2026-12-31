@@ -325,7 +325,8 @@ mod tests {
             s.run(id, params).unwrap();
         }
         // As an import has it.
-        let dir = std::env::temp_dir().join(format!("coppercraft-altium-net-{}", std::process::id()));
+        let (pid, thread) = (std::process::id(), std::thread::current().id());
+        let dir = std::env::temp_dir().join(format!("coppercraft-altium-net-{pid}-{thread:?}"));
         let files = coppercraft_altium_import::writeback::export_new(&s.project, &dir).unwrap().files;
         let p = coppercraft_altium_import::import(&dir.join(files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap())).unwrap().project;
         _ = std::fs::remove_dir_all(dir);
