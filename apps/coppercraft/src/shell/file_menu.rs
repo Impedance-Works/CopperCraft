@@ -154,6 +154,7 @@ impl Shell {
                             }
                             then(shell, saved);
                         })),
+                        other: None,
                     });
                 } else {
                     shell.not_saved();

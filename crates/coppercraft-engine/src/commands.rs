@@ -406,6 +406,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
             link.used(store);
         }
+        crate::altium_kept::opened(s);
         if let Some(found) = &recovery {
             crate::autosave::wait_for(s, &a.path, found);
         }
@@ -427,7 +428,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`. `warnings` also names a part id the project's own library has come to share with a linked library (the project's copy wins) since that was last said.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. A project imported from Altium gets a compressed copy of each Altium file in altium-originals beside the .ccprj, which export.altium uses when the originals are gone: whoever gets the project gets those files too. `warnings` names a file it could not copy. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`. `warnings` also names a part id the project's own library has come to share with a linked library (the project's copy wins) since that was last said.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -448,6 +449,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         });
         let mut lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
         let fate = coppercraft_model::file::destination(&s.project, &path).ok().and_then(|to| save_as::over(s, &to));
+        let first_copies = coppercraft_model::file::destination(&s.project, &path).is_ok_and(|to| crate::altium_kept::first_copies(&to));
         let (path, kept, moved) = save_as::save_to(s, &path, lib.as_mut()).inspect_err(|_| s.project.name = name)?;
         s.path = Some(path.clone());
         if let Some(moved) = moved {
@@ -469,6 +471,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).chain(s.tell_clashes(true)).collect();
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
+        save_as::tell_copies(&mut out, first_copies, &path);
         kicad_keep::after_save(s, old.as_deref(), &mut out);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
@@ -1082,7 +1085,7 @@ fn net_of(b: &mut pcb::Board, name: Option<String>) -> Option<pcb::NetId> {
     }))
 }
 
-cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name. Internal planes take no tracks. pcb.place.drawing_line draws a plain line on any layer.", edits: true,
+cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a copper signal `layer`: a number (0 = top) or its name, with a `width` above zero. Internal planes take no tracks. pcb.place.drawing_line draws a plain line on any layer.", edits: true,
     example: json!({"board": 0, "layer": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]], "width": "10mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1090,6 +1093,9 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         let a: A = params("pcb.place.line", v)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a track needs two points".into()));
+        }
+        if a.width.0 <= 0 {
+            return Err(Error::Refused("a track needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
         }
         let ids: Vec<Id> = (1..a.points.len()).map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
@@ -1105,12 +1111,18 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
+cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. `diameter` and `hole` must be above zero and the hole smaller than the diameter. Without a net it takes the net of the copper it lands on (a track, pad, via or pour, on any layer), and the pours around it are repoured (in the app they wait for a repour, and `stale_pours` names them). Where it touches two or more nets it refuses until `net` names one; `\"net\": \"\"` places it on no net.", edits: true,
     example: json!({"board": 0, "at": ["1500mil", "1000mil"], "diameter": "24mil", "hole": "12mil", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
+        if a.diameter.0 <= 0 || a.hole.0 <= 0 {
+            return Err(Error::Refused("a via needs a diameter and a hole above zero, e.g. \"diameter\": \"0.6mm\" and \"hole\": \"0.3mm\"".into()));
+        }
+        if a.hole.0 >= a.diameter.0 {
+            return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the diameter ({:.3} mm): make `diameter` bigger or `hole` smaller", a.hole.0 as f64 / 1e6, a.diameter.0 as f64 / 1e6)));
+        }
         let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);

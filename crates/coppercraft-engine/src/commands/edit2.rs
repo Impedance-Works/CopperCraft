@@ -973,6 +973,7 @@ mod tests {
 fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<Sel>> {
     let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     match names {
+        Some(n) if n.is_empty() => Err(Error::Refused("no parts named: give `designators`, or select them first".into())),
         Some(n) => n.iter().map(|d| b.components.iter().find(|c| &c.designator == d).map(|c| Sel::Board { board, id: c.id.0 }).ok_or_else(|| Error::Refused(format!("no component {d} on board {board} (inspect.list shows the designators)")))).collect(),
         None => {
             let v: Vec<Sel> = s.selection.iter().copied().filter(|x| matches!(x, Sel::Board { board: bd, id } if *bd == board && b.components.iter().any(|c| c.id.0 == *id))).collect();
@@ -1037,6 +1038,9 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, gap: Option<Len> }
         let a: A = params("pcb.arrange.by_sheet", v)?;
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"2mm\", or leave it out".into()));
+        }
         let gap = a.gap.map_or(2_000_000, |g| g.0);
         if s.project.boards.get(a.board).is_none() {
             return Err(Error::Refused(format!("no board {}", a.board)));
@@ -1131,6 +1135,14 @@ cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rect
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, x: Option<crate::commands::Len>, y: Option<crate::commands::Len>, width: Option<crate::commands::Len>, height: Option<crate::commands::Len>, gap: Option<crate::commands::Len> }
         let a: A = params("pcb.arrange.within_rectangle", v)?;
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"2mm\", or leave it out".into()));
+        }
+        for (name, size) in [("width", a.width), ("height", a.height)] {
+            if size.is_some_and(|l| l.0 <= 0) {
+                return Err(Error::Refused(format!("{name} must be more than 0 when given (for example \"30mm\")")));
+            }
+        }
         let sels = parts(s, a.board, &a.designators)?;
         let gap = a.gap.map_or(2_000_000, |g| g.0);
         let mut boxes: Vec<(Sel, Rect)> = vec![];
