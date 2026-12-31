@@ -34,6 +34,8 @@ pub(crate) struct Ob {
     pub movable: Option<Mov>,
     /// Set for a keepout or a board cutout region, whose `info` is None.
     pub zone: Option<Keep>,
+    /// The kinds of object a keepout takes; none for all.
+    pub only: Option<Vec<pcb::KeptOut>>,
 }
 
 impl Ob {
@@ -116,14 +118,14 @@ impl Index {
                 pcb::Kind::Via(_) => Some(Mov::Via),
                 _ => None,
             });
-            obs.push(Ob { layer: Some(o.layer), shape: o.shape.clone(), info: Some(o.info), net: o.net, key: Some(o.key.clone()), src, movable, zone: None });
+            obs.push(Ob { layer: Some(o.layer), shape: o.shape.clone(), info: Some(o.info), net: o.net, key: Some(o.key.clone()), src, movable, zone: None, only: None });
         }
         for &(a, b) in &world.edges {
-            obs.push(Ob { layer: None, shape: Shape::capsule(a, b, 0), info: None, net: None, key: None, src: None, movable: None, zone: None });
+            obs.push(Ob { layer: None, shape: Shape::capsule(a, b, 0), info: None, net: None, key: None, src: None, movable: None, zone: None, only: None });
         }
         for k in &world.keepouts {
             for &l in &k.layers {
-                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: k.net, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.keep) });
+                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: k.net, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.keep), only: k.only.clone() });
             }
         }
         let n = world.layers.len();
@@ -218,8 +220,14 @@ impl<'a> Field<'a> {
     }
 
     fn see(&self, o: &Ob) -> bool {
-        // A line on the KeepOut layer lets its own net in.
-        if matches!(o.zone, Some(Keep::Line(_))) && o.net.is_some() && o.net == self.net {
+        // A keepout for some kinds of object only lets the others through.
+        if let Some(only) = &o.only
+            && !only.contains(&coppercraft_drc::kept_out(self.info))
+        {
+            return false;
+        }
+        // A keepout on our net lets our copper in.
+        if o.zone.is_some() && o.net.is_some() && o.net == self.net {
             return false;
         }
         // Same-net copper is ours to touch (net-less copper too when we have no net), the edge never is.

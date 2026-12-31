@@ -207,15 +207,18 @@ impl Fit {
             }
         }
         for k in &self.w.keepouts {
-            if !k.layers.iter().any(|l| layers.contains(l)) {
+            if !k.layers.iter().any(|l| layers.contains(l)) || !k.keeps_out(info) {
+                continue;
+            }
+            if net.is_some() && k.net == net {
                 continue;
             }
             let need = match k.keep {
                 Keep::Out => 0.0,
                 Keep::Cutout => self.w.edge_clearance(info) as f64,
-                // One on this net, or with no gap to it, lets it in.
+                // With no gap to it, it lets copper cross.
                 Keep::Line(i) => match self.w.clearance(info, &self.w.infos[i]) {
-                    gap if gap <= 0 || net.is_some() && k.net == net => continue,
+                    gap if gap <= 0 => continue,
                     gap => gap as f64 - 1.0,
                 },
             };

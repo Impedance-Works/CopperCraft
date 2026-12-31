@@ -14,6 +14,7 @@ mod hispeed;
 mod holds;
 mod holes;
 mod keepout;
+pub use keepout::kept_out;
 mod length;
 mod live;
 mod material;

@@ -354,6 +354,60 @@ fn keepouts_are_obstacles() {
     assert_clean(&b);
 }
 
+/// A hole in a keepout region is open, as it is for the rule check and the pours.
+#[test]
+fn keepout_region_holes_let_tracks_through() {
+    let mut b = board();
+    let id = Id(next_id(&b));
+    let polygon = coppercraft_geom::Polygon { outline: square(p(15.0, 10.0), 4.0), holes: vec![square(p(15.0, 10.0), 2.0)] };
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon, kind: coppercraft_model::pcb::RegionKind::KeepOut } }.into());
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(14.0, 10.0)), None, Options { mode: Mode::Stop, ..Default::default() }).expect("start");
+    let prop = r.move_to(p(16.0, 10.0));
+    assert!(prop.reached && prop.tracks.len() == 1, "{prop:?}");
+}
+
+/// A keepout region on a net lets that net's own tracks through.
+#[test]
+fn a_keepout_region_on_a_net_lets_that_net_through() {
+    let mut b = board();
+    b.items.push(Item { id: Id(next_id(&b)), origin: None, net: Some(NetId(0)), kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(square(p(15.0, 10.0), 1.5)), kind: coppercraft_model::pcb::RegionKind::KeepOut } }.into());
+    let mut r = route(&b, Mode::Stop);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.tracks.len() == 1, "{prop:?}");
+    let mut other = board();
+    other.items.push(Item { id: Id(next_id(&other)), origin: None, net: Some(NetId(1)), kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(square(p(15.0, 10.0), 1.5)), kind: coppercraft_model::pcb::RegionKind::KeepOut } }.into());
+    let prop = route(&other, Mode::Stop).move_to(p(25.0, 10.0));
+    assert!(!prop.reached, "{prop:?}");
+}
+
+/// A keepout for some kinds of object only keeps those kinds out.
+#[test]
+fn keepout_restrictions_keep_tracks_and_vias_out() {
+    use coppercraft_model::pcb::{KeepOutKinds, KeptOut};
+    let region = |layer, at| Kind::Region { layer, polygon: coppercraft_geom::Polygon::new(square(at, 1.5)), kind: coppercraft_model::pcb::RegionKind::KeepOut };
+    let mut b = board();
+    let id = Id(next_id(&b));
+    b.items.push(Item { id, origin: None, net: None, kind: region(Layer::Copper(0), p(15.0, 10.0)) }.into());
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Track] }];
+    let prop = route(&b, Mode::Stop).move_to(p(25.0, 10.0));
+    assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
+    b.keepout_kinds[0].kinds = vec![KeptOut::Via];
+    let mut r = route(&b, Mode::Stop);
+    let prop = r.move_to(p(25.0, 10.0));
+    assert!(prop.reached && prop.tracks.len() == 1, "{prop:?}");
+    let mut b = board();
+    let id = Id(next_id(&b));
+    b.items.push(Item { id, origin: None, net: None, kind: region(Layer::Copper(1), p(12.0, 10.0)) }.into());
+    b.keepout_kinds = vec![KeepOutKinds { id, kinds: vec![KeptOut::Via] }];
+    let mut r = route(&b, Mode::Stop);
+    r.move_to(p(12.0, 10.0));
+    assert!(r.switch_layer().unwrap_err().contains("no room for a via"), "a via is kept out");
+    b.keepout_kinds[0].kinds = vec![KeptOut::Track];
+    let mut r = route(&b, Mode::Stop);
+    r.move_to(p(12.0, 10.0));
+    assert!(r.switch_layer().is_ok(), "a track restriction leaves vias alone");
+}
+
 /// Everything drawn on the KeepOut layer keeps tracks as far off as the rule check asks.
 #[test]
 fn shapes_on_the_keepout_layer_are_obstacles() {
