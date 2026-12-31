@@ -8,7 +8,7 @@
 //! Written back: tracks, arcs, vias, pads, fills and texts (position, size, layer, net, text
 //! string), component designators, comments, descriptions and locks, component moves, rotations
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
-//! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
+//! pours (net, name, order, island removal, smallest island, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, deleted components with all they
 //! own and components with another footprint (see `parts`), and new objects with fresh unique ids:
 //! tracks, arcs, vias, pads, fills, texts, pours, nets, and components with their footprint
