@@ -300,7 +300,7 @@ impl Shell {
         self.ssnap.keep = self.opts.ctrl || self.dev.ctrl;
     }
 
-    fn in_area(&self, sel: Sel, q: Point, tol: Coord) -> bool {
+    pub(in crate::shell) fn in_area(&self, sel: Sel, q: Point, tol: Coord) -> bool {
         matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::super::boxsel::area_inside(b, id, q, tol)))
     }
 

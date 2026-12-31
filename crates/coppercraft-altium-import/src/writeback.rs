@@ -72,6 +72,11 @@ use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
 
+/// Whether schematic part `c` has no comment of its own to write, but a value to show as one.
+fn needs_comment(c: &coppercraft_model::sch::Component) -> bool {
+    coppercraft_model::param(&c.params, "Comment").is_none_or(str::is_empty) && coppercraft_model::param(&c.params, "Value").is_some_and(|v| !v.is_empty())
+}
+
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
@@ -127,18 +132,27 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
 /// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
-    export_with(project, &[], source, dir)
+    export_with(project, &[], source, dir, &BTreeSet::new())
 }
 
-/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit.
-pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path) -> Result<Report, Error> {
+/// [`export`] with the library's `parts`, for the symbols of the alternates that variants fit, and
+/// the folders it writes nothing in (`kept`, links followed).
+pub fn export_with(project: &Project, parts: &[coppercraft_parts::Part], source: &Path, dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<Report, Error> {
     let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
         return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
     }
     let (files, report) = render_with(project, parts, source)?;
+    keep_out(&files, dir, kept)?;
     put_files(&files, dir)?;
     Ok(report)
+}
+
+/// Refuse when one of `files` below `dir` goes into a folder of `kept`, also through a link.
+fn keep_out(files: &[(String, Vec<u8>)], dir: &Path, kept: &BTreeSet<PathBuf>) -> Result<(), Error> {
+    let folders = files.iter().filter_map(|(rel, _)| dir.join(rel).parent().map(Path::to_path_buf));
+    let found = folders.into_iter().find(|f| f.canonicalize().is_ok_and(|f| kept.contains(&f)));
+    found.map_or(Ok(()), |f| Err(Error::Kept(f)))
 }
 
 /// Write `files` below `dir`: each beside its place first, and once all are written each is renamed
