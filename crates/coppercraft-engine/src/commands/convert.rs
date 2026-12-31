@@ -164,10 +164,6 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
         let a: A = params("pcb.tools.convert.explode_component_to_free_primitives", v)?;
         let ids = picked(s, a.board, &a.items);
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-<<<<<<< HEAD
-        let mut comps: Vec<usize> = match &a.designators {
-            Some(ds) => ds.iter().map(|d| b.components.iter().position(|c| &c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))).collect::<Result<_>>()?,
-=======
         let comps: Vec<usize> = match &a.designators {
             Some(ds) => {
                 let mut comps = vec![];
@@ -179,11 +175,8 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
                 }
                 comps
             }
->>>>>>> public/staging
             None => (0..b.components.len()).filter(|&k| ids.contains(&b.components[k].id.0)).collect(),
         };
-        comps.sort_unstable();
-        comps.dedup();
         if comps.is_empty() {
             return Err(Error::Refused("select one or more components first (or name them in `designators`)".into()));
         }
