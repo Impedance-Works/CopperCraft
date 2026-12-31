@@ -17,6 +17,7 @@ mod altium_public_library;
 mod altium_sheet_unit;
 mod altium_usb_hub;
 mod altium_writeback_warnings;
+mod bad_input_board_edit;
 mod bare_copper;
 mod blind_drill;
 mod board_lines;
