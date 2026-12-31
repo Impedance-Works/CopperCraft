@@ -27,7 +27,7 @@
  confirmed JLCPCB number get the `LCSC` parameter when placed, and `design.check` lists the rest (check `lcsc`,
  non-blocking, on a board with JLCPCB rules; check `value`, also non-blocking, lists parts with no Value). Look numbers up at jlcpcb.com/parts by MPN. The JLCPCB job's CPL
  has `"jlcpcb": true`: Mid X/Y are the middle of each part's pads, rotations carry per-package offsets for
- SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `coppercraft-outjob/src/jlc.rs`, sourced from the
+ SOT-23, SOIC/TSSOP, QFN, QFP, USB-C, JST and the like (rules in `crates/coppercraft-outjob/src/jlc.rs`, sourced from the
  JLCKicadTools community table because JLCPCB publishes none) and bottom parts are written `offset - rotation + 180`. The generic PnP prints each part's rotation as stored.
  Check orientations in JLCPCB's placement preview before paying. The `.ccoutjob` is plain JSON: edit
  its columns and file names to suit another assembler. The JLCPCB and PCBWay Gerbers carry the outline and V-score
