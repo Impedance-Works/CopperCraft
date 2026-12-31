@@ -56,7 +56,7 @@ fn turned() -> Project {
         c.placement = Placement { at, rotation: 90.0 * (k % 4) as f64, mirror: k % 8 >= 4 };
         if k >= 8 {
             // Text set by hand in the symbol's own frame, by its corners.
-            let text = |name: &str, x: f64, y: f64, angle: f64, justify| coppercraft_model::params::ParamText { name: name.into(), at: pt(mm(x), mm(y)), angle, justify, size: 0, show_name: false };
+            let text = |name: &str, x: f64, y: f64, angle: f64, justify| coppercraft_model::params::ParamText { name: name.into(), at: pt(mm(x), mm(y)), angle, justify, size: 0, show_name: false, font: None };
             c.shown = Some(vec![text("Designator", -2.0, 3.0, 0.0, sch::Justify::BottomLeft), text("Comment", 4.0, -3.0, 90.0, sch::Justify::TopRight)]);
         }
         items.push(item(k + 1, Kind::Component(c)));
@@ -181,7 +181,7 @@ fn the_value_shows_what_our_sheet_shows() {
         let mut c = resistor("R1", "1k", pt(mm(50.0), mm(50.0)), "");
         c.params = params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into() }).collect();
         if show_name {
-            c.shown = Some(vec![ParamText { name: "Comment".into(), at: pt(0, mm(-3.0)), angle: 0.0, justify: sch::Justify::BottomLeft, size: 0, show_name }]);
+            c.shown = Some(vec![ParamText { name: "Comment".into(), at: pt(0, mm(-3.0)), angle: 0.0, justify: sch::Justify::BottomLeft, size: 0, show_name, font: None }]);
         }
         let p = one_sheet(vec![item(1, Kind::Component(c.clone()))]);
         let ours = component_labels_in(&p.sheets[0], &c).1.unwrap().text;

@@ -18,21 +18,24 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
     for i in &sheet.items {
         match &i.kind {
             Kind::Component(c) => {
+                let system = &sheet.system_font.face;
                 let (d, v) = room.labels(c);
                 if !d.text.is_empty() {
-                    out.push(SheetText { what: part_designator(c), rect: label_rect(&d), item: i.id, label: 1 });
+                    out.push(SheetText { what: part_designator(c), rect: label_rect_font(&crate::part_text::drawn_font(c, crate::part_text::DESIGNATOR_TEXT, system), &d), item: i.id, label: 1 });
                 }
                 // The parameters an imported part shows are texts of its symbol.
                 let placed = c.shown.is_some();
                 for t in c.symbol.shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t) } else { None }).filter(|t| placed && !t.text.contains(".Designator") && !t.text.is_empty()) {
                     let (angle, anchor) = upright(t.angle + c.placement.rotation, justify_anchor(t.justify));
-                    out.push(SheetText { what: format!("{} text {}", part_designator(c), t.text), rect: label_rect(&LabelPlace { text: t.text.clone(), at: c.placement.apply(t.at), anchor, size: text_height(t.size), angle, flipped: false }), item: i.id, label: 0 });
+                    let at = c.placement.apply(t.at);
+                    let l = LabelPlace { text: t.text.clone(), at, anchor, size: text_height(t.size), angle, flipped: false };
+                    out.push(SheetText { what: format!("{} text {}", part_designator(c), t.text), rect: label_rect_font(&t.font, &l), item: i.id, label: 0 });
                 }
                 if let Some(v) = v {
-                    out.push(SheetText { what: format!("{} value {}", part_designator(c), v.text), rect: label_rect(&v), item: i.id, label: 2 });
+                    out.push(SheetText { what: format!("{} value {}", part_designator(c), v.text), rect: label_rect_font(&crate::part_text::drawn_font(c, crate::part_text::COMMENT_TEXT, system), &v), item: i.id, label: 2 });
                 }
-                for (_, l) in crate::params::component_params(c) {
-                    out.push(SheetText { what: format!("{} parameter {}", part_designator(c), l.text), rect: label_rect(&l), item: i.id, label: 0 });
+                for (name, l) in crate::params::component_params(c) {
+                    out.push(SheetText { what: format!("{} parameter {}", part_designator(c), l.text), rect: label_rect_font(&crate::params::shown_font(c, &name, system), &l), item: i.id, label: 0 });
                 }
             }
             Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: l.rect(), item: i.id, label: 0 }),
@@ -40,7 +43,7 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
                 let (at, anchor) = crate::sch_look::power_label(p);
                 out.push(SheetText { what: format!("power port {}", p.net), rect: power_rect(p, at, anchor), item: i.id, label: 3 });
             }
-            Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: label_rect(&t.place()), item: i.id, label: 0 }),
+            Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: label_rect_font(&t.font, &t.place()), item: i.id, label: 0 }),
             _ => {}
         }
     }
@@ -123,7 +126,10 @@ pub fn no_erc_box(at: Point) -> coppercraft_geom::Rect {
 fn pin_names(sheet: &Sheet, c: &Component) -> Vec<(String, coppercraft_geom::Rect)> {
     let pins = c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part));
     let labels = pins.filter_map(|p| Some((p, pin_label(&c.symbol, p, &c.placement)?)));
-    labels.map(|(p, l)| (l.text.clone(), label_rect(&LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size: p.name_height(&sheet.system_font), angle: l.angle, flipped: false }))).collect()
+    labels.map(|(p, l)| {
+        let place = LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size: p.name_height(&sheet.system_font), angle: l.angle, flipped: false };
+        (place.text.clone(), label_rect_font(p.name_face(&sheet.system_font), &place))
+    }).collect()
 }
 
 /// The box a power port's symbol (stem and ground bars, arrow and so on) covers.

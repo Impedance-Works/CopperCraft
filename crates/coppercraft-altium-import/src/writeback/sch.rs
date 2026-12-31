@@ -373,8 +373,16 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     if differs(coppercraft_model::sch::DESIGNATOR_OFFSET) || differs(coppercraft_model::sch::COMMENT_OFFSET) {
         out.push("where its designator or comment text was moved to");
     }
-    if differs(coppercraft_model::part_text::DESIGNATOR_TEXT) || differs(coppercraft_model::part_text::COMMENT_TEXT) {
-        out.push("the place, rotation, font or size set on its designator or comment text");
+    let text = |c: &Component, key: &str| {
+        let t = coppercraft_model::part_text::get(c, key);
+        coppercraft_model::part_text::PartText { font: Default::default(), ..t }
+    };
+    let changed = |key: &str| match a {
+        Some(a) => text(a, key) != text(b, key),
+        None => text(b, key) != Default::default(),
+    };
+    if changed(coppercraft_model::part_text::DESIGNATOR_TEXT) || changed(coppercraft_model::part_text::COMMENT_TEXT) {
+        out.push("the place, rotation or size set on its designator or comment text");
     }
     if differs("_Footprint") || differs("_FootprintName") {
         out.push("the footprint chosen for it");
@@ -393,8 +401,24 @@ fn without_unread(a: &Component, b: &Component) -> Component {
     if b.symbol.modes.is_none() {
         a.symbol.modes = None;
     }
-    for (p, q) in a.symbol.pins.iter_mut().zip(&b.symbol.pins).filter(|(_, q)| q.hidden_net.is_none()) {
-        p.hidden_net.clone_from(&q.hidden_net);
+    for (p, q) in a.symbol.pins.iter_mut().zip(&b.symbol.pins) {
+        if q.hidden_net.is_none() {
+            p.hidden_net = None;
+        }
+        if q.name_font.is_none() {
+            p.name_font = None;
+        }
+        if q.number_font.is_none() {
+            p.number_font = None;
+        }
+    }
+    if let Some(shown) = &mut a.shown {
+        for t in shown {
+            let kept = b.shown.as_ref().is_some_and(|bs| bs.iter().any(|q| q.name.eq_ignore_ascii_case(&t.name) && q.font.is_some()));
+            if !kept {
+                t.font = None;
+            }
+        }
     }
     a
 }
@@ -416,7 +440,95 @@ fn same_part(a: &Component, b: &Component) -> bool {
         same.footprints.clone_from(&b.footprints);
     }
     same.params.clone_from(&b.params);
+    for (p, q) in same.symbol.pins.iter_mut().zip(&b.symbol.pins) {
+        p.number_font.clone_from(&q.number_font);
+        p.name_font.clone_from(&q.name_font);
+    }
+    if let (Some(ss), Some(bs)) = (&mut same.shown, &b.shown) {
+        for (p, q) in ss.iter_mut().zip(bs) {
+            p.font.clone_from(&q.font);
+        }
+    }
     &same == b
+}
+
+/// Write the fonts of a part's shown texts and pins that differ from `a`'s.
+fn part_fonts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &mut Vec<&'static str>) {
+    use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+    for (key, designator) in [(DESIGNATOR_TEXT, true), (COMMENT_TEXT, false)] {
+        let was = part_text::get(a, key).font;
+        let now = part_text::get(b, key).font;
+        if was == now {
+            continue;
+        }
+        let name = if designator { "Designator" } else if coppercraft_model::param(&b.params, "Comment").is_some() { "Comment" } else { "Value" };
+        let child = doc.children(i).find(|&k| {
+            let r = &doc.objects()[k];
+            if designator { r.kind() == Some(T::Designator) } else { r.kind() == Some(T::Parameter) && r.get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(name)) }
+        });
+        match (child, now.is_default()) {
+            (Some(k), false) => left.extend(fonts::set_key(doc, k, "FONTID", &now, None).err()),
+            (Some(k), true) => doc.objects_mut()[k].remove("FONTID"),
+            (None, _) => left.push("fonts of part texts the part does not store"),
+        }
+    }
+    if a.shown != b.shown {
+        for t in b.shown.iter().flatten() {
+            let old = a.shown.as_ref().and_then(|l| l.iter().find(|p| p.name.eq_ignore_ascii_case(&t.name))).map(|p| p.font.clone()).unwrap_or(None);
+            if old == t.font {
+                continue;
+            }
+            let child = doc.children(i).find(|&k| {
+                let r = &doc.objects()[k];
+                if t.name.eq_ignore_ascii_case("Designator") {
+                    r.kind() == Some(T::Designator)
+                } else {
+                    r.kind() == Some(T::Parameter) && r.get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&t.name))
+                }
+            });
+            match (child, &t.font) {
+                (Some(k), Some(f)) => left.extend(fonts::set_key(doc, k, "FONTID", f, None).err()),
+                (Some(k), None) => doc.objects_mut()[k].remove("FONTID"),
+                (None, _) => left.push("fonts of parameters the part does not store"),
+            }
+        }
+    }
+    if a.symbol.pins.len() == b.symbol.pins.len() && a.symbol.pins.iter().zip(&b.symbol.pins).any(|(p, q)| p.number_font != q.number_font || p.name_font != q.name_font) {
+        let r = &doc.objects()[i];
+        let (part, mode) = (b.part.max(1) as i64, r.get_i64("DISPLAYMODE").unwrap_or(0));
+        let pins: Vec<usize> = doc.children(i).filter(|&k| {
+            let r = &doc.objects()[k];
+            let ours = r.get_i64("OWNERPARTID").unwrap_or(0);
+            r.kind() == Some(T::Pin) && (ours <= 0 || ours == part && r.get_i64("OWNERPARTDISPLAYMODE").unwrap_or(0) == mode)
+        }).collect();
+        if pins.len() != b.symbol.pins.len() {
+            left.push("fonts of pins with another part or display mode");
+        } else {
+            for (&rec, (p, q)) in pins.iter().zip(a.symbol.pins.iter().zip(&b.symbol.pins)) {
+                for (was, now, conglom, id, size) in [
+                    (&p.number_font, &q.number_font, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID", q.number_size),
+                    (&p.name_font, &q.name_font, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID", q.name_size),
+                ] {
+                    if was == now {
+                        continue;
+                    }
+                    if let Some(f) = now {
+                        let c = doc.objects()[rec].get_i64(conglom).unwrap_or(0);
+                        doc.objects_mut()[rec].set(conglom, (c | 16).to_string());
+                        left.extend(fonts::set_key(doc, rec, id, f, (size > 0).then_some(size)).err());
+                    } else if size > 0 {
+                        let c = doc.objects()[rec].get_i64(conglom).unwrap_or(0);
+                        doc.objects_mut()[rec].set(conglom, (c | 16).to_string());
+                        left.extend(fonts::set_key(doc, rec, id, &coppercraft_model::pcb::TextFont::Stroke, Some(size)).err());
+                    } else {
+                        let c = doc.objects()[rec].get_i64(conglom).unwrap_or(0);
+                        doc.objects_mut()[rec].set(conglom, (c & !16).to_string());
+                        doc.objects_mut()[rec].remove(id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Write designator and parameter values of part `i` that differ from `a`'s. What could not be
@@ -490,6 +602,7 @@ pub(super) fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Com
         left.extend(placed.err());
     }
     part_texts(doc, i, a, b, &mut left);
+    part_fonts(doc, i, a, b, &mut left);
     left.dedup();
     (left, there)
 }
@@ -889,6 +1002,7 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         }
         let mut left = part_data(&mut doc.objects_mut()[base], &tc, c, read);
         part_texts(doc, base, &tc, c, &mut left);
+        part_fonts(doc, base, &tc, c, &mut left);
         return left.first().map_or(Ok(()), |what| Err(*what));
     }
     if matches!(it, Kind::PowerPort(p) if p.label != Point::default()) {

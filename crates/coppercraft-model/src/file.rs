@@ -61,7 +61,7 @@ pub const BOARD_EXT: &str = "ccpcb";
 /// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
 /// all it holds: see [`format`].
 pub const PROJECT_FORMAT: &str = "ccprj 3";
-pub const SHEET_FORMAT: &str = "ccsch 3";
+pub const SHEET_FORMAT: &str = "ccsch 4";
 pub const BOARD_FORMAT: &str = "ccpcb 5";
 
 #[derive(Debug, thiserror::Error)]
@@ -318,14 +318,16 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: format::of_sheet(sheet).into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone(), display_unit: sheet.display_unit })?;
+    let format = format::of_sheet(sheet);
+    doc.header(&SheetHeader { format: format.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone(), display_unit: sheet.display_unit })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
     for item in items {
         doc.line("item", &item)?;
     }
-    Ok(format::for_fonts(doc.0, SHEET_FORMAT))
+    let newest = if format == SHEET_FORMAT { SHEET_FORMAT } else { "ccsch 3" };
+    Ok(format::for_fonts(doc.0, newest))
 }
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {

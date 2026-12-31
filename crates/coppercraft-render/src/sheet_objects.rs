@@ -22,11 +22,11 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         let number_h = pin.number_height(pins);
         let n = look::pin_number(a, b, pin.number.chars().count(), number_h);
         if !pin.hide_number {
-            v.text_in(&pins.face, &pin.number, n.at, number_h, n.angle, n.anchor, thin * 0.8, PIN);
+            v.text_in(pin.number_face(pins), &pin.number, n.at, number_h, n.angle, n.anchor, thin * 0.8, PIN);
         }
         if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
             let h = pin.name_height(pins);
-            v.name_in(&pins.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size: h, angle: l.angle, flipped: false }, thin * 0.8, PIN);
+            v.name_in(pin.name_face(pins), sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size: h, angle: l.angle, flipped: false }, thin * 0.8, PIN);
         }
     }
     let (d, val) = labels;
@@ -38,8 +38,9 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
         label(v, &face(coppercraft_model::part_text::COMMENT_TEXT), &val, thin, PARAMETER);
     }
     // Visible parameters, each its own text as in Altium.
-    for (_, l) in coppercraft_model::params::component_params(c) {
-        label(v, &pins.face, &l, thin, PARAMETER);
+    for (name, l) in coppercraft_model::params::component_params(c) {
+        let face = coppercraft_model::params::shown_font(c, &name, &pins.face);
+        label(v, &face, &l, thin, PARAMETER);
     }
 }
 

@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 const STEP: i64 = 254_000;
 
 fn pin(number: &str, x: i64) -> Pin {
-    Pin { number: number.into(), name: number.into(), at: pt(x, 0), length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None }
+    Pin { number: number.into(), name: number.into(), at: pt(x, 0), length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None }
 }
 
 fn param(name: &str, value: &str) -> Param {

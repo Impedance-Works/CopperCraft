@@ -2,6 +2,7 @@
 //! placed, sized and justified on its own, showing its value (and its name when asked). A
 //! comment of `=Value` shows the Value parameter; the same `=Name` indirection works in text.
 
+use crate::pcb::TextFont;
 use crate::sch::{Component, Justify, LabelPlace, justify_anchor, part_designator, upright};
 use crate::{Param, param};
 use coppercraft_geom::Point;
@@ -23,6 +24,9 @@ pub struct ParamText {
     /// Draw `Name: value` rather than the value alone (Altium's name visibility).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_name: bool,
+    /// The font of its text; `None` is the sheet's system font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<TextFont>,
 }
 
 /// Names a part answers without a parameter of that name.
@@ -114,6 +118,16 @@ fn at(name: &str, secs: i64, zone: &jiff::tz::TimeZone) -> Option<String> {
     }
 }
 
+/// The font a shown parameter text draws in: its own, else `system` (the sheet's system font).
+pub fn param_font(t: &ParamText, system: &TextFont) -> TextFont {
+    t.font.clone().unwrap_or_else(|| system.clone())
+}
+
+/// The font parameter `name` of `c` draws in when it is shown: its own, else `system`.
+pub fn shown_font(c: &Component, name: &str, system: &TextFont) -> TextFont {
+    c.shown.iter().flatten().find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| param_font(t, system)).unwrap_or_else(|| system.clone())
+}
+
 /// Where a visible parameter draws, or None when the part has no such parameter or it is empty.
 pub fn shown_label(c: &Component, t: &ParamText) -> Option<LabelPlace> {
     let value = value_of(c, &t.name)?;
@@ -190,7 +204,7 @@ mod tests {
     #[test]
     fn shown_parameters_draw_with_the_part() {
         let mut c = part(&[("Value", "10k"), ("Tolerance", "1%")]);
-        let t = |name: &str, show_name| ParamText { name: name.into(), at: pt(0, -1_000_000), size: 0, angle: 0.0, justify: Justify::BottomLeft, show_name };
+        let t = |name: &str, show_name| ParamText { name: name.into(), at: pt(0, -1_000_000), size: 0, angle: 0.0, justify: Justify::BottomLeft, show_name, font: None };
         c.shown = Some(vec![t("Designator", false), t("Tolerance", true), t("MPN", false)]);
         let p = component_params(&c);
         assert_eq!(p.len(), 1, "a parameter the part lacks draws nothing");

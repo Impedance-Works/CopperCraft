@@ -85,7 +85,7 @@ pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+        name_size: 0, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None,
     }
 }
 

@@ -1,6 +1,7 @@
 //! Placed components, their symbols and pins.
 
 use super::*;
+use crate::pcb::TextFont;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Component {
@@ -189,6 +190,11 @@ pub struct Pin {
     pub number_size: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub name_size: i64,
+    /// The fonts of this pin's number and name; `None` is the sheet's system font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_font: Option<TextFont>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_font: Option<TextFont>,
     /// Altium's "Connect To" net of a hidden pin (its HiddenNetName parameter). None is no such
     /// setting, and the pin's own name is used. Altium keeps the text on a shown pin too, where it
     /// does nothing, so it is kept for export whatever `hidden` says.
@@ -219,6 +225,14 @@ impl Pin {
     /// How high its number is drawn, as [`Self::name_height`].
     pub fn number_height(&self, font: &Font) -> i64 {
         if self.number_size > 0 { self.number_size } else { font.height() }
+    }
+    /// The font its name is drawn in: its own, else `font`'s (the sheet's system font).
+    pub fn name_face<'a>(&'a self, font: &'a Font) -> &'a TextFont {
+        self.name_font.as_ref().unwrap_or(&font.face)
+    }
+    /// The font its number is drawn in, as [`Self::name_face`].
+    pub fn number_face<'a>(&'a self, font: &'a Font) -> &'a TextFont {
+        self.number_font.as_ref().unwrap_or(&font.face)
     }
     /// The connection point, in the symbol frame.
     pub fn hot(&self) -> Point {

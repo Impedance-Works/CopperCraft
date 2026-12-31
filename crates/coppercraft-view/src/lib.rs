@@ -1050,14 +1050,14 @@ pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
 pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point, font: &sch::Font) {
     let h = pin.number_height(font);
     let n = look::pin_number(a, b, pin.number.chars().count(), h);
-    text_in(p, xf, &font.face, n.at, &pin.number, h, align(n.anchor), n.angle, rgb(PIN));
+    text_in(p, xf, pin.number_face(font), n.at, &pin.number, h, align(n.anchor), n.angle, rgb(PIN));
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
 fn pin_name(p: &egui::Painter, xf: &Xf, label: Option<sch::PinLabel>, pin: &sch::Pin, font: &sch::Font) {
     let Some(l) = label else { return };
     let size = pin.name_height(font);
-    name_in(p, xf, &font.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size, angle: l.angle, flipped: false }, rgb(PIN));
+    name_in(p, xf, pin.name_face(font), sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size, angle: l.angle, flipped: false }, rgb(PIN));
 }
 
 /// A symbol drawn faintly where it would be placed, for the part tool. `editing` it, pin names show

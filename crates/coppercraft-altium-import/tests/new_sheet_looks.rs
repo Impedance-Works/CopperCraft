@@ -125,7 +125,7 @@ fn graphics_of_a_sheet_keep_their_colours() {
 }
 
 fn component(symbol: Symbol, rotation: f64) -> Component {
-    let shown = |name: &str| ParamText { name: name.into(), at: pt(0, 20 * STEP), size: 10 * STEP, angle: 0.0, justify: Default::default(), show_name: false };
+    let shown = |name: &str| ParamText { name: name.into(), at: pt(0, 20 * STEP), size: 10 * STEP, angle: 0.0, justify: Default::default(), show_name: false, font: None };
     Component {
         designator: "R1".into(),
         part: 1,
@@ -225,6 +225,34 @@ fn a_standard_paper_size_is_named() {
     assert_eq!(head("zoned", zoned), ["T", "no SHEETSTYLE", "no WORKSPACEORIENTATION"]);
 }
 
+/// Shown part texts and pins keep their own fonts in a new sheet, and read back the same.
+#[test]
+fn part_text_and_pin_fonts_are_written_to_new_sheets() {
+    let sans = TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+    let mono = TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
+    let pin = Pin {
+        number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 5 * STEP, name_size: 6 * STEP, name_font: Some(sans.clone()), number_font: Some(mono.clone()), hidden_net: None, no_connect: false, own_name: None,
+    };
+    let mut c = component(Symbol { pins: vec![pin], ..Default::default() }, 0.0);
+    if let Some(shown) = &mut c.shown {
+        shown[0].font = Some(sans.clone());
+        shown[1].font = Some(mono.clone());
+    }
+    let (doc, back) = written("part-fonts", sheet(vec![plain(Kind::Component(c))]));
+    let designator = of(&doc, T::Designator)[0];
+    assert_eq!(font(&doc, designator, "FONTID")[..2].join(" "), "Arial 10");
+    let value = of(&doc, T::Parameter).into_iter().find(|r| r.get_str("NAME").as_deref() == Some("Value")).unwrap();
+    assert_eq!(font(&doc, value, "FONTID")[..2].join(" "), "Courier New 10");
+    let pin = of(&doc, T::Pin)[0];
+    assert_eq!(font(&doc, pin, "DESIGNATOR_CUSTOMFONTID")[..2].join(" "), "Courier New 5");
+    assert_eq!(font(&doc, pin, "NAME_CUSTOMFONTID")[..2].join(" "), "Arial 6");
+    let Kind::Component(c) = &back.items[0].kind else { panic!("not a part") };
+    let shown = c.shown.as_ref().unwrap();
+    assert_eq!((&shown[0].font, &shown[1].font), (&Some(sans.clone()), &Some(mono.clone())));
+    assert_eq!((&c.symbol.pins[0].name_font, &c.symbol.pins[0].number_font), (&Some(sans), &Some(mono)));
+}
+
 /// Appended to a sheet that is there, every font number is that sheet's own.
 #[test]
 fn an_object_added_to_a_sheet_names_the_fonts_of_that_sheet() {
@@ -234,7 +262,7 @@ fn an_object_added_to_a_sheet_names_the_fonts_of_that_sheet() {
     let mut p = import(&dir.0.join("in/P.PrjPcb")).unwrap().project;
     let arial = |size: i64| Font { size: size * 254_000, face: TextFont::TrueType { family: "Arial".into(), bold: false, italic: false } };
     let symbol = SheetSymbol { name: "Child".into(), file: "Child.SchDoc".into(), at: pt(100 * STEP, 500 * STEP), size: pt(100 * STEP, 50 * STEP), entries: vec![SheetEntry { name: "OUT".into(), offset: 10 * STEP, font: arial(9), ..Default::default() }], name_font: arial(11), file_font: arial(13) };
-    let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, hidden_net: None, no_connect: false, own_name: None };
+    let pin = Pin { number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * STEP, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 5 * STEP, name_size: 6 * STEP, name_font: None, number_font: None, hidden_net: None, no_connect: false, own_name: None };
     for (id, kind) in [Kind::SheetSymbol(symbol), Kind::Component(component(Symbol { pins: vec![pin], ..Default::default() }, 0.0))].into_iter().enumerate() {
         p.sheets[0].items.push(Item { id: Id(1 << 40 | id as u64), ..plain(kind) }.into());
     }

@@ -192,6 +192,44 @@ fn fonts_of_ports_power_ports_and_sheet_symbols_are_written() {
     _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part's shown texts and pins keep their fonts through a write-back, and edits to them are
+/// written.
+#[test]
+fn part_text_and_pin_fonts_are_written_back() {
+    let dir = folder("part-fonts");
+    let sans = TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+    let mono = TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
+    let shown = |name: &str, font: TextFont| coppercraft_model::params::ParamText { name: name.into(), at: pt(0, 20 * 254_000), size: 10 * 254_000, angle: 0.0, justify: Default::default(), show_name: false, font: Some(font) };
+    let pin = coppercraft_model::sch::Pin {
+        number: "1".into(), name: "A".into(), at: Point::ZERO, length: 10 * 254_000, angle: 0.0, electrical: coppercraft_model::sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 5 * 254_000, name_size: 6 * 254_000, number_font: Some(mono.clone()), name_font: Some(sans.clone()), hidden_net: None, no_connect: false, own_name: None,
+    };
+    let part = coppercraft_model::sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: coppercraft_model::sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![param("Value", "10k")], footprints: vec![], unique_id: String::new(), shown: Some(vec![shown("Designator", sans.clone()), shown("Value", mono.clone())]), attrs: Default::default(),
+    };
+    let mut p = Project::new("P");
+    p.sheets.push(Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), size: A4, items: vec![Item { id: Id(2), origin: None, style: Default::default(), kind: Kind::Component(part) }.into()], ..Default::default() }.into());
+    let dir = dir.join("in");
+    export_new(&p, &dir).unwrap();
+    let src = dir.join("P.PrjPcb");
+    let before = std::fs::read(dir.join("Top.SchDoc")).unwrap();
+    let mut imported = import(&src).unwrap().project;
+    let (files, report) = render(&imported, &src).unwrap();
+    assert_eq!(report.warnings, Vec::<String>::new());
+    assert_eq!(files.iter().find(|f| f.0.ends_with("Top.SchDoc")).unwrap().1, before, "an unedited sheet is unchanged");
+    let new_font = TextFont::TrueType { family: "JetBrains Mono".into(), bold: true, italic: false };
+    let Kind::Component(c) = &mut imported.sheets[0].items[0].kind else { panic!("not a part") };
+    c.shown.as_mut().unwrap()[0].font = Some(new_font.clone());
+    c.symbol.pins[0].name_font = Some(new_font.clone());
+    let (read, _, report) = back(&imported, &src, &dir.with_file_name("out"));
+    assert_eq!(report.warnings, Vec::<String>::new());
+    let Kind::Component(c) = &read.sheets[0].items[0].kind else { panic!("not a part") };
+    assert_eq!(c.shown.as_ref().unwrap()[0].font, Some(new_font.clone()));
+    assert_eq!(c.symbol.pins[0].name_font, Some(new_font));
+    _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 /// In Altium an object that names no font has the system font. Here it keeps the one it had.
 #[test]
 fn a_new_system_font_changes_no_other_font() {

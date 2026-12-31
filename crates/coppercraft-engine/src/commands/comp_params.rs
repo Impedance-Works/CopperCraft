@@ -47,7 +47,7 @@ pub(super) fn justify_of(anchor: (f64, f64)) -> Justify {
 pub(super) fn to_param_text(c: &sch::Component, name: &str, l: &LabelPlace) -> ParamText {
     // The symbol-frame angle that the placement turns to the label's sheet angle.
     let angle = if c.placement.mirror { 180.0 - (l.angle - c.placement.rotation) } else { l.angle - c.placement.rotation };
-    ParamText { name: name.into(), at: c.placement.unapply(l.at), size: l.size, angle: angle.rem_euclid(360.0), justify: justify_of(l.anchor), show_name: false }
+    ParamText { name: name.into(), at: c.placement.unapply(l.at), size: l.size, angle: angle.rem_euclid(360.0), justify: justify_of(l.anchor), show_name: false, font: None }
 }
 
 /// Turn a part with automatic labels into one with an explicit list, keeping where they draw.
@@ -83,7 +83,18 @@ fn placed_by_list(c: &mut sch::Component, name: &str) {
 fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamText {
     let r = sch::component_extent(c);
     let (d, v) = sch::component_labels(c);
-    let own: Vec<coppercraft_model::geom::Rect> = std::iter::once(d).chain(v).chain(coppercraft_model::params::component_params(c).into_iter().map(|x| x.1)).filter(|l| !l.text.is_empty()).map(|l| sch::label_rect(&l)).collect();
+    let own: Vec<coppercraft_model::geom::Rect> = std::iter::once((coppercraft_model::part_text::DESIGNATOR_TEXT.to_string(), d))
+        .chain(v.map(|l| (coppercraft_model::part_text::COMMENT_TEXT.to_string(), l)))
+        .chain(coppercraft_model::params::component_params(c))
+        .filter(|(_, l)| !l.text.is_empty())
+        .map(|(name, l)| {
+            let font = if name == coppercraft_model::part_text::DESIGNATOR_TEXT || name == coppercraft_model::part_text::COMMENT_TEXT {
+                coppercraft_model::part_text::drawn_font(c, &name, &Default::default())
+            } else {
+                coppercraft_model::params::shown_font(c, &name, &Default::default())
+            };
+            sch::label_rect_font(&font, &l)
+        }).collect();
     let low = own.iter().map(|b| b.min.y - 300_000).fold(r.min.y - 600_000, i64::min);
     let high = own.iter().map(|b| b.max.y + 300_000).fold(r.max.y + 600_000, i64::max);
     let right = own.iter().map(|b| b.max.x).fold(r.max.x, i64::max) + 600_000;
@@ -220,7 +231,7 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             if places && c.shown.is_some() && (name == "Designator" || name == "Comment") {
                 if let Some(l) = own.filter(|l| !l.text.is_empty()) {
                     let now = to_param_text(c, &name, &l);
-                    c.shown.iter_mut().flatten().filter(|t| t.name.eq_ignore_ascii_case(&name)).for_each(|t| *t = ParamText { show_name: t.show_name, ..now.clone() });
+                    c.shown.iter_mut().flatten().filter(|t| t.name.eq_ignore_ascii_case(&name)).for_each(|t| *t = ParamText { show_name: t.show_name, font: t.font.clone(), ..now.clone() });
                 }
                 placed_by_list(c, &name);
             }
