@@ -228,8 +228,9 @@ fn a_pour_beside_one_of_its_own_net_does_not_end_empty() {
         let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
         track(&mut b, TOP, Some(NetId(1)), pt(mm(12.0), mm(5.0)), pt(mm(13.0), mm(5.0)), mm(0.2));
         for it in b.items.iter_mut() {
+            let id = it.id;
             if let Kind::Pour(p) = &mut it.kind {
-                p.order = u32::from((it.id == left) != first_left);
+                p.order = u32::from((id == left) != first_left);
             }
         }
         repour_all(&mut b).unwrap();

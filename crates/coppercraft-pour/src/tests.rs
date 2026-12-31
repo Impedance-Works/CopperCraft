@@ -865,9 +865,10 @@ fn plane_splits_that_overlap_do_not_share_copper() {
         let net = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(8.0), mm(8.0)));
         let none = add_pour(&mut b, Layer::Plane(0), None, pt(mm(4.0), mm(4.0)), pt(mm(10.0), mm(10.0)));
         for it in b.items.iter_mut() {
+            let id = it.id;
             if let Kind::Pour(p) = &mut it.kind {
                 p.remove_islands = false;
-                p.order = u32::from((it.id == net) != net_first);
+                p.order = u32::from((id == net) != net_first);
             }
         }
         repour_all(&mut b).unwrap();
@@ -882,9 +883,10 @@ fn plane_splits_that_overlap_do_not_share_copper() {
         let one = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(8.0), mm(8.0)));
         let other = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(4.0), mm(4.0)), pt(mm(10.0), mm(10.0)));
         for it in b.items.iter_mut() {
+            let id = it.id;
             if let Kind::Pour(p) = &mut it.kind {
                 p.remove_islands = false;
-                p.order = u32::from((it.id == one) != first);
+                p.order = u32::from((id == one) != first);
             }
         }
         repour_all(&mut b).unwrap();
