@@ -367,7 +367,7 @@ mod tests {
     fn one_net_without_a_delay_leaves_the_others_theirs() {
         use coppercraft_model::Id;
         use coppercraft_model::geom::{mm, pt};
-        use coppercraft_model::pcb::{Board, Item, Kind, Layer, LayerStack, Net, Pad, PadShape, StackKind, StackLayer, Via};
+        use coppercraft_model::pcb::{Board, Item, Kind, Layer, LayerStack, Net, NetId, Pad, PadShape, StackKind, StackLayer, Via};
         let row = |n| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{n}"), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
         let diel = |i, dk| StackLayer { layer: None, name: format!("D{i}"), kind: StackKind::Dielectric, thickness: mm(0.2), material: String::new(), dielectric_constant: dk, ply: None, altium: None };
         let pad = |x: f64, y: f64, layer: Layer| Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(y)), angle: 0.0, layer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None });
@@ -388,7 +388,7 @@ mod tests {
         s.project.boards[0] = Board {
             nets: vec![Net { name: "TOP".into() }, Net { name: "THROUGH".into() }],
             stack: LayerStack { layers: vec![row(0), diel(0, Some(4.2)), row(1), diel(1, None), row(2), diel(2, Some(4.2)), row(3)] },
-            items: list.into_iter().enumerate().map(|(i, (net, kind))| Item { id: Id(i as u64 + 1), origin: None, net: Some(pcb::NetId(net)), kind }.into()).collect(),
+            items: list.into_iter().enumerate().map(|(i, (net, kind))| Item { id: Id(i as u64 + 1), origin: None, net: Some(NetId(net)), kind }.into()).collect(),
             ..Default::default()
         }.into();
         let r = s.run("pcb.tools.net_length_report", json!({})).unwrap();
