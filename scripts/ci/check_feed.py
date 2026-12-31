@@ -38,7 +38,11 @@ def check(dist, tag, address):
         if not url.startswith(f"{address}/"):
             wrong.append(f"feed.xml names {url}, which is not at {address}")
             continue
-        file_at(url.removeprefix(f"{address}/"), package.get("length"), "feed.xml")
+        path = url.removeprefix(f"{address}/")
+        file_at(path, package.get("length"), "feed.xml")
+        needs = (item.findtext(f"{SPARKLE}hardwareRequirements") or "").lower()
+        if path.endswith("-macos-arm64.zip") and "arm64" not in re.split(r"[\s,]+", needs):
+            wrong.append(f"feed.xml offers {path} to every Mac, and one with an Intel processor cannot start it")
         systems.append(package.get(f"{SPARKLE}os"))
         build = item.findtext(f"{SPARKLE}version")
         if int(build.split(".")[0]) < FIRST_BUILD:
