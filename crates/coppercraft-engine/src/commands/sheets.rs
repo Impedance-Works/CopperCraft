@@ -177,6 +177,19 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
+/// The ports on `sheet`, one for each name.
+fn unique_ports(sheet: &sch::Sheet) -> Vec<(String, sch::PortIo)> {
+    let mut seen: Vec<(String, sch::PortIo)> = vec![];
+    for item in &sheet.items {
+        if let sch::Kind::Port(p) = &item.kind
+            && !seen.iter().any(|(n, _)| *n == p.name)
+        {
+            seen.push((p.name.clone(), p.io));
+        }
+    }
+    seen
+}
+
 /// The ending of a sheet's file: Altium's in a design that came from Altium and goes back there.
 pub(super) fn file_ending(p: &coppercraft_model::Project) -> &'static str {
     if p.altium.is_some() { "SchDoc" } else { "ccsch" }
@@ -214,14 +227,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
                 file = child.file.clone();
             }
             if entries.is_empty() {
-                let mut seen: Vec<(String, sch::PortIo)> = vec![];
-                for item in &child.items {
-                    if let sch::Kind::Port(p) = &item.kind
-                        && !seen.iter().any(|(n, _)| *n == p.name)
-                    {
-                        seen.push((p.name.clone(), p.io));
-                    }
-                }
+                let seen = unique_ports(child);
                 let (mut left, mut right) = (0, 0);
                 for (n, io) in seen {
                     let (side, slot) = if io == sch::PortIo::Output { (sch::Side::Right, &mut right) } else { (sch::Side::Left, &mut left) };
@@ -408,17 +414,7 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
             }
         }
         for (si, id, ci) in symbols {
-            let ports: Vec<(String, sch::PortIo)> = {
-                let mut seen: Vec<(String, sch::PortIo)> = vec![];
-                for it in &s.project.sheets[ci].items {
-                    if let sch::Kind::Port(p) = &it.kind
-                        && !seen.iter().any(|(n, _)| *n == p.name)
-                    {
-                        seen.push((p.name.clone(), p.io));
-                    }
-                }
-                seen
-            };
+            let ports = unique_ports(&s.project.sheets[ci]);
             let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
             let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| coppercraft_connect::channels::port_name(&e.name) == *n)).cloned().collect();
             for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
@@ -524,7 +520,6 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `size` is its hei
         push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
     });
 
-/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
 /// Set a wire or bus `width` or `colour`. The kind's default width is stored as nothing,
 /// so a wire left at Small keeps the file line it had.
 fn line_prop(style: &mut sch::LineStyle, default: sch::LineWidth, key: &str, v: &Value) -> Result<()> {
@@ -564,6 +559,7 @@ pub(super) fn colour(v: &Value) -> Result<Option<u32>> {
     coppercraft_model::sch_look::parse_hex6(&t).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
 }
 
+/// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
 fn set_font(font: &mut coppercraft_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {
     *font = match key {
         "font" => super::board::font_arg(font, Some(&val::<String>("font", v)?), None, None)?,
@@ -734,10 +730,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 _ => return Err(unknown("no-ERC marker", "violation, at")),
             },
             sch::Kind::Component(c) => {
-                let text: String = match val_ {
-                    Value::String(t) => t.clone(),
-                    other => other.to_string(),
-                };
+                let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                 match key.as_str() {
                     "at" => c.placement.at = at_of(val_)?,
                     "angle" | "rotation" => c.placement.rotation = val::<f64>("rotation", val_)?.rem_euclid(360.0),
@@ -796,10 +789,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "at" => p.at = at_of(val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
-                    let text: String = match val_ {
-                        Value::String(t) => t.clone(),
-                        other => other.to_string(),
-                    };
+                    let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                     p.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
                         p.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
@@ -811,10 +801,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "name" | "text" => bl.name = val("name", val_)?,
                 // Any other name is one of its parameters; an empty value removes it.
                 _ => {
-                    let text: String = match val_ {
-                        Value::String(t) => t.clone(),
-                        other => other.to_string(),
-                    };
+                    let text = val_.as_str().map_or_else(|| val_.to_string(), str::to_string);
                     bl.params.retain(|q| !q.name.eq_ignore_ascii_case(name));
                     if !text.is_empty() {
                         bl.params.push(coppercraft_model::Param { name: name.to_string(), value: text });
