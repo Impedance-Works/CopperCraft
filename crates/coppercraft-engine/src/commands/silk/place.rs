@@ -69,6 +69,11 @@ fn round(about: Rect, w: Coord, h: Coord, gap: Coord) -> Vec<Rect> {
     out
 }
 
+/// The usual spots beside a part for a text `w` by `h`, nearest first.
+pub(super) fn beside(about: Rect, w: Coord, h: Coord) -> impl Iterator<Item = Rect> {
+    (0..=STEPS[1]).flat_map(move |step| round(about, w, h, GAP + step * STEP))
+}
+
 /// One way to write a label's text: as it was, upright or turned, at one of the sizes.
 struct Form {
     text: Text,
