@@ -284,3 +284,114 @@ fn replacing_teardrops_prunes_old_selection_keeps_survivors_other_board_and_undo
     assert_eq!(teardrops(&s), made);
     assert_eq!(s.selection, kept);
 }
+
+#[test]
+fn dense_teardrops_match_the_expected_set_with_blocked_ones_and_undo_restores_the_board() {
+    use coppercraft_model::geom::{Point, mm, pt};
+    let (cols, rows) = (20i64, 20i64);
+    let mut s = coppercraft_engine::session();
+    let (w, h) = (6.5 * cols as f64 + 4.0, 3.0 * rows as f64 + 2.0);
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": [format!("{w}mm"), format!("{h}mm")]})).unwrap();
+    for n in 0..20 {
+        s.run("pcb.place.pad", json!({"board": 0, "at": [0, 0], "size": ["1mm", "1mm"], "shape": "rect", "name": "1", "net": format!("N{n}")})).unwrap();
+    }
+    s.run("pcb.place.pad", json!({"board": 0, "at": [0, 0], "size": ["1mm", "1mm"], "shape": "rect", "name": "1", "net": "GND"})).unwrap();
+    s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm", "net": "N0"})).unwrap();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["1mm", 0]], "width": "0.1mm", "net": "N0"})).unwrap();
+    let items: Vec<coppercraft_model::pcb::Item> = s.project.boards[0].items.iter().map(|i| (**i).clone()).collect();
+    let (gnd, nets) = {
+        let b = &s.project.boards[0];
+        (b.net("GND").unwrap(), (0..20).map(|n| b.net(&format!("N{n}")).unwrap()).collect::<Vec<_>>())
+    };
+    let pad = items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).unwrap().clone();
+    let via = items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Via(_))).unwrap().clone();
+    let track = items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { .. })).unwrap().clone();
+    s.project.boards[0].items.clear();
+    let mut g = pad.clone();
+    g.id = s.project.new_id();
+    g.net = Some(gnd);
+    if let coppercraft_model::pcb::Kind::Pad(p) = &mut g.kind {
+        p.at = pt(mm(1.5), mm(1.5));
+        p.size = pt(mm(0.5), mm(0.5));
+        p.net = Some(gnd);
+    }
+    s.project.boards[0].items.push(g.into());
+    let mut expected: Vec<(Point, Point, bool)> = vec![];
+    let mut blocked = 0usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            let idx = r * cols + c;
+            let (x, y) = (mm(3.0 + 6.5 * c as f64), mm(3.0 + 3.0 * r as f64));
+            let net = nets[(idx % 20) as usize];
+            for (proto, at) in [(&pad, pt(x, y)), (&via, pt(x + mm(5.0), y))] {
+                let mut i = proto.clone();
+                i.id = s.project.new_id();
+                i.net = Some(net);
+                match &mut i.kind {
+                    coppercraft_model::pcb::Kind::Pad(p) => { p.at = at; p.net = Some(net) }
+                    coppercraft_model::pcb::Kind::Via(v) => v.at = at,
+                    _ => {}
+                }
+                s.project.boards[0].items.push(i.into());
+            }
+            let mut i = track.clone();
+            i.id = s.project.new_id();
+            i.net = Some(net);
+            if let coppercraft_model::pcb::Kind::Track { a, b, .. } = &mut i.kind {
+                a.x = x; a.y = y;
+                b.x = x + mm(5.0); b.y = y;
+            }
+            s.project.boards[0].items.push(i.into());
+            let blocked_here = idx % 5 == 0;
+            if blocked_here {
+                blocked += 1;
+                let mut i = pad.clone();
+                i.id = s.project.new_id();
+                let bnet = nets[((idx + 1) % 20) as usize];
+                i.net = Some(bnet);
+                if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
+                    p.at = pt(x + mm(1.2), y + mm(0.30));
+                    p.size = pt(mm(0.1), mm(0.1));
+                    p.net = Some(bnet);
+                }
+                s.project.boards[0].items.push(i.into());
+            }
+            expected.push((pt(x, y), pt(x + mm(5.0), y), blocked_here));
+        }
+    }
+    let pts = json!([["0.5mm", "0.5mm"], [format!("{}mm", w - 0.5), "0.5mm"], [format!("{}mm", w - 0.5), format!("{}mm", h - 0.5)], ["0.5mm", format!("{}mm", h - 0.5)]]);
+    s.run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": pts})).unwrap();
+    let pours = coppercraft_pour::pour_ids(&s.project.boards[0]);
+    let cells = (cols * rows) as usize;
+    let expected_added = cells * 2 - blocked;
+    for refill in [false, true] {
+        let mut run = s.clone();
+        run.refill_pours = refill;
+        let before = run.project.boards[0].clone();
+        let out = run.run("pcb.teardrops", json!({"board": 0})).unwrap();
+        assert_eq!(out["added"].as_u64(), Some(expected_added as u64), "{out:#}");
+        assert_eq!(out["blocked"].as_u64(), Some(blocked as u64), "{out:#}");
+        assert_eq!(out["removed"].as_u64(), Some(0), "{out:#}");
+        if refill {
+            assert_eq!(out["repoured"], json!(pours.iter().map(|i| i.0).collect::<Vec<_>>()), "{out:#}");
+        } else {
+            assert_eq!(out["repoured"], json!([]), "{out:#}");
+            assert_eq!(out["stale_pours"], json!(pours.iter().map(|i| i.0).collect::<Vec<_>>()), "{out:#}");
+        }
+        let polys: Vec<&coppercraft_model::geom::Polygon> = run.project.boards[0].items.iter().filter_map(|i| match &i.kind {
+            coppercraft_model::pcb::Kind::Region { kind: coppercraft_model::pcb::RegionKind::Teardrop, polygon, .. } => Some(polygon),
+            _ => None,
+        }).collect();
+        assert_eq!(polys.len(), expected_added);
+        for &(pad_at, via_at, blocked_here) in &expected {
+            assert_eq!(polys.iter().filter(|p| p.contains(pad_at)).count(), usize::from(!blocked_here), "pad teardrop at {pad_at:?}");
+            assert_eq!(polys.iter().filter(|p| p.contains(via_at)).count(), 1, "via teardrop at {via_at:?}");
+        }
+        let after = run.project.clone();
+        run.run("edit.undo", json!({})).unwrap();
+        assert_eq!(run.project.boards[0], before);
+        run.run("edit.redo", json!({})).unwrap();
+        assert_eq!(run.project, after);
+    }
+}

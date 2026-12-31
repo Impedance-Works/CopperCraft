@@ -42,6 +42,8 @@ impl Case {
         if let Some(cli) = kicad_cli() {
             let o = run(&cli, &["pcb", "export", "gerbers", "-o", &format!("{}/", self.dir.join("plots").display()), to.join("small.kicad_pcb").to_str().unwrap()]);
             assert!(o.status.success(), "{}", out_text(&o));
+        } else {
+            coppercraft_skips::skip("save_edits: KiCad opens the saved board", "kicad-cli");
         }
         std::fs::remove_dir_all(&self.dir).unwrap();
         (s, text)

@@ -67,7 +67,7 @@ fn turned() -> Project {
 #[test]
 fn kicad_shows_part_text_where_our_sheet_does_at_every_turn() {
     let Some(cli) = kicad_cli() else {
-        eprintln!("kicad-cli not found, skipping");
+        coppercraft_skips::skip("kicad_shows_part_text_where_our_sheet_does_at_every_turn", "kicad-cli");
         return;
     };
     let p = turned();

@@ -257,6 +257,10 @@ fn a_field_with_spaces_around_its_name_is_written_once() {
 #[test]
 fn a_part_of_a_copied_project_is_named_in_its_own_project() {
     let dir = temp_dir("copied-project");
+    let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip("a_part_of_a_copied_project_is_named_in_its_own_project", "kicad-cli");
+    }
     for own in ["", "before", "after"] {
         let from = one(&dir.join("old"), |p, root| { p.part("R", (10.0, 11.0), 1, "", &[(root, "R1", "")]); });
         let file = from.with_extension("kicad_sch");
@@ -276,9 +280,9 @@ fn a_part_of_a_copied_project_is_named_in_its_own_project() {
         assert!(text.contains(&other), "{own}: the other project's names are not as they were: {text}");
         assert!(e.saved.unwritten.is_empty(), "{own}: {:?}", e.saved.unwritten);
         assert_eq!(designators(&import_project(&e.pro).unwrap().project), BTreeSet::from(["R8", "R9"]));
-        let Some(cli) = kicad_cli() else { continue };
+        let Some(cli) = &cli else { continue };
         let out = dir.join("out.net");
-        nets::kicad_nets(&cli, &e.pro.with_extension("kicad_sch"), &out);
+        nets::kicad_nets(cli, &e.pro.with_extension("kicad_sch"), &out);
         let list = std::fs::read_to_string(out).unwrap();
         assert!(list.contains("(ref \"R8\")") && !list.contains("(ref \"R5\")"), "{own}: KiCad has another name");
     }

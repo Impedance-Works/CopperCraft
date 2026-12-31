@@ -20,6 +20,10 @@ fn lines(text: &str) -> Vec<String> {
 #[test]
 fn corpus_check_levels_come_back_in_a_new_project_file() {
     let projects: Vec<_> = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if projects.is_empty() {
+        coppercraft_skips::skip("corpus_check_levels_come_back_in_a_new_project_file", "COPPERCRAFT_CORPUS");
+        return;
+    }
     for (k, path) in projects.iter().enumerate() {
         let was = lines(&String::from_utf8_lossy(&std::fs::read(path).unwrap()));
         let (files, _) = render_new(&import(path).unwrap().project).unwrap();

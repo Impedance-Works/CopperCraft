@@ -89,7 +89,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let show_holes = visible(pcb::Layer::MultiLayer);
     let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
     let drawn = on_screen.iter().filter(|&&i| visible(cache.prims[i].0));
-    let coarse = cache.heavy.then(|| budget::Coarse::of(xf, drawn.map(|&i| (&cache.prims[i].1, cache.tess[i].as_ref(), cache.across[i])))).flatten();
+    let coarse = budget::heavy(cache.load).then(|| budget::Coarse::of(xf, drawn.map(|&i| (&cache.prims[i].1, cache.tess[i].as_ref(), cache.across[i])))).flatten();
     let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
     // Net names, to read on the copper they are written on.
     let label_ink = |l| match l {
