@@ -1461,7 +1461,7 @@ mod tests {
         for (name, x) in [("1", "5mm"), ("2", "20mm")] {
             s.run("pcb.place.pad", json!({"at": [x, "10mm"], "size": ["0.3mm", "0.3mm"], "name": name, "net": "A"})).unwrap();
         }
-        s.run("pcb.place.drawing_line", json!({"board": 0, "layer": "keepout", "points": [["5mm", "10.5mm"], ["20mm", "10.5mm"]], "width": "0.1mm"})).unwrap();
+        s.run("pcb.place.fill", json!({"board": 0, "layer": "keepout", "a": ["5mm", "10.45mm"], "b": ["20mm", "10.55mm"]})).unwrap();
         wide_rule(&mut s, "A", "0.2mm", "0.8mm", "1mm");
         assert!(clearance_faults(&mut s).is_empty(), "clean before");
         let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
