@@ -109,6 +109,19 @@ fn system() -> &'static str {
     }
 }
 
+/// The last line of a report: which CopperCraft, and on what.
+fn signature() -> String {
+    let built = crate::version::built_line().map(|line| format!(", {}", line.replacen('B', "b", 1))).unwrap_or_default();
+    format!("CopperCraft {}{built}, {}", crate::version::label(), system())
+}
+
+/// The version sent with a report, with the build where the version alone does not name it.
+fn sent_version() -> String {
+    use crate::version::{NUMBER, identity, label};
+    let build = identity();
+    if build == NUMBER { label().into() } else { format!("{} ({build})", label()) }
+}
+
 /// The report as plain text: the preview shows it and Copy puts it on the clipboard.
 fn report_text(kind: Kind, fields: &Fields) -> String {
     let mut lines = Vec::new();
@@ -122,7 +135,7 @@ fn report_text(kind: Kind, fields: &Fields) -> String {
             lines.push(format!("{lead}{body}"));
         }
     }
-    lines.push(format!("CopperCraft {}, {}", crate::version_label(), system()));
+    lines.push(signature());
     lines.join("\n")
 }
 
@@ -225,7 +238,7 @@ impl Shell {
             *copied = Some(Instant::now());
         }
         if go && let Some(url) = direct {
-            let body = send::body(kind, fields, &crate::version_label(), system());
+            let body = send::body(kind, fields, &sent_version(), system());
             let url = url.to_string();
             *sending = Some((kind, Job::start("Sending the report", ctx, move |_| send::post(&url, &body))));
             *failed = None;
@@ -297,20 +310,20 @@ mod tests {
     #[test]
     fn a_full_bug_report_has_every_answer_and_the_app_line() {
         let f = Fields { title: "Crash on route".into(), first: "It closed after a via.".into(), second: "A via on the board.".into() };
-        let want = format!("Crash on route\nWhat happened: It closed after a via.\nWhat I expected: A via on the board.\nCopperCraft {}, {}", crate::version_label(), system());
+        let want = format!("Crash on route\nWhat happened: It closed after a via.\nWhat I expected: A via on the board.\n{}", signature());
         assert_eq!(report_text(Kind::Bug, &f), want);
     }
 
     #[test]
     fn a_report_with_only_a_title_leaves_the_empty_lines_out() {
         let f = Fields { title: "Crash".into(), ..Default::default() };
-        assert_eq!(report_text(Kind::Bug, &f), format!("Crash\nCopperCraft {}, {}", crate::version_label(), system()));
+        assert_eq!(report_text(Kind::Bug, &f), format!("Crash\n{}", signature()));
     }
 
     #[test]
     fn a_feature_request_says_what_is_wanted_and_why() {
         let f = Fields { title: "Dark board".into(), first: "A dark canvas.".into(), second: "Less glare.".into() };
-        let want = format!("Dark board\nWhat I want: A dark canvas.\nWhy: Less glare.\nCopperCraft {}, {}", crate::version_label(), system());
+        let want = format!("Dark board\nWhat I want: A dark canvas.\nWhy: Less glare.\n{}", signature());
         assert_eq!(report_text(Kind::Feature, &f), want);
     }
 

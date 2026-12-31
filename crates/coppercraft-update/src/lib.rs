@@ -9,6 +9,7 @@ macro_rules! downloads {
     };
 }
 
+pub mod version;
 #[cfg(any(windows, test))]
 mod feed;
 #[cfg(any(target_os = "linux", test))]

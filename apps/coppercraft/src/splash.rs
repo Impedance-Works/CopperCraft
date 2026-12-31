@@ -192,9 +192,9 @@ fn paint_card(painter: &egui::Painter, rect: Rect, art: &Art, card: &Card<'_>, o
     p.image(art.name.id(), name, uv, SILK);
     let line = |y: f32, text: &str, size: f32, color: Color32| p.text(pos2(left, name.bottom() + y * s), Align2::LEFT_TOP, text, font(size), color);
     line(17.0, "Schematic capture and PCB design", 18.0, SILK);
-    line(46.0, &format!("Version {}", crate::version_label()), 14.0, quiet);
-    if let Some(built_at) = crate::build_time_label() {
-        line(66.0, &built_at, 14.0, quiet);
+    line(46.0, &format!("Version {}", crate::version::label()), 14.0, quiet);
+    if let Some(built) = crate::version::built_line() {
+        line(66.0, &built, 14.0, quiet);
     }
 
     // Status and copyright along the bottom.
