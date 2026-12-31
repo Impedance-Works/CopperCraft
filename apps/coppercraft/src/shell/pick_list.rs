@@ -106,7 +106,8 @@ impl Shell {
     }
 
     /// Open the list for the primary button held still over two or more objects. True while the
-    /// press belongs to a hold, so its click and drag do nothing.
+    /// press belongs to a hold, so its click does nothing. Moving the pointer on with the button
+    /// still down closes the list and drags from where the press was.
     pub(super) fn pick_list_hold(&mut self, resp: &egui::Response, xf: &view::Xf, raw: Option<Point>, tol: Coord) -> bool {
         let ctx = &resp.ctx;
         let (now, origin, pointer, since, down) = ctx.input(|i| (
@@ -119,6 +120,11 @@ impl Shell {
         if self.opts.hold.fired {
             if !down {
                 self.opts.hold = Hold::default();
+            } else if let Some((from, world, _)) = self.opts.hold.start
+                && pointer.is_some_and(|p| from.distance(p) > HOLD_SLOP)
+            {
+                (self.opts.hold, self.opts.pick_list) = (Hold::default(), None);
+                self.drag_begin(world, tol);
             }
             return true;
         }
@@ -155,11 +161,19 @@ impl Shell {
             self.opts.hold.start = None;
             return false;
         }
-        let first = all[0];
-        let _ = self.session.run("edit.select", json!({"items": [first]}));
-        self.opts.last_pick = Some((world, first));
-        self.pick_list_open(world, all, 0, vec![]);
-        self.opts.hold = Hold { start: None, fired: true };
+        // A press on something already selected keeps the whole selection, so that it can be moved.
+        let chosen = all.iter().position(|s| self.session.selection.contains(s) && !self.in_area(*s, world, tol));
+        let kept = match chosen {
+            Some(i) => self.session.selection.iter().copied().filter(|s| *s != all[i]).collect(),
+            None => {
+                let _ = self.session.run("edit.select", json!({"items": [all[0]]}));
+                vec![]
+            }
+        };
+        let chosen = chosen.unwrap_or(0);
+        self.opts.last_pick = Some((world, all[chosen]));
+        self.pick_list_open(world, all, chosen, kept);
+        self.opts.hold.fired = true;
         true
     }
 
