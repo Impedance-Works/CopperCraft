@@ -38,8 +38,10 @@ impl Cx<'_> {
             _ => Dimension::new(DimKind::Aligned, layer, vec![a, b]),
         };
         if matches!(kind, "aligned" | "orthogonal") {
-            // KiCad measures the height to the right of the direction from the first end.
-            d.offset = -mm(number(Some(n), "height").unwrap_or(0.0));
+            // KiCad measures the height to the right of the direction from the first end; a part on
+            // the bottom has its own Y the other way round.
+            let height = mm(number(Some(n), "height").unwrap_or(0.0));
+            d.offset = if frame.place.mirror { height } else { -height };
         }
         let format = n.find("format");
         let given = |what: &str| format.and_then(|f| child_text(f, what)).unwrap_or("").to_string();
@@ -69,7 +71,8 @@ impl Cx<'_> {
         d.text_height = height.unwrap_or(d.text_height);
         d.line_width = number(n.find("style"), "thickness").map_or(d.line_width, mm);
         if let (true, Some(label)) = (matches!(kind, "aligned" | "orthogonal"), label) && moved(&d, a, b, label) {
-            self.notes.note("a dimension's text is in the middle of its line, not where it was put", who);
+            let of = if who.is_empty() { text.and_then(|t| t.arg(0)).unwrap_or("") } else { who };
+            self.notes.note("a dimension's text is in the middle of its line, not where it was put", of);
         }
         Some(self.item(&uuid, Kind::Dimension(d), None))
     }

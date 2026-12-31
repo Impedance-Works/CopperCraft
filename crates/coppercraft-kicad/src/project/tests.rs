@@ -253,16 +253,21 @@ fn dimensions_in_a_part_are_drawn() {
         let c = b.components.iter().find(|c| c.designator == d).unwrap();
         let d = c.footprint.items.iter().find_map(|i| if let Kind::Dimension(d) = &i.kind { Some(d.clone()) } else { None }).unwrap();
         let place = coppercraft_shapes::Place::of(c);
-        (d, c.placement.mirror, place)
+        (d, c, place)
     };
     let (d, _, place) = dims("U1");
     assert_eq!((d.kind, d.layer, d.offset, d.precision), (coppercraft_model::dimension::DimKind::Aligned, Layer::Mechanical(17), -mm(1.0), 4));
     assert_eq!(d.points, vec![pt(mm(-1.0), 0), pt(mm(3.0), 0)]);
     // Laid on the board, the ends turn and move with the part: 90 degrees from (20, 10).
     assert_eq!((place.p(d.points[0]), place.p(d.points[1])), (pt(mm(20.0), mm(-11.0)), pt(mm(20.0), mm(-7.0))));
-    let (d, mirror, _) = dims("U2");
-    assert!(mirror && d.layer == Layer::TopOverlay, "on a bottom part the drawing layer is kept opposite, as its shapes are");
+    let (d, c, _) = dims("U2");
+    assert!(c.placement.mirror && d.layer == Layer::TopOverlay, "on a bottom part the drawing layer is kept opposite, as its shapes are");
     assert_eq!(d.points, vec![pt(mm(-1.0), 0), pt(mm(3.0), 0)]);
+    assert_eq!(d.offset, mm(1.0), "on a bottom part the height is on the other side of the points");
+    let mut drawn = d.clone();
+    drawn.transform(&c.placement.xf());
+    // Laid on the board, the line is below the ends, as KiCad draws it.
+    assert_eq!((drawn.offset, drawn.points[0], drawn.points[1]), (-mm(1.0), pt(mm(29.0), mm(-10.0)), pt(mm(33.0), mm(-10.0))));
 }
 
 #[test]
