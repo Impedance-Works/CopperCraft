@@ -23,7 +23,7 @@ pub fn all() -> Vec<&'static Command> {
 
 /// Check a part id is usable: not empty, without slashes or quotes, and not a footprint.
 pub(super) fn check_id(id: &str) -> Result<()> {
-    if id.is_empty() || id.contains(['/', '\\', '"']) || super::footprint::is_footprint(id) {
+    if id.trim().is_empty() || id.contains(['/', '\\', '"']) || super::footprint::is_footprint(id) {
         return Err(Error::Refused("give the part a name without slashes or quotes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
     }
     Ok(())

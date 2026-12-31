@@ -1215,4 +1215,27 @@ mod tests {
         assert!(e.contains("no `parts.cclib`"), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
+
+    #[test]
+    fn a_pinned_part_may_share_an_id_with_a_project_part_and_names_the_clash() {
+        let (root, _) = remote("pinned-clash");
+        let url = root.join("team.git").to_string_lossy().to_string();
+        let proj = root.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let mut s = crate::session();
+        s.cache = root.join("cache");
+        s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
+        s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
+        let mut ours = soic8("OURS-LDO");
+        ours["id"] = json!("SHARED-ID");
+        s.run("library.create_part", ours).unwrap();
+        let mut theirs = soic8("THEIRS-LDO");
+        theirs["id"] = json!("SHARED-ID");
+        theirs["library"] = json!("team");
+        let r = s.run("library.create_part", theirs).unwrap();
+        assert_eq!(r["id"], "SHARED-ID", "{r}");
+        assert!(r["warnings"].to_string().contains("SHARED-ID") && r["warnings"].to_string().contains("team"), "{r}");
+        assert!(s.project_parts.contains(&"SHARED-ID".to_string()));
+        std::fs::remove_dir_all(root).ok();
+    }
 }

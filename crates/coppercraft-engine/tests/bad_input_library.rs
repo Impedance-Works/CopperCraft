@@ -149,6 +149,9 @@ fn part_copy_and_footprint_copy_pick_free_sanitized_names() {
     s.editing.push(Part { id: "COPY".into(), footprint: fp("F/X"), ..Default::default() });
     let out = s.run("part.footprint.copy", json!({"part": "COPY"})).unwrap();
     assert_eq!(out["footprint"], "F-X-COPY-2");
+    s.editing.push(Part { id: "LEGACY".into(), footprint: fp("footprint:OLD"), ..Default::default() });
+    let out = s.run("part.footprint.copy", json!({"part": "LEGACY"})).unwrap();
+    assert_eq!(out["footprint"], "OLD-LEGACY");
 }
 
 #[test]
@@ -172,6 +175,7 @@ fn library_create_part_checks_option_types_ids_and_case_duplicates() {
     }
     assert!(s.project_parts.is_empty());
     assert!(s.run("library.create_part", json!({"mpn": "TEST-SLASH", "id": "BAD/ID", "pins_csv": "1, VIN, power_in\n2, GND, power_in\n3, EN, in", "footprint": {"generator": "sot23", "pins": 3}})).is_err());
+    assert!(s.run("library.create_part", json!({"mpn": "TEST-SPACE", "id": " ", "pins_csv": "1, VIN, power_in\n2, GND, power_in\n3, EN, in", "footprint": {"generator": "sot23", "pins": 3}})).is_err());
     created(&mut s, "TEAM-R2", json!({"mpn": "TEST-MPN-A"}));
     let mut second = json!({"mpn": "TEST-MPN-B", "id": "team-r2", "pins_csv": "1, VIN, power_in\n2, GND, power_in\n3, EN, in", "footprint": {"generator": "sot23", "pins": 3}});
     let e = s.run("library.create_part", second.clone()).unwrap_err().to_string();

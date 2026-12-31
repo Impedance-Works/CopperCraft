@@ -71,7 +71,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "part.rename" => Some(const { &[
             p("part", Kind::Text, true, "Part id to rename."),
-            p("to", Kind::Text, true, "New part name."),
+            p("to", Kind::Text, true, "New part name; its own name is allowed."),
         ] }),
         "part.copy" => Some(const { &[
             p("part", Kind::Text, true, "Part id to copy."),
@@ -320,7 +320,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "part.create" => Some(const { &[
             p("symbol", Kind::Text, true, "KiCad symbol as \"/path/Device.kicad_sym:R\" or a library part id; files over 1 GB are refused before reading."),
             p("footprint", Kind::Text, true, "A .kicad_mod file (over 1 GB is refused before reading) or a library part id."),
-            p("id", Kind::Text, false, "New part id; default from the symbol."),
+            p("id", Kind::Text, false, "New part id without slashes or quotes; default from the symbol."),
             p("mpn", Kind::Text, false, "Manufacturer part number; default from the imported part."),
             p("manufacturer", Kind::Text, false, "Manufacturer name; default from the imported part."),
             p("description", Kind::Text, false, "Description; default from the imported part."),

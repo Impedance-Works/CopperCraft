@@ -679,6 +679,7 @@ cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only
             Some(n) => { check_free(s, n)?; n.to_string() }
             None => {
                 let base = format!("{old}-{id}").replace(['/', '\\', '~', '"'], "-");
+                let base = if is_footprint(&base) { bare(&base).to_string() } else { base };
                 std::iter::once(base.clone()).chain((2..).map(|k| format!("{base}-{k}"))).find(|n| check_free(s, n).is_ok()).expect("a free name")
             }
         };

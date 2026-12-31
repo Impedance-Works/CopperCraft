@@ -151,17 +151,14 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         // Ids that differ only in capitals are one part: `get` finds either.
         let in_pinned = s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).map(|(k, (from, _))| (k.clone(), from.clone()));
         let in_project = s.project_parts.iter().find(|p| p.eq_ignore_ascii_case(&part.id)).cloned();
-        if let Some((name, _)) = &pinned {
+        if pinned.is_some() {
             if !replace && let Some((id, from)) = &in_pinned {
                 return Err(Error::Refused(format!("library `{from}` already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
-            }
-            if let Some(id) = &in_project {
-                return Err(Error::Refused(format!("the project's own library has a part `{id}`, which would hide the one in `{name}`; give this one another `id`")));
             }
         } else if !replace && let Some(id) = &in_project {
             return Err(Error::Refused(format!("the project already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
         }
-        if let Some(id) = in_project.as_ref().or(in_pinned.as_ref().map(|(id, _)| id)) {
+        if let Some(id) = in_project.as_ref().filter(|_| pinned.is_none()).or(in_pinned.as_ref().map(|(id, _)| id)) {
             part.id = id.clone(); // replaced under the name it has
         }
         let linked_before = if pinned.is_none() {
