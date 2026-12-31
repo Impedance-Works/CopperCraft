@@ -1,6 +1,7 @@
 //! The records of polygon pours, and which ones Altium has to pour again.
 
 use super::*;
+use coppercraft_model::pcb::PourSettings;
 
 /// The vertex number of an outline key (`VX12` with prefix `VX` is 12).
 pub(super) fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
@@ -9,10 +10,10 @@ pub(super) fn vertex_no(key: &str, prefix: &str) -> Option<usize> {
 
 pub(super) const VERTEX_KEYS: [&str; 8] = ["VX", "VY", "KIND", "CX", "CY", "SA", "EA", "R"];
 
-/// Write an edited pour into its Polygons6 record `i`: net, name, island removal and outline.
-/// Its place in the pour order is for [`write_orders`]. The fill stays as Altium poured it: it moves with a pour moved whole and takes a new
-/// net with it, and a warning asks for a repour in Altium whenever the outline or net changed.
-/// Returns whether anything was written.
+/// Write an edited pour into its Polygons6 record `i`: net, name, island removal, smallest island
+/// and outline. Its place in the pour order is for [`write_orders`]. The fill stays as Altium
+/// poured it: it moves with a pour moved whole and takes a new net with it, and a warning asks for
+/// a repour in Altium whenever the outline or net changed. Returns whether anything was written.
 pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<NetId>), (was, was_net): (&Pour, Option<NetId>), file: &str, report: &mut Report) -> bool {
     let name = &now.name;
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: polygon {name} {msg}"));
@@ -23,8 +24,8 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         warn(report, "moved to another layer, which is not written back yet (change its layer in Altium)".into());
         return false;
     }
-    if now.settings != was.settings {
-        warn(report, "has its own pour settings, which are not written back yet (set them in Altium's polygon dialog)".into());
+    if PourSettings { min_island: was.settings.min_island, ..now.settings } != was.settings {
+        warn(report, "has pour settings that are not written back yet (set them in Altium's polygon dialog)".into());
     }
     let (mut any, mut repour) = (false, None);
     let mut renet = None;
@@ -53,6 +54,11 @@ pub(super) fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Po
         }
         if now.remove_islands != was.remove_islands {
             set_bool(rec, "REMOVEDEAD", now.remove_islands);
+            any = true;
+        }
+        if now.settings.min_island != was.settings.min_island {
+            set_bool(rec, "REMOVEISLANDSBYAREA", true);
+            rec.set("AREATHRESHOLD", &fmt_island(now.settings.min_island));
             any = true;
         }
         if now.outline != was.outline && now.outline.len() >= 3 && !was.outline.is_empty() {
@@ -348,6 +354,13 @@ pub(super) fn as_written(kind: &Kind) -> std::borrow::Cow<'_, Kind> {
     }
 }
 
+/// The area below which a polygon leaves out a piece of copper, in squares of a ten-thousandth of
+/// a mil, the unit `smallest_island` reads. Unset keeps every piece, so it is 0.
+fn fmt_island(min_island: Option<i64>) -> String {
+    let area = min_island.filter(|a| *a > 0).unwrap_or(0);
+    format!("{:.6}", area as f64 / (2.54 * 2.54))
+}
+
 /// Append a new pour as a Polygons6 record, with its copper. `stale` is whether that no longer
 /// suits the board, and none for a shelved pour.
 pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, stale: Option<bool>, file: &str, report: &mut Report) {
@@ -378,7 +391,7 @@ pub(super) fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>
         ("MINPRIMLENGTH", "3mil".into()),
         ("SHELVED", tf(stale.is_none()).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
-        ("ISLANDAREATHRESHOLD", "2500000000".into()),
+        ("AREATHRESHOLD", fmt_island(p.settings.min_island)),
         ("NAME", crate::pcb::polygon_codes(&p.name)),
         ("POURINDEX", p.order.to_string()),
     ]
