@@ -206,7 +206,7 @@ impl Cx<'_> {
                     self.items.extend(made);
                 }
                 "dimension" => {
-                    let made = self.dimension(n);
+                    let made = self.dimension(n, &frame, "");
                     self.items.extend(made);
                 }
                 // Read once the board has all its tracks.

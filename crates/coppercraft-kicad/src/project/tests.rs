@@ -236,6 +236,36 @@ fn a_part_left_out_of_kicads_position_files_is_left_out_here() {
 }
 
 #[test]
+fn dimensions_in_a_part_are_drawn() {
+    let part = |d: &str, side: &str, at: &str, layer: &str, n: u32| {
+        let u = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
+        format!(r#"(footprint "lib:X" (layer "{side}.Cu") (uuid "{}") (at {at}) (property "Reference" "{d}" (at 0 0 0) (layer "{side}.SilkS") (uuid "{}") (effects (font (size 1 1) (thickness 0.15))))
+         (dimension (type aligned) (layer "{layer}") (uuid "{}") (pts (xy -1 0) (xy 3 0)) (height 1)
+          (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))
+          (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (arrow_direction outward) (extension_height 0.58642) (extension_offset 0.5) (keep_text_aligned yes))
+          (gr_text "4 mm" (at 1 1 0) (layer "{layer}") (uuid "{}") (effects (font (size 1 1) (thickness 0.15)))))
+         (pad "1" smd rect (at -1 0) (size 1 1) (layers "{side}.Cu" "{side}.Mask") (uuid "{}")))"#, u(0), u(1), u(2), u(3), u(4), u(5))
+    };
+    let r = one(&format!("{}{}", part("U1", "F", "20 10 90", "Dwgs.User", 1), part("U2", "B", "30 10", "B.SilkS", 2)));
+    assert!(!warned(&r, "dimensions drawn in a part are left out"), "{:?}", r.warnings);
+    let b = &r.project.boards[0];
+    let dims = |d: &str| {
+        let c = b.components.iter().find(|c| c.designator == d).unwrap();
+        let d = c.footprint.items.iter().find_map(|i| if let Kind::Dimension(d) = &i.kind { Some(d.clone()) } else { None }).unwrap();
+        let place = coppercraft_shapes::Place::of(c);
+        (d, c.placement.mirror, place)
+    };
+    let (d, _, place) = dims("U1");
+    assert_eq!((d.kind, d.layer, d.offset, d.precision), (coppercraft_model::dimension::DimKind::Aligned, Layer::Mechanical(17), -mm(1.0), 4));
+    assert_eq!(d.points, vec![pt(mm(-1.0), 0), pt(mm(3.0), 0)]);
+    // Laid on the board, the ends turn and move with the part: 90 degrees from (20, 10).
+    assert_eq!((place.p(d.points[0]), place.p(d.points[1])), (pt(mm(20.0), mm(-11.0)), pt(mm(20.0), mm(-7.0))));
+    let (d, mirror, _) = dims("U2");
+    assert!(mirror && d.layer == Layer::TopOverlay, "on a bottom part the drawing layer is kept opposite, as its shapes are");
+    assert_eq!(d.points, vec![pt(mm(-1.0), 0), pt(mm(3.0), 0)]);
+}
+
+#[test]
 fn holes_drilled_again_stop_the_files_for_a_fab() {
     let again = |how: &str| format!("(via (at 5 5) (size 0.8) (drill 0.4) {how} (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\"))
         (footprint \"t:t\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000002\") (at 15 15) (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.9) {how} (layers \"*.Cu\" \"*.Mask\") (uuid \"00000000-0000-4000-8000-000000000003\")))");

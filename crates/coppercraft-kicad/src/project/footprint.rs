@@ -104,7 +104,6 @@ impl Cx<'_> {
         let around = margins(n, self.margins);
         let (mut items, mut cut, mut models) = (vec![], vec![], vec![]);
         let Node::List(children) = n else { return (items, cut, models) };
-        let mut dimensions = false;
         for c in children {
             let Some(head) = c.head() else { continue };
             let uuid = child_text(c, "uuid").unwrap_or("").to_string();
@@ -116,7 +115,7 @@ impl Cx<'_> {
                 "fp_text_box" => items.extend(self.text_box(c, frame, &uuid, who)),
                 "table" => items.extend(self.table(c, frame, &uuid, who)),
                 "image" | "barcode" => self.notes.fab(&format!("a {} of a part is left out", head.trim_start_matches("fp_").replace('_', " ")), who),
-                "dimension" => dimensions = true,
+                "dimension" => items.extend(self.dimension(c, frame, who)),
                 _ if head.starts_with("fp_") => {
                     if names(c).contains(&"Edge.Cuts") {
                         let drawn = edges(c, &|p| frame.place.apply(frame.local(p)));
@@ -129,9 +128,6 @@ impl Cx<'_> {
                 }
                 _ => {}
             }
-        }
-        if dimensions {
-            self.notes.note("dimensions drawn in a part are left out", who);
         }
         (items, cut, models)
     }

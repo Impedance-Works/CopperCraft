@@ -1,8 +1,9 @@
 //! Dimensions drawn on the board.
 
 use super::board::Cx;
+use super::graphic::Frame;
 use super::layers::names;
-use crate::import::{child_text, fp, num, xy_list};
+use crate::import::{child_text, num, xy_list};
 use crate::sexpr::Node;
 use coppercraft_model::dimension::{DimFormat, DimKind, DimUnit, Dimension};
 use coppercraft_model::geom::{Coord, Point, mm};
@@ -13,20 +14,21 @@ fn number(n: Option<&Node>, name: &str) -> Option<f64> {
 }
 
 impl Cx<'_> {
-    pub fn dimension(&mut self, n: &Node) -> Option<Item> {
+    pub fn dimension(&mut self, n: &Node, frame: &Frame, who: &str) -> Option<Item> {
         let uuid = child_text(n, "uuid").unwrap_or("").to_string();
         let name = names(n).first().map(ToString::to_string)?;
         let Some(layer) = self.layer(&name) else {
-            self.notes.note(&format!("dimensions on the KiCad layer {name}, which has no layer here, are left out"), "");
+            self.notes.note(&format!("dimensions on the KiCad layer {name}, which has no layer here, are left out"), who);
             return None;
         };
-        let points: Vec<Point> = xy_list(n).into_iter().map(fp).collect();
+        let layer = frame.layer(layer);
+        let points: Vec<Point> = xy_list(n).into_iter().map(|p| frame.local(p)).collect();
         let [a, b] = points[..] else {
-            self.notes.note("a dimension with no two ends is left out", "");
+            self.notes.note("a dimension with no two ends is left out", who);
             return None;
         };
         let text = n.find("gr_text");
-        let label = text.and_then(|t| t.find("at")).map(|t| fp((num(t, 0), num(t, 1))));
+        let label = text.and_then(|t| t.find("at")).map(|t| frame.local((num(t, 0), num(t, 1))));
         let kind = child_text(n, "type").unwrap_or("aligned");
         let mut d = match kind {
             "orthogonal" => Dimension { angle: number(Some(n), "orientation").unwrap_or(0.0) * 90.0, ..Dimension::new(DimKind::Linear, layer, vec![a, b]) },
@@ -67,7 +69,7 @@ impl Cx<'_> {
         d.text_height = height.unwrap_or(d.text_height);
         d.line_width = number(n.find("style"), "thickness").map_or(d.line_width, mm);
         if let (true, Some(label)) = (matches!(kind, "aligned" | "orthogonal"), label) && moved(&d, a, b, label) {
-            self.notes.note("a dimension's text is in the middle of its line, not where it was put", text.and_then(|t| t.arg(0)).unwrap_or(""));
+            self.notes.note("a dimension's text is in the middle of its line, not where it was put", who);
         }
         Some(self.item(&uuid, Kind::Dimension(d), None))
     }
