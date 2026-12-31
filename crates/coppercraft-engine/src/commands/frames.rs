@@ -272,6 +272,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_with_any_note_of_its_own_hides_the_projects_and_keeps_them_when_saved() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let ten: Vec<String> = (1..=10).map(|i| format!("Project {i}")).collect();
+        s.run("sch.sheet.template.apply", json!({"notes": ten})).unwrap();
+        let notes = |s: &crate::Session| coppercraft_model::frame::Fields::of(&s.project, 0).notes().into_iter().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(notes(&s), ten, "in number order, not as text");
+        // Numbered by hand, as an imported sheet's may be.
+        s.run("sch.sheet.set", json!({"sheet": 0, "params": [{"name": "Note2", "value": "Mine"}]})).unwrap();
+        assert_eq!(notes(&s), ["Mine"]);
+        let dir = std::env::temp_dir().join(format!("cc-sheet-notes-{}", std::process::id()));
+        let path = dir.join("n.ccprj");
+        s.run("project.save", json!({"path": path, "overwrite": true})).unwrap();
+        let mut again = crate::session();
+        again.run("project.open", json!({"path": path})).unwrap();
+        assert_eq!(notes(&again), ["Mine"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn erc_warns_off_the_sheet_and_under_the_title_block() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();

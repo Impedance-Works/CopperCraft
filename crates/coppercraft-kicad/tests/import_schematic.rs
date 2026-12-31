@@ -157,7 +157,10 @@ fn a_schematic_of_everything_is_read() {
     assert!(told("a power symbol that names a net on its own sheet only is a net label here (LOC and 1 more)"), "{:?}", got.warnings);
     assert_eq!(got.warnings.len(), 2, "{:?}", got.warnings);
 
-    let Some(cli) = kicad_cli() else { return eprintln!("SKIPPED the comparison with KiCad: needs kicad-cli") };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("a_schematic_of_everything_is_read", "kicad-cli");
+        return;
+    };
     let (pins, names) = apart(&kicad_nets(&cli, &dir.join("p.kicad_sch"), &dir.join("k.net")), &ours);
     assert!(pins.is_empty() && names.is_empty(), "{pins:#?} {names:#?}");
 }

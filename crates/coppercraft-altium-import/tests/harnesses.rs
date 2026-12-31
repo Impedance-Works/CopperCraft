@@ -7,7 +7,7 @@ use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{export_new, render, render_new};
 use coppercraft_connect::netlist;
 use coppercraft_model::geom::{Point, pt};
-use coppercraft_model::sch::{HarnessConnector, HarnessEntry, HarnessType, Item, Kind, Port, Sheet, SheetEntry, SheetSymbol, Side, Style};
+use coppercraft_model::sch::{HarnessConnector, HarnessEntry, HarnessType, Item, Kind, LineWidth, Port, Sheet, SheetEntry, SheetSymbol, Side, Style};
 use coppercraft_model::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -43,12 +43,12 @@ fn project() -> Project {
     for (k, side) in [Side::Right, Side::Left, Side::Top, Side::Bottom].into_iter().enumerate() {
         put(&mut child, None, connector(pt(10 * STEP, (20 + 10 * k as i64) * STEP), side, (k == 0).then_some(STEP)));
     }
-    put(&mut child, Some(0xFF_0000), Kind::SignalHarness { points: vec![pt(16 * STEP, 19 * STEP), pt(20 * STEP, 19 * STEP), pt(20 * STEP, 15 * STEP)], name: "MAIN".into() });
+    put(&mut child, Some(0xFF_0000), Kind::SignalHarness { points: vec![pt(16 * STEP, 19 * STEP), pt(20 * STEP, 19 * STEP), pt(20 * STEP, 15 * STEP)], name: "MAIN".into(), width: Some(LineWidth::Large) });
     put(&mut child, None, Kind::Port(Port { name: "BUS".into(), at: pt(20 * STEP, 15 * STEP), width: 5 * STEP, height: STEP, ..Default::default() }));
     let mut top = Sheet { id: Id(1), name: "Top".into(), file: "Top.SchDoc".into(), ..Default::default() };
     let entries = vec![SheetEntry { name: "BUS".into(), side: Side::Right, offset: STEP, ..Default::default() }, SheetEntry { name: "EN".into(), side: Side::Right, offset: 3 * STEP, ..Default::default() }];
     put(&mut top, None, Kind::SheetSymbol(SheetSymbol { name: "U_Child".into(), file: "Child.SchDoc".into(), at: pt(10 * STEP, 20 * STEP), size: pt(10 * STEP, 8 * STEP), entries, ..Default::default() }));
-    put(&mut top, None, Kind::SignalHarness { points: vec![pt(20 * STEP, 19 * STEP), pt(25 * STEP, 19 * STEP)], name: String::new() });
+    put(&mut top, None, Kind::SignalHarness { points: vec![pt(20 * STEP, 19 * STEP), pt(25 * STEP, 19 * STEP)], name: String::new(), width: None });
     p.sheets = vec![top.into(), child.into()];
     p
 }
@@ -116,8 +116,11 @@ fn harnesses_come_back_from_a_new_project() {
     let child = back.sheets.iter().find(|s| s.name == "Child").unwrap();
     let connectors = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::HarnessConnector(c) => Some(HarnessConnector { exit: c.exit.or(Some(if matches!(c.side, Side::Left | Side::Right) { c.size.y } else { c.size.x } / 2)), ..c.clone() }), _ => None }).collect::<Vec<_>>();
     assert_eq!(connectors(child), connectors(&p.sheets[1]));
-    let lines = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::SignalHarness { points, .. } => Some((points.clone(), i.style.color)), _ => None }).collect::<Vec<_>>();
+    let lines = |s: &Sheet| s.items.iter().filter_map(|i| match &i.kind { Kind::SignalHarness { points, width, .. } => Some((points.clone(), i.style.color, *width)), _ => None }).collect::<Vec<_>>();
     assert_eq!(lines(child), lines(&p.sheets[1]));
+    // The usual width and colour stay unsaid.
+    let top = back.sheets.iter().find(|s| s.name == "Top").unwrap();
+    assert_eq!(lines(top), lines(&p.sheets[0]));
     // Altium has no name on the harness itself: it is a net label at its start.
     let label = child.items.iter().find_map(|i| match &i.kind { Kind::NetLabel(l) => Some((l.text.as_str(), l.at)), _ => None });
     assert_eq!(label, Some(("MAIN", pt(16 * STEP, 19 * STEP))));
@@ -174,7 +177,12 @@ fn said(all: &[Record], r: &Record) -> Vec<(String, String)> {
 /// from before the harness was changed.
 #[test]
 fn corpus_harnesses_are_all_written() {
-    for (n, prj) in coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_harnesses_are_all_written", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, prj) in files.into_iter().enumerate() {
         let imp = import(&prj).unwrap();
         let (files, _) = render_new(&imp.project).unwrap();
         // Where the originals are: sheets may sit in folders below the project.

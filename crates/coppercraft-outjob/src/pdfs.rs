@@ -853,7 +853,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         tables.extend(b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![] }));
         let mech: Vec<&pcb::Kind> = b.items.iter().map(|i| &i.kind).chain(&tables).filter(|k| matches!(k, pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } if *layer == DRAWING_LAYER) || matches!(k, pcb::Kind::Text(t) if t.layer == DRAWING_LAYER)).collect();
         let fit = mech.iter().fold(bbox, |r, k| match k {
-            pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.height * t.text.chars().count() as i64)),
+            pcb::Kind::Text(t) => r.union(Rect::new(t.at, t.at).inflate(t.wide() * t.text.chars().count() as i64)),
             k => r.union(kind_bbox(k)),
         });
         let mut v = View::fit(&mut p, fit, area, false, false);
@@ -879,7 +879,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
             match k {
                 pcb::Kind::Track { a, b, width, .. } => v.segments(&[(*a, *b)], v.len(*width).max(0.4), INK),
                 pcb::Kind::Arc { arc, width, .. } => v.polyline(&arc.flatten(coppercraft_geom::mm(0.01)), v.len(*width).max(0.4), INK, 255, false),
-                pcb::Kind::Text(t) => v.text(&t.text, t.at, t.height, t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
+                pcb::Kind::Text(t) => v.text_sized(&t.text, t.at, t.height, t.wide(), t.angle, t.mirror, (0.0, 0.0), v.len(t.stroke).max(0.4), INK),
                 _ => {}
             }
         }
@@ -1073,7 +1073,7 @@ mod tests {
         let item = |kind| Item { id: coppercraft_model::Id(0), origin: None, net: None, kind };
         p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }).into());
         let label = "Mechanical 1 note";
-        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
+        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
         let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
         assert_fab_annotation(&plain, &marked, label);
         if let Ok(out) = std::env::var("COPPERCRAFT_FAB_PDF") {

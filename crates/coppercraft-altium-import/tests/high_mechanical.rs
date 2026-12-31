@@ -1,7 +1,8 @@
 //! Mechanical 17 to 32 have no one byte number of their own: a record has that of Mechanical 16 and
 //! names the layer in its full number. They were all read as Mechanical 16 before. Hand-made board.
 
-use coppercraft_altium_import::writeback::{export_new, render};
+use coppercraft_altium::pcb::PcbDoc;
+use coppercraft_altium_import::writeback::{export_new, render, render_new};
 use coppercraft_altium_import::{board_read_otherwise, import};
 use coppercraft_model::geom::{Arc, Polygon, pt};
 use coppercraft_model::pcb::{Board, Edge, Item, Kind, Layer, Pad, PadShape, RegionKind, Text};
@@ -16,7 +17,7 @@ fn drawn(layer: Layer, y: i64) -> Vec<Kind> {
         Kind::Track { layer, a: pt(0, y), b: pt(MM, y), width: 200_000 },
         Kind::Arc { layer, arc: Arc { centre: pt(4 * MM, y), radius: MM, start: 0.0, sweep: 90.0 }, width: 200_000 },
         Kind::Fill { layer, a: pt(8 * MM, y), b: pt(9 * MM, y + MM), angle: 0.0 },
-        Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+        Kind::Text(Text { layer, at: pt(12 * MM, y), text: "New".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
         Kind::Pad(Pad { name: "9".into(), at: pt(16 * MM, y), angle: 0.0, layer, shape: PadShape::Round, size: pt(MM, MM), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
         Kind::Region { layer, polygon: Polygon::new(square), kind: RegionKind::Copper },
     ]
@@ -89,4 +90,27 @@ fn an_older_import_leaves_them_where_the_file_has_them() {
     }
     assert_eq!(on(&back(&p, &src)), on(&fresh));
     assert!(board_read_otherwise(11, &fresh).is_some_and(|w| w.contains("Mechanical 17 to 32")));
+}
+
+/// What is on a mechanical layer that is off can not be seen in Altium.
+#[test]
+fn a_new_file_has_the_mechanical_layers_in_use_on() {
+    let (mut p, _) = board("on");
+    let on = |p: &Project| {
+        let files = render_new(p).unwrap().0;
+        let doc = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+        let r = doc.board().unwrap().clone();
+        let older: Vec<u32> = (1..=16).filter(|n| r.get(&format!("LAYER{}MECHENABLED", 56 + n)).as_deref() == Some("TRUE")).collect();
+        let rows = (0..).map_while(|n| Some((r.get(&format!("LAYER_V8_{n}LAYERID"))?.parse::<u32>().unwrap(), r.get(&format!("LAYER_V8_{n}MECHENABLED")))));
+        let newer: Vec<u32> = rows.filter(|(id, on)| id >> 16 == 0x0102 && on.as_deref() == Some("TRUE")).map(|(id, _)| id & 0xffff).collect();
+        (older, newer)
+    };
+    // Mechanical 1 is on in every new file.
+    assert_eq!(on(&p), (vec![1, 16], vec![1, 16, 17, 32]));
+    // Both halves of a pair, with nothing on them.
+    p.boards[0].layer_pairs = vec![(5, 6)];
+    assert_eq!(on(&p), (vec![1, 5, 6, 16], vec![1, 5, 6, 16, 17, 32]));
+    p.boards[0].items.clear();
+    p.boards[0].layer_pairs.clear();
+    assert_eq!(on(&p), (vec![1], vec![1]));
 }

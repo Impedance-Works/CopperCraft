@@ -38,7 +38,7 @@ pub(crate) fn board() -> Board {
             item(Kind::Arc { layer: Layer::Copper(0), arc: Arc { centre: pt(mm(20.0), mm(10.0)), radius: mm(3.0), start: 0.0, sweep: 90.0 }, width: mm(0.25) }),
             item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() })),
             item(Kind::Region { layer: Layer::Copper(0), polygon: tri, kind: RegionKind::Copper }),
-            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
+            item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
             pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
         ].into_iter().map(Into::into).collect::<Vec<_>>(),
         components: vec![
@@ -48,7 +48,7 @@ pub(crate) fn board() -> Board {
             ]),
             comp("B1", Placement { at: pt(mm(20.0), mm(5.0)), rotation: 0.0, mirror: true }, vec![
                 pad("1", pt(mm(1.0), 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None),
-                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
+                item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), width: None, stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
             ]),
         ].into_iter().map(Into::into).collect::<Vec<_>>(),
         ..Default::default()
@@ -446,7 +446,7 @@ fn dump_demo_for_inspection() {
 #[test]
 fn upside_down_silk_text_is_turned_upright() {
     let silk = |angle: f64, placement: Option<Placement>| {
-        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false, font: Default::default(), text_box: None }));
+        let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle, mirror: false, font: Default::default(), text_box: None }));
         let b = match placement {
             None => Board { items: vec![t].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() },
             Some(pl) => Board { components: vec![comp("R1", pl, vec![t])].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() },
@@ -513,8 +513,8 @@ fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
 fn free_text_reaches_silk_and_copper() {
     let mut b = board();
     b.items = vec![
-        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default(), text_box: None })),
-        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
+        item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default(), text_box: None })),
+        item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None })),
     ].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -613,7 +613,7 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     let mut b = board();
     let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
     b.items.push(track(Layer::Mechanical(1), 1.0).into());
-    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
+    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), width: None, stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default(), text_box: None })).into());
     b.items.push(track(Layer::VSCORE, 3.0).into());
     b.items.push(track(Layer::OUTLINE_MARKS, 4.0).into());
     b.items.push(track(Layer::COURTYARD, 5.0).into());
@@ -679,7 +679,7 @@ fn a_region_hole_erases_nothing_drawn_before_it() {
 fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
     let mut b = board();
     let font = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
-    let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), stroke: mm(0.15), angle: 0.0, mirror: false, font, text_box: None };
+    let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font, text_box: None };
     b.items = vec![item(Kind::Text(t.clone()))].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -813,7 +813,7 @@ fn copper_drawn_on_an_altium_plane_is_warned_about() {
     let mut b = board();
     b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal, "Top"), sl(Layer::Plane(0), StackKind::Plane, "GND"), sl(Layer::Copper(2), StackKind::Signal, "Mid"), sl(Layer::Copper(3), StackKind::Signal, "Bottom")] };
     let track = |layer| item(Kind::Track { layer, a: pt(0, 0), b: pt(mm(2.0), 0), width: mm(0.2) });
-    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer: Layer::Plane(0), at: pt(mm(4.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     let void = Kind::Region { layer: Layer::Plane(0), polygon: Polygon::new(vec![pt(0, 0), pt(mm(1.0), 0), pt(0, mm(1.0))]), kind: RegionKind::Cutout };
     let place = |mirror| Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror };
     b.components = vec![comp("U1", place(false), vec![track(Layer::Copper(2))]).into()];
@@ -911,7 +911,7 @@ fn a_scoped_paste_rule_counts_whatever_the_mask_rules_are() {
 /// `.Designator` typed in a footprint plots as the part's name (#849).
 #[test]
 fn special_strings_in_a_part_plot_as_its_values() {
-    let text = |words: &str| item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: words.into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
+    let text = |words: &str| item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: words.into(), height: mm(1.0), width: None, stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default(), text_box: None }));
     let plot = |words: &str| {
         let mut b = board();
         b.components = vec![comp("R7", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![text(words)]).into()];

@@ -35,7 +35,6 @@ pub struct State {
 }
 
 /// A question before a command that cannot be taken back.
-#[derive(Clone)]
 pub(super) struct Confirm {
     pub title: &'static str,
     pub text: String,
@@ -45,6 +44,8 @@ pub(super) struct Confirm {
     pub run: (&'static str, Value),
     /// Offer to open this project again as it is on disk instead.
     pub reload: Option<PathBuf>,
+    /// Told whether the command went ahead, when the caller needs its answer.
+    pub then: Option<Box<dyn FnOnce(&mut Shell, bool) + 'static>>,
 }
 
 /// Something that replaces or ends the open project.
@@ -159,6 +160,7 @@ impl Shell {
                 yes: "Save Over",
                 run: ("project.save", json!({"path": path, "overwrite": true})),
                 reload: Some(path.to_path_buf()),
+                then: None,
             });
         }
         let fate = fate.text();
@@ -169,6 +171,7 @@ impl Shell {
             yes: "Save Over",
             run: ("project.save", json!({"path": path, "overwrite": true})),
             reload: Some(path.to_path_buf()),
+            then: None,
         });
     }
 
@@ -188,6 +191,7 @@ impl Shell {
             yes: "Write New Files",
             run: ("export.altium", params),
             reload: None,
+            then: None,
         });
     }
 
@@ -217,15 +221,17 @@ impl Shell {
         if !(go || reload || cancel || shown.close) {
             return;
         }
-        let Some(c) = self.rec.confirm.take() else { return };
+        let Some(mut c) = self.rec.confirm.take() else { return };
         let save_first = c.run.0 == super::outjob_doc::SAVE_FIRST;
         if go && save_first {
             self.oj_save_then();
         } else if go && !c.run.0.is_empty() {
-            if super::engine_run::slow(c.run.0) {
-                self.engine_start(c.run.0, c.run.1);
-            } else {
-                self.engine(c.run.0, c.run.1);
+            match c.then.take() {
+                Some(then) => self.engine_job(c.run.0, c.run.1, move |shell, saved| then(shell, saved.is_some())),
+                None if super::engine_run::slow(c.run.0) => self.engine_start(c.run.0, c.run.1),
+                None => {
+                    self.engine(c.run.0, c.run.1);
+                }
             }
         } else if !go {
             if save_first {
@@ -234,6 +240,9 @@ impl Shell {
             if let Some(path) = c.reload.filter(|_| reload) {
                 self.rec.reloading = Some(path.clone());
                 self.open_reporting(&path);
+            }
+            if let Some(then) = c.then.take() {
+                then(self, false);
             }
         }
     }
@@ -565,7 +574,10 @@ fn ago(t: u64) -> String {
         s if s < 90 => "a minute ago".into(),
         s if s < 90 * 60 => format!("{} minutes ago", s / 60),
         s if s < 36 * 3600 => format!("{} hours ago", s / 3600),
-        s => format!("{} days ago", s / 86400),
+        s => match s / 86400 {
+            1 => "1 day ago".into(),
+            d => format!("{d} days ago"),
+        },
     }
 }
 
@@ -1258,5 +1270,15 @@ mod tests {
                 assert!(commands.contains(&ViewportCommand::Close));
             }
         }
+    }
+
+    #[test]
+    fn ago_uses_singular_for_one_day_and_plural_for_many() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(super::ago(now - 40 * 3600), "1 day ago");
+        assert_eq!(super::ago(now - 72 * 3600), "3 days ago");
     }
 }
