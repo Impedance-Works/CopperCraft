@@ -169,6 +169,25 @@ fn plain() -> Board {
 }
 
 #[test]
+fn a_keepout_for_some_kinds_only_cuts_the_copper_it_forbids() {
+    use coppercraft_model::pcb::{KeepOutKinds, KeptOut};
+    let fills = |kinds: Option<Vec<KeptOut>>| {
+        let mut b = plain();
+        let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        track(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(1.0), mm(1.0)), pt(mm(9.0), mm(1.0)), mm(0.2));
+        let area = next_id(&b);
+        let ring = vec![pt(mm(4.0), mm(4.0)), pt(mm(6.0), mm(4.0)), pt(mm(6.0), mm(6.0)), pt(mm(4.0), mm(6.0))];
+        b.items.push(Item { id: area, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: coppercraft_geom::Polygon::new(ring), kind: RegionKind::KeepOut } }.into());
+        b.keepout_kinds = kinds.map(|kinds| vec![KeepOutKinds { id: area, kinds }]).unwrap_or_default();
+        repour_all(&mut b).unwrap();
+        inside(stored(&b, id), pt(mm(5.0), mm(5.0)))
+    };
+    assert!(fills(Some(vec![KeptOut::Via])), "a keepout for vias only lets the pour through");
+    assert!(!fills(Some(vec![KeptOut::Copper])), "a keepout for pours keeps the pour out");
+    assert!(!fills(None), "a keepout for everything keeps the pour out");
+}
+
+#[test]
 fn narrow_sliver_is_removed() {
     // A pour 10 x 10 mm on net A with a B track running 0.4 mm inside its top edge: the strip
     // left above the track's clearance is 0.4 - 0.1 - 0.254 = 0.046 mm, under the minimum width.

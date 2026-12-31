@@ -1178,13 +1178,17 @@ pub struct Stripped {
     pub layers: Vec<Layer>,
 }
 
-/// A keepout (`id`) that keeps out only `kinds` of object, as Altium's Keepout Restrictions say. DRC
-/// goes by it. Pours take every keepout as one for everything, and so does the router, but for a line on
-/// the KeepOut layer: it does not see one for some kinds only.
+/// A keepout (`id`) that keeps out only `kinds` of object, as Altium's Keepout Restrictions say. DRC,
+/// pours and the router all go by it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeepOutKinds {
     pub id: Id,
     pub kinds: Vec<KeptOut>,
+}
+
+/// Whether a keepout that keeps out `kinds` of object only (none for all) keeps out `kind`.
+pub fn keeps_out(kinds: Option<&[KeptOut]>, kind: KeptOut) -> bool {
+    kinds.is_none_or(|kinds| kinds.contains(&kind))
 }
 
 /// A track (`id`) with settings of its own in its Altium file that this model does not hold, such as
@@ -1339,6 +1343,16 @@ impl Board {
 
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
+    }
+
+    /// The kinds of object the keepout `id` keeps out; none for one that keeps out everything.
+    pub fn kept_out(&self, id: Id) -> Option<&[KeptOut]> {
+        self.keepout_kinds.iter().find(|k| k.id == id).map(|k| &k.kinds[..])
+    }
+
+    /// Whether the keepout `id` keeps out an object of `kind`.
+    pub fn keeps_out(&self, id: Id, kind: KeptOut) -> bool {
+        self::keeps_out(self.kept_out(id), kind)
     }
     /// The stack's finished thickness ([`LayerStack::thickness`]).
     pub fn thickness(&self) -> Coord {

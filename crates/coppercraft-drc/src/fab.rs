@@ -65,7 +65,6 @@ impl Ctx<'_> {
         if only.is_some() {
             let _ = coppercraft_model::progress::report("Checking keepouts", 0, 0);
         }
-        let some: HashMap<Id, &[KeptOut]> = board.keepout_kinds.iter().map(|k| (k.id, &k.kinds[..])).collect();
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let (layers, geos, line) = match keeps_out(item, xf, &cx.copper) {
@@ -74,7 +73,7 @@ impl Ctx<'_> {
                 None => return,
             };
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: some.get(&item.id).copied() });
+            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: board.kept_out(item.id) });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -100,7 +99,7 @@ impl Ctx<'_> {
                 let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
-                if own || only.is_some_and(|kinds| !kinds.contains(&kept_out(info))) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
+                if own || !pcb::keeps_out(*only, kept_out(info)) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
                     continue;
                 }
                 let near = o.geo.bbox.inflate(reach);
