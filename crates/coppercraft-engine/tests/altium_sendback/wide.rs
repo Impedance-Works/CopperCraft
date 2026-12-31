@@ -439,6 +439,15 @@ impl Trip {
             }
         };
         let list: Vec<String> = serde_json::from_str::<Vec<String>>(&warnings).unwrap().iter().map(|w| w.to_lowercase().replace('_', " ")).collect();
+        // One value of a sheet that is used twice can be written for each of the two.
+        let [back, ours] = [back, ours].map(|mut f| {
+            for v in f.iter_mut().filter(|(k, _)| k.starts_with("variant ")).map(|x| x.1) {
+                let mut lists: [Vec<String>; 2] = serde_json::from_str(v).unwrap();
+                lists.iter_mut().for_each(Vec::dedup);
+                *v = json!(lists).to_string();
+            }
+            f
+        });
         let unsaid: Vec<String> = differ(&back, &ours).into_iter().filter(|k| { let w = words(k); !list.iter().any(|l| w.iter().all(|w| l.contains(w.as_str()))) }).collect();
         // Without sheet symbols the file spells out what Automatic is here.
         let scope = format!("NetIdentifierScope={}", coppercraft_connect::effective_scope(&self.s.project).name());
@@ -666,7 +675,7 @@ fn no_trip_loses_anything_with_a_board_left_behind() {
 }
 
 /// Seeds of the next test that found a fault once.
-const LOST: [u64; 40] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494, 2859, 2908, 3024, 3056, 3058, 3303, 3382, 3387, 3468, 3535, 3688, 4346];
+const LOST: [u64; 42] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518, 1766, 1944, 2229, 2494, 2859, 2908, 3024, 3056, 3058, 3303, 3382, 3387, 3468, 3535, 3688, 4346, 5106, 5312];
 
 /// The same when every other time what was sent is not saved here: it is Altium's then.
 #[test]

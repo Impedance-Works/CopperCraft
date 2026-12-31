@@ -271,3 +271,21 @@ fn a_new_part_that_was_replaced_before_it_was_sent_is_no_clash() {
     let (s, dir) = lost("new-replaced", |s| _ = run(s, "sch.place.part", json!({"at": ["2000mil", "8300mil"], "designator": "X11", "part": "LED-0603", "sheet": 0, "value": "11k"})), |s| replace(s, "X11", "RES-0805"));
     loaded(s, &dir, |s, at| assert_eq!(footprints(s, "X11"), ["R_0805_2012Metric"; 2], "{at}"));
 }
+
+/// Altium's file holds no thickness of a paste layer. The one that was saved is not gone when
+/// another was sent.
+#[test]
+fn a_saved_value_that_the_file_does_not_hold_stays() {
+    let set = |s: &mut Session, t: &str| _ = run(s, "pcb.stackup.layer", json!({"board": 0, "layer": 1, "thickness": t}));
+    let (mut s, dir) = lost("paste", |s| set(s, "1.3mm"), |s| {
+        set(s, "1.2mm");
+        // Enough for its file to be known as the one that was sent.
+        for y in ["1200mil", "1300mil"] {
+            run(s, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [["500mil", y], ["600mil", y]], "width": "10mil"}));
+        }
+    });
+    let was = s.project.boards[0].stack.clone();
+    run(&mut s, RELOAD, json!({"keep": true}));
+    assert_eq!(s.project.boards[0].stack, was);
+    _ = std::fs::remove_dir_all(dir);
+}

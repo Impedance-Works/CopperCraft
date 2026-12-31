@@ -285,7 +285,9 @@ fn by_number(lists: [&Vec<Value>; 3]) -> Option<[Vec<(u64, &Value)>; 3]> {
 }
 
 fn put(e: &Value, s: &Value, b: &Value) -> Value {
-    if e == s {
+    // What Altium's file does not hold is not in it for the design that was saved either.
+    let nothing = |v: &Value| v.is_null() || *v == Value::from(0) || *v == Value::from("") || *v == Value::from(false);
+    if e == s || nothing(b) && !nothing(e) {
         return b.clone();
     }
     if let (Value::Object(x), Value::Object(y), Value::Object(z)) = (e, s, b) {
