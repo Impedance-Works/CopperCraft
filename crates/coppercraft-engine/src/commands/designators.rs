@@ -147,9 +147,25 @@ mod tests {
         super::silk::crowded(&s.project.boards[0]).iter().any(|v| v["designator"].as_str() == Some(designator))
     }
 
-    fn drag_part(s: &mut Session, designator: &str, dx: i64) {
+    fn drag_part(s: &mut Session, designator: &str, dx: i64, dy: i64) {
         let id = s.project.boards[0].components.iter().find(|c| c.designator == designator).unwrap().id.0;
-        s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": 0})).unwrap();
+        s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": dy})).unwrap();
+    }
+
+    /// The drag that puts the start of `designator`'s label on the middle of `other`.
+    fn onto(s: &Session, designator: &str, other: &str) -> (i64, i64) {
+        let of = |d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap();
+        let text = of(designator).placement.xf().apply(label(s, designator).0);
+        let d = of(other).placement.at - text;
+        (d.x, d.y)
+    }
+
+    /// Two parts far enough apart that both designators are clear.
+    fn apart() -> Session {
+        let mut s = two_parts();
+        s.run("pcb.component.place", json!({"board": 0, "designator": "R2", "at": ["20mm", "10mm"]})).unwrap();
+        assert!(!crowded(&s, "R1") && !crowded(&s, "R2"), "{:?}", super::silk::crowded(&s.project.boards[0]));
+        s
     }
 
     fn two_parts() -> Session {
@@ -166,13 +182,12 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_part_sets_its_crowded_designator_clear_in_the_same_step() {
-        let mut s = two_parts();
-        set_label(&mut s, "R1", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(1.8)));
-        assert!(crowded(&s, "R1"));
+    fn a_dragged_part_sets_its_newly_crowded_designator_clear_in_the_same_step() {
+        let mut s = apart();
         let before = label(&s, "R1");
         let part = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().placement.at;
-        drag_part(&mut s, "R1", 50_000);
+        let (dx, dy) = onto(&s, "R1", "R2");
+        drag_part(&mut s, "R1", dx, dy);
         assert!(!crowded(&s, "R1"), "{:?}", super::silk::crowded(&s.project.boards[0]));
         let after = label(&s, "R1");
         assert_ne!(after.0, before.0, "the label moved relative to its part");
@@ -183,17 +198,33 @@ mod tests {
     }
 
     #[test]
-    fn a_designator_placed_by_hand_is_left_where_it_is() {
+    fn a_designator_already_crowded_before_the_drag_stays() {
         let mut s = two_parts();
-        s.run("pcb.text.move", json!({"board": 0, "designator": "R1", "at": ["9.5mm", "11.8mm"]})).unwrap();
+        set_label(&mut s, "R1", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(1.8)));
+        set_label(&mut s, "R2", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(-1.8)));
+        assert!(crowded(&s, "R1") && crowded(&s, "R2"));
+        let (one, two) = (label(&s, "R1"), label(&s, "R2"));
+        drag_part(&mut s, "R1", 50_000, 0);
+        assert_eq!(label(&s, "R1"), one, "one part alone");
         assert!(crowded(&s, "R1"));
+        drag_part(&mut s, "R1", -50_000, 0);
+        let items: Vec<_> = s.project.boards[0].components.iter().map(|c| json!({"in": "board", "board": 0, "id": c.id.0})).collect();
+        s.run("pcb.drag", json!({"items": items, "dx": "1mm", "dy": 0})).unwrap();
+        assert_eq!((label(&s, "R1"), label(&s, "R2")), (one, two), "a group dragged together");
+    }
+
+    #[test]
+    fn a_designator_placed_by_hand_is_left_where_it_is() {
+        let mut s = apart();
+        let at = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().placement.xf().apply(label(&s, "R1").0);
+        s.run("pcb.text.move", json!({"board": 0, "designator": "R1", "at": [at.x, at.y]})).unwrap();
         let before = label(&s, "R1");
-        drag_part(&mut s, "R1", 50_000);
+        let (dx, dy) = onto(&s, "R1", "R2");
+        drag_part(&mut s, "R1", dx, dy);
         assert_eq!(label(&s, "R1"), before);
         assert!(crowded(&s, "R1"));
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         assert_eq!(label(&s, "R1"), before);
-        assert!(crowded(&s, "R1"));
     }
 
     #[test]
@@ -208,9 +239,27 @@ mod tests {
         set_label(&mut s, "R1", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(-0.5)));
         assert!(crowded(&s, "R1"));
         let before = label(&s, "R1");
-        drag_part(&mut s, "R1", 50_000);
+        let id = s.project.boards[0].components[0].id;
+        super::silk::clear_crowded(&mut s.project.boards[0], &[id]);
         assert_eq!(label(&s, "R1"), before);
         assert!(crowded(&s, "R1"));
+    }
+
+    /// The quick look round a text finds what the look at the whole board finds.
+    #[test]
+    fn the_look_round_a_text_agrees_with_the_look_at_the_board() {
+        let mut s = two_parts();
+        let id = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id;
+        let (mut crowded_at, mut clear_at) = (0, 0);
+        for x in -12..=12 {
+            for y in -12..=12 {
+                set_label(&mut s, "R1", coppercraft_model::geom::pt(x * 350_000, y * 350_000));
+                let near = !super::silk::crowded_among(&s.project.boards[0], &[id]).is_empty();
+                assert_eq!(near, crowded(&s, "R1"), "label at {x}, {y}");
+                *if near { &mut crowded_at } else { &mut clear_at } += 1;
+            }
+        }
+        assert!(crowded_at > 0 && clear_at > 0);
     }
 
     #[test]
@@ -219,7 +268,7 @@ mod tests {
         set_label(&mut s, "R2", coppercraft_model::geom::pt(coppercraft_model::geom::mm(-0.5), coppercraft_model::geom::mm(-1.8)));
         assert!(crowded(&s, "R2"));
         let before = label(&s, "R2");
-        drag_part(&mut s, "R1", 50_000);
+        drag_part(&mut s, "R1", 50_000, 0);
         assert_eq!(label(&s, "R2"), before);
     }
 
