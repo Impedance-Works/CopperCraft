@@ -400,7 +400,8 @@ impl Shell {
         true
     }
 
-    /// Over the 2D view while the first scene is built: nothing for a moment, then a small pill.
+    /// Over the 2D view while the first scene is built: nothing for a moment, then a small pill
+    /// in the middle, clear of the toolbars and their tooltips.
     fn v3_waiting(&mut self, ui: &Ui, waited: Duration) {
         if let Some(left) = QUIET.checked_sub(waited) {
             return ui.ctx().request_repaint_after(left);
@@ -409,8 +410,8 @@ impl Shell {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
         let rect = ui.available_rect_before_wrap();
         let free = super::docking::uncovered().map(|f| rect.intersect(f)).filter(|f| f.is_positive()).unwrap_or(rect);
-        let area = egui::Area::new(ui.scope_id().with("3d-waiting")).order(egui::Order::Middle).pivot(Align2::CENTER_BOTTOM);
-        let stop = area.fixed_pos(pos2(free.center().x, free.max.y - 10.0)).show(ui.ctx(), |ui| {
+        let area = egui::Area::new(ui.scope_id().with("3d-waiting")).order(egui::Order::Middle).pivot(Align2::CENTER_CENTER);
+        let stop = area.fixed_pos(free.center()).show(ui.ctx(), |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -808,6 +809,8 @@ mod tests {
         backdrop: bool,
         picture: bool,
         text: Vec<String>,
+        /// The middle of each text, up and down.
+        rows: Vec<f32>,
     }
 
     fn drawn(ctx: &egui::Context, shell: &mut Shell) -> Drawn {
@@ -821,12 +824,15 @@ mod tests {
             match shape {
                 egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => out.picture = true,
                 egui::Shape::Mesh(m) if m.vertices.first().is_some_and(|v| v.color == Color32::from_rgb(58, 64, 76)) => out.backdrop = true,
-                egui::Shape::Text(t) => out.text.push(t.galley.job.text.clone()),
+                egui::Shape::Text(t) => {
+                    out.text.push(t.galley.job.text.clone());
+                    out.rows.push(t.visual_bounding_rect().center().y);
+                }
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
                 _ => {}
             }
         }
-        let mut out = Drawn { shapes: 0, backdrop: false, picture: false, text: vec![] };
+        let mut out = Drawn { shapes: 0, backdrop: false, picture: false, text: vec![], rows: vec![] };
         frame.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
         out
     }
@@ -858,6 +864,8 @@ mod tests {
         let late = drawn(&ctx, &mut shell);
         assert!(says(&late, "Building 3D view") && says(&late, "Cancel") && !late.backdrop && !late.picture);
         assert!(late.shapes > flat.shapes);
+        let row = late.rows[late.text.iter().position(|t| t == "Building 3D view").unwrap()];
+        assert!((row - 240.0).abs() < 10.0, "the pill is in the middle, not at {row}");
 
         scene(worker);
         shell.v3_poll();

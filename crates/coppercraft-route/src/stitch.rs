@@ -252,15 +252,16 @@ impl Fit {
         let keep = shape.bbox.inflate(need_max);
         let bad = self.keepouts.any_candidate(keep, |i, _| {
             let k = &self.w.keepouts[i];
-            if !k.layers.iter().any(|l| layers.contains(l)) {
+            // One on this net lets it in.
+            if !k.layers.iter().any(|l| layers.contains(l)) || !k.keeps_out(info) || net.is_some() && k.net == net {
                 return false;
             }
             let need = match k.keep {
                 Keep::Out => 0.0,
                 Keep::Cutout => edge as f64,
-                // One on this net, or with no gap to it, lets it in.
+                // With no gap to it, it lets copper cross.
                 Keep::Line(i) => match self.w.clearance(info, &self.w.infos[i]) {
-                    gap if gap <= 0 || net.is_some() && k.net == net => return false,
+                    gap if gap <= 0 => return false,
                     gap => gap as f64 - 1.0,
                 },
             };
