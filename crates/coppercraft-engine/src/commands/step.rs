@@ -19,9 +19,13 @@ pub fn all() -> Vec<&'static Command> {
 /// removes the temporary file. Returns the writer's result and whether a file was there before.
 fn write_beside<T>(path: &std::path::Path, preview: bool, write: impl FnOnce(&mut dyn std::io::Write) -> Result<T, String>) -> Result<(T, bool), Error> {
     use std::io::Write as _;
+    let path = path.components().as_path();
     // A preview keeps nothing, so it writes in the system's temporary folder and needs no right to the target's.
     let system = std::env::temp_dir();
     let parent = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    if parent.exists() && !parent.is_dir() {
+        return Err(Error::Refused(format!("{} is a file, not a folder", parent.display())));
+    }
     let folder = if preview { system.as_path() } else { parent.ancestors().find(|d| !d.as_os_str().is_empty() && d.is_dir()).unwrap_or(std::path::Path::new(".")) };
     let prefix = format!(".{}.", path.file_name().unwrap_or_default().to_string_lossy());
     // A temporary file is private to its owner unless told otherwise; the system's umask still applies.
@@ -137,6 +141,38 @@ mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), b"whole", "the linked file changed");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step_export_to_a_file_path_ending_in_a_separator_writes_it() {
+        let root = std::env::temp_dir().join(format!("coppercraft-step-separator-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": root.join("led.ccprj")})).unwrap();
+        let dir = root.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("led.step");
+        let trailing = format!("{}{}", file.display(), std::path::MAIN_SEPARATOR);
+        let r = s.run("export.step", json!({"path": trailing})).unwrap();
+        assert_eq!(r["list"][0]["name"], json!("led.step"));
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("ISO-10303-21;"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn step_preview_refuses_a_path_whose_folder_is_a_file() {
+        let root = std::env::temp_dir().join(format!("coppercraft-step-folder-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": root.join("led.ccprj")})).unwrap();
+        let not_a_folder = root.join("out");
+        std::fs::write(&not_a_folder, "not a folder").unwrap();
+        let e = s.run("export.step", json!({"path": not_a_folder, "preview": true})).unwrap_err().to_string();
+        assert!(e.contains("is a file, not a folder"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
