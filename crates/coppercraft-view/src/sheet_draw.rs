@@ -268,7 +268,7 @@ pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch:
 }
 
 fn sheet_item_visible(cache: &SheetCache, item: &sch::Item, idx: usize, view: &coppercraft_model::geom::Rect, highlight_ids: Option<&[u64]>) -> bool {
-    !highlight_ids.is_some_and(|ids| !ids.contains(&item.id.0))
+    highlight_ids.is_none_or(|ids| ids.contains(&item.id.0))
         && cache.boxes.get(idx).copied().flatten().is_none_or(|b| b.intersects(view))
         && sch_shown(&item.kind)
 }

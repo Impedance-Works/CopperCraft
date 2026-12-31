@@ -388,8 +388,7 @@ mod bare_pin_tests {
     }
 
     impl Canvas for Ops {
-        fn stroke(&mut self, paths: &[&[Xy]], _: bool, width: f32, rgb: u32, alpha: u8) {
-            let _ = alpha;
+        fn stroke(&mut self, paths: &[&[Xy]], _: bool, width: f32, rgb: u32, _: u8) {
             for p in paths {
                 if p.len() == 2 {
                     self.segments.push((p[0], p[1], width, rgb));

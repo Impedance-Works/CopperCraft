@@ -171,6 +171,11 @@ fn pdf_layer(k: &sch::Kind) -> &'static str {
     }
 }
 
+/// What `draw_sheet` draws first, under the wires and names.
+fn in_first_pass(kind: &sch::Kind) -> bool {
+    matches!(kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. })
+}
+
 /// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
 pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     v.box_bottom = true;
@@ -178,7 +183,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     let room = sch::LabelRoom::new(sheet);
     let bare_pin_lines = coppercraft_model::contact::bare_pin_lines(sheet);
     for item in &sheet.items {
-        if matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. }) {
+        if in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
@@ -208,7 +213,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     let harnesses = harness_view::connectors(sheet);
     for i in harness_look::draw_order(&sheet.items) {
         let item = &sheet.items[i];
-        if !matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. }) {
+        if !in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
