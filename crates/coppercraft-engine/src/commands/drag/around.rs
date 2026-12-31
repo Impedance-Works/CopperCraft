@@ -12,6 +12,11 @@ use coppercraft_route::{InteractiveRoute, Mode, Options, Start, Stretched};
 /// How many tracks a preview routes; with more they show straight until the drop.
 const PREVIEW_ROUTED: usize = 3;
 
+/// Every routed track reads the whole board, so a drop routes at most this many board objects'
+/// worth of tracks (and never fewer than [`ROUTED_LEAST`] tracks): seconds, not minutes.
+const ROUTE_WORK: usize = 1_500_000;
+const ROUTED_LEAST: usize = 8;
+
 /// A track the drag stretched: it runs from the end that stayed to the end that moved.
 #[derive(Clone, Copy)]
 struct Task {
@@ -30,6 +35,8 @@ pub(super) struct Rerouted {
     pub straight: usize,
     /// Tracks a preview leaves for the drop to route.
     pub later: usize,
+    /// Tracks left straight because more need routing than the drag does on this board.
+    pub over: usize,
 }
 
 /// Re-route the tracks `was` had that a dragged part stretched, for `mode`. `was` is the board
@@ -65,9 +72,13 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
             bad.push(t);
         }
     }
+    // Stop refuses at the first track in the way, so it has no such limit.
+    if mode != Mode::Stop && bad.len() > (ROUTE_WORK / was.items.len().max(1)).max(ROUTED_LEAST) {
+        return Ok(Rerouted { straight: 0, later: 0, over: bad.len() });
+    }
     // Every routed track reads the whole board again, too slow for more than a few at each move.
     if bad.len() > PREVIEW_ROUTED && !s.is_editing() && mode != Mode::Stop {
-        return Ok(Rerouted { straight: 0, later: bad.len() });
+        return Ok(Rerouted { straight: 0, later: bad.len(), over: 0 });
     }
     // All of them come out first, so that none is in the way of another where it is not staying.
     let mut held = vec![];
@@ -118,5 +129,5 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
         changes.apply(board_mut(s, board)?, &mut used.iter().copied());
         near.lay(id, s.project.boards[board].items.iter().filter(|i| used.contains(&i.id)).map(|i| &**i));
     }
-    Ok(Rerouted { straight, later: 0 })
+    Ok(Rerouted { straight, later: 0, over: 0 })
 }

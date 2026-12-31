@@ -226,3 +226,48 @@ fn a_preview_with_many_tracks_to_route_leaves_them_for_the_drop() {
     assert!(r["note"].is_null(), "{r}");
     assert_eq!(faults(&s), 0, "the drop routes them");
 }
+
+/// Nine tracks of one part that all run into other copper when it moves, on a board with
+/// `filler` other objects.
+fn many(filler: usize) -> (Session, u64) {
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "T"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": ["-5mm", "-5mm"], "b": ["40mm", "30mm"]})).unwrap();
+    let b = &mut s.project.boards[0];
+    b.nets = (0..10).map(|n| pcb::Net { name: format!("N{n}") }).collect();
+    b.rules = RuleSet::starter().rules;
+    let id = part(&mut s, "J1", p(5.0, 10.0), 0);
+    let first = s.project.boards[0].components[0].footprint.items[0].clone();
+    for i in 0..9 {
+        let x = 2.0 * f64::from(i);
+        if i > 0 {
+            let mut pad = first.clone();
+            pad.id = s.project.new_id();
+            pad.net = Some(NetId(i));
+            if let pcb::Kind::Pad(d) = &mut pad.kind {
+                (d.name, d.at, d.net) = ((i + 1).to_string(), p(x, 0.0), pad.net);
+            }
+            s.project.boards[0].components[0].footprint.items.push(pad);
+        }
+        track(&mut s, i, p(5.0 + x, 10.0), p(5.0 + x, 20.0));
+        track(&mut s, 9, p(6.5 + x, 14.85), p(6.5 + x, 15.15));
+    }
+    for _ in 0..filler {
+        let id = s.project.new_id();
+        let line = pcb::Kind::Track { layer: pcb::Layer::TopOverlay, a: p(0.0, 25.0), b: p(1.0, 25.0), width: mm(0.2) };
+        s.project.boards[0].items.push(pcb::Item { id, origin: None, net: None, kind: line }.into());
+    }
+    (s, id)
+}
+
+#[test]
+fn a_drop_with_more_tracks_to_route_than_a_big_board_allows_leaves_them_straight_and_says_so() {
+    let drag = |id| json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": "3mm", "dy": 0, "mode": "walkaround"});
+    let (mut small, id) = many(0);
+    let r = small.run("pcb.drag", drag(id)).unwrap();
+    assert!(!r["note"].to_string().contains("too many"), "a small board routes them: {r}");
+    let (mut big, id) = many(200_000);
+    let r = big.run("pcb.drag", drag(id)).unwrap();
+    assert!(r["note"].as_str().is_some_and(|n| n.starts_with("9 track(s)") && n.contains("too many")), "{r}");
+    assert_eq!(net_tracks(&big, 0), [[p(8.0, 10.0), p(5.0, 20.0)]]);
+}
