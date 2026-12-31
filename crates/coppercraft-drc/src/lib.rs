@@ -13,6 +13,7 @@ mod geom;
 mod hispeed;
 mod holds;
 mod holes;
+mod islands;
 mod keepout;
 mod length;
 mod live;
@@ -836,6 +837,7 @@ impl<'a> Ctx<'a> {
         self.unrouted(board, &mut joined);
         self.find_stranded(board, &mut joined);
         self.no_net(board);
+        self.pour_islands(&mut joined);
     }
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {
