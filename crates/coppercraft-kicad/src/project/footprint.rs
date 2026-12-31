@@ -114,7 +114,6 @@ impl Cx<'_> {
                 "model" => models.push((c, who.to_string())),
                 "fp_text_box" => items.extend(self.text_box(c, frame, &uuid, who)),
                 "table" => items.extend(self.table(c, frame, &uuid, who)),
-                "image" => self.notes.note(super::board::PICTURE, who),
                 "barcode" => items.extend(self.barcode(c, frame, &uuid, who)),
                 "dimension" => items.extend(self.dimension(c, frame, who)),
                 _ if head.starts_with("fp_") => {

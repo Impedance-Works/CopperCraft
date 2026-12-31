@@ -456,7 +456,8 @@ fn a_reference_picture_adds_nothing_to_the_board_and_is_said() {
     for body in [image.clone(), part] {
         let r = one(&body);
         assert!(!r.project.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Region { .. })), "{body}");
-        assert!(warned(&r, "reference picture is left out"), "{:?}", r.warnings);
+        assert!(r.info.iter().any(|i| i.starts_with("Reference pictures on the board are not drawn (1)")), "{:?}", r.info);
+        assert!(!warned(&r, "picture"), "{:?}", r.warnings);
     }
 }
 

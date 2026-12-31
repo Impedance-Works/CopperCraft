@@ -104,8 +104,6 @@ pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -
     out
 }
 
-pub(super) const PICTURE: &str = "a reference picture is left out; KiCad puts none in its fabrication files either";
-
 /// What a board holds that no place here has, by the head of its node.
 const LEFT_OUT: [(&str, &str); 2] = [
     ("target", "an alignment target is left out"),
@@ -197,8 +195,6 @@ impl Cx<'_> {
                     let made = self.text(n, n.arg(0).unwrap_or(""), None, &frame, uuid, n.arg(0).unwrap_or(""));
                     self.items.extend(made);
                 }
-                // KiCad's pictures are for reference and are in none of its fabrication files.
-                "image" => self.notes.note(PICTURE, ""),
                 "barcode" => {
                     let made = self.barcode(n, &frame, uuid, "");
                     self.items.extend(made);
@@ -299,6 +295,11 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         items: vec![], pours: Pours::default(), keepouts: vec![], keepout_rules: crate::dru::keepout_rules(src.rules), unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
+    // KiCad's pictures are for reference and are in none of its fabrication files, so none is read.
+    let pictures = root.find_all("image").count() + root.find_all("footprint").map(|f| f.find_all("image").count()).sum::<usize>();
+    if pictures > 0 {
+        out.info.push(format!("Reference pictures on the board are not drawn ({pictures}): KiCad puts none in its fabrication files"));
+    }
     if other_files > 0 {
         cx.notes.note("files embedded in the board are left out", "");
     }

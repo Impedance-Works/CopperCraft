@@ -849,6 +849,57 @@ mod tests {
         std::fs::remove_dir_all(top).ok();
     }
 
+    /// A picture on the board or in a part, on copper or silk, is in no Gerber, and a save back to
+    /// KiCad after an edit keeps its record as it was.
+    #[test]
+    fn a_reference_picture_makes_no_gerber_shape_and_stays_in_the_kicad_file() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let data = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGNgYGD4z4AE/gMADwMB/5OV1yAAAAAASUVORK5CYII=";
+        let images: Vec<String> = ["F.Cu", "F.SilkS", "F.Cu", "F.SilkS"].iter().enumerate().map(|(i, layer)| format!("(image (at {i} 1) (layer \"{layer}\") (scale 10) (data \"{data}\") (uuid \"00000000-0000-4000-8000-00000000000{i}\"))")).collect();
+        let open = |name: &str, pictures: bool| {
+            let dir = top.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let image = |i: usize| if pictures { images[i].as_str() } else { "" };
+            let part = format!("(footprint \"L:P\" (layer \"F.Cu\") (uuid \"f\") (at 10 10) (property \"Reference\" \"R1\" (at 0 -2) (layer \"F.SilkS\") (uuid \"r\")) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p\")) {} {})", image(0), image(1));
+            let board = format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (5 \"F.SilkS\" user) (25 \"Edge.Cuts\" user)) (gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"o\")) {part} {} {})", image(2), image(3));
+            std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+            std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+            let mut s = crate::session();
+            s.run("project.import_kicad", json!({"path": dir})).unwrap();
+            s
+        };
+        let gerbers = |s: &mut crate::Session, name: &str| {
+            let made = s.run("export.gerbers", json!({"dir": top.join(name)})).unwrap();
+            made["files"].as_array().unwrap().iter().map(|f| {
+                let f = top.join(name).join(f.as_str().unwrap());
+                let text = std::fs::read_to_string(&f).unwrap();
+                (f.file_name().unwrap().to_owned(), text.lines().filter(|l| !l.contains("CreationDate") && !l.contains("date ")).map(String::from).collect::<Vec<_>>())
+            }).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (mut with, mut without) = (open("with", true), open("without", false));
+        assert_eq!(with.project.boards[0].items.len(), without.project.boards[0].items.len());
+        assert_eq!(with.project.boards[0].components[0].footprint.items.len(), without.project.boards[0].components[0].footprint.items.len());
+        let plots = gerbers(&mut with, "plots");
+        assert!(plots.len() > 2, "{:?}", plots.keys());
+        assert_eq!(plots, gerbers(&mut without, "plain"));
+
+        let pro = top.join("with/Demo.kicad_pro");
+        let read = coppercraft_kicad::project::import_project(&pro).unwrap().read;
+        for c in &mut with.project.boards[0].components {
+            c.placement.at.x += 1_000_000;
+        }
+        let out = top.join("saved");
+        let saved = coppercraft_kicad::save::save_into(&with.project, &pro, &read, &out).unwrap();
+        assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+        let text = std::fs::read_to_string(out.join("Demo.kicad_pcb")).unwrap();
+        assert!(!saved.changed.is_empty(), "the part moved");
+        for image in &images {
+            assert!(text.contains(image.as_str()), "{image} is not in {text}");
+        }
+        std::fs::remove_dir_all(top).ok();
+    }
+
     const FONT: &str = "(effects (font (size 1.27 1.27)))";
 
     fn yn(v: bool) -> &'static str {
