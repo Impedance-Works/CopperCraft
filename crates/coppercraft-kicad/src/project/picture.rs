@@ -139,12 +139,17 @@ impl Cx<'_> {
             self.notes.note(&format!("pictures on the KiCad layer {name}, which has no layer here, are left out"), who);
             return vec![];
         };
-        let Some((w, h, rgba)) = picture_bytes(n).and_then(|b| pixels(&b)) else {
+        let Some(raw) = picture_bytes(n) else {
+            self.notes.note("a picture that cannot be read is left out", who);
+            return vec![];
+        };
+        let Some((w, h, rgba)) = pixels(&raw) else {
             self.notes.note("a picture that cannot be read is left out", who);
             return vec![];
         };
         let scale = child_text(n, "scale").and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
-        let (width, height) = (mm(f64::from(w) * 25.4 / USUAL_PPI * scale), mm(f64::from(h) * 25.4 / USUAL_PPI * scale));
+        let ppi = picture_ppi(&raw);
+        let (width, height) = (mm(f64::from(w) * 25.4 / ppi * scale), mm(f64::from(h) * 25.4 / ppi * scale));
         if width <= 0 || height <= 0 {
             self.notes.note("a picture with no size is left out", who);
             return vec![];
@@ -163,11 +168,41 @@ impl Cx<'_> {
         let grid = if dark.iter().any(|row| row.iter().any(|&on| on)) { dark } else { opaque };
         let at = n.find("at");
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
+        let angle = at.map_or(0.0, |a| num(a, 2));
         let layer = frame.layer(layer);
-        filled(&grid, (width, height), frame.local(point), 0.0).into_iter().map(|polygon| {
+        filled(&grid, (width, height), frame.local(point), angle).into_iter().map(|polygon| {
             self.item(uuid, BoardKind::Region { layer, polygon, kind: RegionKind::Copper }, None)
         }).collect()
     }
+}
+
+/// The dots per inch a picture's header gives, or the usual when it says none.
+fn picture_ppi(raw: &[u8]) -> f64 {
+    if raw.starts_with(b"\xff\xd8") {
+        return jfif_ppi(raw);
+    }
+    if raw.starts_with(b"BM") {
+        return bmp_ppi(raw);
+    }
+    if !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return USUAL_PPI;
+    }
+    let number = |at: usize| -> Option<f64> {
+        let b: [u8; 4] = raw.get(at..at + 4)?.try_into().ok()?;
+        Some(f64::from(u32::from_be_bytes(b)))
+    };
+    let mut at = 8;
+    while let Some(len) = number(at) {
+        let Some(kind) = raw.get(at + 4..at + 8) else { break };
+        if kind == b"pHYs" && raw.get(at + 16) == Some(&1) && let Some(per_metre) = number(at + 8).filter(|v| *v > 0.0) {
+            return ppi_from_metre(per_metre);
+        }
+        if kind == b"IDAT" {
+            break;
+        }
+        at += len as usize + 12;
+    }
+    USUAL_PPI
 }
 
 /// The width and height of a PNG in millimetres.
@@ -180,20 +215,7 @@ fn size(png: &[u8]) -> Option<(f64, f64)> {
     if w <= 0.0 || h <= 0.0 || w > f64::from(MAX_SIDE) || h > f64::from(MAX_SIDE) || w * h > MAX_PIXELS as f64 {
         return None;
     }
-    let mut at = 8;
-    let mut per_metre = None;
-    while let Some(len) = number(at) {
-        let kind = png.get(at + 4..at + 8)?;
-        if kind == b"pHYs" && png.get(at + 16) == Some(&1) {
-            per_metre = number(at + 8).filter(|v| *v > 0.0);
-        }
-        if kind == b"IDAT" {
-            break;
-        }
-        at += len as usize + 12;
-    }
-    let ppi = per_metre.map_or(USUAL_PPI, ppi_from_metre);
-    Some(millimetres(w, h, ppi))
+    Some(millimetres(w, h, picture_ppi(png)))
 }
 
 impl Sx<'_> {
