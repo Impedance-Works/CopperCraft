@@ -510,7 +510,18 @@ pub fn net_delays(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Resul
     delays_with(board, nets, &copper, &items)
 }
 
+/// [`net_delays`] with a result for each net, so one that cannot be worked out leaves the others.
+pub fn net_delays_each(board: &Board, nets: impl IntoIterator<Item = NetId>) -> Vec<Result<Delay, String>> {
+    let copper = Copper::of(board);
+    let items = NetItems::of(board);
+    each_delay(board, nets, &copper, &items)
+}
+
 pub(crate) fn delays_with(board: &Board, nets: impl IntoIterator<Item = NetId>, copper: &Copper, items: &NetItems) -> Result<Vec<Delay>, String> {
+    each_delay(board, nets, copper, items).into_iter().collect()
+}
+
+fn each_delay(board: &Board, nets: impl IntoIterator<Item = NetId>, copper: &Copper, items: &NetItems) -> Vec<Result<Delay, String>> {
     let heights = heights(board, copper);
     let mut speeds: HashMap<(Layer, Coord), f64> = HashMap::new();
     let mut vias: HashMap<(usize, usize), f64> = HashMap::new();
