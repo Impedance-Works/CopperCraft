@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_PLACE_FOOTPRINT]
 }
 
-cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library part's footprint on a board at `at`, with no schematic part behind it. The designator defaults to the part's prefix and `?`. Update PCB from the schematic removes footprints the schematic does not have.", edits: true,
+cmd!(PCB_PLACE_FOOTPRINT, "pcb.place.footprint", "Footprint", "Put a library part's footprint on a board at `at`, with no schematic part behind it. The `designator` cannot be blank and defaults to the part's prefix and `?`. Update PCB from the schematic removes footprints the schematic does not have.", edits: true,
     example: json!({"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]

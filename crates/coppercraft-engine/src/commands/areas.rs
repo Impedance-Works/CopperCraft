@@ -13,7 +13,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_PLACE_DRAWING_LINE, &PCB_PLACE_RECTANGLE, &PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK, &PCB_BOARD_CUTOUT]
 }
 
-/// The closed ring, without repeated corners, refused when it has no area or its sides cross.
+/// The closed ring, without repeated neighbouring corners or a repeated last corner, refused when it has no area or its sides cross.
 pub(crate) fn clean_ring(mut ring: Vec<Point>, what: &str, hint: &str) -> Result<Vec<Point>> {
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {

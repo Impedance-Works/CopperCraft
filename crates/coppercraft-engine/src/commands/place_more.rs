@@ -202,7 +202,7 @@ fn text_width(text: &str, height: Coord) -> Coord {
     coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0)
 }
 
-cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
+cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the rectangle from `a` to `b`, wrapped at the words so each line fits (one text item per line, top to bottom) and, unless `frame` is false, with a border drawn around it (not on copper). `layer` is any that takes text, top_silk by default; `margin` must be 0 or more. Refused if the text does not fit: make the frame bigger or the text smaller.", edits: true,
     example: json!({"board": 0, "a": ["2mm", "2mm"], "b": ["32mm", "10mm"], "text": "Rev A. Do not power without the heatsink fitted.", "layer": "top_silk", "height": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -269,7 +269,7 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
 
 // ---- room
 
-cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name defaults to Room1, Room2 and so on.", edits: true,
+cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name cannot be blank and defaults to Room1, Room2 and so on.", edits: true,
     example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top", "parts": []}),
     run: |s, v| {
         #[derive(Deserialize)]

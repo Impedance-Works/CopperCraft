@@ -348,7 +348,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("at", Kind::Point, true, "Footprint origin [x, y]."),
             p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
             p("bottom", Kind::Yes, false, "Place on the bottom side, mirrored; default false."),
-            p("designator", Kind::Text, false, "Designator such as \"R1\"; default the part's prefix with \"?\"."),
+            p("designator", Kind::Text, false, "Designator such as \"R1\", not blank; default the part's prefix with \"?\"."),
         ] }),
         "pcb.place.embedded_board" => Some(const { &[
             p("board", Kind::Whole, true, "Board index."),

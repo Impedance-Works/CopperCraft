@@ -220,7 +220,7 @@ impl Shape {
     }
 }
 
-cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer; without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
+cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer (the hole must not be negative and must be smaller than the pad); without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
     example: json!({"board": 0, "at": ["20mm", "10mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -233,7 +233,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         if let Some(h) = a.hole
             && h.0 < 0
         {
-            return Err(Error::Refused(format!("the hole ({:.3} mm) cannot be negative: give a hole above zero, or leave `hole` out for a surface pad", h.0 as f64 / 1e6)));
+            return Err(Error::Refused(format!("the hole ({:.3} mm) cannot be negative: give a hole of 0 or more, or leave `hole` out for a surface pad", h.0 as f64 / 1e6)));
         }
         if let Some(h) = a.hole
             && h.0 >= size.x.min(size.y)

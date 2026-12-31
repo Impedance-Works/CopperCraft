@@ -5,7 +5,7 @@
 **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`
 (`"bottom": true` for the back side). Keep pads well inside the outline: DRC checks board edge clearance.
 A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
-`pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
+`pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}` (a `designator` given cannot be blank); note that
 `pcb.update_from_schematic` removes footprints the schematic does not have.
 A part renamed or re-annotated on the schematic is not one of those: its footprint stays where it is, with
 its routing, and takes the new name (`renamed`).
@@ -87,7 +87,7 @@ Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["
 ## Silkscreen text
 
 Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"width"` sets how wide each letter is, default the height, for condensed or stretched text; `"layer": "bottom_silk"`
-is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; any other single layer works too, such as `"mechanical1"`; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
+is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print, and a `stroke` given must be above zero; any other single layer works too, such as `"mechanical1"`; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
 and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}` (also `height`, `width`, `layer`, `rotation`, `at`, `font`).
 Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
 with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
