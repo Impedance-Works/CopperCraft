@@ -218,7 +218,7 @@ impl World {
 
     /// The first of `others` that DRC would call too close to the hole `new`, on any net.
     pub fn hole_clash<'a>(&self, new: &Drill, others: impl IntoIterator<Item = &'a Drill>) -> Option<HoleClash> {
-        let near = new.geo.bbox.inflate(crate::drills::reach(&self.rules));
+        let near = new.geo.bbox.inflate(mfg::widest(&self.rules, &RuleKind::HoleToHoleClearance, "GAP"));
         others.into_iter().filter(|o| near.intersects(&o.geo.bbox)).find_map(|o| {
             let c = crate::drills::too_close(&self.rules, new, o)?;
             Some(HoleClash { key: o.key.clone(), net: o.net, distance: c.distance, gap: c.gap })

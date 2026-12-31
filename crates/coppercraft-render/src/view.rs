@@ -258,5 +258,3 @@ pub fn text_segments_sized(text: &str, at: Point, height: Coord, wide: Coord, an
     }
     segs.into_iter().map(|(a, b)| (at + a.rotated(angle), at + b.rotated(angle))).collect()
 }
-
-// ---- board
