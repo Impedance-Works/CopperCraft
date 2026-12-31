@@ -599,7 +599,7 @@ fn seen_names_only_the_files_that_changed() {
 #[test]
 fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     let mut p = sample();
-    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
+    let text = |font: pcb::TextFont| pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "T".into(), height: 1_000_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None });
     let tt = pcb::TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: true };
     for font in [pcb::TextFont::Stroke, tt.clone()] {
         let id = p.new_id();
@@ -613,6 +613,25 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().filter(|l| l.contains("\"font\"")).count() == 1, "stroke text writes no font: {lines:?}");
     assert!(lines.iter().any(|l| l.contains("true_type") && l.contains("JetBrains Mono") && !l.contains("bold")), "{lines:?}");
+}
+
+#[test]
+fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
+    let board = |width| {
+        let mut b = pcb::Board::default();
+        b.items = vec![pcb::Item {
+            id: Id(1), origin: None, net: None,
+            kind: pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "W".into(), height: 1_000_000, width, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None }),
+        }.into()];
+        b
+    };
+    let plain = board_text(&board(None)).unwrap();
+    assert!(plain.starts_with(r#"{"format":"ccpcb 1","#) && !plain.contains("\"width\""), "{plain}");
+    assert_eq!(board_text(&parse_board(&plain, "b").unwrap()).unwrap(), plain);
+    let wide = board_text(&board(Some(2_000_000))).unwrap();
+    assert!(wide.starts_with(r#"{"format":"ccpcb 6","#) && wide.contains(r#""width":2000000"#), "{wide}");
+    assert_eq!(parse_board(&wide, "b").unwrap(), board(Some(2_000_000)));
+    assert_eq!(board_text(&parse_board(&wide, "b").unwrap()).unwrap(), wide);
 }
 
 #[test]
@@ -884,8 +903,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A

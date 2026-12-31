@@ -62,7 +62,7 @@ pub const BOARD_EXT: &str = "ccpcb";
 /// all it holds: see [`format`].
 pub const PROJECT_FORMAT: &str = "ccprj 3";
 pub const SHEET_FORMAT: &str = "ccsch 4";
-pub const BOARD_FORMAT: &str = "ccpcb 5";
+pub const BOARD_FORMAT: &str = "ccpcb 6";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

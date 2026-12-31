@@ -182,6 +182,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("id", Kind::Whole, true, "Id of the text item to change."),
             p("text", Kind::Text, false, "New text, with values such as {Rev}; default keep it."),
             p("height", Kind::Length, false, "Text height; default keep it."),
+            p("width", Kind::Length, false, "Width of each character, for condensed or stretched text; default keep it."),
             p("layer", Kind::Layer, false, "Layer for the text; default keep it."),
             p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default keep it."),
             p("at", Kind::Point, false, "New position [x, y]; default keep it."),
@@ -242,6 +243,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.text.set" => Some(const { &[
             p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),
             p("height", Kind::Length, false, "Text height; default keep it."),
+            p("width", Kind::Length, false, "Width of each character, for condensed or stretched text; default keep it."),
             p("stroke", Kind::Length, false, "Stroke width; default keep it."),
             p("layer", Kind::Layer, false, "Layer for the text; default keep it."),
             p("rotation", Kind::Angle, false, "Rotation in degrees as seen on the board; default keep it."),

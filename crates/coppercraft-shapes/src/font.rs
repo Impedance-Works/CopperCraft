@@ -2,7 +2,7 @@
 //! [`coppercraft_model::stroke_font`].
 
 use coppercraft_geom::{Point, pt};
-pub use coppercraft_model::stroke_font::{strokes, strokes_spaced};
+pub use coppercraft_model::stroke_font::{strokes, strokes_sized, strokes_spaced};
 
 /// A footprint's text as it lands on the board under `pl`: a part on the bottom side mirrors its
 /// text and turns it the other way. Plot the result with [`board_text`]. The layer is left as it
@@ -26,7 +26,7 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
             .flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()])))
             .collect();
     }
-    let segs = strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing());
+    let segs = strokes_sized(&t.text, t.height, t.wide(), t.mirror, t.font.altium_spacing());
     let flip = upright(t, segs.iter().flat_map(|(a, b)| [*a, *b]));
     let at = |p: Point| t.at + flip.map_or(p, |c2| c2 - p).rotated(t.angle);
     segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
@@ -38,7 +38,7 @@ pub fn board_outline(t: &coppercraft_model::pcb::Text) -> Vec<coppercraft_geom::
     let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = &t.font else {
         return Vec::new();
     };
-    let polys = crate::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+    let polys = crate::ttf::outlines_sized(&t.text, family, *bold, *italic, t.height, t.wide(), t.mirror);
     let flip = upright(t, polys.iter().flat_map(|p| p.outline.iter().copied()));
     let at = |p: &Point| t.at + flip.map_or(*p, |c2| c2 - *p).rotated(t.angle);
     polys
@@ -68,7 +68,7 @@ mod tests {
         use coppercraft_model::pcb::{Layer, Text, TextFont};
         let text = "R1.1 +3V3 USB_DD";
         let plotted = |font| {
-            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
+            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, width: None, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
             let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
             assert_eq!(r.min.x, 2_000_000);
             r.max.x - r.min.x
@@ -80,10 +80,26 @@ mod tests {
     }
 
     #[test]
+    fn text_set_wider_or_narrower_plots_that_wide() {
+        use coppercraft_model::pcb::{Layer, Text, TextFont};
+        let width = |glyph, font| {
+            let t = Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "HELLO".into(), height: 1_000_000, width: glyph, stroke: 150_000, angle: 0.0, mirror: false, font, text_box: None };
+            let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
+            r.max.x - r.min.x
+        };
+        let tt = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
+        for font in [TextFont::Stroke, tt] {
+            let (normal, wide, narrow) = (width(None, font.clone()), width(Some(2_000_000), font.clone()), width(Some(500_000), font.clone()));
+            assert_eq!(width(Some(1_000_000), font.clone()), normal);
+            assert!(wide > normal * 3 / 2 && narrow < normal * 3 / 4, "{font:?}: {normal} {wide} {narrow}");
+        }
+    }
+
+    #[test]
     fn bottom_text_is_mirrored_and_plots_the_same_placed_or_free() {
         use coppercraft_geom::Placement;
         use coppercraft_model::pcb::{Layer, Text};
-        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None };
+        let t = Text { layer: Layer::BottomOverlay, at: pt(10_000_000, 0), text: "AB".into(), height: 1_000_000, width: None, stroke: 100_000, angle: 0.0, mirror: true, font: Default::default(), text_box: None };
         let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
         // Mirrored text runs left from `at`, and its first glyph (A) is at the right.
         assert!(r.max.x <= 10_000_000 && r.min.x < 9_000_000, "{r:?}");

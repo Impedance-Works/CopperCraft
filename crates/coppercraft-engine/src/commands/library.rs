@@ -306,7 +306,7 @@ fn entries(dir: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). A symbol or footprint file over 1 GB is refused before it is read, naming the file, its size and the limit. To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -401,7 +401,7 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false, effect: Files,
+cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. A KiCad file over 1 GB is refused before it is read, naming the file, its size and the limit. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false, effect: Files,
     example: json!({"symbol": "/path/to/Device.kicad_sym:R", "footprint": "/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "id": "R-0603-IMPORT", "mpn": "RC0603FR-0710KL"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -433,7 +433,8 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                 let from = |id: &str, what: &str| s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library to take the {what} from (library.search finds ids), and it is not a `file.kicad_sym:Name` or a .kicad_mod file")));
                 let mut part = match sym_file {
                     Some((f, n)) => {
-                        let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(|e| Error::Refused(format!("{f}: {e}")))?;
+                        let text = coppercraft_kicad::read_text(std::path::Path::new(f)).map_err(Error::Refused)?;
+                        let (all, _) = coppercraft_kicad::import::parse_symbols(&text, "x").map_err(|e| Error::Refused(format!("{f}: {e}")))?;
                         let imp = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0;
                         warnings.extend(imp.warnings);
                         imp.part
@@ -1019,6 +1020,22 @@ mod tests {
         assert_eq!(part.source, "imported from KiCad Fix:R");
         let e = s.run("library.import.kicad", json!({"symbols": dir.join("missing.kicad_sym")})).unwrap_err().to_string();
         assert!(e.contains("no symbol library"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn kicad_symbol_files_over_the_limit_are_refused_before_reading() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-import-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let symbols = dir.join("Big.kicad_sym");
+        let file = std::fs::File::create(&symbols).unwrap();
+        file.set_len((1u64 << 30) + 1).unwrap();
+        drop(file);
+        let mut s = crate::session();
+        let e = s.run("library.import.kicad", json!({"symbols": symbols, "out": dir.join("x.cclib")})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
+        let e = s.run("part.create", json!({"symbol": format!("{}:R", symbols.display()), "footprint": "RES-0603"})).unwrap_err().to_string();
+        assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
         std::fs::remove_dir_all(dir).ok();
     }
 
