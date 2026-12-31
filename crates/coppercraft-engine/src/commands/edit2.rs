@@ -153,11 +153,28 @@ pub(super) fn onto_stack(clip: &mut Clip, b: &pcb::Board, chosen: bool) -> Resul
     Ok(())
 }
 
+/// The offset from `from` to `to`, or a refusal when it is beyond the coordinate range.
+pub(super) fn shift(to: Point, from: Point) -> Result<Point> {
+    match (to.x.checked_sub(from.x), to.y.checked_sub(from.y)) {
+        (Some(x), Some(y)) => Ok(pt(x, y)),
+        _ => Err(Error::Refused("the paste point and the clipboard's `at` are beyond the coordinate range; give `at` nearer the clipboard's reference point".into())),
+    }
+}
+
 /// Add the clipboard's objects to sheet or board `target`, moved by `delta`. Returns them, and a
 /// warning when some had to be left on no net.
 pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usize) -> Result<(Vec<Sel>, Option<&'static str>)> {
     if clip.kind == "board" {
+        if s.project.boards.get(target).is_none() {
+            return Err(Error::Refused(format!("no board {target} to paste on (pcb.board.add first, or give `board`)")));
+        }
         onto_stack(&mut clip, board_mut(s, target)?, false)?;
+    } else if clip.kind == "sheet" {
+        if s.project.sheets.get(target).is_none() {
+            return Err(Error::Refused(format!("no sheet {target} to paste on (sch.sheet.add first, or give `sheet`)")));
+        }
+    } else {
+        return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{}`); use the JSON edit.copy returned", clip.kind)));
     }
     let mut out = vec![];
     let mut named = true;
@@ -185,6 +202,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
             for mut c in clip.components {
                 c.id = s.project.new_id();
                 c.origin = None;
+                c.locked = false;
                 let new = unannotated(&c.designator);
                 rename(&mut c, new);
                 let b = board_mut(s, target)?;
@@ -198,7 +216,7 @@ pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usiz
                 board_mut(s, target)?.components.push(c.into());
             }
         }
-        k => return Err(Error::Refused(format!("this is not a CopperCraft clipboard (kind `{k}`); use the JSON edit.copy returned"))),
+        _ => unreachable!(),
     }
     let out_of_range = std::cell::Cell::new(false);
     let translate = |p: Point| {
@@ -246,7 +264,7 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
-cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
+cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link and come out unlocked; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "1000mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -256,7 +274,7 @@ cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its
         let raw = a.clipboard.get("clipboard").cloned().unwrap_or(a.clipboard);
         let clip: Clip = params("edit.paste", raw)?;
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
-        let delta = a.at.pt() - clip.at;
+        let delta = shift(a.at.pt(), clip.at)?;
         let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         s.selection = new.clone();

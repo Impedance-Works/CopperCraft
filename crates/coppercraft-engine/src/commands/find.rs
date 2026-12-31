@@ -22,12 +22,16 @@ struct Opts {
 }
 
 impl Opts {
-    fn wants(&self, what: &str) -> Result<bool> {
+    fn check(&self) -> Result<()> {
         const ALL: [&str; 6] = ["designators", "values", "net_labels", "power_ports", "ports", "text"];
         if let Some(bad) = self.r#in.iter().find(|x| !ALL.contains(&x.as_str())) {
             return Err(Error::Refused(format!("`in` has `{bad}`; use any of {}", ALL.join(", "))));
         }
-        Ok(self.r#in.is_empty() || self.r#in.iter().any(|x| x == what))
+        Ok(())
+    }
+
+    fn wants(&self, what: &str) -> bool {
+        self.r#in.is_empty() || self.r#in.iter().any(|x| x == what)
     }
 }
 
@@ -65,6 +69,7 @@ fn scan(s: &Session, find: &str, with: &str, o: &Opts) -> Result<Vec<Hit>> {
     if find.is_empty() {
         return Err(Error::Refused("give the text to find (`text` or `find`)".into()));
     }
+    o.check()?;
     let mut hits = vec![];
     for (si, sheet) in s.project.sheets.iter().enumerate() {
         for item in &sheet.items {
@@ -75,17 +80,18 @@ fn scan(s: &Session, find: &str, with: &str, o: &Opts) -> Result<Vec<Hit>> {
             };
             match &item.kind {
                 sch::Kind::Component(c) => {
-                    if o.wants("designators")? {
+                    if o.wants("designators") {
                         add("designator", &c.designator);
                     }
-                    if o.wants("values")? {
+                    if o.wants("values") {
                         add("value", coppercraft_model::param(&c.params, "Value").unwrap_or(""));
                     }
                 }
-                sch::Kind::NetLabel(l) if o.wants("net_labels")? => add("net label", &l.text),
-                sch::Kind::PowerPort(p) if o.wants("power_ports")? => add("power port", &p.net),
-                sch::Kind::Port(p) if o.wants("ports")? => add("port", &p.name),
-                sch::Kind::Text(t) if o.wants("text")? => add("text", &t.text),
+                sch::Kind::NetLabel(l) if o.wants("net_labels") => add("net label", &l.text),
+                sch::Kind::PowerPort(p) if o.wants("power_ports") => add("power port", &p.net),
+                sch::Kind::Port(p) if o.wants("ports") => add("port", &p.name),
+                sch::Kind::Text(t) if o.wants("text") => add("text", &t.text),
+                sch::Kind::TextFrame(f) if o.wants("text") => add("text", &f.text),
                 _ => {}
             }
         }
@@ -97,7 +103,7 @@ fn list(hits: &[Hit]) -> Vec<Value> {
     hits.iter().map(|h| json!({"sheet": h.sheet, "id": h.id, "field": h.field, "text": h.text, "becomes": h.becomes})).collect()
 }
 
-cmd!(EDIT_FIND_TEXT, "edit.find_text", "Find Text", "Find `text` in designators, values, net labels, power ports, ports and text on every sheet (`in` limits it to some of: designators, values, net_labels, power_ports, ports, text; `case_sensitive`, `whole_word`). The matching objects become the selection.", edits: false, effect: Selects,
+cmd!(EDIT_FIND_TEXT, "edit.find_text", "Find Text", "Find `text` in designators, values, net labels, power ports, ports and text (including text frames and notes) on every sheet (`in` limits it to some of: designators, values, net_labels, power_ports, ports, text; `case_sensitive`, `whole_word`). The matching objects become the selection.", edits: false, effect: Selects,
     example: json!({"text": "VBUS", "in": ["net_labels", "power_ports"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -148,6 +154,7 @@ cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` wit
                     sch::Kind::PowerPort(p) => p.net = h.becomes.clone(),
                     sch::Kind::Port(p) => p.name = h.becomes.clone(),
                     sch::Kind::Text(t) => t.text = h.becomes.clone(),
+                    sch::Kind::TextFrame(f) => f.text = h.becomes.clone(),
                     _ => {}
                 }
             }

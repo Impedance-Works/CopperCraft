@@ -570,7 +570,32 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     }
     // What is inside a part that is itself in the list goes with the part.
     let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
-    Ok(items.iter().copied().filter(|x| !whole(x)).collect())
+    let mut out: Vec<Sel> = vec![];
+    for sel in items.iter().copied().filter(|x| !whole(x)) {
+        if out.contains(&sel) {
+            continue;
+        }
+        match sel {
+            Sel::Sheet { sheet, id } => {
+                let sh = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet} (the project has {})", s.project.sheets.len())))?;
+                if !sh.items.iter().any(|i| i.id == Id(id)) {
+                    return Err(Error::Refused(format!("no item {id} on sheet {sheet} (inspect.list lists them)")));
+                }
+            }
+            Sel::Board { board, id } => {
+                let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board} (the project has {})", s.project.boards.len())))?;
+                let found = b.items.iter().any(|i| i.id == Id(id)) || b.components.iter().any(|c| c.id == Id(id)) || b.arrays.iter().any(|a| a.id == Id(id));
+                if !found {
+                    return Err(Error::Refused(format!("no item {id} on board {board} (inspect.list lists them)")));
+                }
+            }
+            Sel::Part { board, id, item } => {
+                part_item(s, board, id, item)?;
+            }
+        }
+        out.push(sel);
+    }
+    Ok(out)
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On a panel an embedded board array is one item, by its id: every copy goes, the panel's rails, slots and tabs stay.", edits: true,
@@ -683,7 +708,7 @@ pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
 pub fn sch_anchor(i: &sch::Item) -> Point {
     match &i.kind {
             sch::Kind::Component(c) => c.placement.at,
-            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points[0],
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points.first().copied().unwrap_or_default(),
             sch::Kind::NetLabel(l) => l.at,
             sch::Kind::PowerPort(p) => p.at,
             sch::Kind::Port(p) => p.at,
@@ -691,7 +716,7 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
             sch::Kind::BusEntry { a, .. } => *a,
             sch::Kind::SheetSymbol(x) => x.at,
             sch::Kind::HarnessConnector(x) => x.at,
-            sch::Kind::SignalHarness { points, .. } => points[0],
+            sch::Kind::SignalHarness { points, .. } => points.first().copied().unwrap_or_default(),
             sch::Kind::Text(t) => t.at,
             sch::Kind::Shape(sh) => sh.bbox().centre(),
             sch::Kind::TextFrame(f) => f.a,
