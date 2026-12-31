@@ -253,7 +253,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("autoposition", Kind::Yes, false, "Put the text back beside its part; default keep it as it is."),
         ] }),
         "pcb.drag" => Some(const { &[
-            p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),
+            p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection. A part whose clear designator the drag puts on something sets it clear beside itself, unless placed by hand."),
             p("dx", Kind::Length, true, "How far to drag along X."),
             p("dy", Kind::Length, true, "How far to drag along Y."),
             p("mode", Kind::Choice(&["walkaround", "shove", "stop", "ignore"]), false, "How to get past other copper; default walkaround."),

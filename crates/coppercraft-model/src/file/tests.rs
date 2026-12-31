@@ -484,6 +484,15 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
         description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
     };
+    // The library a part was placed from is safe to lose, so it does not raise the number.
+    let mut s = sheet.clone();
+    let mut c = part.clone();
+    c.attrs.library = "Built-in".into();
+    s.items.push(sch::Item { id: Id(902), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }.into());
+    let text = sheet_text(&s).unwrap();
+    assert!(text.contains("\"library\":\"Built-in\""), "{text}");
+    assert_eq!(tag(&text), "ccsch 1");
+
     for (k, edit) in edits.iter().enumerate() {
         let mut s = sheet.clone();
         let mut c = part.clone();

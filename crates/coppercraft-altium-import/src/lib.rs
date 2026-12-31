@@ -34,6 +34,8 @@ pub use sch::sheet;
 pub enum Error {
     #[error("{path}: {msg}")]
     Read { path: String, msg: String },
+    #[error("{} is a folder the Altium originals are in (nothing was written); choose another folder", .0.display())]
+    Kept(PathBuf),
     #[error("{0} is not an Altium design (give a .PrjPcb, .SchDoc or .PcbDoc)")]
     NotAltium(String),
     #[error("{0} is not an Altium library or design (give a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)")]

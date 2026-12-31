@@ -364,6 +364,7 @@ ParameterSet.types:std::collections::BTreeMap<String,ParamType> skip_serializing
 PartAttrs.channels:std::collections::BTreeMap<String,ChannelPart> skip_serializing_if=std::collections::BTreeMap::is_empty
 PartAttrs.design_item_id:String skip_serializing_if=String::is_empty
 PartAttrs.kind:PartType
+PartAttrs.library:Box<str> skip_serializing_if=str::is_empty
 PartAttrs.locked:bool
 PartRef untagged
 PartRef::BoardPart
