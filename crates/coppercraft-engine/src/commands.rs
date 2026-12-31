@@ -133,6 +133,7 @@ mod drag_track;
 mod drag_via;
 mod guides;
 mod drawing;
+mod dxf;
 mod blanket;
 mod replace;
 mod replace_keep;
@@ -272,6 +273,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(drag::all());
     v.extend(resize::all());
     v.extend(drawing::all());
+    v.extend(dxf::all());
     v.extend(sch_more::all());
     v.extend(blanket::all());
     v.extend(replace::all());

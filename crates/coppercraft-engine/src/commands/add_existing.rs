@@ -60,6 +60,7 @@ pub(crate) fn each_reference(p: &mut Project, follow: &mut impl FnMut(u64) -> Id
         b.own_settings.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
         b.tunings.iter_mut().flat_map(|t| &mut t.lanes).flat_map(|l| &mut l.members).for_each(|m| *m = follow(m.0));
+        b.dxf_imports.iter_mut().flat_map(|d| &mut d.items).for_each(|i| *i = follow(i.0));
     }
 }
 

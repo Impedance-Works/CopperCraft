@@ -39,3 +39,16 @@ its own net, is named in `warnings`: its copper is right as imported, but `pcb.p
 every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.
 A hidden pin joins the net in its Altium Connect To setting (`hidden_net` on the pin), else the net of its own name.
 A project imported by an older version keeps the pin's own name: import it again to get the setting.
+
+## DXF drawings
+
+`pcb.import.dxf {"file": "drawing.dxf", "board": 0, "layer": "mechanical1"}` imports a DXF drawing onto one board layer
+(a relative `file` is from the project's folder). It reads LINE, LWPOLYLINE, POLYLINE, ARC and CIRCLE and draws each
+as plain lines and arcs on no net, `width` wide (default 0.25mm). `units` is mm, cm, m, in, mil or um; without it the
+drawing's own `$INSUNITS` is used, else mm. `scale` multiplies it (default 1) and `origin` ([x, y], default [0, 0]) is
+where the DXF origin lands. `closed` chooses what closed shapes (closed polylines, circles, or lines and arcs joined
+end to end) become: "none" (the default) draws them too, "outline" makes the largest the board outline and any others
+board cutouts, "cutouts" makes each a board cutout, and "keepouts" makes each a keepout region (on the layer if it is
+copper, else every layer). Open ends are reported with their positions in `open_ends`. Importing another file for the
+same layer replaces what the earlier import drew, and `moved` lists the shapes whose place changed (each with its
+`was` and `now`). A file that cannot be read is refused with a plain message.

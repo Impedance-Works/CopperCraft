@@ -1012,7 +1012,7 @@ impl Board {
                 true $(&& self.$f == o.$f)*
             }};
         }
-        same!(id name file stack stackup layer_pairs outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings shelved tables impedance imported not_held)
+        same!(id name file stack stackup layer_pairs outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings shelved tables impedance dxf_imports imported not_held)
     }
 
     /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.
@@ -1024,7 +1024,7 @@ impl Board {
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
             unions: self.unions.clone(), tunings: self.tunings.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
-            impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
+            impedance: self.impedance.clone(), dxf_imports: self.dxf_imports.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
 }
@@ -1045,6 +1045,9 @@ pub struct Board {
     pub outline: Vec<Edge>,
     #[serde(default)]
     pub cutouts: Vec<Vec<Edge>>,
+    /// DXF drawings imported onto a layer, by layer, so a newer file replaces what was drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dxf_imports: Vec<DxfImport>,
     pub nets: Vec<Net>,
     #[serde(default)]
     pub classes: Vec<NetClass>,
@@ -1183,6 +1186,19 @@ pub struct KeepOutKinds {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnSettings {
     pub id: Id,
+}
+
+/// A DXF file imported onto a board layer: the items it drew and the outline or cutouts it set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DxfImport {
+    pub layer: Layer,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outline: Vec<Edge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cutouts: Vec<Vec<Edge>>,
 }
 
 /// A kind of object a keepout can keep out.

@@ -140,6 +140,16 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("preview", Kind::Yes, false, "List the changes without making them; default false."),
             p("leave_out", Kind::Any, false, "List of change ids or kinds to skip; default leave none out."),
         ] }),
+        "pcb.import.dxf" => Some(const { &[
+            p("file", Kind::Text, true, "DXF file to read; a relative path is from the project's folder."),
+            p("board", Kind::Whole, false, "Board index; default 0."),
+            p("layer", Kind::Layer, true, "Board layer to draw on, such as \"mechanical1\" or \"top\"."),
+            p("units", Kind::Text, false, "Unit of the drawing: mm, cm, m, in, mil or um; default the file's unit, else mm."),
+            p("scale", Kind::Angle, false, "Scale factor; default 1."),
+            p("origin", Kind::Point, false, "Where the DXF origin lands [x, y]; default [0, 0]."),
+            p("width", Kind::Length, false, "Line width; default 0.25mm."),
+            p("closed", Kind::Choice(&["none", "outline", "cutouts", "keepouts"]), false, "What closed shapes become: none (only drawn), outline, cutouts or keepouts; default none."),
+        ] }),
         "pcb.outline.rect" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("a", Kind::Point, true, "One corner [x, y] of the rectangle."),
