@@ -66,21 +66,6 @@ pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
 /// The thinnest schematic line drawn.
 pub(super) const THIN: Coord = look::LINE_W;
 
-pub(super) fn anchor(j: sch::Justify) -> (f64, f64) {
-    use sch::Justify::*;
-    match j {
-        BottomLeft => (0.0, 0.0),
-        BottomCentre => (0.5, 0.0),
-        BottomRight => (1.0, 0.0),
-        MiddleLeft => (0.0, 0.5),
-        MiddleCentre => (0.5, 0.5),
-        MiddleRight => (1.0, 0.5),
-        TopLeft => (0.0, 1.0),
-        TopCentre => (0.5, 1.0),
-        TopRight => (1.0, 1.0),
-    }
-}
-
 /// The area a sheet's objects cover.
 pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     let mut r = Rect::EMPTY;
@@ -151,7 +136,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
 pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
     let thin = v.len(THIN).max(v.px(1.0));
     for x in coppercraft_connect::xref::port_xrefs(project, i) {
-        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, sch::justify_anchor(x.justify), thin, PORT_TEXT);
     }
 }
 
@@ -264,7 +249,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                     v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }

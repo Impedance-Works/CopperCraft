@@ -50,7 +50,7 @@ fn paint(rgb: u32, alpha: u8) -> Paint<'static> {
     p
 }
 
-fn sk_path(paths: &[&[Xy]], close: bool) -> Option<tiny_skia::Path> {
+pub(super) fn sk_path(paths: &[&[Xy]], close: bool) -> Option<tiny_skia::Path> {
     let mut pb = PathBuilder::new();
     for p in paths {
         for (i, (x, y)) in p.iter().enumerate() {

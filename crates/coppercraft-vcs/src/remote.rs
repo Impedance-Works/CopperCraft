@@ -90,7 +90,7 @@ fn decoded(text: &str) -> String {
 
 /// `text` that a program wrote about `address`, without the secrets of that address.
 pub fn hide(text: &str, address: &str) -> String {
-    let Some((_, rest)) = address.split_once("://") else { return text.to_string() };
+    let Some((_, rest)) = address.split_once("://").filter(|(s, _)| !s.eq_ignore_ascii_case("file")) else { return text.to_string() };
     let (sign_in, open) = rest.split_at(sign_in_end(rest));
     let tail = &open[open.find(['?', '#', ';']).unwrap_or(open.len())..];
     let mut out = text.replace(address, &shown(address));
@@ -307,6 +307,14 @@ mod tests {
         }
         assert_eq!(hide("push to git failed", "ssh://git@h.example/a"), "push to git failed");
         assert_eq!(hide("no address", "https://h.example/a"), "no address");
+    }
+
+    #[test]
+    fn a_file_address_is_left_alone() {
+        let address = "file:///srv/me@host/a.git";
+        let said = format!("fatal: repository '{address}' not found");
+        assert_eq!(hide(&said, address), said);
+        assert_eq!(shown(address), address);
     }
 
     #[test]

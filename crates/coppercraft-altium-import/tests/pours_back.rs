@@ -5,7 +5,7 @@
 use coppercraft_altium::pcb::{OutlineVertex, PcbDoc};
 use coppercraft_altium_import::import;
 use coppercraft_altium_import::writeback::{Report, export_new, render, render_new};
-use coppercraft_model::geom::{Point, pt};
+use coppercraft_model::geom::{Point, distance_to_segment, pt};
 use coppercraft_model::pcb::{Board, Kind, Layer, Pour, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_model::Project;
 use std::path::PathBuf;
@@ -63,11 +63,10 @@ fn edited(name: &str, edit: impl Fn(&mut Vec<Point>)) -> (Vec<Point>, Vec<Outlin
     let got = pour(&mut import(&src).unwrap().project).outline.clone();
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
     assert_eq!(r.changed.get("Polygons6"), Some(&1), "{r:?}");
-    assert!(r.warnings.iter().all(|w| w.contains("repour")), "{:?}", r.warnings);
+    assert!(!r.warnings.is_empty() && r.warnings.iter().all(|w| w.contains("repour")), "{:?}", r.warnings);
     (want, d.polygons()[0].outline(), got, r)
 }
 
-/// How far a point of `a` is from the outline `b`, at most, in nm.
 /// A pour of no net that keeps its copper here keeps it in Altium, and when it is read back. A
 /// polygon that Altium drops the dead copper of, or has a smallest island, says so; a design from
 /// before those were read is written back with nothing to say of them.
@@ -84,13 +83,27 @@ fn the_islands_of_a_polygon_are_read_and_written() {
     d.to_compound().write(&src).unwrap();
     let mut p = import(&src).unwrap().project;
     assert_eq!(read(&mut p), (true, true, Some(1_612_900_000_000)));
-    let (_, now) = render(&p, &src).unwrap();
+    let (files, now) = render(&p, &src).unwrap();
+    assert!(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1 == std::fs::read(&src).unwrap(), "an unchanged board is written byte for byte");
     let mut old = p.clone();
     old.boards[0].imported = coppercraft_altium_import::ISLANDS_REV - 1;
     pour(&mut old).settings = PourSettings { min_width: pour(&mut p).settings.min_width, ..Default::default() };
     let (_, then) = render(&old, &src).unwrap();
     assert_eq!(then.warnings, now.warnings);
     assert!(!now.warnings.iter().any(|w| w.contains("GND")), "{:?}", now.warnings);
+
+    // Turning island removal off is written; a change to the per-pour settings is refused.
+    let mut edited = p.clone();
+    pour(&mut edited).remove_islands = false;
+    let (files, _) = render(&edited, &src).unwrap();
+    let written = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    assert_eq!(written.polygons()[0].get_bool("REMOVEDEAD"), Some(false));
+    pour(&mut edited).settings.min_island = None;
+    let (_, r) = render(&edited, &src).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("pour settings") && w.contains("not written back")), "{:?}", r.warnings);
+    // A new file has no place for them and names the pour they are on.
+    let (_, new) = render_new(&p).unwrap();
+    assert!(new.warnings.iter().any(|w| w.contains("GND") && w.contains("smallest island")), "{:?}", new.warnings);
 }
 
 /// A new pour keeps its smallest island in a new Altium file, and that file says nothing about it
@@ -135,14 +148,9 @@ fn an_edited_pours_smallest_island_is_written_and_read_back() {
     _ = std::fs::remove_dir_all(src.parent().unwrap());
 }
 
+/// How far a point of `a` is from the outline `b`, at most, in nm.
 fn off(a: &[Point], b: &[Point]) -> f64 {
-    let to = |p: Point, a: Point, b: Point| {
-        let (d, q) = (b - a, p - a);
-        let len = (d.x as f64).powi(2) + (d.y as f64).powi(2);
-        let t = if len == 0.0 { 0.0 } else { ((q.x as f64 * d.x as f64 + q.y as f64 * d.y as f64) / len).clamp(0.0, 1.0) };
-        (q.x as f64 - t * d.x as f64).hypot(q.y as f64 - t * d.y as f64)
-    };
-    a.iter().map(|&p| b.iter().zip(b.iter().cycle().skip(1)).map(|(&u, &v)| to(p, u, v)).fold(f64::MAX, f64::min)).fold(0.0, f64::max)
+    a.iter().map(|&p| b.iter().zip(b.iter().cycle().skip(1)).map(|(&u, &v)| distance_to_segment(p, u, v)).fold(f64::MAX, f64::min)).fold(0.0, f64::max)
 }
 
 fn same(a: &[Point], b: &[Point]) {
