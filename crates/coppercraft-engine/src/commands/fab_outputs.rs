@@ -400,8 +400,7 @@ mod tests {
         let r = s.run("reports.test_point_report", json!({})).unwrap();
         let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
         let line = text.lines().nth(1).unwrap();
-        assert!(line.starts_with("\"D0,D1\",TP1,1,5.0000,5.0000,Top,"), "{text}");
-        assert_eq!(line.split(',').count(), 8 + 1, "a quoted comma stays in its field: {text}");
+        assert_eq!(line, "\"D0,D1\",TP1,1,5.0000,5.0000,Top,1.500 x 1.500,", "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
