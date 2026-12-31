@@ -68,7 +68,7 @@ pub fn sample() -> Project {
             items: vec![
                 sch::Item { id: Id(100 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)], style: Default::default() } }.into(),
                 sch::Item { id: Id(200 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
-                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
+                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into(), width: None } }.into(),
                 sch::Item { id: Id(400 + id.0), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
             ],
             params: vec![],
@@ -405,7 +405,7 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 4\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 5\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
     std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
@@ -501,6 +501,26 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
+}
+
+#[test]
+fn a_harness_width_of_its_own_needs_the_newest_sheet_number() {
+    let base = &*sample().sheets[0];
+    let with = |width| {
+        let mut s = base.clone();
+        s.items.push(sch::Item { id: Id(903), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(100, 0)], name: String::new(), width } }.into());
+        sheet_text(&s).unwrap()
+    };
+    let usual = with(None);
+    assert_eq!(tag(&usual), "ccsch 1");
+    assert!(!usual.lines().any(|l| l.contains("SignalHarness") && l.contains("width")), "{usual}");
+    let wide = with(Some(sch::LineWidth::Large));
+    assert_eq!(tag(&wide), SHEET_FORMAT);
+    assert_eq!(sheet_text(&parse_sheet(&wide, "s").unwrap()).unwrap(), wide);
+    // A newer font does not take the number back down.
+    let mut s = parse_sheet(&wide, "s").unwrap();
+    s.system_font.face = pcb::TextFont::TrueType { family: "Roboto".into(), bold: false, italic: false };
+    assert_eq!(tag(&sheet_text(&s).unwrap()), SHEET_FORMAT);
 }
 
 #[test]
@@ -624,14 +644,14 @@ fn a_font_the_last_release_lacks_raises_the_format_number() {
         p.sheets[0].system_font.face = tt(family);
         p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
         let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
-        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
+        assert_eq!((first(&s).contains("ccsch 3"), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
         assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
     }
     // Words that look like the setting are only words.
     p.sheets[0].system_font = Default::default();
     p.sheets[0].name = "\"family\":\"Roboto\"".into();
-    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
-    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains("ccpcb 4"));
+    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains("ccsch 3"));
+    assert!(!sheet.contains("ccsch 3") && !board.contains("ccpcb 4"));
 }
 
 #[test]
