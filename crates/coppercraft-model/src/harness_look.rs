@@ -15,7 +15,7 @@ pub const RING_W: Coord = 228_600;
 /// The wire stub inside the edge at each entry, and how far in the name starts.
 const TICK: Coord = 4 * UNIT;
 const NAME_IN: Coord = 6 * UNIT;
-/// The brace is this deep where there is room, and never shallower than the second.
+/// The brace is this deep where there is room, and at least the second deep where the box allows.
 const BRACE_DEPTH: Coord = 10 * UNIT;
 const BRACE_MIN: Coord = 2 * UNIT;
 
@@ -73,7 +73,7 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let wide = (longest * EM * full as f64 * 1.1) as Coord;
     // Room left for the brace beside the longest name; in a narrow connector the names shrink.
     let free = extent - NAME_IN - wide - UNIT / 2;
-    let (size, depth, name_in) = if free >= BRACE_MIN || wide == 0 {
+    let (size, depth, name_in) = if free >= BRACE_MIN {
         (full, free.clamp(BRACE_MIN, BRACE_DEPTH), NAME_IN)
     } else {
         // Too little depth even for the usual offsets: pull them in with the brace and the text.
@@ -81,7 +81,7 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
         let span = (extent - depth - UNIT / 2).max(0);
         let name_in = NAME_IN.min(span / 3 * 2);
         let room = span - name_in;
-        let size = ((full as f64 * room as f64 / wide as f64) as Coord).min(full);
+        let size = if wide == 0 { full } else { ((full as f64 * room as f64 / wide as f64) as Coord).min(full) };
         (size, depth, name_in)
     };
     let tick = TICK * name_in / NAME_IN;
@@ -236,6 +236,32 @@ mod tests {
                     }
                     for tick in &look.ticks {
                         assert!(depth(tick[1]) >= 0, "{side:?} {width} mil: tick past the exit");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blank_names_and_no_entries_stay_inside_a_shallow_connector() {
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+            for width in [0, 1, 5, 20, 40] {
+                for no_entries in [false, true] {
+                    let mut c = connector_on(side, width);
+                    if no_entries {
+                        c.entries.clear();
+                    } else {
+                        c.entries.iter_mut().for_each(|e| e.name.clear());
+                    }
+                    let look = connector(&c, &Font::default());
+                    let (exit, into) = (harness_exit_point(&c), inward(side));
+                    let depth = |q: Point| (q.x - exit.x) * into.x + (q.y - exit.y) * into.y;
+                    let extent = if matches!(side, Side::Left | Side::Right) { c.size.x } else { c.size.y };
+                    for q in &look.brace {
+                        assert!((0..=extent).contains(&depth(*q)), "{side:?} {width} mil, brace at {} of {extent}", depth(*q));
+                    }
+                    for n in &look.names {
+                        assert!((0..=extent).contains(&depth(n.at)), "{side:?} {width} mil, name at {} of {extent}", depth(n.at));
                     }
                 }
             }
