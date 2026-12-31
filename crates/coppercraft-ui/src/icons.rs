@@ -97,6 +97,16 @@ fn open(p: &Painter, mut points: Vec<Pos2>, stroke: Stroke) {
     p.add(Shape::line(points, stroke));
 }
 
+/// An open line with round ends.
+fn round_ended(p: &Painter, points: Vec<Pos2>, stroke: Stroke) {
+    if let [first, .., last] = points[..] {
+        p.add(Shape::line(points, stroke));
+        for end in [first, last] {
+            p.circle_filled(end, stroke.width / 2.0, stroke.color);
+        }
+    }
+}
+
 impl Step {
     fn read(s: &'static str) -> Option<Step> {
         let (copper, s) = s.strip_prefix('*').map_or((false, s), |s| (true, s));
@@ -132,6 +142,7 @@ impl Step {
         let corners = || Rect::from_two_pos(first, at[at.len() - 1]);
         let shape = match self.draw {
             'l' => return open(p, rounded(at, n * s, false), thin),
+            'L' => return round_ended(p, rounded(at, n * s, false), thin),
             'd' => {
                 for side in at.windows(2) {
                     let length = side[0].distance(side[1]);
@@ -228,6 +239,9 @@ pub fn paint_two(p: &Painter, r: Rect, name: &str, ink: Color32, accent: Color32
         p.rect_stroke(Rect::from_center_size(r.center(), r.size() * 0.6), 2.0, Stroke::new(width, ink), StrokeKind::Middle);
         return;
     };
+    // The steps overlap where they join, which shows in a see-through ink: use the colour it gives
+    // on the window instead.
+    let [ink, accent] = [ink, accent].map(|c| if c.is_opaque() { c } else { p.ctx().global_style().visuals.panel_fill.blend(c) });
     let ppp = p.ctx().pixels_per_point();
     let origin = pos2((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp);
     for step in steps {
@@ -276,8 +290,8 @@ mod tests {
                     continue;
                 }
                 let s = Step::read(s).unwrap_or_else(|| panic!("{name}: {s:?} does not read"));
-                assert!("lpfdrRoOeabn".contains(s.draw), "{name}: {}", s.draw);
-                assert!(s.points.len() >= match s.draw { 'b' => 4, 'l' | 'd' | 'p' | 'r' | 'R' | 'e' => 2, 'f' => 3, _ => 1 }, "{name}: {}", s.draw);
+                assert!("lLpfdrRoOeabn".contains(s.draw), "{name}: {}", s.draw);
+                assert!(s.points.len() >= match s.draw { 'b' => 4, 'l' | 'L' | 'd' | 'p' | 'r' | 'R' | 'e' => 2, 'f' => 3, _ => 1 }, "{name}: {}", s.draw);
                 assert!(s.numbers.len() >= match s.draw { 'a' => 3, 'o' | 'O' | 'n' => 1, _ => 0 }, "{name}: {}", s.draw);
                 assert!(s.text.chars().all(|c| !letter(c).is_empty()), "{name}: {}", s.text);
                 assert!(s.points.iter().all(|p| (0.0..=20.0).contains(&p.x) && (0.0..=20.0).contains(&p.y)), "{name}");
