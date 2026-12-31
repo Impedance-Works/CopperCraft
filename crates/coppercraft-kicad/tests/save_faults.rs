@@ -38,6 +38,8 @@ fn told(c: &Case) -> (Saved, String) {
     if let Some(cli) = kicad_cli() {
         let o = run(&cli, &["pcb", "export", "gerbers", "-o", &format!("{}/", c.dir.join("open").display()), file.to_str().unwrap()]);
         assert!(o.status.success(), "{}", out_text(&o));
+    } else {
+        coppercraft_skips::skip("save_faults: KiCad opens the saved board", "kicad-cli");
     }
     let t = std::fs::read_to_string(file).unwrap();
     std::fs::remove_dir_all(&c.dir).unwrap();
@@ -57,7 +59,10 @@ fn object(text: &str, n: u32) -> String {
 
 /// Save, and compare KiCad's plot of the file with ours of the design. The layers that are not alike.
 fn unlike(c: &Case) -> Vec<String> {
-    let Some(cli) = kicad_cli() else { return vec![] };
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("save_faults: KiCad plots the saved board", "kicad-cli");
+        return vec![];
+    };
     let to = c.dir.join("plotted");
     save_into(&c.p, &c.from, &c.read, &to).unwrap();
     let all = plot::plotted_apart(&cli, &to.join("small.kicad_pcb"), Some(&c.p.boards[0]), &c.dir.join("plots"));

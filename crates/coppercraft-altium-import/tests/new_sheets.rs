@@ -142,7 +142,12 @@ fn an_object_unlike_all_on_its_sheet_is_written() {
 /// Only counts are printed.
 #[test]
 fn corpus_projects_take_a_new_sheet() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_projects_take_a_new_sheet", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let dir = folder("corpus");
         let mut p = import(&prj).unwrap().project;
         let n = p.sheets.len();

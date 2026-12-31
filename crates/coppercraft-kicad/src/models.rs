@@ -121,6 +121,7 @@ mod tests {
     fn mapped_models_exist_in_kicad() {
         let root = std::path::Path::new("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels");
         if !root.exists() {
+            coppercraft_skips::skip("mapped_models_exist_in_kicad", "KiCad's installed 3D models");
             return;
         }
         for (f, i, m) in [("R", "0603", "1608"), ("C", "0402", "1005"), ("LED", "0805", "2012"), ("R", "1206", "3216")] {
