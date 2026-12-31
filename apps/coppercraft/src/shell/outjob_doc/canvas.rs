@@ -34,6 +34,7 @@ impl Shell {
     /// The editor area of an Export Set tab. Returns false when the active tab is not one.
     pub(in crate::shell) fn oj_canvas(&mut self, ui: &mut Ui) -> bool {
         let Some(path) = self.oj_active() else { return false };
+        ui.ctx().request_repaint_after(super::POLL);
         let t = solidcraft_theme::Tokens::get();
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, t.file_background);
@@ -41,7 +42,7 @@ impl Shell {
         let area = crate::shell::docking::uncovered().map(|f| f.intersect(full)).filter(|r| r.width() > 300.0 && r.height() > 200.0).unwrap_or(full).shrink(t.space_16);
         ui.allocate_rect(full, Sense::hover());
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
-        let job = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| OutJob::parse(&t).map_err(|e| e.to_string())) {
+        let job = match self.oj.job(&path) {
             Ok(j) => j,
             Err(e) => {
                 ui.colored_label(t.error, format!("{} could not be read: {e}. Fix the file or add it again from File > New > Export Set from Template", path.display()));
