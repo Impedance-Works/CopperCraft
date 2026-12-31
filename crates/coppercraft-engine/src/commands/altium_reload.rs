@@ -256,6 +256,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     mod again;
+    mod comments;
     mod folders;
 
     /// A design in Altium files under a folder of its own, and a session that keeps copies there.

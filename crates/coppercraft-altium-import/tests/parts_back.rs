@@ -23,7 +23,7 @@ fn footprint(name: &str, pads: i64, id: u64) -> Footprint {
         f.items.push(item(id + k as u64, Some(0), Kind::Pad(pad)));
     }
     f.items.push(item(id + 50, None, Kind::Track { layer: Layer::TopOverlay, a: pt(0, MM), b: pt(pads * MM, MM), width: 150_000 }));
-    let text = Text { layer: Layer::TopOverlay, at: pt(0, 2 * MM), text: ".Designator".into(), height: MM, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let text = Text { layer: Layer::TopOverlay, at: pt(0, 2 * MM), text: ".Designator".into(), height: MM, width: None, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
     f.items.push(item(id + 51, None, Kind::Text(text)));
     f.bodies.push(Body { height: pads * MM, ..Body::for_model(vec![pt(0, 0), pt(pads * MM, 0), pt(pads * MM, MM), pt(0, MM)], None) });
     f
@@ -235,7 +235,12 @@ fn a_pad_added_to_a_part_is_written() {
 /// record as it was. Only counts are printed.
 #[test]
 fn corpus_parts_are_deleted_and_swapped() {
-    for prj in coppercraft_altium::corpus_files(&["PrjPcb"]) {
+    let files = coppercraft_altium::corpus_files(&["PrjPcb"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_parts_are_deleted_and_swapped", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let mut p = import(&prj).unwrap().project;
         let Some(b) = p.boards.first_mut().filter(|b| b.components.len() > 4) else { continue };
         let folder = prj.parent().unwrap();

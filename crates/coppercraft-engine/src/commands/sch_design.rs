@@ -151,7 +151,11 @@ cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library"
         }
         let ids: Vec<String> = parts.iter().map(|p| p.id.clone()).collect();
         super::carry::merge(s, &path, &mut parts)?;
-        for p in parts { s.add_project_part(p) }
+        for p in parts {
+            let id = p.id.clone();
+            s.add_project_part(p);
+            s.mark_from_project(&id);
+        }
         Ok(json!({"path": path, "added": ids}))
     });
 

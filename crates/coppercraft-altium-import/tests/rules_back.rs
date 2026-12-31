@@ -198,6 +198,27 @@ fn an_edited_rule_the_import_had_added_is_written() {
     assert_eq!((back.comment(), back.priority()), ("Ask the fab", 1), "the only rule of its kind");
 }
 
+/// The rules the import adds are not the design's: a new file has them only once they were edited.
+#[test]
+fn a_new_file_has_only_the_rules_of_the_design() {
+    let d = Dir::new("filler-new");
+    let mut imp = import(&d.source()).unwrap();
+    let before = rules(&mut imp).clone();
+    let added: Vec<String> = before.iter().map(|r| r.name().to_string()).filter(|n| n.ends_with("_NotInAltium")).collect();
+    assert!(added.len() > 1);
+    rule(&mut imp, &added[0]).set_enabled(true);
+    let to = d.0.join("new");
+    export_new(&imp.project, &to).unwrap();
+    let doc = PcbDoc::from_bytes(&std::fs::read(to.join(FILE)).unwrap()).unwrap();
+    let names: Vec<String> = doc.rules().iter().map(|r| r.get("NAME").unwrap()).filter(|n| n.ends_with("_NotInAltium")).collect();
+    assert_eq!(names, added[..1]);
+    // Read again, the other kinds are still off.
+    let mut back = import(&to.join(FILE)).unwrap();
+    for name in &added {
+        assert_eq!(rule(&mut back, name).enabled(), *name == added[0], "{name}");
+    }
+}
+
 #[test]
 fn a_rule_edit_the_file_cannot_hold_is_named() {
     let d = Dir::new("named");

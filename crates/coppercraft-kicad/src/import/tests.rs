@@ -12,6 +12,25 @@ fn a_symbol_with_an_absurd_unit_number_is_skipped_with_the_reason() {
     assert!(skipped[0].1.contains("unit 5000"), "{skipped:?}");
 }
 
+#[test]
+fn symbol_and_footprint_files_over_the_size_limit_are_refused_before_reading() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-import-large-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let symbols = dir.join("Big.kicad_sym");
+    let footprint = dir.join("Big.kicad_mod");
+    for path in [&symbols, &footprint] {
+        let file = std::fs::File::create(path).unwrap();
+        file.set_len(crate::util::MAX_FILE_BYTES + 1).unwrap();
+    }
+    let e = read_footprint(&footprint).map(|_| ()).unwrap_err();
+    assert!(e.contains("Big.kicad_mod") && e.contains("limit") && e.contains("import again"), "{e}");
+    let e = import(&symbols, std::slice::from_ref(&dir), &Options::default()).map(|_| ()).unwrap_err();
+    assert!(e.contains("Big.kicad_sym") && e.contains("limit") && e.contains("import again"), "{e}");
+    let e = pair(&symbols, "R", &footprint).map(|_| ()).unwrap_err();
+    assert!(e.contains("Big.kicad_sym") && e.contains("too large"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 const SYM: &str = r##"(kicad_symbol_lib (version 20241209) (generator "x")
   (symbol "R" (pin_numbers (hide yes)) (pin_names (offset 0))
     (property "Reference" "R" (at 2 0 90))
@@ -134,6 +153,7 @@ const KICAD: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport";
 fn kicad_standard_libraries_import() {
     let root = Path::new(KICAD);
     if !root.exists() {
+        coppercraft_skips::skip("kicad_standard_libraries_import", "KiCad's installed libraries");
         return;
     }
     let (fps, syms) = (root.join("footprints"), root.join("symbols"));
@@ -168,6 +188,7 @@ fn kicad_standard_libraries_import() {
 fn kicad_footprint_folders_pass_drc_alone() {
     let root = Path::new(KICAD).join("footprints");
     if !root.exists() {
+        coppercraft_skips::skip("kicad_footprint_folders_pass_drc_alone", "KiCad's installed libraries");
         return;
     }
     let (mut n, mut bad) = (0, vec![]);
@@ -196,6 +217,7 @@ fn kicad_footprint_folders_pass_drc_alone() {
 fn kicad_symbol_libraries_convert() {
     let root = Path::new(KICAD).join("symbols");
     if !root.exists() {
+        coppercraft_skips::skip("kicad_symbol_libraries_convert", "KiCad's installed libraries");
         return;
     }
     for lib in ["Device", "Amplifier_Operational", "MCU_Microchip_ATmega", "Connector_Generic", "Regulator_Linear", "74xx"] {

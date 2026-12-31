@@ -7,7 +7,13 @@ impl Shell {
         self.drop_old_layer_notice();
         if self.home.active {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(home_version_line()).size(12.5).color(solidcraft_theme::Tokens::get().file_dim));
+                ui.vertical(|ui| {
+                    let color = solidcraft_theme::Tokens::get().file_dim;
+                    ui.label(egui::RichText::new(home_version_line()).size(12.5).color(color));
+                    if let Some(built) = crate::version::built_line() {
+                        ui.label(egui::RichText::new(built).size(12.5).color(color));
+                    }
+                });
                 if !self.notice.is_empty() {
                     ui.separator();
                     ui.monospace(&self.notice);

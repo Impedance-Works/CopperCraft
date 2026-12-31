@@ -189,8 +189,10 @@ impl Fields {
     pub(super) fn add_params(&mut self, project: &Project, own: &[crate::Param]) {
         let given = |p: &&crate::Param| !p.value.trim().is_empty();
         // A sheet with its own notes or revision history shows those, not a mix with the project's.
-        let has_list = |list: &str| own.iter().filter(given).any(|p| key(&p.name) == format!("{list}1"));
-        let hidden: Vec<&str> = ["note", "rev"].into_iter().filter(|l| has_list(l)).collect();
+        // Any note counts, however it is numbered; the revision history starts at its first entry.
+        let own_notes = own.iter().filter(given).any(|p| in_list(&p.name, "note"));
+        let own_history = own.iter().filter(given).any(|p| key(&p.name) == "rev1");
+        let hidden: Vec<&str> = [("note", own_notes), ("rev", own_history)].into_iter().filter_map(|(l, has)| has.then_some(l)).collect();
         for p in project.params.iter().filter(|p| !hidden.iter().any(|l| in_list(&p.name, l))).chain(own).filter(given) {
             self.set(&p.name, &p.value);
         }
@@ -211,6 +213,11 @@ impl Fields {
     pub fn get(&self, name: &str) -> Option<&str> {
         let k = key(name);
         self.0.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str())
+    }
+
+    /// The drawing notes (`Note1`, `Note2`...) in their numbers' order.
+    pub fn notes(&self) -> Vec<&str> {
+        self.entries("Note").into_iter().filter_map(|n| self.get(&format!("Note{n}"))).collect()
     }
 
     /// The numbers of the entries that numbered list `list` has a value for, lowest first.

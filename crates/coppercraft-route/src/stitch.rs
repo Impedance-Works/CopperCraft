@@ -5,11 +5,13 @@
 
 use coppercraft_drc::Info;
 use coppercraft_drc::world::{Keep, Shape, World, distance};
-use coppercraft_geom::{Coord, Point, Polygon, Rect, convex_hull, distance_to_segment, pt};
+use coppercraft_geom::{Coord, Point, Polygon, Rect, RectGrid, convex_hull, distance_to_segment, pt};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board, Layer, NetId, PadShape};
-use coppercraft_model::rules::ObjectKind;
+use coppercraft_model::rules::{Clearances, ObjectKind};
 use std::collections::HashSet;
+
+const CELL: Coord = 1_000_000;
 
 /// Which pads and vias get teardrops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,15 @@ impl Spot {
     fn local(&self, p: (f64, f64)) -> (f64, f64) {
         let (s, c) = (-self.angle.to_radians()).sin_cos();
         (p.0 * c - p.1 * s, p.0 * s + p.1 * c)
+    }
+    /// A box that holds every point `contains` accepts, with the rounding slack it allows.
+    fn bounds(&self) -> Rect {
+        let r = if self.round {
+            self.half.0
+        } else {
+            (self.half.0 * self.half.0 + self.half.1 * self.half.1).sqrt()
+        };
+        Rect::new(self.at, self.at).inflate(r.ceil() as Coord + 2)
     }
     fn contains(&self, p: Point) -> bool {
         let d = ((p.x - self.at.x) as f64, (p.y - self.at.y) as f64);
@@ -174,12 +185,34 @@ pub(crate) struct Fit {
     w: World,
     pours: HashSet<Id>,
     placed: Vec<Placed>,
+    /// The board copper by layer, leaving out pours: indexes into `w.objs`.
+    copper: Vec<RectGrid>,
+    /// The copper placed in this run by layer: indexes into `placed`.
+    placed_grid: Vec<RectGrid>,
+    keepouts: RectGrid,
+    edges: RectGrid,
+    /// The widest clearance any rule asks, to look no further.
+    reach: Coord,
 }
 
 impl Fit {
     fn new(board: &Board) -> Self {
-        let pours = board.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).map(|i| i.id).collect();
-        Fit { w: World::new(board), pours, placed: vec![] }
+        let pours: HashSet<Id> = board.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).map(|i| i.id).collect();
+        let w = World::new(board);
+        let n = w.layers.len();
+        let mut copper: Vec<RectGrid> = (0..n).map(|_| RectGrid::new(CELL)).collect();
+        for (i, o) in w.objs.iter().enumerate() {
+            if matches!(o.key, coppercraft_drc::ItemRef::Item(id) if pours.contains(&id)) {
+                continue;
+            }
+            if let Some(grid) = copper.get_mut(o.layer) {
+                grid.insert(i, o.shape.bbox);
+            }
+        }
+        let keepouts = RectGrid::from_entries(CELL, w.keepouts.iter().enumerate().map(|(i, k)| (i, k.shape.bbox)).collect());
+        let edges = RectGrid::from_entries(CELL, w.edges.iter().enumerate().map(|(i, &(a, b))| (i, Rect::new(a, b))).collect());
+        let reach = Clearances::of(&w.rules).reach();
+        Fit { w, pours, placed: vec![], copper, placed_grid: (0..n).map(|_| RectGrid::new(CELL)).collect(), keepouts, edges, reach }
     }
 
     /// Whether `shape` of `net` on `layers` clears everything; same-net copper is skipped when
@@ -193,44 +226,66 @@ impl Fit {
             let far = shape.bbox.inflate(gap.ceil() as Coord + 1);
             !far.intersects(&o_shape.bbox) || distance(shape, o_shape).0 >= gap - 1.0
         };
-        for o in &self.w.objs {
-            if !layers.contains(&o.layer) || matches!(o.key, coppercraft_drc::ItemRef::Item(id) if self.pours.contains(&id)) {
-                continue;
+        let query = shape.bbox.inflate(self.reach + 2);
+        for &l in layers {
+            let bad = self.copper.get(l).is_some_and(|grid| {
+                grid.any_candidate(query, |i, _| {
+                    let o = &self.w.objs[i];
+                    !ok(o.net, &o.shape, &self.w.infos[o.info])
+                })
+            });
+            if bad {
+                return false;
             }
-            if !ok(o.net, &o.shape, &self.w.infos[o.info]) {
+            let bad = self.placed_grid.get(l).is_some_and(|grid| {
+                grid.any_candidate(query, |i, _| {
+                    let p = &self.placed[i];
+                    p.layers.contains(&l) && !ok(p.net, &p.shape, &p.info)
+                })
+            });
+            if bad {
                 return false;
             }
         }
-        for p in &self.placed {
-            if p.layers.iter().any(|l| layers.contains(l)) && !ok(p.net, &p.shape, &p.info) {
+        let edge = self.w.edge_clearance(info);
+        let need_max = self.reach.max(edge) + 2;
+        let keep = shape.bbox.inflate(need_max);
+        let bad = self.keepouts.any_candidate(keep, |i, _| {
+            let k = &self.w.keepouts[i];
+            // One on this net lets it in.
+            if !k.layers.iter().any(|l| layers.contains(l)) || !k.keeps_out(info) || net.is_some() && k.net == net {
                 return false;
-            }
-        }
-        for k in &self.w.keepouts {
-            if !k.layers.iter().any(|l| layers.contains(l)) {
-                continue;
             }
             let need = match k.keep {
                 Keep::Out => 0.0,
-                Keep::Cutout => self.w.edge_clearance(info) as f64,
-                // One on this net, or with no gap to it, lets it in.
+                Keep::Cutout => edge as f64,
+                // With no gap to it, it lets copper cross.
                 Keep::Line(i) => match self.w.clearance(info, &self.w.infos[i]) {
-                    gap if gap <= 0 || net.is_some() && k.net == net => continue,
+                    gap if gap <= 0 => return false,
                     gap => gap as f64 - 1.0,
                 },
             };
-            if k.shape.bbox.inflate(need as Coord + 1).intersects(&shape.bbox) && distance(shape, &k.shape).0 <= need {
-                return false;
-            }
+            k.shape.bbox.inflate(need as Coord + 1).intersects(&shape.bbox) && distance(shape, &k.shape).0 <= need
+        });
+        if bad {
+            return false;
         }
-        let edge = self.w.edge_clearance(info) as f64;
-        self.w.edges.iter().all(|&(a, b)| {
+        let edge = edge as f64;
+        let query = shape.bbox.inflate(edge as Coord + 2);
+        !self.edges.any_candidate(query, |i, _| {
+            let (a, b) = self.w.edges[i];
             let e = Shape::capsule(a, b, 0);
-            !e.bbox.inflate(edge as Coord + 1).intersects(&shape.bbox) || distance(shape, &e).0 >= edge - 1.0
+            e.bbox.inflate(edge as Coord + 1).intersects(&shape.bbox) && distance(shape, &e).0 < edge - 1.0
         })
     }
 
     fn place(&mut self, shape: Shape, info: Info, net: Option<NetId>, layers: Vec<usize>) {
+        let at = self.placed.len();
+        for &l in &layers {
+            if let Some(grid) = self.placed_grid.get_mut(l) {
+                grid.insert(at, shape.bbox);
+            }
+        }
         self.placed.push(Placed { layers, net, shape, info });
     }
 }
@@ -238,17 +293,37 @@ impl Fit {
 /// Teardrops for every track end that sits on a pad or via of its net, per `o`. A track as wide
 /// as 90% of the pad gets none (there is nothing to taper), nor does one too short to hold it.
 pub fn teardrops(board: &Board, o: &TeardropOptions) -> Teardrops {
+    if !coppercraft_model::progress::report("Finding pads and vias", 0, 0) {
+        return Teardrops::default();
+    }
     let mut fit = Fit::new(board);
     let spots = spots(board, &fit.w);
+    let mut spot_grid: Vec<RectGrid> = (0..fit.w.layers.len()).map(|_| RectGrid::new(CELL)).collect();
+    for (i, s) in spots.iter().enumerate() {
+        let b = s.bounds();
+        for &l in &s.layers {
+            if let Some(grid) = spot_grid.get_mut(l) {
+                grid.insert(i, b);
+            }
+        }
+    }
     let mut out = Teardrops::default();
-    for i in &board.items {
+    let tracks: Vec<&pcb::Item> = board.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Track { .. })).map(|i| &**i).collect();
+    for (n, &i) in tracks.iter().enumerate() {
+        if (n.is_multiple_of(32) || n + 1 == tracks.len()) && !coppercraft_model::progress::report("Placing teardrops", n, tracks.len()) {
+            break;
+        }
         let (pcb::Kind::Track { layer, a, b, width }, Some(net)) = (&i.kind, i.net) else { continue };
         let Some(l) = fit.w.layer_pos(*layer) else { continue };
         if o.nets.as_ref().is_some_and(|ns| !ns.contains(&net)) {
             continue;
         }
         for (e, q) in [(*a, *b), (*b, *a)] {
-            let Some(s) = spots.iter().find(|s| s.net == net && s.layers.contains(&l) && s.contains(e)) else { continue };
+            let Some(k) = spot_grid.get(l).and_then(|grid| grid.candidates_at(e).filter(|&k| {
+                let s = &spots[k];
+                s.net == net && s.contains(e)
+            }).min()) else { continue };
+            let s = &spots[k];
             if !o.objects.contains(&s.kind) || o.only.as_ref().is_some_and(|only| !only.contains(&s.owner) && !only.contains(&i.id)) {
                 continue;
             }
@@ -263,6 +338,7 @@ pub fn teardrops(board: &Board, o: &TeardropOptions) -> Teardrops {
             out.drops.push(Teardrop { net, layer: fit.w.layers[l], polygon: Polygon::new(poly) });
         }
     }
+    let _ = coppercraft_model::progress::report("Placing teardrops", tracks.len(), tracks.len());
     out
 }
 
