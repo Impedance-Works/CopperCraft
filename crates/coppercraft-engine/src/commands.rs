@@ -677,6 +677,12 @@ pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
     s.project.boards.get_mut(i).map(|x| &mut **x).ok_or_else(|| Error::Refused(format!("no board {i}")))
 }
 
+/// The refusal for a locked board object, naming it and how to unlock it.
+pub(crate) fn locked_item_error(b: &pcb::Board, id: Id) -> Error {
+    let name = pcb_route::name_of(b, &coppercraft_route::ItemRef::Item(id));
+    Error::Refused(format!("{name} is locked; unlock it first with pcb.unlock (untick Locked in its Properties)"))
+}
+
 /// The point a schematic item rotates about, and its Location in Properties.
 pub fn sch_anchor(i: &sch::Item) -> Point {
     match &i.kind {
@@ -774,6 +780,9 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
             }
             if let Some(a) = b.arrays.iter_mut().find(|a| a.id == Id(id)) {
                 return coppercraft_model::panel::transform_array(a, f, turn).map_err(Error::Refused);
+            }
+            if b.is_locked(Id(id)) {
+                return Err(locked_item_error(b, Id(id)));
             }
             let item = b.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no board item {id}")))?;
             match &mut item.kind {

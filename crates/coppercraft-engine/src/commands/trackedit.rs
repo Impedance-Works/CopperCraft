@@ -70,6 +70,9 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         if t <= 0.0 || t >= 1.0 || at == p || at == q {
             return Err(Error::Refused("that point is at the end of the track: break it somewhere along its length".into()));
         }
+        if b.is_locked(Id(a.item)) {
+            return Err(super::locked_item_error(b, Id(a.item)));
+        }
         let new = split(s, a.board, Id(a.item), at)?;
         let corner = a.to.map_or(at, |t| t.pt());
         let b = board_mut(s, a.board)?;
@@ -104,6 +107,9 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         let Some((_, at, layer)) = end else {
             return Err(Error::Refused(format!("no track end within {:.3} mm of ({:.3}, {:.3}) mm: click on the end of a track", tol / 1e6, q.x as f64 / 1e6, q.y as f64 / 1e6)));
         };
+        if let Some(locked) = b.items.iter().find(|i| b.is_locked(i.id) && matches!(&i.kind, pcb::Kind::Track { layer: l, a, b, .. } if *l == layer && (*a == at || *b == at))) {
+            return Err(super::locked_item_error(b, locked.id));
+        }
         let mut moved = vec![];
         for i in &mut b.items {
             if let pcb::Kind::Track { layer: l, a: p, b: e, .. } = &mut i.kind

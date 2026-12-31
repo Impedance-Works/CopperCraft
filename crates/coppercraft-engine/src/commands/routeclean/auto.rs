@@ -100,6 +100,7 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
 /// What the route `new` replaces, if anything.
 pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let fresh: BTreeSet<Id> = new.iter().copied().collect();
+    let locked: BTreeSet<Id> = b.items.iter().filter(|i| b.is_locked(i.id)).map(|i| i.id).collect();
     let routing = |k: &pcb::Kind| matches!(k, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. });
     let net = b.items.iter().find(|i| fresh.contains(&i.id) && routing(&i.kind))?.net?;
     // Nothing older to replace, as when a net is routed for the first time.
@@ -109,7 +110,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     work.items.retain(|i| i.net == Some(net) || matches!(i.kind, pcb::Kind::Pad(_)));
     let near = Near::new(work.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
     only_near(&mut work, Some(net), &near);
-    let pieces = split(&mut work, net, &fresh);
+    let pieces = split(&mut work, net, &fresh, &locked);
     // The graph is of tracks, vias and pads. Laying out a ground net's pours takes far longer, so that
     // waits until a loop is found.
     let whole = LazyCell::new(|| World::new(&work));
@@ -125,12 +126,18 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
         return None;
     }
     g.loose = loose_vias(b, net, &g, &fresh);
-    let old = replaceable(&g, &joins, &is_new, &quick);
+    let mut old = replaceable(&g, &joins, &is_new, &quick);
+    for (e, x) in old.iter_mut().enumerate() {
+        if !is_new[e] && locked.contains(&Id(g.edges[e].0)) {
+            *x = Old::default();
+        }
+    }
     // Only one of several ways has to be a second route between pads: a ring or mesh is no such route.
     let on = if old.iter().any(|o| o.between && !o.only) { on_routes(&g, &joins, net, &quick) } else { vec![false; joins.len()] };
     let may = |e: usize| old[e].between && (old[e].only || old[e].direct && on[e]);
     let stub = |e: usize| old[e].between && (old[e].only || on[e]);
-    let gone = loops_in(&g, &joins, &may, &stub, &|e| !is_new[e], &|| Touching::new(&work, &whole, net, &g));
+    let keep = |e: usize| locked.contains(&Id(g.edges[e].0));
+    let gone = loops_in(&g, &joins, &may, &stub, &|e| !is_new[e], &keep, &|| Touching::new(&work, &whole, net, &g));
     if !gone.contains(&true) {
         return None;
     }
@@ -140,6 +147,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let bare: BTreeSet<u64> = g.loose.iter().filter(|n| went.contains(n) && !left.contains(n)).filter_map(|&n| if let Node::Via(v) = g.nodes[n] { Some(v) } else { None }).collect();
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
+    out.retain(|id| !locked.contains(id));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
     let opens = opens(&whole, net, &without) || leans_on_unsure_pours(b, &work, &whole, net, &without, &fresh);
     let (cuts, empty) = cut_left(&g.edges, &gone, &pieces);
@@ -287,7 +295,7 @@ pub(super) fn hits_arc(a: Point, b: Point, arc: Arc) -> Vec<Point> {
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
 /// so that a route that leaves one there replaces only the rest of it. Returns the track each
 /// piece came from by the piece's own id.
-fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, (Id, Cut)> {
+fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>, locked: &BTreeSet<Id>) -> BTreeMap<u64, (Id, Cut)> {
     let mut stops: Vec<(Option<pcb::Layer>, Point)> = crate::commands::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer.filter(|l| *l != pcb::Layer::MultiLayer), p.pad?.centre()))).collect();
     let mut lines = vec![];
     for i in b.items.iter().filter(|i| i.net == Some(net)) {
@@ -308,7 +316,7 @@ fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<
     let mut id = u64::MAX;
     let mut out = Vec::with_capacity(b.items.len());
     for i in std::mem::take(&mut b.items) {
-        if i.net != Some(net) || fresh.contains(&i.id) {
+        if i.net != Some(net) || fresh.contains(&i.id) || locked.contains(&i.id) {
             out.push(i);
             continue;
         }
@@ -390,7 +398,7 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
     let held = holding(b, net);
-    let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || held(h.at)).map(|h| h.node).collect();
+    let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || b.is_locked(Id(h.id)) || held(h.at)).map(|h| h.node).collect();
     g.via_nodes.iter().filter(|(v, _)| !stay.contains(v)).map(|(_, n)| *n).collect()
 }
 

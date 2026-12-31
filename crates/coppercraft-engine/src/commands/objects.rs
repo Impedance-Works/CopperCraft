@@ -65,6 +65,10 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
             }
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
+            let moving = a.start.is_some() || a.end.is_some() || a.centre.is_some() || a.radius.is_some() || a.start_angle.is_some() || a.end_angle.is_some() || a.at.is_some();
+            if moving && a.locked != Some(false) && b.is_locked(Id(id)) {
+                return Err(super::locked_item_error(b, Id(id)));
+            }
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let (from, to) = (a.from.as_ref().map(|l| layer(b, l)).transpose()?, a.to.as_ref().map(|l| layer(b, l)).transpose()?);

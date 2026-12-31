@@ -160,7 +160,7 @@ fn connection(b: &pcb::Board, start: Id) -> Vec<Id> {
     done
 }
 
-cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Pads, pours and fills stay.", edits: true,
+cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and vias): on `net`, joined to `component`'s pads, the one connection through track or via `item`, or with none of these, all of it. Pads, pours, fills and locked copper stay; `left_locked` says how many locked tracks, arcs or vias were left.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -193,10 +193,17 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
         } else {
             b.items.iter().filter(|i| routing(&i.kind)).map(|i| i.id).collect()
         };
+        let left_locked: Vec<Id> = gone.iter().copied().filter(|id| b.is_locked(*id)).collect();
+        let gone: Vec<Id> = gone.into_iter().filter(|id| !b.is_locked(*id)).collect();
         let b = board_mut(s, a.board)?;
         b.items.retain(|i| !gone.contains(&i.id));
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(&Id(*id))));
-        Ok(json!({"removed": gone.len(), "ids": gone.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        let mut out = json!({"removed": gone.len(), "ids": gone.iter().map(|i| i.0).collect::<Vec<_>>(), "left_locked": left_locked.len()});
+        if !left_locked.is_empty() {
+            out["left_locked_ids"] = json!(left_locked.iter().map(|i| i.0).collect::<Vec<_>>());
+            out["message"] = json!(format!("left {} locked routing object(s) in place", left_locked.len()));
+        }
+        Ok(out)
     });
 
 #[derive(Deserialize, Clone, Copy, Default)]

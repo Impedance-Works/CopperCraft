@@ -112,6 +112,7 @@ impl Index {
                 _ => None,
             };
             let movable = src.and_then(|i| match &board.items[i].kind {
+                _ if board.is_locked(board.items[i].id) => None,
                 pcb::Kind::Track { .. } => Some(Mov::Track),
                 pcb::Kind::Via(_) => Some(Mov::Via),
                 _ => None,

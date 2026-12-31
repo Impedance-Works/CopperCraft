@@ -43,8 +43,9 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
         _ => return Err(Error::Refused(format!("item {item} is not a copper track or arc: pick a track of the connection"))),
     };
     let r = s.run("edit.select.physical_connection", json!({"board": a.board, "item": Sel::Board { board: a.board, id: item }, "replace": true}))?;
-    let run: BTreeSet<u64> = r["items"].as_array().into_iter().flatten().filter_map(|x| x["id"].as_u64()).collect();
+    let all: BTreeSet<u64> = r["items"].as_array().into_iter().flatten().filter_map(|x| x["id"].as_u64()).collect();
     let b = board_mut(s, a.board)?;
+    let run: BTreeSet<u64> = all.iter().copied().filter(|id| !b.is_locked(coppercraft_model::Id(*id))).collect();
     // The part pads the run touches; it must join exactly two.
     let (ps, at) = (pieces(b, a.board), copper(b));
     let mut pads = BTreeSet::new();
@@ -71,12 +72,13 @@ fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     }
     let mut r = s.run("pcb.route", p)?;
     r["removed"] = json!(run);
+    r["left_locked"] = json!(all.len() - run.len());
     r["from"] = json!(from);
     r["to"] = json!(to);
     Ok(r)
 }
 
-cmd!(RE_ROUTE, "pcb.route.re_route", "Re-Route (Auto)", "Route a connection again: the run of tracks, arcs and vias joined to `item` (or the selected track) between two part pads is ripped up and pcb.route lays a new one on the same layer and width, through any `through` points, around other copper (`mode`: walkaround or shove). Returns `removed` ids and pcb.route's result. If the new route cannot be found nothing changes.", edits: true,
+cmd!(RE_ROUTE, "pcb.route.re_route", "Re-Route (Auto)", "Route a connection again: the run of tracks, arcs and vias joined to `item` (or the selected track) between two part pads is ripped up and pcb.route lays a new one on the same layer and width, through any `through` points, around other copper (`mode`: walkaround or shove). Returns `removed` ids and pcb.route's result. Locked copper is left in place; `left_locked` says how many. If the new route cannot be found nothing changes.", edits: true,
     example: json!({"board": 0, "item": 42}),
     run: |s, v| re_route(s, v, "pcb.route.re_route"));
 
