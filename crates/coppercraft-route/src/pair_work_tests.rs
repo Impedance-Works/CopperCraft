@@ -135,3 +135,12 @@ fn a_pair_without_a_stop_finds_its_way() {
     assert!(!want.is_empty());
     assert_eq!(idle.find_to(p(37.0, 10.4)), Ok(want));
 }
+
+/// A job that was cancelled stops the search, as the stop flag does.
+#[test]
+fn a_cancelled_job_stops_the_search() {
+    let b = board();
+    let mut r = steer(&b, SteerOptions::default());
+    let got = coppercraft_model::progress::watch(Arc::new(|_: &str, _, _| false), || r.find_to(p(37.0, 10.4)));
+    assert_eq!(got, Err("stopped".into()));
+}

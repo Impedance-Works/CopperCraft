@@ -282,6 +282,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("arc_radius", Kind::Length, false, "Arc corner radius; default from the track width."),
             p("ground_vias", Kind::Yes, false, "Drop a ground via beside each pair of vias; default false."),
             p("partial", Kind::Yes, false, "Keep the route up to where it got stuck; default false."),
+            p("finish", Kind::Yes, false, "Refuse unless the pair ends on its pads, even with partial; default false."),
         ] }),
         "pcb.route.auto_route.pair" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -291,7 +292,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("nets", Kind::Any, false, "List of two net names [positive, negative]; default by name."),
             p("width", Kind::Length, false, "Track width; default the DiffPairsRouting rule's."),
             p("gap", Kind::Length, false, "Gap between the tracks; default the DiffPairsRouting rule's."),
-            p("layer", Kind::Layer, false, "Copper layer; default the pads' layer."),
+            p("layer", Kind::Layer, false, "Copper layer to stay on; default the pads' layer, changing layers where one is not enough."),
             p("through", Kind::Points, false, "List of points [x, y] to pass through; default none."),
             p("join_duplicates", Kind::Yes, false, "Tie in duplicate pads of a part; default true."),
         ] }),

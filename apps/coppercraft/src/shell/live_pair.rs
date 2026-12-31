@@ -8,7 +8,7 @@ use super::size_pick::Size;
 use super::tools::{Click, Tool};
 use coppercraft_engine::commands::pcb_pair::Steering;
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::pcb::Layer;
+use coppercraft_model::pcb::{self, Board, Layer};
 use coppercraft_route::{InteractivePair, PairProposal, PairStart, SteerOptions};
 use serde_json::{Value, json};
 
@@ -232,6 +232,27 @@ impl Shell {
         self.tool = Tool::Pair;
     }
 
+    /// Find the way from the last corner to the pair's pads at the other end, over any layers, and
+    /// lay all of it as one command. The search runs as a job, which Esc stops.
+    pub(super) fn pair_auto_finish(&mut self) {
+        let Some(l) = self.live_pair.as_ref().filter(|l| !l.sent) else {
+            self.pair_refused("click a pad of the pair first, then finish it".into());
+            return;
+        };
+        let Some(b) = self.session.project.boards.get(l.board) else { return };
+        let Some(end) = far_end(b, l) else {
+            let why = format!("pair {} has no pads on a second part to finish on", l.pair().pair().name);
+            self.pair_refused(why);
+            return;
+        };
+        let mut p = l.start.clone();
+        let mut stops = l.r.stops().to_vec();
+        stops.extend([json!("auto"), json!(end)]);
+        p["to_points"] = json!(stops);
+        p["finish"] = json!(true);
+        self.pair_send(p);
+    }
+
     /// What was clicked, as one engine command. It lays the pair again through
     /// the same stops, so its copper is checked against the board; a pair the board does not take
     /// stays on screen, with the reason.
@@ -240,9 +261,15 @@ impl Shell {
             self.live_pair = None;
             return;
         };
-        l.sent = true;
         let mut p = l.start.clone();
         p["to_points"] = json!(l.r.stops());
+        self.pair_send(p);
+    }
+
+    /// Lay the pair under way by `p`.
+    fn pair_send(&mut self, p: Value) {
+        let Some(l) = &mut self.live_pair else { return };
+        l.sent = true;
         self.engine_job("pcb.route.diff_pair", p, |shell, done| {
             let why = shell.messages.items.last().map(|m| m.text.clone()).unwrap_or_default();
             shell.opts.pair.refused = done.is_none().then(|| format!("not kept: {why}"));
@@ -334,6 +361,10 @@ impl Shell {
             "view.switch_layer.previous_layer" | "view.switch_layer.previous_signal_layer" => l.pair().previous_layer(),
             "pcb.layer.flip" if l.pair().layer() == Layer::Copper(0) => Layer::Copper(last),
             "pcb.layer.flip" => Layer::Copper(0),
+            "pcb.route.diff_pair.finish" => {
+                self.pair_auto_finish();
+                return true;
+            }
             // Undo too takes one corner back while the pair is under way.
             "place.backspace" | "edit.undo" => {
                 self.pair_back();
@@ -344,6 +375,29 @@ impl Shell {
         self.pair_layer(to);
         true
     }
+}
+
+/// The part the pair is to finish on: the one under the cursor, else the one with the pair's pads
+/// farthest from where it started.
+fn far_end(b: &Board, l: &LivePair) -> Option<String> {
+    let pair = l.pair().pair();
+    let start = l.pair().placed().starts[0];
+    let ends: Vec<(&str, f64, f64)> = b
+        .components
+        .iter()
+        .filter_map(|c| {
+            coppercraft_route::pair_end(b, pair, &c.designator).ok().map(|e| {
+                let at = |pad: &str| c.footprint.items.iter().find_map(|i| match &i.kind {
+                    pcb::Kind::Pad(p) if pad.strip_prefix(c.designator.as_str()).and_then(|x| x.strip_prefix('.')) == Some(p.name.as_str()) => Some(c.placement.apply(p.at)),
+                    _ => None,
+                });
+                let from = |to: Point| at(&e.pos).map_or(f64::MAX, |x| x.distance(to));
+                (c.designator.as_str(), from(start), l.cursor.map_or(f64::MAX, from))
+            })
+        })
+        .collect();
+    let pointed = ends.iter().filter(|e| e.2 <= 1_500_000.0 && e.1 > 1_500_000.0).min_by(|a, b| a.2.total_cmp(&b.2));
+    pointed.or_else(|| ends.iter().filter(|e| e.1 < f64::MAX).max_by(|a, b| a.1.total_cmp(&b.1))).map(|e| e.0.to_string())
 }
 
 #[cfg(test)]

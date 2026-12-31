@@ -85,9 +85,9 @@ enum Lost {
     Stopped,
 }
 
-/// Whether the stop flag, if any, is set.
+/// Whether the stop flag, if any, is set, or the job this runs in was cancelled.
 fn stopped(flag: Option<&AtomicBool>) -> bool {
-    flag.is_some_and(|f| f.load(Ordering::Relaxed))
+    flag.is_some_and(|f| f.load(Ordering::Relaxed)) || !coppercraft_model::progress::report("Finding a way for the pair", 0, 0)
 }
 
 /// A cell on a layer, and what it cost to get there.

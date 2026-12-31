@@ -96,6 +96,7 @@ impl Shell {
                 (format!("{} {}", key("view.switch_layer.next_layer"), key("view.switch_layer.previous_layer")), "change layer"),
                 (key("pcb.route.choose_width"), "size"),
                 back(),
+                (key("pcb.route.diff_pair.finish"), "finish by itself"),
                 ("Esc".into(), "stop here"),
             ],
         };

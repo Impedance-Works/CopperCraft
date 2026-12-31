@@ -451,6 +451,7 @@ pub const BUILT: &[&str] = &[
     "pcb.tools.repour_all",
     "pcb.tools.polygon_pours.repour_selected",
     "pcb.route.diff_pair",
+    "pcb.route.diff_pair.finish",
     "pcb.route.auto_route.pair",
     "pcb.route.differential_pair",
     "pcb.place.interactive_differential_pair_routing",
