@@ -745,9 +745,14 @@ pub(super) fn altium_family(family: &str) -> &str {
     }
 }
 
-/// Every unique id in the file.
+/// Whether `r` is the hidden parameter whose text is the id of its pin.
+fn is_pin_id(r: &Record) -> bool {
+    r.kind() == Some(T::Parameter) && r.get_str("NAME").as_deref() == Some("PinUniqueId")
+}
+
+/// Every unique id in the file, those of pins too.
 fn unique_ids(doc: &SchDoc) -> BTreeSet<String> {
-    doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).filter_map(|r| r.get_str("UNIQUEID")).collect()
+    doc.header.records.iter().chain(doc.additional.iter().flat_map(|a| &a.records)).flat_map(|r| [r.get_str("UNIQUEID"), r.get_str("TEXT").filter(|_| is_pin_id(r))]).flatten().collect()
 }
 
 /// A copy of a record as a new object: its own unique id, and no index in the sheet (Altium
@@ -756,6 +761,9 @@ fn fresh(r: &mut Record, ids: &mut BTreeSet<String>, seed: &str) {
     r.remove("INDEXINSHEET");
     if r.get("UNIQUEID").is_some() {
         r.set("UNIQUEID", new_id(ids, seed));
+    }
+    if is_pin_id(r) {
+        r.set("TEXT", new_id(ids, seed));
     }
 }
 
