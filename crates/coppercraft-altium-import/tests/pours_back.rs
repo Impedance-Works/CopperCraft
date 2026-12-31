@@ -98,12 +98,12 @@ fn the_islands_of_a_polygon_are_read_and_written() {
     let (files, _) = render(&edited, &src).unwrap();
     let written = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
     assert_eq!(written.polygons()[0].get_bool("REMOVEDEAD"), Some(false));
-    pour(&mut edited).settings.min_island = None;
+    pour(&mut edited).settings.clearance = Some(MM);
     let (_, r) = render(&edited, &src).unwrap();
     assert!(r.warnings.iter().any(|w| w.contains("pour settings") && w.contains("not written back")), "{:?}", r.warnings);
     // A new file has no place for them and names the pour they are on.
-    let (_, new) = render_new(&p).unwrap();
-    assert!(new.warnings.iter().any(|w| w.contains("GND") && w.contains("smallest island")), "{:?}", new.warnings);
+    let (_, new) = render_new(&edited).unwrap();
+    assert!(new.warnings.iter().any(|w| w.contains("GND") && w.contains("settings of their own")), "{:?}", new.warnings);
 }
 
 /// A new pour keeps its smallest island in a new Altium file, and that file says nothing about it
