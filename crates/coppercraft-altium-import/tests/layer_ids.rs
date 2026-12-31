@@ -372,6 +372,8 @@ fn swaps_a_pair(from: u8, to: u8) {
         let (files, _) = render(q, &src).unwrap();
         assert!(files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1 == std::fs::read(&src).unwrap(), "byte for byte the same");
     }
+    old.boards[0].components[0].placement.mirror = true;
+    assert_eq!(part_layers(&written(&old, &src)), all(from, 1), "flipped by the usual pair");
 }
 
 /// On every real board: the same edits, and every record names one layer after them.
