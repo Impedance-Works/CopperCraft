@@ -508,3 +508,15 @@ fn editing_a_builtin_makes_an_unverified_copy_that_placing_uses() {
     assert_eq!(pads(&s.library.get("RES-0603-EDIT").unwrap().footprint).find(|p| p.name == "2").unwrap().size.x, 1_200_000);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn removing_a_part_parameter_needs_a_name_and_trims_it() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "PT"})).unwrap();
+    s.run("part.param.set", json!({"part": "PT", "name": "Tolerance", "value": "1%"})).unwrap();
+    let e = s.run("part.param.remove", json!({"part": "PT", "name": "  "})).unwrap_err().to_string();
+    assert!(e.contains("name"), "{e}");
+    s.run("part.param.remove", json!({"part": "PT", "name": " Tolerance "})).unwrap();
+    let p = open_part(&mut s, "PT").unwrap();
+    assert!(coppercraft_model::param(&p.params, "Tolerance").is_none());
+}

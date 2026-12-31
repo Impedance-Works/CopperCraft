@@ -155,6 +155,19 @@ fn own_column(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// The parts `designators` names: none, or a non-empty list of parts that are on the schematics.
+pub(super) fn check_designators(s: &Session, ds: Option<&[String]>) -> Result<()> {
+    let Some(ds) = ds else { return Ok(()) };
+    if ds.is_empty() {
+        return Err(Error::Refused("`designators` is empty: list the parts to change, such as [\"R1\", \"C3\"]".into()));
+    }
+    if let Some(d) = ds.iter().find(|d| !s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator.eq_ignore_ascii_case(d)))) {
+        let d = d.as_str();
+        return Err(super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic (check the designator, or annotate first)")));
+    }
+    Ok(())
+}
+
 cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as the Properties panel does. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true}),
     run: |s, v| {
@@ -191,6 +204,9 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
         if !built_in && !has(c, &name) && a.value.is_none() {
             let names: Vec<&str> = c.params.iter().map(|p| p.name.as_str()).filter(|n| !n.starts_with('_')).collect();
             return Err(Error::Refused(format!("{} has no parameter `{name}`; give `value` to add it (it has {})", c.designator, if names.is_empty() { "none".into() } else { names.join(", ") })));
+        }
+        if a.size.is_some_and(|z| z.0 <= 0) {
+            return Err(Error::Refused("`size` must be more than 0 (e.g. \"80mil\")".into()));
         }
         if let Some(value) = a.value.filter(|_| !is_des) {
             match name.to_ascii_lowercase().as_str() {
@@ -242,9 +258,6 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
                     t.at = placement.unapply(placement.apply(t.at) + d.pt());
                 }
                 if let Some(z) = a.size {
-                    if z.0 <= 0 {
-                        return Err(Error::Refused("`size` must be more than 0 (e.g. \"80mil\")".into()));
-                    }
                     t.size = z.0;
                 }
                 if let Some(g) = a.angle {
@@ -288,22 +301,26 @@ cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component
         #[derive(Deserialize)]
         struct A { sheet: Option<usize>, id: Option<u64>, designator: Option<String>, name: String }
         let a: A = params("sch.component.remove_param", v)?;
+        let name = a.name.trim();
+        if name.is_empty() {
+            return Err(Error::Refused("the parameter needs a `name` (e.g. Tolerance)".into()));
+        }
         let (si, ii) = find(s, a.sheet, a.id, a.designator.as_deref())?;
         let item = &mut s.project.sheets[si].items[ii];
         let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
-        if ["designator", "description", "libreference"].contains(&a.name.to_ascii_lowercase().as_str()) {
-            return Err(Error::Refused(format!("{} is built in and cannot be removed; hide it with sch.component.set_param {{\"name\": \"{}\", \"visible\": false}}", a.name, a.name)));
+        if ["designator", "description", "libreference"].contains(&name.to_ascii_lowercase().as_str()) {
+            return Err(Error::Refused(format!("{name} is built in and cannot be removed; hide it with sch.component.set_param {{\"name\": \"{name}\", \"visible\": false}}")));
         }
         let before = c.params.len();
-        c.params.retain(|p| !p.name.eq_ignore_ascii_case(&a.name));
+        c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
         if c.params.len() == before {
             let names: Vec<&str> = c.params.iter().map(|p| p.name.as_str()).filter(|n| !n.starts_with('_')).collect();
-            return Err(Error::Refused(format!("{} has no parameter `{}` (it has {})", c.designator, a.name, if names.is_empty() { "none".into() } else { names.join(", ") })));
+            return Err(Error::Refused(format!("{} has no parameter `{name}` (it has {})", c.designator, if names.is_empty() { "none".into() } else { names.join(", ") })));
         }
         if let Some(l) = &mut c.shown {
-            l.retain(|t| !t.name.eq_ignore_ascii_case(&a.name));
+            l.retain(|t| !t.name.eq_ignore_ascii_case(name));
         }
-        Ok(json!({"removed": a.name}))
+        Ok(json!({"removed": name}))
     });
 
 cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
@@ -339,6 +356,7 @@ cmd!(SCH_PARAMS_ADD_COLUMN, "sch.parameters.add_column", "Add Parameter Column",
         if name.is_empty() || name.starts_with('_') || coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(&name)) {
             return Err(Error::Refused(format!("`{name}` cannot be a new column: give a name that is not empty, internal (_...) or built in ({BUILT_IN_HELP})")));
         }
+        check_designators(s, a.designators.as_deref())?;
         let mut added = 0;
         for sheet in &mut s.project.sheets {
             for it in &mut sheet.items {
@@ -364,6 +382,7 @@ cmd!(SCH_PARAMS_REMOVE_COLUMN, "sch.parameters.remove_column", "Remove Parameter
         let a: A = params("sch.parameters.remove_column", v)?;
         let name = a.name.trim();
         own_column(name, "removed")?;
+        check_designators(s, a.designators.as_deref())?;
         let mut removed = 0;
         for sheet in &mut s.project.sheets {
             for it in &mut sheet.items {
@@ -668,4 +687,38 @@ mod tests {
         assert_eq!(coppercraft_model::params::special(&t.text, &[&sh.params, &s.project.params]), "TH");
         assert!(s.run("sch.place.parameter", json!({"sheet": 0, "at": [0, 0], "name": "Nope"})).is_err());
     }
+    #[test]
+    fn parameter_column_designators_must_exist_and_not_be_empty() {
+        let mut s = session();
+        let before = s.project.clone();
+        for (cmd, p) in [
+            ("sch.parameters.add_column", json!({"name": "Tol", "designators": []})),
+            ("sch.parameters.remove_column", json!({"name": "Value", "designators": []})),
+            ("sch.parameters.add_column", json!({"name": "Tol", "designators": ["R9"]})),
+            ("sch.parameters.remove_column", json!({"name": "Value", "designators": ["R9"]})),
+        ] {
+            let e = s.run(cmd, p).unwrap_err().to_string();
+            assert!(e.contains("empty") || e.contains("R9"), "{cmd}: {e}");
+            assert_eq!(s.project, before);
+        }
+    }
+
+    #[test]
+    fn hidden_text_size_must_still_be_positive() {
+        let mut s = session();
+        let e = s.run("sch.component.set_param", json!({"designator": "R1", "name": "Value", "visible": false, "size": 0})).unwrap_err().to_string();
+        assert!(e.contains("size") && e.contains("more than 0"), "{e}");
+        assert!(part(&s).shown.is_none(), "nothing changed");
+    }
+
+    #[test]
+    fn removing_a_parameter_trims_its_name_and_refuses_empty() {
+        let mut s = session();
+        s.run("sch.component.set_param", json!({"designator": "R1", "name": "Tolerance", "value": "1%"})).unwrap();
+        let e = s.run("sch.component.remove_param", json!({"designator": "R1", "name": "  "})).unwrap_err().to_string();
+        assert!(e.contains("needs a `name`"), "{e}");
+        s.run("sch.component.remove_param", json!({"designator": "R1", "name": " Tolerance "})).unwrap();
+        assert!(coppercraft_model::param(&part(&s).params, "Tolerance").is_none());
+    }
+
 }

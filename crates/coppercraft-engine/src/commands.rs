@@ -957,6 +957,9 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
         #[derive(Deserialize)]
         struct A { #[serde(default)] sheet: usize, id: Option<u64>, designator: Option<String>, name: String, value: String }
         let a: A = params("sch.set_param", v)?;
+        if a.name.trim().is_empty() {
+            return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
+        }
         let (sheet, id) = match (a.id, &a.designator) {
             (Some(id), _) => (a.sheet, id),
             (None, Some(d)) => {
@@ -981,6 +984,9 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
 /// Set a parameter on a schematic part and on every other unit of its package (a multi-part
 /// component shares them); `Designator` renames them all.
 pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        return Err(Error::Refused("the parameter needs a `name` (e.g. Value or MPN)".into()));
+    }
     if name.eq_ignore_ascii_case("designator") {
         return rename_sch_component(s, sheet, id, value);
     }
@@ -1215,4 +1221,15 @@ mod tests {
             assert!((c.example)().is_object(), "{}", c.id);
         }
     }
+    #[test]
+    fn a_parameter_needs_a_name() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
+        let before = s.project.clone();
+        let e = s.run("sch.set_param", json!({"designator": "R1", "name": "  ", "value": "x"})).unwrap_err().to_string();
+        assert!(e.contains("name"), "{e}");
+        assert_eq!(s.project, before);
+    }
+
 }

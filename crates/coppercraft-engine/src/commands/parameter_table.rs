@@ -33,6 +33,14 @@ impl Default for Include {
     }
 }
 
+/// The objects `only` names, refusing entries that are not `{sheet, id}` whole numbers.
+fn only_of(l: &[Value]) -> crate::Result<Vec<(usize, u64)>> {
+    l.iter().enumerate().map(|(i, o)| {
+        let get = |k: &str| o.get(k).and_then(Value::as_u64).ok_or_else(|| Error::Refused(format!("only[{}] must be {{\"sheet\": <sheet index>, \"id\": <object id>}} (whole numbers)", i + 1)));
+        Ok((get("sheet")? as usize, get("id")?))
+    }).collect()
+}
+
 cmd!(SCH_PARAMS_TABLE, "sch.parameters.table", "Parameter Table", "The Parameter Manager's table: one row per object, one column per parameter, empty where an object lacks the parameter. `include` picks the owners ({parts: true, ports: false, sheet_symbols: false}); `only` limits it to [{sheet, id}] objects (Selected Objects Only); `sheet` limits it to one sheet; `exclude_system` (default true) drops internal and LibReference parameters. Columns follow the order saved with sch.parameters.set_columns, then first appearance. A multi-unit part is one row. Ports and sheet symbols are listed read-only (`readonly`).", edits: false, effect: Reads,
     example: json!({"include": {"parts": true}}),
     run: |s, v| {
@@ -48,7 +56,7 @@ cmd!(SCH_PARAMS_TABLE, "sch.parameters.table", "Parameter Table", "The Parameter
         if let Some(i) = a.sheet.filter(|&i| i >= s.project.sheets.len()) {
             return Err(Error::Refused(format!("no sheet {i} (the project has {} sheets)", s.project.sheets.len())));
         }
-        let only: Option<Vec<(usize, u64)>> = a.only.map(|l| l.iter().filter_map(|o| Some((o["sheet"].as_u64()? as usize, o["id"].as_u64()?))).collect());
+        let only: Option<Vec<(usize, u64)>> = a.only.as_deref().map(only_of).transpose()?;
         let mut columns: Vec<String> = vec![];
         let mut rows: Vec<Value> = vec![];
         let mut seen_units: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -104,6 +112,9 @@ cmd!(SCH_PARAMS_SET_COLUMNS, "sch.parameters.set_columns", "Parameter Column Ord
         if let Some(bad) = a.columns.iter().find(|c| c.contains('|') || c.trim().is_empty()) {
             return Err(Error::Refused(format!("`{bad}` cannot be a column name: it is empty or contains `|`")));
         }
+        if let Some((_, dup)) = a.columns.iter().enumerate().find(|(i, c)| a.columns[..*i].iter().any(|o| o.eq_ignore_ascii_case(c))) {
+            return Err(Error::Refused(format!("`{dup}` is listed twice in `columns`: list each column once")));
+        }
         set_param(&mut s.project.params, ORDER_PARAM, a.columns.join("|"));
         Ok(json!({"columns": a.columns}))
     });
@@ -120,7 +131,7 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
         // Work on a copy so a refused change leaves nothing half applied, and a preview leaves nothing.
         let mut draft = crate::session();
         draft.project = s.project.clone();
-        for ch in &a.changes {
+        for (n, ch) in a.changes.iter().enumerate() {
             let (sheet, id) = match (ch.id, &ch.designator) {
                 (Some(id), _) => (ch.sheet, id),
                 (None, Some(d)) => draft.project.sheets.iter().enumerate().find_map(|(si, sh)| sh.items.iter().find(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == *d)).map(|i| (si, i.id.0))).ok_or_else(|| Error::Refused(format!("no component {d} on any sheet")))?,
@@ -129,6 +140,9 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
             let item = draft.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
             let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused(format!("item {id} on sheet {sheet} is not a part (ports and sheet symbols are read-only here)"))) };
             let name = canonical(ch.name.trim());
+            if name.is_empty() {
+                return Err(Error::Refused(format!("change {}: the parameter needs a `name`, such as Value or MPN", n + 1)));
+            }
             let from = if name.eq_ignore_ascii_case("Designator") { c.designator.clone() } else { coppercraft_model::param(&c.params, &name).unwrap_or("").to_string() };
             if from == ch.value {
                 continue;
@@ -209,4 +223,33 @@ mod tests {
         assert_eq!(&names[..2], ["Alpha", "Zeta"]);
         assert!(s.run("sch.parameters.set_columns", json!({"columns": ["a|b"]})).is_err());
     }
+    #[test]
+    fn the_table_refuses_a_malformed_only_list() {
+        let mut s = parts(2);
+        for only in [json!([{"sheet": 0}]), json!([{"sheet": -1, "id": 0}]), json!(["x"]), json!([{"sheet": 0, "id": "1"}])] {
+            let e = s.run("sch.parameters.table", json!({"only": only})).unwrap_err().to_string();
+            assert!(e.contains("sheet") && e.contains("id"), "{only}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_empty_parameter_name_is_refused() {
+        let mut s = parts(2);
+        let before = s.project.clone();
+        for name in [" ", ""] {
+            let e = s.run("sch.parameters.apply", json!({"changes": [{"designator": "R1", "name": name, "value": "1"}]})).unwrap_err().to_string();
+            assert!(e.contains("name"), "{name:?}: {e}");
+            assert_eq!(s.project, before);
+        }
+    }
+
+    #[test]
+    fn a_column_cannot_be_listed_twice() {
+        let mut s = parts(2);
+        let before = s.project.clone();
+        let e = s.run("sch.parameters.set_columns", json!({"columns": ["Value", "value"]})).unwrap_err().to_string();
+        assert!(e.contains("twice"), "{e}");
+        assert_eq!(s.project, before);
+    }
+
 }
