@@ -153,6 +153,9 @@ fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     let a: FrameArgs = params(id, v)?;
     let (p, q) = corners(if note { "note" } else { "text frame" }, a.a, a.b)?;
     let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
+    if size <= 0 {
+        return Err(Error::Refused("the text `size` must be more than 0: give a positive length (the default is 1.8mm)".into()));
+    }
     let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?, color: None, style: Default::default() };
     let lines = coppercraft_gerber::ttf::frame_lines(&f, (q.x - p.x).abs() - 2 * (size / 3));
     let fits = (((q.y - p.y).abs() - size / 3) / (size * 3 / 2)).max(0) as usize;
@@ -281,5 +284,16 @@ mod frame_tests {
         assert_eq!(f.b.x, 3000 * 25_400);
         assert_eq!(coppercraft_gerber::ttf::frame_lines(f, 1_000_000).len(), 1, "without wrapping the text stays on one line");
         assert!(s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "fill_color", "value": "pink"})).is_err());
+    }
+
+    #[test]
+    fn a_text_frame_or_note_refuses_a_zero_size() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        for cmd in ["sch.place.drawing_tools.text_frame", "sch.place.drawing_tools.note"] {
+            let e = s.run(cmd, json!({"sheet": 0, "a": ["0", "0"], "b": ["10mm", "10mm"], "text": "x", "size": 0})).unwrap_err().to_string();
+            assert!(e.contains("size") && e.contains("more than 0"), "{cmd}: {e}");
+        }
+        assert!(s.project.sheets[0].items.is_empty(), "a refused frame is not placed");
     }
 }

@@ -83,16 +83,10 @@ pub(super) fn parameters(c: &Ctx, out: &mut Vec<ErcViolation>) {
                 }
                 Some((_, was, other)) if *was != kind => {
                     if !told.insert((key.1, d.spot.id, other.id)) { continue }
-                    report(out, "parameter_type_conflict", d.spot, format!("net {}: {} is of type {was:?} in one directive and {kind:?} in another", d.net, x.name), format!("give {} one type and value on the net: sch.tools.set_net_parameter {{\"net\": \"{}\", \"name\": \"{}\", \"value\": ..., \"type\": \"{was:?}\"}}", x.name, d.net, x.name));
-                    if let Some(v) = out.last_mut() {
-                        v.items.push(other.item());
-                    }
+                    report(out, "parameter_type_conflict", d.spot, format!("net {}: {} is of type {was:?} in one directive and {kind:?} in another", d.net, x.name), format!("give {} one type and value on the net: sch.tools.set_net_parameter {{\"net\": \"{}\", \"name\": \"{}\", \"value\": ..., \"type\": \"{was:?}\"}}", x.name, d.net, x.name)).items.push(other.item());
                 }
                 Some((value, _, other)) if *value != x.value.trim() && said.insert(key.clone()) && told.insert((key.1, d.spot.id, other.id)) => {
-                    report(out, "parameter_value_conflict", d.spot, format!("net {}: one directive sets {} to {value} and another to {}", d.net, x.name, x.value.trim()), format!("give {} one value on the net: delete one of the two directives (edit.delete)", x.name));
-                    if let Some(v) = out.last_mut() {
-                        v.items.push(other.item());
-                    }
+                    report(out, "parameter_value_conflict", d.spot, format!("net {}: one directive sets {} to {value} and another to {}", d.net, x.name, x.value.trim()), format!("give {} one value on the net: delete one of the two directives (edit.delete)", x.name)).items.push(other.item());
                 }
                 Some(_) => {}
             }
