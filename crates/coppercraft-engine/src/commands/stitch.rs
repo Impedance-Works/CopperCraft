@@ -52,6 +52,12 @@ fn going(step: &str, done: usize, total: usize) -> Result<()> {
     }
 }
 
+/// [`watching`] work that can fail: cancelled, whatever it made of that.
+fn stoppable<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let (out, stopped) = watching(work);
+    if stopped { Err(cancelled()) } else { out }
+}
+
 /// Run `work` with its reports going to the one that is listening, keeping Cancel once said so a
 /// step inside work that cannot stop still ends here. Returns whether it was cancelled.
 fn watching<T>(work: impl FnOnce() -> T) -> (T, bool) {
@@ -167,11 +173,7 @@ fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<c
         b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
     }
     let mut kept = ids;
-    let (settled, stopped) = watching(|| settle(b, &mut kept, refill));
-    if stopped {
-        return Err(cancelled());
-    }
-    let (dropped, pours) = settled?;
+    let (dropped, pours) = stoppable(|| settle(b, &mut kept, refill))?;
     if kept.is_empty() {
         let name = b.net_name(n).unwrap_or("?").to_string();
         return Err(Error::Refused(format!("no {what} via of {name} fits: every spot is too close to other copper, a keepout or the board edge, or outside {name}'s pour (try a smaller via or grid, or a bigger pour)")));
@@ -227,11 +229,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
         b.items.retain(|i| !old.contains(&i.id));
         let removed = before - b.items.len();
         if !add {
-            let (pours, stopped) = watching(|| repour(b, refill));
-            if stopped {
-                return Err(cancelled());
-            }
-            let pours = pours?;
+            let pours = stoppable(|| repour(b, refill))?;
             unselect(s, a.board, &old);
             return Ok(json!({"removed": removed, "repoured": pours.repoured, "stale_pours": pours.stale}));
         }
@@ -247,11 +245,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             b.items.push(pcb::Item { id: *id, origin: None, net: Some(t.net), kind: pcb::Kind::Region { layer: t.layer, polygon: t.polygon, kind: pcb::RegionKind::Teardrop } }.into());
         }
         let mut kept = ids;
-        let (settled, stopped) = watching(|| settle(b, &mut kept, refill));
-        if stopped {
-            return Err(cancelled());
-        }
-        let (dropped, pours) = settled?;
+        let (dropped, pours) = stoppable(|| settle(b, &mut kept, refill))?;
         unselect(s, a.board, &old);
         Ok(json!({"added": kept.len(), "removed": removed, "blocked": made.blocked + dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
