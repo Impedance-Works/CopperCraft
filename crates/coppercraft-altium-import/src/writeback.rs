@@ -581,6 +581,11 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let board = settled.as_ref().unwrap_or(board);
     let remade = shapes::remade(board, &reference, file);
     let board = remade.as_ref().unwrap_or(board);
+    // Altium gives a board text a height and no width.
+    let wide = board.items.iter().map(|i| &**i).chain(board.components.iter().flat_map(|c| &c.footprint.items)).filter(|i| matches!(&i.kind, Kind::Text(t) if t.width.is_some())).count();
+    if wide > 0 {
+        warn(report, format!("{wide} text(s) set wider or narrower than high are as wide as high in the Altium file, which holds no width: check that they still fit"));
+    }
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     // One of these joined to another has lost what the file says of it, or has it for longer.

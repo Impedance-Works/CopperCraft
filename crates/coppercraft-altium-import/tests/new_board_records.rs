@@ -143,3 +143,15 @@ fn other_dimensions_are_drawn_as_lines_and_text() {
     assert_eq!(said.len(), 1, "{:?}", report.warnings);
     assert!(said[0].contains("4 dimensions"), "{said:?}");
 }
+
+#[test]
+fn a_text_width_that_altium_cannot_hold_is_warned_about() {
+    let text = |width| Text { layer: Layer::TopOverlay, at: Point::ZERO, text: "W".into(), height: 40 * MIL, width, stroke: 6 * MIL, angle: 0.0, mirror: false, font: Default::default(), text_box: None };
+    let warned = |width| {
+        let mut b = board();
+        b.items = vec![item(1, Kind::Text(text(width))).into()];
+        written(b, vec![]).1.warnings.iter().any(|w| w.contains("holds no width"))
+    };
+    assert!(warned(Some(80 * MIL)));
+    assert!(!warned(None));
+}
