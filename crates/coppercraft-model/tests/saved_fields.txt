@@ -788,6 +788,7 @@ pcb::Text.mirror:bool
 pcb::Text.stroke:Coord
 pcb::Text.text:String
 pcb::Text.text_box:Option<TextBox> skip_serializing_if=Option::is_none
+pcb::Text.width:Option<Coord> skip_serializing_if=Option::is_none
 sch::Item.id:Id
 sch::Item.kind:Kind
 sch::Item.origin:Option<Origin> skip_serializing_if=Option::is_none
@@ -831,6 +832,7 @@ sch::Kind::SheetSymbol.0:SheetSymbol
 sch::Kind::SignalHarness
 sch::Kind::SignalHarness.name:String skip_serializing_if=String::is_empty
 sch::Kind::SignalHarness.points:Vec<Point>
+sch::Kind::SignalHarness.width:Option<LineWidth> skip_serializing_if=Option::is_none
 sch::Kind::Text
 sch::Kind::Text.0:Text
 sch::Kind::TextFrame

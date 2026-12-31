@@ -243,7 +243,7 @@ fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
         text("gr_text", "F.Mask", "", "20 20", 1), text("gr_text", "B.Mask", "(justify mirror)", "20 20 30", 2), text("gr_text", "F.Cu", "(justify left bottom)", "20 40 90", 3),
         part("F.Cu", "50 20 37", 4, text("fp_text user", "F.Mask", "", "1 2 37", 5)), part("B.Cu", "50 40 90", 6, text("fp_text user", "B.Mask", "(justify mirror)", "1 2 90", 7)),
         part("B.Cu", "80 20 0", 8, text("fp_text user", "B.Cu", "(justify mirror)", "0 0 0", 9)),
-        // Silk, where we set our own letters: much wider than high, so KiCad's end far past them.
+        // Silk, where we set our own letters: much wider than high, which the old format could not say.
         text("gr_text", "F.SilkS", "(justify left bottom)", "20 60", 10).replace("(size 3 3)", "(size 2 6)"),
     ].concat();
     let dir = temp_dir("letters");

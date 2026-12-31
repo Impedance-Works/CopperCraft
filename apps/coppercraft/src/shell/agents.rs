@@ -171,7 +171,7 @@ impl Shell {
     }
 
     fn agents_connect(&mut self, link: Link, endpoint: Endpoint, cwd: PathBuf, bridge: Bridge) {
-        let client = Client::new(link, Setup { cwd, note: NOTE.into(), bridge, version: crate::version().to_string() });
+        let client = Client::new(link, Setup { cwd, note: NOTE.into(), bridge, version: crate::version::label().to_string() });
         self.agents.chat = Some(Chat { client, endpoint, told: None });
     }
 

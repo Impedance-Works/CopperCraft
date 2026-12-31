@@ -351,7 +351,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             coppercraft_mcp::serve_stdio(project.as_deref(), core)
         }
         "version" | "--version" | "-V" => {
-            println!("coppercraft-cli {}", option_env!("COPPERCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+            println!("coppercraft-cli {}", coppercraft_update::version::label());
             Ok(())
         }
         "help" | "--help" | "-h" => {

@@ -1,8 +1,8 @@
 //! Making a part that is not in the library: a pin table becomes a symbol, a generator name
 //! becomes a footprint, and the two are checked against each other.
 
-use crate::generate::{Side, footprint_for, ic_symbol};
-use crate::{Part, pin_type_name};
+use crate::generate::{Side, ic_symbol};
+use crate::Part;
 use coppercraft_model::pcb::{Footprint, Kind};
 use coppercraft_model::sch::{PinType, Symbol};
 use coppercraft_model::{Param, geom::mil};
@@ -327,15 +327,6 @@ pub fn make_part(mut r: Recipe) -> Result<Part, String> {
     let symbol = symbol_from_pins(&r.pins);
     let prefix = if r.prefix.is_empty() { "U".into() } else { r.prefix };
     Ok(Part { id, mpn: r.mpn, manufacturer: r.manufacturer, description: r.description, prefix, params, symbol, footprint: r.footprint, datasheet: ds, ..Default::default() })
-}
-
-/// A footprint from a generator, with the error text ready to show.
-pub fn generated(generator: &str, params: &serde_json::Value) -> Result<Footprint, String> {
-    footprint_for(generator, params)
-}
-
-pub fn kind_name(p: PinType) -> &'static str {
-    pin_type_name(p)
 }
 
 #[cfg(test)]

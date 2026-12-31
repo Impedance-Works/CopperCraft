@@ -47,6 +47,7 @@ pub(super) fn turned(c: &Component, t: &Text, extra: f64, height: Coord, thinnes
     t.angle = (if pl.mirror { 180.0 + pl.rotation - extra } else { extra - pl.rotation }).rem_euclid(360.0);
     if height < t.height {
         t.stroke = t.stroke.min((t.stroke * height / t.height).max(2 * thinnest));
+        t.width = t.width.map(|w| (w * height / t.height).max(1));
         t.height = height;
     }
     let hull = space::text_hull(&t, Place::of(c))?;
