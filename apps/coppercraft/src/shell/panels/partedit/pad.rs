@@ -70,7 +70,7 @@ pub(super) fn change(pad: &Pad, key: &str, v: &str) -> Value {
     let len = || with_unit(v, true);
     let number = || v.parse::<f64>().map_or_else(|_| json!(v), |n| json!(n));
     let side = |s: Option<(PadShape, coppercraft_model::geom::Point)>| s.map_or(pad.size, |s| s.1);
-    let inner = pad.mid.or_else(|| pad.mid_layers.as_ref().and_then(|v| v.first().copied()));
+    let inner = shown_inner(pad);
     match key {
         "x" => json!({"at": [len(), pad.at.y]}),
         "y" => json!({"at": [pad.at.x, len()]}),
@@ -120,6 +120,7 @@ impl Shell {
         rows::section(ui, |ui| {
             rows::heading(ui, "Stack");
             stack_fields(pad).iter().for_each(|f| line(ui, &id, pad, f, &mut set));
+            let inner = shown_inner(pad);
             let Some(hole) = &pad.hole else { return };
             if let Some(on) = rows::toggle(ui, "Plated", "Copper lines the hole and joins the layers", hole.plated) {
                 set = Some(json!({"plated": on}));
@@ -143,6 +144,11 @@ impl Shell {
         (p["pad"], p["id"]) = (json!(pad.name), json!(item));
         self.pe_run("part.pad.set", p);
     }
+}
+
+/// The size the Inner layers rows show: the one for all of them, else the first layer's own.
+fn shown_inner(pad: &Pad) -> Option<(PadShape, coppercraft_model::geom::Point)> {
+    pad.mid.or_else(|| pad.mid_layers.as_ref().and_then(|v| v.first().copied()))
 }
 
 /// One text field of a pad.
