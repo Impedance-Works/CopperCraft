@@ -54,7 +54,7 @@ pub fn fetch(channel: Channel, stop: &dyn Fn() -> bool, news: &dyn Fn(&str, usiz
     let folder = private_folder().map_err(|e| format!("could not make a folder for the update: {e}"))?;
     let path = folder.join(format!("CopperCraft-{}-Setup.exe", package.number()));
     if !std::fs::read(&path).is_ok_and(|data| package.is_genuine(&data, key)) {
-        let data = get(&package.url, package.length, stop, &|got| news(package.version(), got, package.length))?;
+        let data = get(&package.url, package.length, stop, &|got| news(&package.version(), got, package.length))?;
         if !package.is_genuine(&data, key) {
             return Err(format!("the download of {} is not signed by CopperCraft, so it was not installed", package.title));
         }
@@ -68,7 +68,7 @@ pub fn fetch(channel: Channel, stop: &dyn Fn() -> bool, news: &dyn Fn(&str, usiz
 }
 
 impl Installer {
-    pub fn version(&self) -> &str {
+    pub fn version(&self) -> String {
         self.package.version()
     }
 
