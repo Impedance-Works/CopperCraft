@@ -136,7 +136,7 @@ You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes
 
 - **Mac:** first run `xcode-select --install`.
 - **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
-- **Debian and Ubuntu:** first run `sudo apt-get install build-essential ca-certificates cmake curl git libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev lld pkg-config poppler-utils`.
+- **Debian and Ubuntu:** first run `sudo apt-get install build-essential ca-certificates cmake curl git libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev pkg-config poppler-utils`.
 
 ```sh
 git clone https://github.com/Impedance-Works/CopperCraft
@@ -161,7 +161,7 @@ The project, schematic, board and library files are plain text with one object p
 ## Good to know
 
 - Some edits to imported Altium projects are not exported yet, and the design check lists any pad, via or hole it cannot hold. [See which](https://coppercraft.app/import/?from=github#limits).
-- STEP export uses each part's 3D model where it has one, and simple bodies for parts without one.
+- STEP export uses simple bodies for parts.
 
 ## Show how you made it
 
