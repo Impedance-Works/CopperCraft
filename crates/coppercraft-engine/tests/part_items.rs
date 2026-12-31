@@ -131,6 +131,8 @@ fn a_text_placed_by_hand_stays_until_it_is_reset() {
         // Its size and font are not its place.
         run(&mut s, "pcb.text.set", json!({"items": [t], "height": "2mm"}));
         assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
+        run(&mut s, "pcb.text.set", json!({"items": [t], "font": "Inter"}));
+        assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
         run(&mut s, "pcb.text.set", json!({"items": [t], "autoposition": false}));
         assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!(["U1"]));
         let e = s.run("pcb.text.set", json!({"items": [t], "autoposition": true, "x": 0})).unwrap_err().to_string();

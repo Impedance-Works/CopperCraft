@@ -118,7 +118,7 @@ fn joints(b: &Board, net: u32) -> (Vec<Point>, Vec<Point>) {
 }
 
 /// The rule check's messages about copper that is too close, shorted or not joined.
-fn faults(s: &Session) -> BTreeSet<String> {
+pub(super) fn faults(s: &Session) -> BTreeSet<String> {
     use coppercraft_drc::Kind as K;
     coppercraft_drc::check(&s.project.boards[0]).into_iter().filter(|v| matches!(v.kind, K::Clearance | K::Short | K::Unrouted)).map(|v| v.message).collect()
 }

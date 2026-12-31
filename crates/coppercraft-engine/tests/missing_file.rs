@@ -6,24 +6,7 @@ use coppercraft_model::sch;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn temp(name: &str) -> Dir {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("coppercraft-missing-file-{name}-{}-{t}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    Dir(dir)
-}
-
-fn run(s: &mut Session, id: &str, v: Value) -> Value {
-    s.run(id, v).unwrap_or_else(|e| panic!("{id}: {e}"))
-}
+use crate::temp_project::{open, run, temp};
 
 fn saved(dir: &Path) -> (Session, PathBuf) {
     let file = dir.join("p.ccprj");
@@ -34,12 +17,6 @@ fn saved(dir: &Path) -> (Session, PathBuf) {
     run(&mut s, "sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["100mm", "100mm"], "designator": "R2"}));
     run(&mut s, "project.save", json!({"path": file}));
     (s, file)
-}
-
-fn open(file: &Path) -> Session {
-    let mut s = coppercraft_engine::session();
-    run(&mut s, "project.open", json!({"path": file}));
-    s
 }
 
 fn parts(s: &Session) -> Vec<(String, Vec<String>)> {
