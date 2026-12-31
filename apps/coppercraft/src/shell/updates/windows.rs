@@ -41,7 +41,7 @@ impl Shell {
             }
             u.state = match found {
                 Ok(Some(installer)) => {
-                    let state = State::Ready(installer.version().into());
+                    let state = State::Ready(installer.version());
                     u.ready = Some((channel, installer));
                     state
                 }
@@ -74,7 +74,7 @@ impl Shell {
         let u = &self.updates.platform;
         let state = match (&u.ready, &u.job) {
             // An hourly check that fails, or finds a newer one, leaves this one ready until then.
-            (Some((_, installer)), _) => State::Ready(installer.version().into()),
+            (Some((_, installer)), _) => State::Ready(installer.version()),
             (None, Some((_, job))) => super::fetching(job.progress()),
             // About to be asked.
             (None, None) if u.checked.is_none() && channel().is_some() => State::Checking,
