@@ -245,6 +245,9 @@ pub struct PairPad {
 
 /// Ends this close are drawn to meet a lead-in, as lengths count them.
 const LEAD_MEET: f64 = 5_000.0;
+/// The most a lead-in leaves out: a pad whose partner is further off (a test point on one side)
+/// is not the end of a fan-in.
+const LEAD_MOST: f64 = 5_000_000.0;
 
 fn pair_pad(p: &Pad, at: Point) -> PairPad {
     PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0 }
@@ -314,7 +317,7 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
                 continue;
             }
             let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
-            let bound = if sep > pitch { sep } else { 0.0 };
+            let bound = if sep > pitch { sep.min(LEAD_MOST) } else { 0.0 };
             let mut starts = vec![];
             if ends[i].0.distance(pad.at) <= pad.reach + SLACK {
                 starts.push(true);
@@ -788,6 +791,19 @@ mod tests {
         let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::DiffPair).collect();
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("USB_P runs") && v[0].message.contains("may be uncoupled"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_partner_pad_far_off_does_not_excuse_a_long_lead() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 40.0));
+        track(&mut b, 0, pt(mm(5.0), mm(9.0)), pt(mm(25.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(40.0)), pt(mm(25.0), mm(10.35)), mm(0.2));
+        track(&mut b, 0, pt(mm(25.0), mm(10.0)), pt(mm(35.0), mm(10.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(25.0), mm(10.35)), pt(mm(35.0), mm(10.35)), mm(0.2));
+        let v = check(&b);
+        assert!(v.iter().any(|v| v.message.contains("USB_P runs")), "{v:?}");
     }
 
     fn widths(min: f64, max: f64) -> LayerWidths {
