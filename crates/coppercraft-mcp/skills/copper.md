@@ -52,8 +52,8 @@ decimals, `format` plain, unit or brackets, plus `prefix`, `suffix` and `text`. 
 (returned `id`) that keeps its points and redraws its value when they move: `pcb.dimension.set {"board": 0, "id": 7,
 "point": [1, ["30mm", 0]]}` moves one point (or `points`, `offset`, `angle`, `unit`, `precision`, `format`, `layer`...) and
 returns the new `value`; edit.move and edit.rotate move it whole. `pcb.place.dimension.aligned_dimension` (`a`, `b`) and
-`pcb.place.dimension.diameter_dimension` (`center`, `point`) are the Aligned and Diameter kinds; `pcb.objects` lists them
-as kind `Dimension`. `pcb.place.dimension.angular_dimension {"board": 0, "center": [0, 0],
+`pcb.place.dimension.diameter_dimension` (`center`, `point`) are the Aligned and Diameter kinds; `edit.find_similar`
+with `same: ["kind"]` finds every one (kind `Dimension`). `pcb.place.dimension.angular_dimension {"board": 0, "center": [0, 0],
 "a": ["10mm", 0], "b": ["7mm", "7mm"], "radius": "8mm"}` measures counter-clockwise from the a leg to the b leg as an arc;
 `pcb.place.dimension.radial_dimension {"board": 0, "center": [0, 0], "point": ["2mm", 0], "at": ["5mm", "3mm"]}` labels a
 radius (`"diameter": true` for a diameter) on a leader to `at`; `pcb.place.dimension.leader_dimension {"board": 0, "points":
