@@ -138,6 +138,32 @@ fn edits_made_here_in_kicad_and_here_again_are_all_kept() {
 }
 
 #[test]
+fn a_file_kicad_has_open_is_refused_until_even_if_open() {
+    let (_dir, from, store) = bench();
+    let (mut s, _) = import(&from, &store);
+    edit(&mut s);
+    let board = from.with_extension("kicad_pcb");
+    let sheet = from.with_extension("kicad_sch");
+    let lock = board.with_file_name("~small.kicad_pcb.lck");
+    std::fs::write(&lock, "").unwrap();
+    let before = files(&from);
+    let e = save_kicad(&mut s).unwrap_err().to_string();
+    assert!(e.contains("nothing was written") && e.contains("KiCad") && e.contains("small.kicad_pcb") && e.contains("~small.kicad_pcb.lck") && e.contains("close it") && e.contains("even_if_open: true"), "{e}");
+    assert_eq!(files(&from), before, "a refused save changed files");
+    assert!(!store.join(KICAD_BACKUPS).exists(), "a refused save made a backup");
+    // Only the files the save would write are checked: a lock beside a file it leaves alone does not refuse it.
+    std::fs::remove_file(&lock).unwrap();
+    let quiet = sheet.with_file_name("~small.kicad_sch.lck");
+    std::fs::write(&quiet, "").unwrap();
+    assert_eq!(save_kicad(&mut s).unwrap()["written"], json!(["small.kicad_pcb"]));
+    std::fs::remove_file(&quiet).unwrap();
+    edit(&mut s);
+    std::fs::write(&lock, "").unwrap();
+    let r = s.run("project.save_kicad", json!({"even_if_open": true})).unwrap();
+    assert_eq!(r["written"], json!(["small.kicad_pcb"]), "{r}");
+}
+
+#[test]
 fn save_does_not_touch_the_kicad_files_and_a_reopened_project_can() {
     let (dir, from, store) = bench();
     let (mut s, _) = import(&from, &store);

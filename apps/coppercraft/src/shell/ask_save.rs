@@ -677,6 +677,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn confirm_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
+        fake::pass(ctx, events, |ui| shell.confirm_window(ui.ctx())).0
+    }
+
+    fn confirm_click(ctx: &egui::Context, shell: &mut Shell, button: &str) {
+        confirm_frame(ctx, shell, vec![]);
+        let seen = confirm_frame(ctx, shell, vec![]);
+        let at = seen.iter().find(|t| t.0 == button).unwrap_or_else(|| panic!("missing {button:?} in {seen:?}")).1.center();
+        for events in fake::click(at) {
+            confirm_frame(ctx, shell, events);
+        }
+    }
+
+    #[test]
+    fn a_file_kicad_has_open_waits_for_save_anyway() {
+        let root = temp("open-lock");
+        let ctx = egui::Context::default();
+        let mut shell = kicad_shell(&ctx, &root, "A");
+        edit(&mut shell.session);
+        let lock = root.join("A/~A.kicad_pcb.lck");
+        std::fs::write(&lock, "").unwrap();
+        let before = files(&root);
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window opens");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), None, "the save waits for the open file's answer");
+        assert_eq!(shell.asking(), Some("KiCad Files Are Open"));
+        confirm_frame(&ctx, &mut shell, vec![]);
+        let seen = confirm_frame(&ctx, &mut shell, vec![]);
+        assert!(seen.iter().any(|t| t.0.contains("A.kicad_pcb")), "{seen:?}");
+        assert!(seen.iter().any(|t| t.0 == "Save Anyway"), "{seen:?}");
+        assert_eq!(files(&root), before, "nothing was written while asking");
+        confirm_click(&ctx, &mut shell, "Cancel");
+        assert_eq!(heard.get(), Some(false), "Cancel does not save");
+        assert_eq!(files(&root), before, "Cancel wrote nothing");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "Cancel records no answer");
+
+        let heard = hear_save(&mut shell);
+        assert!(shell.ask_save.open, "the Save window asks again");
+        continue_into_kicad(&ctx, &mut shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(shell.asking(), Some("KiCad Files Are Open"));
+        confirm_click(&ctx, &mut shell, "Save Anyway");
+        finish(&ctx, &mut shell);
+        assert_eq!(heard.get(), Some(true), "Save Anyway saves");
+        assert_ne!(files(&root), before, "the KiCad files were written");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn save_into_the_kicad_files_writes_them_and_tells_the_caller() {
         let root = temp("kicad");
