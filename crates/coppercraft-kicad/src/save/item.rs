@@ -301,7 +301,7 @@ fn lock_node(n: Node, want: bool) -> Node {
 fn set_lock<'a>(e: &mut Edits<'a>, old: Ref<'a>, want: bool) {
     let there: Vec<Ref> = old.find_all("locked").collect();
     if want {
-        if there.len() == 1 && there[0].arg(0) == Some("yes") {
+        if there.len() == 1 && there[0].word(0) == "yes" {
             return;
         }
         let n = node("locked").atom("yes");

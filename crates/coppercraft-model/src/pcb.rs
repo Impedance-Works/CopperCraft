@@ -1012,7 +1012,7 @@ impl Board {
                 true $(&& self.$f == o.$f)*
             }};
         }
-        same!(id name file stack stackup layer_pairs outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings shelved tables impedance imported not_held)
+        same!(id name file stack stackup layer_pairs outline cutouts nets classes component_classes pairs pair_classes pad_classes polygon_classes schematic_constraints options rules fab arrays copied unions tunings stripped keepout_kinds own_settings locked shelved tables impedance imported not_held)
     }
 
     /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.

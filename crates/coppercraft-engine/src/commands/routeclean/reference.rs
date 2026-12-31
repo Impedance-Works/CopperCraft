@@ -324,7 +324,7 @@ pub(super) fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> 
     let touching = std::cell::LazyCell::new(|| Touching::new(b, world, net, &g));
     let on = on_routes(b, world, net);
     let on = |e: usize| OLD_LINKS.get() || on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &on, &on, &|_| false, &|_| false, &|| &touching);
+    let gone = loops_in(&g, &joins, &on, &on, &|_| false, &|| &touching);
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -452,7 +452,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
     let may = replaceable(&g, &joins, &is_new);
     let on = on_routes(&work, &world, net);
     let on = |e: usize| on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &|e| may[e].0 || may[e].1 && on(e), &|e| may[e].0 || may[e].2 && on(e), &|e| !is_new[e], &|_| false, &|| &touching);
+    let gone = loops_in(&g, &joins, &|e| may[e].0 || may[e].1 && on(e), &|e| may[e].0 || may[e].2 && on(e), &|e| !is_new[e], &|| &touching);
     if !gone.contains(&true) {
         return None;
     }

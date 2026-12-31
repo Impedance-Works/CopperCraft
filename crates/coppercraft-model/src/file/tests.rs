@@ -855,8 +855,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A
@@ -1272,7 +1272,7 @@ fn locked_board_objects_are_a_line_each_and_only_then() {
     b.locked.push(pcb::Locked { id: Id(900) });
     let text = board_text(&b).unwrap();
     assert!(text.lines().any(|l| l == r#"{"locked":{"id":900}}"#), "{text}");
-    assert_eq!(tag(&text), "ccpcb 6");
+    assert_eq!(tag(&text), "ccpcb 5");
     let back = parse_board(&text, "b").unwrap();
     assert_eq!(back.locked, b.locked);
     assert_eq!(board_text(&back).unwrap(), text);
