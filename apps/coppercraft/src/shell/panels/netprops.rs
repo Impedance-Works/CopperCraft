@@ -5,7 +5,7 @@ use crate::shell::panel_rows::{self, Glyph};
 use crate::shell::prop_rows::{self as rows, Shown};
 use crate::shell::Shell;
 use coppercraft_engine::commands::{NetInfo, NetValue};
-use egui::{Align, CursorIcon, FontId, Frame, Id, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, CursorIcon, FontId, Frame, Id, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
 
@@ -19,6 +19,10 @@ const CHEVRON: f32 = 16.0;
 const REMOVE: f32 = 18.0;
 /// How much of a row the right-hand source column may take, at most.
 const RIGHT_SHARE: f32 = 0.58;
+/// Where that column starts when it needs no more, so the sources line up.
+const RIGHT_USUAL: f32 = 0.5;
+/// The space between a row's band and its name.
+const INSET: f32 = 6.0;
 const SOURCE_SHARE: f32 = 0.45;
 
 /// A net parameter's label in Properties: short names for the two that are long.
@@ -137,23 +141,15 @@ fn remove_source(ui: &mut Ui, rect: Rect, id: Id) -> bool {
     x_button(ui, x_rect, id.with("remove"), "Remove this net class from the net")
 }
 
-/// A small dim source text at the right of a row, cut with its full text on hover.
-fn text_source(ui: &mut Ui, rect: Rect, text: &str, id: Id) {
-    let cut = rows::write_font(ui, rect, rect.left(), text, FontId::proportional(rows::note_size(ui)), Tokens::get().text_dim, rect.width());
-    if cut {
-        ui.interact(rect, id.with("source"), Sense::hover()).on_hover_text(text);
-    }
-}
-
 /// A value's name, editable by clicking it. The new text once typing ends with a change.
-fn inline_field(ui: &mut Ui, id: Id, shown: &str, rect: Rect) -> Option<String> {
+fn inline_field(ui: &mut Ui, id: Id, shown: &str, rect: Rect, ink: Color32) -> Option<String> {
     let id = rows::window_id(ui, id);
     let edit = id.with("edit");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.to_string());
     let focused = ui.memory(|m| m.has_focus(edit));
     let cut = ui.painter().layout_no_wrap(shown.to_owned(), FontId::proportional(rows::text_size(ui)), Tokens::get().text).size().x > rect.width();
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)));
-    let r = child.add(rows::text_box(&child, &mut text, "", focused, false).frame(Frame::NONE).id(edit).min_size(rect.size()).desired_width(rect.width()));
+    let r = child.add(rows::text_box(&child, &mut text, "", focused, false).frame(Frame::NONE).text_color(ink).id(edit).min_size(rect.size()).desired_width(rect.width()));
     let r = if cut { r.on_hover_text(shown) } else { r };
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
@@ -185,7 +181,8 @@ impl NetCtx<'_> {
     }
 }
 
-/// One class of the net: its name left, where it comes from right.
+/// One class of the net: its name left, where it comes from right. The net's own is blue: it can be
+/// changed here.
 fn class_row(ui: &mut Ui, index: usize, v: &NetValue, cx: &mut NetCtx) {
     let t = Tokens::get();
     let width = ui.available_width();
@@ -195,18 +192,20 @@ fn class_row(ui: &mut Ui, index: usize, v: &NetValue, cx: &mut NetCtx) {
     }
     let sheet_name = cx.sheet_name(v.sheet).to_string();
     let row_id = cx.base.with(("class", index, v.sheet, v.item, &v.name));
-    let max_right = (width * RIGHT_SHARE).min(width);
-    let right_w = match &v.fixed {
-        None => (note_width(ui, "This net") + GAP + REMOVE).min(max_right),
-        Some(_) => (ICON + GAP + note_width(ui, &sheet_name) + GAP + CHEVRON).min(max_right),
+    let own = t.library_highlights[3];
+    let needs = match &v.fixed {
+        None => note_width(ui, "This net") + GAP + REMOVE,
+        Some(_) => ICON + GAP + note_width(ui, &sheet_name) + GAP + CHEVRON,
     };
+    let right_w = needs.clamp(width * RIGHT_USUAL, width * RIGHT_SHARE);
     let right_start = rect.right() - right_w;
-    let left_w = (right_start - GAP - rect.left()).max(0.0);
-    let name_rect = Rect::from_min_max(rect.min, pos2(rect.left() + left_w, rect.bottom()));
+    let left = rect.left() + INSET;
+    let left_w = (right_start - GAP - left).max(0.0);
+    let name_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(left + left_w, rect.bottom()));
     let src_rect = Rect::from_min_max(pos2(right_start, rect.top()), rect.max);
     match &v.fixed {
         None => {
-            let edit = if left_w > 4.0 { inline_field(ui, row_id.with("name"), &v.value, name_rect) } else { None };
+            let edit = if left_w > 4.0 { inline_field(ui, row_id.with("name"), &v.value, name_rect, own) } else { None };
             if remove_source(ui, src_rect, row_id) {
                 cx.remove = Some(v.name.clone());
             } else if let Some(text) = edit {
@@ -214,7 +213,7 @@ fn class_row(ui: &mut Ui, index: usize, v: &NetValue, cx: &mut NetCtx) {
             }
         }
         Some(why) => {
-            let cut = left_w > 0.0 && rows::write_font(ui, rect, rect.left(), &v.value, FontId::proportional(rows::text_size(ui)), t.text, left_w);
+            let cut = left_w > 0.0 && rows::write_font(ui, rect, left, &v.value, FontId::proportional(rows::text_size(ui)), t.text, left_w);
             if left_w > 0.0 {
                 let tip = if cut { format!("{}\n{why}", v.value) } else { why.clone() };
                 ui.interact(name_rect, row_id.with("name"), Sense::hover()).on_hover_text(tip);
@@ -226,7 +225,8 @@ fn class_row(ui: &mut Ui, index: usize, v: &NetValue, cx: &mut NetCtx) {
     }
 }
 
-/// One parameter of the net: an editable value left and its source once at the right.
+/// One parameter of the net: a value to edit, its source on hover, or a shared one with its source
+/// once at the right.
 fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &mut NetCtx) {
     let t = Tokens::get();
     let under = ui.painter().add(egui::Shape::Noop);
@@ -241,19 +241,19 @@ fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &m
                 let w = (ICON + GAP + note_width(ui, &sheet_name) + GAP + CHEVRON).min(avail * SOURCE_SHARE).min(avail).max(0.0);
                 (w, if w > 0.0 && avail > w { GAP } else { 0.0 })
             }
-            None => {
-                let w = note_width(ui, &v.source).min(avail * SOURCE_SHARE).min(avail).max(0.0);
-                (w, if w > 0.0 && avail > w { GAP } else { 0.0 })
-            }
+            None => (0.0, 0.0),
         };
         let field_w = (avail - src_w - gap).max(0.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             match &v.fixed {
                 None => {
+                    let at = ui.cursor().left_top();
                     if let Some(txt) = rows::field(ui, field_key.as_str(), field_w, Shown { value: &v.value, hint: "", unit: "" }) {
                         cx.set = Some((v.name.clone(), txt));
                     }
+                    let field = Rect::from_min_max(at, pos2(at.x + field_w, ui.min_rect().bottom()));
+                    ui.interact(field, row_id.with("source"), Sense::hover()).on_hover_text(&v.source);
                 }
                 Some(why) => {
                     let r = ui.allocate_ui_with_layout(vec2(field_w, rows::CONTROL), Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&v.value).truncate())).inner;
@@ -267,10 +267,6 @@ fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &m
                     if fixed_source(ui, src_rect, row_id, &sheet_name, why) {
                         cx.jump = Some((v.sheet, v.item));
                     }
-                }
-                (Some(text), None) => {
-                    let (src_rect, _) = ui.allocate_exact_size(vec2(src_w, rows::CONTROL), Sense::hover());
-                    text_source(ui, src_rect, text, row_id);
                 }
                 _ => {
                     if src_w > 0.0 {
@@ -334,6 +330,8 @@ impl Shell {
         rows::section(ui, |ui| {
             rows::heading(ui, "Net");
             rows::row(ui, "Net Name", "", |ui| ui.label(&info.net));
+        });
+        rows::section(ui, |ui| {
             if heading_plus(ui, "Net classes", "Add net class", "Put this net in a PCB net class on the next Update PCB") {
                 adding = Some((true, "ClassName".into(), String::new()));
                 ui.data_mut(|d| d.insert_temp(focus, true));
@@ -351,6 +349,8 @@ impl Shell {
             if matches!(&adding, Some((true, ..))) {
                 add_form(ui, &mut adding, &focus, &mut cx.set);
             }
+        });
+        rows::section(ui, |ui| {
             if heading_plus(ui, "Parameters", "Add parameter", "Give this net a parameter") {
                 adding = Some((false, String::new(), String::new()));
                 ui.data_mut(|d| d.insert_temp(focus, true));
