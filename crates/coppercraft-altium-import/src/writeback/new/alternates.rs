@@ -186,7 +186,7 @@ fn symbols(was: Option<Vec<u8>>, parts: &[Part], places: &Places, lib: &str, fil
         h.set("WEIGHT", (h.count("WEIGHT") + m.count("WEIGHT")).to_string());
         h.set("FONTIDCOUNT", (fonts + m.count("FONTIDCOUNT")).to_string());
         for k in 1..=m.count("FONTIDCOUNT") {
-            for f in ["SIZE", "FONTNAME", "BOLD", "ITALIC", "UNDERLINE"] {
+            for f in ["SIZE", "FONTNAME", "BOLD", "ITALIC", "UNDERLINE", "ROTATION"] {
                 if let Some(v) = m.get(&format!("{f}{k}")) {
                     h.set(&format!("{f}{}", fonts + k), v.to_vec());
                 }
@@ -240,8 +240,7 @@ fn ours(r: &mut Record, lib: &str, fonts: i64) {
     if let Some(id) = r.get_str("UNIQUEID").filter(|_| matches!(kind, Some(T::Component | T::Parameter | T::Implementation))) {
         r.set_text("UNIQUEID", &format!("!___Global Document___!\\{id}"));
     }
-    let own: Vec<String> = r.fields().iter().map(|f| f.0.clone()).filter(|k| k.to_ascii_uppercase().ends_with("FONTID")).collect();
-    for k in own {
+    for k in super::added::font_keys(r) {
         r.set(&k, (r.count(&k) + fonts).to_string());
     }
 }
