@@ -39,7 +39,7 @@ fn is_class(v: &NetValue) -> bool {
 /// The note under value `n`, or none while the next value has the same source.
 pub(super) fn source_note(values: &[NetValue], n: usize) -> Option<String> {
     let v = values.get(n)?;
-    if values.get(n + 1).is_some_and(|w| w.source == v.source && w.fixed.is_some() == v.fixed.is_some()) {
+    if values.get(n + 1).is_some_and(|w| w.source == v.source && w.fixed.is_some() == v.fixed.is_some() && w.sheet == v.sheet && w.item == v.item) {
         return None;
     }
     Some(if v.fixed.is_some() { format!("{}, shared", v.source) } else { v.source.clone() })
@@ -236,16 +236,15 @@ fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &m
     let field_key = format!("net:{}:{}:{}:{}", cx.sheet, cx.item, index, v.name);
     rows::row(ui, value_label(&v.name), "", |ui| {
         let avail = ui.available_width();
-        let (src_w, gap) = match (note, &v.fixed) {
-            (Some(_), Some(_)) => {
+        let (src_w, gap) = match &v.fixed {
+            Some(_) => {
                 let w = (ICON + GAP + note_width(ui, &sheet_name) + GAP + CHEVRON).min(avail * SOURCE_SHARE).min(avail).max(0.0);
                 (w, if w > 0.0 && avail > w { GAP } else { 0.0 })
             }
-            (Some(text), None) => {
-                let w = note_width(ui, text).min(avail * SOURCE_SHARE).min(avail).max(0.0);
+            None => {
+                let w = note_width(ui, &v.source).min(avail * SOURCE_SHARE).min(avail).max(0.0);
                 (w, if w > 0.0 && avail > w { GAP } else { 0.0 })
             }
-            _ => (0.0, 0.0),
         };
         let field_w = (avail - src_w - gap).max(0.0);
         ui.horizontal(|ui| {
@@ -273,7 +272,11 @@ fn param_row(ui: &mut Ui, index: usize, v: &NetValue, note: Option<&str>, cx: &m
                     let (src_rect, _) = ui.allocate_exact_size(vec2(src_w, rows::CONTROL), Sense::hover());
                     text_source(ui, src_rect, text, row_id);
                 }
-                _ => {}
+                _ => {
+                    if src_w > 0.0 {
+                        ui.add_space(src_w);
+                    }
+                }
             }
         });
     });
