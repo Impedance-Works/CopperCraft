@@ -1405,7 +1405,7 @@ mod tests {
         assert_eq!(s.run("pcb.drc", json!({})).unwrap()["violations"], json!([]), "clean before");
         let r = s.run("pcb.route.retrace_selected", json!({"items": [a]})).unwrap();
         let w = width_of(&s, a);
-        assert!(w < 600_000 && w >= 254_000, "{r} {w}");
+        assert!((254_000..600_000).contains(&w), "{r} {w}");
         assert_eq!(r["narrowed"], json!([a]), "{r}");
         assert_eq!(s.run("pcb.drc", json!({})).unwrap()["violations"], json!([]), "clean after");
     }
