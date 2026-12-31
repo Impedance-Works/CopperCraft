@@ -325,7 +325,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("at", Kind::Point, true, "Pad center [x, y]."),
             p("size", Kind::Point, false, "Pad width and height [x, y]; default 1.5mm by 1.5mm."),
-            p("hole", Kind::Length, false, "Drill hole diameter, making it a through-hole pad; default none."),
+            p("hole", Kind::Length, false, "Drill hole diameter, making it a through-hole pad; 0 or none is a surface pad, negative is refused."),
             p("shape", Kind::Choice(&["round", "rect", "octagon", "roundrect"]), false, "Pad shape; default \"round\"."),
             p("layer", Kind::Layer, false, "Copper layer by name or number; default top copper (0), or every layer with a hole."),
             p("name", Kind::Text, false, "Pad name; default the next pad number."),
@@ -348,7 +348,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("at", Kind::Point, true, "Footprint origin [x, y]."),
             p("rotation", Kind::Angle, false, "Rotation in degrees counter-clockwise; default 0."),
             p("bottom", Kind::Yes, false, "Place on the bottom side, mirrored; default false."),
-            p("designator", Kind::Text, false, "Designator such as \"R1\"; default the part's prefix with \"?\"."),
+            p("designator", Kind::Text, false, "Designator such as \"R1\"; default the part's prefix with \"?\", and an empty one is refused."),
         ] }),
         "pcb.place.embedded_board" => Some(const { &[
             p("board", Kind::Whole, true, "Board index."),

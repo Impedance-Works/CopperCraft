@@ -30,6 +30,7 @@ serde_json.workspace = true
 tempfile = "3"
 jiff = "1"
 i_overlay = "9.3"
+flate2 = "1"
 unicode-normalization = "0.1"
 # Releases before 5.4.1 delete for good on Windows where there is no Recycle Bin.
 trash = "=5.4.2"
