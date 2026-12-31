@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 
 type Files = BTreeMap<String, String>;
 
+/// The format of what [`keep`] writes. Raise it whenever that data changes, which is also when what a
+/// [`Project`] is written as does: betas of one version differ in it, and must not trust each
+/// other's files without reading them.
+const FORMAT: u32 = 1;
+
 /// The length of a [`stamp`].
 const STAMP: usize = 64;
 
@@ -22,10 +27,15 @@ fn place(dir: &Path, files: &Files) -> PathBuf {
     dir.join(format!("export-{}.z", &sha256_hex(all.as_bytes())[..16]))
 }
 
-/// What goes before `packed` in its file: a hash of it and of the version of CopperCraft that made
-/// it, so that one kept by this version is known to be whole without unpacking it.
+/// What goes before `packed` in its file: a hash of it, of [`FORMAT`] and of the version of
+/// CopperCraft that made it, so that one kept by this version is known to be whole without
+/// unpacking it.
 fn stamp(packed: &[u8]) -> String {
-    sha256_hex(&[env!("CARGO_PKG_VERSION").as_bytes(), packed].concat())
+    stamp_of(FORMAT, packed)
+}
+
+fn stamp_of(format: u32, packed: &[u8]) -> String {
+    sha256_hex(&[format!("{format} {}\n", env!("CARGO_PKG_VERSION")).as_bytes(), packed].concat())
 }
 
 /// The id in `p` of each object of `there`, the files an export of it just wrote.
@@ -76,7 +86,10 @@ pub(crate) fn only<'a>(dir: &Path, files: impl Iterator<Item = &'a Files>) {
 
 /// What [`keep`] kept of the export that wrote `files`, with new ids from `next` for what is not here.
 pub(crate) fn read(dir: &Path, files: &Files, next: &mut u64) -> Option<Project> {
-    let (ours, mut p): (Vec<u64>, Project) = serde_json::from_slice(&unpack(std::fs::read(place(dir, files)).ok()?.get(STAMP..)?)?).ok()?;
+    let file = std::fs::read(place(dir, files)).ok()?;
+    // Without a stamp, as the first ones were kept: packed data starts with an `x`, and a stamp is hex.
+    let packed = if file.first() == Some(&b'x') { &file[..] } else { file.get(STAMP..)? };
+    let (ours, mut p): (Vec<u64>, Project) = serde_json::from_slice(&unpack(packed)?).ok()?;
     *next = ours.iter().map(|i| i.saturating_add(1)).fold(*next, u64::max);
     renumber(&mut p, &mut ours.into_iter().map(|i| (i, i)).collect(), next);
     p.altium = Some(AltiumLink { files: files.clone(), ..Default::default() });
@@ -137,10 +150,15 @@ mod tests {
         for b in [&bad[..], &good[..good.len() / 2], &[]] {
             assert_eq!(says(b), (true, true));
         }
-        // Kept by another version: it is read, and is whole when it can be.
-        assert_eq!(says(&[&[b'0'; STAMP][..], &good[STAMP..]].concat()), (false, false));
-        // What has the stamp is not unpacked to be checked: this cannot be.
+        // Without a stamp, or with that of another format: it is read, and is whole when it can be.
+        let packed = &good[STAMP..];
+        assert_eq!(says(packed), (false, false));
+        assert_eq!(says(&packed[..packed.len() / 2]), (true, true));
+        assert_eq!(says(&[stamp_of(FORMAT + 1, packed).as_bytes(), packed].concat()), (false, false));
+        // What has the stamp is not unpacked to be checked, and with that of another format it is:
+        // this cannot be.
         assert_eq!(says(&[stamp(b"no").as_bytes(), b"no"].concat()), (false, true));
+        assert_eq!(says(&[stamp_of(FORMAT + 1, b"no").as_bytes(), b"no"].concat()), (true, true));
         _ = std::fs::remove_dir_all(dir);
     }
 }
