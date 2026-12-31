@@ -246,6 +246,12 @@ pub struct Session {
     /// Where copies of the Altium files behind imported projects are kept, to tell later what
     /// changed in them, and where the originals are on this computer. None (the default) keeps none.
     pub altium_originals: Option<std::path::PathBuf>,
+    /// The project folder whose copies of the Altium files were looked through, and the files whose
+    /// copy was good there: a save reads each of those once.
+    pub altium_copies: Option<(std::path::PathBuf, std::collections::BTreeMap<String, String>)>,
+    /// The files exports of this session wrote, each as it was then: one still like that is not one
+    /// of the originals.
+    pub altium_made: Vec<String>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
     /// Moves a file to the Trash; tests use a folder of their own instead of the system's.
@@ -315,7 +321,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], library_clashes: vec![], told_clashes: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], library_clashes: vec![], told_clashes: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), moved_models: vec![], same_files: Default::default(), told: None, kicad_removed: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, watches_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, altium_copies: None, altium_made: vec![], waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -956,7 +962,7 @@ impl Session {
         self.ids_saved = self.ids_saved.max(saved.ids_saved);
         self.project.next_id = self.project.next_id.max(self.ids_saved);
         (self.path, self.on_disk, self.document_baseline, self.document_baseline_unreadable, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.document_baseline_unreadable, saved.waiting);
-        (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
+        (self.part_files, self.seen_parts, self.altium_copies) = (saved.part_files, saved.seen_parts, saved.altium_copies);
         saved.moved_models.into_iter().for_each(|m| self.follow_models(m));
         self.load_project_parts();
         self.move_history();

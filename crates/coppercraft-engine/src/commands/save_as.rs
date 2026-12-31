@@ -2,6 +2,7 @@
 //! the old folder than that.
 
 use super::{carry::Named, vcs};
+use crate::altium_kept;
 use crate::{Command, Error, params};
 use coppercraft_engine_core::{MovedModels, ProjectLib};
 use serde::Deserialize;
@@ -100,8 +101,8 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
 /// autosaves, outputs and the old project file (saved under the new name) are not news.
 fn left_behind(old_dir: &Path, new_dir: &Path, carried: &[PathBuf], renamed: &[&Path]) -> Vec<String> {
     let mut folders: std::collections::BTreeSet<&Path> = carried.iter().flat_map(|c| c.ancestors().skip(1)).collect();
-    // The save writes these two itself, with only what the project uses.
-    folders.extend(["", "models", "images"].map(Path::new).into_iter().filter(|f| new_dir.join(f).is_dir()));
+    // The save writes these itself, with only what the project uses.
+    folders.extend(["", "models", "images", coppercraft_altium_import::kept::DIR].map(Path::new).into_iter().filter(|f| new_dir.join(f).is_dir()));
     let mut left = vec![];
     for folder in &folders {
         for path in files_in(&old_dir.join(folder)) {
@@ -124,6 +125,13 @@ fn projects_in(dir: &Path) -> Vec<PathBuf> {
     entries.flatten().map(|e| e.path()).filter(|p| {
         p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ccprj")) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
     }).collect()
+}
+
+/// Add the `note` of a save that first put copies of the Altium files beside the project.
+pub(super) fn tell_copies(out: &mut serde_json::Value, first: bool, file: &Path) {
+    if first && let Some(note) = altium_kept::told(file) {
+        out["note"] = json!(note);
+    }
 }
 
 /// The file this session's project was opened from or last saved to.
@@ -173,6 +181,9 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
     if let Some(lib) = lib {
         s.list_project_lib(&lib.path);
     }
+    // Before the `.ccprj` that lists them, so that a save which stops halfway leaves none without.
+    let project = ext_is(&dest, &["ccprj"]);
+    let lacks = if project { altium_kept::before_save(s, &dest) } else { None };
     if replaces(s, &dest) {
         s.way = None;
         let saved = file::save_replacing_with(&s.project, path, library).map_err(|e| {
@@ -182,6 +193,10 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
         s.project.left.know(&dest, &[]);
         let mut said = saved.warnings;
         said.extend(remember_originals(s, &saved.file));
+        said.extend(lacks);
+        if project {
+            altium_kept::after_save(s, &saved.file);
+        }
         return Ok((saved.file, said));
     }
     let renamed = s.make_way(&dest);
@@ -202,6 +217,10 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
     let mut said = saved.warnings;
     said.extend(renamed.into_iter().map(|(was, now)| format!("{was}, which is new here, is now called {now}: the project on disk has another {was}")));
     said.extend(remember_originals(s, &saved.file));
+    said.extend(lacks);
+    if project {
+        altium_kept::after_save(s, &saved.file);
+    }
     Ok((saved.file, said))
 }
 
@@ -386,6 +405,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
     let mut absent = s.sheets_not_opened();
+    let first_copies = coppercraft_model::file::destination(&s.project, &a.path).is_ok_and(|to| altium_kept::first_copies(&to));
     let (path, kept, models) = save_to(s, &a.path, lib.as_mut())?;
     let still = coppercraft_model::file::sheets_not_opened(&s.project, &path);
     absent.retain(|n| !still.contains(n));
@@ -423,6 +443,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);
+    tell_copies(&mut out, first_copies, &path);
     super::kicad_keep::after_save(s, old.as_deref(), &mut out);
     Ok((out, old, moved))
 }
