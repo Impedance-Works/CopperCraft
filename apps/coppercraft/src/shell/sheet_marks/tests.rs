@@ -139,7 +139,7 @@ fn the_wavy_line_is_clear_of_a_selected_labels_box() {
         let xf = view::Xf { screen: pos2(400.0, 400.0), centre: Pos2::ZERO, zoom };
         // PWR_K in the default 1.8 mm, from its connection point to the tops of its letters.
         let r = Box2::new(Point { x: 0, y: 0 }, Point { x: 6_000_000, y: 1_500_000 });
-        let shapes = view::tests::scene(|p| view::text_mark(p, &xf, r, Color32::BLUE));
+        let shapes = view::scene(|p| view::text_mark(p, &xf, r, Color32::BLUE));
         let mark = shapes.iter().find_map(|s| if let egui::Shape::Rect(r) = s { Some(r.rect.expand(r.stroke.width)) } else { None }).unwrap();
         let (k, line) = (size(&xf), wave(&xf, &r, false).0.y);
         let top = line - 2.2 * k - 0.8 * k.max(0.8);

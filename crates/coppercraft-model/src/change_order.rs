@@ -1,4 +1,4 @@
-//! The record of engineering change orders: what each one changed, when, which way it went and how
+//! The record of change orders: what each one changed, when, which way it went and how
 //! it ended. It is kept in `<project>.cceco` beside the `.ccprj`: a header line, then one
 //! `{"order":{...}}` line for each, oldest first. An order is never taken out: one that was undone
 //! stays and says so.

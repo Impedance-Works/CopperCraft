@@ -8,28 +8,57 @@
 //! [`InteractiveRoute::commit`] glosses the result and returns the [`Changes`] to apply.
 //! Units are integer nanometres, Y up.
 
+mod gate;
 mod holes;
 mod index;
 mod join;
+mod live_pair;
 mod pair;
+mod pair_ends;
+mod pair_find;
+mod pair_lead;
+mod pair_map;
+mod pair_path;
+mod pair_shape;
+mod pair_steer;
+mod pair_style;
+mod pair_vias;
 mod pairck;
 mod push;
 mod room;
 mod search;
 mod shove;
+mod skew_sites;
 mod stitch;
 mod tune;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
+mod pair_grid_tests;
+#[cfg(test)]
+mod pair_tests;
+#[cfg(test)]
+mod pair_via_tests;
+#[cfg(test)]
+mod pair_work_tests;
 
 pub use coppercraft_drc::ItemRef;
+pub use gate::{Checked, check_pair, check_route};
 pub use join::{Tie, Ties, join_duplicates};
+pub use live_pair::{InteractivePair, PairNumbers, PairProposal, PairStart, SteerOptions};
+pub use pair_find::Hop;
 pub use pairck::pair_geometry;
 pub use push::{Dragged, ends, new_clash, push_aside};
 pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pairs, route_pair, skew};
-pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
-pub use tune::{Along, Corners, Style, TuneOptions, Tuned, tune_length, tune_pair};
+pub use skew_sites::{SkewSite, skew_sites};
+pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops, teardrops_gone};
+pub use tune::pattern;
+pub use tune::group_limits::{GroupLimits, InterBlock, PairLimits, group_limits};
+pub use tune::intra::{IntraSuggestion, suggest_intra};
+pub use tune::{Along, Corners, NoRoom, PatternOptions, RouteDirection, Run, RunSelector, RunTuned, Style, TuneOptions, Tuned, select_run, select_run_directed, tune_fitted, tune_fitted_with, tune_length, tune_length_with, tune_pair, tune_pair_with, tune_run};
 
 use coppercraft_drc::Info;
 use coppercraft_drc::world::Shape;
@@ -41,6 +70,19 @@ use index::{Field, Index, Key, Ob, Wall};
 use search::Piece;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+// Router work done on this thread, for tests that must not depend on machine speed.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one unit of router work; absent outside tests.
+#[cfg(test)]
+#[inline]
+pub(crate) fn count() {
+    WORK.with(|c| c.set(c.get() + 1));
+}
 
 /// What the head does about obstacles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -55,6 +97,8 @@ pub enum Mode {
     Walkaround,
     /// Push other nets' tracks and vias aside; pads, footprint copper and the board edge stay put.
     Shove,
+    /// Hug around obstacles, and push them aside only where there is no way around.
+    HugPush,
 }
 
 /// How corners are drawn.
@@ -135,7 +179,7 @@ pub struct NewVia {
 }
 
 /// Existing copper the route pushed aside.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Moved {
     /// These tracks (one connected line, in order) become this path, with the same layer, width
@@ -272,6 +316,8 @@ pub struct InteractiveRoute {
     /// Fixed copper: layer, width when it was fixed, and the piece.
     fixed: Vec<(usize, Coord, Piece)>,
     vias: Vec<NewVia>,
+    /// Holes of the pair this route is part of, which are not on the board yet.
+    pair_holes: Vec<coppercraft_drc::world::Drill>,
     /// Pushes kept by `fix`.
     moved: Pushed,
     head: Head,
@@ -294,7 +340,9 @@ impl InteractiveRoute {
     /// Start routing from a pad, item or point. `layer` defaults to the pad's or the top layer.
     pub fn start(board: &Board, from: Start, layer: Option<Layer>, opts: Options) -> Result<InteractiveRoute, String> {
         let ix = Index::new(board);
-        let (at, own_layer, net) = match &from {
+        let is_item = matches!(from, Start::Item(_));
+        let is_point = matches!(from, Start::Point(_));
+        let (at, own_layer, net) = match from {
             Start::Pad(r) => {
                 let (des, num) = r.rsplit_once('.').ok_or_else(|| format!("`{r}` is not a pad reference like \"R1.2\""))?;
                 let c = board.components.iter().find(|c| c.designator == des).ok_or_else(|| format!("no component {des} on the board (update the PCB first)"))?;
@@ -306,7 +354,7 @@ impl InteractiveRoute {
                 (c.placement.apply(pad.at), l, pad.net.or(item.net))
             }
             Start::Item(id) => {
-                let it = board.items.iter().find(|i| i.id == *id).ok_or_else(|| format!("no item {} on the board", id.0))?;
+                let it = board.items.iter().find(|i| i.id == id).ok_or_else(|| format!("no item {} on the board", id.0))?;
                 match &it.kind {
                     pcb::Kind::Track { layer, a, .. } => (*a, Some(*layer), it.net),
                     pcb::Kind::Via(v) => (v.at, None, it.net),
@@ -316,26 +364,26 @@ impl InteractiveRoute {
             }
             Start::Point(p) => {
                 let l = layer.and_then(|l| ix.world.layer_pos(l)).unwrap_or(0);
-                let probe = Shape::capsule(*p, *p, 0);
+                let probe = Shape::capsule(p, p, 0);
                 let mut hit: Option<&Ob> = None;
-                for i in ix.near(l, coppercraft_geom::Rect::new(*p, *p)) {
+                for i in ix.near(l, coppercraft_geom::Rect::new(p, p)) {
                     let o = &ix.obs[i];
                     if o.info.is_some() && coppercraft_drc::world::distance(&probe, &o.shape).0 <= 0.0 && hit.is_none_or(|h| !h.key.as_ref().is_some_and(is_pad) && o.key.as_ref().is_some_and(is_pad)) {
                         hit = Some(o);
                     }
                 }
-                (*p, Some(ix.world.layers[l]), hit.and_then(|o| o.net))
+                (p, Some(ix.world.layers[l]), hit.and_then(|o| o.net))
             }
         };
         let want = layer.or(own_layer).unwrap_or(ix.world.layers[0]);
         let layer = ix.world.layer_pos(want).ok_or_else(|| format!("{want:?} is not a copper layer of this board"))?;
         // A track that is on a plane already can still be moved.
-        if !matches!(from, Start::Item(_)) {
+        if !is_item {
             signal(board, want)?;
         }
         if let (Some(l), Some(own)) = (own_layer.and_then(|l| ix.world.layer_pos(l)), &own_layer)
             && l != layer
-            && !matches!(from, Start::Point(_))
+            && !is_point
         {
             return Err(format!("the start is on {own:?}, not {want:?} (start on a through pad or via to change layer)"));
         }
@@ -361,7 +409,7 @@ impl InteractiveRoute {
                 _ => {}
             }
         }
-        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
+        Ok(InteractiveRoute { board: board.clone(), ix, opts, net, width, via, layer, infos, via_info, anchor: at, fixed: vec![], vias: vec![], pair_holes: vec![], moved: Pushed::default(), head, flip: false, points: HashSet::new(), ends, vias_at, push_dir: None })
     }
 
     pub fn net(&self) -> Option<NetId> {
@@ -458,7 +506,7 @@ impl InteractiveRoute {
     /// Fix the head and drop a through via at its end that leads to `to`, which may be an internal
     /// plane. A plated hole of the net already there leads to it as it is: no second via is added.
     pub fn end_in_via(&mut self, to: Layer) -> Result<NewVia, String> {
-        let next = self.ix.world.layer_pos(to).ok_or_else(|| format!("{to:?} is not a copper layer of this board"))?;
+        let next = self.ix.world.layer_pos(to).ok_or_else(|| format!("{} is not a copper layer of this board", to.word()))?;
         if next == self.layer {
             return Err("the route is already on that layer".into());
         }
@@ -592,10 +640,19 @@ impl InteractiveRoute {
     }
 
     fn plan(&self, p: Point) -> Head {
-        let corner = self.opts.corner;
         if self.opts.mode == Mode::Shove {
             return self.plan_shove(p);
         }
+        let around = self.plan_mode(p);
+        if self.opts.mode != Mode::HugPush || around.reached {
+            return around;
+        }
+        let pushed = self.plan_shove(p);
+        if pushed.reached || pushed.end.distance(p) < around.end.distance(p) { pushed } else { around }
+    }
+
+    fn plan_mode(&self, p: Point) -> Head {
+        let corner = self.opts.corner;
         let walls = self.walls_of(&self.moved);
         let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
         let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
@@ -609,13 +666,13 @@ impl InteractiveRoute {
             Mode::Stop => search::stop(&f, self.anchor, p, corner, self.flip),
             _ => search::walk(&f, self.anchor, p, corner, self.flip),
         };
-        self.head_from(&f, found, Pushed::default())
+        self.head_from(&f, &found, Pushed::default())
     }
 
-    fn head_from(&self, f: &Field, found: search::Found, moved: Pushed) -> Head {
+    fn head_from(&self, f: &Field, found: &search::Found, moved: Pushed) -> Head {
         let end = *found.path.last().unwrap_or(&self.anchor);
         let pieces = if self.opts.corner.arcs() && self.opts.mode != Mode::Ignore {
-            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4))
+            search::fillet(f, &found.path, self.opts.arc_radius.unwrap_or(self.width * 4), 1000)
         } else {
             found.path.windows(2).map(|w| Piece::Line(w[0], w[1])).collect()
         };

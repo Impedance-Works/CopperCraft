@@ -6,7 +6,7 @@ use super::pointer::Action;
 use super::tools::{PICK_PX, Tool};
 use super::props::spaced;
 use super::{Shell, board_props, lining, prop_rows as rows};
-use crate::view::{self, Xf};
+use crate::view::{self, Xf, on_board};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::polygon_vertex::{corners_of, reshaped};
 use coppercraft_engine::line_up::{Corner, Guide, Hold, Rule};
@@ -18,13 +18,13 @@ use serde_json::{Value, json};
 
 /// Starts the drag label of a held grip.
 const TAG: &str = "Q:";
-const LINE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
-const RIM: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
+pub(super) const LINE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
+pub(super) const RIM: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
 const WORDS: Color32 = Color32::from_rgb(0xC9, 0xCC, 0xD4);
 const LEVEL: Color32 = Color32::from_rgb(0xFF, 0x8F, 0xE0);
 /// An edge shorter than this on screen has no round grip, and a corner between two edges shorter
 /// than the second no square one: the short pieces of an arc would be nothing but grips.
-const EDGE_PX: f64 = 36.0;
+pub(super) const EDGE_PX: f64 = 36.0;
 const CORNER_PX: f64 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,12 +78,12 @@ fn edge(ring: &[Point], n: usize) -> (Point, Point) {
     (ring[n], ring[(n + 1) % ring.len()])
 }
 
-fn middle((a, b): (Point, Point)) -> Point {
+pub(super) fn middle((a, b): (Point, Point)) -> Point {
     pt((a.x + b.x) / 2, (a.y + b.y) / 2)
 }
 
 /// The point of segment `(a, b)` nearest `at`, and how far it is.
-fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
+pub(super) fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
     let ab = b - a;
     let len2 = ab.dot(ab);
     if len2 == 0 {
@@ -92,6 +92,11 @@ fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
     let t = ((at - a).dot(ab) as f64 / len2 as f64).clamp(0.0, 1.0);
     let q = a + pt((ab.x as f64 * t).round() as Coord, (ab.y as f64 * t).round() as Coord);
     (q, q.distance(at))
+}
+
+/// How many nanometres `px` screen pixels span at the tolerance `tol` the grips are given.
+pub(super) fn px_len(px: f64, tol: Coord) -> f64 {
+    px / f64::from(PICK_PX) * tol as f64
 }
 
 /// The edge of `ring` nearest `at` within `tol`, and the point on it nearest `at`.
@@ -116,7 +121,7 @@ fn corner_grip(ring: &[Point], at: Point, tol: Coord) -> Option<usize> {
 /// The grips of `ring` that show when a click reaches `tol`, corners last so they are on top.
 fn grips(ring: &[Point], tol: Coord) -> Vec<(Grip, Point)> {
     let n = ring.len();
-    let long = |i: usize, px: f64| { let (a, b) = edge(ring, i); a.distance(b) >= px / f64::from(PICK_PX) * tol as f64 };
+    let long = |i: usize, px: f64| { let (a, b) = edge(ring, i); a.distance(b) >= px_len(px, tol) };
     let edges = (0..n).filter(|i| long(*i, EDGE_PX)).map(|i| (Grip::Edge(i), middle(edge(ring, i))));
     let corners = (0..n).filter(|i| long(*i, CORNER_PX) || long((i + n - 1) % n, CORNER_PX)).map(|i| (Grip::Corner(i), ring[i]));
     edges.chain(corners).collect()
@@ -194,6 +199,7 @@ impl Shell {
         };
         self.poly.held = Some(Held { board, id, grip, start, now: start, split, asked: None, refused: None, good: None, dropped: false });
         (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
+        self.clear_drag_feedback();
         true
     }
 
@@ -377,13 +383,13 @@ impl Shell {
         let ring = good.map_or(was, |(_, g)| &g.1.ring);
         if good.is_some() {
             let layer = view::layer_of(&item.kind);
-            let copper = self.layers.iter().find(|l| l.id == layer).map_or(LINE, |l| l.color);
+            let copper = self.layers.iter().find(|l| l.id == layer).map_or(on_board(LINE), |l| l.color);
             for new in coppercraft_pour::added(was, ring) {
                 view::fill_ring(p, xf, &new, copper.gamma_multiply(0.35));
             }
         }
         for r in holes.iter().map(Vec::as_slice).chain([ring]) {
-            p.add(Shape::closed_line(r.iter().map(|q| xf.p(*q)).collect(), Stroke::new(3.0, LINE)));
+            p.add(Shape::closed_line(r.iter().map(|q| xf.p(*q)).collect(), Stroke::new(3.0, on_board(LINE))));
         }
         if let Some((h, g)) = good {
             self.poly_change_draw(p, xf, was, h, g);
@@ -394,17 +400,17 @@ impl Shell {
             if held.is_some_and(|h| h.grip == grip && h.split.is_none() && matches!(grip, Grip::Edge(_))) {
                 continue;
             }
-            let (c, rim) = (xf.p(at), Stroke::new(if hot == Some(grip) { 3.0 } else { 1.5 }, RIM));
+            let (c, rim) = (xf.p(at), Stroke::new(if hot == Some(grip) { 3.0 } else { 1.5 }, on_board(RIM)));
             match grip {
                 Grip::Corner(_) => { p.rect(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 0.0, Color32::WHITE, rim, StrokeKind::Middle); }
-                Grip::Edge(_) => { p.circle(c, 6.0, LINE, rim); }
+                Grip::Edge(_) => { p.circle(c, 6.0, on_board(LINE), rim); }
             }
         }
     }
 
     /// Where the change was, what it lines up with, and how far it went.
     fn poly_change_draw(&self, p: &egui::Painter, xf: &Xf, was: &[Point], h: &Held, (change, new, guides): &(Change, Reshaped, Vec<Lined>)) {
-        let dashes = |a: Point, b: Point| Shape::dashed_line(&[xf.p(a), xf.p(b)], Stroke::new(2.0, Color32::WHITE), 6.0, 6.0);
+        let dashes = |a: Point, b: Point| crate::view::dashes(p.clip_rect(), &[xf.p(a), xf.p(b)], Stroke::new(2.0, on_board(Color32::WHITE)), 6.0, 6.0);
         let plain: Vec<Guide> = guides.iter().map(|g| g.0).collect();
         self.draw_lines_up(p, xf, &plain);
         for (g, name) in guides {
@@ -412,7 +418,7 @@ impl Shell {
             let text = if name.ends_with('°') { (*name).to_string() } else { format!("level with {name}") };
             let (a, b) = (xf.p(g.a), xf.p(g.b));
             let (at, side) = if a.x == b.x { (pos2(a.x + 12.0, a.y.min(b.y) - 12.0), Align2::LEFT_CENTER) } else { (pos2(a.x.max(b.x) + 12.0, if a.x < b.x { b.y } else { a.y } - 6.0), Align2::LEFT_BOTTOM) };
-            p.text(at, side, text, FontId::proportional(13.0), LEVEL);
+            p.text(at, side, text, FontId::proportional(13.0), on_board(LEVEL));
         }
         let signed = |c: Coord| format!("{}{}", if c < 0 { "-" } else { "+" }, spaced(c.abs(), self.units_mm));
         let (Grip::Corner(index) | Grip::Edge(index)) = h.grip;
@@ -471,7 +477,7 @@ impl State {
 fn was_here(p: &egui::Painter, xf: &Xf, (a, b): (Point, Point), n: (f64, f64), by: egui::Vec2) {
     let (s, e) = (xf.p(a), xf.p(b));
     let (low, high) = if s.y > e.y || (s.y == e.y && s.x < e.x) { (s, e) } else { (e, s) };
-    let words = p.layout_no_wrap("was here".into(), FontId::proportional(13.0), WORDS);
+    let words = p.layout_no_wrap("was here".into(), FontId::proportional(13.0), on_board(WORDS));
     let out = if by == egui::Vec2::ZERO { vec2(n.0 as f32, -n.1 as f32) } else { by.normalized() };
     let across = out.x.abs() > 0.5;
     let room = if across { words.size().x + 24.0 } else { words.size().y + 16.0 };
@@ -485,7 +491,7 @@ fn was_here(p: &egui::Painter, xf: &Xf, (a, b): (Point, Point), n: (f64, f64), b
     } else {
         pos2(from.x, if out.y > 0.0 { from.y + 6.0 } else { from.y - 6.0 - words.size().y })
     };
-    p.galley(at, words, WORDS);
+    p.galley(at, words, on_board(WORDS));
 }
 
 #[cfg(test)]

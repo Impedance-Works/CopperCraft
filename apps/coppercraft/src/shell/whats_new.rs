@@ -19,7 +19,7 @@ const ROUND: f32 = 8.0;
 macro_rules! pictures {
     ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../assets/whats-new/", $name, ".png")) as &[u8])),*] };
 }
-const PICTURES: [(&str, &[u8]); 12] = pictures!("kicad-open", "layer-stack", "routing-panel", "export-window", "rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
+const PICTURES: [(&str, &[u8]); 16] = pictures!("new-tool-bar", "home-page", "board-colors", "tool-panels", "kicad-open", "layer-stack", "routing-panel", "export-window", "rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
 
 #[derive(Default)]
 pub struct State {
@@ -160,12 +160,12 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let version = crate::version_label();
         let Some((release, exact)) = release_notes::for_version(&version) else {
-            heading(ui, "What's new");
+            heading(ui, "What's New");
             ui.label(RichText::new("No release notes are bundled with this build.").color(t.file_dim));
             return None;
         };
         let all = self.home.all_notes;
-        heading(ui, &if all { "Release notes".to_string() } else { format!("What's new in Version {}", release.version) });
+        heading(ui, &if all { "Release notes".to_string() } else { format!("What's New in {}", release.version) });
         let picture = release.headlines().first().filter(|_| !all).and_then(|i| self.whats_new.picture(ui.ctx(), i));
         let mut act = None;
         Frame::new().fill(t.file_surface).stroke(Stroke::new(1.0, t.file_border)).corner_radius(8.0).show(ui, |ui| {

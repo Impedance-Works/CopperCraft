@@ -216,9 +216,12 @@ pub(crate) fn unit_style(name: &str) -> Option<(u32, u32)> {
     Some((unit, style))
 }
 
+/// A parsed symbol library: each part with its `Lib:Name` footprint, and the symbols left out with why.
+pub type ParsedSymbols = (Vec<(Imported, String)>, Vec<(String, String)>);
+
 /// Parse every symbol in a `.kicad_sym` text into parts that still lack a footprint. The second
 /// element of each pair is the Footprint property (`Lib:Name`, possibly empty).
-pub fn parse_symbols(text: &str, lib: &str) -> Result<(Vec<(Imported, String)>, Vec<(String, String)>), String> {
+pub fn parse_symbols(text: &str, lib: &str) -> Result<ParsedSymbols, String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad symbol library: {e}"))?;
     if root.head() != Some("kicad_symbol_lib") {
         return Err("not a KiCad symbol library (no kicad_symbol_lib); open and save it in KiCad, or get a new copy".into());
@@ -658,10 +661,10 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
         _ => if c.find("chamfer").is_some() { PadShape::Octagon } else { PadShape::Rect },
     };
     let mut size = pt(mm(size.0), mm(size.1));
-    if size.x <= 0 || size.y <= 0 {
-        if let Some(h) = &hole {
-            size = pt(h.diameter, h.diameter);
-        }
+    if (size.x <= 0 || size.y <= 0)
+        && let Some(h) = &hole
+    {
+        size = pt(h.diameter, h.diameter);
     }
     if turned {
         size = pt(size.y, size.x);
@@ -818,7 +821,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
     let mut cache: HashMap<PathBuf, Result<ParsedFootprint, String>> = HashMap::new();
     for (mut imp, fp_ref) in all {
         let name = imp.part.source.rsplit(':').next().unwrap_or("").to_string();
-        if !opts.only.is_empty() && !opts.only.iter().any(|o| *o == name) {
+        if !opts.only.is_empty() && !opts.only.contains(&name) {
             continue;
         }
         let reference = if !fp_ref.is_empty() { fp_ref } else { opts.footprint.clone().unwrap_or_default() };

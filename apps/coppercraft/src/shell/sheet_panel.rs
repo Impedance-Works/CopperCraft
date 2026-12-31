@@ -6,7 +6,7 @@
 use super::panels::len_number;
 use super::prop_rows::{self as rows, Shown};
 use super::sch_filter::{self, OBJECTS};
-use super::{DocKind, Shell, prefs, props, sel_filter, viewcmds};
+use super::{Shell, prefs, props, sel_filter, viewcmds};
 use coppercraft_model::frame::{self, Fields, Orientation, PAPERS};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::TextFont;
@@ -231,7 +231,7 @@ impl<'a> Sheet<'a> {
             });
         }
         self.length(ui, ("Margin", "Margin Width", "margin"), f.margin, TEMPLATE, run);
-        for (label, tip, key, colour, hint) in [("Border", "Border Colour, as #RRGGBB", "border_color", f.border_color, TEMPLATE), ("Paper", "Sheet Colour, as #RRGGBB", "sheet_color", f.sheet_color, "Usual paper")] {
+        for (label, tip, key, colour, hint) in [("Border", "Border color, as #RRGGBB", "border_color", f.border_color, TEMPLATE), ("Paper", "Sheet color, as #RRGGBB", "sheet_color", f.sheet_color, "Usual paper")] {
             rows::row(ui, label, tip, |ui| {
                 let value = colour.map_or(String::new(), |c| format!("#{c:06X}"));
                 if let Some(t) = rows::field(ui, (self.index, key), ui.available_width(), Shown { value: &value, hint, unit: "" }) {
@@ -301,7 +301,7 @@ fn picks(f: u16) -> String {
 impl Shell {
     /// Whether Properties has only the sheet to show: no tool in hand and nothing selected.
     pub(super) fn sheet_idle(&self) -> bool {
-        self.kind() == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() && self.selected_sheet_entry().is_none() && !self.has_picked_text()
+        self.sheet_index().is_some() && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() && self.selected_sheet_entry().is_none() && !self.has_picked_text()
     }
 
     /// The sheet's Properties.
@@ -314,7 +314,7 @@ impl Shell {
     }
 
     fn sheet_rows(&mut self, ui: &mut Ui, run: &mut Run) {
-        let index = self.docs[self.active].index;
+        let Some(index) = self.sheet_index() else { return };
         let mm = self.units_mm;
         let id = egui::Id::unique("sheet-panel-folds");
         let was = ui.data(|d| d.get_temp::<Folds>(id)).unwrap_or_default();
@@ -345,7 +345,7 @@ impl Shell {
         }
         self.sheet_pick_rows(ui, was.open[PICK], &mut folds);
         let Some(s) = Sheet::of(&self.session.project, index, mm) else { return };
-        if rows::fold(ui, "Border, colours and font", if s.is_plain() { TEMPLATE } else { "Changed" }, was.open[LOOK]).clicked() {
+        if rows::fold(ui, "Border, colors and font", if s.is_plain() { TEMPLATE } else { "Changed" }, was.open[LOOK]).clicked() {
             folds.flip(LOOK);
         }
         if was.open[LOOK] {
@@ -488,8 +488,8 @@ mod tests {
         assert!(s.is_plain());
         shell.engine("sch.sheet.set", json!({"sheet": index, "margin": "10mm"}));
         assert!(!Sheet::of(&shell.session.project, index, false).unwrap().is_plain());
-        let key = shell.doc_key(DocKind::Schematic, index).unwrap();
-        shell.docs = vec![super::super::Doc::new(key, "Power".into(), DocKind::Schematic, index)];
+        let key = shell.doc_key(crate::shell::DocKind::Schematic, crate::shell::Page::Design(index)).unwrap();
+        shell.docs = vec![super::super::Doc::new(key, "Power".into(), crate::shell::DocKind::Schematic, crate::shell::Page::Design(index))];
         shell.active = 0;
         for width in [180.0, 280.0, 360.0] {
             let text = drawn(&mut shell, width);

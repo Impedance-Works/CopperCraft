@@ -12,19 +12,17 @@ pub fn wants_params(id: &str) -> bool {
 /// Add `message` to `v` unless it has one. `picked` is how many items the command acted on
 /// (its `items`, else the selection), for the commands whose result does not count them.
 pub fn add(id: &str, params: &Value, picked: usize, mut v: Value) -> Value {
-    if v.get("message").is_none() {
-        if let Some(mut m) = describe(id, params, picked, &v) {
-            if let Some(cuts) = v["wires_split"].as_array() {
-                let mut names: Vec<String> = cuts.iter().map(|c| text(&c["designator"])).collect();
-                names.dedup();
-                m += &format!(", {} in line with the wire", names.join(", "));
-            }
-            if let Some(parts) = v["shorted"].as_array() {
-                m += &format!(", {} shorted out", parts.iter().map(text).collect::<Vec<_>>().join(", "));
-            }
-            if let Some(o) = v.as_object_mut() {
-                o.insert("message".into(), json!(m));
-            }
+    if v.get("message").is_none() && let Some(mut m) = describe(id, params, picked, &v) {
+        if let Some(cuts) = v["wires_split"].as_array() {
+            let mut names: Vec<String> = cuts.iter().map(|c| text(&c["designator"])).collect();
+            names.dedup();
+            m += &format!(", {} in line with the wire", names.join(", "));
+        }
+        if let Some(parts) = v["shorted"].as_array() {
+            m += &format!(", {} shorted out", parts.iter().map(text).collect::<Vec<_>>().join(", "));
+        }
+        if let Some(o) = v.as_object_mut() {
+            o.insert("message".into(), json!(m));
         }
     }
     v
@@ -123,10 +121,14 @@ fn align_grid(v: &Value, p: &Value) -> String {
 
 fn check(what: &str, v: &Value) -> String {
     let (count, errors) = (num(&v["count"]), num(&v["errors"]));
+    check_summary(what, count, errors, v.get("warnings").map_or(count.saturating_sub(errors), num))
+}
+
+/// A rule check's result as a sentence: "Design rule check: 3 problems (1 error, 2 warnings)".
+pub fn check_summary(what: &str, count: u64, errors: u64, warnings: u64) -> String {
     if count == 0 {
         return format!("{what}: no problems");
     }
-    let warnings = v.get("warnings").map_or(count.saturating_sub(errors), num);
     let mut parts = vec![n(errors, "error", "errors")];
     if warnings > 0 {
         parts.push(n(warnings, "warning", "warnings"));

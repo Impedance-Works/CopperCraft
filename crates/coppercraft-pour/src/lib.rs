@@ -7,6 +7,8 @@
 
 mod apart;
 mod book;
+mod bury;
+mod cross;
 mod flat;
 mod geo;
 mod joined;
@@ -14,11 +16,12 @@ mod kept;
 mod order;
 mod plane;
 mod rings;
+mod stitch;
 mod tiles;
 pub use geo::added;
 pub use joined::unjoined;
 pub use kept::kept_off;
-pub use order::{Blocked, Rivals, arrange, blocked, enclosed, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
+pub use order::{Blocked, Rivals, arrange, blocked, enclosed, inner_first, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
 pub use rings::{Holed, Rings, rings_on_planes};
 
@@ -28,12 +31,13 @@ use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConn
 use coppercraft_shapes::Copper;
 use coppercraft_model::rules::{ObjectKind, board_wide, of_kind, values::{ConnectStyle, Joins, PolygonConnect, RuleValues}};
 use apart::Before;
-use book::Book;
+use book::{Book, Edges};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
@@ -205,6 +209,12 @@ pub fn unslit(ring: &[Point]) -> Vec<Polygon> {
     geo::union(&geo::polygon(&[ring.to_vec()])).into_iter().map(to_polygon).collect()
 }
 
+/// Whether two sets of polygons cover the same area, but for slivers narrower than `by`.
+pub fn cover_the_same(a: &[Polygon], b: &[Polygon], by: Coord) -> bool {
+    let of = |v: &[Polygon]| geo::union(&v.iter().flat_map(|p| geo::polygon(&[std::slice::from_ref(&p.outline), &p.holes].concat())).collect::<Vec<_>>());
+    geo::open(&geo::op(&of(a), &of(b), OverlayRule::Xor), by as f64 / 2.0, 1.0).is_empty()
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
     let via = what == Joins::Via;
@@ -314,18 +324,19 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
     // A pour is only shaped by copper on its own layer, earlier pours' fills included, so each
     // layer is one job, poured in order.
     let mut layers: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let on = Copper::of(board);
+    let at: HashMap<Id, usize> = board.items.iter().enumerate().filter(|(_, it)| matches!(it.kind, Kind::Pour(_))).map(|(i, it)| (it.id, i)).collect();
     for id in ids {
-        let (idx, layer) = find(board, *id)?;
+        let idx = *at.get(id).ok_or(Error::NoPour(*id))?;
+        let layer = placed(&board.items[idx], &on)?;
         layers.entry(layer).or_default().push(idx);
     }
     if layers.is_empty() {
         return Ok(vec![]);
     }
     let mut copper: BTreeMap<usize, Vec<Cu>> = BTreeMap::new();
-    for c in flat::flatten(board, s.tolerance.max(100)) {
-        if layers.contains_key(&c.layer) {
-            copper.entry(c.layer).or_default().push(c);
-        }
+    for c in flat::flatten_on(board, s.tolerance.max(100), |l| layers.contains_key(&l)) {
+        copper.entry(c.layer).or_default().push(c);
     }
     let book = Book::of(board);
     let jobs: Vec<Job> = layers.into_iter().map(|(layer, mut pours)| {
@@ -360,11 +371,12 @@ struct Watch {
     done: AtomicUsize,
     total: usize,
     stopped: AtomicBool,
+    told: Mutex<Option<usize>>,
 }
 
 impl Watch {
     fn new(board: &Board, total: usize) -> Watch {
-        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false) }
+        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false), told: Mutex::new(None) }
     }
 
     /// The pour at item `idx` begins. False when the fills are not wanted any more.
@@ -372,7 +384,16 @@ impl Watch {
         let (Some(to), Kind::Pour(p)) = (&self.to, &board.items[idx].kind) else { return true };
         let name = p.net.and_then(|n| board.net_name(n)).unwrap_or(&p.name);
         let step = format!("Pouring {name} on {}", self.copper.name(p.layer, false).unwrap_or_default());
-        let go = !self.stopped.load(Relaxed) && to(&step, self.done.load(Relaxed), self.total);
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Relaxed) {
+            return false;
+        }
+        let count = self.done.load(Relaxed);
+        if told.is_some_and(|last| count <= last) {
+            return true;
+        }
+        *told = Some(count);
+        let go = to(&step, count, self.total);
         if !go {
             self.stopped.store(true, Relaxed);
         }
@@ -385,29 +406,70 @@ impl Watch {
 /// `changed`, pours whose hash still matches are left out.
 fn repour_layer(book: &Book, was: Option<&Before>, (layer, pours, mut cu): Job, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
     let board = book.board;
-    pours.iter().take_while(|i| watch.begin(board, **i)).filter_map(|&idx| {
-        watch.done.fetch_add(1, Relaxed);
-        if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(book, idx, &p.fill, s, &cu) == Some(p.poured) || was.is_some_and(|w| w.holds(book, idx, p.order, s, &cu))) {
-            return None;
+    let mut filled: Vec<(usize, Vec<Polygon>)> = vec![];
+    if !changed {
+        // An old fill can lie where the pour's outline was before, near others that do not wait for it.
+        let mut old = vec![false; board.items.len()];
+        pours.iter().for_each(|i| old[*i] = true);
+        cu.retain(|c| c.item.is_none_or(|i| !old[i]));
+    }
+    for wave in waves(book, &pours, s, changed) {
+        let done: Vec<(usize, Vec<Polygon>)> = wave.into_par_iter().filter(|i| watch.begin(board, *i)).filter_map(|idx| {
+            watch.done.fetch_add(1, Relaxed);
+            if changed && let Kind::Pour(p) = &board.items[idx].kind {
+                let by_layer = Layered::of(&cu, &book.copper);
+                if stamp_in(book, idx, &p.fill, s, &by_layer) == Some(p.poured) || was.is_some_and(|w| w.holds(book, idx, p.order, s, &by_layer)) {
+                    return None;
+                }
+            }
+            Some((idx, fill_of(book, idx, layer, s, &cu)))
+        }).collect();
+        for (idx, fill) in &done {
+            let at = cu.partition_point(|c| c.item.is_some_and(|i| i < *idx));
+            let end = at + cu[at..].iter().take_while(|c| c.item == Some(*idx)).count();
+            cu.splice(at..end, flat::fill(&board.items[*idx], Some(*idx), layer, fill));
         }
-        let fill = fill_of(book, idx, layer, s, &cu);
+        filled.extend(done);
+    }
+    // A stamp leaves out the pour's own fill and those of later pours, so it comes out the same now.
+    filled.into_par_iter().map(|(idx, fill)| {
         let hash = stamp(book, idx, &fill, s, &cu).unwrap_or(0);
-        let at = cu.partition_point(|c| c.item.is_some_and(|i| i < idx));
-        let end = at + cu[at..].iter().take_while(|c| c.item == Some(idx)).count();
-        cu.splice(at..end, flat::fill(&board.items[idx], Some(idx), layer, &fill));
-        Some((idx, fill, hash))
+        (idx, fill, hash)
     }).collect()
+}
+
+/// The pours `pours` of one layer, in pour order, in groups that can be filled side by side: each
+/// pour comes after all earlier ones whose fill, which stays in their outline, may shape its own.
+/// With `one_by_one` each is a group, as whether it is up to date may hang on fills further off.
+fn waves(book: &Book, pours: &[usize], s: &Settings, one_by_one: bool) -> Vec<Vec<usize>> {
+    let mut waves: Vec<Vec<usize>> = vec![];
+    let mut before: Vec<(flat::Geo, usize)> = vec![];
+    for idx in pours {
+        let Kind::Pour(p) = &book.board.items[*idx].kind else { continue };
+        let near = Near::new(&p.outline, &s.with_pour(&p.settings), book.gaps(*idx, s).reach(), &book.connect);
+        let wave = if one_by_one { waves.len() } else { before.iter().filter(|(b, _)| near.holds(b)).map(|(_, w)| w + 1).max().unwrap_or(0) };
+        if wave == waves.len() {
+            waves.push(vec![]);
+        }
+        waves[wave].push(*idx);
+        before.push((flat::Geo::Poly(vec![p.outline.clone()]), wave));
+    }
+    waves
 }
 
 /// Pour `id`'s item index and copper layer position.
 fn find(board: &Board, id: Id) -> Result<(usize, usize), Error> {
-    let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
-    let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
-    let layer = match p.layer {
-        Layer::Copper(_) | Layer::Plane(_) => Copper::of(board).pos(p.layer).ok_or(Error::NotCopper(id))?,
-        _ => return Err(Error::NotCopper(id)),
-    };
-    Ok((idx, layer))
+    let idx = board.items.iter().position(|it| it.id == id).ok_or(Error::NoPour(id))?;
+    Ok((idx, placed(&board.items[idx], &Copper::of(board))?))
+}
+
+/// The position of the copper layer that pour `item` is on.
+fn placed(item: &Item, layers: &Copper) -> Result<usize, Error> {
+    let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(item.id)) };
+    match p.layer {
+        Layer::Copper(_) | Layer::Plane(_) => layers.pos(p.layer).ok_or(Error::NotCopper(item.id)),
+        _ => Err(Error::NotCopper(item.id)),
+    }
 }
 
 /// Board pours that are out of date: what they were poured from (their outline and rules, the
@@ -441,7 +503,8 @@ pub fn same_copper(before: &Board, after: &mut Board, layers: &[Layer]) {
     }
     let s = Settings::from_board(after);
     let pours: Vec<usize> = (0..after.items.len()).filter(|i| ids.contains(&after.items[*i].id)).collect();
-    let now = stamps(&Book::of(after), &pours, &s, &flat::flatten(after, s.tolerance.max(100)));
+    let (book, cu) = (Book::of(after), flat::flatten(after, s.tolerance.max(100)));
+    let now = stamps(&book, &pours, &s, &Layered::of(&cu, &book.copper));
     for (i, h) in now {
         if let Kind::Pour(p) = &mut after.items[i].kind {
             p.poured = h;
@@ -452,40 +515,45 @@ pub fn same_copper(before: &Board, after: &mut Board, layers: &[Layer]) {
 /// The [`stale`] pours of `board` that what changed since `was` has a part in: not those that were
 /// out of date before and are poured from the same things now. Their fills are to be as in `was`.
 pub fn stale_since(board: &Board, was: &Board) -> Vec<Id> {
-    let mut old = stale(board);
+    let s = Settings::from_board(board);
+    let mut now = stale_stamps(board, &s, &flat::flatten(board, s.tolerance.max(100)), &|_| true);
     // Looking at the board before takes as long again, so only for these.
-    if !old.is_empty() {
-        let of = |b: &Board| {
-            let s = Settings::from_board(b);
-            let pours: Vec<usize> = (0..b.items.len()).filter(|i| old.contains(&b.items[*i].id)).collect();
-            stamps(&Book::of(b), &pours, &s, &flat::flatten(b, s.tolerance.max(100))).into_iter().map(|(i, h)| (b.items[i].id, h)).collect::<BTreeMap<_, _>>()
-        };
-        let (now, before) = (of(board), of(was));
-        old.retain(|id| now.get(id) != before.get(id));
+    if !now.is_empty() {
+        let s = Settings::from_board(was);
+        let pours: Vec<usize> = (0..was.items.len()).filter(|i| now.iter().any(|n| n.0 == was.items[*i].id)).collect();
+        let (book, cu) = (Book::of(was), flat::flatten(was, s.tolerance.max(100)));
+        let before: BTreeMap<Id, u64> = stamps(&book, &pours, &s, &Layered::of(&cu, &book.copper)).into_iter().map(|(i, h)| (was.items[i].id, h)).collect();
+        now.retain(|(id, hash)| before.get(id) != Some(hash));
     }
-    old
+    now.into_iter().map(|n| n.0).collect()
 }
 
 /// [`stale`], with the board's copper `cu` flattened already.
 fn stale_among(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<Id> {
+    stale_stamps(board, s, cu, count).into_iter().map(|n| n.0).collect()
+}
+
+/// [`stale_among`], each with the hash of what it would be poured from now.
+fn stale_stamps(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<(Id, u64)> {
     let book = Book::of(board);
     let pours: Vec<usize> = (0..board.items.len()).filter(|i| count(board.items[*i].id) && matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
-    let mut old: Vec<usize> = stamps(&book, &pours, s, cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).map(|(i, _)| i).collect();
+    let cu = Layered::of(cu, &book.copper);
+    let mut old: Vec<(usize, u64)> = stamps(&book, &pours, s, &cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).collect();
     if !old.is_empty() && let Some(was) = apart::before(board) {
         let was = Before::of(&was);
-        old.retain(|i| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(&book, *i, p.order, s, cu)));
+        old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(&book, *i, p.order, s, &cu)));
     }
-    old.into_iter().map(|i| board.items[i].id).collect()
+    old.into_iter().map(|(i, h)| (board.items[i].id, h)).collect()
 }
 
 /// The [`stamp`] of each pour at the item indexes `pours` with its fill as it is, in item order.
 /// Each plane pour hashes all its layer's copper, seconds on a large board, so threads share them.
-pub(crate) fn stamps(book: &Book, pours: &[usize], s: &Settings, cu: &[Cu]) -> Vec<(usize, u64)> {
+fn stamps(book: &Book, pours: &[usize], s: &Settings, by_layer: &Layered) -> Vec<(usize, u64)> {
     let one = |i: usize| match &book.board.items[i].kind {
-        Kind::Pour(p) => Some((i, stamp(book, i, &p.fill, s, cu)?)),
+        Kind::Pour(p) => Some((i, stamp_in(book, i, &p.fill, s, by_layer)?)),
         _ => None,
     };
-    let n = if cu.len() < 10_000 { 1 } else { threads().clamp(1, pours.len().max(1)) };
+    let n = if by_layer.cu.len() < 10_000 { 1 } else { threads().clamp(1, pours.len().max(1)) };
     let mut all: Vec<(usize, u64)> = if n == 1 {
         pours.iter().copied().filter_map(one).collect()
     } else {
@@ -540,7 +608,7 @@ pub fn restamp(board: &mut Board, ids: &[Id]) {
     let cu = flat::flatten(board, s.tolerance.max(100));
     let book = Book::of(board);
     let pours: Vec<usize> = (0..board.items.len()).filter(|i| ids.contains(&board.items[*i].id)).collect();
-    let hs = stamps(&book, &pours, &s, &cu);
+    let hs = stamps(&book, &pours, &s, &Layered::of(&cu, &book.copper));
     for (i, h) in hs {
         if let Kind::Pour(p) = &mut board.items[i].kind {
             p.poured = h;
@@ -558,8 +626,47 @@ pub fn adopt(board: &mut Board) {
     }
 }
 
+/// A quick hash for tables that are only looked things up in. It never leaves the program.
+#[derive(Default)]
+struct Quick(u64);
+
+impl std::hash::Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(23) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn write_isize(&mut self, n: isize) {
+        self.write_u64(n as u64);
+    }
+}
+
+/// A table for keys that the program makes itself.
+type Table<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+
 /// FNV-1a: stable across runs and builds, so a saved hash still means the same thing.
 struct Fnv(u64);
+
+/// FNV's prime by how often it is multiplied in: a zero byte does only that.
+const PRIMES: [u64; 9] = {
+    let mut p = [1u64; 9];
+    let mut i = 1;
+    while i < 9 {
+        p[i] = p[i - 1].wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    p
+};
 
 impl std::hash::Hasher for Fnv {
     fn finish(&self) -> u64 {
@@ -567,8 +674,24 @@ impl std::hash::Hasher for Fnv {
     }
     fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
-            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(PRIMES[1]);
         }
+    }
+    /// The same as its bytes, lowest first. The high ones of most numbers are zero.
+    fn write_u64(&mut self, mut n: u64) {
+        let mut left = 8;
+        while n != 0 {
+            self.0 = (self.0 ^ (n & 0xff)).wrapping_mul(PRIMES[1]);
+            n >>= 8;
+            left -= 1;
+        }
+        self.0 = self.0.wrapping_mul(PRIMES[left]);
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
     }
 }
 
@@ -599,8 +722,32 @@ impl Near {
     }
 
     fn holds(&self, geo: &flat::Geo) -> bool {
-        let (a, b) = geo.bounds();
+        self.holds_box(geo.bounds())
+    }
+
+    fn holds_box(&self, (a, b): (Point, Point)) -> bool {
         !(b.x + self.reach < self.lo.x || a.x - self.reach > self.hi.x || b.y + self.reach < self.lo.y || a.y - self.reach > self.hi.y)
+    }
+}
+
+/// Copper with its box.
+type Boxed<'c> = (&'c Cu, (Point, Point));
+
+/// The flattened board by copper layer, each piece with its box: a stamp looks only at its own
+/// layer, and works a box out once for all the pours of a layer.
+struct Layered<'c> {
+    cu: &'c [Cu],
+    on: Vec<OnceLock<Vec<Boxed<'c>>>>,
+}
+
+impl<'c> Layered<'c> {
+    fn of(cu: &'c [Cu], layers: &Copper) -> Layered<'c> {
+        Layered { cu, on: (0..layers.count()).map(|_| OnceLock::new()).collect() }
+    }
+
+    /// The copper of `layer`, in the order of the flattened board.
+    fn layer(&self, layer: usize) -> &[Boxed<'c>] {
+        self.on[layer].get_or_init(|| self.cu.iter().filter(|c| c.layer == layer).map(|c| (c, c.geo.bounds())).collect())
     }
 }
 
@@ -644,12 +791,17 @@ impl Stray {
 /// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
 fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
+    stamp_in(book, idx, fill, s, &Layered::of(cu, &book.copper))
+}
+
+/// [`stamp`] on copper already sorted by layer.
+fn stamp_in(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &Layered) -> Option<u64> {
     let Kind::Pour(p) = &book.board.items[idx].kind else { return None };
     stamp_as(book, idx, p.order, fill, s, cu)
 }
 
 /// [`stamp`] as if the pour's order number were `order`, with the same pours above it.
-fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
+fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &Layered) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
@@ -667,7 +819,8 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
         f.outline.hash(&mut h);
         f.holes.hash(&mut h);
     }
-    for l in loops(&board.outline, tol).iter().chain(&cutouts(board, tol)) {
+    let edges = book.edges(tol);
+    for l in edges.outline.iter().chain(&edges.cutouts) {
         l.hash(&mut h);
     }
     // Only where they are set and count, so the pours that have neither stay up to date.
@@ -706,7 +859,7 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
         // A scoped rule reaches a hole through its net class or part, which the rule's text does
         // not show. Only the holes it changes count, so other boards' planes stay up to date.
         let rules = plane::Rules::of(book);
-        for c in cu.iter().filter(|c| rules.scoped() && c.layer == layer && matches!(c.role, Role::Hole(_))) {
+        for &(c, _) in cu.layer(layer).iter().filter(|(c, _)| rules.scoped() && matches!(c.role, Role::Hole(_))) {
             if let Some(how) = rules.special(c, &on, &s, &p.settings) {
                 format!("{:?}{how:?}", c.at).hash(&mut h);
             }
@@ -715,10 +868,10 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
     let near = Near::new(&p.outline, &s, gaps.reach(), &book.connect);
     let stray = Stray::of(&p.outline, fill).filter(|_| !plane);
     let later = |i: usize| book.rank(i).is_some_and(|r| Some(r) >= book.rank(idx));
-    for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))) {
+    for &(c, at) in cu.layer(layer).iter().filter(|(c, _)| c.item.is_none_or(|i| !later(i))) {
         // A plane's antipads and reliefs come from its own rules, so all its layer's copper counts.
         let same = c.net.is_some() && c.net == p.net.or(item.net);
-        if !plane && !near.holds(&c.geo) && (same || !stray.as_ref().is_some_and(|x| x.meets(c, gaps.to(c), tol))) {
+        if !plane && !near.holds_box(at) && (same || !stray.as_ref().is_some_and(|x| x.meets(c, gaps.to(c), tol))) {
             continue;
         }
         c.hash_into(&mut h);
@@ -770,7 +923,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let outline: Vec<Contour> = geo::polygon(std::slice::from_ref(&p.outline));
     let mut allowed = geo::union(&outline);
     if !board.outline.is_empty() {
-        allowed = geo::op(&allowed, &board_area(board, s.edge_clearance, tol), OverlayRule::Intersect);
+        allowed = geo::op(&allowed, &book.area(s.edge_clearance, tol), OverlayRule::Intersect);
     }
 
     if matches!(layers.0[layer], Layer::Plane(_)) {
@@ -807,7 +960,7 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
             }
         }
     }
-    let mut obstacles: Vec<_> = cuts.par_iter().map(|(c, gap)| tiles::Obstacle::new(c, *gap)).collect();
+    let mut obstacles = tiles::Obstacle::all(&cuts);
     tiles::thin(&mut obstacles);
     let reliefs: Vec<_> = reliefs.iter().filter_map(|(c, k)| {
         let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { return None };
@@ -828,6 +981,9 @@ fn all_dead(p: &coppercraft_model::pcb::Pour, net: Option<coppercraft_model::pcb
     net.is_none() && p.remove_islands && p.settings.remove_dead
 }
 
+/// How far a spoke starts behind its place, in nanometres: opposite ones overlap, and do not only touch.
+const OVER: f64 = 100.0;
+
 /// The bars of a relief's `n` spokes, the first at `angle` past the copper's own, each running
 /// from where `from` puts it for its direction, across the copper, `beyond` and one `width` more.
 pub(crate) fn spoke_bars(c: &Cu, angle: f64, n: u8, beyond: f64, width: f64, from: impl Fn((f64, f64)) -> Point) -> Vec<Contour> {
@@ -837,8 +993,8 @@ pub(crate) fn spoke_bars(c: &Cu, angle: f64, n: u8, beyond: f64, width: f64, fro
         let d = (a.cos(), a.sin());
         let at = from(d);
         let len = c.geo.reach(at, d) + beyond + width;
-        let p = (at.x as f64, at.y as f64);
-        bars.extend(geo::bar(p, (p.0 + d.0 * len, p.1 + d.1 * len), width / 2.0 - 2.0));
+        let on = |far: f64| (at.x as f64 + d.0 * far, at.y as f64 + d.1 * far);
+        bars.extend(geo::bar(on(-OVER), on(len), width / 2.0 - 2.0));
     }
     bars
 }
@@ -895,17 +1051,16 @@ fn material(loops: Vec<Contour>) -> Shapes {
 }
 
 /// The board less its cutouts, shrunk by the edge clearance.
-fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
+fn board_area(Edges { outline, cutouts }: &Edges, edge: Coord, tol: Coord) -> Shapes {
     let tolf = tol as f64;
-    let cutouts = cutouts(board, tol);
-    let mut area = material(loops(&board.outline, tol).iter().map(|l| geo::ring(l, true)).collect());
+    let mut area = material(outline.iter().map(|l| geo::ring(l, true)).collect());
     let mut band: Vec<Contour> = vec![];
-    for c in &cutouts {
+    for c in cutouts {
         band.push(geo::ring(c, true));
     }
     // Flattened arcs may stray `tol` from the true edge, either way.
     let r = edge as f64 + tolf;
-    for l in loops(&board.outline, tol).iter().chain(&cutouts) {
+    for l in outline.iter().chain(cutouts) {
         let c: Contour = l.iter().map(|p| geo::ip(*p)).collect();
         geo::stroke_ring(&c, r, tolf, &mut band);
     }

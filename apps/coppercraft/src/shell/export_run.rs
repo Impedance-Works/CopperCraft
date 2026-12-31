@@ -1,5 +1,6 @@
 //! Opening and running an export from the export window: looking first, then writing.
 
+use super::engine_run::waits_for_footprints;
 use super::export_window::{Act, ExportWindow, Kind, State, listing};
 use super::jobs::Worker;
 use super::{Shell, dialog, export_anyway, outjob_doc, prefs};
@@ -12,7 +13,10 @@ const BUSY: &str = "Another task is still running. Wait for it to finish, then t
 impl Shell {
     pub(super) fn export_open(&mut self, kind: &'static Kind, params: Value) {
         let key = self.export_key(kind);
-        let folder = key.as_deref().and_then(prefs::export_folder).or_else(|| outjob_doc::project_dir(self.session.path.as_deref()).map(|d| d.join(kind.folder)));
+        let folder = key.as_deref().and_then(prefs::export_folder).or_else(|| match self.session.path.as_deref() {
+            Some(path) if kind.folder.is_empty() => Some(prefs::output_dir(path)),
+            path => outjob_doc::project_dir(path).map(|d| d.join(kind.folder)),
+        });
         let project = self.project_file();
         self.export = Some(ExportWindow::open(kind, project, folder, params));
         self.export_look();
@@ -93,20 +97,29 @@ impl Shell {
             return;
         };
         let mut params = base;
-        params["dir"] = json!(folder.clone());
+        params[kind.param] = json!(folder.clone());
         params["preview"] = json!(true);
-        self.export_job(kind, params, false, move |shell, got| shell.export_looked(run, &folder, got));
+        self.export_job(kind, params, false, move |shell, got| shell.export_looked(kind, run, &folder, got));
     }
 
-    fn export_looked(&mut self, run: u64, folder: &Path, got: Result<Result<Value, Error>, String>) {
-        let Some(win) = self.export.as_mut() else { return };
+    fn export_looked(&mut self, kind: &'static Kind, run: u64, folder: &Path, got: Result<Result<Value, Error>, String>) {
+        let Some(win) = self.export.as_ref() else { return };
         if win.run != run || win.folder.as_deref() != Some(folder) {
             return;
         }
-        match got {
-            Ok(Ok(v)) => win.state = State::Ready(listing(&v)),
-            Ok(Err(e)) => win.state = failed(&e),
-            Err(why) => win.state = State::Failed(why),
+        let state = match got {
+            Ok(Ok(v)) => State::Ready(listing(&v)),
+            Ok(Err(e)) if waits_for_footprints(&e) => {
+                self.export = None;
+                let title = self.session.command(kind.command).map(|c| c.title).unwrap_or(kind.command);
+                self.need_for_files(title);
+                return;
+            }
+            Ok(Err(e)) => failed(&e),
+            Err(why) => State::Failed(why),
+        };
+        if let Some(win) = self.export.as_mut() {
+            win.state = state;
         }
     }
 
@@ -126,7 +139,7 @@ impl Shell {
             return;
         };
         let mut params = base;
-        params["dir"] = json!(folder.clone());
+        params[kind.param] = json!(folder.clone());
         if anyway {
             params["export_anyway"] = json!(true);
         }
@@ -199,7 +212,16 @@ fn failed(e: &Error) -> State {
 }
 
 fn folder_title(kind: &Kind) -> &'static str {
-    if kind.id == "kicad" { "Folder for the KiCad project" } else { "Folder for Gerber and drill files" }
+    match kind.id {
+        "kicad" => "Folder for the KiCad project",
+        "gerber" => "Folder for Gerber and drill files",
+        "drill" => "Folder for the drill files",
+        "pnp" => "Folder for the pick and place file",
+        "netlist" => "Folder for the netlist",
+        "ipc2581" => "Folder for the IPC-2581 file",
+        "step" => "Folder for the STEP file",
+        _ => "Folder for the files",
+    }
 }
 
 #[cfg(test)]
@@ -231,6 +253,36 @@ mod tests {
     fn open(shell: &mut Shell, kind: &'static Kind, folder: PathBuf, params: Value) {
         shell.export = Some(ExportWindow::open(kind, "p".to_string(), Some(folder), params));
         shell.export_look();
+    }
+
+    fn window_texts(ctx: &egui::Context, shell: &mut Shell) -> Vec<String> {
+        let screen = || egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let mut texts = vec![];
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen()), ..Default::default() }, |ui| shell.export_window(ui.ctx()));
+            out.textures_delta.clear();
+            texts = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.text().to_string()) } else { None }).collect();
+        }
+        texts
+    }
+
+    fn kicad_originals(root: &Path) -> PathBuf {
+        let kicad = root.join("kicad");
+        let mut s = coppercraft_engine::session();
+        s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        s.run("pcb.place.text", json!({"board": 0, "at": ["5mm", "5mm"], "text": "Rev 1"})).unwrap();
+        s.run("export.kicad", json!({"dir": &kicad, "name": "Demo"})).unwrap();
+        kicad.join("Demo.kicad_pro")
+    }
+
+    #[test]
+    fn opening_another_project_closes_the_export_window() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.export = Some(ExportWindow::open(&KINDS[0], "p".to_string(), None, json!({"board": 0})));
+        shell.replace_project_session(coppercraft_engine::session());
+        assert!(shell.export.is_none());
     }
 
     fn files_in(dir: &Path) -> Vec<String> {
@@ -288,6 +340,37 @@ mod tests {
     }
 
     #[test]
+    fn each_output_kind_opens_lists_writes_and_finishes() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let root = std::env::temp_dir().join(format!("cc-export-run-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("p.ccprj");
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        let out = prefs::output_dir(&project);
+        for kind in KINDS.iter().filter(|k| !matches!(k.id, "kicad" | "gerber")) {
+            let _ = std::fs::remove_dir_all(&out);
+            shell.export_open(kind, json!({"board": 0}));
+            finish(&ctx, &mut shell);
+            let win = shell.export.as_ref().expect("the window is open");
+            let mut listed: Vec<String> = match &win.state {
+                State::Ready(l) => l.files.iter().map(|f| f.name.replace('\\', "/")).collect(),
+                _ => panic!("{}: the preview did not end ready", kind.id),
+            };
+            assert!(!listed.is_empty(), "{}: the preview listed files", kind.id);
+            assert!(!out.exists(), "{}: the preview wrote nothing", kind.id);
+            listed.sort();
+            shell.export_start(false);
+            finish(&ctx, &mut shell);
+            assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Done(_)), "{}: the export finished", kind.id);
+            assert_eq!(files_in(&out), listed, "{}: the files are those the listing named", kind.id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn stopped_board_writes_nothing_until_export_anyway() {
         const HELD: &str = "L.PcbDoc: 1 pad with a square hole (J1.1)";
         let ctx = egui::Context::default();
@@ -339,6 +422,66 @@ mod tests {
         shell.export_act(&ctx, Act::Close);
         assert!(shell.export.is_none(), "the window is closed");
         assert!(!dir.exists(), "closing wrote the files");
+    }
+
+    #[test]
+    fn kicad_export_preview_shows_copy_and_overwrite_destinations_without_writing_or_answering_save() {
+        let root = std::env::temp_dir().join(format!("cc-export-run-kicad-original-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pro = kicad_originals(&root);
+        assert!(pro.is_file(), "the synthetic KiCad project has a project file");
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("project.import_kicad", json!({"path": pro.to_string_lossy().into_owned()})).unwrap();
+        shell.session.altium_originals = Some(root.join("store"));
+        assert!(shell.session.came_from_kicad(), "the imported project has KiCad originals");
+        let kicad = root.join("kicad");
+        let snapshot = |dir: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+            files_in(dir).into_iter().map(|name| { let bytes = std::fs::read(dir.join(&name)).unwrap(); (name, bytes) }).collect()
+        };
+        let before = snapshot(&kicad);
+
+        let copy = root.join("copy");
+        open(&mut shell, &KINDS[0], copy.clone(), json!({}));
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the export window opens");
+        match &win.state {
+            State::Ready(l) => {
+                assert_eq!(l.dir, copy, "the preview names the copy folder");
+                assert!(!l.files.is_empty(), "the copy lists the files it would write");
+                assert!(l.files.iter().all(|f| !f.replaces), "nothing is replaced in a new folder: {:?}", l.files.iter().map(|f| &f.name).collect::<Vec<_>>());
+            }
+            _ => panic!("the copy preview did not end ready"),
+        }
+        assert!(!copy.exists(), "the copy preview wrote nothing");
+        let texts = window_texts(&ctx, &mut shell);
+        assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Export"), "a new folder is a copy: {texts:?}");
+        assert!(!texts.iter().any(|t| t == "Overwrite and Export"), "{texts:?}");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the copy preview records no Save answer");
+
+        open(&mut shell, &KINDS[0], kicad.clone(), json!({}));
+        finish(&ctx, &mut shell);
+        let win = shell.export.as_ref().expect("the export window opens");
+        match &win.state {
+            State::Ready(l) => {
+                assert_eq!(l.dir, kicad, "the preview names the KiCad files' folder");
+                assert!(l.files.iter().any(|f| f.replaces), "the existing KiCad files are listed as overwritten: {:?}", l.files.iter().map(|f| (&f.name, f.replaces)).collect::<Vec<_>>());
+            }
+            _ => panic!("the overwrite preview did not end ready"),
+        }
+        assert_eq!(snapshot(&kicad), before, "the overwrite preview leaves the KiCad files alone");
+        let texts = window_texts(&ctx, &mut shell);
+        assert!(texts.iter().any(|t| t == "Will be written"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("overwritten")), "overwriting is stated: {texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("Overwrites file")), "the row says it overwrites: {texts:?}");
+        assert!(texts.iter().any(|t| t == "Overwrite and Export"), "the button says it overwrites: {texts:?}");
+        assert!(shell.ask_save.answer_for(&shell.session).is_none(), "the overwrite preview records no Save answer");
+
+        shell.dispatch("app.save");
+        assert!(shell.ask_save.open, "the next Save still asks");
+        assert_eq!(snapshot(&kicad), before, "opening the Save question writes nothing");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

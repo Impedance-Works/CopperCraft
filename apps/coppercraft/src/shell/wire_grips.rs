@@ -3,7 +3,8 @@
 //! (`sch.wire.vertex`), landing on a hot spot of something else or the grid when it is a wire,
 //! bus or harness, else on the grid. A drag on a segment of the one selected wire moves that
 //! segment square to itself, its neighbours stretching to follow. A sheet symbol, harness
-//! connector or drawn box has a grip on each corner and edge, which resizes it (`sch.resize`).
+//! connector or drawn box has a grip on each corner and edge, which resizes it (`sch.resize`);
+//! a port has one at each end.
 
 use super::{Shell, prefs, view, viewcmds};
 use coppercraft_engine::Sel;
@@ -136,7 +137,6 @@ fn held(l: &str) -> Option<(u64, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::DocKind;
     use serde_json::json;
 
     const G: Coord = 2_540_000;
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn dragging_a_selected_wires_vertex_moves_only_that_vertex_onto_the_grid() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let id = s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 5 * G]]})).unwrap()["id"].as_u64().unwrap();
         // Not selected: no grip, so a press there is an ordinary drag.
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn dragging_a_selected_polygons_vertex_moves_only_that_vertex_onto_the_grid() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let id = s.session.run("sch.place.drawing_tools.polygon", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 5 * G]]})).unwrap()["id"].as_u64().unwrap();
         assert_eq!(s.grip_at(pt(10 * G, 0), G / 4), None);
@@ -182,7 +182,7 @@ mod tests {
     fn a_selected_sheet_symbol_resizes_by_its_handles_onto_the_grid() {
         use super::super::pointer::Action;
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let entries = json!([{"name": "OUT", "side": "right", "offset": 5 * G}, {"name": "IN", "side": "left", "offset": 2 * G}]);
         let id = s.session.run("sch.place.sheet_symbol", json!({"sheet": sheet, "name": "Power", "file": "Power.SchDoc", "at": [0, 0], "size": [20 * G, 10 * G], "entries": entries})).unwrap()["id"].as_u64().unwrap();
@@ -211,10 +211,42 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_port_has_a_grip_at_each_end_and_a_sheet_symbol_eight() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
+        let sheet = s.sheet_index().unwrap();
+        let symbol = s.session.run("sch.place.sheet_symbol", json!({"sheet": sheet, "name": "Power", "file": "Power.SchDoc", "at": [50 * G, 0], "size": [20 * G, 10 * G]})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(view::sheet_grips(&s.session.project.sheets[sheet], &[symbol]).len(), 8, "a sheet symbol keeps its eight grips");
+        let mut ports = vec![];
+        for vertical in [false, true] {
+            let at = if vertical { pt(0, 20 * G) } else { Point::ZERO };
+            let id = s.session.run("sch.place.port", json!({"sheet": sheet, "at": [at.x, at.y], "name": "SIG", "width": 8 * G, "vertical": vertical})).unwrap()["id"].as_u64().unwrap();
+            let far = at + if vertical { pt(0, 8 * G) } else { pt(8 * G, 0) };
+            let grips = view::sheet_grips(&s.session.project.sheets[sheet], &[id]);
+            assert_eq!(grips.len(), 2, "a port has two grips");
+            assert!(grips.iter().all(|g| g.at == at || g.at == far), "the grips sit at its ends: {grips:?}");
+            assert!(grips.iter().any(|g| g.at == at) && grips.iter().any(|g| g.at == far));
+            ports.push(id);
+        }
+        let id = ports[0];
+        s.session.selection = vec![Sel::Sheet { sheet, id }];
+        let before = s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone();
+        s.drag_begin(pt(8 * G, 0), G / 4);
+        let to = pt(12 * G + 254_000, 3 * G - 254_000);
+        s.drag_preview(to);
+        s.drag_end(to);
+        let sch::Kind::Port(p) = s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone() else { panic!("not a port") };
+        assert_eq!((p.at, p.width), (Point::ZERO, 12 * G));
+        assert_eq!(s.session.selection, [Sel::Sheet { sheet, id }]);
+        s.session.undo();
+        assert_eq!(s.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).unwrap().kind, before, "one undo puts it back");
+    }
+
+    #[test]
     fn a_fast_canvas_drag_uses_the_pointer_press_grip() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         let sheet = shell.sheet_index().unwrap();
         let original = [pt(0, 0), pt(10 * G, 0), pt(10 * G, 5 * G)];
         let id = shell.session.run("sch.place.wire", json!({
@@ -251,7 +283,7 @@ mod tests {
     #[test]
     fn dragging_a_selected_wires_segment_moves_it_square_with_its_neighbours_on() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let id = s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 10 * G], [20 * G, 10 * G]]})).unwrap()["id"].as_u64().unwrap();
         s.session.selection = vec![Sel::Sheet { sheet, id }];

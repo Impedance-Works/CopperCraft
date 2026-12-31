@@ -1,9 +1,9 @@
 //! The BOM tab, the export window and the window that lists what does not match.
 
-use super::bom_doc::{BOM_DOC, Fix, everything, read};
+use super::bom_doc::{Fix, everything, read};
 use super::bom_export::Format;
 use super::reports::VariantPick;
-use super::{DocKey, Shell};
+use super::{DocKey, Page, Shell};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ fn the_bom_is_a_tab_that_opens_once_and_goes_with_its_project() {
     let mut s = shell(&ctx);
     let tabs = |s: &Shell| s.docs.iter().filter(|d| d.key == DocKey::Bom).count();
     s.dispatch("reports.bill_of_materials");
-    assert!(s.bom_is(s.active) && s.docs[s.active].name.ends_with(" [BOM]") && s.docs[s.active].index == BOM_DOC);
+    assert!(s.bom_is(s.active) && s.docs[s.active].name.ends_with(" [BOM]") && s.docs[s.active].page == Page::Bom);
     s.active = 0;
     s.dispatch("reports.simple_bom");
     assert_eq!((tabs(&s), s.bom_is(s.active)), (1, true), "a second time shows the same tab");

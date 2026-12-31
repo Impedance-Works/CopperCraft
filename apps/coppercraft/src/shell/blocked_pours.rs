@@ -170,6 +170,7 @@ fn marks(b: &pcb::Board) -> Vec<Mark> {
 
 /// Stripe each pour of `marks` whose layer shows, and say why where the words fit in it.
 pub fn draw(p: &egui::Painter, xf: &Xf, marks: &[Mark], layers: &[Layer]) {
+    let amber = crate::view::on_board(AMBER);
     for m in marks.iter().filter(|m| m.shows(layers)) {
         let mut ring: Vec<Pos2> = m.outline.iter().map(|q| xf.p(*q)).collect();
         let Some(&first) = ring.first() else { continue };
@@ -179,9 +180,9 @@ pub fn draw(p: &egui::Painter, xf: &Xf, marks: &[Mark], layers: &[Layer]) {
             continue;
         }
         ring.push(first);
-        let stripe = Stroke::new(STRIPE.0, AMBER.gamma_multiply(0.6));
+        let stripe = Stroke::new(STRIPE.0, amber.gamma_multiply(0.6));
         p.extend(stripes(&ring, seen).into_iter().map(|s| Shape::line_segment(s, stripe)));
-        p.extend(Shape::dashed_line(&ring, Stroke::new(2.5, AMBER), 9.0, 6.0));
+        p.extend(crate::view::dashes(p.clip_rect(), &ring, Stroke::new(2.5, amber), 9.0, 6.0));
         say(p, m, bounds);
     }
 }

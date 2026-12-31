@@ -1,4 +1,4 @@
-//! What the Output Job editor says: categories, output names and icons, the readiness strip and run results.
+//! What the Export Set editor says: categories, output names and icons, the readiness strip and run results.
 
 use super::*;
 
@@ -57,7 +57,7 @@ pub(super) fn kind_icon(kind: &Kind) -> &'static str {
         Kind::FabDrawingPdf => "dimension",
         Kind::PickAndPlace(_) => "part",
         Kind::AssemblyPdf => "drawing",
-        Kind::SchematicPdf(_) => "schematic",
+        Kind::SchematicPdf(_) => "sheet",
         Kind::Step => "polygon",
         Kind::Bom(_) => "table",
         Kind::Netlist(_) => "net",

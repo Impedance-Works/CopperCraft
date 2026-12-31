@@ -85,7 +85,7 @@ impl Drawn {
     pub fn new(b: &pcb::Board, stack: &pcb::LayerStack) -> Self {
         let fab = b.fab.clone().unwrap_or_default();
         let mut rows: Vec<(Option<usize>, StackLayer)> = stack.layers.iter().cloned().enumerate().map(|(i, l)| (Some(i), l)).collect();
-        for (kind, name, colour, thickness) in [(StackKind::SolderMask, "Solder", &fab.mask, pcb::DEFAULT_MASK), (StackKind::Overlay, "Overlay", &fab.silk, 0)] {
+        for (kind, name, colour, thickness) in [(StackKind::SolderMask, "Solder", &fab.mask, pcb::DEFAULT_MASK), (StackKind::Overlay, "Silkscreen", &fab.silk, 0)] {
             rows.iter_mut().filter(|r| r.1.kind == kind).for_each(|r| r.1.material.clone_from(colour));
             if rows.iter().any(|r| r.1.kind == kind) || colour.to_ascii_lowercase().contains("none") {
                 continue;
@@ -331,7 +331,7 @@ fn detail_job(stack: &[StackLayer], i: usize, mm: bool, assumed: &Assumed, font:
 /// [`layout`] for a stack whose labels are `line` high, measured in the app's font.
 pub fn fit(ui: &egui::Ui, stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, mm: bool, assumed: &Assumed) -> Option<Layout> {
     let font = FontId::proportional(line - 3.0);
-    let name_w = stack.iter().map(|l| ui.painter().layout_no_wrap(l.name.clone(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max).min(150.0);
+    let name_w = stack.iter().map(|l| ui.painter().layout_no_wrap(l.shown().to_string(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max).min(150.0);
     let widest = |stack: &[StackLayer]| (0..stack.len()).map(|i| ui.painter().layout_job(detail_job(stack, i, mm, assumed, &font, Color32::WHITE, Color32::WHITE)).size().x).fold(0.0, f32::max);
     let mut detail_w = widest(stack);
     let room = size.x - 2.0 * (PAD + LEADER) - name_w - DIM - DETAILED_BODY;
@@ -444,7 +444,7 @@ fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Co
         let Some(y) = b.label else { continue };
         let (mid, y) = (o.y + b.top + b.height / 2.0, o.y + y);
         let leader = Stroke::new(1.0, lit(i).unwrap_or(c.dim.gamma_multiply(0.6)));
-        let name = galley(p, &stack[i].name, font.clone(), lit(i).unwrap_or(c.ink), lay.names - PAD);
+        let name = galley(p, stack[i].shown(), font.clone(), lit(i).unwrap_or(c.ink), lay.names - PAD);
         p.galley(pos2(o.x + lay.names - name.size().x, y - name.size().y / 2.0), name, c.ink);
         p.line(vec![pos2(o.x + lay.names + 3.0, y), pos2(o.x + lay.body.0 - 9.0, y), pos2(o.x + lay.body.0 - 2.0, mid)], leader);
         let mut job = detail_job(stack, i, mm, &c.assumed, &font, lit(i).unwrap_or(c.dim), c.amber);

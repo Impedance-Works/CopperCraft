@@ -2,10 +2,14 @@
 //! and entries, buses and bus entries, text and No ERC markers, as Altium's Place menu has them.
 //! Each click runs the matching `sch.place.*` command.
 
-use super::tools::{Click, tidy, xy};
-use super::{DocKind, Shell};
+use super::panels::len_text;
+use super::prop_rows as rows;
+use super::tool_rows;
+use super::tools::{Click, len, tidy, xy};
+use super::Shell;
 use crate::view;
 use coppercraft_engine::commands::{NO_ERC_RULES, PASTE_ARRAY_LIMIT, paste_array_copies};
+use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch;
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
@@ -118,8 +122,27 @@ const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first")
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
+const PORT_IOS: [sch::PortIo; 4] = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional];
 const SIDES: [&str; 4] = ["right", "left", "top", "bottom"];
 const MIL: Coord = 25_400;
+const IO_CHOICES: [(usize, &str, &str); 4] = [
+    (0, "Unset", "Unspecified electrical type"),
+    (1, "Input", "The port receives a signal"),
+    (2, "Output", "The port sends a signal"),
+    (3, "Both", "The port sends and receives signals"),
+];
+const DIR_CHOICES: [(usize, &str, &str); 4] = [
+    (0, "Down R", "Down and right"),
+    (1, "Up R", "Up and right"),
+    (2, "Up L", "Up and left"),
+    (3, "Down L", "Down and left"),
+];
+const SIDE_CHOICES: [(usize, &str, &str); 4] = [
+    (0, "Right", "Exit on the right"),
+    (1, "Left", "Exit on the left"),
+    (2, "Top", "Exit on the top"),
+    (3, "Bottom", "Exit on the bottom"),
+];
 
 /// Edit > Select and Deselect by area: the engine command, the status bar name and how it is picked
 /// (a box, a line, or a click on one object).
@@ -281,7 +304,7 @@ impl Shell {
         self.st.tool.as_ref().map(Tool::name)
     }
 
-    /// Menu and Active Bar commands for these tools. Esc and other tools end them.
+    /// Menu and Tool Bar commands for these tools. Esc and other tools end them.
     pub(super) fn sch_tool_command(&mut self, command: &str) -> bool {
         let command = match command {
             "sch.place.text_frame" => "sch.place.drawing_tools.text_frame",
@@ -292,7 +315,7 @@ impl Shell {
         if self.sch_nav_command(command) {
             return true;
         }
-        let sheet = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic);
+        let sheet = self.sheet_index().is_some();
         let tool = match command {
             "sch.place.port" => Tool::Port,
             "sch.place.sheet_symbol" => Tool::SheetSymbol,
@@ -645,6 +668,11 @@ impl Shell {
         true
     }
 
+    /// The port the Port tool would place at `at`, as `sch.place.port` makes it.
+    fn sch_port(&self, at: Point) -> sch::Port {
+        sch::Port { at, name: self.st.port.clone(), io: PORT_IOS[self.st.port_io], width: sch::Port::fit_width(&self.st.port), height: 100 * MIL, ..Default::default() }
+    }
+
     /// Share the snapped placement between the preview and the click.
     fn sch_entry_placement(&self, sheet: usize, raw: Point) -> Option<(u64, &sch::SheetSymbol, sch::SheetEntry)> {
         let s = self.session.project.sheets.get(sheet)?;
@@ -663,7 +691,7 @@ impl Shell {
             ];
             let (_, side, along, length) = edges.into_iter().min_by_key(|edge| edge.0)?;
             let offset = entry_offset(along, length, super::viewcmds::sheet_step());
-            let io = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional][self.st.entry_io];
+            let io = PORT_IOS[self.st.entry_io];
             let entry = sch::SheetEntry { name: self.st.entry.clone(), side, offset, io, ..Default::default() };
             Some((i.id.0, sym, entry))
         })
@@ -762,12 +790,7 @@ impl Shell {
         };
         let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
         match tool {
-            Tool::Port => {
-                let (w, h) = (xf.len(sch::Port::fit_width(&self.st.port)), xf.len(100 * MIL));
-                let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
-                p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
-                p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
-            }
+            Tool::Port => view::port(p, xf, &self.sch_port(at), &sch::Style::default()),
             Tool::SheetSymbol => {
                 let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
@@ -912,233 +935,131 @@ impl Shell {
         let Some(tool) = self.st.tool.clone() else { return false };
         // Change with an object picked: Properties edits that object while the tool runs on.
         if self.change_picked() {
-            ui.strong(tool.name());
-            ui.weak("Click another object to change it; Esc ends");
-            ui.add_space(6.0);
+            tool_rows::panel(ui, tool.name(), "Click another object to change it, or press Esc to stop.", |_ui| {});
             return false;
         }
-        ui.strong(tool.name());
         let sheets: Vec<(usize, String)> = self.session.project.sheets.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect();
         let me = self.sheet_index();
         // Tab while placing puts the keyboard in the first text field (Tab again walks the rest).
-        let mut focus = std::mem::take(&mut self.opts.focus);
-        let mut first = |r: egui::Response| {
-            if std::mem::take(&mut focus) {
-                r.request_focus();
+        let focus = std::mem::take(&mut self.opts.focus);
+        let mm = self.units_mm;
+        let rotate = self.keys.shortcut("edit.rotate", Context::Schematic);
+        let fit = if matches!(&tool, Tool::PasteArray) && self.st.fit {
+            self.keys.clip.as_ref().map(|clip| array::fit(&array::boxes(clip)))
+        } else {
+            None
+        };
+        let draw_id = match &tool {
+            Tool::Draw { kind, .. } => DRAWS[*kind].0.rsplit('.').next().unwrap_or(""),
+            _ => "",
+        };
+        let next = match &tool {
+            Tool::Port => "Click the sheet to place the port, or press Esc to stop.".into(),
+            Tool::SheetEntry => "Click a sheet symbol edge to add an entry there, or press Esc to stop.".into(),
+            Tool::SheetSymbol => "Click the sheet to place the sheet symbol, or press Esc to stop.".into(),
+            Tool::BusEntry => "Click the sheet to place the bus entry, or press Esc to stop.".into(),
+            Tool::Text => "Click the sheet to place the text, or press Esc to stop.".into(),
+            Tool::Parameter => "Click the sheet to place the parameter, or press Esc to stop.".into(),
+            Tool::Bus { .. } => "Click each corner, right-click to finish, and name it with a net label like D[0..7].".into(),
+            Tool::SignalHarness { .. } => "Click corners from one harness connector's exit square to another's, then right-click to finish.".into(),
+            Tool::HarnessConnector => "Click the sheet to place the harness connector, or press Esc to stop.".into(),
+            Tool::HarnessEntry => "Click inside a harness connector at the height of the new entry, or press Esc to stop.".into(),
+            Tool::NoErc { specific: false } => "Click a pin end or blanket edge, or press Esc to stop.".into(),
+            Tool::NoErc { specific: true } => "Click a pin, sheet entry, or blanket edge, or press Esc to stop.".into(),
+            Tool::Area { kind, first } => match (AREAS[*kind].2, first.is_some()) {
+                ("click", _) => "Click objects to pick them, or press Esc to stop.".into(),
+                ("line", false) => "Click where the line starts.".into(),
+                ("line", true) => "Click where the line ends.".into(),
+                (_, false) => "Click the first corner of the box.".into(),
+                (_, true) => "Click the opposite corner.".into(),
+            },
+            Tool::Graphic { first, .. } => (if first.is_none() { "Click one corner of the picture." } else { "Click the opposite corner." }).into(),
+            Tool::BreakWire => break_wire::hint(),
+            Tool::SheetFrom { path, .. } => format!("Click where the top left corner of the sheet symbol for {path} goes."),
+            Tool::Draw { .. } => draw_next(draw_id).into(),
+            Tool::SmartPaste => "Set the names and copies, then click where the first name goes, or press Esc to stop.".into(),
+            Tool::PasteArray => {
+                if paste_array_copies(self.st.count as usize, self.st.cols as usize).is_some() {
+                    "Click where the first copy goes, or press Esc to stop.".into()
+                } else {
+                    format!("Use up to {PASTE_ARRAY_LIMIT} copies in total.")
+                }
             }
         };
         let st = &mut self.st;
-        // Drawn under the grid: a sentence in its first column would push the boxes off the panel.
-        let mut hint = String::new();
-        egui::Grid::new("sch_tool_props").num_columns(2).show(ui, |ui| {
-            let io = |ui: &mut Ui, id: &str, v: &mut usize| {
-                egui::ComboBox::from_id_salt(id).selected_text(IOS[*v]).show_ui(ui, |ui| {
-                    for (i, name) in IOS.iter().enumerate() {
-                        ui.selectable_value(v, i, *name);
+        tool_rows::panel(ui, tool.name(), &next, |ui| match tool {
+            Tool::Port => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Name", "The port name shown on the sheet", &mut st.port, "", false);
+                io_row(ui, &mut st.port_io);
+            }),
+            Tool::SheetEntry => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Name", "The entry name shown on the sheet symbol", &mut st.entry, "", false);
+                io_row(ui, &mut st.entry_io);
+            }),
+            Tool::SheetSymbol => rows::section(ui, |ui| {
+                rows::row(ui, "Sheet", "The sheet this symbol opens, or unlinked until a sheet is made", |ui| {
+                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("Unlinked symbol", |s| s.1.as_str());
+                    rows::dropdown(ui, ui.available_width(), now, |ui| {
+                        if ui.selectable_label(st.child.is_none(), "Unlinked symbol").clicked() {
+                            st.child = None;
+                        }
+                        for (i, name) in sheets.iter().filter(|s| Some(s.0) != me) {
+                            if ui.selectable_label(st.child == Some(*i), name).clicked() {
+                                st.child = Some(*i);
+                            }
+                        }
+                    });
+                });
+            }),
+            Tool::BusEntry => rows::section(ui, |ui| {
+                let tip = match &rotate {
+                    Some(key) => format!("Which way the bus entry points ({key})"),
+                    None => "Which way the bus entry points".to_string(),
+                };
+                rows::row(ui, "Direction", &tip, |ui| {
+                    if let Some(i) = rows::segmented(ui, ui.available_width(), st.dir, &DIR_CHOICES) {
+                        st.dir = i;
                     }
                 });
-            };
-            match tool {
-                Tool::Port => {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut st.port);
-                    ui.end_row();
-                    ui.label("I/O Type");
-                    io(ui, "sch_port_io", &mut st.port_io);
-                }
-                Tool::SheetEntry => {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut st.entry);
-                    ui.end_row();
-                    ui.label("I/O Type");
-                    io(ui, "sch_entry_io", &mut st.entry_io);
-                }
-                Tool::SheetSymbol => {
-                    ui.label("Sheet");
-                    let now = st.child.and_then(|c| sheets.iter().find(|s| s.0 == c)).map_or("Unlinked symbol", |s| s.1.as_str());
-                    egui::ComboBox::from_id_salt("sch_child").selected_text(now).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut st.child, None, "Unlinked symbol");
-                        for (i, name) in sheets.iter().filter(|s| Some(s.0) != me) {
-                            ui.selectable_value(&mut st.child, Some(*i), name);
-                        }
-                    });
-                }
-                Tool::BusEntry => {
-                    ui.label("Direction");
-                    ui.label(format!("{} (Space)", DIRS[st.dir].replace('_', " ")));
-                }
-                Tool::Text => {
-                    ui.label("Text");
-                    ui.text_edit_singleline(&mut st.text);
-                }
-                Tool::Parameter => {
-                    ui.label("Name=Value");
-                    ui.text_edit_singleline(&mut st.text).on_hover_text("The sheet gets this parameter and the text shows its value");
-                }
-                Tool::Bus { .. } => {
-                    hint = "Click corners, right click to finish. Name it with a net label like D[0..7]".into();
-                }
-                Tool::SignalHarness { .. } => {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut st.harness_name);
-                    ui.end_row();
-                    hint = "Click corners from one harness connector's exit square to another's, right click to finish".into();
-                }
-                Tool::HarnessConnector => {
-                    ui.label("Harness type");
-                    ui.text_edit_singleline(&mut st.harness_type);
-                    ui.end_row();
-                    ui.label("Signals");
-                    ui.text_edit_singleline(&mut st.harness_signals);
-                    ui.end_row();
-                    ui.label("Exit side");
-                    egui::ComboBox::from_id_salt("harness_side").selected_text(SIDES[st.harness_side]).show_ui(ui, |ui| {
-                        for (i, name) in SIDES.iter().enumerate() {
-                            ui.selectable_value(&mut st.harness_side, i, *name);
-                        }
-                    });
-                }
-                Tool::HarnessEntry => {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut st.harness_entry);
-                    ui.end_row();
-                    hint = "Click inside a harness connector, at the height of the new entry".into();
-                }
-                Tool::NoErc { specific: false } => {
-                    hint = "Click a pin end or blanket edge".into();
-                }
-                Tool::NoErc { specific: true } => {
-                    ui.label("Violation");
-                    egui::ComboBox::from_id_salt("specific_no_erc")
-                        .selected_text(NO_ERC_RULES[st.no_erc_rule].1)
-                        .show_ui(ui, |ui| {
-                            for (i, (_, label)) in NO_ERC_RULES.iter().enumerate() {
-                                ui.selectable_value(&mut st.no_erc_rule, i, *label);
+            }),
+            Tool::Text => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Text", "The text to place on the sheet", &mut st.text, "", false);
+            }),
+            Tool::Parameter => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Parameter", "The sheet gets this parameter and the text shows its value", &mut st.text, "Name=Value", false);
+            }),
+            Tool::SignalHarness { .. } => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Name", "The harness name; leave it empty for none", &mut st.harness_name, "", false);
+            }),
+            Tool::HarnessConnector => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Harness", "The harness type name", &mut st.harness_type, "", false);
+                tool_rows::text(ui, "Signals", "The signal names, separated by commas", &mut st.harness_signals, "", false);
+                rows::row(ui, "Exit side", "Which side of the connector the harness exits", |ui| {
+                    if let Some(i) = rows::segmented(ui, ui.available_width(), st.harness_side, &SIDE_CHOICES) {
+                        st.harness_side = i;
+                    }
+                });
+            }),
+            Tool::HarnessEntry => rows::section(ui, |ui| {
+                tool_rows::text(ui, "Name", "The entry name shown in the connector", &mut st.harness_entry, "", false);
+            }),
+            Tool::NoErc { specific: true } => rows::section(ui, |ui| {
+                rows::row(ui, "Violation", "The ERC violation this marker waives", |ui| {
+                    let now = NO_ERC_RULES[st.no_erc_rule].1;
+                    rows::dropdown(ui, ui.available_width(), now, |ui| {
+                        for (i, (_, label)) in NO_ERC_RULES.iter().enumerate() {
+                            if ui.selectable_label(i == st.no_erc_rule, *label).clicked() {
+                                st.no_erc_rule = i;
                             }
-                        });
-                    ui.end_row();
-                    hint = "Click a pin, sheet entry or blanket edge".into();
-                }
-                Tool::Area { kind, first } => {
-                    hint = String::from(match (AREAS[kind].2, first.is_some()) {
-                        ("click", _) => "Click objects to pick them; Esc ends",
-                        ("line", false) => "Click where the line starts",
-                        ("line", true) => "Click where the line ends",
-                        (_, false) => "Click the first corner of the box",
-                        (_, true) => "Click the opposite corner",
+                        }
                     });
-                }
-                Tool::Graphic { first, .. } => {
-                    hint = (if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" }).into();
-                }
-                Tool::BreakWire => {
-                    hint = break_wire::hint();
-                }
-                Tool::SheetFrom { path, .. } => {
-                    hint = format!("Click where the top left corner of the sheet symbol for {path} goes");
-                }
-                Tool::Draw { kind, .. } => {
-                    let id = DRAWS[kind].0;
-                    if id.ends_with("text_frame") || id.ends_with("note") {
-                        ui.label("Text");
-                        ui.text_edit_multiline(&mut st.frame_text);
-                        ui.end_row();
-                    }
-                    if id.ends_with("off_sheet_connector") {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut st.port);
-                        ui.end_row();
-                    }
-                    if id.ends_with("differential_pair") {
-                        ui.label("Pair");
-                        ui.text_edit_singleline(&mut st.pset_name);
-                        ui.end_row();
-                        ui.label("Side");
-                        ui.checkbox(&mut st.pair_neg, "Negative (off: positive)");
-                        ui.end_row();
-                    }
-                    if id.ends_with("blanket") {
-                        ui.label("Name");
-                        first(ui.text_edit_singleline(&mut st.pset_name));
-                        ui.end_row();
-                        ui.label("Net class");
-                        ui.text_edit_singleline(&mut st.pset_class);
-                        ui.end_row();
-                        ui.label("Diff pairs");
-                        ui.checkbox(&mut st.blanket_pairs, "Pair the _P/_N nets inside");
-                        ui.end_row();
-                        ui.label("Impedance");
-                        ui.add(egui::TextEdit::singleline(&mut st.blanket_imp).hint_text("90R diff, or 50R"));
-                        ui.end_row();
-                    }
-                    if id.ends_with("net_class") {
-                        ui.label("Net Class");
-                        first(ui.text_edit_singleline(&mut st.pset_class));
-                        ui.end_row();
-                    }
-                    if id.ends_with("parameter_set") {
-                        ui.label("Name");
-                        first(ui.text_edit_singleline(&mut st.pset_name));
-                        ui.end_row();
-                        ui.label("Net class");
-                        ui.text_edit_singleline(&mut st.pset_class);
-                        ui.end_row();
-                    }
-                    hint = String::from(match DRAWS[kind].2 {
-                        0 => "Click points, right click to finish (a Bezier takes 4, 7, 10... points)",
-                        1 if id.ends_with("off_sheet_connector") => "Click where the connector goes: same-named connectors on any sheet are one net",
-                        1 if id.ends_with("differential_pair") => "Place on a wire or the perimeter of a blanket",
-                        1 => "Click a wire: its net goes in this net class on the PCB",
-                        3 if id.ends_with("elliptical_arc") => "Click the centre, the corner of the radii box, then the end of the arc (counter-clockwise from the right)",
-                        3 => "Click the centre, the start, then the end (counter-clockwise)",
-                        _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
-                        _ if id.ends_with("blanket") => "Click two corners, or drag: every net with a wire or label inside gets the class, pairs and impedance",
-                        _ if id.ends_with("compile_mask") => "Click two corners, or drag: parts wholly inside are left out of the netlist and PCB",
-                        _ => "Click two corners, or drag",
-                    });
-                }
-                Tool::SmartPaste => st.smart.ui(ui),
-                Tool::PasteArray => {
-                    // Fitted steps show what the click will use; typing a step stops fitting.
-                    if st.fit && let Some(clip) = &self.keys.clip {
-                        (st.step, st.col_step) = array::fit(&array::boxes(clip));
-                    }
-                    let before = (st.step, st.col_step);
-                    ui.label("Rows");
-                    ui.add(egui::DragValue::new(&mut st.count).range(1..=PASTE_ARRAY_LIMIT as u32));
-                    ui.end_row();
-                    ui.label("Row step (mil)");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut st.step[0]).speed(10).prefix("x "));
-                        ui.add(egui::DragValue::new(&mut st.step[1]).speed(10).prefix("y "));
-                    });
-                    ui.end_row();
-                    ui.label("Columns");
-                    ui.add(egui::DragValue::new(&mut st.cols).range(1..=100));
-                    ui.end_row();
-                    ui.label("Column step (mil)");
-                    ui.add(egui::DragValue::new(&mut st.col_step).speed(10).prefix("x "));
-                    ui.end_row();
-                    ui.label("Fit the copy");
-                    ui.checkbox(&mut st.fit, "");
-                    ui.end_row();
-                    if (st.step, st.col_step) != before {
-                        st.fit = false;
-                    }
-                    array::increment_ui(ui, "paste_array_direction", &mut st.increment, &mut st.direction);
-                    if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
-                        hint = "Click where the first copy goes".into();
-                    } else {
-                        ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Use up to {PASTE_ARRAY_LIMIT} copies in total"));
-                    }
-                }
-            }
-            ui.end_row();
+                });
+            }),
+            Tool::Draw { .. } => draw_props(ui, draw_id, st, focus),
+            Tool::SmartPaste => rows::section(ui, |ui| st.smart.ui(ui)),
+            Tool::PasteArray => paste_array_props(ui, st, fit, mm),
+            Tool::Bus { .. } | Tool::NoErc { specific: false } | Tool::Area { .. } | Tool::Graphic { .. } | Tool::BreakWire | Tool::SheetFrom { .. } => {}
         });
-        if !hint.is_empty() {
-            super::prop_rows::note(ui, &hint);
-        }
-        ui.add_space(8.0);
         true
     }
 
@@ -1165,6 +1086,114 @@ impl Shell {
         }
         self.tool_click(raw, click, tol);
     }
+}
+
+fn io_row(ui: &mut Ui, value: &mut usize) {
+    rows::row(ui, "I/O Type", "How the port connects to other sheets", |ui| {
+        if let Some(i) = rows::segmented(ui, ui.available_width(), *value, &IO_CHOICES) {
+            *value = i;
+        }
+    });
+}
+
+fn draw_next(id: &str) -> &'static str {
+    match id {
+        "off_sheet_connector" => "Click where the connector goes: same-named connectors on any sheet are one net.",
+        "differential_pair" => "Place it on a wire or the perimeter of a blanket.",
+        "net_class" | "parameter_set" => "Click a wire: its net goes in this net class on the PCB.",
+        "elliptical_arc" => "Click the center, the corner of the radii box, then the end of the arc (counter-clockwise from the right).",
+        "arc" => "Click the center, the start, then the end (counter-clockwise).",
+        "full_circle" | "ellipse" => "Click the center, then the edge.",
+        "blanket" => "Click two corners, or drag: every net with a wire or label inside gets the class, pairs and impedance.",
+        "compile_mask" => "Click two corners, or drag: parts wholly inside are left out of the netlist and PCB.",
+        "line" | "polygon" => "Click points, then right-click to finish.",
+        "bezier" => "Click 4, 7, 10... points, then right-click to finish.",
+        _ => "Click two corners, or drag.",
+    }
+}
+
+fn draw_props(ui: &mut Ui, id: &str, st: &mut State, focus: bool) {
+    let settings = matches!(id, "text_frame" | "note" | "off_sheet_connector" | "differential_pair" | "blanket" | "net_class" | "parameter_set");
+    if !settings {
+        return;
+    }
+    rows::section(ui, |ui| match id {
+        "text_frame" | "note" => rows::row(ui, "Text", "The text in the frame", |ui| {
+            rows::lines(ui, &mut st.frame_text, "");
+        }),
+        "off_sheet_connector" => {
+            tool_rows::text(ui, "Name", "The connector name; same-named connectors join", &mut st.port, "", false);
+        }
+        "differential_pair" => {
+            tool_rows::text(ui, "Pair", "The differential pair name", &mut st.pset_name, "", false);
+            if let Some(on) = rows::toggle(ui, "Negative", "The negative side of the pair; off places the positive side", st.pair_neg) {
+                st.pair_neg = on;
+            }
+        }
+        "blanket" => {
+            tool_rows::text(ui, "Name", "The blanket name", &mut st.pset_name, "", focus);
+            tool_rows::text(ui, "Net Class", "The net class the nets inside take", &mut st.pset_class, "", false);
+            if let Some(on) = rows::toggle(ui, "Diff pairs", "Pair the _P/_N nets inside", st.blanket_pairs) {
+                st.blanket_pairs = on;
+            }
+            tool_rows::text(ui, "Impedance", "The impedance target, such as 90R diff or 50R", &mut st.blanket_imp, "90R diff, or 50R", false);
+        }
+        "net_class" => {
+            tool_rows::text(ui, "Net Class", "The net class the wire's net goes in", &mut st.pset_class, "", focus);
+        }
+        "parameter_set" => {
+            tool_rows::text(ui, "Name", "The parameter set name", &mut st.pset_name, "", focus);
+            tool_rows::text(ui, "Net Class", "The net class the net goes in", &mut st.pset_class, "", false);
+        }
+        _ => {}
+    });
+}
+
+fn len_to_mil(text: &str) -> Option<i64> {
+    let nm = len(text)?;
+    let half = MIL / 2;
+    Some(if nm >= 0 { (nm + half) / MIL } else { -((-nm + half) / MIL) })
+}
+
+fn paste_array_props(ui: &mut Ui, st: &mut State, fit: Option<([i64; 2], i64)>, mm: bool) {
+    // Fitted steps show what the click will use; typing a step stops fitting.
+    if st.fit && let Some(fit) = fit {
+        (st.step, st.col_step) = fit;
+    }
+    let before = (st.step, st.col_step);
+    rows::section(ui, |ui| {
+        rows::row(ui, "Rows", "How many copies go down each column", |ui| {
+            rows::number(ui, egui::DragValue::new(&mut st.count).range(1..=PASTE_ARRAY_LIMIT as u32));
+        });
+        let mut x = len_text(st.step[0].saturating_mul(MIL), mm);
+        if tool_rows::length(ui, "Row step X", "The x offset from one row copy to the next", &mut x, "", mm)
+            && let Some(mil) = len_to_mil(&x)
+        {
+            st.step[0] = mil;
+        }
+        let mut y = len_text(st.step[1].saturating_mul(MIL), mm);
+        if tool_rows::length(ui, "Row step Y", "The y offset from one row copy to the next", &mut y, "", mm)
+            && let Some(mil) = len_to_mil(&y)
+        {
+            st.step[1] = mil;
+        }
+        rows::row(ui, "Columns", "How many copies go across", |ui| {
+            rows::number(ui, egui::DragValue::new(&mut st.cols).range(1..=100));
+        });
+        let mut col = len_text(st.col_step.saturating_mul(MIL), mm);
+        if tool_rows::length(ui, "Col step X", "The x offset from one column copy to the next", &mut col, "", mm)
+            && let Some(mil) = len_to_mil(&col)
+        {
+            st.col_step = mil;
+        }
+        if let Some(on) = rows::toggle(ui, "Fit copy", "Work out the steps from what is copied so copies do not overlap", st.fit) {
+            st.fit = on;
+        }
+        if (st.step, st.col_step) != before {
+            st.fit = false;
+        }
+        array::increment_ui(ui, &mut st.increment, &mut st.direction);
+    });
 }
 
 /// The command params for a drawing tool from its clicked points, or None when there are too few.
@@ -1218,7 +1247,7 @@ mod tests {
     #[test]
     fn active_bar_text_frame_and_note_start_their_drawing_tools() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         for (command, name) in [("sch.place.text_frame", "Text Frame"), ("sch.place.note", "Note")] {
             shell.dispatch(command);
             assert_eq!(shell.sch_tool_name(), Some(name));
@@ -1238,7 +1267,7 @@ mod tests {
         let file = dir.join("Power.ccsch");
         other.run("project.save", json!({"path": file})).unwrap();
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.st.tool = Some(Tool::SheetFrom { device: false, path: file.display().to_string() });
         assert_eq!(shell.sch_tool_name(), Some("Add Sheet From File"));
         assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
@@ -1259,7 +1288,7 @@ mod tests {
     fn sheet_symbol_stays_unlinked_until_the_child_is_created_explicitly() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.session.run("sch.place.sheet_symbol", json!({
             "sheet": 0, "at": ["4000mil", "2000mil"], "name": "Sheet2", "file": "Sheet2.SchDoc",
         })).unwrap();
@@ -1287,7 +1316,7 @@ mod tests {
         shell.session.undo();
         assert_eq!(shell.session.project.sheets.len(), 1);
         assert_eq!(shell.session.project.sheets[0].items.len(), 2);
-        shell.add_document(DocKind::Schematic);
+        shell.add_document(crate::shell::DocKind::Schematic);
         assert_eq!(shell.session.project.sheets.len(), 2);
         assert_eq!(shell.session.project.sheets[1].name, "Sheet4");
         for item in &shell.session.project.sheets[0].items {
@@ -1302,7 +1331,7 @@ mod tests {
         use coppercraft_model::geom::pt;
 
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         let symbol = shell.session.run("sch.place.sheet_symbol", json!({
             "sheet": 0, "at": ["1000mil", "2000mil"], "name": "Child", "file": "Child.SchDoc",
         })).unwrap()["id"].as_u64().unwrap();
@@ -1343,7 +1372,7 @@ mod tests {
     fn specific_no_erc_uses_its_selected_rule() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.dispatch("sch.place.directives.specific_no_erc");
         assert_eq!(shell.sch_tool_name(), Some("Specific No ERC"));
         shell.st.no_erc_rule = NO_ERC_RULES.iter().position(|(id, _)| *id == "wire_through_pin").unwrap();
@@ -1369,11 +1398,30 @@ mod tests {
     }
 
     #[test]
+    fn port_preview_matches_the_placed_port_for_every_io_type() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
+        shell.st.port = "SIG".into();
+        for (i, io) in PORT_IOS.iter().enumerate() {
+            shell.st.port_io = i;
+            let at = coppercraft_model::geom::pt((1000 + 500 * i as Coord) * MIL, 2000 * MIL);
+            let expected = shell.sch_port(at);
+            shell.session.run("sch.place.port", json!({"sheet": 0, "at": [at.x, at.y], "name": shell.st.port, "io": io, "width": sch::Port::fit_width(&shell.st.port)})).unwrap();
+            let sheet = &shell.session.project.sheets[0];
+            let Some(sch::Kind::Port(placed)) = sheet.items.last().map(|item| &item.kind) else { panic!("no port placed for {io:?}") };
+            assert_eq!(expected.shape(), placed.shape(), "{io:?}");
+            let gap = coppercraft_model::sch_look::TEXT_GAP;
+            assert_eq!(expected.text_place(gap), placed.text_place(gap), "{io:?}");
+        }
+    }
+
+    #[test]
     fn tab_while_placing_a_blanket_types_its_name() {
         use super::*;
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.dispatch("sch.place.directives.blanket");
         shell.key_command("edit.properties");
         assert!(shell.opts.paused, "Tab pauses the blanket tool");
@@ -1397,7 +1445,7 @@ mod tests {
     fn change_keeps_running_and_properties_shows_the_pick() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.session.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "SDA"})).unwrap();
         shell.session.selection.clear();
         shell.dispatch("edit.change");
@@ -1416,7 +1464,7 @@ mod tests {
     fn tab_on_a_via_does_not_arm_focus_for_the_next_tool() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.board().is_some()).unwrap();
         shell.dispatch("pcb.place.via");
         assert!(matches!(shell.tool, super::super::tools::Tool::Via));
         shell.key_command("edit.properties");
@@ -1432,7 +1480,7 @@ mod tests {
         use super::*;
         for command in ["sch.place.port", "sch.place.net_label"] {
             let mut shell = Shell::new(&egui::Context::default(), None);
-            let sheet = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+            let sheet = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
             shell.active = sheet;
             let si = shell.sheet_index().unwrap();
             shell.dispatch("sch.place.directives.blanket");

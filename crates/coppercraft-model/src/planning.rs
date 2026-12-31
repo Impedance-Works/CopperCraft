@@ -25,7 +25,7 @@ pub fn shape(b: &Board) -> Vec<Point> {
 }
 
 /// Where segment a-b crosses each side of `ring`: (t along a-b, side index, the point).
-fn crossings(ring: &[Point], a: Point, b: Point) -> Vec<(f64, usize, Point)> {
+pub fn crossings(ring: &[Point], a: Point, b: Point) -> Vec<(f64, usize, Point)> {
     let (ax, ay, dx, dy) = (a.x as f64, a.y as f64, (b.x - a.x) as f64, (b.y - a.y) as f64);
     let mut out: Vec<(f64, usize, Point)> = vec![];
     for i in 0..ring.len() {

@@ -152,7 +152,7 @@ mod tests {
     fn the_3d_view_of_a_footprint_leaves_the_project_and_the_2d_view_alone() {
         let ctx = egui::Context::default();
         let mut s = footprint_tab();
-        let board = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index < super::super::PART_DOC).expect("the project's board");
+        let board = s.docs.iter().position(|d| d.board().is_some()).expect("the project's board");
         let tab = s.active;
         s.docs[tab].fit = None;
         (s.docs[tab].centre, s.docs[tab].zoom) = (egui::pos2(12.0, 34.0), 5.0);

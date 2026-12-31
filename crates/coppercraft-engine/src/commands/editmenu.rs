@@ -1,7 +1,7 @@
 //! Edit menu items: Change, Copy as Text, Select > Selected Net Labels, Deselect > All on Current
 //! Document / All Open Documents, and Bring To Front Of / Send To Back Of.
 
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_connect::spelling::same;
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
@@ -76,7 +76,8 @@ cmd!(EDIT_COPY_AS_TEXT, "edit.copy_as_text", "Copy as Text", "Copy the words of 
 
 cmd!(SEL_NET_LABELS, "edit.select.selected_net_labels", "Selected Net Labels", "Select every net label, on every sheet, named like a selected net label or on the net of a selected wire, port or pin owner. Adds them to the selection; returns how many are selected.", edits: false, effect: Selects,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("edit.select.selected_net_labels", v)?;
         let nl = coppercraft_connect::netlist(&s.project);
         let names: BTreeSet<String> = s.selection.iter().filter_map(|sel| match *sel {
             Sel::Sheet { sheet, id } => {
@@ -141,8 +142,11 @@ cmd!(DESEL_OPEN, "edit.deselect.all_open_documents", "All Open Documents", "Dese
 /// Move `items` (or the selection) to just above (`front`) or below the object picked by `at` or `of`.
 fn restack_of(s: &mut Session, v: Value, id: &str, front: bool) -> Result<Value> {
     let mut pick = v.clone();
-    if let Some(of) = v.get("of") {
-        pick["item"] = of.clone();
+    if let Some(o) = pick.as_object_mut() {
+        o.remove("items");
+        if let Some(of) = o.remove("of") {
+            o.insert("item".into(), of);
+        }
     }
     let of = super::select::object_at(s, id, &pick)?;
     let Sel::Sheet { sheet, id: of_id } = of else { return Err(Error::Refused(format!("{id}: pick a schematic object; board objects have no drawing order"))) };

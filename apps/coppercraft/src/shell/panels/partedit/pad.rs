@@ -22,7 +22,7 @@ fn fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static str)> 
         ("Width (mm)", "w", mm_num(pad.size.x), ""),
         ("Height (mm)", "h", mm_num(pad.size.y), ""),
         ("Hole (mm)", "hole", hole, "0 makes it a surface pad"),
-        ("Angle", "angle", format!("{}", pad.angle), ""),
+        ("Angle (deg)", "angle", format!("{}", pad.angle), ""),
     ]
 }
 
@@ -35,7 +35,7 @@ fn stack_fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static 
     if let PadShape::RoundRect(c) = pad.shape {
         v.push(("Corner (%)", "corner", c.to_string(), "0 is square and 100 has fully round ends"));
     }
-    v.push(("Mask exp. (mm)", "mask", expansion(pad.expansion.mask), EXPANSION));
+    v.push(("Mask opening (mm)", "mask", expansion(pad.expansion.mask), EXPANSION));
     v.push(("Paste exp. (mm)", "paste", expansion(pad.expansion.paste), EXPANSION));
     if let Some(h) = &pad.hole {
         v.push(("Slot (mm)", "slot", h.slot.map_or("0".to_string(), mm_num), "The length of a slotted hole; 0 is a round hole"));

@@ -3,6 +3,7 @@ use coppercraft_geom::{pt, segment_distance};
 use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
+mod inner;
 mod nested;
 mod scoped;
 
@@ -666,6 +667,47 @@ fn a_via_through_a_plane_of_another_net_passes_clearance() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// A plane ring goes by the plane's own clearance and connection: PlaneClearance (20 mil) from the
+/// hole's edge, not Clearance (10 mil) to the ring, and PlaneConnect's style for a hole of the
+/// plane's net, including one it leaves clear. A relief that covers the ring keeps it.
+#[test]
+fn plane_rings_follow_the_planes_clearance_and_connection_rules() {
+    let rule = |kind: RuleKind, key: &str, value: &str| {
+        let mut r = Rule::new(kind, "R", 1);
+        r.set(key, value);
+        r
+    };
+    let off = |rules: Vec<Rule>, net: u32| {
+        let mut b = plane_board();
+        b.rules = rules;
+        let pour_id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == pour_id).unwrap().kind {
+            p.remove_islands = false;
+        }
+        let via = next_id(&b);
+        add_via(&mut b, 5.0, net);
+        repour_all(&mut b).unwrap();
+        let item = b.items.iter().find(|i| i.id == via).unwrap();
+        let Kind::Via(v) = &item.kind else { unreachable!() };
+        rings_on_planes(&b).off.get(&(item.id, v.at)).cloned().unwrap_or_default()
+    };
+    // The via's 0.6 mm pad stands 0.3 mm from its centre around a 0.3 mm hole, and the plane's
+    // 20 mil (0.508 mm) antipad from the hole puts its fill 0.358 mm away: more than the 10 mil
+    // (0.254 mm) Clearance and less than the 20 mil PlaneClearance.
+    let both = || vec![rule(RuleKind::Clearance, "GAP", "10mil"), rule(RuleKind::PlaneClearance, "CLEARANCE", "20mil")];
+    assert_eq!(off(both(), 1), [Layer::Plane(0)], "another net's ring is inside the plane's antipad");
+    let mut no_connect = both();
+    no_connect.push(rule(RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "NoConnect"));
+    assert_eq!(off(no_connect, 0), [Layer::Plane(0)], "a same-net hole the plane does not join");
+    let relief = |expansion: &str| {
+        let mut r = rule(RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "Relief");
+        r.set("RELIEFEXPANSION", expansion);
+        r
+    };
+    assert_eq!(off(vec![relief("20mil")], 0), [], "a relief that covers the ring keeps it");
+    assert_eq!(off(vec![relief("5mil")], 0), [Layer::Plane(0)], "a ring past the relief's copper comes off");
+}
+
 /// Whoever waits hears each pour by name, and saying "stop" leaves the board as it was.
 #[test]
 fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
@@ -674,15 +716,39 @@ fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
     let mut b = plain();
     let ids = [0.0, 6.0].map(|x| add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(x), 0), pt(mm(x + 4.0), mm(10.0))));
     let (before, s) = (b.clone(), Settings::default());
-    let stopped = watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s));
+    // On one thread, as two pours that begin together are both told as the first.
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let stopped = one.install(|| watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s)));
     assert!(matches!(stopped, Err(Error::Stopped)));
     assert!(b == before, "a stopped repour changed the board");
     let heard = Arc::new(Mutex::new(vec![]));
     let to = heard.clone();
     watch(Arc::new(move |step, done, total| { to.lock().unwrap().push((step.to_string(), done, total)); true }), || repour_many(&mut b, &ids, &s)).unwrap();
     let heard = heard.lock().unwrap();
-    assert_eq!(heard.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(), [(0, 2), (1, 2)]);
+    let told: Vec<(usize, usize)> = heard.iter().map(|h| (h.1, h.2)).collect();
+    assert_eq!(told.first(), Some(&(0, 2)), "{told:?}");
+    assert!(told.windows(2).all(|w| w[0].0 < w[1].0), "{told:?}");
+    assert!(told.iter().all(|&(done, total)| done < total && total == 2), "{told:?}");
     assert!(heard.iter().all(|h| h.0.starts_with("Pouring ")), "{heard:?}");
+}
+
+/// Many pours starting together still report counts that strictly rise.
+#[test]
+fn a_repour_of_many_pours_tells_counts_that_rise() {
+    use coppercraft_model::progress::watch;
+    use std::sync::{Arc, Mutex};
+    let mut b = plain();
+    let ids: Vec<Id> = (0..12).map(|i| {
+        let x = mm(5.0) * i;
+        add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(x, 0), pt(x + mm(1.0), mm(10.0)))
+    }).collect();
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    watch(Arc::new(move |_, done, total| { to.lock().unwrap().push((done, total)); true }), || repour_many(&mut b, &ids, &Settings::default())).unwrap();
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.first(), Some(&(0, 12)), "{heard:?}");
+    assert!(heard.windows(2).all(|w| w[0].0 < w[1].0), "{heard:?}");
+    assert!(heard.iter().all(|&(done, total)| done < total && total == 12), "{heard:?}");
 }
 
 /// A 10 mm board with an internal plane between two signal layers, as an Altium import has it.
@@ -1043,4 +1109,283 @@ fn dense_artwork_is_poured_round_quickly() {
     }
     assert!(inside(&fill, pt(-1_500_000, 0)));
     assert!(!inside(&fill, pt(7_625_000, 7_625_000)));
+}
+
+#[test]
+fn opposite_spokes_are_one_piece() {
+    let c = Cu { ..flat::flatten(&led(), 5000).into_iter().find(|c| c.role == Role::Pad).unwrap() };
+    let bars = spoke_bars(&c, 0.0, 4, mm(0.3) as f64, mm(0.3) as f64, |_| c.at);
+    assert_eq!(bars.len(), 4);
+    let near = geo::bounds(bars.iter().flatten());
+    // The quick engine does not join what only touches.
+    let two = [bars[0].clone(), bars[2].clone()];
+    assert_eq!(cross::shapes(cross::sure(&two, &[near.grow(1000).contour()], cross::Keep::Both, true, &near.grow(1000))).len(), 1);
+}
+
+#[test]
+fn only_pours_apart_are_filled_side_by_side() {
+    let mut b = plain();
+    let layer = Copper::of(&b).0[0];
+    let at = |x: f64| (pt(mm(x), mm(0.0)), pt(mm(x + 5.0), mm(5.0)));
+    for x in [0.0, 50.0, 4.0, 100.0] {
+        let (lo, hi) = at(x);
+        add_pour(&mut b, layer, None, lo, hi);
+    }
+    let pours: Vec<usize> = (0..b.items.len()).filter(|i| matches!(b.items[*i].kind, Kind::Pour(_))).collect();
+    let (book, s) = (Book::of(&b), Settings::from_board(&b));
+    let [p, q, r, t] = pours[..] else { panic!() };
+    assert_eq!(waves(&book, &pours, &s, false), [vec![p, q, t], vec![r]]);
+    assert_eq!(waves(&book, &pours, &s, true), [[p], [q], [r], [t]]);
+}
+
+#[test]
+fn the_quick_way_to_hash_a_number_gives_what_its_bytes_do() {
+    use std::hash::Hasher;
+    for n in [0, 1, 255, 256, 65_536, 0x0100_0001, 1 << 56, u64::MAX, -5i64 as u64, 0xff00_ff00_ff00_ff00] {
+        let (mut quick, mut slow) = (Fnv(0xcbf2_9ce4_8422_2325), Fnv(0xcbf2_9ce4_8422_2325));
+        quick.write_u64(n);
+        slow.write(&n.to_le_bytes());
+        assert_eq!(quick.finish(), slow.finish(), "{n:#x}");
+    }
+}
+
+/// Pours of the board, filled one at a time, each with a flattening of its own.
+fn one_by_one(b: &mut Board) {
+    let s = Settings::from_board(b);
+    for id in pour_ids(b) {
+        repour(b, id, &s).unwrap();
+    }
+}
+
+#[test]
+fn where_a_pour_was_makes_no_difference_to_the_others() {
+    let mut b = plain();
+    let layer = Copper::of(&b).0[0];
+    let ids = [(0.0, 10.0, NetId(0)), (5.0, 20.0, NetId(1))].map(|(x, to, net)| add_pour(&mut b, layer, Some(net), pt(mm(x), 0), pt(mm(to), mm(10.0))));
+    for i in &mut b.items {
+        if let Kind::Pour(p) = &mut i.kind { p.remove_islands = false }
+    }
+    repour_all(&mut b).unwrap();
+    // The first goes far away and keeps its fill till the next repour, as with refilling turned off.
+    if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == ids[0]).unwrap().kind {
+        p.outline.iter_mut().for_each(|p| p.x += mm(50.0));
+    }
+    repour_all(&mut b).unwrap();
+    let Kind::Pour(p) = &b.items.iter().find(|i| i.id == ids[1]).unwrap().kind else { panic!() };
+    assert!((area(&p.fill) / 1e12 - 150.0).abs() < 0.1, "{} mm2", area(&p.fill) / 1e12);
+}
+
+#[test]
+fn all_at_once_is_one_by_one_after_pours_moved() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut r = |to: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % to) as f64
+    };
+    let (mut wrong, mut moved) = (0, 0);
+    for _ in 0..300 {
+        let mut b = plain();
+        let layer = Copper::of(&b).0[0];
+        for _ in 0..2 + r(5) as usize {
+            let (x, y, net) = (r(40), r(20), r(2) as u32);
+            let id = add_pour(&mut b, layer, Some(NetId(net)), pt(mm(x), mm(y)), pt(mm(x + 3.0 + r(15)), mm(y + 3.0 + r(10))));
+            let order = r(3) as u32;
+            if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+                (p.remove_islands, p.order) = (false, order);
+            }
+        }
+        repour_all(&mut b).unwrap();
+        for i in &mut b.items {
+            let (by, go) = (pt(mm(r(40) - 20.0), mm(r(20) - 10.0)), r(3) == 0.0);
+            if let (Kind::Pour(p), true) = (&mut i.kind, go) {
+                p.outline.iter_mut().for_each(|p| *p = pt(p.x + by.x, p.y + by.y));
+                moved += 1;
+            }
+        }
+        let mut good = b.clone();
+        one_by_one(&mut good);
+        repour_all(&mut b).unwrap();
+        wrong += usize::from(b.items != good.items);
+    }
+    assert!(moved > 100);
+    assert_eq!(wrong, 0, "of 300 boards");
+}
+
+/// Holes and splits of another net, many at the edges of the plane and on each other.
+#[test]
+fn planes_keep_their_gaps() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut r = |to: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % to) as f64
+    };
+    // How far the nearest copper of `fill` is from the piece of line from `a` to `c`.
+    let nearest = |fill: &[Polygon], a: Point, c: Point| fill.iter().flat_map(|f| std::iter::once(&f.outline).chain(&f.holes)).flat_map(|o| (0..o.len()).map(move |i| (o[i], o[(i + 1) % o.len()]))).map(|(p, q)| segment_distance(a, c, p, q)).fold(f64::MAX, f64::min);
+    let mut split_gap = None;
+    for board in 0..60 {
+        let mut b = plain();
+        b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        // The first board has a split alone, to see how far the plane keeps from one.
+        let splits: Vec<(Point, Point)> = (0..if board == 0 { 1 } else { r(4) as usize }).map(|_| {
+            let (x, y) = if board == 0 { (4.0, 4.0) } else { (r(9), r(9)) };
+            (pt(mm(x), mm(y)), pt(mm((x + 1.0 + r(3)).min(10.0)), mm((y + 1.0 + r(3)).min(10.0))))
+        }).collect();
+        for (lo, hi) in &splits {
+            add_pour(&mut b, Layer::Plane(0), Some(NetId(1)), *lo, *hi);
+        }
+        let holes: Vec<Point> = (0..if board == 0 { 0 } else { 5 + r(60) as usize }).map(|_| pt(mm(r(101) / 10.0), mm(r(101) / 10.0))).collect();
+        for at in &holes {
+            let v = Via { at: *at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() };
+            let id = next_id(&b);
+            b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Via(v) }.into());
+        }
+        let fill = pour(&b, id, &Settings { min_width: 0, ..Settings::default() }).unwrap();
+        for at in holes {
+            // Half the hole and the 10 mil that a plane keeps from it.
+            assert!(!inside(&fill, at) && nearest(&fill, at, at) >= mm(0.15 + 0.254) as f64 - 1.0, "board {board}: {} nm", nearest(&fill, at, at));
+        }
+        for (lo, hi) in splits {
+            let gap = [(lo, pt(hi.x, lo.y)), (pt(hi.x, lo.y), hi), (hi, pt(lo.x, hi.y)), (pt(lo.x, hi.y), lo)].map(|(a, c)| nearest(&fill, a, c)).into_iter().fold(f64::MAX, f64::min);
+            let least = *split_gap.get_or_insert(gap);
+            assert!(least > 100_000.0 && gap >= least - 2.0, "board {board}: {gap} nm from a split, not {least}");
+            assert!(!inside(&fill, pt((lo.x + hi.x) / 2, (lo.y + hi.y) / 2)));
+        }
+    }
+}
+
+/// Cutouts with an edge or two exactly on the plane's. The first cuts a piece off round a via.
+#[test]
+fn a_plane_is_cut_where_a_cutout_lies_on_its_edge() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
+    let c = [(500, 1000), (900, 1000), (900, 1600), (500, 1600), (500, 1500), (800, 1500), (800, 1100), (500, 1100)];
+    let mut plane = plain();
+    plane.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    // Each side of the plane, wound either way, and from each corner of the cutout.
+    for side in 0..4 {
+        for turn in 0..2 * c.len() {
+            let mut b = plane.clone();
+            let at = |x: i64, y: i64| (0..side).fold((x, y), |(x, y), _| (3000 - y, x));
+            let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), mil(500, 500), mil(2500, 2500));
+            for i in &mut b.items {
+                if let Kind::Pour(p) = &mut i.kind {
+                    (p.settings.min_width, p.remove_islands) = (Some(0), false);
+                }
+            }
+            for (x, y) in [(600, 1300), (2000, 2000)].map(|(x, y)| at(x, y)) {
+                let v = Via { at: mil(x, y), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2), mask: Default::default() };
+                let id = next_id(&b);
+                b.items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(v) }.into());
+            }
+            let mut ring: Vec<Point> = c.iter().map(|(x, y)| at(*x, *y)).map(|(x, y)| mil(x, y)).collect();
+            ring.rotate_left(turn % c.len());
+            if turn >= c.len() {
+                ring.reverse();
+            }
+            let cut = Kind::Region { layer: Layer::Plane(0), polygon: Polygon::new(ring), kind: RegionKind::Cutout };
+            b.items.push(Item { id: next_id(&b), origin: None, net: None, kind: cut }.into());
+            repour_all(&mut b).unwrap();
+            let fill = stored(&b, id);
+            assert_eq!(fill.len(), 2, "side {side}, turn {turn}");
+            let on = |x, y| { let (x, y) = at(x, y); fill.iter().position(|f| f.contains(mil(x, y))) };
+            assert!(on(700, 1300).is_some() && on(1500, 1500).is_some() && on(700, 1300) != on(1500, 1500));
+        }
+    }
+}
+
+#[test]
+fn covering_the_same_is_not_having_the_same_size() {
+    let p = |v: &[(i64, i64)]| Polygon::new(v.iter().map(|&(x, y)| pt(x * 1_000_000, y * 1_000_000)).collect());
+    let ell = p(&[(0, 0), (7, 0), (7, 3), (3, 3), (3, 7), (0, 7)]);
+    let other = p(&[(0, 0), (7, 0), (7, 7), (4, 7), (4, 3), (0, 3)]);
+    assert!(!cover_the_same(std::slice::from_ref(&ell), &[other], 60));
+    // In two pieces, from another corner, and a little off.
+    assert!(cover_the_same(std::slice::from_ref(&ell), &[p(&[(0, 0), (7, 0), (7, 3), (0, 3)]), p(&[(3, 3), (3, 7), (0, 7), (0, 3)])], 60));
+    let mut near = ell.clone();
+    near.outline.rotate_left(2);
+    near.outline.iter_mut().for_each(|q| q.x += 20);
+    assert!(cover_the_same(std::slice::from_ref(&ell), &[near.clone()], 60));
+    near.outline.iter_mut().for_each(|q| q.x += 1_000);
+    assert!(!cover_the_same(&[ell], &[near], 60));
+}
+
+/// [`stale_since`] as two passes of their own: the stale pours, then the stamp of each on both boards.
+fn slow_stale_since(board: &Board, was: &Board) -> Vec<Id> {
+    let mut old = stale(board);
+    let of = |b: &Board| {
+        let s = Settings::from_board(b);
+        let pours: Vec<usize> = (0..b.items.len()).filter(|i| old.contains(&b.items[*i].id)).collect();
+        let (book, cu) = (Book::of(b), flat::flatten(b, s.tolerance.max(100)));
+        stamps(&book, &pours, &s, &Layered::of(&cu, &book.copper)).into_iter().map(|(i, h)| (b.items[i].id, h)).collect::<BTreeMap<_, _>>()
+    };
+    let (now, before) = (of(board), of(was));
+    old.retain(|id| now.get(id) != before.get(id));
+    old
+}
+
+#[test]
+fn stale_since_takes_the_stamps_of_one_pass_and_names_the_same_pours() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut named, mut left_out) = (0, 0);
+    for round in 0..40 {
+        let mut b = led();
+        let layers = Copper::of(&b).0;
+        let nets = b.nets.len() as u64;
+        let spot = |next: &mut dyn FnMut(u64) -> u64| pt(mm(next(25) as f64), mm(next(15) as f64));
+        for _ in 0..2 + next(5) {
+            let a = spot(&mut next);
+            let c = pt(a.x + mm(2.0 + next(10) as f64), a.y + mm(2.0 + next(8) as f64));
+            let net = Some(NetId(next(nets) as u32));
+            add_pour(&mut b, layers[next(layers.len() as u64) as usize], net, a, c);
+        }
+        repour_all(&mut b).unwrap();
+        // Out of date before the change, for its own reasons: named only if the change reaches it too.
+        let change = |b: &mut Board, next: &mut dyn FnMut(u64) -> u64| {
+            let (a, net) = (spot(next), Some(NetId(next(nets) as u32)));
+            let layer = layers[next(layers.len() as u64) as usize];
+            match next(4) {
+                0 => track(b, layer, net, a, spot(next), mm(0.25)),
+                1 => {
+                    let id = next_id(b);
+                    let kind = Kind::Via(coppercraft_model::pcb::Via { at: a, diameter: mm(0.6), hole: mm(0.3), from: layers[0], to: *layers.last().unwrap(), mask: Default::default() });
+                    b.items.push(Item { id, origin: None, net, kind }.into());
+                }
+                k => {
+                    let tracks: Vec<usize> = (0..b.items.len()).filter(|i| matches!(b.items[*i].kind, Kind::Track { .. })).collect();
+                    let Some(&i) = tracks.get(next(tracks.len().max(1) as u64) as usize) else { return };
+                    if k == 2 {
+                        b.items.remove(i);
+                    } else {
+                        let mut moved = (*b.items[i]).clone();
+                        moved.net = net;
+                        b.items[i] = moved.into();
+                    }
+                }
+            }
+        };
+        change(&mut b, &mut next);
+        let was = b.clone();
+        for _ in 0..1 + next(3) {
+            change(&mut b, &mut next);
+        }
+        let got = stale_since(&b, &was);
+        assert_eq!(got, slow_stale_since(&b, &was), "round {round}");
+        named += got.len();
+        left_out += stale(&b).len() - got.len();
+    }
+    assert!(named > 10 && left_out > 3, "both kinds turn up: {named} named, {left_out} left out");
 }

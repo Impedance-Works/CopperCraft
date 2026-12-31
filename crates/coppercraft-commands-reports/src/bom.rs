@@ -1,6 +1,6 @@
 //! Bill of Materials export to an Excel workbook or, by its extension, another file; the table itself is `reports.bill_of_materials`.
 
-use coppercraft_engine_core::{Command, Error, params};
+use coppercraft_engine_core::{Command, Error, params_part};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -13,7 +13,7 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
-        let a: A = params("reports.export_xlsx", v.clone())?;
+        let a: A = params_part("reports.export_xlsx", &v)?;
         let ext = a.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let format = match ext.as_str() {
             "xlsx" => coppercraft_outjob::BomFormat::Xlsx,

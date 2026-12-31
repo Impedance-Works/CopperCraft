@@ -1,5 +1,5 @@
 use crate::*;
-use coppercraft_geom::{Point, distance_to_segment, pt, ring_area, ring_contains};
+use coppercraft_geom::{Point, Polygon, distance_to_segment, pt, ring_area, ring_contains};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::*;
 
@@ -182,4 +182,97 @@ fn scopes_know_pad_and_polygon_classes_and_through_vias() {
     let pour = item(4, Kind::Pour(Pour { name: "Edge_1".into(), layer: FOUR[0], outline: vec![], net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 }));
     b.polygon_classes = vec![PolygonClass { name: "ToEdge".into(), polygons: vec!["edge_1".into()] }];
     assert!(says(&b, &pour, None, "InPolygonClass('ToEdge') and InPolygonClass('All Polygons') and not InPolygonClass('Other')"));
+}
+
+/// Each piece `each_piece` gives on the layers `want` picks, as its object, layer, role, width (of
+/// a line, or a pad's in x) and whether it is bare.
+fn pieces(b: &Board, want: impl Fn(usize) -> bool) -> Vec<(Option<usize>, usize, usize, Role, i64, bool)> {
+    let mut out = vec![];
+    each_piece(b, &Copper::of(b), want, |p| {
+        let width = match &p.cover {
+            Cover::Shape(Shape::Line(_, _, w) | Shape::Arc(_, w)) => *w,
+            Cover::Pad(_, size) => size.x,
+            Cover::Shape(Shape::Area(_)) | Cover::Text(..) => 0,
+        };
+        out.extend(p.on.iter().map(|l| (p.component, p.index, *l, p.role, width, p.bare)));
+    });
+    out
+}
+
+/// A board with `inner` between its outer layers, holding `items`.
+fn board(inner: Layer, items: Vec<Item>) -> Board {
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+    let layers = [FOUR[0], FOUR[1], inner, FOUR[3]].map(|l| sl(l, if matches!(l, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }));
+    Board { stack: LayerStack { layers: layers.into() }, items: items.into_iter().map(Into::into).collect(), ..Default::default() }
+}
+
+fn via(from: Layer, to: Layer) -> Kind {
+    Kind::Via(Via { at: pt(5, 6), diameter: 600_000, hole: 300_000, from, to, mask: Default::default() })
+}
+
+#[test]
+fn the_list_has_a_via_on_its_own_layers() {
+    let mut b = board(Layer::Plane(0), vec![item(1, via(FOUR[0], FOUR[1])), item(2, via(FOUR[1], FOUR[3])), item(3, via(FOUR[0], Layer::Copper(9)))]);
+    b.stripped = vec![Stripped { id: Id(2), pad: None, layers: vec![FOUR[1]] }];
+    b.components.push(bottom_part(vec![item(4, via(FOUR[0], FOUR[1]))]).into());
+    let (ring, hole) = (600_000, 300_000);
+    let drilled = Role::Hole(true);
+    assert_eq!(pieces(&b, |_| true), [
+        (None, 0, 0, Role::Via, ring, false), (None, 0, 1, Role::Via, ring, false), (None, 0, 0, drilled, hole, false), (None, 0, 1, drilled, hole, false),
+        // Its ring removed on layer 1, and none on the plane.
+        (None, 1, 1, Role::Via, hole, true), (None, 1, 2, Role::Via, ring, true), (None, 1, 3, Role::Via, ring, false),
+        (None, 1, 1, drilled, hole, false), (None, 1, 2, drilled, hole, false), (None, 1, 3, drilled, hole, false),
+        // A layer the stack does not have: only a hole, right through.
+        (None, 2, 0, drilled, hole, false), (None, 2, 1, drilled, hole, false), (None, 2, 2, drilled, hole, false), (None, 2, 3, drilled, hole, false),
+        // In a bottom-side part, from the bottom.
+        (Some(0), 0, 2, Role::Via, ring, true), (Some(0), 0, 3, Role::Via, ring, false), (Some(0), 0, 2, drilled, hole, false), (Some(0), 0, 3, drilled, hole, false),
+    ]);
+}
+
+#[test]
+fn the_list_has_a_pads_stack_flipped_and_without_its_removed_pads() {
+    let hole = |diameter, plated| Some(Hole { diameter, slot: None, plated });
+    let mut p = pad("1", Layer::MultiLayer, pt(900_000, 900_000), hole(300_000, true));
+    p.bottom = Some((PadShape::Round, pt(700_000, 700_000)));
+    p.mid = Some((PadShape::Round, pt(500_000, 500_000)));
+    p.net = Some(NetId(1));
+    let taken = pad("2", FOUR[0], pt(400_000, 400_000), hole(800_000, false));
+    let mut b = board(FOUR[2], vec![]);
+    b.components.push(bottom_part(vec![item(1, Kind::Pad(p)), item(2, Kind::Pad(taken))]).into());
+    b.stripped = vec![Stripped { id: Id(500), pad: Some("1".into()), layers: vec![FOUR[1]] }];
+    let pads: Vec<_> = pieces(&b, |_| true).into_iter().filter(|p| p.3 == Role::Pad).map(|p| (p.1, p.2, p.4, p.5)).collect();
+    assert_eq!(pads, [(0, 3, 900_000, false), (0, 2, 500_000, false), (0, 0, 700_000, false), (1, 3, 400_000, true)]);
+    let holes = |i: usize| pieces(&b, |_| true).into_iter().filter(|p| p.1 == i && matches!(p.3, Role::Hole(_))).map(|p| (p.2, p.3)).collect::<Vec<_>>();
+    assert_eq!(holes(0), [0, 1, 2, 3].map(|l| (l, Role::Hole(true))));
+    assert_eq!(holes(1), [0, 1, 2, 3].map(|l| (l, Role::Hole(false))));
+    each_piece(&b, &Copper::of(&b), |_| true, |p| assert_eq!(p.net, (p.index == 0).then_some(NetId(1)), "a pad's own net"));
+}
+
+#[test]
+fn the_list_has_drawn_objects_by_role_and_gives_only_the_layers_asked_for() {
+    let square = Polygon::new(vec![pt(0, 0), pt(9, 0), pt(9, 9), pt(0, 9)]);
+    let region = |layer, kind| Kind::Region { layer, polygon: square.clone(), kind };
+    let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(5, 0), width: 100 };
+    let text = |layer| Kind::Text(Text { layer, at: pt(0, 0), text: "A".into(), height: 1_000_000, stroke: 100_000, angle: 0.0, mirror: false, font: Default::default(), text_box: None });
+    let kinds = vec![
+        track(FOUR[1]), track(Layer::KeepOut), track(Layer::TopOverlay), region(FOUR[0], RegionKind::Cutout), region(FOUR[0], RegionKind::KeepOut),
+        region(FOUR[0], RegionKind::BoardCutout), region(Layer::KeepOut, RegionKind::Copper), text(FOUR[3]), text(Layer::KeepOut), region(Layer::MultiLayer, RegionKind::Copper),
+    ];
+    let mut b = board(FOUR[2], kinds.into_iter().enumerate().map(|(i, k)| item(i as u64 + 1, k)).collect());
+    let all = pieces(&b, |_| true);
+    let of = |i: usize| all.iter().filter(|p| p.1 == i).map(|p| (p.2, p.3)).collect::<Vec<_>>();
+    let every = |role: Role| [0, 1, 2, 3].map(|l| (l, role));
+    assert_eq!(of(0), [(1, Role::Copper)]);
+    assert_eq!(of(1), every(Role::KeepOut));
+    assert_eq!((of(3), of(4)), (vec![(0, Role::Cutout)], vec![(0, Role::KeepOut)]));
+    assert_eq!(of(6), every(Role::KeepOut));
+    assert_eq!(of(7), [(3, Role::Copper)]);
+    assert_eq!(of(9), every(Role::Copper));
+    assert!([2, 5, 8].iter().all(|i| of(*i).is_empty()), "not on copper");
+    b.components.push(bottom_part(vec![item(20, track(FOUR[0])), item(21, via(FOUR[0], FOUR[3])), item(22, Kind::Pad(pad("1", Layer::MultiLayer, pt(9, 9), None)))]).into());
+    let all = pieces(&b, |_| true);
+    for l in 0..4 {
+        assert_eq!(pieces(&b, |x| x == l), all.iter().copied().filter(|p| p.2 == l).collect::<Vec<_>>(), "layer {l}");
+    }
+    assert!(pieces(&b, |_| false).is_empty());
 }

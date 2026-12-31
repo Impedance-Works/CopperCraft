@@ -3,12 +3,32 @@
 
 use crate::shell::Shell;
 use crate::shell::prop_rows::{self as rows, Shown};
-use coppercraft_engine::commands::NetInfo;
+use coppercraft_engine::commands::{NetInfo, NetValue};
 use egui::Ui;
 use serde_json::json;
 
 /// The row being added: (is the net class, name, value).
 type Adding = Option<(bool, String, String)>;
+
+/// A net parameter's label in Properties: short names for the two that are long.
+pub(super) fn value_label(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("ClassName") {
+        "Net Class"
+    } else if ["DifferentialPair", "DifferentialPairs", "Differential Pair", "Differential Pairs"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        "Pair"
+    } else {
+        name
+    }
+}
+
+/// The note under value `n`, or none while the next value has the same source.
+pub(super) fn source_note(values: &[NetValue], n: usize) -> Option<String> {
+    let v = values.get(n)?;
+    if values.get(n + 1).is_some_and(|w| w.source == v.source && w.fixed.is_some() == v.fixed.is_some()) {
+        return None;
+    }
+    Some(if v.fixed.is_some() { format!("{}, shared", v.source) } else { v.source.clone() })
+}
 
 impl Shell {
     pub(in crate::shell) fn pn_sch_net(&mut self, ui: &mut Ui, sheet: usize, id: u64, info: &NetInfo) {
@@ -23,8 +43,7 @@ impl Shell {
                 rows::row(ui, "Net Class", "", |ui| ui.weak("None"));
             }
             for (n, v) in info.values.iter().enumerate() {
-                let label = if v.name.eq_ignore_ascii_case("ClassName") { "Net Class" } else { v.name.as_str() };
-                rows::row(ui, label, "", |ui| match &v.fixed {
+                rows::row(ui, value_label(&v.name), "", |ui| match &v.fixed {
                     None => {
                         if let Some(t) = rows::field(ui, format!("net:{sheet}:{id}:{n}:{}", v.name), ui.available_width(), Shown { value: &v.value, hint: "", unit: "" }) {
                             set = Some((v.name.clone(), t));
@@ -34,7 +53,9 @@ impl Shell {
                         ui.add_enabled(false, egui::Label::new(&v.value)).on_disabled_hover_text(why);
                     }
                 });
-                rows::note(ui, &if v.fixed.is_some() { format!("{}, shared", v.source) } else { v.source.clone() });
+                if let Some(note) = source_note(&info.values, n) {
+                    rows::note(ui, &note);
+                }
             }
             if let Some((class, name, value)) = &mut adding {
                 let mut enter = false;
@@ -78,5 +99,30 @@ impl Shell {
         if let Some((name, value)) = set {
             self.engine("sch.tools.set_net_parameter", json!({"sheet": sheet, "item": id, "name": name, "value": value}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(name: &str, source: &str, fixed: bool) -> NetValue {
+        NetValue { name: name.into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared with other nets".into()) }
+    }
+
+    #[test]
+    fn a_source_line_shows_once_under_its_last_value() {
+        let values = [value("A", "Directive on Main", false), value("B", "Directive on Main", false), value("C", "Blanket on Main", true)];
+        let notes: Vec<_> = (0..values.len()).filter_map(|n| source_note(&values, n)).collect();
+        assert_eq!(notes, ["Directive on Main", "Blanket on Main, shared"]);
+    }
+
+    #[test]
+    fn long_parameter_names_fit_their_label() {
+        assert_eq!(value_label("ClassName"), "Net Class");
+        for name in ["DifferentialPair", "DifferentialPairs", "Differential Pair"] {
+            assert_eq!(value_label(name), "Pair");
+        }
+        assert_eq!(value_label("Voltage"), "Voltage");
     }
 }

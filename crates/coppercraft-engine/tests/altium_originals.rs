@@ -3,7 +3,7 @@
 
 use coppercraft_engine::{Session, autosave, session};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 struct Bench(PathBuf);
 
@@ -78,12 +78,12 @@ impl Bench {
     /// The state of the project in `cc`, with the folder its originals are in unless they are missing.
     #[track_caller]
     fn is(&self, cc: &str, state: &str, altium: &str) {
-        let v = self.changes(cc);
+        let (v, altium) = (self.changes(cc), altium.replace('/', MAIN_SEPARATOR_STR));
         assert_eq!(v["state"], state, "{cc}: {v}");
         if state == "missing" {
-            assert!(v["why"].as_str().unwrap().contains(altium), "{cc}: {v}");
+            assert!(v["why"].as_str().unwrap().contains(&altium), "{cc}: {v}");
         } else {
-            assert_eq!(v["path"], json!(self.at(altium).join("L.PrjPcb")), "{cc}");
+            assert_eq!(v["path"], json!(self.at(&altium).join("L.PrjPcb")), "{cc}");
         }
     }
 
@@ -173,7 +173,7 @@ fn a_copied_project_does_not_take_the_originals_of_the_first() {
     let e = s.run("export.altium", json!({"dir": b.at("1/altium"), "new_files": true})).unwrap_err().to_string();
     assert!(e.contains("nothing was written"), "{e}");
     let r = run(&mut s, "export.altium", json!({"dir": b.at("out")}));
-    assert!(r["warnings"][0].as_str().unwrap().contains("1/altium".replace('/', std::path::MAIN_SEPARATOR_STR).as_str()), "{r}");
+    assert!(r["warnings"][0].as_str().unwrap().contains("1/altium".replace('/', MAIN_SEPARATOR_STR).as_str()), "{r}");
     // A Save As of it knows no more, now or later.
     run(&mut s, "project.save_as", json!({"path": b.at("d/L.ccprj")}));
     b.is("d", "missing", "1/altium");
@@ -198,7 +198,9 @@ fn save_as_keeps_only_a_place_that_is_there() {
     b.rename("1/altium", "gone");
     let mut s = b.open("1/cc");
     run(&mut s, "project.save_as", json!({"path": b.at("3/cc/L.ccprj")}));
-    assert_eq!(b.named("store", "3/cc").len(), 0);
+    // As JSON writes the path on this system.
+    let kept = |cc: &str| b.named("store", &cc.replace('/', &MAIN_SEPARATOR_STR.escape_default().to_string())).len();
+    assert_eq!((kept("2/cc"), kept("3/cc")), (1, 0));
     b.rename("gone", "1/altium");
     b.is("1/cc", "same", "1/altium");
     b.is("3/cc", "missing", "1/altium");

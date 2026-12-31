@@ -1,7 +1,7 @@
 //! The ERC options as commands: the level of each kind of violation and the connection matrix.
 
 use super::ErcViolation;
-use crate::{Command, Error, params};
+use crate::{no_params, Command, Error, params};
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOT_NAMES, UNCONNECTED, kind, slot, slot_named};
 use coppercraft_model::sch::PinType;
 use serde::Deserialize;
@@ -57,7 +57,8 @@ fn set_cell(o: &mut ErcOptions, c: &Cell) -> Result<Level, Error> {
 
 cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the connection matrix and the level of each kind of violation. `matrix` has a row and a column for each of `types` (pin types, port types, sheet entry types, Unconnected), each cell what two of them on one net are reported as: `W` warning, `E` error, `F` fatal, `N` no report. `kinds` lists every kind with Altium's name for it (`label`), the same in plain words, its `group`, its default level (`From matrix` where the matrix decides) and the level in force. `levels` has only the levels set in this project.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("sch.erc.options", v)?;
         let o = ErcOptions::from_params(&s.project.params);
         // Power Output is ours and sits after Altium's 17: show it with the other pins.
         let shown: Vec<usize> = (0..8).chain([slot(PinType::PowerOutput)]).chain(8..=UNCONNECTED).collect();
@@ -95,7 +96,6 @@ cmd!(SCH_ERC_SET_OPTIONS, "sch.erc.set_options", "Set ERC Options", "Change seve
     example: json!({"levels": {"single_pin_net": "Warning", "off_grid": "No Report"}, "matrix": [{"a": "Input Pin", "b": "Unconnected", "level": "Error"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] levels: BTreeMap<String, String>, #[serde(default)] matrix: Vec<Cell> }
         let a: A = params("sch.erc.set_options", v)?;
         if a.levels.is_empty() && a.matrix.is_empty() {

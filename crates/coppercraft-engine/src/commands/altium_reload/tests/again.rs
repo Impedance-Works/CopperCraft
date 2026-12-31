@@ -209,3 +209,88 @@ fn change_orders_stay_when_altium_is_loaded() {
         s.run("edit.undo", json!({})).unwrap();
     }
 }
+
+/// The import puts a pour mostly inside a larger one before it. A board saved before it did has the
+/// numbers of the file: no change anybody made, and it keeps them, as does an order chosen here.
+#[test]
+fn a_pour_order_from_before_is_no_change() {
+    let b = Bench::new("again-pour-order");
+    let mut s = b.open();
+    for [x0, y0, x1, y1] in [["1mm", "5mm", "40mm", "39mm"], ["20mm", "2mm", "30mm", "15mm"], ["45mm", "5mm", "59mm", "39mm"]] {
+        s.run("pcb.pour.add", json!({"board": 0, "layer": "bottom", "points": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]})).unwrap();
+    }
+    s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    b.to_altium(&mut s, true);
+    let file = b.prj.with_file_name("Board.PcbDoc");
+    let mut doc = PcbDoc::read(&file).unwrap();
+    (0..3).for_each(|k| doc.polygons_mut()[k].set("POURINDEX", &k.to_string()));
+    doc.to_compound().write(&file).unwrap();
+    let set = |s: &mut Session, to: Option<[u32; 3]>| {
+        let mut pours: Vec<_> = s.project.boards[0].items.iter_mut().filter_map(|i| if let Kind::Pour(p) = &mut i.kind { Some(p) } else { None }).collect();
+        if let Some(to) = to {
+            pours.iter_mut().zip(to).for_each(|(p, n)| (p.order, p.poured) = (n, 0));
+        }
+        let now = [0, 1, 2].map(|k| pours[k].order);
+        coppercraft_pour::adopt(&mut s.project.boards[0]);
+        now
+    };
+    let (mut fresh, mut old, mut chosen) = (b.open(), b.open(), b.open());
+    assert_eq!(set(&mut fresh, None), [1, 0, 2]);
+    set(&mut old, Some([0, 1, 2]));
+    set(&mut chosen, Some([2, 1, 0]));
+    b.in_altium(|s| {
+        place(s, "R2", "25mm", "20mm");
+        let id = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Pour(_))).nth(1).unwrap().id.0;
+        s.run("pcb.pour.set", json!({"board": 0, "id": id, "name": "rim"})).unwrap();
+    });
+    let numbers: Vec<_> = PcbDoc::read(&file).unwrap().polygons().iter().map(|r| r.get_i64("POURINDEX")).collect();
+    assert_eq!(numbers, [Some(0), Some(1), Some(2)], "the file keeps its own");
+    for (s, here, want) in [(&mut fresh, 0, [1, 0, 2]), (&mut old, 0, [0, 1, 2])] {
+        let r = changes(s);
+        assert_eq!((&r["can_keep"], r["here"].as_array().map(Vec::len), r["theirs"].as_array().map(Vec::len)), (&json!(true), Some(here), Some(2)), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((set(s, None), at(s, "R2")), (want, (25, 20)));
+        let named = s.project.boards[0].items.iter().any(|i| matches!(&i.kind, Kind::Pour(p) if p.name == "rim"));
+        assert!(named);
+    }
+    let r = changes(&mut chosen);
+    assert!(r["here"].as_array().is_some_and(|v| !v.is_empty()), "{r:#}");
+}
+
+/// A board imported before length tuning patterns were read gets them, and that is no change made
+/// here.
+#[test]
+fn an_older_import_gets_its_tuning_patterns() {
+    use coppercraft_altium::pcb::PropRecord;
+    let b = Bench::new("tuning");
+    let mut s = b.open();
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "35mm"], ["8mm", "35mm"], ["8mm", "36mm"], ["9mm", "36mm"], ["9mm", "35mm"], ["12mm", "35mm"]], "width": "0.25mm"})).unwrap();
+    b.to_altium(&mut s, false);
+    let file = b.prj.with_file_name("Board.PcbDoc");
+    let mut doc = PcbDoc::read(&file).unwrap();
+    let mil = |v: i32| format!("{}mil", f64::from(v) / 10_000.0);
+    let mut own: Vec<(String, String)> = [("UNIONINDEX", "5"), ("UNIONTYPE", "4"), ("GAP", "30mil"), ("STYLE", "1"), ("AMPLITUDE", "40mil"), ("MODE", "0"), ("NETNAME", "X")].map(|(k, v)| (k.into(), v.into())).to_vec();
+    let mut ends = vec![];
+    for (n, t) in doc.tracks_mut().iter_mut().filter(|t| t.component().is_none() && t.layer_id() == 1).enumerate() {
+        assert!(t.set_union_index(5));
+        ends.extend([(t.x1(), t.y1()), (t.x2(), t.y2())]);
+        own.extend([("X1", t.x1()), ("Y1", t.y1()), ("X2", t.x2()), ("Y2", t.y2()), ("WIDTH", t.width())].map(|(k, v)| (format!("ACCLIST{n}{k}"), mil(v))));
+    }
+    assert_eq!(ends.len(), 10);
+    let (a, z) = (ends.iter().min().unwrap(), ends.iter().max().unwrap());
+    own.extend([("X1", a.0), ("Y1", a.1), ("X2", z.0), ("Y2", z.1), ("WIDTH", 98_425)].map(|(k, v)| (format!("LINE0{k}"), mil(v))));
+    doc.smart_unions_mut().push(PropRecord::from_pairs(&own.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>()));
+    doc.to_compound().write(&file).unwrap();
+    let mut s = b.open();
+    let own = s.project.boards[0].tunings.clone();
+    assert_eq!((own.len(), own[0].lanes[0].members.len()), (1, 5));
+    s.project.boards[0].tunings.clear();
+    s.project.boards[0].imported = coppercraft_altium_import::TUNING_REV - 1;
+    b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+    let r = changes(&mut s);
+    assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+    s.run("project.reload_altium", json!({"keep": true})).unwrap();
+    let now = &s.project.boards[0].tunings;
+    assert_eq!((at(&s, "R2"), now.len(), &now[0].settings, &now[0].lanes[0].base), ((25, 10), 1, &own[0].settings, &own[0].lanes[0].base));
+    assert!(now[0].lanes[0].members.iter().all(|m| s.project.boards[0].items.iter().any(|i| i.id == *m)));
+}

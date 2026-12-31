@@ -104,6 +104,14 @@ fn part<'a>(got: &'a Imported, name: &str) -> &'a Component {
     got.project.sheets.iter().flat_map(|s| s.items.iter()).find_map(|i| if let Kind::Component(c) = &i.kind { Some(c).filter(|c| c.designator == name) } else { None }).unwrap_or_else(|| panic!("no {name}"))
 }
 
+/// A placed symbol with its designator and unit for each use of its sheet.
+fn part_units(p: &mut Page, lib: &str, at: (f64, f64), uses: &[(&str, &str, u32)]) {
+    let (x, y) = ((at.0 * 254.0).round() / 100.0, (at.1 * 254.0).round() / 100.0);
+    let paths: String = uses.iter().map(|(path, name, unit)| format!("(path \"{path}\" (reference \"{name}\") (unit {unit}))")).collect();
+    let fields: String = [("Reference", uses[0].1), ("Value", lib)].iter().map(|(n, v)| format!("(property \"{n}\" \"{v}\" (at {x} {y} 0) {})", page::FONT)).collect();
+    p.add(&format!("(symbol (lib_id \"T:{lib}\") (at {x} {y} 0) (unit {}) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid \"{}\") {fields} (instances (project \"p\" {paths})))", uses[0].2, page::uuid()));
+}
+
 #[test]
 fn a_schematic_of_everything_is_read() {
     let dir = temp_dir("everything");
@@ -302,6 +310,48 @@ fn a_shown_name_of_a_sheet_field_is_a_text() {
     let got = import_project(&dir.join("p.kicad_sch")).unwrap();
     let texts: Vec<_> = got.project.sheets[0].items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.text.as_str()) } else { None }).collect();
     assert_eq!(texts, ["Note: Keep"]);
+}
+
+#[test]
+fn a_sheet_used_with_other_units_gets_a_sheet_of_its_own() {
+    let dir = temp_dir("units-split");
+    let (mut top, mut sub) = (Page::new(), Page::new());
+    let root = format!("/{}", top.id);
+    let a = format!("{root}/{}", top.sheet("One", "sub.kicad_sch", (30.0, 10.0), "", &[]));
+    let b = format!("{root}/{}", top.sheet("Two", "sub.kicad_sch", (30.0, 20.0), "", &[]));
+    part_units(&mut sub, "U", (10.0, 10.0), &[(&a, "U1", 1), (&b, "U2", 2)]);
+    sub.wire((10.0, 10.0), (6.0, 10.0)).label("label", "ONE", (6.0, 10.0), 180);
+    sub.wire((14.0, 10.0), (18.0, 10.0)).label("label", "TWO", (18.0, 10.0), 0);
+    let lib = vec![symbol("U", "", &[(1, pin("passive", 0.0, "~", "1", "")), (2, pin("passive", 4.0, "~", "2", ""))])];
+    top.save(&dir.join("p.kicad_sch"), &lib);
+    sub.save(&dir.join("sub.kicad_sch"), &lib);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    assert_eq!(got.project.sheets.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(), ["p.kicad_sch", "sub.kicad_sch", "sub (2).kicad_sch"]);
+    let active = |c: &Component| c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| p.number.to_string()).collect::<Vec<_>>();
+    let (u1, u2) = (part(&got, "U1"), part(&got, "U2"));
+    assert_eq!((u1.part, active(u1)), (1, vec!["1".to_string()]));
+    assert_eq!((u2.part, active(u2)), (2, vec!["2".to_string()]));
+    let ours = our_nets(&got.project);
+    let net_of = |d: &str, pin: &str| ours.iter().find(|(_, pins)| pins.contains(&(d.into(), pin.into()))).map(|(n, _)| n.as_str()).unwrap_or_else(|| panic!("no {d}.{pin}"));
+    assert!(net_of("U1", "1").contains("ONE") && net_of("U2", "2").contains("TWO") && net_of("U1", "1") != net_of("U2", "2"), "{} {}", net_of("U1", "1"), net_of("U2", "2"));
+    assert!(!got.warnings.iter().any(|w| w.contains("another unit")), "{:?}", got.warnings);
+}
+
+#[test]
+fn a_sheet_used_with_the_same_units_still_shares_one_sheet() {
+    let dir = temp_dir("units-shared");
+    let (mut top, mut sub) = (Page::new(), Page::new());
+    let root = format!("/{}", top.id);
+    let a = format!("{root}/{}", top.sheet("One", "sub.kicad_sch", (30.0, 10.0), "", &[]));
+    let b = format!("{root}/{}", top.sheet("Two", "sub.kicad_sch", (30.0, 20.0), "", &[]));
+    part_units(&mut sub, "U", (10.0, 10.0), &[(&a, "U1", 1), (&b, "U2", 1)]);
+    sub.wire((10.0, 10.0), (6.0, 10.0)).label("label", "ONE", (6.0, 10.0), 180);
+    let lib = vec![symbol("U", "", &[(1, pin("passive", 0.0, "~", "1", "")), (2, pin("passive", 4.0, "~", "2", ""))])];
+    top.save(&dir.join("p.kicad_sch"), &lib);
+    sub.save(&dir.join("sub.kicad_sch"), &lib);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    assert_eq!(got.project.sheets.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(), ["p.kicad_sch", "sub.kicad_sch"]);
+    assert!(!got.warnings.iter().any(|w| w.contains("another unit")), "{:?}", got.warnings);
 }
 
 #[test]

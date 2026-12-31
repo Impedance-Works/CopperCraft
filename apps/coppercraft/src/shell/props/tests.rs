@@ -40,7 +40,7 @@ fn drawn(s: &mut Shell, width: f32) -> Vec<(String, egui::Rect)> {
 /// The app's real frames, with the text each one drew.
 pub(in crate::shell) fn frame_texts(r: &mut Rig, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
     let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 1000.0)));
-    let time = r.ctx.input(|i| i.time) + 0.05;
+    let time = r.tick();
     let mut raw = egui::RawInput { screen_rect, events, time: Some(time), focused: true, ..Default::default() };
     let s = &mut r.s;
     s.pcb_tab_events(&r.ctx, &mut raw.events);
@@ -103,6 +103,39 @@ fn board() -> Shell {
     s
 }
 
+/// A board with two small nets, each a track between two pads.
+fn net_board() -> (Shell, pcb::NetId, pcb::NetId) {
+    let mut s = board();
+    let top = pcb::Layer::Copper(0);
+    let b = &mut s.session.project.boards[0];
+    let first = b.nets.len() as u32;
+    b.nets.extend([pcb::Net { name: "N1".into() }, pcb::Net { name: "N2".into() }]);
+    let nets = [pcb::NetId(first), pcb::NetId(first + 1)];
+    for (n, net) in nets.into_iter().enumerate() {
+        let x = 1 + n as i64 * 3;
+        let (a, e) = (pt(x * MM, MM), pt((x + 1) * MM, MM));
+        let pad = |name: &str, at: coppercraft_model::geom::Point| pcb::Kind::Pad(pcb::Pad {
+            name: name.into(),
+            at,
+            angle: 0.0,
+            layer: top,
+            shape: pcb::PadShape::Round,
+            size: pt(MM, MM),
+            bottom: None,
+            mid: None,
+            expansion: Default::default(),
+            hole: None,
+            net: Some(net),
+        });
+        let base = 2100 + n as u64 * 10;
+        for (id, kind) in [(base, pcb::Kind::Track { layer: top, a, b: e, width: 200_000 }), (base + 1, pad("1", a)), (base + 2, pad("2", e))] {
+            b.items.push(pcb::Item { id: Id(id), origin: None, net: Some(net), kind }.into());
+        }
+    }
+    s.session.edits += 1;
+    (s, nets[0], nets[1])
+}
+
 fn pick(s: &mut Shell, ids: &[u64]) {
     s.session.selection = ids.iter().map(|id| Sel::Board { board: 0, id: *id }).collect();
 }
@@ -155,7 +188,7 @@ fn a_via_can_be_covered_or_opened_in_properties() {
     let mut s = board();
     pick(&mut s, &[VIA]);
     let shown = words(&mut s);
-    for text in ["Solder mask", "Openings", "Covered both sides", "Opening past pad"] {
+    for text in ["Solder mask", "Openings", "Covered both sides", "Past pad"] {
         assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
     s.set_prop("mask", json!("open_top"));
@@ -269,6 +302,18 @@ fn the_net_of_a_wire_is_worked_out_once() {
 }
 
 #[test]
+fn region_titles_name_what_they_are() {
+    let mut s = board();
+    let points = json!([[40 * MM, 40 * MM], [45 * MM, 40 * MM], [45 * MM, 45 * MM]]);
+    for (kind, title) in [("keepout", "Keepout"), ("pour_cutout", "Polygon Pour Cutout"), ("board_cutout", "Board Cutout")] {
+        let id = s.session.run("pcb.place.region", json!({"board": 0, "kind": kind, "points": points})).unwrap()["id"].as_u64().unwrap();
+        pick(&mut s, &[id]);
+        let shown = words(&mut s);
+        assert!(has(&shown, title), "{kind} is titled {title}: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn what_is_not_built_is_under_coming_soon() {
     let mut s = board();
     for ids in [&[][..], &[TRACK[0]], &[VIA], &[POUR], &[TEXT]] {
@@ -298,6 +343,25 @@ fn it_fits_a_narrow_panel() {
                 assert!(at.right() <= width + 0.5, "{ids:?} at {width}: \"{text}\" ends at {}", at.right());
             }
         }
+    }
+}
+
+#[test]
+fn no_tab_open_shows_no_fields_and_edit_delete_leaves_the_project() {
+    let mut s = shell(DocKind::Schematic);
+    let id = s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+    s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
+    s.pn_close_all();
+    assert!(s.pn_none_open());
+    let shown = words(&mut s);
+    assert_eq!(shown.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["No document is open. Open a sheet or board from the Projects panel."]);
+    let before = serde_json::to_string(&s.session.project).unwrap();
+    s.dispatch("edit.delete");
+    assert_eq!(serde_json::to_string(&s.session.project).unwrap(), before);
+    assert_eq!(s.session.selection.len(), 1, "the hidden sheet keeps its selection");
+    assert!(s.messages.last().is_some_and(|m| m.contains("No document is open")));
+    for project in ["template.outjob.pcbway", "design.make_part", "sch.design.update_pcb", "sch.tools.erc", "pcb.drc.run"] {
+        assert!(!crate::shell::document_command(project), "{project} needs no open tab");
     }
 }
 
@@ -381,6 +445,42 @@ fn enter_keeps_a_typed_text_on_the_board() {
 }
 
 #[test]
+fn a_small_net_shows_its_length_in_the_first_frame() {
+    let (mut s, net, _) = net_board();
+    pick(&mut s, &[2100]);
+    let shown = words(&mut s);
+    let line = format!("{}, {}", super::spaced(coppercraft_drc::net_length(&s.session.project.boards[0], net), true), super::plural(2, "pad"));
+    assert!(has(&shown, &line), "{line} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_length_for_an_older_choice_is_not_shown() {
+    let (mut s, net, old_net) = net_board();
+    let old_len = 9_876_000;
+    let key = super::net_len::Key { board: 0, net: old_net, edits: s.session.edits, project: s.session.project_replacement() };
+    let held = s.net_len.hold(&egui::Context::default(), key);
+    let pads = super::plural(2, "pad");
+    pick(&mut s, &[2110]);
+    let shown = words(&mut s);
+    assert!(has(&shown, &pads), "the pads are shown while the old length runs");
+    held.finish(Some(old_len));
+    pick(&mut s, &[2100]);
+    let line = format!("{}, {}", super::spaced(coppercraft_drc::net_length(&s.session.project.boards[0], net), true), pads);
+    let old = format!("{}, {}", super::spaced(old_len, true), pads);
+    let start = std::time::Instant::now();
+    let mut seen = false;
+    while start.elapsed() < std::time::Duration::from_secs(5) {
+        let shown = words(&mut s);
+        assert!(!has(&shown, &old), "the old length is shown");
+        if has(&shown, &line) {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "{line} did not appear: {:?}", words(&mut s).iter().map(|t| &t.0).collect::<Vec<_>>());
+}
+
+#[test]
 fn polygon_pours_have_their_actions_in_properties_and_shelve_shelves_them() {
     let mut r = Rig::new(DocKind::Pcb);
     fill(&mut r.s);
@@ -405,4 +505,19 @@ fn polygon_pours_have_their_actions_in_properties_and_shelve_shelves_them() {
     let board = &r.s.session.project.boards[0];
     assert!(board.items.iter().all(|i| i.id.0 != POUR), "the pour left the board");
     assert!(board.shelved.iter().any(|i| i.id.0 == POUR), "the pour is on the shelf");
+}
+
+#[test]
+fn a_layer_is_named_once_the_boards_layers_are_read() {
+    let mut s = shell(DocKind::Pcb);
+    s.session.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", "Signal 2", "GND", "Bottom Layer"]})).unwrap();
+    let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(3), a: pt(MM, MM), b: pt(9 * MM, MM), width: 200_000 };
+    s.session.project.boards[0].items.push(pcb::Item { id: Id(TRACK[0]), origin: None, net: None, kind }.into());
+    // Selected while the board is still being opened, so the layer bar has not read its stack yet.
+    pick(&mut s, &TRACK[..1]);
+    words(&mut s);
+    let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+    crate::shell::sync_layers(&mut s.layers, &mut s.active_layer, tabs, 4);
+    let shown = words(&mut s);
+    assert!(has(&shown, "Bottom Layer") && !has(&shown, "Copper(3)"), "{shown:?}");
 }

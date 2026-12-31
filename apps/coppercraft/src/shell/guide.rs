@@ -17,8 +17,8 @@ const STEPS: [(&str, &str, Context, &str); 11] = [
     ("Route the tracks", "pcb.route.interactive", Context::Pcb, "Click a pad, click at each corner, and finish on the pad the ratsnest points to. The status bar counts what is still unrouted."),
     ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board, then click the first one again or press Enter to close it and fill. When copper near it changes, the status bar says how many pours are out of date: click that to refill them, or use Tools > Polygon Pours > Repour All (T, G, A)."),
     ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; click one to jump to it. Fix them until it says no violations."),
-    ("Add the JLCPCB output job", "template.outjob.jlcpcb", Context::Pcb, "This adds JLCPCB.ccoutjob to the project: Gerbers, drill, BOM and pick and place in the shapes JLCPCB asks for. For another fab choose Custom instead."),
-    ("Make the fab files", "project.output_jobs", Context::Pcb, "Open the Output Job file (Project > Output Jobs, or Settings > Output Job Files in Projects) and click Run All in its tab. The files and a zip to upload land in Project Outputs beside the project."),
+    ("Add the JLCPCB export set", "template.outjob.jlcpcb", Context::Pcb, "This adds JLCPCB.ccoutjob to the project: Gerbers, drill, BOM and pick and place in the shapes JLCPCB asks for. For another fab choose Custom instead."),
+    ("Make the fab files", "project.output_jobs", Context::Pcb, "Open the Export Set file (Project > Export Sets, or Settings > Export Sets in Projects) and click Run All in its tab. The files and a zip to upload land in Project Outputs beside the project."),
 ];
 
 /// "Place > Part" for a command in a menu tree.

@@ -196,10 +196,11 @@ fn check(script: &str) {
     assert!(top <= count("MANIFOLD_SOLID_BREP("));
     assert_eq!(count("STYLED_ITEM("), count("MANIFOLD_SOLID_BREP("), "every solid is coloured");
 
-    // The laminate, and a body for every component.
+    // The laminate, and a body for every component but a printed logo, which has no pads.
     assert_eq!(solids.keys().filter(|n| *n == "Board").count(), 1, "{:?}", solids.keys().collect::<Vec<_>>());
     for c in &board.components {
-        assert!(solids.contains_key(&c.designator) || mapped.contains_key(&c.designator), "no body for {} in {:?}", c.designator, solids.keys().collect::<Vec<_>>());
+        let solid = c.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_)));
+        assert_eq!(solids.contains_key(&c.designator) || mapped.contains_key(&c.designator), solid, "body for {} in {:?}", c.designator, solids.keys().collect::<Vec<_>>());
     }
     assert!(!board.components.is_empty());
 
@@ -241,9 +242,10 @@ fn check(script: &str) {
 
     // Parts stand on the board: their solids reach above the top face.
     for c in board.components.iter().filter(|c| !c.bottom()) {
-        let hi = match solids.get(&c.designator) {
-            Some(f) => s.bbox(f).1[2],
-            None => mapped[&c.designator].iter().map(|p| p[2]).fold(f64::MIN, f64::max),
+        let hi = match (solids.get(&c.designator), mapped.get(&c.designator)) {
+            (Some(f), _) => s.bbox(f).1[2],
+            (None, Some(m)) => m.iter().map(|p| p[2]).fold(f64::MIN, f64::max),
+            (None, None) => continue,
         };
         assert!(hi > t, "{} is not above the board", c.designator);
     }

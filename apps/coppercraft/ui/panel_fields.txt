@@ -38,7 +38,7 @@
 + Parameters Table
 + Add Parameter
 # Units and Grids
-- Grid Colour
+- Grid Color
 - Electrical Grid
 
 [sch.component]
@@ -59,10 +59,10 @@
 + Locked
 # Graphical
 - Show All Pins On Sheet
-- Local Colours
-- Fill Colour
-- Line Colour
-- Pin Colour
+- Local Colors
+- Fill Color
+- Line Color
+- Pin Color
 # Parameters
 + Parameter Table
 + Add Parameter
@@ -103,9 +103,9 @@
 + Width
 + Height
 + Alignment
-+ Border Colour
-+ Fill Colour
-+ Text Colour
++ Border Color
++ Fill Color
++ Text Color
 - Unique ID
 # Location
 + Location X
@@ -130,7 +130,7 @@
 + File Name
 - Unique ID
 - Show Hidden Text Fields
-- Local Colours
+- Local Colors
 # Location
 + Location X
 + Location Y
@@ -152,7 +152,7 @@
 # General
 + Text
 + Font
-+ Colour
++ Color
 + Justification
 # Location
 + Location X
@@ -163,7 +163,7 @@
 + Word Wrap
 + Show Border
 + Clip To Area
-+ Fill Colour
++ Fill Color
 + Border Width
 
 [pcb.board]
@@ -196,7 +196,7 @@
 - Measurement Units
 - Designator Display
 + Default Font
-- Board Colour Scheme
+- Board Color Scheme
 
 [pcb.component]
 # Components
@@ -790,7 +790,7 @@
 - Primitives Defaults
 # Reports
 - Report Options
-# Layer Colours
-+ Layer Colours Table
+# Layer Colors
++ Layer Colors Table
 # Grids
 + Snap Grid

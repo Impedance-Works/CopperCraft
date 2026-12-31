@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cclib;
 pub mod generate;
+pub mod marks;
 pub mod ipc;
 pub mod pintable;
 pub mod multi;
@@ -96,6 +97,18 @@ pub struct Verification {
     pub against: String,
     #[serde(default)]
     pub notes: String,
+}
+
+/// Whether a model's path is from its library's folder: not `${VAR}/...`, nor a full one of any system.
+pub fn is_beside(model: &str) -> bool {
+    !model.starts_with(['/', '\\']) && !model.starts_with("${") && model.as_bytes().get(1) != Some(&b':')
+}
+
+/// Make the `models` whose paths are from `dir` full ones, for use elsewhere.
+pub fn whole_paths<'a>(dir: &std::path::Path, models: impl IntoIterator<Item = &'a mut String>) {
+    for m in models.into_iter().filter(|m| !m.is_empty() && is_beside(m)) {
+        *m = dir.join(&*m).to_string_lossy().into_owned();
+    }
 }
 
 /// How far a part can be trusted (AGENTS.md rule 6).
@@ -260,6 +273,10 @@ impl Part {
     /// The kind of part a newcomer filters by, from the designator prefix.
     pub fn category(&self) -> &'static str {
         kind_of_prefix(&self.prefix).name
+    }
+    /// The Type placed instances get, from the `ComponentKind` parameter; Standard when it has none.
+    pub fn part_type(&self) -> coppercraft_model::sch::PartType {
+        self.param(coppercraft_model::pcb::COMPONENT_KIND).and_then(coppercraft_model::sch::PartType::named).unwrap_or_default()
     }
 }
 

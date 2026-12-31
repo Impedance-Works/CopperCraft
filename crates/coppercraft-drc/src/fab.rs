@@ -2,6 +2,7 @@
 //! courtyards (Altium's ComponentClearance) and parts off the board.
 
 use super::*;
+use crate::keepout::{Kept, keeps_out, net_of};
 use coppercraft_model::rules::values::ComponentClearance;
 use std::collections::hash_map::Entry;
 
@@ -46,7 +47,7 @@ impl Ctx<'_> {
     }
 
     /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer),
-    /// or closer to a track, arc or fill drawn on the KeepOut layer than the Clearance rule asks.
+    /// or closer to anything else drawn on the KeepOut layer than the Clearance rule asks.
     /// Copper that only meets a region's edge is outside it: Altium pours right up to a keepout. A
     /// keepout on a net (Altium files have them) lets that net's own copper in, and one for some
     /// kinds of object only ([`Board::keepout_kinds`]) lets the others in. A pad no bigger than its
@@ -55,22 +56,13 @@ impl Ctx<'_> {
         let some: HashMap<Id, &[KeptOut]> = board.keepout_kinds.iter().map(|k| (k.id, &k.kinds[..])).collect();
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
-            let (layers, geos, line) = match &item.kind {
-                pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } => {
-                    let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
-                    let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
-                    (layers, vec![Geo::polygon(vec![inset(&ring)])], None)
-                }
-                pcb::Kind::Track { layer: Layer::KeepOut, .. } | pcb::Kind::Arc { layer: Layer::KeepOut, .. } | pcb::Kind::Fill { layer: Layer::KeepOut, .. } => {
-                    let Some((_, shape)) = shapes::Shape::of(&item.kind, xf) else { return };
-                    // Altium's internal planes run on under such a line.
-                    let layers = (0..cx.copper.count()).filter(|&p| !matches!(cx.copper.0[p], Layer::Plane(_))).collect();
-                    (layers, geos(shape, ARC_TOLERANCE), Some(cx.info(item, comp)))
-                }
-                _ => return,
+            let (layers, geos, line) = match keeps_out(item, xf, &cx.copper) {
+                Some((on, Kept::Area(ring))) => (on, vec![Geo::polygon(vec![inset(&ring)])], None),
+                Some((on, Kept::Line(geos))) => (on, geos, Some(cx.info(item, comp))),
+                None => return,
             };
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: item.net.and_then(|n| board.net_name(n)), only: some.get(&item.id).copied() });
+            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: net_of(item).and_then(|n| board.net_name(n)), only: some.get(&item.id).copied() });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -83,9 +75,13 @@ impl Ctx<'_> {
         let clearances = Clearances::of(self.rules);
         // One violation per keepout and object, at their closest pieces.
         let mut seen: HashMap<(ItemRef, ItemRef), (usize, f64)> = HashMap::new();
+        let copper = if zones.is_empty() { Near(HashMap::new()) } else { self.near(|_| true) };
         for Zone { layers, geos, line, key, part, net, only } in &zones {
             let reach = if line.is_some() { clearances.reach() } else { 0 };
-            for o in self.objs.iter().filter(|o| layers.contains(&o.layer)) {
+            let mut around: Vec<usize> = layers.iter().flat_map(|&l| geos.iter().map(move |g| (l, g.bbox.inflate(reach)))).flat_map(|(l, r)| copper.at(l, r)).collect();
+            around.sort_unstable();
+            around.dedup();
+            for o in around.into_iter().map(|i| &self.objs[i]) {
                 let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
@@ -412,6 +408,27 @@ mod tests {
             assert!(found(&b).is_empty(), "{:?}", found(&b));
             b.components.push(part("R1", at(2.6, 0.0), vec![pad("1", pt(0, 0))]).into());
             assert_eq!(found(&b).len(), 1, "{:?}", found(&b));
+        }
+    }
+
+    #[test]
+    fn any_shape_on_the_keepout_layer_keeps_copper_out() {
+        let at = |x: f64, y: f64| pt(mm(x), mm(y));
+        let area = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(2.0)), holes: vec![square(pt(0, 0), mm(1.0))] };
+        let pour = pcb::Pour { name: "K".into(), layer: Layer::KeepOut, net: None, outline: area.outline.clone(), order: 0, remove_islands: true, settings: Default::default(), fill: vec![area.clone()].into(), poured: 0 };
+        let region = |kind| pcb::Kind::Region { layer: Layer::KeepOut, polygon: area.clone(), kind };
+        for kind in [region(RegionKind::Copper), region(RegionKind::Cutout), pcb::Kind::Pour(pour)] {
+            let mut b = Board { nets: vec![pcb::Net { name: "A".into() }], ..Default::default() };
+            let mut r = Rule::new(RuleKind::Clearance, "Gap", 1);
+            r.set("GAP", "0.2mm");
+            b.rules.push(r);
+            b.items.push(Item { id: Id(1), origin: None, net: None, kind }.into());
+            // Through the shape, 0.1 mm from it, 0.3 mm from it, and in its hole.
+            for (id, x) in [(2, 1.5), (3, 2.2), (4, 2.4), (5, 0.0)] {
+                b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Track { layer: Layer::Copper(1), a: at(x, -0.5), b: at(x, 0.5), width: mm(0.2) } }.into());
+            }
+            let found: Vec<ItemRef> = check(&b).into_iter().filter(|v| v.kind == Kind::KeepOut).map(|v| v.items[1].clone()).collect();
+            assert_eq!(found, [2, 3].map(|i| ItemRef::Item(Id(i))), "{:?}", b.items[0].kind);
         }
     }
 

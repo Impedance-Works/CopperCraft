@@ -21,7 +21,7 @@ pub(super) struct State {
     /// Measure Distance: the first point, and the second once it is clicked.
     pub measure: Option<(Option<Point>, Option<Point>)>,
     /// The document Measure Distance was started on: turning to another one ends it.
-    measure_doc: Option<(super::DocKind, usize)>,
+    measure_doc: Option<(super::DocKind, super::Page)>,
     /// Design > Templates: the sheet template picker is open.
     templates: bool,
     /// What it lists, by edits and project.
@@ -149,9 +149,9 @@ impl Shell {
         self.rep.measure.filter(|_| self.rep.measure_doc.is_none_or(|d| Some(d) == self.active_doc())).map(|_| "Measure Distance")
     }
 
-    /// The open document's kind and index, or None on Home.
-    fn active_doc(&self) -> Option<(super::DocKind, usize)> {
-        self.docs.get(self.active).map(|d| (d.kind, d.index))
+    /// The open document's kind and page, or None on Home.
+    fn active_doc(&self) -> Option<(super::DocKind, super::Page)> {
+        self.docs.get(self.active).map(|d| (d.kind, d.page))
     }
 
     /// Whether Measure Distance is in hand on the document it was started on; turning to another
@@ -250,9 +250,10 @@ impl Shell {
         let Some((Some(a), b)) = self.rep.measure else { return true };
         let Some(b) = b.or(next.map(|n| n.0)) else { return true };
         let (pa, pb) = (xf.p(a), xf.p(b));
-        p.line_segment([pa, pb], Stroke::new(1.5, ink));
+        let line = Stroke::new(1.5, self.canvas_ink(ink));
+        p.line_segment([pa, pb], line);
         for q in [pa, pb] {
-            p.circle_stroke(q, 4.0, Stroke::new(1.5, ink));
+            p.circle_stroke(q, 4.0, line);
         }
         let (dx, dy) = ((b.x - a.x) as f64 / 1e6, (b.y - a.y) as f64 / 1e6);
         let d = dx.hypot(dy);
@@ -415,7 +416,7 @@ mod tests {
     fn measure_distance_snaps_to_pins_on_a_sheet_and_esc_ends_it() {
         use coppercraft_model::geom::{Point, pt};
         let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Schematic).expect("the new project has a sheet");
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).expect("the new project has a sheet");
         let sheet = s.sheet_index().expect("the sheet");
         let id = s.session.run("sch.place.part", serde_json::json!({"sheet": sheet, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"})).unwrap()["id"].as_u64().unwrap();
         let pins: Vec<Point> = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind {

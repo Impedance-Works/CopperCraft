@@ -477,3 +477,45 @@ fn an_import_says_its_steps_and_stops_when_cancelled() {
         assert_eq!(run(Some(n)).0.err().as_deref(), Some("cancelled"), "stopped after {n}");
     }
 }
+
+/// A file from before KiCad listed a pad's zone layers says nothing of them, and KiCad works them
+/// out when it fills the zones again: copper that a stored fill joins is kept.
+#[test]
+fn a_fill_joins_a_pad_that_lists_no_zone_layers() {
+    let layers = "(layers (0 \"F.Cu\" signal) (4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))";
+    let pad = |x: i32, net: &str, listed: &str| format!("(footprint \"T:P\" (layer \"F.Cu\") (at {x} 5) (property \"Reference\" \"J{x}\" (at 0 -2 0) (layer \"F.Fab\")) (pad \"1\" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers \"*.Cu\") (remove_unused_layers yes) (keep_end_layers yes) {listed} (net \"{net}\")))");
+    let square = |x0: f64, x1: f64| format!("(pts (xy {x0} 2) (xy {x1} 2) (xy {x1} 8) (xy {x0} 8))");
+    // A fill over the first pad and the second, one that spokes into the third, and none at the fourth.
+    let zone = |net: &str, pts: String| format!("(zone (net \"{net}\") (layer \"In1.Cu\") (hatch edge 0.5) (fill yes) (polygon {pts}) (filled_polygon (layer \"In1.Cu\") {pts}))");
+    let body = [
+        pad(5, "A", ""), pad(10, "A", "(zone_layer_connections)"), pad(15, "B", ""), pad(25, "C", ""),
+        zone("A", square(2.0, 12.0)), zone("B", square(15.8, 20.0)), zone("A", square(23.0, 27.0)),
+    ];
+    let text = format!("(kicad_pcb (version 20260206) (generator \"test\") (general (thickness 1.6)) {layers} {OUTLINE} {})", body.join(" "));
+    let r = open(&[("b.kicad_pcb", &text)]).unwrap();
+    let b = &r.project.boards[0];
+    let off = |x: i32, inner: u8| {
+        let part = b.components.iter().find(|c| c.designator == format!("J{x}")).unwrap();
+        b.stripped_layers(part.id, Some("1")).contains(&Layer::Copper(inner))
+    };
+    // KiCad's empty list says that no zone joins it.
+    assert_eq!([off(5, 1), off(10, 1), off(15, 1), off(25, 1)], [false, true, false, true]);
+    assert!(off(5, 2), "no fill on the other layer");
+}
+
+/// KiCad puts such a text in the outline's Gerber without cutting along it.
+#[test]
+fn a_text_on_edge_cuts_is_a_mark_in_the_profile() {
+    let text = "(gr_text \"ROUTE OUT\" (at 5 5) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-8000-000000000021\") (effects (font (size 1 1) (thickness 0.15))))";
+    let r = one(text);
+    let b = &r.project.boards[0];
+    assert_eq!(b.outline.len(), 4);
+    let layers: Vec<Layer> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.layer) } else { None }).collect();
+    assert_eq!(layers, [Layer::OUTLINE_MARKS]);
+    let d = dir();
+    let files = crate::write_project(&r.project, &d, "out").unwrap();
+    let written = std::fs::read_to_string(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&d).ok();
+    let at = written.find("\"ROUTE OUT\"").unwrap();
+    assert!(written[at..].split("(uuid").next().unwrap().contains("(layer \"Edge.Cuts\")"), "{written}");
+}

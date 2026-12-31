@@ -2,7 +2,7 @@
 //! holes, solder mask on both faces, copper under the mask, exposed copper in its finish, and
 //! silkscreen.
 
-mod planar;
+mod tiles;
 
 use cad_mesh::Mesh;
 use coppercraft_geom::{Coord, Point, pt};
@@ -173,12 +173,16 @@ fn on_both_sides<T: Send>(work: usize, build: impl Fn(usize) -> T + Sync) -> [T;
     })
 }
 
-impl Flat {
-    pub fn of(b: &pcb::Board) -> Flat {
-        Self::flatten(b, false).0
-    }
+/// The board's flat shapes as they are drawn, each primitive for itself. Per side: top, bottom.
+struct Raw {
+    holes: Vec<(Contour, bool)>,
+    copper: [Vec<Contour>; 2],
+    openings: [Vec<Contour>; 2],
+    silk: [Vec<Contour>; 2],
+}
 
-    fn flatten(b: &pcb::Board, display: bool) -> (Flat, [Option<Shapes>; 2]) {
+impl Raw {
+    fn of(b: &pcb::Board) -> Raw {
         let copper = b.stack.copper_count().max(2);
         let last = (copper - 1) as u8;
         let prims = coppercraft_render::primitives(&expansion::applied(b));
@@ -252,51 +256,75 @@ impl Flat {
                 }
             }
         }
+        Raw { holes, copper: cu, openings: open, silk }
+    }
+}
+
+impl Flat {
+    pub fn of(b: &pcb::Board) -> Flat {
+        let Raw { holes, copper, openings, silk } = Raw::of(b);
         let drilled: Vec<Contour> = holes.iter().map(|(c, _)| c.clone()).collect();
         let board = geo::minus(&outline_shape(b), &geo::union(&drilled));
-        let work = cu.iter().chain(&open).chain(&silk).flatten().map(Vec::len).sum();
-        let [(top_cu, top_mask, top_silk, top_surface), (bottom_cu, bottom_mask, bottom_silk, bottom_surface)] =
-            on_both_sides(work, |s| {
-                let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
-                let openings = side(&open[s]);
-                let (silk, surface) = if display && silk[s].len() >= 4_096 {
-                    let (silk, surface) = planar::surfaces(&board, &openings, &silk[s]);
-                    (silk, Some(surface))
-                } else {
-                    (geo::minus(&side(&silk[s]), &openings), None)
-                };
-                (side(&cu[s]), openings, silk, surface)
-            });
-        let flat = Flat {
-            copper: [top_cu, bottom_cu], openings: [top_mask, bottom_mask],
-            silk: [top_silk, bottom_silk], holes, board,
-        };
-        (flat, [top_surface, bottom_surface])
+        let work = copper.iter().chain(&openings).chain(&silk).flatten().map(Vec::len).sum();
+        let [(top_cu, top_mask, top_silk), (bottom_cu, bottom_mask, bottom_silk)] = on_both_sides(work, |s| {
+            let side = |cs: &[Contour]| geo::and(&geo::union(cs), &board);
+            let open = side(&openings[s]);
+            let silk = geo::minus(&side(&silk[s]), &open);
+            (side(&copper[s]), open, silk)
+        });
+        Flat { copper: [top_cu, bottom_cu], openings: [top_mask, bottom_mask], silk: [top_silk, bottom_silk], holes, board }
     }
 }
 
 /// The bare board's meshes by material, in mm, the bottom face at z = 0 and the top at
 /// `thickness`.
 pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
-    meshes_with(flat, &[None, None], thickness, Builder::prism)
-}
-
-pub(crate) fn display_meshes(board: &pcb::Board, thickness: f64) -> Vec<(Material, Mesh)> {
-    let (flat, surface) = Flat::flatten(board, true);
-    meshes_with(&flat, &surface, thickness, Builder::display_prism)
-}
-
-fn meshes_with(
-    flat: &Flat, surface: &[Option<Shapes>; 2], thickness: f64,
-    prism: fn(&mut Builder, &Shapes, f64, f64),
-) -> Vec<(Material, Mesh)> {
     let t = thickness;
     let mut core = Builder::default();
     // The laminate's faces are hidden under the mask everywhere but in mask openings off
     // copper; its edge and unplated hole walls show.
-    prism(&mut core, &flat.board, 0.0, t);
+    core.prism(&flat.board, 0.0, t);
+    let work = flat.board.iter().chain(flat.openings.iter().flatten()).chain(flat.copper.iter().flatten())
+        .chain(flat.silk.iter().flatten()).flatten().map(Vec::len).sum();
+    let [mut top, bottom] = on_both_sides(work, |s| {
+        let up = s == 0;
+        let z = |d: f64| if up { t + d } else { -d };
+        let mut mask = Builder::default();
+        let mut covered = Builder::default();
+        let mut finish = Builder::default();
+        let mut silk = Builder::default();
+        mask.subdivided_face(&geo::minus(&flat.board, &flat.openings[s]), z(MASK), up);
+        let bare = geo::and(&flat.copper[s], &flat.openings[s]);
+        finish.prism(&bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
+        let under = geo::minus(&flat.copper[s], &flat.openings[s]);
+        covered.subdivided_face(&under, z(COVERED), up);
+        silk.flat(&flat.silk[s], z(SILK), up);
+        [mask, covered, finish, silk]
+    });
+    for (top, bottom) in top.iter_mut().zip(bottom) {
+        top.merge(bottom);
+    }
+    let [mask, covered, finish, silk] = top;
+    filled([(Material::Core, core), (Material::Mask, mask), (Material::CoveredCopper, covered), (Material::Finish, finish), (Material::Plating, plating(&flat.holes, t)), (Material::Silk, silk)])
+}
+
+/// [`meshes`] for the screen: the same surfaces, their faces cut into tiles.
+pub(crate) fn display_meshes(b: &pcb::Board, thickness: f64) -> Vec<(Material, Mesh)> {
+    let raw = Raw::of(b);
+    let mut all = tiles::meshes(b, &raw, thickness);
+    // Before the silk, where [`meshes`] has it.
+    all.insert(all.len().saturating_sub(1), (Material::Plating, plating(&raw.holes, thickness)));
+    filled(all)
+}
+
+fn filled(all: impl IntoIterator<Item = (Material, Builder)>) -> Vec<(Material, Mesh)> {
+    all.into_iter().filter(|(_, b)| !b.is_empty()).map(|(m, b)| (m, b.mesh)).collect()
+}
+
+/// The inside of the plated holes.
+fn plating(holes: &[(Contour, bool)], t: f64) -> Builder {
     let mut plating = Builder::default();
-    for (c, plated) in &flat.holes {
+    for (c, plated) in holes {
         if *plated {
             // The barrel's inside, facing into the hole (material on its left going clockwise),
             // 5 um inside the laminate's own hole wall so the two never share a depth.
@@ -313,39 +341,7 @@ fn meshes_with(
             plating.ring_wall(&ring_ccw(inset, false), -COPPER, t + COPPER);
         }
     }
-    let work = flat.board.iter().chain(flat.openings.iter().flatten()).chain(flat.copper.iter().flatten())
-        .chain(flat.silk.iter().flatten()).flatten().map(Vec::len).sum();
-    let [mut top, bottom] = on_both_sides(work, |s| {
-        let up = s == 0;
-        let z = |d: f64| if up { t + d } else { -d };
-        let mut mask = Builder::default();
-        let mut covered = Builder::default();
-        let mut finish = Builder::default();
-        let mut silk = Builder::default();
-        if let Some(regions) = &surface[s] {
-            mask.subdivided_face(regions, z(MASK), up);
-        } else {
-            let face_mask = geo::minus(&flat.board, &flat.openings[s]);
-            mask.subdivided_face(&face_mask, z(MASK), up);
-        }
-        let bare = geo::and(&flat.copper[s], &flat.openings[s]);
-        prism(&mut finish, &bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
-        let under = geo::minus(&flat.copper[s], &flat.openings[s]);
-        covered.subdivided_face(&under, z(COVERED), up);
-        silk.flat(&flat.silk[s], z(SILK), up);
-        [mask, covered, finish, silk]
-    });
-    for (top, bottom) in top.iter_mut().zip(bottom) {
-        top.merge(bottom);
-    }
-    let [mask, covered, finish, silk] = top;
-    let mut out = vec![];
-    for (m, b) in [(Material::Core, core), (Material::Mask, mask), (Material::CoveredCopper, covered), (Material::Finish, finish), (Material::Plating, plating), (Material::Silk, silk)] {
-        if !b.is_empty() {
-            out.push((m, b.mesh));
-        }
-    }
-    out
+    plating
 }
 
 /// A contour turned to wind counter-clockwise or not.

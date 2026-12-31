@@ -3,20 +3,21 @@
 //! `pcb.route.interactive` engine command as one undo step.
 
 use super::Shell;
+use super::route_draw::{draw_copper, draw_pushed, draw_stuck};
 use super::tools::{Tool, len};
-use crate::view;
+use crate::view::{self, on_board};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{copper, pcb};
-use coppercraft_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
-use egui::{Color32, Stroke};
+use coppercraft_route::{Corner, InteractiveRoute, Mode, Options, Proposal, Start};
+use egui::Color32;
 use serde_json::{Value, json};
 
 /// Conflict modes, cycled with Shift+R as Altium does: (mode, command value, status bar name).
 /// Push walks around what cannot move (pads, locked parts, the board edge) and pushes the rest.
-pub const MODES: [(Mode, &str, &str); 4] = [(Mode::Walkaround, "walkaround", "Walkaround"), (Mode::Shove, "shove", "Push Obstacles"), (Mode::Stop, "stop", "Stop At First Obstacle"), (Mode::Ignore, "ignore", "Ignore Obstacles")];
+pub const MODES: [(Mode, &str, &str); 5] = [(Mode::Walkaround, "walkaround", "Walkaround"), (Mode::Shove, "shove", "Push Obstacles"), (Mode::HugPush, "hug_push", "Hug And Push"), (Mode::Stop, "stop", "Stop At First Obstacle"), (Mode::Ignore, "ignore", "Ignore Obstacles")];
 
 /// Corner styles in boardtools::CORNERS order, with their command values.
-const CORNER_IDS: [(Corner, &str); 5] = [(Corner::D45, "45"), (Corner::Arc45, "arc45"), (Corner::D90, "90"), (Corner::Arc90, "arc90"), (Corner::Any, "any")];
+pub(super) const CORNER_IDS: [(Corner, &str); 5] = [(Corner::D45, "45"), (Corner::Arc45, "arc45"), (Corner::D90, "90"), (Corner::Arc90, "arc90"), (Corner::Any, "any")];
 
 /// A route in progress.
 pub struct Live {
@@ -107,7 +108,7 @@ impl Shell {
 
     /// The status bar's routing mode, while the route tool is active.
     pub(super) fn route_mode_name(&self) -> Option<&'static str> {
-        matches!(self.tool, Tool::Route { .. }).then(|| MODES[self.opts.route_mode as usize].2)
+        matches!(self.tool, Tool::Route { .. } | Tool::Pair).then(|| MODES[self.opts.route_mode as usize].2)
     }
 
     /// Takes "Pick Top Layer to route: ..." off the status bar once another layer is current or the
@@ -115,7 +116,7 @@ impl Shell {
     pub(super) fn drop_old_layer_notice(&mut self) {
         let Some(said) = self.notice.strip_suffix(NOT_COPPER) else { return };
         let current = self.layers.get(self.active_layer).is_some_and(|l| said.ends_with(&format!(": {}", l.name)));
-        if !current || !matches!(self.tool, Tool::Route { .. }) {
+        if !current || !matches!(self.tool, Tool::Route { .. } | Tool::Pair) {
             self.notice.clear();
         }
     }
@@ -124,7 +125,7 @@ impl Shell {
     /// cannot be routed on, so there it is the nearest signal layer (the upper of two as near),
     /// which becomes the current layer, and a message says so.
     /// None on a layer that is not copper: the message names one to pick.
-    fn route_start_layer(&mut self, board: usize) -> Option<u8> {
+    pub(super) fn route_start_layer(&mut self, board: usize) -> Option<u8> {
         let now = &self.layers[self.active_layer];
         let b = &self.session.project.boards[board];
         match now.id {
@@ -220,6 +221,9 @@ impl Shell {
 
     /// `*` or Ctrl+Shift+wheel: keep the track to the cursor, drop a via and carry on on the next signal layer.
     pub(super) fn route_layer_switch(&mut self) {
+        if self.pair_key("pcb.layer.next_signal") {
+            return;
+        }
         if let Some(pcb::Layer::Copper(n)) = self.live.as_ref().map(|l| l.r.next_layer()) {
             self.route_layer_to(|_| n);
         }
@@ -233,6 +237,9 @@ impl Shell {
 
     /// Keep the track to the cursor, drop a via and carry on on copper layer `to(now)`.
     pub(super) fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
+        if let Some(pcb::Layer::Copper(now)) = self.live_pair.as_ref().map(|l| l.pair().layer()) {
+            return self.pair_layer(pcb::Layer::Copper(to(now)));
+        }
         let Some(l) = &mut self.live else { return };
         let (end, anchor) = (l.prop.end, l.r.anchor());
         if end != anchor {
@@ -335,6 +342,7 @@ impl Shell {
     /// Kept for the next track too, as in Altium.
     pub(super) fn route_flip(&mut self) {
         self.opts.route_flip = !self.opts.route_flip;
+        self.pair_flip();
         if let Some(l) = &mut self.live {
             l.r.flip_corner();
             // Two presses between clicks cancel out.
@@ -352,7 +360,7 @@ impl Shell {
 
     /// Comma and period while routing: a smaller or larger corner arc.
     pub(super) fn route_arc(&mut self, by: f64) {
-        let width = self.live.as_ref().map(|l| l.r.width()).or_else(|| len(&self.opts.width)).unwrap_or(250_000);
+        let width = self.live.as_ref().map(|l| l.r.width()).or_else(|| self.live_pair.as_ref().map(|l| l.pair().size().0)).or_else(|| len(&self.opts.width)).unwrap_or(250_000);
         let now = self.opts.arc_radius.unwrap_or(width * 4);
         self.opts.arc_radius = Some(((now as f64 * by) as i64).max(width / 2));
         if !CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0.arcs() {
@@ -394,13 +402,14 @@ impl Shell {
         self.live_restyle();
     }
 
-    /// Shift+R: walkaround, push obstacles, stop at the first obstacle, ignore obstacles.
+    /// Shift+R: walkaround, push obstacles, hug and push, stop at the first obstacle, ignore obstacles.
     pub(super) fn cycle_route_mode(&mut self) {
         self.set_route_mode((self.opts.route_mode + 1) % MODES.len() as u8);
     }
 
     /// The mode or corner style changed: route again from the start with the new options.
     pub(super) fn live_restyle(&mut self) {
+        self.pair_restyle();
         if let Some(l) = &self.live {
             let stops = l.stops.clone();
             self.live_replay(stops);
@@ -410,44 +419,12 @@ impl Shell {
     /// The route so far and the head to the cursor, plus what it pushes aside.
     pub(super) fn live_draw(&self, p: &egui::Painter, xf: &view::Xf) {
         let Some(l) = &self.live else { return };
-        let n = self.copper_count();
-        let seg = |a: Point, b: Point, w: f32, c: Color32| {
-            p.line_segment([xf.p(a), xf.p(b)], Stroke::new(w, c));
-            p.circle_filled(xf.p(a), w / 2.0, c);
-            p.circle_filled(xf.p(b), w / 2.0, c);
-        };
-        for t in &l.prop.tracks {
-            seg(t.a, t.b, xf.len(t.width).max(1.5), view::layer_color(t.layer, n).gamma_multiply(0.85));
-        }
-        for a in &l.prop.arcs {
-            let pts: Vec<egui::Pos2> = a.arc.flatten(5_000).into_iter().map(|q| xf.p(q)).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(xf.len(a.width).max(1.5), view::layer_color(a.layer, n).gamma_multiply(0.85))));
-        }
-        for v in &l.prop.vias {
-            p.circle_filled(xf.p(v.at), xf.len(v.diameter / 2).max(3.0), Color32::from_gray(190));
-            p.circle_filled(xf.p(v.at), xf.len(v.hole / 2).max(1.5), Color32::from_gray(40));
-        }
-        // Pushed copper: its new place, outlined.
-        let pushed = Color32::from_rgb(0xFF, 0xFF, 0xFF).gamma_multiply(0.6);
-        for m in &l.prop.moved {
-            match m {
-                Moved::Line { path, width, .. } => {
-                    for w in path.windows(2) {
-                        seg(w[0], w[1], xf.len(*width).max(1.5), pushed);
-                    }
-                }
-                Moved::Via { at, .. } => {
-                    p.circle_stroke(xf.p(*at), 6.0, Stroke::new(1.5, pushed));
-                }
-            }
-        }
+        draw_copper(p, xf, self.copper_count(), &l.prop, |c| c.gamma_multiply(0.85));
+        draw_pushed(p, xf, &l.prop.moved);
         // The posture beside the head, as Altium's heads-up display shows it.
-        p.text(xf.p(l.prop.end) + egui::vec2(14.0, -14.0), egui::Align2::LEFT_BOTTOM, self.route_posture(), egui::FontId::proportional(11.0), Color32::from_gray(220));
+        p.text(xf.p(l.prop.end) + egui::vec2(14.0, -14.0), egui::Align2::LEFT_BOTTOM, self.route_posture(), egui::FontId::proportional(11.0), on_board(Color32::from_gray(220)));
         if !l.prop.reached {
-            let c = xf.p(l.prop.end);
-            let red = Stroke::new(2.0, Color32::from_rgb(0xFF, 0x40, 0x40));
-            p.line_segment([c + egui::vec2(-6.0, -6.0), c + egui::vec2(6.0, 6.0)], red);
-            p.line_segment([c + egui::vec2(-6.0, 6.0), c + egui::vec2(6.0, -6.0)], red);
+            draw_stuck(p, xf.p(l.prop.end));
         }
     }
 }

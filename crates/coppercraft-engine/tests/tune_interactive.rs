@@ -153,6 +153,76 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
     assert_eq!(matched(&s), 0);
 }
 
+/// A routed D+/D- pair of coupled top-layer tracks with pads at both ends, with tracks of the
+/// given lengths in mm. The tracks are 0.254 mm wide at a 0.254 mm gap (0.508 mm centres), the
+/// starter DiffPairsRouting rule's width and gap, and the long side's extra length is uncoupled
+/// within its MaxUncoupledLength.
+fn pair_with_lengths(pos_mm: f64, neg_mm: f64) -> (Session, pcb::NetId, pcb::NetId, u64, u64) {
+    use coppercraft_model::geom::{mm, pt};
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "Skew"})).unwrap();
+    let corners = [pt(0, 0), pt(mm(60.0), 0), pt(mm(60.0), mm(30.0)), pt(0, mm(30.0))];
+    s.project.boards[0].outline = (0..4).map(|i| pcb::Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+    let mut tracks = [0u64; 2];
+    for (i, (name, length)) in [("D+", pos_mm), ("D-", neg_mm)].into_iter().enumerate() {
+        let y = 10.0 + i as f64 * 0.508;
+        for x in [5.0, 5.0 + length] {
+            s.run("pcb.place.pad", json!({"board": 0, "at": [format!("{x}mm"), format!("{y}mm")], "size": ["0.5mm", "0.1mm"], "shape": "rect", "name": name, "net": name})).unwrap();
+        }
+        let points = [[format!("5mm"), format!("{y}mm")], [format!("{}mm", 5.0 + length), format!("{y}mm")]];
+        let r = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": points, "width": "0.254mm", "net": name})).unwrap();
+        tracks[i] = r["ids"][0].as_u64().unwrap();
+    }
+    (s, pcb::NetId(0), pcb::NetId(1), tracks[0], tracks[1])
+}
+
+/// Interactive skew tuning on an explicit short side: only that net grows to the longer one's length.
+fn check_skew_tuning(label: &str, short_is_pos: bool, pos_mm: f64, neg_mm: f64) {
+    use coppercraft_model::geom::mm;
+    let (mut s, pos, neg, pos_track, neg_track) = pair_with_lengths(pos_mm, neg_mm);
+    s.run("rules.set", json!({"name": "Skew", "kind": "MatchedLengths", "scope1": "InAnyDifferentialPair", "values": {"TOLERANCE": "0.1mm", "CHECKNETSINDIFFPAIR": "true"}})).unwrap();
+    let b = &s.project.boards[0];
+    let (short, long, short_track, long_track) =
+        if short_is_pos { (pos, neg, pos_track, neg_track) } else { (neg, pos, neg_track, pos_track) };
+    let short_name = b.net_name(short).unwrap().to_string();
+    let long_name = b.net_name(long).unwrap().to_string();
+    let (short_before, long_before) = (coppercraft_drc::net_length(b, short), coppercraft_drc::net_length(b, long));
+    assert!(short_before < long_before, "{label}: the fixture has the wrong side short ({short_before} vs {long_before})");
+    assert!((short_before - mm(if short_is_pos { pos_mm } else { neg_mm })).abs() <= 1000, "{label}: fixture short length");
+    assert!((long_before - mm(if short_is_pos { neg_mm } else { pos_mm })).abs() <= 1000, "{label}: fixture long length");
+    assert_eq!(matched(&s), 1, "{label}: the shorter net starts out of tolerance");
+    let long_item = b.items.iter().find(|i| i.id.0 == long_track).expect("the long track").clone();
+    let before_drc = coppercraft_drc::check(b);
+    assert!(before_drc.iter().all(|v| v.kind == coppercraft_drc::Kind::MatchedLength), "{label}: fixture DRC before tuning: {before_drc:#?}");
+
+    let r = s.run("pcb.route.tune_length", json!({"item": short_track, "match_to": long_name, "amplitude": "0.5mm"})).unwrap();
+    let tuned = r["tuned"].as_array().unwrap();
+    assert_eq!(tuned.len(), 1, "{label}: only the short net is tuned: {r}");
+    assert_eq!(tuned[0]["net"].as_str(), Some(short_name.as_str()), "{label}: tuned the wrong net: {r}");
+    assert_eq!(tuned[0]["before"].as_i64(), Some(short_before), "{label}: {r}");
+    assert_eq!(tuned[0]["target"].as_i64(), Some(long_before), "{label}: {r}");
+
+    let b = &s.project.boards[0];
+    assert_eq!(coppercraft_drc::net_length(b, long), long_before, "{label}: the longer net moved");
+    assert_eq!(b.items.iter().find(|i| i.id.0 == long_track), Some(&long_item), "{label}: the longer net's track changed");
+    let short_after = coppercraft_drc::net_length(b, short);
+    assert!((short_after - long_before).abs() <= 1000, "{label}: short net is {short_after}, long net is {long_before}");
+    assert!(long_before - short_after <= mm(0.1), "{label}: still outside the rule tolerance");
+    assert_eq!(matched(&s), 0, "{label}: the pair should be within tolerance");
+    let after = coppercraft_drc::check(b);
+    assert!(after.is_empty(), "{label}: DRC after skew tuning: {after:#?}");
+}
+
+#[test]
+fn skew_tuning_lengthens_the_shorter_p_net_and_leaves_n_unchanged() {
+    check_skew_tuning("P-short", true, 18.0, 20.0);
+}
+
+#[test]
+fn skew_tuning_lengthens_the_shorter_n_net_and_leaves_p_unchanged() {
+    check_skew_tuning("N-short", false, 20.0, 18.0);
+}
+
 /// A pair with D+ on the faster top layer and D- of the same length on an inner layer, 4 layers.
 fn pair_on_two_layers() -> Session {
     use coppercraft_model::geom::{mm, pt};

@@ -1,4 +1,4 @@
-//! Manufacturer Part Search: look a part up in the JLC/LCSC catalogue, then make a part of the
+//! Find Parts: look a part up in the JLC/LCSC catalogue, then make a part of the
 //! result, or put its MPN and LCSC number on the selected component. The download runs as a
 //! background job so a slow network never freezes the app; the footprint and part wizards use
 //! the same one.
@@ -223,7 +223,7 @@ impl Shell {
         self.pn.sup.sift();
     }
 
-    /// The Manufacturer Part Search panel.
+    /// The Find Parts panel.
     pub(in crate::shell) fn pn_supplier(&mut self, ui: &mut Ui) {
         self.supplier_poll();
         self.supplier_library();

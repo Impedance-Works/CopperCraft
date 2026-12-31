@@ -426,7 +426,7 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> Change {
 
 fn layer_name(board: &Board, l: Layer) -> String {
     if let Some(s) = board.stack.layers.iter().find(|s| s.layer == Some(l)) {
-        return s.name.clone();
+        return s.shown().to_string();
     }
     let n = board.stack.copper_count().max(2);
     match l {
@@ -435,6 +435,7 @@ fn layer_name(board: &Board, l: Layer) -> String {
         Layer::Copper(k) => format!("Mid-Layer {k}"),
         Layer::Plane(k) => format!("Internal Plane {}", k + 1),
         Layer::Mechanical(k) => format!("Mechanical {k}"),
+        Layer::TopOverlay | Layer::BottomOverlay => l.word(),
         other => {
             let s = format!("{other:?}");
             let mut out = String::new();

@@ -94,7 +94,7 @@ pub(super) fn drawn_land(d: &mut Dims, family: Drawn) -> Result<Footprint, Strin
     // A drawing dimensions the pad centres, the gap between the pads or their outer edges: take whichever it gives.
     let pitch = |d: &mut Dims, axis: &str, pad: f64| -> Result<f64, String> {
         let keys = [format!("pitch_{axis}"), format!("gap_{axis}"), format!("outer_{axis}")];
-        let given: Vec<usize> = (0..3).filter(|&i| d.given.get(&keys[i]).is_some()).collect();
+        let given: Vec<usize> = (0..3).filter(|&i| d.get(&keys[i]).is_some()).collect();
         match given[..] {
             [0] => d.num_or(&keys[0], None),
             [1] => Ok(d.num_or(&keys[1], None)? + pad),

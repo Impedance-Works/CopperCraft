@@ -1,6 +1,6 @@
 //! The undo history as data, and undoing or redoing several steps at once.
 
-use crate::{Command, Error, Result, params};
+use crate::{no_params, Command, Error, Result, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,7 +25,8 @@ pub(super) fn steps(command: &str, v: Value, available: usize) -> Result<usize> 
 
 cmd!(EDIT_HISTORY, "edit.history", "Undo History", "List the changes that can be undone (oldest first, the last one is undone first) and those that can be redone (next first). `edit.undo {\"steps\": 3}` goes back three.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("edit.history", v)?;
         let (undo, redo) = s.history();
         Ok(json!({"undo": undo, "redo": redo}))
     });

@@ -6,7 +6,7 @@ use super::{Report, letters};
 use crate::pcb::{STACK_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
 use coppercraft_altium::pcb::stack::{CORE, PREPREG};
 use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
-use coppercraft_model::impedance;
+use coppercraft_model::impedance::{self, ImpedanceProfile};
 use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
 use coppercraft_model::rules::{Rule, RuleKind, query::nets_named};
 use std::collections::BTreeSet;
@@ -112,13 +112,16 @@ fn filler(r: &Rule, added: &[Rule]) -> bool {
     r.name().ends_with("_NotInAltium") && !r.enabled() && added.iter().any(same)
 }
 
+/// A test that pairs a rule of ours with one of the file's.
+type RuleTest<'a> = dyn Fn(&Rule, &Rule) -> bool + 'a;
+
 /// Which of `file`'s rules each of `now` is: the same unique id and name, else the id, else the
 /// name; always of the same kind.
 fn pair_rules(now: &[Rule], file: &[Rule]) -> Vec<Option<usize>> {
     let mut out = vec![None; now.len()];
     let mut used = vec![false; file.len()];
     let same_id = |a: &Rule, b: &Rule| !a.unique_id().is_empty() && a.unique_id() == b.unique_id();
-    let tests: [&dyn Fn(&Rule, &Rule) -> bool; 3] = [&|a, b| same_id(a, b) && a.name() == b.name(), &same_id, &|a, b| a.name() == b.name()];
+    let tests: [&RuleTest<'_>; 3] = [&|a, b| same_id(a, b) && a.name() == b.name(), &same_id, &|a, b| a.name() == b.name()];
     for same in tests {
         for (i, r) in now.iter().enumerate() {
             if out[i].is_none()
@@ -141,19 +144,9 @@ fn new_priority(r: &Rule, rules: &[Rule], pairs: &[Option<usize>], fillers: &[Ru
     if r.priority() > last { last + before.len() as i64 } else { r.priority() }
 }
 
-/// `reference` is the file with its nets already renamed, `renamed` what that does to a scope.
-pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&str) -> String, doc: &mut PcbDoc, file: &str, report: &mut Report) {
-    // The reference has the file's rules first, in order.
-    let n = doc.rules().len();
-    let (was, fillers) = reference.rules.split_at(n.min(reference.rules.len()));
-    let profiles = doc.board().map(crate::impedance::read_profiles).unwrap_or_default();
-    let checked = checked_kinds(doc);
-    // Imports before revision 2 may lack a property of ours; that is not an edit.
-    let first_import = board.imported < STACK_REV;
-    let mut unwritten: Vec<(String, String)> = vec![];
-    let pairs = pair_rules(&board.rules, was);
-    let mut rules = board.rules.clone();
-    for (r, old) in rules.iter_mut().zip(&pairs).filter_map(|(r, k)| Some((r, &was[(*k)?]))) {
+/// Keep the file's scopes where ours only emptied them or still name a net under its old name.
+fn restore_scopes(rules: &mut [Rule], pairs: &[Option<usize>], was: &[Rule], board: &Board, renamed: &impl Fn(&str) -> String) {
+    for (r, old) in rules.iter_mut().zip(pairs).filter_map(|(r, k)| Some((r, &was[(*k)?]))) {
         for (key, now, then) in [("SCOPE1EXPRESSION", r.scope1().to_string(), old.scope1()), ("SCOPE2EXPRESSION", r.scope2().to_string(), old.scope2())] {
             // Empty where the file says `All`, as in a rule made here, or still under the old name of
             // a net that is gone: not an edit, so what the file has stays.
@@ -165,8 +158,11 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
             }
         }
     }
-    // Altium's keys for the profile rule `r` follows.
-    let follow = |r: &mut Rule, unwritten: &mut Vec<(String, String)>| match r.get("IMPEDANCEPROFILE").map(str::to_string) {
+}
+
+/// Altium's keys for the profile rule `r` follows.
+fn follow_profile(r: &mut Rule, profiles: &[(String, ImpedanceProfile)], unwritten: &mut Vec<(String, String)>) {
+    match r.get("IMPEDANCEPROFILE").map(str::to_string) {
         Some(name) => match profiles.iter().find(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
             Some((id, p)) => {
                 r.set("IMPEDANCEPROFILEDRIVEN", "TRUE");
@@ -177,18 +173,31 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         },
         None if r.get("IMPEDANCEPROFILEDRIVEN").is_some() => r.set("IMPEDANCEPROFILEDRIVEN", "FALSE"),
         None => {}
-    };
+    }
+}
+
+struct Existing<'a> {
+    rules: &'a [Rule],
+    pairs: &'a [Option<usize>],
+    was: &'a [Rule],
+    board: &'a Board,
+    reference: &'a Board,
+    profiles: &'a [(String, ImpedanceProfile)],
+    first_import: bool,
+}
+
+fn update_existing(doc: &mut PcbDoc, existing: &Existing, unwritten: &mut Vec<(String, String)>) -> usize {
     let mut changed = 0;
-    for (r, k) in rules.iter().zip(&pairs).filter_map(|(r, k)| Some((r, (*k)?))) {
-        let old = &was[k];
-        if let Some(what) = stale_sizes(r, board).filter(|w| stale_sizes(old, reference).as_ref() != Some(w)) {
+    for (r, k) in existing.rules.iter().zip(existing.pairs).filter_map(|(r, k)| Some((r, (*k)?))) {
+        let old = &existing.was[k];
+        if let Some(what) = stale_sizes(r, existing.board).filter(|w| stale_sizes(old, existing.reference).as_ref() != Some(w)) {
             unwritten.push((r.name().into(), what));
         }
         if r == old {
             continue;
         }
         let mut now = r.clone();
-        let differs = |key: &str| r.get(key) != old.get(key) && !(first_import && r.get(key).is_none());
+        let differs = |key: &str| r.get(key) != old.get(key) && !(existing.first_import && r.get(key).is_none());
         if differs("GAP") {
             one_gap(&mut now);
             with_table(&mut now, old.get(TABLE).is_some());
@@ -200,7 +209,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
             unwritten.push((r.name().into(), BOUNDARY_LOST.into()));
         }
         if differs("IMPEDANCEPROFILE") {
-            follow(&mut now, &mut unwritten);
+            follow_profile(&mut now, existing.profiles, unwritten);
         }
         let rec = &mut doc.rules_mut()[k];
         let before = rec.clone();
@@ -217,16 +226,22 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
         changed += usize::from(*rec != before);
     }
-    let kept: BTreeSet<usize> = pairs.iter().flatten().copied().collect();
-    let removed: BTreeSet<usize> = (0..was.len()).filter(|k| !kept.contains(k)).collect();
-    let gone = removed.len();
-    if gone > 0 {
-        super::remove_at(doc.rules_mut(), &removed);
-        super::close_up(doc, "Rule", &removed);
-    }
+    changed
+}
+
+struct Adding<'a> {
+    rules: &'a [Rule],
+    pairs: &'a [Option<usize>],
+    fillers: &'a [Rule],
+    checked: &'a Option<Vec<u16>>,
+    profiles: &'a [(String, ImpedanceProfile)],
+    file: &'a str,
+}
+
+fn add_rules(doc: &mut PcbDoc, adding: &Adding, unwritten: &mut Vec<(String, String)>) -> usize {
     let mut ids: BTreeSet<String> = doc.rules().iter().filter_map(|r| r.get("UNIQUEID")).collect();
     let mut added = 0;
-    for (i, r) in rules.iter().enumerate().filter(|(i, r)| pairs[*i].is_none() && !filler(r, fillers)) {
+    for (i, r) in adding.rules.iter().enumerate().filter(|(i, r)| adding.pairs[*i].is_none() && !filler(r, adding.fillers)) {
         let Some(code) = r.kind().rules6_code() else {
             unwritten.push((r.name().into(), format!("the new rule: its kind {} has no Altium rule number", r.kind().name())));
             continue;
@@ -238,18 +253,18 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         }
         // Our batch check leaves the rule out, and Altium's its whole kind.
         let off = unchecked(&r);
-        if off != checked.as_ref().is_some_and(|c| !c.contains(&code)) {
+        if off != adding.checked.as_ref().is_some_and(|c| !c.contains(&code)) {
             unwritten.push((r.name().into(), if off { UNCHECKED.into() } else { "that the batch check covers it: the file leaves its kind out (Altium sets that per kind, under Tools > Design Rule Check)".into() }));
         }
         if by_boundary(&r) {
             unwritten.push((r.name().into(), BOUNDARY_LOST.into()));
         }
         if r.get("IMPEDANCEPROFILE").is_some() {
-            follow(&mut r, &mut unwritten);
+            follow_profile(&mut r, adding.profiles, unwritten);
         }
-        r.set_priority(new_priority(&r, &rules, &pairs, fillers));
+        r.set_priority(new_priority(&r, adding.rules, adding.pairs, adding.fillers));
         if r.unique_id().is_empty() || ids.contains(r.unique_id()) {
-            let id = (0..).map(|k| letters(&format!("{file}/rule/{i}/{}", r.name()), k)).find(|id| !ids.contains(id)).unwrap_or_default();
+            let id = (0..).map(|k| letters(&format!("{}/rule/{i}/{}", adding.file, r.name()), k)).find(|id| !ids.contains(id)).unwrap_or_default();
             r.set_unique_id(&id);
         }
         ids.insert(r.unique_id().to_string());
@@ -260,6 +275,33 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
         doc.rules_mut().push(rec);
         added += 1;
     }
+    added
+}
+
+/// `reference` is the file with its nets already renamed, `renamed` what that does to a scope.
+pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&str) -> String, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    // The reference has the file's rules first, in order.
+    let n = doc.rules().len();
+    let (was, fillers) = reference.rules.split_at(n.min(reference.rules.len()));
+    let profiles = doc.board().map(crate::impedance::read_profiles).unwrap_or_default();
+    let checked = checked_kinds(doc);
+    // Imports before revision 2 may lack a property of ours; that is not an edit.
+    let first_import = board.imported < STACK_REV;
+    let mut unwritten: Vec<(String, String)> = vec![];
+    let pairs = pair_rules(&board.rules, was);
+    let mut rules = board.rules.clone();
+    restore_scopes(&mut rules, &pairs, was, board, &renamed);
+    let existing = Existing { rules: &rules, pairs: &pairs, was, board, reference, profiles: &profiles, first_import };
+    let changed = update_existing(doc, &existing, &mut unwritten);
+    let kept: BTreeSet<usize> = pairs.iter().flatten().copied().collect();
+    let removed: BTreeSet<usize> = (0..was.len()).filter(|k| !kept.contains(k)).collect();
+    let gone = removed.len();
+    if gone > 0 {
+        super::remove_at(doc.rules_mut(), &removed);
+        super::close_up(doc, "Rule", &removed);
+    }
+    let adding = Adding { rules: &rules, pairs: &pairs, fillers, checked: &checked, profiles: &profiles, file };
+    let added = add_rules(doc, &adding, &mut unwritten);
     for (map, n) in [(&mut report.changed, changed), (&mut report.added, added), (&mut report.deleted, gone)] {
         if n > 0 {
             *map.entry("Rules6".into()).or_default() += n;

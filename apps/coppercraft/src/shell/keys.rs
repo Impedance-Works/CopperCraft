@@ -1,7 +1,7 @@
 //! Keyboard: egui key events become `coppercraft_keymap` strokes; chords resolve to commands, and while a
 //! chord is half typed its next keys show in a hint popup, like Altium's accelerator menus.
 
-use super::{DocKind, Shell};
+use super::{Doc, DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::{geom::segment_distance, pcb::{Kind, Layer}};
@@ -267,6 +267,9 @@ impl Shell {
     }
 
     pub(super) fn context(&self) -> Context {
+        if !self.doc_open() {
+            return Context::Any;
+        }
         match self.kind() {
             DocKind::Schematic => Context::Schematic,
             DocKind::Pcb => Context::Pcb,
@@ -281,6 +284,9 @@ impl Shell {
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
         if self.via_pick_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
+            return None;
+        }
+        if self.keys.pending.is_none() && self.tune_suggest_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -326,6 +332,9 @@ impl Shell {
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
     pub(super) fn pcb_tab_events(&self, ctx: &egui::Context, events: &mut [egui::Event]) -> bool {
+        if self.tune_suggest_takes_tab() {
+            return false;
+        }
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
         if !events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
@@ -359,6 +368,10 @@ impl Shell {
             ctx.copy_text(text);
         }
         if self.pause_keys(ctx) {
+            return;
+        }
+        // Tab while the suggestion preview is opted in cycles viable tuning suggestions.
+        if self.tune_suggest_tab(ctx) {
             return;
         }
         // Tab while a tool runs pauses it, even when a field (the Components search after P,P) has the keyboard.
@@ -434,6 +447,10 @@ impl Shell {
             let label = s.to_string();
             // They answer the popup in front, and must not also cancel or finish on the board.
             if popup && self.keys.pending.is_none() && matches!(label.as_str(), "Esc" | "Enter") {
+                continue;
+            }
+            // Tab and Esc drive the tuning suggestion preview while it is opted in.
+            if self.keys.pending.is_none() && self.tune_suggest_key(&label) {
                 continue;
             }
             // 1-4 set a tuning tool's amplitude and gap, not the 3D view.
@@ -568,17 +585,20 @@ impl Shell {
                 self.engine(command, json!({}));
             }
             "edit.deselect.all_on_current_document" => {
-                let p = match self.docs.get(self.active).map(|d| (d.kind, d.index)) {
-                    Some((DocKind::Pcb, i)) => json!({"board": i}),
-                    Some((_, i)) => json!({"sheet": i}),
-                    None => return true,
+                let p = if let Some(i) = self.board_index() {
+                    json!({"board": i})
+                } else if let Some(i) = self.sheet_index() {
+                    json!({"sheet": i})
+                } else {
+                    return true;
                 };
                 self.st.selected_entry = None;
                 self.engine(command, p);
             }
             "edit.deselect.all_open_documents" => {
-                let of = |k: DocKind| self.docs.iter().filter(|d| d.kind == k).map(|d| d.index).collect::<Vec<_>>();
-                let p = json!({"sheets": of(DocKind::Schematic), "boards": of(DocKind::Pcb)});
+                let sheets: Vec<usize> = self.docs.iter().filter_map(Doc::sheet).collect();
+                let boards: Vec<usize> = self.docs.iter().filter_map(Doc::board).collect();
+                let p = json!({"sheets": sheets, "boards": boards});
                 self.st.selected_entry = None;
                 self.engine(command, p);
             }
@@ -638,6 +658,9 @@ impl Shell {
 
     /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
     pub(super) fn key_command(&mut self, c: &str) {
+        if !self.doc_open() && matches!(c, "place.backspace" | "place.enter") {
+            return;
+        }
         if c != "edit.properties" {
             self.keys.pcb_tab_selection = None;
         }
@@ -743,6 +766,7 @@ impl Shell {
         use super::tools::Tool;
         let drawing = match &self.tool {
             Tool::Wire { points, .. } | Tool::Route { points, .. } | Tool::Pour { points } | Tool::Lasso { points } | Tool::Shape { points, rect: false } => !points.is_empty(),
+            Tool::Pair => self.live_pair.is_some(),
             _ => false,
         };
         if drawing {
@@ -1037,7 +1061,7 @@ mod tests {
             let mut shell = Shell::new(&ctx, None);
             shell.set_keymap(Keys::altium().base);
             shell.home.active = false;
-            shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
+            shell.active = shell.docs.iter().position(|d| d.board().is_some()).unwrap();
             let run = |shell: &mut Shell, id, args| shell.session.run(id, args).unwrap();
             run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["5mm", "2mm"], ["10mm", 0]], "width": "0.25mm"}));
             run(&mut shell, "pcb.place.via", json!({"board": 0, "at": ["10mm", 0], "diameter": "0.6mm", "hole": "0.3mm"}));
@@ -1100,7 +1124,7 @@ mod tests {
         assert_eq!(k.press_text("G", Context::Pcb, false).as_deref(), Some("view.grids.set_snap_grid"));
         assert_eq!(k.press_text("T", Context::Pcb, false), None);
         assert_eq!(k.press_text("M", Context::Pcb, false).as_deref(), Some("pcb.tools.reset_error_markers"));
-        // L flips the layer while a part is in hand and otherwise opens View Configuration.
+        // L flips the layer while a part is in hand and otherwise opens Layers and Display.
         assert_eq!(k.press_text("L", Context::Pcb, true).as_deref(), Some("pcb.layer.flip"));
         assert_eq!(k.press_text("L", Context::Pcb, false).as_deref(), Some("view.view_configuration"));
     }
@@ -1125,7 +1149,7 @@ mod tests {
         let s = Shell::new(&egui::Context::default(), None);
         let mut k = Keys::altium();
         bind_menus(&mut super::super::outline::Ui::load(), &mut k);
-        for (menus, ctx, count) in [(&s.ui.sch_menus, Context::Schematic, 14), (&s.ui.pcb_menus, Context::Pcb, 17)] {
+        for (menus, ctx, count) in [(&s.ui.sch_menus, Context::Schematic, 14), (&s.ui.pcb_menus, Context::Pcb, 18)] {
             let rows: Vec<_> = chord_menu(menus, "A").expect("A opens a menu").iter().filter(|n| !n.separator).collect();
             assert_eq!(rows.len(), count);
             assert_eq!(rows.last().unwrap().command.as_deref(), Some("edit.align.align"), "the dialog is last");

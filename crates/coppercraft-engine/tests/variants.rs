@@ -430,7 +430,11 @@ fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
 /// Rows of a report by designator, with the columns after it.
 fn rows(s: &mut Session, id: &str, variant: &str, columns: &[&str]) -> std::collections::BTreeMap<String, Vec<String>> {
     let columns: Vec<&str> = ["Designator"].iter().chain(columns).copied().collect();
-    let r = s.run(id, json!({"variant": variant, "columns": columns, "group": false})).unwrap();
+    let mut ask = json!({"variant": variant});
+    if id == "reports.bill_of_materials" {
+        (ask["columns"], ask["group"]) = (json!(columns), json!(false));
+    }
+    let r = s.run(id, ask).unwrap();
     r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r.as_array().unwrap()[1..].iter().map(|c| c.as_str().unwrap().to_string()).collect())).collect()
 }
 
@@ -490,7 +494,11 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     // Every copy on a panel shows what its board does.
     let panel = s.run("pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2})).unwrap()["board"].clone();
     let copies = |s: &mut Session, id: &str, variant: &str| -> std::collections::BTreeMap<String, String> {
-        let r = s.run(id, json!({"board": panel, "variant": variant, "columns": ["Designator", "Comment"], "group": false})).unwrap();
+        let mut ask = json!({"board": panel, "variant": variant});
+        if id == "reports.bill_of_materials" {
+            (ask["columns"], ask["group"]) = (json!(["Designator", "Comment"]), json!(false));
+        }
+        let r = s.run(id, ask).unwrap();
         r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[1].as_str().unwrap().to_string())).collect()
     };
     let panels = [copies(&mut s, "reports.bill_of_materials", ""), copies(&mut s, "reports.bill_of_materials", "Lite"), copies(&mut s, "reports.pick_place", "Lite")];

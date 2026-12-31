@@ -1,0 +1,449 @@
+//! The handles of the one selected length tuning pattern: squares at its start and end slide the
+//! run along its straight track, and a round handle at the top of the bumps sets the amplitude.
+//! A drag draws the run it would make and the release is one `pcb.tuning.set`.
+
+use super::pointer::Action;
+use super::poly_grips::{EDGE_PX, LINE, RIM, middle, nearest_on_segment, px_len};
+use super::props::spaced;
+use super::tools::Tool;
+use super::{Shell, lining};
+use crate::view::{Xf, on_board};
+use coppercraft_engine::Sel;
+use coppercraft_model::Id;
+use coppercraft_model::geom::{Coord, Point, pt};
+use coppercraft_model::pcb;
+use coppercraft_model::tuning::{Lane, Tuning};
+use coppercraft_route::pattern;
+use egui::{Shape, Stroke, StrokeKind, vec2};
+use serde_json::{Value, json};
+
+/// Starts the drag label of a held handle.
+const TAG: &str = "G:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Grip {
+    Start,
+    End,
+    Amplitude,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    From(Point),
+    To(Point),
+    Amplitude(Coord),
+}
+
+/// The run a pattern sits on, in the middle of its lanes, and how its bumps stand.
+struct Base {
+    board: usize,
+    id: u64,
+    start: Point,
+    end: Point,
+    straight: bool,
+    side: f64,
+    amplitude: Coord,
+    step: Coord,
+    run_len: f64,
+}
+
+/// A handle held down.
+pub(super) struct Held {
+    board: usize,
+    id: u64,
+    grip: Grip,
+    start: Point,
+    /// Where the pointer was last.
+    now: Point,
+    /// What it last asked for.
+    asked: Option<Change>,
+    refused: Option<String>,
+    /// The last change that worked.
+    good: Option<Change>,
+    /// Let go: it shows until the design has it (`job_poll`).
+    dropped: bool,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub held: Option<Held>,
+    /// The Properties of the selected pattern (tune_select.rs).
+    pub picked: Option<super::tune_select::Picked>,
+}
+
+fn lane_ends(l: &Lane) -> Option<(Point, Point)> {
+    Some((l.base.first()?.a, l.base.last()?.b))
+}
+
+fn left(a: Point, b: Point) -> (f64, f64) {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len = dx.hypot(dy);
+    if len == 0.0 { (0.0, 0.0) } else { (-dy / len, dx / len) }
+}
+
+fn shifted(p: Point, n: (f64, f64), d: f64) -> Point {
+    pt(p.x + (n.0 * d).round() as Coord, p.y + (n.1 * d).round() as Coord)
+}
+
+fn signed_distance(a: Point, b: Point, p: Point) -> f64 {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len = dx.hypot(dy);
+    if len == 0.0 { 0.0 } else { (dx * (p.y - a.y) as f64 - dy * (p.x - a.x) as f64) / len }
+}
+
+/// Which side of the base line the bumps stand on: +1 left, -1 right, left when both or neither.
+fn bump_side(b: &pcb::Board, t: &Tuning, start: Point, end: Point, width: Coord) -> f64 {
+    let mut ext = (0.0f64, 0.0f64);
+    let mut add = |p: Point| {
+        let s = signed_distance(start, end, p);
+        ext.0 = ext.0.max(s);
+        ext.1 = ext.1.max(-s);
+    };
+    for lane in &t.lanes {
+        for i in b.lane_items(lane) {
+            match &i.kind {
+                pcb::Kind::Track { a, b, .. } => {
+                    add(*a);
+                    add(*b);
+                }
+                pcb::Kind::Arc { arc, .. } => {
+                    for p in arc.flatten(100_000) {
+                        add(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tol = width.max(1) as f64 * 0.1;
+    if ext.1 > ext.0 + tol { -1.0 } else { 1.0 }
+}
+
+fn base_of(board: usize, b: &pcb::Board, t: &Tuning) -> Option<Base> {
+    let (s0, e0) = lane_ends(t.lanes.first()?)?;
+    let (start, end) = match t.lanes.as_slice() {
+        [_, l1] => {
+            let (s1, e1) = lane_ends(l1)?;
+            let d = e0 - s0;
+            let proj = |p: Point| (p.x - s0.x) as f64 * d.x as f64 + (p.y - s0.y) as f64 * d.y as f64;
+            let (s1, e1) = if proj(s1) > proj(e1) { (e1, s1) } else { (s1, e1) };
+            (middle((s0, s1)), middle((e0, e1)))
+        }
+        _ => (s0, e0),
+    };
+    let width = t.lanes.first()?.base.first()?.width;
+    let run_len = t.lanes.first()?.base.iter().map(|s| s.a.distance(s.b)).sum();
+    Some(Base {
+        board,
+        id: t.id.0,
+        start,
+        end,
+        straight: t.lanes.iter().all(|l| l.base.len() == 1),
+        side: bump_side(b, t, start, end, width),
+        amplitude: t.settings.amplitude,
+        step: t.settings.amplitude_step.max(1),
+        run_len,
+    })
+}
+
+impl Base {
+    fn mid(&self) -> Point {
+        middle((self.start, self.end))
+    }
+
+    fn amplitude_at(&self) -> Point {
+        self.amplitude_point(self.amplitude)
+    }
+
+    fn amplitude_point(&self, amp: Coord) -> Point {
+        shifted(self.mid(), left(self.start, self.end), self.side * amp as f64)
+    }
+}
+
+fn shown_grips(base: &Base, tol: Coord) -> Vec<(Grip, Point)> {
+    if base.run_len < px_len(EDGE_PX, tol) {
+        return vec![];
+    }
+    let mut out = vec![(Grip::Start, base.start), (Grip::End, base.end)];
+    if base.straight {
+        out.push((Grip::Amplitude, base.amplitude_at()));
+    }
+    out
+}
+
+fn grip_at(base: &Base, at: Point, tol: Coord) -> Option<Grip> {
+    let near = shown_grips(base, tol).into_iter().rev().filter(|(_, q)| q.distance(at) <= tol as f64);
+    near.min_by(|x, y| x.1.distance(at).total_cmp(&y.1.distance(at))).map(|g| g.0)
+}
+
+/// The straight track the pattern sits in, middle of both lanes for a pair, in run order.
+fn host_lines(b: &pcb::Board, t: &Tuning) -> Option<Vec<(Point, Point)>> {
+    let mut flat = b.clone();
+    let hosts = pattern::straighten(&mut flat, t.id).ok()?;
+    let l0 = hosts.first()?.lines.as_slice();
+    if l0.is_empty() {
+        return None;
+    }
+    match t.lanes.as_slice() {
+        [_, _] if hosts.len() >= 2 && hosts[1].lines.len() == l0.len() => {
+            let (s0, e0) = lane_ends(&t.lanes[0])?;
+            let d = e0 - s0;
+            let mut l1: Vec<(Point, Point)> = hosts[1].lines.to_vec();
+            let proj = |p: Point| (p.x - s0.x) as f64 * d.x as f64 + (p.y - s0.y) as f64 * d.y as f64;
+            if let (Some(first), Some(last)) = (l1.first(), l1.last())
+                && proj(first.0) > proj(last.1)
+            {
+                l1.reverse();
+                for s in &mut l1 {
+                    *s = (s.1, s.0);
+                }
+            }
+            Some(l0.iter().zip(&l1).map(|(&(a0, b0), &(a1, b1))| (middle((a0, a1)), middle((b0, b1)))).collect())
+        }
+        _ => Some(l0.to_vec()),
+    }
+}
+
+/// How far along `segments` the point nearest `at` is.
+fn along(segments: &[(Point, Point)], at: Point) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    let mut base = 0.0;
+    for &(a, b) in segments {
+        let (q, d) = nearest_on_segment(at, (a, b));
+        let ab = b - a;
+        let len2 = ab.dot(ab);
+        let len = a.distance(b);
+        let t = if len2 == 0 { 0.0 } else { ((q - a).dot(ab) as f64 / len2 as f64).clamp(0.0, 1.0) };
+        let coord = base + t * len;
+        if best.is_none_or(|x| d < x.0) {
+            best = Some((d, coord));
+        }
+        base += len;
+    }
+    best.map(|x| x.1)
+}
+
+fn point_along(segments: &[(Point, Point)], coord: f64) -> Option<Point> {
+    let mut base = 0.0;
+    for &(a, b) in segments {
+        let len = a.distance(b);
+        if len > 0.0 && coord <= base + len {
+            let t = ((coord - base) / len).clamp(0.0, 1.0);
+            return Some(pt(a.x + ((b.x - a.x) as f64 * t).round() as Coord, a.y + ((b.y - a.y) as f64 * t).round() as Coord));
+        }
+        base += len;
+    }
+    segments.last().map(|s| s.1)
+}
+
+fn tuning_params(board: usize, id: u64, change: Change) -> Value {
+    match change {
+        Change::From(p) => json!({"board": board, "id": id, "from": [p.x, p.y]}),
+        Change::To(p) => json!({"board": board, "id": id, "to": [p.x, p.y]}),
+        Change::Amplitude(a) => json!({"board": board, "id": id, "amplitude": a}),
+    }
+}
+
+impl Shell {
+    /// The one selected tuning pattern that shows its handles.
+    pub(super) fn tune_one(&self) -> Option<(usize, &pcb::Board, &Tuning)> {
+        let [Sel::Board { board, .. }, ..] = self.session.selection[..] else { return None };
+        if self.tool != Tool::Select || self.board_index() != Some(board) || self.plan_on() || self.opts.boxsel.is_some() || self.opts.carry != 0 {
+            return None;
+        }
+        let b: &pcb::Board = self.session.project.boards.get(board)?;
+        let mut found = None;
+        for s in &self.session.selection {
+            let Sel::Board { board: k, id } = *s else { return None };
+            if k != board {
+                return None;
+            }
+            let id = b.tuning(Id(id)).map(|t| t.id).or_else(|| b.tuning_of(Id(id)).map(|t| t.id))?;
+            if *found.get_or_insert(id) != id {
+                return None;
+            }
+        }
+        let t = b.tuning(found?)?;
+        if !t.lanes.iter().all(|l| b.lane_on(l).is_some_and(|x| self.can_pick(x.1))) {
+            return None;
+        }
+        Some((board, b, t))
+    }
+
+    fn tune_base(&self) -> Option<Base> {
+        let (board, b, t) = self.tune_one()?;
+        base_of(board, b, t)
+    }
+
+    /// The handle held, while the button is down or the design is taking the new run.
+    fn tune_held(&self) -> Option<&Held> {
+        self.tune.held.as_ref().filter(|h| h.dropped || self.drag.is_some())
+    }
+
+    /// A press at `start`: true when it took hold of a handle.
+    pub(super) fn tune_begin(&mut self, start: Point, tol: Coord) -> bool {
+        let Some((board, id, grip)) = self.tune_base().and_then(|base| Some((base.board, base.id, grip_at(&base, start, tol)?))) else { return false };
+        self.tune.held = Some(Held { board, id, grip, start, now: start, asked: None, refused: None, good: None, dropped: false });
+        (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
+        self.clear_drag_feedback();
+        true
+    }
+
+    /// Where the held handle goes with the pointer at `now`. None when it stays where it was.
+    fn tune_change(&self, h: &Held, now: Point) -> Option<Change> {
+        if now == h.start {
+            return None;
+        }
+        let (board, b, t) = self.tune_one()?;
+        if board != h.board || t.id.0 != h.id {
+            return None;
+        }
+        let base = base_of(board, b, t)?;
+        match h.grip {
+            Grip::Start | Grip::End => {
+                let host = host_lines(b, t)?;
+                let total: f64 = host.iter().map(|&(a, b)| a.distance(b)).sum();
+                let start_c = along(&host, base.start)?;
+                let end_c = along(&host, base.end)?;
+                let want = along(&host, now)?;
+                let (c, was) = if h.grip == Grip::Start { (want.clamp(0.0, end_c), start_c) } else { (want.clamp(start_c, total), end_c) };
+                if (c - was).abs() < 2.0 {
+                    return None;
+                }
+                let p = point_along(&host, c)?;
+                Some(if h.grip == Grip::Start { Change::From(p) } else { Change::To(p) })
+            }
+            Grip::Amplitude if base.straight => {
+                let dist = signed_distance(base.start, base.end, now).abs();
+                let steps = (dist / base.step as f64).round().max(1.0);
+                let amp = (steps * base.step as f64).round() as Coord;
+                (amp != base.amplitude).then_some(Change::Amplitude(amp))
+            }
+            Grip::Amplitude => None,
+        }
+    }
+
+    fn tune_checked(&self, board: usize, id: u64, change: Change) -> Result<(), String> {
+        let mut copy = self.session.clone();
+        copy.run("pcb.tuning.set", tuning_params(board, id, change)).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// While a handle is held: the run with the pointer at `now`. A change that cannot be leaves
+    /// the last that could. False when no handle is held.
+    pub(super) fn tune_move(&mut self, now: Point) -> bool {
+        if self.opts.drag_text.as_deref() != Some(TAG) {
+            return false;
+        }
+        let Some(mut h) = self.tune.held.take() else { return true };
+        h.now = now;
+        let change = self.tune_change(&h, now);
+        if change != h.asked {
+            (h.asked, h.refused) = (change, None);
+            match change {
+                None => h.good = None,
+                Some(c) => match self.tune_checked(h.board, h.id, c) {
+                    Ok(()) => h.good = Some(c),
+                    Err(why) => h.refused = Some(why),
+                },
+            }
+            self.opts.drag_refused = h.refused.is_some().then_some(now - h.start);
+        }
+        self.tune.held = Some(h);
+        true
+    }
+
+    /// Release: one undoable command for the run that shows. False when no handle was held.
+    pub(super) fn tune_end(&mut self, end: Point) -> bool {
+        if !self.tune_move(end) {
+            return false;
+        }
+        (self.drag, self.opts.drag_text, self.opts.drag_refused) = (None, None, None);
+        let Some(mut h) = self.tune.held.take() else { return true };
+        if let Some(why) = h.refused.take() {
+            self.messages.push(format!("Length Tuning Properties: {why}"));
+            return true;
+        }
+        let Some(change) = h.good else { return true };
+        let params = tuning_params(h.board, h.id, change);
+        h.dropped = true;
+        self.tune.held = Some(h);
+        self.engine_start("pcb.tuning.set", params);
+        true
+    }
+
+    /// Esc: the pattern goes back to what it was. False when no handle was held.
+    pub(super) fn tune_drop(&mut self) -> bool {
+        let held = self.tune_held().is_some_and(|h| !h.dropped);
+        if held {
+            self.tune.held = None;
+            (self.drag, self.opts.drag_text, self.opts.drag_refused) = (None, None, None);
+        }
+        held
+    }
+
+    /// What the pointer at `raw` does to a handle.
+    pub(super) fn tune_action(&self, raw: Option<Point>, tol: Coord) -> Option<Action> {
+        let held = self.tune_held();
+        let (grip, base) = match held {
+            Some(h) if h.refused.is_some() => return Some(Action::Refused),
+            Some(h) => (h.grip, self.tune_base()?),
+            None if self.drag.is_some() => return None,
+            None => {
+                let base = self.tune_base()?;
+                (grip_at(&base, raw?, tol)?, base)
+            }
+        };
+        Some(match grip {
+            Grip::Start | Grip::End => Action::Corner,
+            Grip::Amplitude => Action::Side(base.start, base.end),
+        })
+    }
+
+    /// The handles of the selected pattern, and the run a held one would make.
+    pub(super) fn tune_grips_draw(&self, p: &egui::Painter, xf: &Xf, hover: Option<Point>, tol: Coord) {
+        let Some(base) = self.tune_base().filter(|_| self.drag_view.is_none()) else { return };
+        let held = self.tune_held();
+        if let Some((h, change)) = held.and_then(|h| Some((h, h.good?))) {
+            self.tune_change_draw(p, xf, &base, h, change);
+        }
+        let hot = if held.is_none() { hover.and_then(|q| grip_at(&base, q, tol)) } else { None };
+        for (grip, at) in shown_grips(&base, tol) {
+            if held.is_some_and(|h| h.grip == grip && grip == Grip::Amplitude) {
+                continue;
+            }
+            let (c, rim) = (xf.p(at), Stroke::new(if hot == Some(grip) { 3.0 } else { 1.5 }, on_board(RIM)));
+            match grip {
+                Grip::Start | Grip::End => {
+                    p.rect(egui::Rect::from_center_size(c, vec2(10.0, 10.0)), 0.0, egui::Color32::WHITE, rim, StrokeKind::Middle);
+                }
+                Grip::Amplitude => {
+                    p.circle(c, 6.0, on_board(LINE), rim);
+                }
+            }
+        }
+    }
+
+    fn tune_change_draw(&self, p: &egui::Painter, xf: &Xf, base: &Base, h: &Held, change: Change) {
+        let (a, b, amp) = match change {
+            Change::From(start) => (start, base.end, base.amplitude),
+            Change::To(end) => (base.start, end, base.amplitude),
+            Change::Amplitude(amp) => (base.start, base.end, amp),
+        };
+        if a != b {
+            let n = left(a, b);
+            let top_a = shifted(a, n, base.side * amp as f64);
+            let top_b = shifted(b, n, base.side * amp as f64);
+            let box_shape = vec![xf.p(a), xf.p(b), xf.p(top_b), xf.p(top_a)];
+            p.add(Shape::convex_polygon(box_shape, on_board(LINE).gamma_multiply(0.15), Stroke::new(3.0, on_board(LINE))));
+        }
+        let text = match change {
+            Change::Amplitude(amp) => spaced(amp, self.units_mm),
+            _ => spaced(a.distance(b) as Coord, self.units_mm),
+        };
+        lining::draw_tag(p, xf.p(h.now) + vec2(26.0, 14.0), text);
+    }
+}
+
+#[cfg(test)]
+#[path = "tune_grips_tests.rs"]
+pub(in crate::shell) mod tests;

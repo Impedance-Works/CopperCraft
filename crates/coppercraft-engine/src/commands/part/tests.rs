@@ -401,6 +401,31 @@ fn a_footprint_is_generated_from_datasheet_numbers_and_kept_for_review() {
 }
 
 #[test]
+fn a_misspelled_option_in_a_footprint_generator_is_refused() {
+    let mut s = crate::session();
+    s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
+    let before = open_part(&mut s, "OPA").unwrap().footprint.clone();
+    let e = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "dims": {"pins": 8, "pich": 1.27}})).unwrap_err().to_string();
+    assert!(e.contains(r#"no option "dims.pich" for part.footprint.generate: did you mean "dims.pitch"?"#), "{e}");
+    assert_eq!(open_part(&mut s, "OPA").unwrap().footprint, before, "a refused generate changes nothing");
+    let valid = json!({"part": "OPA", "kind": "soic", "density": "B", "dims": {"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]}});
+    assert_eq!(s.run("part.footprint.generate", valid).unwrap()["pads"], 8);
+
+    let (mut s, dir) = saved_project("part-generator-typo");
+    let pins = "1, A\n2, B\n3, C\n4, D\n5, E\n6, F\n7, G\n8, H";
+    let typo = json!({"mpn": "SOIC8", "pins_csv": pins, "footprint": {"generator": "soic", "pins": 8, "pich": 1.27}});
+    let e = s.run("library.create_part", typo).unwrap_err().to_string();
+    assert!(e.contains(r#"no option "footprint.pich" for library.create_part: did you mean "footprint.pitch"?"#), "{e}");
+    assert!(s.project_parts.is_empty(), "a refused create_part adds nothing");
+    let bad_dims = json!({"mpn": "SOIC8", "pins_csv": pins, "footprint": {"ipc": "soic", "dims": {"pins": 8, "pich": 1.27}}});
+    let e = s.run("library.create_part", bad_dims).unwrap_err().to_string();
+    assert!(e.contains(r#"no option "footprint.dims.pich" for library.create_part: did you mean "footprint.dims.pitch"?"#), "{e}");
+    let good = json!({"mpn": "SOIC8", "pins_csv": pins, "footprint": {"generator": "soic", "pins": 8}});
+    assert_eq!(s.run("library.create_part", good).unwrap()["pins"], 8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_footprint_wizard_takes_a_density_level() {
     let mut s = crate::session();
     s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();

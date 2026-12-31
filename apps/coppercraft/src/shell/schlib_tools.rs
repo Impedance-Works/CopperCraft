@@ -2,7 +2,7 @@
 //! through the library, and carry the open one to the sheets.
 
 use super::dialog::{Part, Popup, Size, button, field, main_button};
-use super::{DocKind, Shell};
+use super::{DocKind, Page, Shell};
 use coppercraft_engine::commands::part_fp;
 use serde_json::json;
 
@@ -84,10 +84,10 @@ impl Shell {
             self.lib_show(&id, kind);
         }
         self.update_document_changes();
-        let left = self.docs.iter().filter(|d| self.doc_part(d) == Some(from)).map(|d| d.index).next();
-        if let Some(index) = left
+        let left = self.docs.iter().filter(|d| self.doc_part(d) == Some(from)).map(|d| d.page).next();
+        if let Some(page) = left
             && self.session.editing.iter().any(|p| p.id == id)
-            && ![DocKind::Schematic, DocKind::Pcb].iter().any(|k| self.document_changed(*k, index))
+            && ![DocKind::Schematic, DocKind::Pcb].iter().any(|k| self.document_changed(*k, page))
         {
             self.closed_part_tabs.retain(|(p, _)| p != from);
             self.engine("part.close", json!({"part": from}));
@@ -97,19 +97,19 @@ impl Shell {
 
     /// The id of the part a document tab edits.
     fn doc_part(&self, doc: &super::Doc) -> Option<&str> {
-        doc.index.checked_sub(super::panels::PART_DOC).and_then(|i| self.session.editing.get(i)).map(|p| p.id.as_str())
+        doc.page.part().and_then(|i| self.session.editing.get(i)).map(|p| p.id.as_str())
     }
 
     /// Update Schematics: save the open part if it has changes, then list what changes on the
     /// components placed from it in the change order.
     fn schlib_update(&mut self, id: &str) {
         self.update_document_changes();
-        let index = self.docs.get(self.active).map_or(0, |d| d.index);
-        if self.session.library.get(id).is_none() || [DocKind::Schematic, DocKind::Pcb].iter().any(|k| self.document_changed(*k, index)) {
+        let page = self.docs.get(self.active).map_or(Page::Design(0), |d| d.page);
+        if self.session.library.get(id).is_none() || [DocKind::Schematic, DocKind::Pcb].iter().any(|k| self.document_changed(*k, page)) {
             let part = id.to_string();
             return self.lib_save(id, move |shell| {
                 shell.update_document_changes();
-                if !shell.document_changed(DocKind::Schematic, index) {
+                if !shell.document_changed(DocKind::Schematic, page) {
                     shell.schlib_list_updates(&part);
                 } // Else Save said why.
             });

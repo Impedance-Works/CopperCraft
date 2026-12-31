@@ -3,9 +3,10 @@
 
 use crate::geo::{self, Contour};
 use coppercraft_geom::{Coord, Point, Polygon, pt};
-use coppercraft_model::Id;
 use coppercraft_model::pcb::*;
-use coppercraft_shapes::{Copper, Corners, PadOutline, Place, Removed, Shape, hole_ends, pad_outline, rings};
+pub use coppercraft_shapes::Role;
+use coppercraft_shapes::{Copper, Corners, Cover, PadOutline, Place, Shape, each_piece, pad_outline, rings};
+use std::iter::repeat_n;
 
 #[derive(Clone)]
 pub enum Geo {
@@ -13,19 +14,6 @@ pub enum Geo {
     Cap(Point, Point, f64),
     /// Outline then holes.
     Poly(Vec<Vec<Point>>),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Role {
-    Copper,
-    Pad,
-    Via,
-    /// A drilled hole, on every layer; `true` when plated.
-    Hole(bool),
-    /// Removes pour without clearance (a polygon cutout).
-    Cutout,
-    /// A keep-out: removes pour with clearance whatever its net.
-    KeepOut,
 }
 
 #[derive(Clone)]
@@ -142,29 +130,34 @@ impl Cu {
     }
 }
 
-struct Flat<'a> {
-    copper: Copper,
-    tol: Coord,
-    out: Vec<Cu>,
-    removed: Removed<'a>,
-}
-
 /// Every copper object of the board, pour fills included.
 pub fn flatten(board: &Board, tol: Coord) -> Vec<Cu> {
-    let mut f = Flat { copper: Copper::of(board), tol, out: vec![], removed: Removed::of(board) };
-    for (i, item) in board.items.iter().enumerate() {
-        f.item(item, Place::FREE, None, Some(i));
-    }
-    for (component, comp) in board.components.iter().enumerate() {
-        for (index, item) in comp.footprint.items.iter().enumerate() {
-            let start = f.out.len();
-            f.item(item, Place::of(comp), Some(comp.id), None);
-            for copper in &mut f.out[start..] {
-                copper.footprint_item = Some((component, index));
+    flatten_on(board, tol, |_| true)
+}
+
+/// [`flatten`], only the copper positions `want` picks.
+pub fn flatten_on(board: &Board, tol: Coord, want: impl Fn(usize) -> bool) -> Vec<Cu> {
+    let copper = Copper::of(board);
+    let mut out = vec![];
+    each_piece(board, &copper, want, |p| {
+        // A plane's fill passes over the pads listed on it, but they stay part of its stamp: saved
+        // planes are still up to date. So do the pads that a non-plated hole takes all of.
+        let drilled = p.role == Role::Pad && p.bare && !matches!(copper.0[p.on[0]], Layer::Plane(_));
+        let (item, footprint_item) = p.component.map_or((Some(p.index), None), |c| (None, Some((c, p.index))));
+        let mut put = |geo: Geo| out.extend(repeat_n(geo, p.on.len()).zip(p.on).map(|(geo, &layer)| Cu { layer, net: p.net, geo, role: p.role, at: p.at, angle: p.angle, item, drilled, footprint_item }));
+        match p.cover {
+            Cover::Shape(Shape::Line(a, b, width)) => put(Geo::Cap(a, b, width as f64 / 2.0)),
+            Cover::Shape(Shape::Arc(arc, width)) => {
+                // Chords sit inside the true centre line by at most `tol`; widen to cover it.
+                let r = width as f64 / 2.0 + tol as f64;
+                arc.flatten(tol).windows(2).for_each(|w| put(Geo::Cap(w[0], w[1], r)));
             }
+            Cover::Shape(Shape::Area(g)) => put(Geo::Poly(rings(g))),
+            Cover::Pad(shape, size) => pad_geo(p.at, p.angle, shape, size).into_iter().for_each(put),
+            Cover::Text(t, place) => text_box(&t, place).into_iter().for_each(put),
         }
-    }
-    f.out
+    });
+    out
 }
 
 /// The copper [`flatten`] makes of board pour `item` on copper layer `layer`, if it held `fill`.
@@ -183,121 +176,30 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
     })
 }
 
-impl Flat<'_> {
-    fn put(&mut self, l: Layer, xf: Place, net: Option<NetId>, geo: Geo, role: Role, item: Option<usize>) {
-        // The KeepOut layer keeps pours off every copper layer.
-        let (l, role) = if l == Layer::KeepOut { (Layer::MultiLayer, Role::KeepOut) } else { (l, role) };
-        for layer in self.copper.targets(l, xf.mirror()) {
-            self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, drilled: false, footprint_item: None });
+/// The box of what is plotted of a text, its strokes' width round it first: an outline font can be
+/// much wider than the stroke font.
+fn text_box(t: &Text, xf: Place) -> Vec<Geo> {
+    let (lo, hi, s) = match &t.font {
+        TextFont::Stroke | TextFont::StrokeAltium => {
+            let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
+            let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
+            // Strokes reach half their width past the glyph box.
+            (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
         }
+        TextFont::TrueType { family, bold, italic } => {
+            let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+            let points = || drawn.iter().flat_map(|p| p.outline.iter().copied());
+            let Some(first) = points().next() else { return vec![] };
+            let lo = points().fold(first, |m, p| pt(m.x.min(p.x), m.y.min(p.y)));
+            let hi = points().fold(first, |m, p| pt(m.x.max(p.x), m.y.max(p.y)));
+            (lo, hi, 0.0)
+        }
+    };
+    let ring = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)].map(|p| xf.p(t.at + p.rotated(t.angle)));
+    let mut out = vec![];
+    if s > 0.0 {
+        out.extend((0..ring.len()).map(|i| Geo::Cap(ring[i], ring[(i + 1) % ring.len()], s)));
     }
-
-    fn item(&mut self, item: &Item, xf: Place, comp: Option<Id>, idx: Option<usize>) {
-        let net = item.net;
-        match &item.kind {
-            Kind::Track { .. } | Kind::Arc { .. } | Kind::Fill { .. } | Kind::Region { .. } => {
-                let role = match &item.kind {
-                    Kind::Region { kind: RegionKind::Cutout, .. } => Role::Cutout,
-                    Kind::Region { kind: RegionKind::KeepOut, .. } => Role::KeepOut,
-                    Kind::Region { kind: RegionKind::BoardCutout, .. } => return,
-                    _ => Role::Copper,
-                };
-                let Some((layer, shape)) = Shape::of(&item.kind, xf) else { return };
-                match shape {
-                    Shape::Line(a, b, width) => self.put(layer, xf, net, Geo::Cap(a, b, width as f64 / 2.0), role, idx),
-                    Shape::Arc(arc, width) => {
-                        // Chords sit inside the true centre line by at most `tol`; widen to cover it.
-                        let r = width as f64 / 2.0 + self.tol as f64;
-                        for w in arc.flatten(self.tol).windows(2) {
-                            self.put(layer, xf, net, Geo::Cap(w[0], w[1], r), role, idx);
-                        }
-                    }
-                    Shape::Area(g) => self.put(layer, xf, net, Geo::Poly(rings(g)), role, idx),
-                }
-            }
-            Kind::Via(v) => {
-                let at = xf.p(v.at);
-                let span = self.copper.via(v, xf);
-                if let Some((a, b)) = span {
-                    let bare = self.removed.item(item.id);
-                    for layer in a..=b {
-                        let size = if bare.contains(&self.copper.0[layer]) { v.hole } else { v.diameter };
-                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
-                    }
-                }
-                // A blind or buried via is drilled through its own layers only; one that names a
-                // layer the stack does not have counts as drilled through all.
-                let (a, b) = span.unwrap_or((0, self.copper.count() - 1));
-                for layer in a..=b {
-                    self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, drilled: false, footprint_item: None });
-                }
-            }
-            Kind::Pad(p) => self.pad(item.id, p, net, xf, comp, idx),
-            Kind::Text(t) if t.layer.is_copper() => {
-                let t = &xf.words(t);
-                // The box of what is plotted: an outline font can be much wider than the stroke font.
-                let (lo, hi, s) = match &t.font {
-                    TextFont::Stroke | TextFont::StrokeAltium => {
-                        let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
-                        let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
-                        // Strokes reach half their width past the glyph box.
-                        (pt(x0, -coppercraft_model::stroke_font::depth(&t.text, t.height)), pt(x1, t.height), t.stroke as f64 / 2.0)
-                    }
-                    TextFont::TrueType { family, bold, italic } => {
-                        let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
-                        let points = || drawn.iter().flat_map(|p| p.outline.iter().copied());
-                        let Some(first) = points().next() else { return };
-                        let lo = points().fold(first, |m, p| pt(m.x.min(p.x), m.y.min(p.y)));
-                        let hi = points().fold(first, |m, p| pt(m.x.max(p.x), m.y.max(p.y)));
-                        (lo, hi, 0.0)
-                    }
-                };
-                let ring = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)].iter().map(|p| xf.p(t.at + p.rotated(t.angle))).collect::<Vec<_>>();
-                if s > 0.0 {
-                    for i in 0..ring.len() {
-                        self.put(t.layer, xf, net, Geo::Cap(ring[i], ring[(i + 1) % ring.len()], s), Role::Copper, idx);
-                    }
-                }
-                self.put(t.layer, xf, net, Geo::Poly(vec![ring]), Role::Copper, idx);
-            }
-            Kind::Pour(p) => {
-                for g in &p.fill {
-                    self.put(p.layer, xf, p.net.or(net), Geo::Poly(rings(xf.polygon(g))), Role::Copper, idx);
-                }
-            }
-            // The lines, arcs and text a copper dimension plots.
-            Kind::Dimension(d) if d.layer.is_copper() => {
-                for kind in d.shapes() {
-                    self.item(&Item { id: item.id, origin: None, net, kind }, xf, comp, idx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn pad(&mut self, id: Id, pad: &Pad, item_net: Option<NetId>, xf: Place, comp: Option<Id>, idx: Option<usize>) {
-        let at = xf.p(pad.at);
-        let angle = xf.angle(pad.angle);
-        let net = pad.net.or(item_net);
-        // Without a pad on a layer, only its hole (pushed below) is there. A plane's fill passes over
-        // the pads listed on it, but they stay part of its stamp: saved planes are still up to date.
-        // So do the pads that a non-plated hole takes all of ([`Cu::drilled`]).
-        let removed = self.removed.pad(id, comp, &pad.name);
-        for on in self.copper.pad(pad, xf).filter(|on| on.here) {
-            let plane = matches!(self.copper.0[on.at], Layer::Plane(_));
-            let drilled = !plane && !self.copper.has_pad(pad, &on, &[]);
-            if !plane && !drilled && !self.copper.has_pad(pad, &on, removed) {
-                continue;
-            }
-            if let Some(geo) = pad_geo(at, angle, on.shape, on.size) {
-                self.out.push(Cu { layer: on.at, net, geo, role: Role::Pad, at, angle, item: idx, drilled, footprint_item: None });
-            }
-        }
-        if let Some(h) = &pad.hole {
-            let (a, b) = hole_ends(at, angle, h);
-            for layer in 0..self.copper.count() {
-                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, h.diameter as f64 / 2.0), role: Role::Hole(h.plated), at, angle, item: idx, drilled: false, footprint_item: None });
-            }
-        }
-    }
+    out.push(Geo::Poly(vec![ring.to_vec()]));
+    out
 }

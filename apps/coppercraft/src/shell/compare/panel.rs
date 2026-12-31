@@ -215,7 +215,7 @@ impl Shell {
                 } else if self.session.path.is_none() {
                     parts::dim(ui, "Save the project to keep revisions to compare with.");
                 } else {
-                    parts::dim(ui, "There are no revisions yet: save one in Storage Manager.");
+                    parts::dim(ui, "There are no revisions yet: save one in History.");
                 }
             });
         };
@@ -299,10 +299,10 @@ impl Shell {
         self.pn_open_doc(kind, index);
         // Selecting changes nothing in the design, so it is not logged in Messages.
         let _ = self.session.run("edit.select", json!({"items": items}));
-        if let Some(r) = boxes.into_iter().map(|b| b.1).reduce(GRect::union) {
-            if let Some(d) = self.docs.get_mut(self.active) {
-                d.fit = Some(Fit::Area(r));
-            }
+        if let Some(r) = boxes.into_iter().map(|b| b.1).reduce(GRect::union)
+            && let Some(d) = self.docs.get_mut(self.active)
+        {
+            d.fit = Some(Fit::Area(r));
         }
     }
 }

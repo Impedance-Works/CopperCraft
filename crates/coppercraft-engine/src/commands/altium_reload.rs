@@ -3,7 +3,7 @@
 use crate::altium_exports::exports;
 use crate::altium_names::keep_top;
 use crate::altium_merge::{Both, Sides, line_up, together};
-use crate::{Command, Error, Session, params};
+use crate::{no_params, Command, Error, Session, params};
 use coppercraft_altium_import::{Imported, import, still_listed};
 use coppercraft_connect::top::top_sheet;
 use coppercraft_model::{AltiumLink, Project};
@@ -140,7 +140,10 @@ pub const OVER_ORIGINALS: bool = false;
 
 cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which, and project.find_altium says where they are). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `asks` lists each object made here that may be one Altium's files have elsewhere, with what it is and its place here and there: project.reload_altium needs `from_export` for those. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| changes(s));
+    run: |s, v| {
+        no_params("project.altium_changes", v)?;
+        changes(s)
+    });
 
 /// What project.altium_changes says.
 fn changes(s: &Session) -> crate::Result<Value> {

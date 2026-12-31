@@ -123,7 +123,7 @@ pub fn check_vias(board: &Board) -> Result<(), String> {
     let copper = Copper::of(board);
     let name = |l: Layer| match l {
         Layer::Copper(i) => format!("copper layer {}", u16::from(i) + 1),
-        l => format!("{l:?}"),
+        l => l.word(),
     };
     let mut bad = vec![];
     let mut note = |v: &Via, at: Point, owner: &str| {
@@ -427,12 +427,12 @@ impl Ctx<'_> {
         }
     }
 
-    fn put(&mut self, layer: Layer, xf: Place, prim: Prim) {
+    fn put(&mut self, layer: Layer, xf: Place, prim: &Prim) {
         self.put_as(layer, xf, prim, "Conductor");
     }
 
     /// Like [`Ctx::put`], with the aperture function copper gets.
-    fn put_as(&mut self, layer: Layer, xf: Place, prim: Prim, func: &'static str) {
+    fn put_as(&mut self, layer: Layer, xf: Place, prim: &Prim, func: &'static str) {
         for t in self.targets(layer, xf.mirror()) {
             match t {
                 Target::Cu(i) => {
@@ -460,7 +460,7 @@ impl Ctx<'_> {
             Kind::Region { kind: RegionKind::Cutout | RegionKind::KeepOut, .. } => {}
             Kind::Track { .. } | Kind::Arc { .. } | Kind::Fill { .. } | Kind::Region { .. } => {
                 if let Some((layer, shape)) = Shape::of(&item.kind, xf) {
-                    self.put(layer, xf, match shape {
+                    self.put(layer, xf, &match shape {
                         Shape::Line(a, b, width) => Prim::Draw(a, b, width),
                         Shape::Arc(arc, width) => Prim::Arc(arc, width),
                         Shape::Area(g) => Prim::Region(g),
@@ -470,7 +470,7 @@ impl Ctx<'_> {
             Kind::Text(t) => self.text(t, xf),
             Kind::Pour(p) => {
                 for g in &p.fill {
-                    self.put(p.layer, xf, Prim::Region(xf.polygon(g)));
+                    self.put(p.layer, xf, &Prim::Region(xf.polygon(g)));
                 }
             }
             // A dimension plots the lines, arcs and text it draws.
@@ -490,12 +490,12 @@ impl Ctx<'_> {
         if !placed.font.is_stroke() {
             // TrueType text plots as filled regions, holes joined by cut-ins.
             for g in font::board_outline(&placed) {
-                self.put_as(t.layer, xf, Prim::Region(g), func);
+                self.put_as(t.layer, xf, &Prim::Region(g), func);
             }
             return;
         }
         for (a, b) in font::board_text(&placed) {
-            self.put_as(t.layer, xf, Prim::Draw(a, b, t.stroke), func);
+            self.put_as(t.layer, xf, &Prim::Draw(a, b, t.stroke), func);
         }
     }
 
@@ -529,7 +529,7 @@ impl Ctx<'_> {
         // A pad on a paste, mask, overlay or mechanical layer is a shape drawn there, as it is.
         if !matches!(pad.layer, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer) {
             for prim in pad_prims(at, angle, pad.shape, pad.size, 0) {
-                self.put(pad.layer, xf, prim);
+                self.put(pad.layer, xf, &prim);
             }
             return;
         }

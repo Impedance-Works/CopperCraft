@@ -1,4 +1,4 @@
-//! Output jobs: `.ccoutjob` files, Coppercraft's equivalent of Altium OutJob files. A job lists
+//! Export sets: `.ccoutjob` files, Coppercraft's equivalent of Altium OutJob files. A set lists
 //! output containers (a folder, optionally zipped) and the outputs each one produces: Gerber,
 //! drill, BOM, pick and place, netlist, and PDF schematic, assembly and fabrication drawings. [`run`] writes them from a project; [`import_altium`]
 //! reads an Altium `.OutJob`.
@@ -81,7 +81,7 @@ pub enum Error {
     #[error("output `{0}` is made from board `{1}`, which the project does not have: choose another data source")]
     NoSource(String, String),
     /// A variant the project does not have, and those it has.
-    #[error("there is no variant `{0}` in the project ({1}), and the base design is not built in its place: choose the variant again (outjob.set_variant for an output job)")]
+    #[error("there is no variant `{0}` in the project ({1}), and the base design is not built in its place: choose the variant again (outjob.set_variant for an export set)")]
     NoVariant(String, String),
 }
 

@@ -104,7 +104,7 @@ fn turned(pl: Option<Placement>, by: Point) -> Point {
 
 /// Write an edited region into record `i` of Regions6 and its other copy. Says why when it
 /// cannot.
-pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&Item, &Item), pl: Option<Placement>, file: &str) -> Result<(), &'static str> {
+pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&Item, &Item), pl: Option<Placement>) -> Result<(), &'static str> {
     let (Kind::Region { layer, polygon, kind }, Kind::Region { layer: l, polygon: p, kind: k }) = (&now.kind, &was.kind) else { return Err("it is no longer a region") };
     let same = (layer, kind) == (l, k);
     // On an internal plane, which is negative, a void is drawn as copper.
@@ -113,7 +113,7 @@ pub(super) fn edit_region(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, was): (&I
     if !same && plane(layer) && *kind != RegionKind::Cutout {
         return Err("its new layer is an internal plane, which Altium reads as negative, so it would cut the plane");
     }
-    let on = footprint_layer(doc, file, pl.filter(|p| p.mirror).map(|_| cv.cx.flip), *layer).ok_or("the file has no such layer")?;
+    let on = footprint_layer(cv, pl.filter(|p| p.mirror).map(|_| cv.cx.flip), *layer).ok_or("the file has no such layer")?;
     if polygon.outline.len() < 3 {
         return Err("it has no area");
     }

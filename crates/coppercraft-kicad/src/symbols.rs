@@ -77,7 +77,7 @@ fn fill(filled: bool) -> Node {
     node("fill").child(node("type").atom(if filled { "background" } else { "none" }))
 }
 
-fn arc_nodes(a: &Arc, pt: PtFn) -> (Node, Node, Node) {
+pub(crate) fn arc_nodes(a: &Arc, pt: PtFn) -> (Node, Node, Node) {
     let p = |q: Point| {
         let (x, y) = pt(q);
         (x, y)
@@ -86,7 +86,7 @@ fn arc_nodes(a: &Arc, pt: PtFn) -> (Node, Node, Node) {
     (xy_node("start", s), xy_node("mid", m), xy_node("end", e))
 }
 
-fn xy_node(name: &str, p: (f64, f64)) -> Node {
+pub(crate) fn xy_node(name: &str, p: (f64, f64)) -> Node {
     node(name).num(p.0).num(p.1)
 }
 
@@ -195,7 +195,7 @@ pub fn kicad_special(text: &str, in_symbol: bool) -> String {
 /// KiCad's usual text height in a schematic, where ours is `TEXT_H`.
 pub(crate) const KICAD_TEXT: Coord = 1_270_000;
 
-fn kicad_height(size: Coord) -> Coord {
+pub(crate) fn kicad_height(size: Coord) -> Coord {
     (size as f64 * KICAD_TEXT as f64 / TEXT_H as f64).round() as Coord
 }
 
@@ -216,10 +216,17 @@ pub fn text_node(t: &Text, pt: PtFn, seed: Option<&str>) -> Node {
 }
 
 fn prop_lib(name: &str, value: &str, y: f64, hide: bool) -> Node {
-    node("property").str(name).str(value).child(at_angle(0.0, y, 0.0)).child(effects(1.27, None, hide))
+    let n = node("property").str(name).str(value).child(at_angle(0.0, y, 0.0));
+    let n = if hide { n.child(node("hide").atom("yes")) } else { n };
+    n.child(effects(1.27, None, false))
 }
 
 impl SymLib {
+    /// Leave the name `taken` to a symbol that is there already.
+    pub(crate) fn reserve(&mut self, taken: &str) {
+        self.names.take(taken);
+    }
+
     fn unique_name(&mut self, base: &str) -> String {
         self.names.take(&sanitize(base))
     }
@@ -289,7 +296,7 @@ fn build_component(name: &str, c: &Component) -> Node {
         .child(prop_shown("Reference", &prefix_of(&c.designator), &field(&reference, &upright)))
         .child(prop_shown("Value", &c.lib_ref, &field(&value, &upright)))
         .child(prop_lib("Footprint", "", 0.0, true))
-        .child(prop_lib("Datasheet", "~", 0.0, true))
+        .child(prop_lib("Datasheet", "", 0.0, true))
         .child(prop_lib("Description", &c.description, 0.0, true));
     let mut common = node("symbol").str(&format!("{name}_0_1"));
     for s in &c.symbol.shapes {
@@ -322,7 +329,7 @@ fn pin_node(p: &coppercraft_model::sch::Pin) -> Node {
     if p.hidden {
         n = n.child(node("hide").atom("yes"));
     }
-    let name = if p.name.is_empty() { "~" } else { &p.name };
+    let name = if p.name.is_empty() { "" } else { &p.name };
     n.child(node("name").str(name).child(pe())).child(node("number").str(&p.number).child(pe()))
 }
 

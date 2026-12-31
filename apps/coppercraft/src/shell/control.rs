@@ -119,8 +119,8 @@ fn listen(ctx: &egui::Context) -> Result<(u16, String, Receiver<ControlRequest>)
 /// Returns whether there was one.
 fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Error> {
     // project.recover with `discard` only throws away an autosave.
-    let swaps = s.command(id).is_some_and(|c| c.effect() == coppercraft_engine::Effect::Replaces) && !(id == "project.recover" && params["discard"] == true);
-    if !swaps && id != "vcs.discard" {
+    let loses = s.command(id).is_some_and(|c| c.drops_unsaved()) && !(id == "project.recover" && params["discard"] == true);
+    if !loses {
         return Ok(false);
     }
     let discard = params.as_object_mut().and_then(|p| p.remove("discard_unsaved")).is_some_and(|v| v == true);
@@ -129,9 +129,7 @@ fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Erro
         return Ok(false);
     }
     if discard {
-        let kept = autosave::dir_of(s).exists();
-        autosave::clear(s);
-        return Ok(kept);
+        return Ok(autosave::clear(s));
     }
     let mut unsaved = vec![];
     if s.dirty {
@@ -204,6 +202,15 @@ impl Shell {
         });
     }
 
+    /// Run an agent's commands on the window's session, answering as they do without a window:
+    /// an agent has no status bar, so their replies name the pours left out of date.
+    fn for_agent<T>(&mut self, run: impl FnOnce(&mut Session) -> T) -> T {
+        let watched = std::mem::replace(&mut self.session.watches_pours, false);
+        let out = run(&mut self.session);
+        self.session.watches_pours = watched;
+        out
+    }
+
     /// Carry out one request. `turn`: it is part of the Agents panel's current request.
     pub(super) fn control_request(&mut self, method: &str, p: &Value, turn: bool) -> Result<Value, String> {
         match method {
@@ -215,10 +222,12 @@ impl Shell {
                 // An agent's check puts the same marks in the Projects panel.
                 let board = (id == "pcb.drc").then(|| params["board"].as_u64().unwrap_or(0) as usize);
                 let check = (board.is_some() || id == "sch.erc").then(|| super::panels::Seen::of(&self.session));
-                let r = guard_unsaved(&self.session, id, &mut params).and_then(|had| {
-                    let r = if turn { self.session.in_turn(|s| s.run(id, params)) } else { self.session.run(id, params) };
-                    autosave_again(&self.session, had);
-                    r
+                let r = self.for_agent(|session| {
+                    guard_unsaved(session, id, &mut params).and_then(|had| {
+                        let r = if turn { session.in_turn(|s| s.run(id, params)) } else { session.run(id, params) };
+                        autosave_again(session, had);
+                        r
+                    })
                 });
                 self.refresh_project_references(previous_generation, previous_replacement);
                 self.libraries_changed(id);
@@ -231,6 +240,9 @@ impl Shell {
                     Err(e) => self.messages.push(format!("Agent: {id}: {e}")),
                 }
                 self.rebuild_docs();
+                if let Ok(v) = &r {
+                    self.show_recovered(v);
+                }
                 r.map_err(|e| e.to_string())
             }
             "command.script" => {
@@ -241,7 +253,7 @@ impl Shell {
                     had |= guard_unsaved(s, id, params)?;
                     Ok(())
                 };
-                let r = if turn { self.session.in_turn(|s| s.run_script_checked(&p["steps"], check)) } else { self.session.run_script_checked(&p["steps"], check) };
+                let r = self.for_agent(|session| if turn { session.in_turn(|s| s.run_script_checked(&p["steps"], check)) } else { session.run_script_checked(&p["steps"], check) });
                 autosave_again(&self.session, had);
                 // A failing script can still have replaced the project in an earlier step.
                 self.refresh_project_references(previous_generation, previous_replacement);
@@ -251,6 +263,7 @@ impl Shell {
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
+                        out.iter().for_each(|v| self.show_recovered(v));
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
                         Ok(coppercraft_engine::script_reply(&p["steps"], &out))
                     }
@@ -416,7 +429,7 @@ mod tests {
         assert_eq!(shell.docs.len(), documents, "the same project keeps its tabs");
         run(&mut shell, "project.new", &json!({"name": "Other"})).unwrap();
         run(&mut shell, "project.open", &json!({"path": file, "discard_unsaved": true})).unwrap();
-        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.index)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, 0)]);
+        assert_eq!(shell.docs.iter().map(|d| (d.kind, d.page)).collect::<Vec<_>>(), [(super::super::DocKind::Schematic, super::super::Page::Design(0))]);
         assert!(!shell.pn_none_open());
         let _ = std::fs::remove_dir_all(dir);
     }

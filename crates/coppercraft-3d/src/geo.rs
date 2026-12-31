@@ -240,24 +240,32 @@ impl Builder {
     /// Upright walls from `z0` to `z1` around every contour of the shapes, facing out of the
     /// material (into a hole for a hole's contour).
     pub fn walls(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        self.walls_but(shapes, z0, z1, |_, _| false);
+    }
+
+    fn walls_but(&mut self, shapes: &Shapes, z0: f64, z1: f64, skip: impl Fn(Ip, Ip) -> bool) {
         for shape in shapes {
             for (i, c) in shape.iter().enumerate() {
                 let mut c = c.clone();
                 if (area(&c) > 0.0) != (i == 0) {
                     c.reverse();
                 }
-                self.ring_wall(&c, z0, z1);
+                self.ring_wall_but(&c, z0, z1, &skip);
             }
         }
     }
 
     /// A wall along a ring with the material on its left.
     pub fn ring_wall(&mut self, c: &[Ip], z0: f64, z1: f64) {
+        self.ring_wall_but(c, z0, z1, &|_, _| false);
+    }
+
+    fn ring_wall_but(&mut self, c: &[Ip], z0: f64, z1: f64, skip: &impl Fn(Ip, Ip) -> bool) {
         for k in 0..c.len() {
             let (p, q) = (c[k], c[(k + 1) % c.len()]);
             let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
             let len = dx.hypot(dy);
-            if len < 1.0 {
+            if len < 1.0 || skip(p, q) {
                 continue;
             }
             let n = Vec3::new(dy / len, -dx / len, 0.0);
@@ -282,13 +290,18 @@ impl Builder {
         self.extrude(shapes, z0, z1, |mesh, shapes, z| mesh.flat(shapes, z, true));
     }
 
-    /// For display only: subdivision can put vertices along a face edge that
-    /// do not have matching vertices along the corresponding side wall.
-    pub(crate) fn display_prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
-        self.extrude(shapes, z0, z1, |mesh, shapes, z| mesh.subdivided_face(shapes, z, true));
+    /// [`Builder::prism`] without the walls along segments that `skip` names.
+    pub(crate) fn slab(&mut self, shapes: &Shapes, z0: f64, z1: f64, skip: impl Fn(Ip, Ip) -> bool) {
+        self.faces(shapes, z0, z1, |mesh, shapes, z| mesh.flat(shapes, z, true));
+        self.walls_but(shapes, z0, z1, skip);
     }
 
     fn extrude(&mut self, shapes: &Shapes, z0: f64, z1: f64, top: impl FnOnce(&mut Self, &Shapes, f64)) {
+        self.faces(shapes, z0, z1, top);
+        self.walls(shapes, z0, z1);
+    }
+
+    fn faces(&mut self, shapes: &Shapes, z0: f64, z1: f64, top: impl FnOnce(&mut Self, &Shapes, f64)) {
         let first_vertex = self.mesh.positions.len();
         let first_triangle = self.mesh.triangles.len();
         top(self, shapes, z1);
@@ -308,7 +321,6 @@ impl Builder {
             *t = [t[0] + offset, t[2] + offset, t[1] + offset];
         }
         self.mesh.tri_face.extend_from_within(first_triangle..triangle_end);
-        self.walls(shapes, z0, z1);
     }
 
     /// Append another mesh moved by `f` (points) and turned by `r` (normals).
@@ -330,6 +342,19 @@ impl Builder {
         self.mesh.normals.append(&mut other.mesh.normals);
         self.mesh.triangles.extend(other.mesh.triangles.into_iter().map(|t| t.map(|i| i + base)));
         self.mesh.tri_face.append(&mut other.mesh.tri_face);
+    }
+
+    /// All of `parts` as one.
+    pub(crate) fn join(parts: Vec<Self>) -> Self {
+        let mut all = Self::default();
+        let count = |n: fn(&Mesh) -> usize| parts.iter().map(|p| n(&p.mesh)).sum::<usize>();
+        let (points, triangles) = (count(|m| m.positions.len()), count(|m| m.triangles.len()));
+        all.mesh.positions.reserve_exact(points);
+        all.mesh.normals.reserve_exact(points);
+        all.mesh.triangles.reserve_exact(triangles);
+        all.mesh.tri_face.reserve_exact(triangles);
+        parts.into_iter().for_each(|p| all.merge(p));
+        all
     }
 
     pub fn is_empty(&self) -> bool {

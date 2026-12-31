@@ -537,7 +537,7 @@ fn options(ui: &mut Ui, session: &Session, d: &mut Draft) {
     for ((.., text, help), on) in NAMING.iter().zip(&mut d.naming) {
         ui.checkbox(on, *text).on_hover_text(*help);
     }
-    ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
+    ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Export Sets.").small());
 }
 
 impl Shell {

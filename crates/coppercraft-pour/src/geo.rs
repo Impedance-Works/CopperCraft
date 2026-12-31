@@ -8,6 +8,7 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::relate::IntRelate;
 use i_overlay::core::solver::Solver;
 use i_overlay::i_float::int::point::IntPoint;
+use crate::cross;
 use std::borrow::Cow;
 
 pub type Ip = IntPoint<i64>;
@@ -16,7 +17,7 @@ pub type Shape = Vec<Contour>;
 pub type Shapes = Vec<Shape>;
 
 /// Extra nanometres added to every radius, to absorb rounding to the integer grid.
-const ROUND: f64 = 2.0;
+pub const ROUND: f64 = 2.0;
 
 pub fn ip(p: Point) -> Ip {
     IntPoint::new(p.x, p.y)
@@ -30,7 +31,7 @@ pub fn point(p: Ip) -> Point {
     pt(p.x, p.y)
 }
 
-fn signed_area(c: &[Ip]) -> f64 {
+pub fn signed_area(c: &[Ip]) -> f64 {
     let mut a = 0.0;
     for i in 0..c.len() {
         let (p, q) = (c[i], c[(i + 1) % c.len()]);
@@ -186,6 +187,16 @@ fn wedge(c: (f64, f64), r: f64, tol: f64, start: f64, sweep: f64) -> Contour {
 /// clean shapes moved together make the grown shapes by non-zero winding, and the shrunk ones by
 /// positive winding, with an edge for an edge: a fraction of what [`stroke_ring`] draws.
 pub fn offset(c: &[Ip], r: f64, tol: f64, out: bool) -> Contour {
+    moved(c, r, tol, out, false)
+}
+
+/// [`offset`] outwards with its arcs drawn inside the true ones: a shrunk shape grown again stays
+/// within what it was.
+pub fn regrown(c: &[Ip], r: f64, tol: f64) -> Contour {
+    moved(c, r, tol, true, true)
+}
+
+fn moved(c: &[Ip], r: f64, tol: f64, out: bool, within: bool) -> Contour {
     let r = r + ROUND;
     let side = if out { 1.0 } else { -1.0 };
     let full = segments(r, tol, std::f64::consts::TAU) as f64;
@@ -224,6 +235,13 @@ pub fn offset(c: &[Ip], r: f64, tol: f64, out: bool) -> Contour {
             let k = ((turn.abs() / std::f64::consts::TAU * full).ceil()).max(1.0);
             let step = turn / k;
             let (big, start) = (r / (step / 2.0).cos(), n1.1.atan2(n1.0));
+            if within && big - r > 0.5 {
+                pts.extend((0..=k as usize).map(|j| {
+                    let a = start + step * j as f64;
+                    ipf(x + r * a.cos(), y + r * a.sin())
+                }));
+                continue;
+            }
             pts.extend((0..k as usize).map(|j| {
                 let a = start + step * (j as f64 + 0.5);
                 ipf(x + big * a.cos(), y + big * a.sin())
@@ -245,11 +263,11 @@ pub fn offset(c: &[Ip], r: f64, tol: f64, out: bool) -> Contour {
 pub fn clean(rings: Vec<Contour>) -> Vec<Contour> {
     match &rings[..] {
         [one] if convex(one) => rings,
-        _ => union(&rings).into_iter().flatten().collect(),
+        _ => cross::sure(&rings, &[], cross::Keep::LessAnyWay, false, &bounds(rings.iter().flatten())),
     }
 }
 
-fn convex(c: &Contour) -> bool {
+pub fn convex(c: &Contour) -> bool {
     let n = c.len();
     // Turning left all the way, and round only once.
     let side = |i: usize| (c[(i + 1) % n].x - c[i % n].x, c[(i + 1) % n].y - c[i % n].y);
@@ -269,7 +287,8 @@ pub fn on_line(a: Ip, p: Ip, b: Ip, off: f64) -> bool {
 pub fn apart(a: Ip, b: Ip, p: Ip) -> f64 {
     let (dx, dy, px, py) = ((b.x - a.x) as f64, (b.y - a.y) as f64, (p.x - a.x) as f64, (p.y - a.y) as f64);
     let along = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1.0)).clamp(0.0, 1.0);
-    (px - along * dx).hypot(py - along * dy)
+    let (x, y) = (px - along * dx, py - along * dy);
+    (x * x + y * y).sqrt()
 }
 
 /// Resolve loose contours into shapes. Contours combine by non-zero winding, so a clockwise

@@ -138,13 +138,15 @@ fn target(r: &ap::PropRecord) -> Option<(&'static str, u32)> {
 
 /// The free copper tracks of `b`, just read from `d`, that the file has more to say of than a track
 /// here holds: a solder mask or paste opening, being locked, or a union or polygon it is part of.
+/// Not the union of a length tuning pattern: that is looked after with the pattern.
 pub(crate) fn own_settings(d: &PcbDoc, b: &Board) -> Vec<OwnSettings> {
     let plain = |r: &ap::PropRecord| r.get("TYPE").as_deref() == Some("Mask") && MODES.iter().all(|m| r.get(m).is_none_or(|m| m.eq_ignore_ascii_case("None")));
     let set: BTreeSet<u32> = records(d).iter().filter(|r| !plain(r)).filter_map(target).filter(|t| t.0 == "Tracks6").map(|t| t.1).collect();
+    let tuned: BTreeSet<u32> = d.smart_unions().iter().filter(|r| crate::tuning::lanes_of(r) > 0).filter_map(crate::tuning::union_of).collect();
     let own = |i: &Item| {
         let o = i.origin.as_ref().filter(|o| o.stream == "Tracks6")?;
         let t = d.tracks().get(o.index as usize)?;
-        Some(set.contains(&o.index) || t.is_locked() || t.union().is_some() || t.polygon().is_some())
+        Some(set.contains(&o.index) || t.is_locked() || t.union().is_some_and(|u| !tuned.contains(&u)) || t.polygon().is_some())
     };
     b.items.iter().filter(|i| matches!(i.kind, Kind::Track { layer: Layer::Copper(_), .. }) && own(i) == Some(true)).map(|i| OwnSettings { id: i.id }).collect()
 }

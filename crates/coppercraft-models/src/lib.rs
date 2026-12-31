@@ -21,8 +21,19 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// The folders where KiCad's installers put its stock models.
+pub fn kicad_folders() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        return ["10.0", "9.0", "8.0"].iter().map(|v| format!("C:\\Program Files\\KiCad\\{v}\\share\\kicad\\3dmodels").into()).collect();
+    }
+    ["/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels", "/usr/share/kicad/3dmodels", "/usr/local/share/kicad/3dmodels"].map(PathBuf::from).to_vec()
+}
+
 /// Where KiCad keeps its stock models when `KICAD10_3DMODEL_DIR` is not set.
-const KICAD_MODELS: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels";
+static KICAD_MODELS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let places = kicad_folders();
+    places.iter().find(|p| p.is_dir()).unwrap_or(&places[0]).to_string_lossy().into_owned()
+});
 
 /// The models of one project: its embedded STEP files and any file a footprint names.
 pub struct StepModels<'a> {
@@ -67,7 +78,7 @@ pub fn expand(path: &str) -> Option<PathBuf> {
         out.push_str(&rest[..at]);
         let end = rest[at..].find('}')? + at;
         let name = &rest[at + 2..end];
-        let value = std::env::var(name).ok().or_else(|| (name.starts_with("KICAD") && name.ends_with("_3DMODEL_DIR")).then(|| KICAD_MODELS.to_string()))?;
+        let value = std::env::var(name).ok().or_else(|| (name.starts_with("KICAD") && name.ends_with("_3DMODEL_DIR")).then(|| KICAD_MODELS.clone()))?;
         out.push_str(&value);
         rest = &rest[end + 1..];
     }
@@ -214,7 +225,9 @@ impl Models for StepModels<'_> {
                 }
             }
         }
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(todo.len());
+        // What is only looked at leaves half the cores to the rest of the computer.
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let threads = (if self.display { cores / 2 } else { cores }).min(todo.len());
         if threads < 2 {
             return;
         }

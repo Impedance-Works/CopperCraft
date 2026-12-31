@@ -98,7 +98,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{DocKind, tools::Click};
+    use crate::shell::tools::Click;
     use coppercraft_model::geom::pt;
 
     const TOL: Coord = 50_000;
@@ -117,7 +117,7 @@ mod tests {
 
     /// Go to the tab of a board.
     fn show(s: &mut Shell, board: usize) {
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board).unwrap();
+        s.active = s.docs.iter().position(|d| d.board() == Some(board)).unwrap();
         assert_eq!(s.board_index(), Some(board));
     }
 

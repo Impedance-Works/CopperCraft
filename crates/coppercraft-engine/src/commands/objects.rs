@@ -442,6 +442,7 @@ fn layer_text(l: pcb::Layer, last: u8) -> String {
         pcb::Layer::Copper(0) => "Top Layer".into(),
         pcb::Layer::Copper(n) if n == last => "Bottom Layer".into(),
         pcb::Layer::Copper(n) => format!("Mid-Layer {n}"),
+        pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay => l.word(),
         other => {
             let d = format!("{other:?}");
             let mut out = String::new();

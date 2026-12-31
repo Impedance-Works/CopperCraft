@@ -20,7 +20,7 @@ mod pair;
 mod run;
 pub(super) use joint::Whole;
 pub(super) use loose::drag_loose;
-pub(super) use pair::{Pairs, bumpy, partner};
+pub(super) use pair::{Pairs, bumpy, crests, partner};
 use run::{Cut, Run};
 
 type Line = (Point, Point);
@@ -465,8 +465,8 @@ fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<copper
 
 /// Drag `what` of `board` by `d`: it slides square to itself, both halves of a pair by the same
 /// amount, as far as there is room. `lands` are the pads and vias of the board. One half of
-/// any of `pairs` keeps its gap to the other.
-pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check, pairs: &pair::Pairs) -> Result<serde_json::Value> {
+/// any of `pairs` keeps its gap to the other. `deltas` reports each dragged net's length change.
+pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, (check, deltas): (Check, bool), pairs: &pair::Pairs) -> Result<serde_json::Value> {
     let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     let whole = if let Dragging::Whole(w) = what { Some(w) } else { None };
     let cuts = whole.map_or(&[][..], |w| &w.cuts);
@@ -540,6 +540,18 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
     let (mut gone, mut new, mut curves) = (vec![], vec![], vec![]);
     let bends = slides.iter().any(Slide::bends);
     let kinds: Vec<_> = slides.iter().map(|s| (s.b.items[s.i].net, s.layer, s.width)).collect();
+    let mut affected: Vec<(pcb::NetId, String, i64)> = vec![];
+    if deltas {
+        for (net, _, _) in &kinds {
+            let Some(net) = *net else { continue };
+            if affected.iter().any(|a| a.0 == net) {
+                continue;
+            }
+            if let Some(name) = b.net_name(net) {
+                affected.push((net, name.to_string(), coppercraft_drc::net_length(b, net)));
+            }
+        }
+    }
     drop(slides);
     let ids: Vec<Id> = cuts.iter().map(|_| s.project.new_id()).collect();
     let b = board_mut(s, board)?;
@@ -599,6 +611,13 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
     }
     if tell {
         out["note"] = json!(format!("stopped short: {why}"));
+    }
+    if !affected.is_empty() && let Some(after) = s.project.boards.get(board) {
+        let mut deltas = serde_json::Map::new();
+        for (net, name, before) in affected {
+            deltas.insert(name, json!(coppercraft_drc::net_length(after, net) - before));
+        }
+        out["length_delta"] = serde_json::Value::Object(deltas);
     }
     Ok(out)
 }

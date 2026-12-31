@@ -148,7 +148,8 @@ cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an ope
         enum Row { Name(String), One { pad: String, #[serde(flatten)] change: serde_json::Map<String, Value> } }
         #[derive(Deserialize)]
         struct A { part: String, pads: Vec<Row>, #[serde(flatten)] all: serde_json::Map<String, Value> }
-        let a: A = params("part.pads.set", v)?;
+        // Each pad's fields are checked below, with the ones given beside `pads`.
+        let a: A = params_part("part.pads.set", &v)?;
         if a.pads.is_empty() {
             return Err(Error::Refused("`pads` is empty: list the pads to change, such as [\"1\", \"2\"] (part.get shows them)".into()));
         }
@@ -295,6 +296,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         #[derive(Deserialize)]
         struct A { part: String, kind: String, #[serde(default)] dims: Value, #[serde(default)] density: String }
         let a: A = params("part.footprint.generate", v)?;
+        crate::refuse_unknown("part.footprint.generate", "dims.", &a.dims, coppercraft_parts::ipc::dims_of(&a.kind))?;
         let density = coppercraft_parts::ipc::Density::parse(&a.density).map_err(Error::Refused)?;
         let (fp, record) = coppercraft_parts::ipc::generate_at(&a.kind, &a.dims, density).map_err(Error::Refused)?;
         let mut fp = fp;

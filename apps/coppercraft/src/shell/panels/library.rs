@@ -1,11 +1,28 @@
 //! Placing a library part: its symbol and footprint previews, and the designator, value and unit it
 //! goes down with. The list it is chosen from is in [`super::components`].
 
-use super::super::{Shell, panel_parts::CONTROL, prop_rows::entry, tools::Tool};
+use super::super::{Shell, prop_rows as rows, tool_rows, tools::Tool};
 use crate::view;
+use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Placement, Point, Rect as GRect};
 use coppercraft_model::{pcb, sch};
 use egui::{Color32, Sense, Ui};
+use solidcraft_theme::Tokens;
+
+const SIDES: [(bool, &str, &str); 2] = [(false, "Top", "Place on the top side"), (true, "Bottom", "Place on the bottom side")];
+const TURNS: [(f64, &str, &str); 4] = [(0.0, "0", "0 degrees"), (90.0, "90", "90 degrees"), (180.0, "180", "180 degrees"), (270.0, "270", "270 degrees")];
+const MIRRORS: [((bool, bool), &str, &str); 4] = [
+    ((false, false), "None", "No mirror"),
+    ((true, false), "X", "Mirror left to right"),
+    ((false, true), "Y", "Mirror top to bottom"),
+    ((true, true), "Both", "Mirror both ways"),
+];
+
+/// `tip` with the shortcuts that do the same thing.
+fn keyed(tip: &str, keys: &[Option<String>]) -> String {
+    let chords: Vec<&str> = keys.iter().filter_map(|k| k.as_deref()).collect();
+    if chords.is_empty() { tip.to_string() } else { format!("{tip} ({})", chords.join(", ")) }
+}
 
 /// The payload of a part dragged out of the Components panel.
 #[derive(Clone)]
@@ -72,7 +89,7 @@ pub(in crate::shell) fn symbol_preview(ui: &mut Ui, symbol: &sch::Symbol, size: 
 pub(in crate::shell) fn footprint_preview(ui: &mut Ui, fp: &pcb::Footprint, size: egui::Vec2) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 4.0, Color32::from_rgb(0x10, 0x14, 0x1c));
+    p.rect_filled(rect, 4.0, view::palette().picture_ground(Color32::from_rgb(0x10, 0x14, 0x1c)));
     view::footprint_ghost(&p, &fit(rect, footprint_extent(fp)), fp, &Placement::default(), "");
     r
 }
@@ -184,48 +201,85 @@ impl Shell {
         true
     }
 
-    /// Properties while placing a part on a sheet: the part, its designator, value and rotation.
+    /// Properties while placing a part on a board or sheet: the part, side, rotation and, on a
+    /// sheet, the designator, value and mirror.
     pub(in crate::shell) fn pn_place_props(&mut self, ui: &mut Ui) -> bool {
-        if self.sheet_index().is_none() {
-            return false;
-        }
         let Tool::PlacePart { part, rotation } = &self.tool else { return false };
         let (part, rotation) = (part.clone(), *rotation);
+        let board = self.board_index().is_some();
+        if !board && self.sheet_index().is_none() {
+            return false;
+        }
         let is_passive = self.pn_place_sync();
-        let prefix = self.session.library.get(&part).map(|p| format!("{}?", p.prefix)).unwrap_or_default();
+        let (prefix, units) = match self.session.library.get(&part) {
+            Some(l) => (Some(format!("{}?", l.prefix)), l.unit_count()),
+            None => (None, 1),
+        };
+        let unit = if board { 1 } else { self.pn_place_unit(&part) };
         // Tab gives the paused placement's designator the keyboard.
         let focus = std::mem::take(&mut self.opts.focus);
-        ui.strong("Place Part");
-        let units = self.session.library.get(&part).map(|l| l.unit_count()).unwrap_or(1);
-        let unit = self.pn_place_unit(&part);
-        const FIELD: egui::Vec2 = egui::vec2(130.0, CONTROL);
-        egui::Grid::new("place_props").num_columns(2).show(ui, |ui| {
-            ui.label("Part");
-            ui.label(&part);
-            ui.end_row();
-            if units > 1 {
-                ui.label("Unit");
-                ui.label(format!("{} of {units} (each click places the next)", (b'A' + (unit.clamp(1, 26) - 1) as u8) as char));
-                ui.end_row();
-            }
-            ui.label("Designator");
-            let r = entry(ui, FIELD, &mut self.pn.place_des, &prefix, false);
-            if focus && self.opts.paused {
-                r.request_focus();
-            }
-            ui.end_row();
-            ui.label("Value");
-            entry(ui, FIELD, &mut self.pn.place_value.1, if is_passive { "10k, 100n, 4.7u" } else { "" }, false);
-            ui.end_row();
-            ui.label("Rotation");
-            ui.label(format!("{rotation:.0} (Space)"));
-            ui.end_row();
-            let (mx, my) = self.opts.mirror;
-            ui.label("Mirror");
-            ui.label(match (mx, my) { (false, false) => "None (X, Y)".to_string(), (true, false) => "X (X, Y)".into(), (false, true) => "Y (X, Y)".into(), _ => "X and Y (X, Y)".into() });
-            ui.end_row();
+        let paused = self.opts.paused;
+        let ctx = if board { Context::Pcb } else { Context::Schematic };
+        let rotate = self.keys.shortcut("edit.rotate", ctx);
+        let flip = self.keys.shortcut("pcb.layer.flip", Context::Pcb);
+        let mirror_x = self.keys.shortcut("edit.mirror_x", Context::Schematic);
+        let mirror_y = self.keys.shortcut("edit.mirror_y", Context::Schematic);
+        let tab = self.keys.shortcut("edit.properties", ctx);
+        let rotate_tip = keyed("Turn the part before it is placed", &[rotate]);
+        let flip_tip = keyed("Which side of the board the footprint goes on", &[flip]);
+        let mirror_tip = keyed("Flip the symbol left to right or top to bottom", &[mirror_x, mirror_y]);
+        let des_tip = keyed("The designator the placed parts get. Pause placing to type it", &[tab]);
+        let next = if board { "Click the board to place the footprint; right-click stops." } else { "Click the sheet to place the part; right-click stops." };
+        let mut des = self.pn.place_des.clone();
+        let mut value = self.pn.place_value.1.clone();
+        let mut side = self.opts.bottom;
+        let mut turn = rotation;
+        let mut mirror = self.opts.mirror;
+        let t = Tokens::get();
+        tool_rows::panel(ui, "Place Part", next, |ui| {
+            rows::section(ui, |ui| {
+                rows::say(ui, "Part", "Choose another part in the Components panel", &part, t.text);
+                if !board && units > 1 {
+                    let text = format!("{} of {units} (each click places the next unit)", (b'A' + (unit.clamp(1, 26) - 1) as u8) as char);
+                    rows::say(ui, "Unit", "Each click places the next unit of the part", &text, t.text);
+                }
+                if board {
+                    if let Some(prefix) = &prefix {
+                        rows::say(ui, "Designator", "The footprint is numbered with the rest of the board later", prefix, t.text);
+                    }
+                    let now = side;
+                    let picked = rows::row(ui, "Side", &flip_tip, |ui| rows::segmented(ui, ui.available_width(), now, &SIDES));
+                    if let Some(v) = picked {
+                        side = v;
+                    }
+                } else {
+                    tool_rows::text(ui, "Designator", &des_tip, &mut des, prefix.as_deref().unwrap_or(""), focus && paused);
+                    tool_rows::text(ui, "Value", "The value written with the part; blank keeps the library's", &mut value, if is_passive { "10k, 100n, 4.7u" } else { "" }, false);
+                }
+                let now = turn;
+                let picked = rows::row(ui, "Rotation", &rotate_tip, |ui| rows::segmented(ui, ui.available_width(), now, &TURNS));
+                if let Some(v) = picked {
+                    turn = v;
+                }
+                if !board {
+                    let now = mirror;
+                    let picked = rows::row(ui, "Mirror", &mirror_tip, |ui| rows::segmented(ui, ui.available_width(), now, &MIRRORS));
+                    if let Some(v) = picked {
+                        mirror = v;
+                    }
+                }
+            });
         });
-        ui.weak("Click the sheet to place. Press Tab to edit placement properties.");
+        self.pn.place_des = des;
+        self.pn.place_value.1 = value;
+        if board {
+            self.opts.bottom = side;
+        } else {
+            self.opts.mirror = mirror;
+        }
+        if let Tool::PlacePart { rotation, .. } = &mut self.tool {
+            *rotation = turn;
+        }
         true
     }
 }

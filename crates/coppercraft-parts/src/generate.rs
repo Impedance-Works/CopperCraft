@@ -570,6 +570,7 @@ pub fn all() -> Vec<Part> {
     v.push(usb_c_16p());
     v.push(crate::multi::dual_opamp());
     v.extend(crate::devices::all());
+    v.extend(crate::marks::all());
     v
 }
 
@@ -586,17 +587,35 @@ pub const GENERATORS: &[(&str, &str)] = &[
     ("jst_ph", "pins (2..6)"),
     ("qfn", "pins (multiple of 4), pitch (mm), body (mm square), ep ([w, h] mm, optional)"),
     ("dfn", "pins (even), pitch (mm), body_w, body_h (mm), ep ([w, h] mm, optional)"),
-    ("qfp", "pins (multiple of 4), pitch (mm), body (mm square), lead_span (mm, optional), ep ([w, h], optional)"),
+    ("qfp", "pins (multiple of 4, 16 or more), pitch (0.5 or 0.8 mm), body (mm square), lead_span (mm, optional), ep ([w, h], optional)"),
 ];
+
+/// The params a quick generator reads, after lowercasing.
+pub fn params_of(generator: &str) -> &'static [&'static str] {
+    match generator.to_ascii_lowercase().as_str() {
+        "soic" => &["pins", "pitch"],
+        "tssop" | "sot23" | "sot-23" | "jst_ph" => &["pins"],
+        "chip" => &["size"],
+        "pin_header" => &["rows", "cols"],
+        "qfn" => &["pins", "pitch", "body", "ep"],
+        "qfp" => &["pins", "pitch", "body", "lead_span", "ep"],
+        "dfn" => &["pins", "pitch", "body_w", "body_h", "ep"],
+        _ => &[],
+    }
+}
 
 /// A footprint from a generator name and its params (see [`GENERATORS`]). The error says what is
 /// wrong and what to send instead.
 pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint, String> {
-    let num = |k: &str| p.get(k).and_then(|v| v.as_f64());
+    let get = |k: &str| {
+        debug_assert!(params_of(generator).contains(&k), "`{k}` is not in params_of({generator})");
+        p.get(k)
+    };
+    let num = |k: &str| get(k).and_then(|v| v.as_f64());
     let need = |k: &str| num(k).ok_or_else(|| format!("footprint `{generator}` needs `{k}` (a number); params: {}", GENERATORS.iter().find(|g| g.0 == generator).map(|g| g.1).unwrap_or("")));
     let int = |k: &str| need(k).map(|v| v as usize);
     let ep = || -> Result<Option<(f64, f64)>, String> {
-        match p.get("ep") {
+        match get("ep") {
             None | Some(serde_json::Value::Null) => Ok(None),
             Some(v) => match v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()) {
                 Some(a) if a.len() == 2 => Ok(Some((a[0], a[1]))),
@@ -607,7 +626,13 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
     let even = |n: usize, lo: usize, hi: usize| if n >= lo && n <= hi && n.is_multiple_of(2) { Ok(n) } else { Err(format!("`{generator}` takes an even pin count from {lo} to {hi}, not {n}")) };
     let quad = |n: usize| if n >= 8 && n.is_multiple_of(4) { Ok(n) } else { Err(format!("`{generator}` takes a pin count that is a multiple of 4 and at least 8, not {n}")) };
     Ok(match generator.to_ascii_lowercase().as_str() {
-        "soic" => soic(even(int("pins")?, 8, 16)?, num("pitch").unwrap_or(1.27)),
+        "soic" => {
+            let pitch = num("pitch").unwrap_or(1.27);
+            if (pitch - 1.27).abs() >= 1e-9 {
+                return Err(format!("`soic` makes a 1.27 mm pitch only, not {pitch} mm: for this part, give its datasheet dimensions to part.footprint.generate"));
+            }
+            soic(even(int("pins")?, 8, 16)?, pitch)
+        }
         "tssop" => tssop(even(int("pins")?, 8, 28)?),
         "sot23" | "sot-23" => match int("pins")? {
             n @ (3 | 5 | 6) => sot23(n),
@@ -615,7 +640,7 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
         },
         "chip" => {
             // The IPC-7351B chip land from the same size table the standard library uses.
-            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0201 to 2512, such as 0603")?;
+            let size = get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0201 to 2512, such as 0603")?;
             crate::ipc::generate("chip", &serde_json::json!({"size": size}))?.0
         }
         "pin_header" => {
@@ -630,8 +655,39 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
             n => return Err(format!("`jst_ph` takes 2 to 16 pins, not {n}")),
         },
         "qfn" => qfn(quad(int("pins")?)?, need("pitch")?, need("body")?, ep()?),
-        "qfp" => qfp(quad(int("pins")?)?, need("pitch")?, need("body")?, num("lead_span"), ep()?),
+        "qfp" => {
+            let pins = int("pins")?;
+            if pins < 16 || !pins.is_multiple_of(4) {
+                return Err(format!("`qfp` takes a pin count that is a multiple of 4 and at least 16, not {pins}"));
+            }
+            let pitch = need("pitch")?;
+            if (pitch - 0.5).abs() >= 1e-9 && (pitch - 0.8).abs() >= 1e-9 {
+                return Err(format!("`qfp` makes a 0.5 or 0.8 mm pitch only, not {pitch} mm: for this part, give its datasheet dimensions to part.footprint.generate"));
+            }
+            qfp(pins, pitch, need("body")?, num("lead_span"), ep()?)
+        }
         "dfn" => dfn(even(int("pins")?, 4, 40)?, need("pitch")?, need("body_w")?, need("body_h")?, ep()?),
         other => return Err(format!("no footprint generator `{other}`; use one of: {}", GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footprint_for_refuses_a_soic_pitch_it_cannot_build() {
+        let err = footprint_for("soic", &serde_json::json!({"pins": 8, "pitch": 1.0})).unwrap_err();
+        assert!(err.contains("1.27"), "{err}");
+        assert_eq!(footprint_for("soic", &serde_json::json!({"pins": 8})).unwrap().name, "SOIC-8_3.9mm_P1.27mm");
+    }
+
+    #[test]
+    fn footprint_for_refuses_qfp_pins_and_pitch_it_cannot_build() {
+        let err = footprint_for("qfp", &serde_json::json!({"pins": 8, "pitch": 0.8, "body": 10})).unwrap_err();
+        assert!(err.contains("16"), "{err}");
+        let err = footprint_for("qfp", &serde_json::json!({"pins": 16, "pitch": 0.65, "body": 10})).unwrap_err();
+        assert!(err.contains("0.5") && err.contains("0.8"), "{err}");
+        assert!(footprint_for("qfp", &serde_json::json!({"pins": 32, "pitch": 0.8, "body": 7})).is_ok());
+    }
 }

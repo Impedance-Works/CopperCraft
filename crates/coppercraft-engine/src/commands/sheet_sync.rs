@@ -72,16 +72,16 @@ fn symbol(project: &Project, sheet: usize, id: u64) -> Result<(&sch::SheetSymbol
 }
 
 /// Whether ports named `name` on `child` join same-named ports on other sheets: off sheet
-/// connectors always do, every port does under a Global or Flat net scope.
+/// connectors always do, every port does under a Global or Flat effective net scope.
 fn global(project: &Project, child: usize, name: &str) -> bool {
     use coppercraft_connect::NetScope;
-    matches!(coppercraft_connect::net_scope(project), NetScope::Global | NetScope::Flat) || ports(&project.sheets[child]).any(|p| p.name == name && p.io == sch::PortIo::OffSheet)
+    matches!(coppercraft_connect::effective_scope(project), NetScope::Global | NetScope::Flat) || ports(&project.sheets[child]).any(|p| p.name == name && p.io == sch::PortIo::OffSheet)
 }
 
 /// The other sheets with a port that a global port named `name` would join, as "port NAME on Sheet".
 fn joined_elsewhere(project: &Project, child: usize, name: &str) -> Vec<String> {
     use coppercraft_connect::NetScope;
-    let all = matches!(coppercraft_connect::net_scope(project), NetScope::Global | NetScope::Flat);
+    let all = matches!(coppercraft_connect::effective_scope(project), NetScope::Global | NetScope::Flat);
     let mut v = vec![];
     for (si, sh) in project.sheets.iter().enumerate() {
         if si != child && ports(sh).any(|p| p.name == name && (all || p.io == sch::PortIo::OffSheet)) {

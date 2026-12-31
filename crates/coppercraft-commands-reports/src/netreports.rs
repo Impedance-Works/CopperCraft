@@ -2,7 +2,7 @@
 //! List, Routing Status, Measure Selected Objects, Report Single Pin Nets, Report Duplicate Net
 //! Names Net Connectivity and Report Project Statistics. None of them changes the design.
 
-use coppercraft_engine_core::{Command, Error, Result, Sel, Session, params};
+use coppercraft_engine_core::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, Rect};
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
@@ -154,7 +154,8 @@ cmd!(MEASURE_SELECTED, "reports.measure_selected_objects", "Measure Selected Obj
 
 cmd!(SINGLE_PIN, "reports.report_single_pin_nets", "Report Single Pin Nets", "Schematic nets that touch only one pin: usually a wire that goes nowhere or a pin left unconnected under a label.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("reports.report_single_pin_nets", v)?;
         let nl = coppercraft_connect::netlist(&s.project);
         let nets: Vec<Value> = nl.nets.iter().filter(|n| n.pins.len() == 1).map(|n| json!({"net": n.name, "pin": format!("{}.{}", n.pins[0].designator, n.pins[0].pin)})).collect();
         Ok(json!({"count": nets.len(), "nets": nets}))
@@ -162,7 +163,8 @@ cmd!(SINGLE_PIN, "reports.report_single_pin_nets", "Report Single Pin Nets", "Sc
 
 cmd!(DUPLICATE_NETS, "reports.report_duplicate_net_names", "Report Duplicate Net Names", "Net names that more than one separate net carries (for example the same net label on two sheets that are not joined, or two automatically named nets that clash), with the pins on each.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("reports.report_duplicate_net_names", v)?;
         let nl = coppercraft_connect::netlist(&s.project);
         let mut by: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         for n in &nl.nets {
@@ -209,7 +211,8 @@ cmd!(CONNECTIVITY, "reports.net_connectivity", "Net Connectivity", "What every s
 
 cmd!(STATISTICS, "reports.report_project_statistics", "Report Project Statistics", "Counts for the whole project: sheets, boards, components, pins, nets, wires, net labels, ports, power ports and sheet symbols, plus parts on boards and total board objects.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("reports.report_project_statistics", v)?;
         let p = &s.project;
         let (mut components, mut wires, mut labels, mut ports, mut power, mut symbols, mut text, mut other) = (0, 0, 0, 0, 0, 0, 0, 0);
         let mut pins = 0;

@@ -139,7 +139,14 @@ pub fn driver_command() -> String {
 pub fn open(path: &Path) -> Result<Repo> {
     let start = if path.is_file() { path.parent().unwrap_or(Path::new(".")) } else { path };
     let start = if start.as_os_str().is_empty() { Path::new(".") } else { start };
-    let repo = gix::discover(start).map_err(|e| msg(format!("{} is not in a git repository ({e}); use vcs.init first", path.display())))?;
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let repo = gix::discover(start).map_err(|e| {
+        // A repository that is there but cannot be opened needs its own reason, not a new one.
+        if full.ancestors().any(|d| d.join(".git").exists()) {
+            return msg(format!("the git repository of {} could not be opened: {e}", full.display()));
+        }
+        msg(format!("{} is not in a git repository yet. Start one with vcs.init (File > History > Start version control)", full.display()))
+    })?;
     let root = repo.workdir().ok_or_else(|| msg("the repository has no work tree"))?.to_path_buf();
     let root = root.canonicalize().unwrap_or(root);
     let folder = start.canonicalize()?;

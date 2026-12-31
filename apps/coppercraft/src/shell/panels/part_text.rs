@@ -9,6 +9,7 @@ use crate::shell::prop_rows as rows;
 use crate::shell::props::{Ed, Field, Lists, Look, Set, merged};
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT, PartText};
+use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -33,6 +34,7 @@ struct Shown {
     unit: Option<u32>,
     comment: bool,
     drawn: sch::LabelPlace,
+    font: TextFont,
     style: PartText,
     /// Degrees on the sheet.
     rotation: f64,
@@ -45,7 +47,7 @@ impl Shown {
     }
 
     fn rect(&self) -> Rect {
-        crate::view::label_box(&self.style.font, &self.drawn)
+        crate::view::label_box(&self.font, &self.drawn)
     }
 
     fn fields(&self, mm: bool, alone: bool) -> Vec<Field> {
@@ -82,9 +84,11 @@ fn shown_texts(sheet: &sch::Sheet, labels: &[String]) -> Vec<Shown> {
             }
             let (d, k) = room.labels(c);
             let Some(drawn) = (if comment { k } else { Some(d) }) else { continue };
-            let style = part_text::get(c, if comment { COMMENT_TEXT } else { DESIGNATOR_TEXT });
+            let which = if comment { COMMENT_TEXT } else { DESIGNATOR_TEXT };
+            let style = part_text::get(c, which);
             let rotation = style.at.map_or(drawn.angle, |_| c.placement.angle(style.angle)).rem_euclid(360.0).round();
-            out.push(Shown { designator: c.designator.clone(), unit: (c.part_count > 1).then_some(c.part), comment, drawn, style, rotation });
+            let font = part_text::drawn_font(c, which, &sheet.system_font.face);
+            out.push(Shown { designator: c.designator.clone(), unit: (c.part_count > 1).then_some(c.part), comment, drawn, font, style, rotation });
         }
     }
     out
@@ -150,7 +154,7 @@ impl Shell {
     /// The boxes of the texts to mark on `sheet`: the selected ones, or while a box is out those it
     /// would select.
     pub(in crate::shell) fn text_marks(&self, sheet: &sch::Sheet) -> Vec<Rect> {
-        shown_texts(sheet, self.box_texts_live().unwrap_or_else(|| self.picked_labels())).iter().map(|t| crate::view::tailed_box(&t.style.font, &t.drawn)).collect()
+        shown_texts(sheet, self.box_texts_live().unwrap_or_else(|| self.picked_labels())).iter().map(|t| crate::view::tailed_box(&t.font, &t.drawn)).collect()
     }
 
     /// Change `texts` as one step: `change` holds what they all get.

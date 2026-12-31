@@ -49,7 +49,6 @@ cmd!(PCB_POLYGON_VERTEX, "pcb.polygon.vertex", "Move Polygon Vertices", "Change 
     example: json!({"board": 0, "id": 50, "index": 1, "slide": "2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64, index: Option<usize>, at: Option<P>, to: Option<P>, slide: Option<Slide>, #[serde(default)] delete: bool, #[serde(default)] split: bool }
         let a: A = params("pcb.polygon.vertex", v)?;
         let refuse = |why: &str| Err(Error::Refused(why.into()));

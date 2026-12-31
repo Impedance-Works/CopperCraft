@@ -18,7 +18,10 @@ coppercraft-connect = { path = "../../crates/coppercraft-connect" }
 coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }
 coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
 coppercraft-outjob = { path = "../../crates/coppercraft-outjob" }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[dev-dependencies]
+coppercraft-skips = { path = "../../crates/coppercraft-skips" }
 
 [lints]
 workspace = true

@@ -59,7 +59,7 @@ impl Naming {
                 break;
             }
         }
-        Naming { power: on(POWER_PARAM), higher: on(HIGHER_PARAM), numbers: on(NUMBERS_PARAM) && crate::net_scope(project) != crate::NetScope::Global, depth, whole: HashSet::new() }
+        Naming { power: on(POWER_PARAM), higher: on(HIGHER_PARAM), numbers: on(NUMBERS_PARAM) && crate::effective_scope(project) != crate::NetScope::Global, depth, whole: HashSet::new() }
     }
 
     /// Best name first. A higher sheet only counts between names of one kind: a label below beats a

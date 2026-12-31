@@ -508,22 +508,27 @@ pub fn patterns_lost(src: &str, old: &str, new: &str) -> Vec<String> {
     }).filter(|pat| like(old, pat) && !like(new, pat)).cloned().collect()
 }
 
-/// Where a query names a net (`InNet('GND')`, `Net = 'GND'`): the characters of the name with its
-/// quotes, and the name. Empty for a query that does not read.
-fn net_refs(src: &str) -> Vec<(std::ops::Range<usize>, String)> {
+/// Where a query names the `target` (`InNet('GND')`, `Net = 'GND'`): the characters of the name
+/// with its quotes, and the name. Empty for a query that does not read.
+fn named_refs(src: &str, target: Func) -> Vec<(std::ops::Range<usize>, String)> {
     let toks = lex(src).unwrap_or_default();
-    let is_net = |t: &Tok| matches!(t, Tok::Ident(f) if Func::lookup(f) == Some(Func::InNet));
+    let is = |t: &Tok| matches!(t, Tok::Ident(f) if Func::lookup(f) == Some(target));
     toks.windows(4).filter_map(|w| match w {
-        [(_, f), (_, Tok::LParen), (at, Tok::Str(n) | Tok::Ident(n)), (end, Tok::RParen)] if is_net(f) => Some((*at, *end, n)),
+        [(_, f), (_, Tok::LParen), (at, Tok::Str(n) | Tok::Ident(n)), (end, Tok::RParen)] if is(f) => Some((*at, *end, n)),
         _ => None,
     }).chain(toks.iter().enumerate().skip(2).filter_map(|(i, (at, t))| match (&toks[i - 2].1, &toks[i - 1].1, t) {
-        (p, Tok::Op(CmpOp::Eq | CmpOp::Ne), Tok::Str(n) | Tok::Ident(n)) if is_net(p) => Some((*at, toks.get(i + 1).map_or(usize::MAX, |t| t.0), n)),
+        (p, Tok::Op(CmpOp::Eq | CmpOp::Ne), Tok::Str(n) | Tok::Ident(n)) if is(p) => Some((*at, toks.get(i + 1).map_or(usize::MAX, |t| t.0), n)),
         _ => None,
     })).map(|(at, end, n)| {
         let text: Vec<char> = src.chars().take(end).skip(at).collect();
         let len = text.iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
         (at..at + len, n.clone())
     }).collect()
+}
+
+/// Where a query names a net (`InNet('GND')`, `Net = 'GND'`).
+fn net_refs(src: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    named_refs(src, Func::InNet)
 }
 
 /// The nets a query names (`InNet('GND')`, `Net = 'GND'`), not its wildcards.
@@ -536,10 +541,8 @@ pub fn names_net(src: &str, net: &str) -> bool {
     net_refs(src).iter().any(|(_, n)| eq_ci(n, net))
 }
 
-/// The query with the nets it names renamed, all at once, so two may swap; `to` gives a net's new
-/// name. None when nothing changes. Wildcards (`Net Like 'V*'`) and the rest of the text stay.
-pub fn rename_nets(src: &str, to: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let mut refs: Vec<_> = net_refs(src).into_iter().filter_map(|(at, n)| Some((at, to(n.trim())?))).collect();
+fn rename_refs(src: &str, target: Func, to: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut refs: Vec<_> = named_refs(src, target).into_iter().filter_map(|(at, n)| Some((at, to(n.trim())?))).collect();
     refs.sort_by_key(|(at, _)| at.start);
     let mut text: Vec<char> = src.chars().collect();
     for (at, new) in refs.iter().rev() {
@@ -548,6 +551,18 @@ pub fn rename_nets(src: &str, to: impl Fn(&str) -> Option<String>) -> Option<Str
         text.splice(at.clone(), quoted.chars());
     }
     (!refs.is_empty()).then(|| text.into_iter().collect())
+}
+
+/// The query with the nets it names renamed, all at once, so two may swap; `to` gives a net's new
+/// name. None when nothing changes. Wildcards (`Net Like 'V*'`) and the rest of the text stay.
+pub fn rename_nets(src: &str, to: impl Fn(&str) -> Option<String>) -> Option<String> {
+    rename_refs(src, Func::InNet, to)
+}
+
+/// The query with the net class `old` renamed to `new` where `InNetClass` or `NetClass =` names it,
+/// compared as the query does. Other text and classes stay. None when nothing changes.
+pub fn rename_net_class(src: &str, old: &str, new: &str) -> Option<String> {
+    rename_refs(src, Func::InNetClass, |n| eq_ci(n, old).then(|| new.to_string()))
 }
 
 struct Parser {
@@ -700,9 +715,15 @@ fn eq_ci(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// Layer names compare without spaces, dashes or case: `Top Layer` = `TopLayer`.
+/// Layer names compare without spaces, dashes or case: `Top Layer` = `TopLayer`. A silkscreen layer
+/// goes by its old name too: `Top Silkscreen` = `Top Overlay`.
 fn layer_key(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect()
+    let key: String = s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect();
+    match key.as_str() {
+        "topsilkscreen" => "topoverlay".into(),
+        "bottomsilkscreen" => "bottomoverlay".into(),
+        _ => key,
+    }
 }
 
 fn layer_eq(a: &str, b: &str) -> bool {
@@ -928,6 +949,28 @@ mod tests {
     }
 
     #[test]
+    fn a_silkscreen_layer_goes_by_its_old_and_its_new_name() {
+        struct Track(&'static str);
+        impl ObjectInfo for Track {
+            fn kind(&self) -> ObjectKind {
+                ObjectKind::Track
+            }
+            fn layer(&self) -> Option<&str> {
+                Some(self.0)
+            }
+        }
+        let m = |q: &str, on: &'static str| Query::parse(q).unwrap().matches(&Track(on));
+        for on in ["Top Overlay", "Top Silkscreen", "TopOverlay"] {
+            for q in ["OnLayer('Top Overlay')", "OnLayer('Top Silkscreen')", "OnLayer('topsilkscreen')", "Layer = 'Top Overlay'", "Layer = 'Top Silkscreen'", "Layer <> 'Bottom Silkscreen'"] {
+                assert!(m(q, on), "{q} on {on}");
+            }
+            for q in ["OnLayer('Bottom Silkscreen')", "Layer = 'Bottom Overlay'", "Layer <> 'Top Silkscreen'", "Layer <> 'Top Overlay'"] {
+                assert!(!m(q, on), "{q} on {on}");
+            }
+        }
+    }
+
+    #[test]
     fn pads_of_parts_and_their_part_and_pad_names() {
         struct Pad(Option<&'static str>);
         impl ObjectInfo for Pad {
@@ -954,6 +997,15 @@ mod tests {
         assert!(like("U12", "U?2"));
         assert!(!like("VCC", "GND*"));
         assert!(like("abc", "*"));
+    }
+
+    #[test]
+    fn net_class_names_in_a_query_are_renamed_exactly() {
+        let q = "InNetClass('Power') and OnLayer('Top Layer') or NetClass = 'power' and InComponentClass('Power') and InNet('Power') and Name = 'InNetClass(''Power'')' and InNetClass('Power 2') and innetclass( \"Power\" )";
+        let want = "InNetClass('Supplies') and OnLayer('Top Layer') or NetClass = 'Supplies' and InComponentClass('Power') and InNet('Power') and Name = 'InNetClass(''Power'')' and InNetClass('Power 2') and innetclass( \"Supplies\" )";
+        assert_eq!(rename_net_class(q, "Power", "Supplies").as_deref(), Some(want));
+        assert_eq!(rename_net_class("InComponentClass('Power') and Name = 'Power'", "Power", "Supplies"), None);
+        assert_eq!(rename_net_class("InNetClass('Q')", "Q", "Q'1").as_deref(), Some("InNetClass('Q''1')"));
     }
 
     #[test]

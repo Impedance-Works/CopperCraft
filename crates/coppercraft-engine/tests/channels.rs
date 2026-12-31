@@ -1114,7 +1114,12 @@ fn given(s: &Session, d: &str) -> Vec<String> {
 /// The value of part `d` in Lite's BOM and pick and place.
 fn shown(s: &mut Session, d: &str) -> [String; 2] {
     ["reports.bill_of_materials", "reports.pick_place"].map(|id| {
-        let r = s.run(id, json!({"variant": "Lite", "group": false, "columns": ["Designator", "Comment"]})).unwrap();
+        // The pick and place has its own columns, with the comment next to the designator.
+        let mut ask = json!({"variant": "Lite"});
+        if id == "reports.bill_of_materials" {
+            (ask["group"], ask["columns"]) = (json!(false), json!(["Designator", "Comment"]));
+        }
+        let r = s.run(id, ask).unwrap();
         let row = r["rows"].as_array().unwrap().iter().find(|r| r[0] == d).unwrap_or_else(|| panic!("no {d}: {r}"));
         row[1].as_str().unwrap().to_string()
     })

@@ -3,6 +3,9 @@
 use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
 use crate::slit::bridged;
+use crate::netcopper;
+use crate::save::merge::ten;
+use crate::tidy;
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
 use crate::models::Written;
@@ -11,9 +14,13 @@ use coppercraft_model::{Id, param};
 use coppercraft_pour::{Holed, Rings};
 use coppercraft_shapes::{Copper, PadOn, Place, slot_length};
 use coppercraft_model::pcb::{
-    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via, ViaProtection,
+    Board, Component, Edge, Expansion, Footprint, Item, KeptOut, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via, ViaProtection,
 };
 use std::collections::HashMap;
+
+mod items;
+
+pub(crate) use items::BoardItems;
 
 /// Maps footprint-frame points of one footprint to KiCad's local frame (Y down, unrotated
 /// footprint axes). In a library the footprint is unplaced; on a board the placement is baked in
@@ -97,7 +104,8 @@ fn pad_layers(lm: &LayerMap, pad: &Pad, flip: bool, copper: Vec<String>) -> (&'s
             _ => return ("smd", vec![on]),
         };
         let mask = (!covered(side)).then(|| mask.into());
-        ("smd", [on].into_iter().chain(mask).chain([paste.into()]).collect())
+        let paste = (!(lm.tidy() && tidy::no_paste(pad))).then(|| paste.into());
+        ("smd", [on].into_iter().chain(mask).chain(paste).collect())
     }
 }
 
@@ -127,11 +135,11 @@ fn pad_shape(pad: &Pad, shape: PadShape, size: Point) -> (&'static str, Node, Ve
 
 /// A pad, its shape `removed` from those layers. A bare hole is written as KiCad's own are, a round
 /// pad of its size on every layer: it gets no copper from KiCad, but does get its mask opening.
-fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_net: Option<NetId>, seed: &str, removed: &[Layer]) -> Node {
+fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_net: Option<NetId>, seed: &str, removed: &PadLayers) -> Node {
     let stack = Copper(lm.copper.iter().map(|c| c.0).collect());
     let mut on: Vec<PadOn> = stack.pad(pad, Place::at(frame.place)).collect();
     on.sort_by_key(|o| o.at);
-    let copper: Vec<_> = on.iter().filter(|o| stack.has_pad(pad, o, removed)).map(|o| lm.copper[o.at].1.clone()).collect();
+    let copper: Vec<_> = on.iter().filter(|o| stack.has_pad(pad, o, &removed.off)).map(|o| lm.copper[o.at].1.clone()).collect();
     let bare = pad.hole.as_ref().filter(|h| !h.plated && copper.is_empty()).map(|h| (PadShape::Round, Point { x: slot_length(h), y: h.diameter }));
     if let Some((shape, size)) = bare {
         on.iter_mut().for_each(|o| (o.shape, o.size) = (shape, size));
@@ -155,13 +163,22 @@ fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_n
         ln = ln.str(l);
     }
     n = n.child(ln).children(corners);
-    if kind != "smd" && on.iter().any(|o| looks(o) != front) {
+    if kind != "smd" && (!removed.thermal.is_empty() || on.iter().any(|o| looks(o) != front)) {
         let layer = |name: &str, (shape, size): (PadShape, Point)| {
             let (shape, size, corners) = pad_shape(pad, shape, size);
             node("layer").str(name).child(node("shape").atom(shape)).child(size).children(corners)
         };
-        let (inner, back) = (if on.len() > 2 { looks(&on[1]) } else { front }, looks(&on[on.len() - 1]));
-        n = n.child(node("padstack").child(node("mode").atom("front_inner_back")).child(layer("Inner", inner)).child(layer("B.Cu", back)));
+        let stack = node("padstack");
+        n = n.child(if removed.thermal.is_empty() {
+            let inner = if on.len() > 2 { looks(&on[1]) } else { front };
+            stack.child(node("mode").atom("front_inner_back")).child(layer("Inner", inner)).child(layer("B.Cu", looks(&on[on.len() - 1])))
+        } else {
+            stack.child(node("mode").atom("custom")).children(on.iter().skip(1).map(|o| {
+                let (id, name, ..) = &lm.copper[o.at];
+                let form = removed.diameter(*id).map_or_else(|| looks(o), |d| (PadShape::Round, Point { x: d, y: d }));
+                layer(name, form)
+            }))
+        });
     }
     if let (Some(nets), Some((id, name))) = (nets, nets.and_then(|n| n.id(pad.net.or(item_net)))) {
         let _ = nets;
@@ -170,11 +187,11 @@ fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_n
     if let Some(m) = pad.expansion.mask {
         n = n.child(node("solder_mask_margin").num(mm(m)));
     }
-    if let Some(m) = pad.expansion.paste {
+    if let Some(m) = pad.expansion.paste.filter(|_| kind != "smd" || !(lm.tidy() && tidy::no_paste(pad))) {
         n = n.child(node("solder_paste_margin").num(mm(m)));
     }
     n = n.child(node("uuid").str(&uuid(seed)));
-    if kind == "thru_hole" { n.children(removed_pads(lm, removed)) } else { n }
+    if kind == "thru_hole" { n.children(removed_pads(lm, &removed.off)) } else { n }
 }
 
 fn poly_node(head: &str, points: &[(f64, f64)], layer: &str, filled: bool, w: Coord, seed: &str) -> Node {
@@ -198,6 +215,11 @@ fn line_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), [a, b]: [Point; 2], 
 
 /// The same for an arc, or a circle when it goes all the way round.
 fn arc_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, w: Coord, layer: &str, seed: &str) -> Node {
+    arc_node_at(of, place, arc, [arc.start_point(), arc.end_point()], w, layer, seed)
+}
+
+/// The same, with its ends moved onto the corners its neighbours end on.
+fn arc_node_at(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, ends: [Point; 2], w: Coord, layer: &str, seed: &str) -> Node {
     let shape = if arc.is_circle() {
         let edge = Point { x: arc.centre.x + arc.radius, y: arc.centre.y };
         node(&format!("{of}_circle"))
@@ -206,13 +228,12 @@ fn arc_node(of: &str, place: &dyn Fn(Point) -> (f64, f64), arc: &Arc, w: Coord, 
             .child(stroke(w))
             .child(node("fill").atom("no"))
     } else {
-        let [a, m, e] = tx(arc);
-        node(&format!("{of}_arc")).child(xyn("start", place(a))).child(xyn("mid", place(m))).child(xyn("end", place(e))).child(stroke(w))
+        node(&format!("{of}_arc")).child(xyn("start", place(ends[0]))).child(xyn("mid", place(arc.mid_point()))).child(xyn("end", place(ends[1]))).child(stroke(w))
     };
     shape.child(node("layer").str(layer)).child(node("uuid").str(&uuid(seed)))
 }
 
-fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
+pub(crate) fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
     let c = Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     let (hx, hy) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
     [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].map(|(x, y)| Point { x, y }.rotated(angle) + c)
@@ -241,7 +262,7 @@ fn text_effects(at: Point, height: Coord, stroke_w: Coord, angle: f64, mirror: b
 
 /// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics),
 /// and each piece of multi-layer copper by one on every copper layer, which KiCad has no layer for.
-fn drawn<I: std::borrow::Borrow<Item>>(lm: &LayerMap, items: &[I]) -> Vec<Item> {
+pub(crate) fn drawn<I: std::borrow::Borrow<Item>>(lm: &LayerMap, items: &[I]) -> Vec<Item> {
     items
         .iter()
         .map(|it| it.borrow())
@@ -259,7 +280,7 @@ fn on_copper(lm: &LayerMap, layer: Layer) -> bool {
 }
 
 /// `it`, drawn copper, on `to` instead.
-fn on_layer(it: &Item, to: Layer) -> Item {
+pub(crate) fn on_layer(it: &Item, to: Layer) -> Item {
     let mut it = it.clone();
     if let Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } | Kind::Region { layer, .. } = &mut it.kind {
         *layer = to;
@@ -288,17 +309,35 @@ pub fn footprint_items(
     nets: Option<&Nets>,
     items: &[Item],
     seed: &str,
-    removed: &dyn Fn(&Pad) -> Vec<Layer>,
+    removed: &dyn Fn(&Pad) -> PadLayers,
 ) -> (Vec<Node>, bool) {
     let mut out = vec![];
     let mut has_hole = false;
     let items = drawn(lm, items);
+    let repeated = if lm.tidy() { tidy::courtyard_duplicates(&items) } else { Default::default() };
+    let open = if lm.tidy() { tidy::open_courtyard(&items) } else { Default::default() };
+    let courtyard = if lm.tidy() { tidy::courtyard_joins(&items, &open) } else { Default::default() };
+    let joined = if lm.tidy() { netcopper::of_pads(&items) } else { vec![None; items.len()] };
     for (i, it) in items.iter().enumerate() {
+        if repeated.contains(&i) {
+            continue;
+        }
         let s = format!("{seed}/{i}");
         let fl = frame.flip;
+        let drawn_on = |l: Layer| if open.contains(&i) { lm.name(l, fl).replace("CrtYd", "Fab") } else { lm.name(l, fl) };
+        if let Some(Item { kind: Kind::Pad(pad), net, .. }) = joined[i].map(|p| &items[p]) {
+            out.extend(pad_shape_of(lm, frame, nets, it, pad, *net, &s));
+            continue;
+        }
         match &it.kind {
-            Kind::Track { layer, a, b, width } => out.push(line_node("fp", &|p| frame.pt(p), [*a, *b], *width, &lm.name(*layer, fl), &s)),
-            Kind::Arc { layer, arc, width } => out.push(arc_node("fp", &|p| frame.pt(p), arc, *width, &lm.name(*layer, fl), &s)),
+            Kind::Track { layer, a, b, width } => {
+                let [a, b] = courtyard.get(&i).copied().unwrap_or([*a, *b]);
+                out.push(line_node("fp", &|p| frame.pt(p), [a, b], *width, &drawn_on(*layer), &s));
+            }
+            Kind::Arc { layer, arc, width } => {
+                let ends = courtyard.get(&i).copied().unwrap_or([arc.start_point(), arc.end_point()]);
+                out.push(arc_node_at("fp", &|p| frame.pt(p), arc, ends, *width, &drawn_on(*layer), &s));
+            }
             Kind::Pad(p) => {
                 has_hole |= p.hole.is_some();
                 out.push(pad_node(lm, frame, nets, p, it.net, &s, &removed(p)));
@@ -316,8 +355,8 @@ pub fn footprint_items(
                 // The footprint's own rule areas, which move with it. KiCad keeps their corners in
                 // board coordinates, unlike the footprint's graphics and pads.
                 RegionKind::Cutout | RegionKind::KeepOut => {
-                    let o: Vec<Point> = polygon.outline.iter().map(|&p| frame.place.apply(p)).collect();
-                    out.push(keepout_zone(lm, *layer, fl, &o, *kind == RegionKind::Cutout, &s));
+                    let o: Vec<Point> = bridged(polygon).iter().map(|&p| frame.place.apply(p)).collect();
+                    out.push(keepout_zone(lm, *layer, fl, &o, lm.kept_out(it.id, *kind), None, &s));
                 }
                 RegionKind::Copper | RegionKind::Teardrop => {
                     let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
@@ -325,7 +364,7 @@ pub fn footprint_items(
                 }
             },
             Kind::Text(t) => {
-                let l = lm.name(t.layer, fl);
+                let l = lm.text_name(t.layer, fl);
                 // Placed as the Gerbers place it: a part on the bottom mirrors its text and
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;
@@ -351,7 +390,45 @@ pub fn footprint_items(
     (out, has_hole)
 }
 
-fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: bool) -> Node {
+/// The drawn copper `it` as a further shape of `pad`, with the pad's number and net: copper only,
+/// no mask opening or paste, as a drawing has none. Its anchor is a dot inside `pad`.
+fn pad_shape_of(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, it: &Item, pad: &Pad, net: Option<NetId>, seed: &str) -> Option<Node> {
+    let (x, y) = frame.pt(pad.at);
+    let at = |p: Point| {
+        let (px, py) = frame.pt(p);
+        // Whole nanometres, as the difference of two is not.
+        (((px - x) * 1e6).round() / 1e6, ((py - y) * 1e6).round() / 1e6)
+    };
+    let (layer, shape) = match &it.kind {
+        Kind::Track { layer, a, b, width } => (*layer, node("gr_line").child(xyn("start", at(*a))).child(xyn("end", at(*b))).child(node("width").num(mm(*width)))),
+        // A full circle's ends are one point, which no arc can say.
+        Kind::Arc { layer, arc, width } if arc.is_circle() => {
+            let edge = Point { x: arc.centre.x + arc.radius, y: arc.centre.y };
+            (*layer, node("gr_circle").child(xyn("center", at(arc.centre))).child(xyn("end", at(edge))).child(node("width").num(mm(*width))).child(node("fill").atom("no")))
+        }
+        Kind::Arc { layer, arc, width } => {
+            let [a, m, e] = tx(arc);
+            (*layer, node("gr_arc").child(xyn("start", at(a))).child(xyn("mid", at(m))).child(xyn("end", at(e))).child(node("width").num(mm(*width))))
+        }
+        Kind::Fill { layer, a, b, angle } => (*layer, filled(&fill_corners(*a, *b, *angle).map(at))),
+        Kind::Region { layer, polygon, .. } => (*layer, filled(&bridged(polygon).iter().map(|&p| at(p)).collect::<Vec<_>>())),
+        _ => return None,
+    };
+    let dot = mm(pad.size.x.min(pad.size.y) / 2);
+    let mut n = node("pad").str(&pad.name).atom("smd").atom("custom").child(at_angle(x, y, frame.angle(0.0))).child(node("size").num(dot).num(dot));
+    n = n.child(node("layers").str(&lm.name(layer, frame.flip)));
+    if let Some((id, name)) = nets.and_then(|n| n.id(pad.net.or(net))) {
+        n = n.child(node("net").int(id).str(&name));
+    }
+    let options = node("options").child(node("clearance").atom("outline")).child(node("anchor").atom("circle"));
+    Some(n.child(options).child(node("primitives").child(shape)).child(node("uuid").str(&uuid(seed))))
+}
+
+fn filled(points: &[(f64, f64)]) -> Node {
+    node("gr_poly").child(pts(points)).child(node("width").num(0.0)).child(node("fill").atom("yes"))
+}
+
+pub(crate) fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: bool) -> Node {
     let mut n = node("property").str(name).str(value).child(at_angle(0.0, 0.0, 0.0)).child(node("layer").str(layer));
     if hide {
         n = n.child(node("hide").atom("yes"));
@@ -365,12 +442,12 @@ fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: b
 
 /// A `.kicad_mod` file's content for a unique footprint; `removed` as for [`footprint_items`]: KiCad
 /// warns of a part on the board whose pads have the setting where the library's do not.
-pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written, removed: &dyn Fn(&Pad) -> Vec<Layer>) -> Node {
+pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written, removed: &dyn Fn(&Pad) -> PadLayers) -> Node {
     let frame = Frame::library();
     let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), removed);
     node("footprint")
         .str(name)
-        .child(node("version").int(20241229))
+        .child(node("version").int(20_260_206))
         .child(node("generator").str(GENERATOR))
         .child(node("generator_version").str(GENERATOR_VERSION))
         .child(node("layer").str("F.Cu"))
@@ -383,16 +460,35 @@ pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Writte
         .child(node("embedded_fonts").atom("no"))
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct PadLayers {
+    off: Vec<Layer>,
+    thermal: Vec<(Layer, Coord)>,
+}
+
+impl From<Vec<Layer>> for PadLayers {
+    fn from(off: Vec<Layer>) -> Self { Self { off, thermal: vec![] } }
+}
+
+impl PadLayers {
+    fn diameter(&self, layer: Layer) -> Option<Coord> {
+        self.thermal.iter().find(|t| t.0 == layer).map(|t| t.1)
+    }
+}
+
 /// The layers a via or pad has no shape on, by its or its part's id, its place there and its name.
-type NoPad<'a> = dyn Fn(Id, Point, Option<&str>) -> Vec<Layer> + 'a;
+pub(crate) type NoPad<'a> = dyn Fn(Id, Point, Option<&str>) -> PadLayers + 'a;
 
 /// The layers a via or pad of `b` has no shape on in KiCad: those Remove Unused Pad Shapes took it
 /// off, and the planes its ring would touch. Ours clear the hole, not the ring round it.
-pub fn no_pad(b: &Board, rings: &Rings, id: Id, at: Point, pad: Option<&str>) -> Vec<Layer> {
-    b.stripped_layers(id, pad).iter().chain(rings.off.get(&(id, at)).into_iter().flatten()).copied().collect()
+pub fn no_pad(b: &Board, rings: &Rings, id: Id, at: Point, pad: Option<&str>) -> PadLayers {
+    let key = (id, at);
+    let thermal = rings.thermal.get(&key).cloned().unwrap_or_default();
+    let off = b.stripped_layers(id, pad).iter().chain(rings.off.get(&key).into_iter().flatten().filter(|l| !thermal.iter().any(|t| t.0 == **l))).copied().collect();
+    PadLayers { off, thermal }
 }
 
-fn component_node(
+pub(crate) fn component_node(
     lm: &LayerMap,
     nets: &Nets,
     c: &Component,
@@ -427,7 +523,15 @@ fn component_node(
     if let Some(p) = path {
         n = n.child(node("path").str(p));
     }
-    n.child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
+    let mut attr = node("attr").atom(if has_hole { "through_hole" } else { "smd" });
+    if !c.in_pick_and_place() {
+        attr = attr.atom("exclude_from_pos_files");
+    }
+    if c.kind().is_some_and(|k| !k.in_bom()) {
+        attr = attr.atom("exclude_from_bom");
+    }
+    n.child(attr)
+        .children(crate::ties::all_tied(c))
         .children(items)
         .children(models.nodes(&c.footprint))
         .child(node("embedded_fonts").atom("no"))
@@ -466,7 +570,10 @@ fn via_tenting(v: &Via) -> Vec<Node> {
 fn via_openings(b: &Board) -> Option<String> {
     let (wide, expansions) = (wide_expansions(b).0, Expansions::of(b));
     let mut other = b.items.iter().filter_map(|it| match &it.kind {
-        Kind::Via(v) if !v.mask.open.is_none() && expansions.of_item(it, None).mask.unwrap_or(MASK_GROWTH) != wide => Some(v.at),
+        Kind::Via(v) if !v.mask.open.is_none() => {
+            let own = expansions.of_item(it, None).mask;
+            (own.unwrap_or(MASK_GROWTH) != wide && !bares_no_copper(v, own)).then_some(v.at)
+        }
         _ => None,
     });
     let first = other.next()?;
@@ -562,39 +669,40 @@ fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, priority: usize, ps: &copp
     z
 }
 
-/// A pad on the board by itself (a mounting hole) is a one-pad footprint in KiCad.
-fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, bi: usize, i: usize, removed: &[Layer]) -> Node {
-    let seed = format!("pcb/{bi}/i/{i}");
-    let frame = Frame::placed(Placement { at: pad.at, rotation: 0.0, mirror: false });
-    let local = Pad { at: Point::ZERO, ..pad.clone() };
-    let name = if pad.hole.as_ref().is_some_and(|h| !h.plated) { "MountingHole" } else { "Pad" };
-    let (x, y) = frame_pt(pad.at);
-    node("footprint")
-        .str(&format!("Coppercraft:{name}"))
-        .child(node("layer").str("F.Cu"))
-        .child(node("uuid").str(&uuid(&seed)))
-        .child(at_angle(x, y, 0.0))
-        .child(field("Reference", &format!("H{}", i + 1), "F.SilkS", true, &format!("{seed}/ref"), false))
-        .child(field("Value", name, "F.Fab", true, &format!("{seed}/val"), false))
-        .child(node("attr").atom("exclude_from_pos_files").atom("exclude_from_bom"))
-        .child(pad_node(lm, &frame, Some(nets), &local, net, &seed, removed))
-        .child(node("embedded_fonts").atom("no"))
-}
-
 fn frame_pt(p: Point) -> (f64, f64) {
     (mm(p.x), -mm(p.y))
 }
 
-/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`: `pour_only`
-/// keeps out pours and nothing else (a polygon cutout), as the rules here do.
-fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour_only: bool, seed: &str) -> Node {
+/// The prefix of the deterministic name of a rule area written for a net-specific keepout.
+pub(crate) const KEEPOUT_AREA_PREFIX: &str = "CopperCraft_Keepout_";
+
+/// The deterministic KiCad area name of the board keepout `id`.
+pub(crate) fn keepout_area_name(id: Id) -> String {
+    format!("{KEEPOUT_AREA_PREFIX}{}", id.0)
+}
+
+/// The name of the custom rule that writes the net exception of the keepout `id`.
+pub(crate) fn keepout_rule_name(id: Id) -> String {
+    format!("CopperCraft keepout {}", id.0)
+}
+
+/// Whether a net's exported name can be compared in a KiCad custom rule without wildcards or escapes.
+pub(crate) fn keepout_rule_net_ok(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['\'', '"', '*', '?', '\\']) && !name.contains("${")
+}
+
+/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`, that
+/// keeps out the kinds of copper in `kept`. In a new file parts may sit over it, as they may here.
+/// When `exception` is some area name, the zone allows all copper so KiCad's own keepout does not
+/// forbid every net; a named custom rule carries the restricted kinds and the allowed net instead.
+fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], kept: &[KeptOut], exception: Option<&str>, seed: &str) -> Node {
     let o: Vec<_> = outline.iter().map(|&p| frame_pt(p)).collect();
     let (l, layers_all) = (lm.name(layer, flip), !layer.is_copper() || layer == Layer::MultiLayer);
-    let allow = |a: &str, v: &str| node(a).atom(v);
-    let (tracks, vias, pads, pour, fps) = if pour_only {
-        ("allowed", "allowed", "allowed", "not_allowed", "allowed")
-    } else {
-        ("not_allowed", "not_allowed", "not_allowed", "not_allowed", "not_allowed")
+    let exceptional = exception.is_some();
+    // KiCad has one setting for both kinds of pad.
+    let allow = |a: &str, of: &[KeptOut]| {
+        let governed_here = !exceptional || !matches!(a, "tracks" | "vias" | "pads" | "copperpour");
+        node(a).atom(if governed_here && of.iter().any(|k| kept.contains(k)) { "not_allowed" } else { "allowed" })
     };
     let mut z = node("zone").child(node("net").int(0)).child(node("net_name").str(""));
     z = if layers_all {
@@ -607,32 +715,41 @@ fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour
         z.child(node("layer").str(&l))
     };
     z.child(node("uuid").str(&uuid(seed)))
-        .child(node("name").str("keepout"))
+        .child(node("name").str(exception.unwrap_or("keepout")))
         .child(node("hatch").atom("edge").num(0.5))
         .child(node("connect_pads").child(node("clearance").num(0.0)))
         .child(node("min_thickness").num(0.2))
         .child(node("filled_areas_thickness").atom("no"))
         .child(
             node("keepout")
-                .child(allow("tracks", tracks))
-                .child(allow("vias", vias))
-                .child(allow("pads", pads))
-                .child(allow("copperpour", pour))
-                .child(allow("footprints", fps)),
+                .child(allow("tracks", &[KeptOut::Track]))
+                .child(allow("vias", &[KeptOut::Via]))
+                .child(allow("pads", &[KeptOut::SmdPad, KeptOut::ThroughPad]))
+                .child(allow("copperpour", &[KeptOut::Copper]))
+                // A save says of parts what it always has: all but a polygon cutout keeps them out.
+                .child(allow("footprints", if lm.tidy() || kept == [KeptOut::Copper] { &[] } else { kept })),
         )
         .child(node("fill").child(node("thermal_gap").num(0.5)).child(node("thermal_bridge_width").num(0.5)))
         .child(node("polygon").child(pts(&o)))
 }
 
 fn edge_nodes(edges: &[Edge], seed: &str) -> Vec<Node> {
-    let node = |(i, e): (usize, &Edge)| {
-        let s = format!("{seed}/{i}");
-        match e {
-            Edge::Line { a, b } => line_node("gr", &frame_pt, [*a, *b], 50_000, "Edge.Cuts", &s),
-            Edge::Arc { arc } => arc_node("gr", &frame_pt, arc, 50_000, "Edge.Cuts", &s),
-        }
-    };
-    edges.iter().enumerate().map(node).collect()
+    tidy::joined_edges(edges).iter().enumerate().map(|(i, e)| edge_node_at(&e.edge, e.ends, 50_000, &format!("{seed}/{i}"))).collect()
+}
+
+fn edge_node_at(e: &Edge, ends: [Point; 2], width: Coord, seed: &str) -> Node {
+    match e {
+        Edge::Line { .. } => line_node("gr", &frame_pt, ends, width, "Edge.Cuts", seed),
+        Edge::Arc { arc } => arc_node_at("gr", &frame_pt, arc, ends, width, "Edge.Cuts", seed),
+    }
+}
+
+/// A line of the board's shape.
+pub(crate) fn edge_node(e: &Edge, width: Coord, seed: &str) -> Node {
+    match e {
+        Edge::Line { a, b } => line_node("gr", &frame_pt, [*a, *b], width, "Edge.Cuts", seed),
+        Edge::Arc { arc } => arc_node("gr", &frame_pt, arc, width, "Edge.Cuts", seed),
+    }
 }
 
 /// Everything the board writer needs about the footprint library.
@@ -645,6 +762,8 @@ pub struct FpNames<'a> {
     /// The same by designator: a part of a repeated sheet is R1.2 on the board and in its sheet's
     /// second instance.
     pub refs: &'a HashMap<String, String>,
+    /// The fields of the symbol at each path.
+    pub fields: &'a HashMap<String, Vec<(String, String)>>,
     pub models: &'a Written,
     pub rings: &'a Rings,
 }
@@ -654,8 +773,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
     let b = &with_scoped_expansions(b, wide);
     let lm = LayerMap::new(b);
     let nets = Nets { board: b, names };
-    let (pour_settings, claims) = (coppercraft_pour::Settings::from_board(b), coppercraft_pour::claim_order(b));
     let removed = |id: Id, at: Point, pad: Option<&str>| no_pad(b, fpn.rings, id, at, pad);
+    let writer = BoardItems::new(&lm, b, names, &removed).join_arcs(b);
     let mut layers = node("layers");
     for (id, name, plane, user) in lm.declared() {
         let mut l = node("").int(id).str(&name).atom(if plane { "power" } else { "signal" });
@@ -675,7 +794,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
         layers = layers.child(strip_head(node("").int(37 + 2 * k).str(&format!("User.{k}")).atom("user")));
     }
     let mut n = node("kicad_pcb")
-        .child(node("version").int(20241229))
+        .child(node("version").int(20_260_206))
         .child(node("generator").str(GENERATOR))
         .child(node("generator_version").str(GENERATOR_VERSION))
         .child(node("general").child(node("thickness").num(1.6)).child(node("legacy_teardrops").atom("no")))
@@ -685,137 +804,32 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
             node("setup")
                 .child(node("pad_to_mask_clearance").num(mm(wide.0)))
                 .child(node("pad_to_paste_clearance").num(mm(wide.1))),
-        )
-        .child(node("net").int(0).str(""));
-    for (i, net) in b.nets.iter().enumerate() {
-        let name = names.get(&net.name).cloned().unwrap_or_else(|| net.name.clone());
-        n = n.child(node("net").int(i as i64 + 1).str(&name));
-    }
+        );
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
-        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), &removed, fpn.models));
+        let seed = format!("pcb/{bi}/c/{ci}");
+        let mut footprint = component_node(&lm, &nets, c, &name, fpn.nick, path, &seed, &removed, fpn.models);
+        if let Some(symbol) = path.and_then(|p| fpn.fields.get(p)) {
+            let fab = if c.placement.mirror { "B.Fab" } else { "F.Fab" };
+            crate::fields::on_footprint(&mut footprint, symbol, |i, name, value| field(name, value, fab, true, &format!("{seed}/field/{i}"), c.placement.mirror));
+        }
+        n = n.child(footprint);
     }
-    n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
-    for (k, cut) in b.cutouts.iter().enumerate() {
+    let mut perimeter = b.outline.clone();
+    let shape = std::cell::LazyCell::new(|| coppercraft_model::planning::shape(b));
+    let holes: Vec<_> = b.cutouts.iter().enumerate()
+        .filter(|(_, cut)| !crate::slots::splice(&mut perimeter, &shape, cut))
+        .collect();
+    n = n.children(edge_nodes(&perimeter, &format!("pcb/{bi}/edge")));
+    for (k, cut) in holes {
         n = n.children(edge_nodes(cut, &format!("pcb/{bi}/cut/{k}")));
     }
     for (i, it) in drawn(&lm, &b.items).iter().enumerate() {
-        let s = format!("pcb/{bi}/i/{i}");
-        let net = nets.id(it.net).map(|(id, _)| id).unwrap_or(0);
-        match &it.kind {
-            // KiCad has tracks on copper only. It drops them from any other layer without a word.
-            Kind::Track { layer, a, b: e, width } if !on_copper(&lm, *layer) => {
-                n = n.child(line_node("gr", &frame_pt, [*a, *e], *width, &lm.name(*layer, false), &s));
-            }
-            Kind::Arc { layer, arc, width } if !on_copper(&lm, *layer) => {
-                n = n.child(arc_node("gr", &frame_pt, arc, *width, &lm.name(*layer, false), &s));
-            }
-            Kind::Track { layer, a, b: e, width } => {
-                n = n.child(
-                    node("segment")
-                        .child(xyn("start", frame_pt(*a)))
-                        .child(xyn("end", frame_pt(*e)))
-                        .child(node("width").num(mm(*width)))
-                        .child(node("layer").str(&lm.name(*layer, false)))
-                        .child(node("net").int(net))
-                        .child(node("uuid").str(&uuid(&s))),
-                );
-            }
-            Kind::Arc { layer, arc, width } => {
-                let l = lm.name(*layer, false);
-                let arcs: Vec<Arc> = if arc.is_circle() {
-                    vec![
-                        Arc { sweep: 180.0, ..*arc },
-                        Arc { start: arc.start + 180.0, sweep: 180.0, ..*arc },
-                    ]
-                } else {
-                    vec![*arc]
-                };
-                for (k, a) in arcs.iter().enumerate() {
-                    let [st, m, e] = tx(a);
-                    n = n.child(
-                        node("arc")
-                            .child(xyn("start", frame_pt(st)))
-                            .child(xyn("mid", frame_pt(m)))
-                            .child(xyn("end", frame_pt(e)))
-                            .child(node("width").num(mm(*width)))
-                            .child(node("layer").str(&l))
-                            .child(node("net").int(net))
-                            .child(node("uuid").str(&uuid(&format!("{s}/{k}")))),
-                    );
-                }
-            }
-            Kind::Via(v) => {
-                let mut vn = node("via");
-                let through = lm.is_through(v.from, v.to);
-                if !through {
-                    let top = |l: Layer| lm.name(l, false) == "F.Cu";
-                    let bot = |l: Layer| lm.name(l, false) == "B.Cu";
-                    let outer = top(v.from) || bot(v.from) || top(v.to) || bot(v.to);
-                    vn = vn.atom(if outer { "blind" } else { "buried" });
-                }
-                let (a, z) = (lm.name(v.from, false), lm.name(v.to, false));
-                n = n.child(
-                    vn.child(at(mm(v.at.x), -mm(v.at.y)))
-                        .child(node("size").num(mm(v.diameter)))
-                        .child(node("drill").num(mm(v.hole)))
-                        .child(if through { node("layers").str("F.Cu").str("B.Cu") } else { node("layers").str(&a).str(&z) })
-                        .children(via_tenting(v))
-                        .children(removed_pads(&lm, &removed(it.id, v.at, None)))
-                        .child(node("net").int(net))
-                        .child(node("uuid").str(&uuid(&s))),
-                );
-            }
-            Kind::Pad(p) => n = n.child(free_pad(&lm, &nets, p, it.net, bi, i, &removed(it.id, p.at, None))),
-            Kind::Fill { layer, a, b: e, angle } => {
-                let p: Vec<_> = fill_corners(*a, *e, *angle).iter().map(|&q| frame_pt(q)).collect();
-                n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
-            }
-            Kind::Region { layer, polygon, kind } => {
-                let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
-                match kind {
-                    RegionKind::Copper | RegionKind::Teardrop => {
-                        // Holes are cut out of the fill: filling them in could short nets.
-                        let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
-                        n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
-                    }
-                    RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, true, &s)),
-                    RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, false, &s)),
-                    RegionKind::BoardCutout => {
-                        let mut closed = p.clone();
-                        if let Some(&f) = p.first() {
-                            closed.push(f);
-                        }
-                        n = n.child(poly_node("gr_poly", &p, "Edge.Cuts", false, 50_000, &s));
-                    }
-                }
-            }
-            Kind::Text(t) => {
-                let l = lm.name(t.layer, false);
-                let (at, angle, effects) = text_effects(t.at, t.height, t.stroke, t.angle, t.mirror);
-                let (x, y) = frame_pt(at);
-                n = n.child(
-                    node("gr_text")
-                        .str(&t.text)
-                        .child(at_angle(x, y, angle))
-                        .child(node("layer").str(&l))
-                        .child(node("uuid").str(&uuid(&s)))
-                        .child(effects),
-                );
-            }
-            Kind::Pour(p) => {
-                let mut p = p.clone();
-                if p.net.is_none() {
-                    p.net = it.net;
-                }
-                let priority = claims.iter().rev().position(|id| *id == it.id).unwrap_or(0);
-                n = n.child(zone_node(&lm, &nets, &p, priority, &pour_settings, &s));
-            }
-            Kind::Dimension(_) => {}
-        }
+        n = n.children(writer.nodes(it, i, &format!("pcb/{bi}/i/{i}")));
     }
-    n.child(node("embedded_fonts").atom("no"))
+    let kicad_names: Vec<String> = b.nets.iter().map(|net| names.get(&net.name).cloned().unwrap_or_else(|| net.name.clone())).collect();
+    ten(n.child(node("embedded_fonts").atom("no")), &kicad_names).expect("a board is not a net")
 }
 
 /// The board-wide solder mask and paste expansions (KiCad's pad to mask and paste clearance), from
@@ -823,6 +837,12 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, S
 fn wide_expansions(b: &Board) -> (Coord, Coord) {
     let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&b.rules, &k).filter(|r| r.queries().0.is_all()).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
     (wide(RuleKind::SolderMaskExpansion).unwrap_or(MASK_GROWTH), wide(RuleKind::PasteMaskExpansion).unwrap_or(PASTE_GROWTH))
+}
+
+/// Whether a via's mask opening ends inside its hole. A KiCad via has no mask margin of its own, it
+/// opens by the board's, so such a via is written covered.
+fn bares_no_copper(v: &Via, expansion: Option<Coord>) -> bool {
+    v.diameter + 2 * expansion.unwrap_or(MASK_GROWTH) <= v.hole
 }
 
 /// `b` with the expansion a scoped rule gives a pad written on the pad: KiCad has no rule for it.
@@ -833,6 +853,11 @@ fn with_scoped_expansions(b: &Board, (mask, paste): (Coord, Coord)) -> Board {
         if let (Kind::Pad(to), Kind::Pad(from)) = (&mut to.kind, &from.kind) {
             let own = |now: Option<Coord>, was: Option<Coord>, wide: Coord, unruled: Coord| Some(now.unwrap_or(unruled)).filter(|v| was.is_some() || *v != wide);
             to.expansion = Expansion { mask: own(to.expansion.mask, from.expansion.mask, mask, MASK_GROWTH), paste: own(to.expansion.paste, from.expansion.paste, paste, PASTE_GROWTH), ..to.expansion };
+        }
+        if let Kind::Via(v) = &mut to.kind
+            && bares_no_copper(v, v.mask.expansion)
+        {
+            v.mask.open = Default::default();
         }
     };
     out.items.iter_mut().zip(&b.items).for_each(|(to, from)| keep(to, from));

@@ -11,6 +11,7 @@ coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-pour = { path = "../coppercraft-pour" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
+rayon = "1.12"
 serde.workspace = true
 
 [dev-dependencies]

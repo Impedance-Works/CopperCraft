@@ -2,7 +2,7 @@
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
 use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
@@ -68,6 +68,11 @@ mod impedance_suggest;
 pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
+mod tuning;
+mod tuning_apply;
+mod tuning_drc;
+mod tuning_inter_apply;
+mod tuning_suggest;
 mod selmore;
 mod boardshape;
 mod planning;
@@ -111,6 +116,7 @@ mod drc_waive;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod silk;
 mod texts;
 pub(crate) use texts::{owned, part_item, part_kind};
 mod annotate;
@@ -139,10 +145,13 @@ mod edit2;
 pub use edit2::unannotated;
 mod imported;
 mod kicad;
+mod kicad_keep;
+mod save_kicad;
 mod staged;
 mod find;
 mod labels;
 mod wire_vertex;
+mod carry;
 pub mod libs;
 pub mod supplier;
 pub mod library;
@@ -171,6 +180,7 @@ mod recover;
 mod history;
 mod save_as;
 pub(crate) mod add_existing;
+pub mod pcb_pair;
 pub mod pcb_route;
 mod ipc2581;
 mod step;
@@ -198,6 +208,7 @@ pub mod stackup;
 pub mod stackup_apply;
 mod stitch;
 mod stack_layer;
+mod stack_moves;
 mod board_edit;
 pub mod polygon_vertex;
 pub mod pad_array;
@@ -229,7 +240,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(needs::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
-    v.extend(nettools::all());
+    v.extend(nettools::all().into_iter().chain(tuning::all()).chain(tuning_apply::all()).chain(tuning_suggest::all()));
     v.extend(convert::all());
     v.extend(padvia::all());
     v.extend(netedit::all());
@@ -252,6 +263,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
+    v.extend(silk::all());
     v.extend(texts::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());
@@ -269,6 +281,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
+    v.extend(save_kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
     v.extend(contribute::all());
@@ -294,7 +307,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
-    v.extend(pcb_route::all());
+    v.extend(pcb_route::all().into_iter().chain(pcb_pair::all()));
     v.extend(stitch::all());
     v.extend(pdf::all());
     v.extend(drc_report::all());
@@ -353,7 +366,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. `missing` names each listed sheet or board file that was not on disk, which the project opens without and a save keeps in the `.ccprj`. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -363,6 +376,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
             coppercraft_model::file::restore_old(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         }
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let missing = coppercraft_model::file::missing_documents(&p, &a.path);
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::on_open(s, &a.path);
         let closed = close_parts(s);
@@ -383,6 +397,9 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
             out["parts_closed"] = json!(closed);
+        }
+        if !missing.is_empty() {
+            out["missing"] = json!(missing.iter().map(|e| coppercraft_model::file::listed_name(&e.rel)).collect::<Vec<_>>());
         }
         Ok(out)
     });
@@ -406,10 +423,13 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             save_as::check_disk(s, &to, a.overwrite)?;
             s.project_lib(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
-        let lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
+        let mut lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
         let fate = coppercraft_model::file::destination(&s.project, &path).ok().and_then(|to| save_as::over(s, &to));
-        let (path, kept) = save_as::save_to(s, &path, lib.as_ref()).inspect_err(|_| s.project.name = name)?;
+        let (path, kept, moved) = save_as::save_to(s, &path, lib.as_mut()).inspect_err(|_| s.project.name = name)?;
         s.path = Some(path.clone());
+        if let Some(moved) = moved {
+            s.follow_models(moved);
+        }
         if let Some(lib) = lib {
             s.wrote_project_lib(lib);
         }
@@ -426,6 +446,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).collect();
         let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
         save_as::tell(&mut out, fate);
+        kicad_keep::after_save(s, old.as_deref(), &mut out);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
             out["next"] = json!(crate::autosave::get_back(s));
@@ -454,7 +475,8 @@ pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
 
 cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("project.summary", v)?;
         let p = &s.project;
         let sheets: Vec<Value> = p.sheets.iter().map(|sh| {
             let count = |f: fn(&sch::Kind) -> bool| sh.items.iter().filter(|i| f(&i.kind)).count();
@@ -523,7 +545,7 @@ cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `
         Ok(json!({"redone": done}))
     });
 
-cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false, effect: Selects,
+cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union or a length tuning pattern selects the whole of it.", edits: false, effect: Selects,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -554,6 +576,7 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
     run: |s, v| {
         let items = targets(s, params("edit.delete", v)?)?;
         let mut n = 0;
+        let mut boards: std::collections::BTreeMap<usize, Vec<u64>> = std::collections::BTreeMap::new();
         for sel in &items {
             match *sel {
                 Sel::Sheet { sheet, id } => {
@@ -562,21 +585,29 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection. On
                     sh.items.retain(|i| i.id != Id(id));
                     n += before - sh.items.len();
                 }
-                Sel::Board { board, id } => {
-                    let b = board_mut(s, board)?;
-                    let before = b.items.len() + b.components.len() + b.arrays.len();
-                    b.items.retain(|i| i.id != Id(id));
-                    b.components.retain(|c| c.id != Id(id));
-                    b.arrays.retain(|a| a.id != Id(id));
-                    n += before - b.items.len() - b.components.len() - b.arrays.len();
-                }
+                Sel::Board { board, id } => boards.entry(board).or_default().push(id),
                 Sel::Part { board, id, item } => {
                     let (c, i) = part_item(s, board, id, item)?;
                     return Err(owned(c, &i.kind));
                 }
             }
         }
-        s.selection.retain(|x| !items.contains(x));
+        let mut removed: std::collections::BTreeMap<usize, std::collections::HashSet<Id>> = std::collections::BTreeMap::new();
+        for (board, ids) in boards {
+            let b = board_mut(s, board)?;
+            let gone: std::collections::HashSet<Id> = ids.into_iter().map(Id).collect();
+            let drops: std::collections::HashSet<Id> = coppercraft_route::teardrops_gone(b, &gone).into_iter().collect();
+            let before = b.items.len() + b.components.len() + b.arrays.len();
+            b.items.retain(|i| !gone.contains(&i.id) && !drops.contains(&i.id));
+            b.components.retain(|c| !gone.contains(&c.id));
+            b.arrays.retain(|a| !gone.contains(&a.id));
+            n += before - b.items.len() - b.components.len() - b.arrays.len();
+            removed.insert(board, gone.union(&drops).copied().collect());
+        }
+        s.selection.retain(|x| match *x {
+            Sel::Board { board, id } => !removed.get(&board).is_some_and(|r| r.contains(&Id(id))),
+            _ => !items.contains(x),
+        });
         Ok(json!({"deleted": n}))
     });
 
@@ -941,15 +972,15 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             }
             (None, None) => return Err(Error::Refused("say which component: `designator` (\"R1\") or `sheet` and `id`".into())),
         };
-        set_sch_param(s, sheet, id, &a.name, a.value)?;
+        set_sch_param(s, sheet, id, &a.name, &a.value)?;
         Ok(json!({}))
     });
 
 /// Set a parameter on a schematic part and on every other unit of its package (a multi-part
 /// component shares them); `Designator` renames them all.
-pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: String) -> Result<()> {
+pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: &str) -> Result<()> {
     if name.eq_ignore_ascii_case("designator") {
-        return rename_sch_component(s, sheet, id, &value);
+        return rename_sch_component(s, sheet, id, value);
     }
     let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
@@ -958,7 +989,7 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
     edit_sch_items(s, hit, |it| {
         if let sch::Kind::Component(u) = &mut it.kind {
-            sheets::set_param(&mut u.params, &name, value.clone());
+            sheets::set_param(&mut u.params, &name, value.to_string());
         }
     });
     Ok(())
@@ -1054,7 +1085,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         #[derive(Deserialize)]
         struct A { board: usize, at: P, diameter: Len, hole: Len, net: Option<String> }
         let a: A = params("pcb.place.via", v)?;
-        let (id, refill) = (s.project.new_id(), s.refill_pours);
+        let (id, refill, listed) = (s.project.new_id(), s.refill_pours, s.lists_stale_pours());
         let b = board_mut(s, a.board)?;
         let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let at = a.at.pt();
@@ -1072,7 +1103,8 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
             },
         };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom, mask: Default::default() }) }.into());
-        let pours = pour::touch(b, coppercraft_pour::stale(b), refill)?;
+        let stale = if listed { coppercraft_pour::stale(b) } else { vec![] };
+        let pours = pour::touch(b, stale, refill)?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 

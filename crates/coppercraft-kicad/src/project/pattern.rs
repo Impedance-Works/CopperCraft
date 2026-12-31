@@ -215,7 +215,7 @@ fn step(part: &Part, name: &[char], from: &BTreeSet<usize>) -> BTreeSet<usize> {
 }
 
 /// A pattern of a net class.
-pub(super) struct Pattern {
+pub(crate) struct Pattern {
     wild: Vec<char>,
     parts: Result<Part, No>,
 }

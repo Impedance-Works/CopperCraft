@@ -1,0 +1,191 @@
+//! Where the two tracks of a pair come together: from two pads, vias or track ends of any spacing
+//! to a point where both run side by side at the pair's gap, in each direction that has room.
+
+use crate::index::{Field, Index, Ob, Wall};
+use crate::pair_shape::{along, half_pitch, unit};
+use crate::shove::length;
+use crate::{Corner, search};
+use coppercraft_drc::Info;
+use coppercraft_drc::world::Shape;
+use coppercraft_geom::{Coord, Point, pt};
+use coppercraft_model::pcb::NetId;
+
+/// The eight directions a track runs in.
+pub(crate) const COMPASS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+
+/// The copper of one layer as the two tracks of a pair see it.
+pub(crate) struct Lane<'a> {
+    pub ix: &'a Index,
+    pub layer: usize,
+    pub width: Coord,
+    pub gap: Coord,
+    /// What the rules see of each net's track here, positive first.
+    pub infos: [&'a Info; 2],
+    pub nets: [NetId; 2],
+    pub skip: &'a dyn Fn(&Ob) -> bool,
+    pub walls: &'a [Wall],
+}
+
+impl<'a> Lane<'a> {
+    /// The field of one of the two tracks.
+    pub fn track<'b>(&'b self, side: usize, walls: &'b [Wall]) -> Field<'b> {
+        Field::new(self.ix, self.layer, self.width, self.infos[side], Some(self.nets[side]), self.skip, walls)
+    }
+
+    pub fn wall(&self, side: usize, path: &[Point]) -> impl Iterator<Item = Wall> + '_ {
+        self.wide_wall(side, path, 0)
+    }
+
+    /// One of the two tracks as a wall for the other, `more` wider on each side.
+    pub fn wide_wall(&self, side: usize, path: &[Point], more: Coord) -> impl Iterator<Item = Wall> + '_ {
+        let list: Vec<_> = path.windows(2).map(|w| Shape::capsule(w[0], w[1], self.width + 2 * more)).collect();
+        list.into_iter().map(move |shape| Wall { layer: Some(self.layer), shape, info: self.infos[side].clone(), net: Some(self.nets[side]) })
+    }
+
+    /// True when both paths keep clear of everything and of each other. The first `done` segments
+    /// of each are known to.
+    pub fn clear(&self, paths: [&[Point]; 2], done: [usize; 2]) -> bool {
+        let with = |side: usize, path: &[Point]| self.walls.iter().cloned().chain(self.wall(side, path)).collect::<Vec<_>>();
+        let before = with(1, &paths[1][..paths[1].len().min(done[1] + 1)]);
+        let all = with(0, paths[0]);
+        let free = |i: usize, f: Field| paths[i].windows(2).skip(done[i]).all(|w| f.clear(w[0], w[1]));
+        free(0, self.track(0, &before)) && free(1, self.track(1, &all))
+    }
+}
+
+/// One way for a pair to leave two pads, vias or track ends.
+#[derive(Debug, Clone)]
+pub(crate) struct Lead {
+    /// Where the two are together, and a little further on: the first two centreline points.
+    pub g: Point,
+    pub e: Point,
+    /// Looking away from the pads, the positive track is on the left.
+    pub left: bool,
+    /// Each track from its pad to its side of `g`, positive first; one point when it is there already.
+    pub paths: [Vec<Point>; 2],
+    pub len: f64,
+}
+
+/// The two ways from `a` to `b` with one 45 degree bend, seen along `u`: straight first, then
+/// slanted first.
+fn bends(a: Point, b: Point, u: (f64, f64), compass: bool) -> Vec<Vec<Point>> {
+    if compass {
+        let mut c = search::corner_paths(a, b, Corner::D45);
+        c.reverse();
+        return c;
+    }
+    let v = b - a;
+    let (dx, dy) = (v.x as f64 * u.0 + v.y as f64 * u.1, v.y as f64 * u.0 - v.x as f64 * u.1);
+    let k = dx.abs().min(dy.abs());
+    let (fx, fy) = (k * dx.signum(), k * dy.signum());
+    let slant = pt((fx * u.0 - fy * u.1).round() as Coord, (fx * u.1 + fy * u.0).round() as Coord);
+    [vec![a, b - slant, b], vec![a, a + slant, b]].into_iter().map(search::dedup).collect()
+}
+
+/// A track from `a` to `b`, arriving along `u`: with one bend, straight, or (`walk`) around what is
+/// in the way.
+fn track(f: &Field, a: Point, b: Point, u: (f64, f64), compass: bool, walk: bool) -> Option<Vec<Point>> {
+    let arrives = |p: &[Point]| {
+        let n = p.len();
+        let d = unit(p[n - 2], p[n - 1]);
+        d.0 * u.0 + d.1 * u.1 > -0.1
+    };
+    if a == b {
+        return Some(vec![a]);
+    }
+    let mut ways = bends(a, b, u, compass);
+    ways.push(vec![a, b]);
+    if let Some(p) = ways.into_iter().find(|p| arrives(p) && p.windows(2).all(|w| f.clear(w[0], w[1]))) {
+        return Some(p);
+    }
+    if !walk {
+        return None;
+    }
+    let r = search::walkaround_with(f, a, b, Corner::D45, search::PUSH);
+    let far = 4.0 * a.distance(b) + 12.0 * f.width as f64;
+    (r.reached && r.path.len() > 1 && arrives(&r.path) && length(&r.path) < far).then(|| search::gloss(f, &r.path, Corner::D45))
+}
+
+/// Both tracks to their sides of `g`: the positive first, and if the other then has no way, the
+/// other first.
+fn both(lane: &Lane, ends: [Point; 2], to: [Point; 2], u: (f64, f64), compass: bool, walk: bool) -> Option<[Vec<Point>; 2]> {
+    for first in [0, 1] {
+        let second = 1 - first;
+        let Some(a) = track(&lane.track(first, lane.walls), ends[first], to[first], u, compass, walk) else { continue };
+        let mut walls = lane.walls.to_vec();
+        walls.extend(lane.wall(first, &a));
+        if let Some(b) = track(&lane.track(second, &walls), ends[second], to[second], u, compass, walk) {
+            return Some(if first == 0 { [a, b] } else { [b, a] });
+        }
+    }
+    None
+}
+
+/// The ways out of `ends` (positive, negative), at most one per direction and side, the pair
+/// coming together as near the pads as there is room, but not nearer than `gather`. With `hard` a
+/// track may also walk around things on its way, and the two may change sides by passing around
+/// each other's pad.
+pub(crate) fn leads(lane: &Lane, ends: [Point; 2], gather: Coord, hard: bool) -> Vec<Lead> {
+    let s = half_pitch(lane.width, lane.gap);
+    let (v, m) = (ends[1] - ends[0], pt((ends[0].x + ends[1].x) / 2, (ends[0].y + ends[1].y) / 2));
+    let h = v.length() / 2.0;
+    if h < 1.0 {
+        return vec![];
+    }
+    let mut dirs: Vec<((f64, f64), bool)> = COMPASS.iter().map(|&(x, y)| (unit(Point::default(), pt(x * 1_000_000, y * 1_000_000)), true)).collect();
+    let axis = unit(ends[0], ends[1]);
+    if !dirs.iter().any(|(d, _)| (d.0 * axis.0 + d.1 * axis.1).abs() < 1e-3) {
+        dirs.extend([((-axis.1, axis.0), false), ((axis.1, -axis.0), false)]);
+    }
+    let none = |o: &Ob| (lane.skip)(o) || o.net.is_some_and(|n| lane.nets.contains(&n));
+    let fat = Field::new(lane.ix, lane.layer, 2 * lane.width + lane.gap, lane.infos[0], Some(lane.nets[0]), &none, lane.walls);
+    let step = (s / 2.0).max(50_000.0);
+    let mut out = vec![];
+    for (u, compass) in dirs {
+        // How much of the spacing lies across the direction; the sign says which side is which.
+        let across = u.0 * axis.1 - u.1 * axis.0;
+        for left in [across < 0.0, across >= 0.0] {
+            let natural = left == (across < 0.0) && across.abs() > 0.35;
+            if !natural && !hard {
+                continue;
+            }
+            let aligned = natural && (h - s).abs() < 1000.0 && across.abs() > 0.999;
+            let nearest = if aligned { 0.0 } else { (h * across.abs() - s).abs() + h * (1.0 - across * across).max(0.0).sqrt() };
+            let mut walks = 0;
+            let side = if left { s } else { -s };
+            let n = (-u.1, u.0);
+            // Half way between the two, else straight on from one of them, past the other.
+            let off = |end: Point, side: f64| (end.x - m.x) as f64 * n.0 + (end.y - m.y) as f64 * n.1 - side;
+            let shifts = if hard { vec![0.0, off(ends[0], side), off(ends[1], -side)] } else { vec![0.0] };
+            for (k, shift) in (0..24).flat_map(|k| shifts.iter().map(move |s| (k, *s))) {
+                // Out of time for this move: what was found so far has to do.
+                if lane.ix.spent() {
+                    return out;
+                }
+                let t = nearest.max(gather as f64) + k as f64 * step;
+                let m = along(m, n, shift);
+                let (g, e) = (along(m, u, t), along(m, u, t + s + 10_000.0));
+                if !fat.clear(g, e) {
+                    continue;
+                }
+                let to = [along(g, n, side), along(g, n, -side)];
+                let on = [along(e, n, side), along(e, n, -side)];
+                let paths = if aligned && t == 0.0 && shift == 0.0 {
+                    Some([vec![ends[0]], vec![ends[1]]])
+                } else {
+                    walks += 1;
+                    both(lane, ends, to, u, compass, hard && walks <= 3)
+                };
+                let Some(paths) = paths else { continue };
+                let whole = |i: usize| [paths[i].as_slice(), &[on[i]]].concat();
+                if !lane.clear([&whole(0), &whole(1)], [0, 0]) {
+                    continue;
+                }
+                let len = length(&paths[0]).max(length(&paths[1]));
+                out.push(Lead { g, e, left, paths, len });
+                break;
+            }
+        }
+    }
+    out
+}

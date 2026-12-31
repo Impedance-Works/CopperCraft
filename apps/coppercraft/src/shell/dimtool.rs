@@ -6,6 +6,8 @@
 //! command per dimension; it lands on the active layer when that is a mechanical layer, else
 //! Mechanical 1.
 
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::Shell;
 use super::tools::{Click, Tool};
 use crate::view;
@@ -13,6 +15,7 @@ use coppercraft_model::geom::{Point, to_mm};
 use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::json;
+use solidcraft_theme::Tokens;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
@@ -38,7 +41,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
             Kind::Linear => "Linear Dimension",
             Kind::Angular => "Angular Dimension",
@@ -260,7 +263,7 @@ impl Shell {
 
     pub(super) fn dim_draw(&self, p: &egui::Painter, xf: &view::Xf, at: Point) -> bool {
         let Tool::Dimension { points } = &self.tool else { return false };
-        let col = Color32::from_rgb(0xE0, 0x60, 0xE0);
+        let col = view::on_board(Color32::from_rgb(0xE0, 0x60, 0xE0));
         let st = Stroke::new(1.2, col);
         let font = egui::FontId::proportional(12.0);
         let dist = |a: Point, b: Point| ((b - a).x as f64).hypot((b - a).y as f64);
@@ -375,58 +378,59 @@ impl Shell {
             _ => "Mechanical 1".into(),
         };
         let d = &mut self.dimtool;
-        ui.strong(d.kind.title());
-        ui.weak(d.kind.help());
-        egui::Grid::new("dim_props").num_columns(2).show(ui, |ui| {
-            if matches!(d.kind, Kind::Baseline | Kind::Datum | Kind::Ordinate) {
-                ui.label("Direction");
-                ui.horizontal(|ui| {
-                    if ui.radio(d.dir != Dir::Vertical, "Horizontal").clicked() {
-                        d.dir = Dir::Horizontal;
-                    }
-                    ui.radio_value(&mut d.dir, Dir::Vertical, "Vertical");
-                });
-                ui.end_row();
-            }
-            if d.kind == Kind::Linear {
-                ui.label("Direction");
-                egui::ComboBox::from_id_salt("dim_dir").selected_text(format!("{:?}", d.dir)).show_ui(ui, |ui| {
-                    for x in [Dir::Auto, Dir::Horizontal, Dir::Vertical, Dir::Aligned] {
-                        ui.selectable_value(&mut d.dir, x, format!("{x:?}"));
-                    }
-                });
-                ui.end_row();
-            }
-            if d.kind == Kind::Radial {
-                ui.label("Measure");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut d.diameter, false, "Radius");
-                    ui.radio_value(&mut d.diameter, true, "Diameter");
-                });
-                ui.end_row();
-            }
-            if d.kind == Kind::Leader {
-                ui.label("Text");
-                ui.text_edit_singleline(&mut d.note);
-                ui.end_row();
-            }
-            if matches!(d.kind, Kind::Linear | Kind::Radial | Kind::Baseline | Kind::Datum | Kind::Ordinate | Kind::Coordinate) {
-                ui.label("Unit");
-                ui.horizontal(|ui| {
-                    for u in ["mm", "mil", "in"] {
-                        ui.radio_value(&mut d.unit, u, u);
-                    }
-                });
-                ui.end_row();
-            }
-            if !matches!(d.kind, Kind::Leader | Kind::Center | Kind::DrillTable | Kind::StackTable) {
-                ui.label("Decimals");
-                ui.add(egui::DragValue::new(&mut d.precision).range(0..=4));
-                ui.end_row();
-            }
-            ui.label("Layer");
-            ui.label(layer);
-            ui.end_row();
+        let (title, next) = (d.kind.title(), d.kind.help());
+        tool_rows::panel(ui, title, next, |ui| {
+            rows::section(ui, |ui| {
+                if matches!(d.kind, Kind::Baseline | Kind::Datum | Kind::Ordinate) {
+                    let vertical = d.dir == Dir::Vertical;
+                    rows::row(ui, "Direction", "The direction the dimensions measure along", |ui| {
+                        let choices = [(false, "Horizontal", "Measure left to right"), (true, "Vertical", "Measure up and down")];
+                        if let Some(v) = rows::segmented(ui, ui.available_width(), vertical, &choices) {
+                            d.dir = if v { Dir::Vertical } else { Dir::Horizontal };
+                        }
+                    });
+                }
+                if d.kind == Kind::Linear {
+                    rows::row(ui, "Direction", "The direction the dimension measures along", |ui| {
+                        let choices = [(Dir::Auto, "Auto", "Pick horizontal or vertical from the two points"), (Dir::Horizontal, "Horizontal", "Measure left to right"), (Dir::Vertical, "Vertical", "Measure up and down"), (Dir::Aligned, "Aligned", "Measure along the line between the two points")];
+                        if let Some(dir) = rows::segmented(ui, ui.available_width(), d.dir, &choices) {
+                            d.dir = dir;
+                        }
+                    });
+                }
+                if d.kind == Kind::Radial {
+                    rows::row(ui, "Measure", "Whether the value is the radius or the diameter", |ui| {
+                        let choices = [(false, "Radius", "Show the radius"), (true, "Diameter", "Show the diameter")];
+                        if let Some(diameter) = rows::segmented(ui, ui.available_width(), d.diameter, &choices) {
+                            d.diameter = diameter;
+                        }
+                    });
+                }
+                if d.kind == Kind::Leader {
+                    tool_rows::text(ui, "Text", "The text shown at the end of the leader", &mut d.note, "", false);
+                }
+                if matches!(d.kind, Kind::Linear | Kind::Radial | Kind::Baseline | Kind::Datum | Kind::Ordinate | Kind::Coordinate) {
+                    rows::row(ui, "Unit", "The unit the value is shown in", |ui| {
+                        let choices = [("mm", "mm", "Millimeters"), ("mil", "mil", "Thousandths of an inch"), ("in", "in", "Inches")];
+                        if let Some(unit) = rows::segmented(ui, ui.available_width(), d.unit, &choices) {
+                            d.unit = unit;
+                        }
+                    });
+                }
+                if !matches!(d.kind, Kind::Leader | Kind::Center | Kind::DrillTable | Kind::StackTable) {
+                    rows::row(ui, "Decimals", "How many digits follow the decimal point", |ui| {
+                        let shown = d.precision.to_string();
+                        rows::dropdown(ui, ui.available_width(), &shown, |ui| {
+                            for (p, label) in ["0", "1", "2", "3", "4"].into_iter().enumerate() {
+                                if ui.selectable_label(d.precision == p, label).clicked() {
+                                    d.precision = p;
+                                }
+                            }
+                        });
+                    });
+                }
+                rows::say(ui, "Layer", "Dimensions go on the active mechanical layer, or Mechanical 1", &layer, Tokens::get().text);
+            });
         });
         true
     }

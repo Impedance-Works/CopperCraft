@@ -71,7 +71,6 @@ cmd!(EDIT_ORIGINS_TO_GRID, "edit.align.move_all_components_origin_to_grid", "Mov
     example: json!({"board": 0, "grid": "0.5mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, grid: Option<Len> }
         let a: A = params("edit.align.move_all_components_origin_to_grid", v)?;
         let g = grid(a.grid, coppercraft_model::geom::mm(0.25))?;
@@ -146,7 +145,6 @@ cmd!(EDIT_POSITION_TEXT, "edit.align.position_component_text", "Position Compone
     example: json!({"board": 0, "designator": "top", "comment": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, designator: Option<String>, comment: Option<String>, gap: Option<Len> }
         let a: A = params("edit.align.position_component_text", v)?;
         let cell = |p: &Option<String>| -> crate::Result<Option<(i8, i8)>> {

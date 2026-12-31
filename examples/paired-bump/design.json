@@ -1,0 +1,9 @@
+[
+  {"command": "project.new", "params": {"name": "Paired Bump"}},
+  {"command": "sch.sheet.add", "params": {"name": "Main"}},
+  {"command": "pcb.board.add", "params": {"name": "Paired Bump"}},
+  {"command": "pcb.outline.rect", "params": {"board": 0, "a": ["-20mm", "-20mm"], "b": ["20mm", "20mm"]}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["-12mm", "-3mm"], ["-9mm", "0mm"], ["-7mm", "0mm"], ["-7mm", "0.9mm"], ["-3mm", "0.9mm"], ["-3mm", "0mm"], ["9mm", "0mm"], ["12mm", "-3mm"]], "width": "0.2mm", "net": "USB_P"}},
+  {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "points": [["-11.646mm", "-3.353mm"], ["-8.793mm", "-0.5mm"], ["-6.5mm", "-0.5mm"], ["-6.5mm", "0.4mm"], ["-3.5mm", "0.4mm"], ["-3.5mm", "-0.5mm"], ["8.793mm", "-0.5mm"], ["11.646mm", "-3.353mm"]], "width": "0.2mm", "net": "USB_N"}},
+  {"command": "pcb.diff_pair.set", "params": {"board": 0, "name": "USB", "positive": "USB_P", "negative": "USB_N"}}
+]

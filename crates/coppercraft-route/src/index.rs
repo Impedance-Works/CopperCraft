@@ -1,14 +1,14 @@
 //! The obstacles of a board in an R-tree per copper layer, and a `Field`: the obstacles as one
 //! track (a width, a net, a rule identity) sees them, with exact DRC distances and octagon hulls.
 
-use coppercraft_drc::world::{Shape, World, distance};
+use coppercraft_drc::world::{Keep, Shape, World, distance};
 use coppercraft_drc::{Info, ItemRef};
-use coppercraft_geom::{Coord, Point, Rect, pt};
+use coppercraft_geom::{Coord, Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::{Clearances, ObjectInfo, ObjectKind, RuleKind, of_kind};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 type Entry = GeomWithData<Rectangle<[i64; 2]>, usize>;
@@ -32,8 +32,18 @@ pub(crate) struct Ob {
     /// Board item index of a free item.
     pub src: Option<usize>,
     pub movable: Option<Mov>,
-    /// A keepout (gap 0) or a board cutout region (edge gap), when `info` is None.
-    pub zone: Option<bool>,
+    /// Set for a keepout or a board cutout region, whose `info` is None.
+    pub zone: Option<Keep>,
+}
+
+impl Ob {
+    /// The world's info the rules ask about: the copper's, or that of a line on the KeepOut layer.
+    fn rule_info(&self) -> Option<usize> {
+        self.info.or(match self.zone {
+            Some(Keep::Line(info)) => Some(info),
+            _ => None,
+        })
+    }
 }
 
 /// Copper our own router adds or moves, which other tracks must keep clear of.
@@ -51,7 +61,37 @@ pub(crate) struct Index {
     trees: Vec<RTree<Entry>>,
     /// The largest clearance any rule asks, to widen searches.
     pub max_gap: Coord,
+    /// Obstacles looked at so far, and how many may be before the searches give up.
+    pub used: Cell<usize>,
+    limit: Cell<usize>,
+    gaps: RefCell<Gaps>,
 }
+
+/// The clearances asked for so far. Working one out reads every Clearance rule, and one move asks
+/// for the same few thousands of times.
+#[derive(Default)]
+struct Gaps {
+    /// Objects the rules cannot tell apart share a number.
+    alike: HashMap<Info, usize>,
+    /// The number of each of the world's infos seen so far.
+    of: HashMap<usize, usize>,
+    /// `None` is the board edge.
+    known: HashMap<(usize, Option<usize>), Coord>,
+}
+
+impl Gaps {
+    fn number(&mut self, info: &Info) -> usize {
+        if let Some(n) = self.alike.get(info) {
+            return *n;
+        }
+        let n = self.alike.len();
+        self.alike.insert(info.clone(), n);
+        n
+    }
+}
+
+/// What working out one clearance counts for in [`Index::used`], against looking at an obstacle.
+const ASKED: usize = 16;
 
 fn aabb(r: Rect) -> AABB<[i64; 2]> {
     AABB::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y])
@@ -83,7 +123,7 @@ impl Index {
         }
         for k in &world.keepouts {
             for &l in &k.layers {
-                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: None, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.cutout) });
+                obs.push(Ob { layer: Some(l), shape: k.shape.clone(), info: None, net: k.net, key: Some(k.key.clone()), src: None, movable: None, zone: Some(k.keep) });
             }
         }
         let n = world.layers.len();
@@ -92,7 +132,48 @@ impl Index {
             .collect();
         let outline = of_kind(&world.rules, &RuleKind::BoardOutlineClearance).into_iter().filter_map(|r| r.length("GAP")).map(|l| l.0);
         let max_gap = outline.fold(Clearances::of(&world.rules).reach(), i64::max);
-        Index { world, obs, trees, max_gap }
+        Index { world, obs, trees, max_gap, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
+    }
+
+    /// From here on the searches may look at `n` more obstacles in all; None is no limit. This is
+    /// what the time of a mouse move goes to, and unlike the time it is the same on every run.
+    pub fn allow(&self, n: Option<usize>) {
+        self.limit.set(n.map_or(usize::MAX, |n| self.used.get() + n));
+    }
+
+    pub fn use_up(&self, n: usize) {
+        self.used.set(self.used.get() + n);
+    }
+
+    /// Drop what was worked out before, which costs nothing to ask again: from here the searches get
+    /// as far as they would have on a new index.
+    pub fn forget(&self) {
+        self.gaps.take();
+    }
+
+    /// The searches have looked at all they may.
+    pub fn spent(&self) -> bool {
+        self.used.get() >= self.limit.get()
+    }
+
+    /// The clearance between copper `a`, by its number, and board copper, a wall or the edge.
+    fn gap(&self, a: (usize, &Info), k: Key, walls: &[Wall]) -> Coord {
+        let mut g = self.gaps.borrow_mut();
+        let b = match k {
+            Key::Ob(i) => self.obs[i].rule_info().map(|i| {
+                let info = &self.world.infos[i];
+                (g.of.get(&i).copied().unwrap_or_else(|| g.number(info)), info, Some(i))
+            }),
+            Key::Wall(i) => Some((g.number(&walls[i].info), &walls[i].info, None)),
+        };
+        if let Some((n, _, Some(i))) = b {
+            g.of.insert(i, n);
+        }
+        let ask = || {
+            self.use_up(ASKED);
+            b.map_or_else(|| self.world.edge_clearance(a.1), |b| self.world.clearance(a.1, b.1))
+        };
+        *g.known.entry((a.0, b.map(|b| b.0))).or_insert_with(ask)
     }
 
     pub fn near(&self, layer: usize, r: Rect) -> impl Iterator<Item = usize> + '_ {
@@ -107,6 +188,11 @@ pub(crate) enum Key {
     Wall(usize),
 }
 
+/// How far a slanted track is looked up at once.
+const STEP: Coord = 2_000_000;
+/// Millimetres and mils differ by this much on the same drawing, in nanometres.
+pub(crate) const ROUNDING: Coord = 10;
+
 /// The obstacles as one track sees them.
 pub(crate) struct Field<'a> {
     pub ix: &'a Index,
@@ -119,16 +205,23 @@ pub(crate) struct Field<'a> {
     pub walls: &'a [Wall],
     /// Same-net copper to keep clear of anyway (a pair's other pads on its own nets).
     pub own: Option<&'a dyn Fn(&Ob) -> bool>,
-    clear: RefCell<HashMap<(u8, Option<usize>), Coord>>,
+    /// Obstacles measured so far: what the time of a search goes to.
+    pub looked: Cell<usize>,
+    /// What [`Gaps`] knows `info` as.
+    number: usize,
     hulls: RefCell<HashMap<Key, std::rc::Rc<Vec<Point>>>>,
 }
 
 impl<'a> Field<'a> {
     pub fn new(ix: &'a Index, layer: usize, width: Coord, info: &'a Info, net: Option<NetId>, skip: &'a dyn Fn(&Ob) -> bool, walls: &'a [Wall]) -> Field<'a> {
-        Field { ix, layer, width, info, net, skip, walls, own: None, clear: RefCell::default(), hulls: RefCell::default() }
+        Field { ix, layer, width, info, net, skip, walls, own: None, looked: Cell::new(0), number: ix.gaps.borrow_mut().number(info), hulls: RefCell::default() }
     }
 
     fn see(&self, o: &Ob) -> bool {
+        // A line on the KeepOut layer lets its own net in.
+        if matches!(o.zone, Some(Keep::Line(_))) && o.net.is_some() && o.net == self.net {
+            return false;
+        }
         // Same-net copper is ours to touch (net-less copper too when we have no net), the edge never is.
         if o.info.is_some() && o.net == self.net {
             return self.own.is_some_and(|f| f(o));
@@ -138,26 +231,33 @@ impl<'a> Field<'a> {
 
     /// The clearance to keep from a key.
     pub fn gap(&self, k: Key) -> Coord {
-        let ck = match k {
-            Key::Ob(i) => match (self.ix.obs[i].info, self.ix.obs[i].zone) {
-                (None, Some(false)) => (2, None),
-                (info, _) => (0, info),
-            },
-            Key::Wall(i) => (1, Some(i)),
-        };
-        if let Some(c) = self.clear.borrow().get(&ck) {
-            return *c;
+        // Copper may not touch a keepout (DRC flags within 1 nm).
+        if matches!(k, Key::Ob(i) if self.ix.obs[i].info.is_none() && matches!(self.ix.obs[i].zone, Some(Keep::Out))) {
+            return 2;
         }
-        let w = &self.ix.world;
-        let c = match (k, ck.1) {
-            // Copper may not touch a keepout (DRC flags within 1 nm).
-            (Key::Ob(_), None) if ck.0 == 2 => 2,
-            (Key::Ob(_), Some(info)) => w.clearance(self.info, &w.infos[info]),
-            (Key::Ob(_), None) => w.edge_clearance(self.info),
-            (Key::Wall(i), _) => w.clearance(self.info, &self.walls[i].info),
-        };
-        self.clear.borrow_mut().insert(ck, c);
-        c
+        self.ix.gap((self.number, self.info), k, self.walls)
+    }
+
+    /// How far copper of this field has to stay from a board obstacle; None when it need not.
+    pub fn wants(&self, i: usize) -> Option<Coord> {
+        let o = &self.ix.obs[i];
+        let gap = self.see(o).then(|| self.gap(Key::Ob(i)))?;
+        (gap > 0 || !matches!(o.zone, Some(Keep::Line(_)))).then_some(gap)
+    }
+
+    /// The distance below which a key is too close: an imported position is rounded, so copper drawn
+    /// exactly at the rule may measure a hair short (DRC allows for that too). Not for the board edge.
+    fn least(&self, k: Key) -> f64 {
+        let gap = self.gap(k);
+        let copper = !matches!(k, Key::Ob(i) if self.ix.obs[i].info.is_none());
+        (if copper && gap > ROUNDING { gap - ROUNDING } else { gap }) as f64
+    }
+
+    /// Whether `cap` is too close to a key.
+    fn near_to(&self, cap: &Shape, k: Key) -> bool {
+        // A rule with no gap to a line on the KeepOut layer lets copper cross it.
+        let open = matches!(k, Key::Ob(i) if matches!(self.ix.obs[i].zone, Some(Keep::Line(_)))) && self.gap(k) <= 0;
+        !open && distance(cap, self.shape(k)).0 < self.least(k)
     }
 
     fn shape(&self, k: Key) -> &Shape {
@@ -170,43 +270,83 @@ impl<'a> Field<'a> {
     /// Everything a track from `a` to `b` would come too close to.
     pub fn hits(&self, a: Point, b: Point) -> Vec<Key> {
         let mut out = vec![];
-        self.each_hit(a, b, |k| {
+        self.each_hit(a, b, self.width, |k| {
             out.push(k);
             false
         });
         out
     }
 
+    /// The first thing found that a round spot at `p` would come too close to.
+    pub fn first_hit(&self, p: Point) -> Option<Key> {
+        let mut out = None;
+        self.each_hit(p, p, self.width, |k| {
+            out = Some(k);
+            true
+        });
+        out
+    }
+
     /// True when a track from `a` to `b` is clear.
     pub fn clear(&self, a: Point, b: Point) -> bool {
+        self.clear_wide(a, b, 0)
+    }
+
+    /// [`Field::clear`] for a track wider by `more` on each side.
+    pub fn clear_wide(&self, a: Point, b: Point, more: Coord) -> bool {
         let mut ok = true;
-        self.each_hit(a, b, |_| {
+        self.each_hit(a, b, self.width + 2 * more, |_| {
             ok = false;
             true
         });
         ok
     }
 
-    /// Calls `f` per hit; `f` returns true to stop.
-    fn each_hit(&self, a: Point, b: Point, mut f: impl FnMut(Key) -> bool) {
+    /// [`Field::clear`] for part of a track whose hits are known: only these can be in its way.
+    pub fn clear_of(&self, hits: &[Key], a: Point, b: Point) -> bool {
+        self.ix.use_up(hits.len());
         let cap = Shape::capsule(a, b, self.width);
-        let q = Rect::new(a, b).inflate(self.width / 2 + self.ix.max_gap + 2);
-        for i in self.ix.near(self.layer, q) {
-            let o = &self.ix.obs[i];
-            if !self.see(o) {
-                continue;
+        !hits.iter().any(|&k| self.near_to(&cap, k))
+    }
+
+    /// Calls `f` per hit; `f` returns true to stop.
+    fn each_hit(&self, a: Point, b: Point, width: Coord, mut f: impl FnMut(Key) -> bool) {
+        let cap = Shape::capsule(a, b, width);
+        let around = |a, b| Rect::new(a, b).inflate(width / 2 + self.ix.max_gap + 2);
+        let q = around(a, b);
+        // A long slanted track is looked up in steps: the box around all of it holds half the board.
+        let d = b - a;
+        let steps = (d.x.abs().min(d.y.abs()) / STEP + 1).min(64);
+        let at = |k: Coord| pt(a.x + d.x * k / steps, a.y + d.y * k / steps);
+        let mut before: Option<Rect> = None;
+        for k in 0..steps {
+            let part = around(at(k), at(k + 1));
+            for i in self.ix.near(self.layer, part) {
+                let o = &self.ix.obs[i];
+                self.ix.use_up(1);
+                if before.is_some_and(|b| o.shape.bbox.intersects(&b)) || !self.see(o) {
+                    continue;
+                }
+                self.looked.set(self.looked.get() + 1);
+                #[cfg(test)]
+                crate::count();
+                let k = Key::Ob(i);
+                if self.near_to(&cap, k) && f(k) {
+                    return;
+                }
             }
-            let k = Key::Ob(i);
-            if distance(&cap, &o.shape).0 < self.gap(k) as f64 && f(k) {
-                return;
-            }
+            before = Some(part);
         }
         for (i, w) in self.walls.iter().enumerate() {
             if w.layer.is_some_and(|l| l != self.layer) || (w.net.is_some() && w.net == self.net) || !w.shape.bbox.intersects(&q) {
                 continue;
             }
+            // It takes as long to measure as an obstacle of the board.
+            self.ix.use_up(1);
+            #[cfg(test)]
+            crate::count();
             let k = Key::Wall(i);
-            if distance(&cap, &w.shape).0 < self.gap(k) as f64 && f(k) {
+            if self.near_to(&cap, k) && f(k) {
                 return;
             }
         }
@@ -229,28 +369,6 @@ impl<'a> Field<'a> {
 pub(crate) fn octagon_hull(points: impl Iterator<Item = Point>, r: Coord) -> Vec<Point> {
     let k = (r as f64 * (std::f64::consts::SQRT_2 - 1.0)).ceil() as Coord + 1;
     let oct = [pt(r, -k), pt(r, k), pt(k, r), pt(-k, r), pt(-r, k), pt(-r, -k), pt(-k, -r), pt(k, -r)];
-    let mut pts: Vec<Point> = points.flat_map(|p| oct.map(|o| p + o)).collect();
-    convex_hull(&mut pts)
-}
-
-/// Monotone chain, counter-clockwise, no collinear points.
-pub(crate) fn convex_hull(pts: &mut Vec<Point>) -> Vec<Point> {
-    pts.sort_by_key(|p| (p.x, p.y));
-    pts.dedup();
-    if pts.len() < 3 {
-        return pts.clone();
-    }
-    let mut h: Vec<Point> = Vec::with_capacity(pts.len() * 2);
-    for pass in 0..2 {
-        let start = h.len();
-        let it: Box<dyn Iterator<Item = &Point>> = if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
-        for &p in it {
-            while h.len() >= start + 2 && (h[h.len() - 1] - h[h.len() - 2]).cross(p - h[h.len() - 2]) <= 0 {
-                h.pop();
-            }
-            h.push(p);
-        }
-        h.pop();
-    }
-    h
+    let pts: Vec<Point> = points.flat_map(|p| oct.map(|o| p + o)).collect();
+    convex_hull(pts)
 }

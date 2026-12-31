@@ -283,7 +283,7 @@ const STEP: Coord = 100;
 pub fn ps_per_mm(stack: &LayerStack, layer: Layer, width: Coord) -> Result<f64, String> {
     /// The speed of light, mm per ps.
     const C: f64 = 0.299_792_458;
-    let si = row_of(stack, layer).ok_or_else(|| format!("the layer stack does not list {layer:?} (Layer Stack Manager, or pcb.stackup)"))?;
+    let si = row_of(stack, layer).ok_or_else(|| format!("the layer stack does not list {} (Layer Stack Manager, or pcb.stackup)", layer.word()))?;
     let (top, bot) = default_refs(stack, si);
     let line = Section { w: (width as f64 / 1e6).max(REACH.0), ..geometry(stack, si, top, bot, false)?.line };
     Ok(line.effective_dk().sqrt() / C)
@@ -291,50 +291,58 @@ pub fn ps_per_mm(stack: &LayerStack, layer: Layer, width: Coord) -> Result<f64, 
 
 /// Solve `p` on every signal layer of `stack` it routes on, top to bottom.
 pub fn solve(stack: &LayerStack, p: &ImpedanceProfile) -> Vec<Result<Solved, Unsolved>> {
-    let mut out = vec![];
-    for (si, layer) in signal_layers(stack) {
-        let set = p.layers.iter().find(|x| x.layer == layer);
-        if set.is_some_and(|x| x.off) {
-            continue;
-        }
-        let (top, bot) = set.map_or_else(|| default_refs(stack, si), |x| (x.top_ref, x.bottom_ref));
-        let name = stack.layers[si].name.clone();
-        let fail = |error: String| Err(Unsolved { layer, name: name.clone(), error });
-        let g = match geometry(stack, si, top, bot, p.solder_mask) {
-            Ok(g) => g,
-            Err(e) => {
-                out.push(fail(e));
-                continue;
-            }
-        };
-        // Impedance falls as the width grows.
-        let zw = |w: f64| g.z(w, p.differential.then(|| p.gap_mm(w)));
-        let Some(width) = width(g.line.h, |w| zw(w) - p.target) else {
-            out.push(fail(format!("{:.0} ohm is out of reach on this layer ({:.0} to {:.0} ohm): change the target{} or the dielectric", p.target, zw(REACH.1), zw(REACH.0), if p.differential { ", the gap" } else { "" })));
-            continue;
-        };
-        let width = (width * 1e6 / STEP as f64).round() as Coord * STEP;
-        let wmm = width as f64 / 1e6;
-        let gap_nm = p.differential.then(|| p.gap.unwrap_or_else(|| (p.gap_mm(wmm) * 1e6 / STEP as f64).round() as Coord * STEP));
-        let nm = |x: f64| (x * 1e6).round() as Coord;
-        out.push(Ok(Solved {
-            layer,
-            name,
-            top_ref: top,
-            bottom_ref: bot,
-            structure: g.structure,
-            h_top: nm(g.h1),
-            h_bottom: nm(g.h2),
-            dk: (g.er * 1000.0).round() / 1000.0,
-            copper: stack.layers[si].thickness,
-            width,
-            gap: gap_nm,
-            z: round2(g.z(wmm, gap_nm.map(|x| x as f64 / 1e6))),
-            z_single: round2(g.z(wmm, None)),
-            warning: if set.is_none() { no_plane(stack, si) } else { None },
-        }));
+    signal_layers(stack).into_iter().filter_map(|(si, layer)| solve_on(stack, p, si, layer)).collect()
+}
+
+/// [`solve`] for the signal layer at stack row `si`. None when the profile leaves it out.
+fn solve_on(stack: &LayerStack, p: &ImpedanceProfile, si: usize, layer: Layer) -> Option<Result<Solved, Unsolved>> {
+    let set = p.layers.iter().find(|x| x.layer == layer);
+    if set.is_some_and(|x| x.off) {
+        return None;
     }
-    out
+    let (top, bot) = set.map_or_else(|| default_refs(stack, si), |x| (x.top_ref, x.bottom_ref));
+    let name = stack.layers[si].name.clone();
+    let fail = |error: String| Some(Err(Unsolved { layer, name: name.clone(), error }));
+    let g = match geometry(stack, si, top, bot, p.solder_mask) {
+        Ok(g) => g,
+        Err(e) => return fail(e),
+    };
+    // Impedance falls as the width grows.
+    let zw = |w: f64| g.z(w, p.differential.then(|| p.gap_mm(w)));
+    let Some(width) = width(g.line.h, |w| zw(w) - p.target) else {
+        return fail(format!("{:.0} ohm is out of reach on this layer ({:.0} to {:.0} ohm): change the target{} or the dielectric", p.target, zw(REACH.1), zw(REACH.0), if p.differential { ", the gap" } else { "" }));
+    };
+    let width = (width * 1e6 / STEP as f64).round() as Coord * STEP;
+    let wmm = width as f64 / 1e6;
+    let gap_nm = p.differential.then(|| p.gap.unwrap_or_else(|| (p.gap_mm(wmm) * 1e6 / STEP as f64).round() as Coord * STEP));
+    let nm = |x: f64| (x * 1e6).round() as Coord;
+    Some(Ok(Solved {
+        layer,
+        name,
+        top_ref: top,
+        bottom_ref: bot,
+        structure: g.structure,
+        h_top: nm(g.h1),
+        h_bottom: nm(g.h2),
+        dk: (g.er * 1000.0).round() / 1000.0,
+        copper: stack.layers[si].thickness,
+        width,
+        gap: gap_nm,
+        z: round2(g.z(wmm, gap_nm.map(|x| x as f64 / 1e6))),
+        z_single: round2(g.z(wmm, None)),
+        warning: if set.is_none() { no_plane(stack, si) } else { None },
+    }))
+}
+
+/// The differential impedance (ohms) of a pair of `width` and `gap` tracks on `layer`, with the
+/// references and solder mask of `profile`, or the nearest planes and the mask without one. None
+/// when the layer has no reference plane.
+pub fn pair_ohms(stack: &LayerStack, profile: Option<&ImpedanceProfile>, layer: Layer, width: Coord, gap: Coord) -> Option<f64> {
+    let si = row_of(stack, layer)?;
+    let set = profile.and_then(|p| p.layers.iter().find(|x| x.layer == layer));
+    let (top, bot) = set.map_or_else(|| default_refs(stack, si), |x| (x.top_ref, x.bottom_ref));
+    let g = geometry(stack, si, top, bot, profile.is_none_or(|p| p.solder_mask)).ok()?;
+    Some(round2(g.z(width as f64 / 1e6, Some(gap as f64 / 1e6))))
 }
 
 fn round2(x: f64) -> f64 {
@@ -345,7 +353,8 @@ fn round2(x: f64) -> f64 {
 /// reference it. None when there is no such profile or it cannot be solved there.
 pub fn resolve(stack: &LayerStack, profiles: &[ImpedanceProfile], name: &str, layer: Layer) -> Option<(Coord, Option<Coord>)> {
     let p = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name))?;
-    solve(stack, p).into_iter().flatten().find(|s| s.layer == layer).map(|s| (s.width, s.gap))
+    let (si, _) = signal_layers(stack).into_iter().find(|(_, l)| *l == layer)?;
+    solve_on(stack, p, si, layer)?.ok().map(|s| (s.width, s.gap))
 }
 
 /// 64 bit FNV-1a of `text` from `basis`.

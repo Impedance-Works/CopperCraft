@@ -53,52 +53,58 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
     }
 }
 
+/// A footprint's primitive placed in board space (bottom-side parts on the swapped layers), its
+/// pads not yet swapped between sides.
+pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip) -> pcb::Kind {
+    let pl = c.placement.xf();
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
+    let mut k = k.clone();
+    match &mut k {
+        pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+        pcb::Kind::Fill { layer, a, b, angle } => {
+            *layer = side(*layer);
+            coppercraft_model::outline::place_fill(a, b, angle, &pl);
+        }
+        pcb::Kind::Arc { layer, arc, .. } => {
+            *layer = side(*layer);
+            let s = pl.apply(arc.start_point());
+            arc.centre = pl.apply(arc.centre);
+            arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
+            if pl.mirror {
+                arc.sweep = -arc.sweep;
+            }
+        }
+        pcb::Kind::Pad(pad) => {
+            pad.layer = side(pad.layer);
+            pad.at = pl.apply(pad.at);
+            pad.angle = pl.angle(pad.angle);
+        }
+        pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
+        pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::Place::of(c).text(t) },
+        pcb::Kind::Region { layer, polygon, .. } => {
+            *layer = side(*layer);
+            polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
+        }
+        pcb::Kind::Pour(_) => {}
+        pcb::Kind::Dimension(d) => {
+            d.layer = side(d.layer);
+            d.transform(&pl);
+        }
+    }
+    k
+}
+
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
 pub fn placed(c: &pcb::Component, flip: impl Into<Flip>) -> Vec<pcb::Kind> {
     let flip = flip.into();
-    let (pl, place) = (c.placement.xf(), coppercraft_shapes::Place::of(c));
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
-    let mut out = vec![];
-    for i in &c.footprint.items {
-        let mut k = i.kind.clone();
-        match &mut k {
-            pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
-            pcb::Kind::Fill { layer, a, b, angle } => {
-                *layer = side(*layer);
-                coppercraft_model::outline::place_fill(a, b, angle, &pl);
-            }
-            pcb::Kind::Arc { layer, arc, .. } => {
-                *layer = side(*layer);
-                let s = pl.apply(arc.start_point());
-                arc.centre = pl.apply(arc.centre);
-                arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
-                if pl.mirror {
-                    arc.sweep = -arc.sweep;
-                }
-            }
-            pcb::Kind::Pad(pad) => {
-                pad.layer = side(pad.layer);
-                pad.at = pl.apply(pad.at);
-                pad.angle = pl.angle(pad.angle);
-                if pl.mirror {
-                    pad.swap_sides();
-                }
-            }
-            pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
-            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..place.text(t) },
-            pcb::Kind::Region { layer, polygon, .. } => {
-                *layer = side(*layer);
-                polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
-            }
-            pcb::Kind::Pour(_) => {}
-            pcb::Kind::Dimension(d) => {
-                d.layer = side(d.layer);
-                d.transform(&pl);
-            }
+    let mirror = c.placement.mirror;
+    c.footprint.items.iter().map(|i| {
+        let mut k = placed_kind(c, &i.kind, flip);
+        if let pcb::Kind::Pad(pad) = &mut k && mirror {
+            pad.swap_sides();
         }
-        out.push(k);
-    }
-    out
+        k
+    }).collect()
 }
 
 /// Every primitive on the board in board space, footprints included.

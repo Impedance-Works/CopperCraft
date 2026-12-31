@@ -199,6 +199,37 @@ fn a_save_touches_no_file_that_stays_the_same() {
     }
 }
 
+#[test]
+fn a_save_removes_old_temporary_files_of_its_own_files() {
+    let p = before();
+    let (dir, to) = saved("whole-temps", &p, "Demo.ccprj");
+    let pid = std::process::id() + 1;
+    let old = format!(".Power.ccsch.tmp{pid}");
+    let fresh = format!(".Power.ccsch.tmp{}", pid + 1);
+    let own = format!(".Power.ccsch.tmp{}", std::process::id());
+    let another = format!(".Other.ccsch.tmp{pid}");
+    let copy = format!(".Power.ccsch.old{pid}");
+    let notes = ".notes.tmp5".to_string();
+    for name in [&old, &fresh, &own, &another, &copy, &notes] {
+        std::fs::write(dir.0.join(name), "leftover").unwrap();
+    }
+    let set = |name: &str, at: std::time::SystemTime| {
+        std::fs::File::options().write(true).open(dir.0.join(name)).unwrap().set_modified(at).unwrap();
+    };
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    for name in [&old, &own, &another, &copy, &notes] {
+        set(name.as_str(), long_ago);
+    }
+    set(&fresh, std::time::SystemTime::now());
+    save(&p, &to).unwrap();
+    assert!(!dir.0.join(&old).exists(), "an old temporary file of a saved document goes");
+    assert!(dir.0.join(&fresh).exists(), "a fresh temporary file stays");
+    assert!(dir.0.join(&own).exists(), "this process's temporary file stays");
+    assert!(dir.0.join(&another).exists(), "a temporary file of another document stays");
+    assert!(dir.0.join(&copy).exists(), "an old copy stays");
+    assert!(dir.0.join(&notes).exists(), "a user's own file stays");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_keeps_its_permissions() {
@@ -334,4 +365,39 @@ fn the_newest_copy_is_offered_and_restoring_never_replaces_a_file_that_is_there(
     assert_eq!(std::fs::read(&to).unwrap(), bytes);
     assert!(again.exists());
     assert_eq!(open(&to).unwrap(), p);
+}
+
+/// A replaced file, a new one in a new folder and one taken away, as a save into another
+/// program's files writes them.
+#[test]
+fn a_failure_at_any_step_of_a_list_of_files_leaves_every_one_as_it_was() {
+    let fresh = |tag: &str| {
+        let dir = Dir(scratch(tag));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("a.txt"), "old a").unwrap();
+        std::fs::write(dir.0.join("gone.txt"), "old gone").unwrap();
+        let files = vec![(dir.0.join("a.txt"), Some(b"new a".to_vec())), (dir.0.join("sub/b.txt"), Some(b"new b".to_vec())), (dir.0.join("gone.txt"), None)];
+        (dir, files)
+    };
+    for no_links in [false, true] {
+        let (dir, files) = fresh("list-all");
+        let steps = Rc::new(RefCell::new(0));
+        let seen = steps.clone();
+        fault::with(move |step, _| {
+            *seen.borrow_mut() += usize::from(step != "link");
+            no_links && step == "link"
+        }, || crate::file::write_all(&files)).unwrap();
+        assert!(!dir.0.join("gone.txt").exists() && dir.0.join("sub/b.txt").is_file());
+        let steps = steps.take();
+        assert!(steps >= 5, "{steps}");
+        for n in 1..=steps {
+            let (dir, files) = fresh("list-one");
+            let (old, mut at) = (all(&dir.0), 0);
+            fault::with(move |step, _| {
+                at += usize::from(step != "link");
+                step != "link" && at == n || no_links && step == "link"
+            }, || crate::file::write_all(&files)).unwrap_err();
+            assert_eq!(all(&dir.0), old, "step {n}");
+        }
+    }
 }

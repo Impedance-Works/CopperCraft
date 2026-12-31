@@ -393,7 +393,7 @@ fn draw_symbol(ui: &mut Ui, sym: &sch::Symbol, designator: &str, size: egui::Vec
 fn draw_footprint(ui: &mut Ui, fp: &pcb::Footprint, size: egui::Vec2) {
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter_at(r);
-    p.rect_filled(r, 7.0, Color32::from_rgb(0x16, 0x18, 0x1d));
+    p.rect_filled(r, 7.0, view::palette().picture_ground(Color32::from_rgb(0x16, 0x18, 0x1d)));
     let pts = fp.items.iter().flat_map(|i| match &i.kind {
         pcb::Kind::Pad(a) => vec![mils(Point { x: a.at.x - a.size.x / 2, y: a.at.y - a.size.y / 2 }), mils(Point { x: a.at.x + a.size.x / 2, y: a.at.y + a.size.y / 2 })],
         pcb::Kind::Track { a, b, .. } => vec![mils(*a), mils(*b)],
@@ -404,11 +404,13 @@ fn draw_footprint(ui: &mut Ui, fp: &pcb::Footprint, size: egui::Vec2) {
     view::footprint_ghost(&p, &xf, fp, &Placement::default(), "");
     let font = egui::FontId::proportional(10.0);
     let many = fp.items.len() > 40;
+    let palette = view::palette();
+    let ink = |l| palette.or_classic(palette.words_on(view::layer_color(l, 2)), Color32::WHITE);
     for i in &fp.items {
         if let pcb::Kind::Pad(a) = &i.kind {
             let big = xf.len(a.size.x.min(a.size.y)) > 11.0;
             if big || !many {
-                p.text(xf.p(a.at), egui::Align2::CENTER_CENTER, &a.name, font.clone(), Color32::WHITE);
+                p.text(xf.p(a.at), egui::Align2::CENTER_CENTER, &a.name, font.clone(), ink(a.layer));
             }
         }
     }

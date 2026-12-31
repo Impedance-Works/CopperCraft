@@ -108,6 +108,7 @@ for des, (p, x, y, rot, value, extra) in AT.items():
         prm["rotation"] = rot
     prm["value"] = value
     cmd("sch.place.part", **prm, **extra)
+cmd("sch.place.part", sheet=0, part="CopperCraft-Logo-M", at=pos(11500, 1900), designator="LOGO1")
 
 # Connectors, ESD arrays and CC resistors.
 for j, d, (p, n), y in ports:
@@ -388,9 +389,9 @@ U_PADS = [("31", "30"), ("2", "1"), ("4", "3"), ("7", "6"), ("9", "8")]
 # Route each side's pairs from the corner pins outward so an earlier pair never fences in a later one.
 for k in (4, 3, 1, 2, 0):
     j, d = f"J{k + 1}", f"D{k + 1}"
-    cmd("pcb.route.diff_pair", board=0, **{"from": j, "to": [f"{d}.3", f"{d}.1"]})
+    cmd("pcb.route.auto_route.pair", board=0, **{"from": j, "to": [f"{d}.3", f"{d}.1"]})
     p, n = U_PADS[k]
-    cmd("pcb.route.diff_pair", board=0, **{"from": [f"{d}.4", f"{d}.6"], "to": [f"U1.{p}", f"U1.{n}"]})
+    cmd("pcb.route.auto_route.pair", board=0, **{"from": [f"{d}.4", f"{d}.6"], "to": [f"U1.{p}", f"U1.{n}"]})
 # Skew: bring the shorter net of each pair up to its partner.
 for p in PAIRS:
     cmd("pcb.route.tune_length", board=0, pair=p, amplitude="0.5mm")
@@ -427,6 +428,7 @@ for n, layer in (("GND", None), ("+3V3", None), ("VBUS", "bottom")):
     cmd("pcb.fanout", **p)
 for layer, n in ((1, "GND"), (2, "+3V3"), (3, "VBUS")):
     cmd("pcb.pour.add", board=0, layer=layer, net=n, points=outline)
+cmd("pcb.component.place", board=0, designator="LOGO1", at=["46.5mm", "14mm"])
 cmd("pcb.designators.tidy", board=0)
 cmd("pcb.place.text", board=0, at=["30mm", "8mm"], text="USB HUB TEST", height="1.5mm")
 cmd("pcb.place.text", board=0, at=["30mm", "5.5mm"], text="90R DIFF / 4 LAYER", height="1mm")

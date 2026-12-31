@@ -11,6 +11,8 @@ const SOURCE: &str = "/etc/apt/sources.list.d/coppercraft.sources";
 const SHIPPED: &str = "/usr/share/coppercraft/apt.sources";
 const PKEXEC: &str = "/usr/bin/pkexec";
 const HELPER: &str = "/usr/lib/coppercraft/update";
+/// As on Windows.
+const AGENT: &str = concat!("CopperCraft/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {
@@ -117,6 +119,9 @@ fn options(source: &Path, folder: &Path) -> Result<Vec<String>, String> {
         format!("Dir::Cache={}", folder.join("cache").display()),
         // A list that could not be fetched is a failure, not a warning.
         "APT::Update::Error-Mode=any".into(),
+        // Tells the app's own look, with CopperCraft open, from the system's updater in the download counts.
+        format!("Acquire::http::User-Agent={AGENT}"),
+        format!("Acquire::https::User-Agent={AGENT}"),
     ];
     Ok(set.into_iter().flat_map(|o| ["-o".to_string(), o]).collect())
 }
@@ -236,6 +241,43 @@ mod tests {
         assert_eq!(found("2"), Ok(State::Current));
         std::fs::remove_dir_all(&repository).unwrap();
         assert!(found("1").is_err(), "a list that cannot be fetched");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The downloads address counts the app's own look apart from the system's updater by this name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn apt_says_that_coppercraft_asks() {
+        use std::io::{Read, Write};
+        if Command::new("apt-get").arg("--version").output().is_err() {
+            eprintln!("no apt-get here: not tried");
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let asked = std::thread::spawn(move || {
+            let (mut connection, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            let mut part = [0; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = connection.read(&mut part).unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&part[..read]);
+            }
+            connection.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let dir = std::env::temp_dir().join(format!("coppercraft-apt-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("coppercraft.sources");
+        std::fs::write(&source, format!("Types: deb\nURIs: http://{address}/\nSuites: ./\nTrusted: yes\n")).unwrap();
+        let mut options = options(&source, &dir.join("own")).unwrap();
+        options.extend(["-o".into(), "Acquire::http::Proxy=DIRECT".into()]);
+        assert!(check(&options).is_err());
+        let request = asked.join().unwrap();
+        // apt adds " non-interactive" when no one is at a terminal, and the Worker takes both.
+        let said = request.lines().find_map(|l| l.strip_prefix("User-Agent: ")).unwrap_or_default();
+        assert_eq!(said.strip_suffix(" non-interactive").unwrap_or(said), AGENT, "{request}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

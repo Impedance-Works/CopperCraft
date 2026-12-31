@@ -3,11 +3,10 @@
 //! design rules editor. The work itself is engine commands (`sch_audit.rs`, `sch_design.rs`).
 
 use super::dialog::{Part, Popup, Size, keep_focus, main_button};
-use super::{DocKind, Shell};
+use super::Shell;
 use crate::view;
 use egui::pos2;
 use serde_json::json;
-use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Ask {
@@ -17,13 +16,12 @@ enum Ask {
     NetColor,
 }
 
-struct Sx {
+#[derive(Default)]
+pub(super) struct Sx {
     ask: Option<Ask>,
     a: String,
     b: String,
 }
-
-static SX: Mutex<Sx> = Mutex::new(Sx { ask: None, a: String::new(), b: String::new() });
 
 const NETLISTS: &[(&str, &str, &str, bool)] = &[
     ("sch.design.netlist_for_project.protel", "protel", "NET", false),
@@ -62,7 +60,7 @@ impl Shell {
             "sch.design.design_rules" => match self.session.project.boards.len() {
                 0 => self.messages.push("Design Rules: the project has no board yet (Design > Update PCB Document makes one); rules live on the board".into()),
                 _ => {
-                    let board = self.docs.iter().find(|d| d.kind == DocKind::Pcb).map_or(0, |d| d.index);
+                    let board = self.docs.iter().find_map(|d| d.board()).unwrap_or(0);
                     self.open_rules_editor(board);
                 }
             },
@@ -88,25 +86,21 @@ impl Shell {
     }
 
     fn sx_ask(&mut self, ask: Ask, text: &str) {
-        let mut g = SX.lock().unwrap_or_else(|e| e.into_inner());
-        g.ask = Some(ask);
-        g.a = text.into();
-        g.b.clear();
+        self.sx.ask = Some(ask);
+        self.sx.a = text.into();
+        self.sx.b.clear();
     }
 
     /// The question windows.
     pub(super) fn sx_windows(&mut self, ctx: &egui::Context) {
-        let (ask, mut a, mut b) = {
-            let g = SX.lock().unwrap_or_else(|e| e.into_inner());
-            (g.ask, g.a.clone(), g.b.clone())
-        };
+        let (ask, mut a, mut b) = (self.sx.ask, self.sx.a.clone(), self.sx.b.clone());
         if let Some(kind) = ask {
             let (mut go, mut cancel) = (false, false);
             let (title, hint, button) = match kind {
                 Ask::Find => ("Find Component", "part of a designator, value, MPN or part name; * is a wildcard", "Find"),
                 Ask::Swap => ("Swap Parts", "library part id for the selected components (same pin numbers), such as RES-0805", "Swap"),
                 Ask::NetClass => ("Set Net Class", "net name, then the class", "Set"),
-                Ask::NetColor => ("Net Color Override", "net name, then a colour (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty colour clears the net", "Set"),
+                Ask::NetColor => ("Net Color Override", "net name, then a color (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty color clears the net", "Set"),
             };
             let shown = Popup { id: "sch_question", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
                 Part::Body => {
@@ -124,13 +118,10 @@ impl Shell {
                 Part::Status => {}
             });
             go |= shown.enter;
-            {
-                let mut g = SX.lock().unwrap_or_else(|e| e.into_inner());
-                g.a = a.clone();
-                g.b = b.clone();
-                if shown.close || cancel || go {
-                    g.ask = None;
-                }
+            self.sx.a = a.clone();
+            self.sx.b = b.clone();
+            if shown.close || cancel || go {
+                self.sx.ask = None;
             }
             if go {
                 self.sx_run(kind, a.trim(), b.trim());
@@ -173,13 +164,13 @@ impl Shell {
                     self.messages.push("Net Color Override: give the net name".into());
                 } else if b.is_empty() {
                     view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
-                    self.messages.push(format!("Net Color Override: cleared the colour of {a}"));
+                    self.messages.push(format!("Net Color Override: cleared the color of {a}"));
                 } else if let Some(c) = view::parse_colour(b) {
                     view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).insert(a.to_string(), c);
                     view::NET_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.messages.push(format!("Net Color Override: {a} is #{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
                 } else {
-                    self.messages.push(format!("Net Color Override: `{b}` is not a colour (#rrggbb or a basic name)"));
+                    self.messages.push(format!("Net Color Override: `{b}` is not a color (#rrggbb or a basic name)"));
                 }
             }
         }
@@ -187,7 +178,7 @@ impl Shell {
 
     /// Show sheet `sheet` centred on (x, y) nanometres, at a zoom that shows detail.
     fn sx_show(&mut self, sheet: usize, x: f64, y: f64) {
-        let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
+        let Some(i) = self.docs.iter().position(|d| d.sheet() == Some(sheet)) else { return };
         let d = &mut self.docs[i];
         d.centre = pos2(x as f32 / view::NM_PER_MIL, y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(0.5);

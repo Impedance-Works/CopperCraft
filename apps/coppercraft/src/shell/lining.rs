@@ -117,7 +117,7 @@ impl Shell {
         let here = Rect::new(raw, raw);
         let (at, guides) = match &self.tool {
             _ if corner.is_none() && reach == 0 => (on_grid, vec![]),
-            Tool::Paste { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => (on_grid, vec![]),
+            Tool::Paste { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) | Tool::Pair => (on_grid, vec![]),
             // A part is lined up by its box, not by the pointer.
             Tool::PlacePart { part, rotation } => match self.session.library.get(part) {
                 Some(p) => {
@@ -311,7 +311,7 @@ impl Shell {
 
     /// Draw the lines something lined up with, and the size of equal gaps.
     pub(super) fn draw_lines_up(&self, p: &egui::Painter, xf: &view::Xf, guides: &[Guide]) {
-        let (line, text) = if self.kind() == DocKind::Pcb { (Color32::from_rgb(0xFF, 0x4F, 0xD8), Color32::from_rgb(0xFF, 0x8F, 0xE6)) } else { (Color32::from_rgb(0xD4, 0x24, 0x9F), Color32::from_rgb(0xB0, 0x15, 0x7F)) };
+        let (line, text) = if self.kind() == DocKind::Pcb { (view::on_board(Color32::from_rgb(0xFF, 0x4F, 0xD8)), view::on_board(Color32::from_rgb(0xFF, 0x8F, 0xE6))) } else { (Color32::from_rgb(0xD4, 0x24, 0x9F), Color32::from_rgb(0xB0, 0x15, 0x7F)) };
         let pen = Stroke::new(1.2, line);
         for g in guides {
             let (mut a, mut b) = (xf.p(g.a), xf.p(g.b));

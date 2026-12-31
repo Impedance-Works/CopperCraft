@@ -150,9 +150,10 @@ fn flag(n: Option<&Node>, name: &str) -> bool {
     v.iter().any(|c| matches!(c, Node::Atom(a) if a == name) || c.head() == Some(name) && c.arg(0).is_none_or(|v| v == "yes" || v == "true"))
 }
 
+/// Text with no setting starts at its position, half its height above and below it.
 fn justify(n: &Node) -> Justify {
     use Justify::*;
-    let (mut across, mut up) = (0i8, 0i8);
+    let (mut across, mut up) = (-1i8, 0i8);
     if let Some(Node::List(parts)) = n.find("justify") {
         for p in parts.iter().skip(1) {
             match p.text() {
@@ -347,6 +348,14 @@ mod tests {
             pt(mm(60.0) - mm(277.0), mm(10.0)),
             pt(mm(110.0) - mm(277.0), mm(10.0)),
         ]);
+    }
+
+    /// As KiCad 10 draws them: only text that says so is centred on its position.
+    #[test]
+    fn text_with_no_justify_setting_starts_at_its_position() {
+        let root = crate::sexpr::parse(r#"(kicad_wks (tbtext "a" (pos 90 9)) (tbtext "b" (pos 90 9) (justify center)) (tbtext "c" (pos 90 9) (justify top)) (tbtext "d" (pos 90 9) (justify right)))"#).unwrap();
+        let sides: Vec<_> = read(&root, "Sides").0.objects.iter().filter_map(|o| if let Object::Text { justify, .. } = o { Some(*justify) } else { None }).collect();
+        assert_eq!(sides, [Justify::MiddleLeft, Justify::MiddleCentre, Justify::TopLeft, Justify::MiddleRight]);
     }
 
     #[test]

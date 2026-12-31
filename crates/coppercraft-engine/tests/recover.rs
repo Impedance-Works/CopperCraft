@@ -4,6 +4,11 @@ use coppercraft_engine::autosave;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Wait for the timer's background write to finish.
+fn finish(timer: &mut autosave::Timer) {
+    timer.wait().expect("an autosave is running").expect("the autosave failed");
+}
+
 #[test]
 fn autosave_is_offered_back_after_a_crash() {
     let dir = std::env::temp_dir().join(format!("coppercraft-engine-recover-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -26,6 +31,7 @@ fn autosave_is_offered_back_after_a_crash() {
         let wrote = timer.tick(&s);
         assert_eq!(wrote.is_some(), i == 19, "change {}", i + 1);
     }
+    finish(&mut timer);
     let edited = s.project.clone();
     assert!(dir.join(".coppercraft/autosave/LED Board/autosave.ccprj").exists());
     let repo = coppercraft_vcs::open(&dir).unwrap();
@@ -168,6 +174,7 @@ fn the_timer_autosaves_part_edits_alone() {
     edit_part(&mut s, &dir);
     s.dirty = false;
     assert!(timer.tick(&s).expect("a part edit is due").is_ok());
+    finish(&mut timer);
     let pending = autosave::pending(&s, Some(&file)).unwrap();
     assert_eq!(pending.parts, ["LOCAL-R"]);
     assert!(!autosave::dir_for(&file).join("autosave.ccprj").exists(), "the project has no unsaved change to keep");
@@ -622,20 +629,26 @@ fn older_work_is_offered(fresh: bool) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A saved project with sheets A, B and C, each with a part of its own.
-fn three_sheets(dir: &Path) -> (coppercraft_engine::Session, PathBuf) {
+/// A saved project with the sheets `names`, each with a part of its own.
+fn saved_sheets(dir: &Path, names: &[&str]) -> (coppercraft_engine::Session, PathBuf) {
     let mut s = coppercraft_engine::session();
     s.track_document_saves();
     s.unsaved_autosave = dir.join("unsaved/own");
-    for name in ["A", "B", "C"] {
+    for name in names {
         s.run("sch.sheet.add", json!({"name": name})).unwrap();
     }
-    for (sheet, d) in [(0, "PART_A"), (1, "PART_B"), (2, "PART_C")] {
+    for (sheet, name) in names.iter().enumerate() {
+        let d = format!("PART_{name}");
         s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": d})).unwrap();
     }
     let file = dir.join("project/Board.ccprj");
     s.run("project.save", json!({"path": file})).unwrap();
     (s, file)
+}
+
+/// A saved project with sheets A, B and C, each with a part of its own.
+fn three_sheets(dir: &Path) -> (coppercraft_engine::Session, PathBuf) {
+    saved_sheets(dir, &["A", "B", "C"])
 }
 
 /// What somebody else did to the files on disk while the autosave waited, and the files they
@@ -698,6 +711,35 @@ fn listed_sheets(file: &Path) -> Vec<(u64, String)> {
     text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.get("sheet").cloned()).filter_map(|s| Some((s["id"].as_u64()?, s["path"].as_str()?.to_string()))).collect()
 }
 
+/// The sheet `id` is in its file in `listed`, with the parts `want` and none of `other`.
+fn check_sheet(listed: &[(u64, String)], folder: &Path, at: &str, id: u64, want: &[&str], other: &[&str]) {
+    let (_, path) = listed.iter().find(|e| e.0 == id).unwrap_or_else(|| panic!("{at}: no file for sheet {id}: {listed:?}"));
+    let text = std::fs::read_to_string(folder.join(path)).unwrap();
+    let (own, parts) = sheet_parts(&text);
+    assert_eq!(own, id, "{at}: {id} is in {path}, which holds {own}");
+    for p in want {
+        assert!(parts.iter().any(|q| q.as_str() == *p), "{at}: sheet {id} lacks {p}: {parts:?}");
+    }
+    for p in other {
+        assert!(parts.iter().all(|q| q.as_str() != *p), "{at}: sheet {id} holds {p}: {parts:?}");
+    }
+}
+
+/// No sheet in `listed` holds parts of both A and B, and what was only in the autosave is in one.
+fn check_unmixed(listed: &[(u64, String)], folder: &Path, at: &str) {
+    let mut all = std::collections::BTreeSet::new();
+    for (id, path) in listed {
+        let (own, parts) = sheet_parts(&std::fs::read_to_string(folder.join(path)).unwrap());
+        assert_eq!(own, *id, "{at}: {id} is in {path}, which holds {own}");
+        let of = |x: &str| parts.iter().any(|p| p.starts_with(x));
+        assert!(!(of("PART_A") && of("PART_B")), "{at}: {path} holds parts of two sheets: {parts:?}");
+        all.extend(parts);
+    }
+    for p in ["PART_A2", "PART_B2"] {
+        assert!(all.contains(p), "{at}: {p} is lost: {all:?}");
+    }
+}
+
 /// #1191: recovering an autosave after sheets were renamed, moved, added, removed or reordered on
 /// disk puts each in its own file by id, and names the files newer than the autosave.
 #[test]
@@ -757,6 +799,123 @@ fn a_recovery_matches_sheets_to_their_files_by_id() {
         coppercraft_model::file::open(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// #1191: recovering an autosave after its sheet files swapped names, or a new sheet took one's
+/// file name, never puts one sheet into another's file: the files on disk stay as they were left,
+/// what was recovered goes beside them, and the files newer than the autosave are named.
+#[test]
+fn recovering_after_files_change_places_saves_each_sheet_to_its_own_file() {
+    // Two files swap names.
+    let dir = scratch("swap-files");
+    let (mut s, file) = saved_sheets(&dir, &["A", "B"]);
+    let ids = [s.project.sheets[0].id.0, s.project.sheets[1].id.0];
+    for (sheet, d) in [(0, "PART_A2"), (1, "PART_B2")] {
+        s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["20mm", "10mm"], "designator": d})).unwrap();
+    }
+    crash(&s);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let folder = file.parent().unwrap();
+    std::fs::rename(folder.join("A.ccsch"), folder.join("tmp.ccsch")).unwrap();
+    std::fs::rename(folder.join("B.ccsch"), folder.join("A.ccsch")).unwrap();
+    std::fs::rename(folder.join("tmp.ccsch"), folder.join("B.ccsch")).unwrap();
+    let header = std::fs::read_to_string(&file).unwrap();
+    let swapped = header.replace("\"A.ccsch\"", "\"tmp.ccsch\"").replace("\"B.ccsch\"", "\"A.ccsch\"").replace("\"tmp.ccsch\"", "\"B.ccsch\"");
+    std::fs::write(&file, swapped).unwrap();
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    let opened = again.run("project.open", json!({"path": file})).unwrap();
+    let newer = json!(["A.ccsch", "B.ccsch", "Board.ccprj"]);
+    assert_eq!(opened["recovery"]["older_than_files"], json!(true), "{opened}");
+    assert_eq!(opened["recovery"]["newer"], newer, "{opened}");
+    let recovered = again.run("project.recover", json!({})).unwrap();
+    assert_eq!(recovered["newer"], newer, "{recovered}");
+    again.run("project.save", json!({"overwrite": true})).unwrap();
+    let listed = listed_sheets(&file);
+    check_unmixed(&listed, folder, "swapped");
+    check_sheet(&listed, folder, "swapped", ids[0], &["PART_A"], &["PART_B", "PART_B2"]);
+    check_sheet(&listed, folder, "swapped", ids[1], &["PART_B"], &["PART_A", "PART_A2"]);
+    coppercraft_model::file::open(&file).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A new sheet takes the first one's file name.
+    let dir = scratch("taken-name");
+    let (mut s, file) = saved_sheets(&dir, &["A", "B"]);
+    let ids = [s.project.sheets[0].id.0, s.project.sheets[1].id.0];
+    for (sheet, d) in [(0, "PART_A2"), (1, "PART_B2")] {
+        s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["20mm", "10mm"], "designator": d})).unwrap();
+    }
+    crash(&s);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let folder = file.parent().unwrap();
+    std::fs::rename(folder.join("A.ccsch"), folder.join("Core.ccsch")).unwrap();
+    let header = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, header.replace("\"A.ccsch\"", "\"Core.ccsch\"")).unwrap();
+    let mut other = coppercraft_engine::session();
+    other.run("project.open", json!({"path": file})).unwrap();
+    other.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+    let new_id = other.project.sheets.last().unwrap().id.0;
+    other.run("project.save", json!({})).unwrap();
+    assert!(folder.join("A.ccsch").is_file(), "the new sheet took the first one's file name");
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    let opened = again.run("project.open", json!({"path": file})).unwrap();
+    let newer = json!(["A.ccsch", "Board.ccprj", "Core.ccsch"]);
+    assert_eq!(opened["recovery"]["older_than_files"], json!(true), "{opened}");
+    assert_eq!(opened["recovery"]["newer"], newer, "{opened}");
+    let recovered = again.run("project.recover", json!({})).unwrap();
+    assert_eq!(recovered["newer"], newer, "{recovered}");
+    again.run("project.save", json!({"overwrite": true})).unwrap();
+    let listed = listed_sheets(&file);
+    check_unmixed(&listed, folder, "taken");
+    check_sheet(&listed, folder, "taken", ids[0], &["PART_A"], &["PART_B", "PART_B2"]);
+    check_sheet(&listed, folder, "taken", ids[1], &["PART_B"], &["PART_A", "PART_A2"]);
+    let (_, path) = listed.iter().find(|e| e.0 == new_id).unwrap_or_else(|| panic!("no file for the new sheet {new_id}: {listed:?}"));
+    assert_eq!(sheet_parts(&std::fs::read_to_string(folder.join(path)).unwrap()).1, Vec::<String>::new(), "the new sheet stays as it was");
+    coppercraft_model::file::open(&file).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Recovering when the saved project cannot be read keeps its documents marked as changed, and
+/// discarding is refused instead of taking them for ones that were never saved.
+#[test]
+fn discarding_a_recovery_whose_saved_file_cannot_be_read_is_refused() {
+    let dir = scratch("unreadable-saved");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    crash(&s);
+    std::fs::write(&file, "not a project").unwrap();
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    again.run("project.recover", json!({"path": file})).unwrap();
+    let recovered = again.project.clone();
+    let e = again.run("project.discard_changes", json!({"documents": ["Main"], "remove_unsaved": true})).unwrap_err().to_string();
+    assert!(e.contains("cannot be read") && e.contains("Save to keep what is open here"), "{e}");
+    assert_eq!(again.project, recovered, "the sheets stay");
+    assert!(again.document_changes().sheets.iter().all(|&changed| changed), "{:?}", again.document_changes().sheets);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A readable saved project still puts the recovered documents back when their changes are discarded.
+#[test]
+fn discarding_a_recovery_with_a_readable_saved_file_still_works() {
+    let dir = scratch("readable-saved");
+    let (mut s, file) = saved_project(&dir);
+    let saved = s.project.sheets.clone();
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    crash(&s);
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    again.run("project.recover", json!({"path": file})).unwrap();
+    assert_ne!(again.project.sheets, saved);
+    again.run("project.discard_changes", json!({"documents": ["Main"]})).unwrap();
+    assert_eq!(again.project.sheets, saved);
+    assert!(again.document_changes().sheets.iter().all(|&changed| !changed));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A folder let go of is free at once, also while the program is starting another one (git, curl),

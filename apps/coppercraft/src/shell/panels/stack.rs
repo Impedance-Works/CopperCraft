@@ -209,7 +209,7 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         swatch(ui, color);
-        if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "name"), 128.0, Shown { value: &l.name, hint: "", unit: "" }) {
+        if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "name"), 128.0, Shown { value: l.shown(), hint: "", unit: "" }) {
             ops.push(set("name", text.into()));
         }
     });

@@ -376,6 +376,19 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// The same geometry and place, with the name and net left out.
+    pub fn same_geometry(&self, other: &Pad) -> bool {
+        self.at == other.at
+            && self.angle == other.angle
+            && self.layer == other.layer
+            && self.shape == other.shape
+            && self.size == other.size
+            && self.bottom == other.bottom
+            && self.mid == other.mid
+            && self.expansion == other.expansion
+            && self.hole == other.hole
+    }
+
     /// Swap the top and bottom sides, as when the board's sides become a bottom part's own. The
     /// inner layers keep their copper.
     pub fn swap_sides(&mut self) {
@@ -998,7 +1011,7 @@ impl Board {
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
-            unions: self.unions.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
+            unions: self.unions.clone(), tunings: self.tunings.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
             impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
@@ -1055,6 +1068,9 @@ pub struct Board {
     /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unions: Vec<Union>,
+    /// Length tuning patterns, each owning some of the tracks and arcs in `items`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tunings: Vec<crate::tuning::Tuning>,
     /// Tools > Remove Unused Pad Shapes: inner layers where vias and through-hole pads have no pad.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stripped: Vec<Stripped>,
@@ -1141,7 +1157,8 @@ pub struct Stripped {
 }
 
 /// A keepout (`id`) that keeps out only `kinds` of object, as Altium's Keepout Restrictions say. DRC
-/// goes by it; pours and the router take every keepout as one for everything.
+/// goes by it. Pours take every keepout as one for everything, and so does the router, but for a line on
+/// the KeepOut layer: it does not see one for some kinds only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeepOutKinds {
     pub id: Id,

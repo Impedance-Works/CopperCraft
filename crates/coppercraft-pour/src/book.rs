@@ -6,7 +6,7 @@ use coppercraft_model::rules::Clearances;
 use coppercraft_shapes::{Info, Nets};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// The board with its rules looked up once for every pour, on every thread.
 pub(crate) struct Book<'a> {
@@ -19,6 +19,22 @@ pub(crate) struct Book<'a> {
     wide: Coord,
     nets: OnceLock<Nets>,
     ranks: OnceLock<Vec<Option<usize>>>,
+    edges: Mutex<HashMap<Coord, Arc<Edges>>>,
+    areas: Mutex<HashMap<(Coord, Coord), Arc<Shapes>>>,
+}
+
+/// The board's outline and cutouts as closed loops.
+pub(crate) struct Edges {
+    pub outline: Vec<Vec<Point>>,
+    pub cutouts: Vec<Vec<Point>>,
+}
+
+/// What `of` holds for `key`, or else `make` gives. Nothing waits for another thread's `make`: that may
+/// itself hand work to the threads that would wait.
+fn kept<K: std::hash::Hash + Eq, V>(of: &Mutex<HashMap<K, Arc<V>>>, key: K, make: impl FnOnce() -> V) -> Arc<V> {
+    let open = || of.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = open().get(&key).cloned();
+    found.unwrap_or_else(|| { let new = Arc::new(make()); open().entry(key).or_insert(new).clone() })
 }
 
 impl<'a> Book<'a> {
@@ -31,7 +47,18 @@ impl<'a> Book<'a> {
             wide: Settings::from_board(board).clearance,
             nets: OnceLock::new(),
             ranks: OnceLock::new(),
+            edges: Mutex::default(),
+            areas: Mutex::default(),
         }
+    }
+
+    pub fn edges(&self, tol: Coord) -> Arc<Edges> {
+        kept(&self.edges, tol, || Edges { outline: super::loops(&self.board.outline, tol), cutouts: super::cutouts(self.board, tol) })
+    }
+
+    /// The board less its cutouts, shrunk by the edge clearance `edge`.
+    pub fn area(&self, edge: Coord, tol: Coord) -> Arc<Shapes> {
+        kept(&self.areas, (edge, tol), || super::board_area(&self.edges(tol), edge, tol))
     }
 
     /// The place in the pour order of the pour at item index `idx`. None for anything else.
@@ -57,6 +84,23 @@ impl<'a> Book<'a> {
         }
     }
 
+    /// What `c`, which came from `item`, has in common with all that rules treat as they do it.
+    pub fn alike(&self, c: &Cu, item: &Item) -> Alike {
+        let (kind, own) = match &item.kind {
+            // Two through vias with holes of one size are alike; a pad has its name, a pour its own too.
+            Kind::Via(v) => (0, v.hole * 2 + i64::from(coppercraft_model::copper::through(&self.copper.0, v))),
+            Kind::Pad(_) => (1, c.footprint_item.map_or(c.item, |f| Some(f.1)).map_or(0, |i| i as i64)),
+            Kind::Pour(_) => (2, c.item.map_or(0, |i| i as i64)),
+            Kind::Track { layer, .. } => (3, i64::from(*layer == Layer::KeepOut)),
+            Kind::Arc { layer, .. } => (4, i64::from(*layer == Layer::KeepOut)),
+            Kind::Fill { layer, .. } => (5, i64::from(*layer == Layer::KeepOut)),
+            Kind::Region { .. } => (6, i64::from(c.role == Role::KeepOut)),
+            Kind::Text(_) => (7, 0),
+            Kind::Dimension(_) => (8, 0),
+        };
+        (kind * 2 + u8::from(matches!(c.role, Role::Hole(_))), c.net, c.footprint_item.map(|f| f.0), own)
+    }
+
     fn describe(&self, item: &Item, part: Option<&Component>) -> Info {
         Info::item(self.board, self.nets.get_or_init(|| Nets::of(self.board)), &self.copper, item, part)
     }
@@ -80,7 +124,7 @@ impl<'a> Book<'a> {
 }
 
 /// Objects no scope tells apart: their kind, net, part, and hole, keep-out or own identity.
-type Alike = (u8, Option<NetId>, Option<usize>, i64);
+pub(crate) type Alike = (u8, Option<NetId>, Option<usize>, i64);
 
 /// The gap one pour keeps to each piece of copper that is not its own.
 pub(crate) struct Gaps<'b, 'a> {
@@ -91,7 +135,7 @@ pub(crate) struct Gaps<'b, 'a> {
     wide: Coord,
     /// The pour's own clearance: it widens what the rules ask, and stands alone without a rule.
     own: Option<Coord>,
-    known: RefCell<HashMap<Alike, Coord>>,
+    known: RefCell<Table<Alike, Coord>>,
 }
 
 impl Gaps<'_, '_> {
@@ -103,20 +147,7 @@ impl Gaps<'_, '_> {
     pub fn to(&self, c: &Cu) -> Coord {
         let Some((item, part)) = self.facing.as_ref().and_then(|_| self.book.source(c)) else { return self.with(None) };
         let hole = matches!(c.role, Role::Hole(_));
-        let (kind, own) = match &item.kind {
-            // Two through vias with holes of one size are alike; a pad has its name, a pour its own too.
-            Kind::Via(v) => (0, v.hole * 2 + i64::from(coppercraft_model::copper::through(&self.book.copper.0, v))),
-            Kind::Pad(_) => (1, c.footprint_item.map_or(c.item, |f| Some(f.1)).map_or(0, |i| i as i64)),
-            Kind::Pour(_) => (2, c.item.map_or(0, |i| i as i64)),
-            Kind::Track { layer, .. } => (3, i64::from(*layer == Layer::KeepOut)),
-            Kind::Arc { layer, .. } => (4, i64::from(*layer == Layer::KeepOut)),
-            Kind::Fill { layer, .. } => (5, i64::from(*layer == Layer::KeepOut)),
-            Kind::Region { .. } => (6, i64::from(c.role == Role::KeepOut)),
-            Kind::Text(_) => (7, 0),
-            Kind::Dimension(_) => (8, 0),
-        };
-        let alike = (kind * 2 + u8::from(hole), c.net, c.footprint_item.map(|f| f.0), own);
-        *self.known.borrow_mut().entry(alike).or_insert_with(|| self.ask(item, part, hole))
+        *self.known.borrow_mut().entry(self.book.alike(c, item)).or_insert_with(|| self.ask(item, part, hole))
     }
 
     /// The gap to the other pour at item index `idx`.

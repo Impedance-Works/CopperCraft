@@ -112,8 +112,16 @@ impl Rig {
     /// Click the x of a tab in the second window.
     fn own_x(&mut self, name: &str) {
         let tab = self.own_tab(name).unwrap_or_else(|| panic!("no tab {name} in the window"));
-        fake::click(pos2(tab.right() + 14.0, tab.center().y)).into_iter().for_each(|e| self.other(e));
+        fake::click(self.x_of(name, tab)).into_iter().for_each(|e| self.other(e));
         (0..3).for_each(|_| self.frame(vec![]));
+    }
+
+    /// The x of the tab called `name`, whose text is at `tab`. In the Mac's top row a changed
+    /// document has a dot between the two.
+    fn x_of(&self, name: &str, tab: Rect) -> egui::Pos2 {
+        let doc = &self.s.docs[self.doc(name)];
+        let dot = crate::shell::top_row::used(&self.ctx) && self.s.document_changed(doc.kind, doc.page);
+        pos2(tab.right() + if dot { 27.0 } else { 14.0 }, tab.center().y)
     }
 
     /// Type into the Comment of R1 in the second window's Properties.
@@ -182,7 +190,7 @@ type Way = (&'static str, fn(&mut Rig));
 const WAYS: [Way; 9] = [
     ("the x", |r| {
         let tab = r.tab("Power");
-        let at = pos2(tab.right() + 14.0, tab.center().y);
+        let at = r.x_of("Power", tab);
         fake::click(at).into_iter().for_each(|e| r.frame(e));
     }),
     ("a middle click", |r| {
@@ -374,7 +382,7 @@ fn a_layer_stack_asks_for_its_board_unless_that_stays_open() {
     close_stack(&mut rig);
     assert!(!rig.asks(), "the board's own tab still shows the change");
     let board = rig.doc("Board");
-    let id = rig.s.pn_doc_id(DocKind::Pcb, rig.s.docs[board].index).unwrap();
+    let id = rig.s.pn_doc_id(DocKind::Pcb, rig.s.docs[board].page.design().unwrap()).unwrap();
     rig.s.pn.closed.insert(id);
     rig.s.rebuild_docs();
     close_stack(&mut rig);
@@ -417,7 +425,7 @@ fn both_sides_of_a_part_ask_and_go() {
     assert_eq!(rig.tabs(), ["Top", "Power", "Board"]);
 }
 
-/// An output job's changes are not the design's: its tab closes with no question.
+/// An export set's changes are not the design's: its tab closes with no question.
 #[test]
 fn an_output_job_closes_with_no_question() {
     let mut rig = Rig::new("outjob");
@@ -425,7 +433,7 @@ fn an_output_job_closes_with_no_question() {
     // The jobs that are open are one list for the whole program, which other tests clear.
     let key = DocKey::OutputJob(rig.dir.join("Fab.ccoutjob"));
     let tab = &mut rig.s.docs[1];
-    (tab.key, tab.kind, tab.index) = (key.clone(), DocKind::Schematic, super::super::outjob_doc::OUTJOB_DOC);
+    (tab.key, tab.kind, tab.page) = (key.clone(), DocKind::Schematic, super::super::Page::OutputJob(0));
     assert!(!rig.s.dt_need_save(std::slice::from_ref(&key)) && rig.s.session.dirty);
     let top = rig.key_of("Top");
     rig.s.dt_close_docs(vec![top, key]);

@@ -7,6 +7,7 @@
 //! `templates/panels/*.ccpanel`, each with the page it was read from.
 
 use super::check::outline_ring;
+use super::stack_moves::{Moves, carry};
 use super::{Len, P, parse_len};
 use crate::{Command, Error, Session, params};
 use coppercraft_model::geom::{Coord, Point, Rect, mm, pt, ring_contains, to_mm};
@@ -346,10 +347,8 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let mut warnings = vec![];
         let fiducials = super::panel_fiducials::Fiducials::of(&s.project.boards[pi]).asked(a.fiducials.as_ref())?;
         let strip_text = super::strip_text::Texts::read(&s.project, pi, a.strip_text.as_ref())?;
-        if sep == Sep::VScore {
-            if child.thickness() < r.len("vscore_min_thickness") {
-                return Err(Error::Refused(format!("`{}` is {:.2} mm thick and {} V-scores boards of {} mm or more: use separation \"mousebite\"", child.name, to_mm(child.thickness()), r.name, to_mm(r.len("vscore_min_thickness")))));
-            }
+        if sep == Sep::VScore && child.thickness() < r.len("vscore_min_thickness") {
+            return Err(Error::Refused(format!("`{}` is {:.2} mm thick and {} V-scores boards of {} mm or more: use separation \"mousebite\"", child.name, to_mm(child.thickness()), r.name, to_mm(r.len("vscore_min_thickness")))));
         }
         let gap = match (a.gap, sep) {
             (Some(g), Sep::VScore) if g.0 != 0 => return Err(Error::Refused(format!("V-scored boards touch ({} panels them with no gap): leave `gap` out, or use separation \"mousebite\" for a routed gap", r.name))),
@@ -608,9 +607,8 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let pb = &mut s.project.boards[pi];
         pb.items.retain(|i| !is_auto(i));
         // The board's stack as it is now; copper added by hand on the panel's bottom stays there.
-        if pb.stack.copper_count() != child.stack.copper_count() {
-            super::stackup::renumber(pb, child.stack.copper_count().max(2))?;
-        }
+        let moves = Moves::onto(pb, &child.stack);
+        carry(pb, &moves, |b, blocked| super::stackup_apply::refusal(b, moves.count(), blocked))?;
         (pb.stack, pb.stackup) = (child.stack.clone(), child.stackup.clone());
         pb.items.extend(items.into_iter().map(Into::into));
         (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
@@ -838,7 +836,7 @@ mod tests {
         let text = std::fs::read_to_string(pnp).unwrap();
         // A part row starts with its copy's designator (`R1_3`, quoted or not), whatever the columns.
         let row = |l: &str| l.trim_start_matches('"').split(['"', ',']).next().is_some_and(|d| d.rsplit_once('_').is_some_and(|(a, k)| !a.is_empty() && k.parse::<u32>().is_ok()));
-        assert_eq!(text.lines().filter(|l| row(l)).count(), 6 * n, "{text}");
+        assert_eq!(text.lines().filter(|l| row(l)).count(), 6 * (n - 1), "all but the logo: {text}");
         assert!(text.contains("_6"));
         let drc = t.run("pcb.drc", json!({"board": pi})).unwrap();
         assert!(drc["count"].is_u64());
@@ -1225,17 +1223,20 @@ mod tests {
             }
             for c in &b.components {
                 assert!(x.contains(&format!("\"{}_{k}\"", c.designator)), "IPC-2581 has no {}_{k}", c.designator);
-                assert!(step.contains(&format!("'{}_{k}'", c.designator)), "STEP has no {}_{k}", c.designator);
+                // A printed logo has no pads and no body.
+                let solid = c.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_)));
+                assert_eq!(step.contains(&format!("'{}_{k}'", c.designator)), solid, "{}_{k} in STEP", c.designator);
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The part reports count every copy, as the output job's BOM and pick and place do.
+    /// The part reports count every copy, as the export set's BOM and pick and place do.
     #[test]
     fn reports_on_a_panel_list_every_copy() {
         let (mut s, pi, _) = six("panel-reports");
-        let n = s.project.boards[0].components.len();
+        // The logo is printed: neither bought nor placed.
+        let n = s.project.boards[0].components.len() - 1;
         let r = s.run("reports.pick_place", json!({"board": pi})).unwrap();
         assert_eq!(r["rows"].as_array().unwrap().len(), 6 * n, "{r}");
         let quantity = |s: &mut Session, b: usize| -> u64 {

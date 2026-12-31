@@ -1,6 +1,7 @@
 //! Two sessions have one project open and the second saves over the first (#1165): what the first
 //! added stays in the project, in its own file.
 
+use crate::spread::spread;
 use coppercraft_engine::Session;
 use coppercraft_model::{Model, pcb, sch};
 use serde_json::{Value, json};
@@ -9,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 fn temp(name: &str) -> PathBuf {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("coppercraft-overwrite-{name}-{}-{t}", std::process::id()));
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("coppercraft-overwrite-{name}-{}-{t}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -446,6 +449,45 @@ fn recovering_keeps_what_got_a_known_id() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1191: the files changed places in the project since the autosave, as after a git pull: a sheet
+/// added first, the others turned round and one renamed. Each sheet and board here is saved to its
+/// own file all the same, found by its id.
+#[test]
+fn recovering_saves_each_document_to_its_own_file() {
+    for old in [false, true] {
+        let dir = temp("recover-own-file");
+        let (mut a, mut b, file) = two(&dir);
+        for name in ["Two", "Three"] { add(&mut a, name) }
+        run(&mut a, "project.save", json!({}));
+        run(&mut b, "project.open", json!({"path": file}));
+        let id_in = |f: &str| serde_json::from_str::<Value>(std::fs::read_to_string(dir.join(f)).unwrap().lines().next().unwrap()).unwrap()["id"].clone();
+        let files = ["Main.ccsch", "Two.ccsch", "Three.ccsch", "Two.ccpcb", "Three.ccpcb"];
+        let ids = files.map(id_in);
+        for (k, r) in [(0, "R1"), (1, "R2"), (2, "R3")] { part(&mut a, k, r) }
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        add(&mut b, "Theirs");
+        b.project.sheets.reverse();
+        b.project.boards.reverse();
+        run(&mut b, "sch.sheet.set", json!({"sheet": 2, "name": "Zwei"}));
+        run(&mut b, "project.save", json!({}));
+        // A pull gives its files a time of its own: before the autosave, so 0.2.0's says nothing of them.
+        let day = std::time::Duration::from_secs(86400);
+        for f in std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().is_file()) {
+            std::fs::File::options().write(true).open(f.path()).unwrap().set_modified(std::time::SystemTime::now() - day).unwrap();
+        }
+        let mut c = recover(&file);
+        save_recovered(&mut c, &[dir.join("Theirs.ccsch"), dir.join("Theirs.ccpcb")]);
+        assert_eq!(files.map(id_in), ids, "0.2.0: {old}");
+        let mut got = sheets(&open(&file));
+        got.sort();
+        assert_eq!(got, [of("Main", &["R1"]), of("Theirs", &[]), of("Three", &["R3"]), of("Two", &["R2"])], "0.2.0: {old}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// #1191: an unsaved change of the sheets' order is work the files lack.
 #[test]
 fn an_unsaved_order_is_offered_with_the_files_saved_since() {
@@ -617,7 +659,7 @@ fn a_save_after_a_recovery_asks_as_without_the_crash() {
 #[test]
 fn a_recovery_that_knows_nothing_asks_once() {
     let nobody: (&str, Work) = ("nothing", |_| ());
-    for (what, theirs) in THEIRS.into_iter().chain([nobody]) {
+    spread(THEIRS.into_iter().chain([nobody]), |(what, theirs)| {
         for (note, before, aged) in [(None, true, false), (None, false, false), (None, false, true), (Some(""), true, false), (Some("{"), false, false), (Some("[]"), true, false), (Some("null"), false, true), (Some("{\"x\":1}"), true, false)] {
             let dir = temp("recover-unknown");
             let (mut a, mut b, file) = two_sheets(&dir);
@@ -662,7 +704,7 @@ fn a_recovery_that_knows_nothing_asks_once() {
             run(&mut recover(&file), "project.save", json!({}));
             let _ = std::fs::remove_dir_all(&dir);
         }
-    }
+    });
 }
 
 /// A 0.2.0 autosave, and an older board of somebody else with the id of one here: only one as
@@ -744,7 +786,7 @@ fn a_recovery_alone_never_asks() {
         ("added", |a| add(a, "Mine")),
         ("removed", |a| { run(a, "sch.sheet.remove", json!({"sheet": "Two"})); }),
     ];
-    for (what, work) in mine {
+    spread(mine, |(what, work)| {
         // An old autosave does not tell a sheet removed here from one that somebody added.
         for old in [false, true].into_iter().filter(|old| !old || what != "removed") {
             for moved in [None, Some(false), Some(true)].into_iter().filter(|m| !old || m.is_none()) {
@@ -776,7 +818,7 @@ fn a_recovery_alone_never_asks() {
                 let _ = std::fs::remove_dir_all(&dir);
             }
         }
-    }
+    });
 }
 
 /// Three sessions work, save, crash and recover in any order: one that recovered asks what the one
@@ -785,8 +827,8 @@ fn a_recovery_alone_never_asks() {
 fn random_recoveries_ask_as_without_the_crash() {
     let runs: u64 = std::env::var("RECOVER_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(25);
     let first: u64 = std::env::var("RECOVER_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    let (mut recovered, mut asked) = (0, 0);
-    for seed in first..first + runs {
+    let each = spread(first..first + runs, |seed| {
+        let (mut recovered, mut asked) = (0, 0);
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1;
         let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20) % n };
         let dir = temp("recover-random");
@@ -839,7 +881,9 @@ fn random_recoveries_ask_as_without_the_crash() {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
-    }
+        (recovered, asked)
+    });
+    let (recovered, asked) = each.iter().fold((0, 0), |(r, a), (more_r, more_a)| (r + more_r, a + more_a));
     println!("seeds {first} to {}: {recovered} recoveries, {asked} saves asked", first + runs - 1);
     assert!(recovered > 0 && asked > 0);
 }

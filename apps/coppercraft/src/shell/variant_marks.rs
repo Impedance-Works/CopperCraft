@@ -112,15 +112,17 @@ impl Shell {
                     p.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(2.0), 2.0, Color32::from_black_alpha(200));
                     p.galley(at, g, colour);
                 };
+                let [r, g, b, _] = view::palette().workspace().to_array();
+                let veil = Color32::from_rgba_unmultiplied(r, g, b, 200);
                 for c in &board.components {
                     let r = || rect(view::footprint_box(c).inflate(254_000));
                     if off.contains(&c.designator) {
                         let r = r();
-                        p.rect(r, 2.0, Color32::from_rgba_unmultiplied(0x1C, 0x1C, 0x1C, 200), Stroke::new(1.0, Color32::from_gray(0x70)), StrokeKind::Inside);
+                        p.rect(r, 2.0, veil, Stroke::new(1.0, Color32::from_gray(0x70)), StrokeKind::Inside);
                         write(r, format!("{} not fitted", c.designator), Color32::from_gray(0xC0));
                     } else if alternates.contains(&c.designator) {
                         let r = r();
-                        p.rect_stroke(r, 2.0, amber, StrokeKind::Outside);
+                        p.rect_stroke(r, 2.0, Stroke::new(2.0, view::on_board(view::VARIANT)), StrokeKind::Outside);
                         write(r, format!("{} alternate", c.designator), view::VARIANT);
                     }
                 }

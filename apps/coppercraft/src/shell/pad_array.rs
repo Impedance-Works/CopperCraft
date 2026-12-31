@@ -236,7 +236,7 @@ impl Shell {
             return false;
         }
         let Some(b) = self.board_index() else { return false };
-        let ink = Color32::from_rgb(120, 170, 255);
+        let ink = view::on_board(Color32::from_rgb(120, 170, 255));
         let font = egui::FontId::proportional(11.0);
         let a = &self.pad_array;
         let params = a.params(b, at, self.units_mm);
@@ -264,7 +264,7 @@ impl Shell {
                 p.text(xf.p(at) + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, text, font, ink);
             }
             Err(e) => {
-                p.text(xf.p(at) + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, e.to_string(), font, Color32::from_rgb(240, 110, 100));
+                p.text(xf.p(at) + egui::vec2(12.0, 12.0), egui::Align2::LEFT_TOP, e.to_string(), font, view::on_board(Color32::from_rgb(240, 110, 100)));
             }
         }
         true

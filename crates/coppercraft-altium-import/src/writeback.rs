@@ -55,6 +55,7 @@ mod settings;
 mod setup;
 mod shapes;
 mod stack_v8;
+mod tunings;
 mod fields;
 mod carry;
 mod pour_records;
@@ -65,8 +66,8 @@ pub use planes::NewPlanes;
 pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
-pub(super) use carry::footprint_layer;
-use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_pour, write_shelf};
+use carry::footprint_layer;
+use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
@@ -555,6 +556,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
     reference = read(doc);
+    file_orders(board, &mut reference, doc, file);
     crate::params_from_schematic(sheets, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
@@ -577,7 +579,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     // One of these joined to another has lost what the file says of it, or has it for longer.
-    if board.imported < crate::pcb::OWN_REV {
+    if board.imported < crate::TUNING_REV {
         let long = |i: &Item| if let Kind::Track { a, b, .. } = i.kind { a.distance(b) } else { 0.0 };
         let own: BTreeSet<_> = reference.own_settings.iter().map(|o| o.id).collect();
         let n = old.iter().filter(|(k, (i, _))| own.contains(&i.id) && cur.get(*k).is_none_or(|(now, _)| long(now) > long(i) + 1_000.0)).count();
@@ -589,6 +591,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
         warn(report, w);
     }
+    let tuning_kept = tunings::drop_changed(board, &reference, doc, (&cur, &old), file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -646,7 +649,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         if matches!(was.kind, Kind::Region { .. }) {
             let i = key.1 as usize;
             let done = if stream == "Regions6" {
-                shapes::edit_region(doc, &cv, i, (it, was), pl, file)
+                shapes::edit_region(doc, &cv, i, (it, was), pl)
             } else if shapes::edit_keepout(doc, &cv, (stream, i), it, was, pl) {
                 Ok(())
             } else {
@@ -807,8 +810,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         *report.deleted.entry(stream.into()).or_default() += idx.len();
         delete(doc, stream, &idx);
     }
-    for i in write_shelf(board, &reference, doc, file, report) {
-        if !written_pours.contains(&i) {
+    for i in write_shelf(board, &reference, doc, file, report).into_iter().chain(write_orders(board, &reference, doc, file)) {
+        if written_pours.insert(i) {
             *report.changed.entry("Polygons6".into()).or_default() += 1;
         }
     }
@@ -825,7 +828,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut unflagged = unflagged;
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
-    unflagged.extend(add_new(board, known, doc, &cv, report, file, place));
+    let mut added_records = BTreeMap::new();
+    unflagged.extend(add_new(board, known, doc, &cv, (file, report), place, &mut added_records));
+    tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {
         new::bodies(board, models, |c| c.origin.is_none() || place(c).is_some_and(|(_, swapped)| swapped), doc, file, report);

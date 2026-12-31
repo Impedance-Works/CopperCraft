@@ -2,7 +2,7 @@
 //! which puts them back to how they were saved.
 
 use super::recovery::{After, Choice, ask, automated};
-use super::{DocKey, DocKind, Shell, panels::PART_DOC};
+use super::{DocKey, DocKind, Shell};
 use coppercraft_engine::{DISCARD, autosave};
 use coppercraft_model::Id;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ impl Shell {
         self.update_document_changes();
         (0..self.docs.len()).filter(|&i| {
             let doc = &self.docs[i];
-            keys.contains(&doc.key) && self.dt_is_dirty(doc) && (doc.index >= PART_DOC && !self.st_is(i) || self.closing_design(i, keys).is_some())
+            keys.contains(&doc.key) && self.dt_is_dirty(doc) && (doc.page.design().is_none() && !self.st_is(i) || self.closing_design(i, keys).is_some())
         }).collect()
     }
 

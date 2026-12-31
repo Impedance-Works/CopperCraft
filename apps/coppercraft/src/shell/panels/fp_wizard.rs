@@ -505,7 +505,7 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Op
     view_switch(ui, head, solid);
     ui.add_space(8.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 276.0), Sense::hover());
-    ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(0x11, 0x13, 0x18));
+    ui.painter().rect_filled(rect, 8.0, view::palette().picture_ground(Color32::from_rgb(0x11, 0x13, 0x18)));
     ui.add_space(10.0);
     match &made.footprint {
         Some((fp, _)) => {
@@ -519,7 +519,7 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Op
             ui.label(dim(fields::pads_in_words(fp, exposed), 13.0));
         }
         None => {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "The footprint shows here\nwhen the numbers are right.", FontId::proportional(13.0), Color32::from_gray(0xA8));
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "The footprint shows here\nwhen the numbers are right.", FontId::proportional(13.0), view::on_board(Color32::from_gray(0xA8)));
             if let Some(why) = &made.general {
                 ui.label(RichText::new(why).size(13.0).color(t.error));
             }
@@ -598,7 +598,7 @@ fn preview(p: &egui::Painter, rect: Rect, fp: &pcb::Footprint, paste: bool) {
     if paste {
         for i in &fp.items {
             if let pcb::Kind::Fill { layer: pcb::Layer::TopPaste, a, b, .. } = &i.kind {
-                p.rect_stroke(Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Stroke::new(1.0, Color32::from_gray(0xE0)), StrokeKind::Inside);
+                p.rect_stroke(Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, Stroke::new(1.0, view::on_board(Color32::from_gray(0xE0))), StrokeKind::Inside);
             }
         }
     }

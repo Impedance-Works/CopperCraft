@@ -1,5 +1,5 @@
 //! File > Page Setup and Print Preview for schematics: paper, orientation, scale, margins and
-//! colour set. The same settings go to Print and Smart PDF (`export.pdf.schematic`), and the
+//! colour set. The same settings go to Print and Schematic PDF (`export.pdf.schematic`), and the
 //! preview draws each sheet on the paper they describe, starting at the current one.
 
 use super::dialog::{self, Part, Popup, Size, button};
@@ -121,9 +121,9 @@ impl Shell {
                         ui.label("Margins");
                         ui.add(egui::DragValue::new(&mut s.margin_mm).range(0.0..=100.0).suffix(" mm"));
                         ui.end_row();
-                        ui.label("Colour set");
+                        ui.label("Color set");
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Colour");
+                            ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Color");
                             ui.radio_value(&mut s.colour_set, ColourSet::Gray, "Gray");
                             ui.radio_value(&mut s.colour_set, ColourSet::Mono, "Mono");
                         });

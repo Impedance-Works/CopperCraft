@@ -265,7 +265,7 @@ impl Shell {
                 d.new_text = d.text.clone();
             }
             let pi = r["board"].as_u64().unwrap_or(0) as usize;
-            if let Some(i) = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi) {
+            if let Some(i) = shell.docs.iter().position(|d| d.board() == Some(pi)) {
                 shell.active = i;
             }
         });
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(["", "1.5mm", "2mm", "mm"].map(hint), ["2mm", "2.5mm", "3mm", "2mm"], "the opening a dot gets");
         let pi = make(&mut shell);
         shell.rebuild_docs();
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi).unwrap();
+        shell.active = shell.docs.iter().position(|d| d.board() == Some(pi)).unwrap();
         shell.panel_dlg.dots = Default::default();
         assert!(shell.panelize_command("pcb.design.panelization"));
         assert_eq!(shell.panel_dlg.dots, ["1.5mm", "", "", "12mm"].map(String::from));

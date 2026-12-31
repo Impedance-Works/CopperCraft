@@ -81,7 +81,7 @@ pub fn save_user(map: &Keymap) -> Result<(), String> {
     write_user_to(&f, map)
 }
 
-/// Every command id the app knows: built ones, menu items and Active Bar items.
+/// Every command id the app knows: built ones, menu items and Tool Bar items.
 #[cfg(test)]
 pub fn known_commands() -> HashSet<String> {
     let mut known: HashSet<String> = super::soon::BUILT.iter().map(|s| s.to_string()).collect();

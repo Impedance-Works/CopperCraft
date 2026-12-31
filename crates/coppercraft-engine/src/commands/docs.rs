@@ -304,14 +304,16 @@ fn set_component(s: &mut crate::Session, a: &ComponentSet, fp: Option<pcb::Footp
     Ok((out, renamed))
 }
 
-/// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading
-/// the same footprint keeps the board's designator and comment texts as they are: however many
-/// there are (silk and an assembly drawing), where they were put, and hidden ones stay hidden.
+/// Swap the footprint, keeping each pad's net by pad number (or an unambiguous rename) and the
+/// designator text. Reloading the same footprint keeps the board's designator and comment texts
+/// as they are: however many there are (silk and an assembly drawing), where they were put, and
+/// hidden ones stay hidden.
 fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
     if fp.name.eq_ignore_ascii_case(&c.footprint.name) {
         let is_comment = |o: &str| o.eq_ignore_ascii_case(".Comment") || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == o);
         let is_designator = |o: &str| o.eq_ignore_ascii_case(".Designator") || o == c.designator;
         fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Text(t) if t.text.eq_ignore_ascii_case(".Designator") || t.text.eq_ignore_ascii_case(".Comment")));
+        fp.items.extend(super::silk::callout::lines(c).cloned());
         for item in &c.footprint.items {
             let pcb::Kind::Text(old) = &item.kind else { continue };
             if !(is_designator(&old.text) || is_comment(&old.text)) {
@@ -331,18 +333,89 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
         for comment in [false, true] {
             coppercraft_model::part_text::set_by_hand(c, comment, false);
         }
+        super::silk::callout::set(c, &[]);
     }
-    let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
-    for item in &mut fp.items {
-        if let pcb::Kind::Pad(p) = &mut item.kind
-            && let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name)
-        {
-            p.net = *n;
-            item.net = *n;
-        }
-    }
+    carry_pad_nets(&c.footprint, &mut fp);
     coppercraft_parts::label::name_texts(&mut fp, &c.designator, &c.placement.xf());
     c.footprint = fp;
+}
+
+/// Give each pad of `fp` the net of its old pad in `old`: exact names first, then pads that are
+/// renamed in a reload of the same footprint when one old pad and one new pad share the same
+/// geometry, both ways. Nothing is guessed by item id or order; ambiguous matches, duplicate
+/// names with different nets, swaps, deletions, unrelated footprints and pads already on another
+/// net carry nothing over.
+fn carry_pad_nets(old: &pcb::Footprint, fp: &mut pcb::Footprint) {
+    let old_pads: Vec<(&pcb::Pad, Option<pcb::NetId>)> = old.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) => Some((p, p.net.or(i.net))),
+        _ => None,
+    }).collect();
+    let mut carry: Vec<Option<Option<pcb::NetId>>> = vec![None; fp.items.len()];
+    for (k, item) in fp.items.iter().enumerate() {
+        let pcb::Kind::Pad(p) = &item.kind else { continue };
+        let mut matches = old_pads.iter().filter(|pair| pair.0.name == p.name).map(|pair| pair.1);
+        let Some(net) = matches.next() else { continue };
+        // Several old pads of one name on different nets make the transfer ambiguous.
+        if matches.all(|other| other == net) {
+            carry[k] = Some(net);
+        }
+    }
+    if fp.name.eq_ignore_ascii_case(&old.name) {
+        let old_named = |name: &str| old_pads.iter().any(|pair| pair.0.name == name);
+        let new_named = |name: &str| fp.items.iter().any(|item| matches!(&item.kind, pcb::Kind::Pad(p) if p.name == name));
+        let old_pool: Vec<usize> = (0..old_pads.len()).filter(|i| !new_named(&old_pads[*i].0.name)).collect();
+        let new_pool: Vec<usize> = fp.items.iter().enumerate().filter_map(|(k, item)| match &item.kind {
+            pcb::Kind::Pad(p) if !old_named(&p.name) => Some(k),
+            _ => None,
+        }).collect();
+        let mut pending: Vec<(usize, Option<pcb::NetId>)> = vec![];
+        for oi in old_pool.iter().copied() {
+            let (op, net) = old_pads[oi];
+            let mut candidates = new_pool.iter().copied().filter(|k| match &fp.items[*k].kind {
+                pcb::Kind::Pad(np) => op.same_geometry(np),
+                _ => false,
+            });
+            let Some(k) = candidates.next() else { continue };
+            if candidates.next().is_some() {
+                continue;
+            }
+            let pcb::Kind::Pad(np) = &fp.items[k].kind else { continue };
+            let mut olds = old_pool.iter().copied().filter(|j| old_pads[*j].0.same_geometry(np));
+            if olds.next() != Some(oi) || olds.next().is_some() {
+                continue;
+            }
+            let existing = np.net.or(fp.items[k].net);
+            if existing.is_some() && existing != net {
+                continue;
+            }
+            pending.push((k, net));
+        }
+        // Duplicate target names that would receive different old nets are ambiguous too.
+        let mut bad: Vec<String> = vec![];
+        for (i, (k, net)) in pending.iter().enumerate() {
+            let pcb::Kind::Pad(p) = &fp.items[*k].kind else { continue };
+            for (k2, net2) in pending.iter().skip(i + 1) {
+                let pcb::Kind::Pad(p2) = &fp.items[*k2].kind else { continue };
+                if p.name == p2.name && net != net2 && !bad.contains(&p.name) {
+                    bad.push(p.name.clone());
+                }
+            }
+        }
+        for (k, net) in pending {
+            let pcb::Kind::Pad(p) = &fp.items[k].kind else { continue };
+            if !bad.contains(&p.name) {
+                carry[k] = Some(net);
+            }
+        }
+    }
+    for (k, item) in fp.items.iter_mut().enumerate() {
+        if let Some(n) = carry[k] {
+            item.net = n;
+            if let pcb::Kind::Pad(p) = &mut item.kind {
+                p.net = n;
+            }
+        }
+    }
 }
 
 fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
@@ -441,10 +514,58 @@ mod tests {
 
 #[cfg(test)]
 mod reload_tests {
-    use super::replace_footprint;
+    use super::{carry_pad_nets, replace_footprint};
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{self, Layer};
     use serde_json::json;
+
+    fn fp(name: &str, pads: &[(&str, i64, Option<pcb::NetId>)]) -> pcb::Footprint {
+        pcb::Footprint {
+            name: name.into(),
+            description: String::new(),
+            items: pads.iter().enumerate().map(|(k, &(name, x, net))| pcb::Item {
+                id: coppercraft_model::Id(k as u64 + 1),
+                origin: None,
+                net: None,
+                kind: pcb::Kind::Pad(pcb::Pad {
+                    name: name.into(), at: pt(x, 0), angle: 0.0, layer: Layer::Copper(0),
+                    shape: pcb::PadShape::Rect, size: pt(mm(1.0), mm(1.0)),
+                    bottom: None, mid: None, expansion: Default::default(), hole: None, net,
+                }),
+            }).collect(),
+            bodies: vec![],
+        }
+    }
+
+    fn nets(f: &pcb::Footprint) -> Vec<Option<pcb::NetId>> {
+        f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.net.or(i.net)) } else { None }).collect()
+    }
+
+    /// Duplicate pad names on different old nets, or targets that would share a name from two
+    /// different nets, carry nothing over rather than guessing.
+    #[test]
+    fn carrying_pad_nets_refuses_ambiguous_duplicate_names() {
+        let (a, b) = (pcb::NetId(0), pcb::NetId(1));
+        // Two old pads have the target name on different nets.
+        let old = fp("X", &[("1", 0, Some(a)), ("1", 2_000_000, Some(b)), ("2", 4_000_000, Some(b))]);
+        let mut new = fp("X", &[("1", 0, None), ("2", 4_000_000, None)]);
+        carry_pad_nets(&old, &mut new);
+        assert_eq!(nets(&new), [None, Some(b)]);
+        // They agree on the net: carry it.
+        let old = fp("X", &[("1", 0, Some(a)), ("1", 2_000_000, Some(a))]);
+        let mut new = fp("X", &[("1", 0, None)]);
+        carry_pad_nets(&old, &mut new);
+        assert_eq!(nets(&new), [Some(a)]);
+        // Two renamed pads would share one target name on different old nets.
+        let old = fp("X", &[("1", 0, Some(a)), ("2", 2_000_000, Some(b))]);
+        let mut new = fp("X", &[("A", 0, None), ("A", 2_000_000, None)]);
+        carry_pad_nets(&old, &mut new);
+        assert_eq!(nets(&new), [None, None]);
+        let old = fp("X", &[("1", 0, Some(a)), ("2", 2_000_000, Some(a))]);
+        let mut new = fp("X", &[("A", 0, None), ("A", 2_000_000, None)]);
+        carry_pad_nets(&old, &mut new);
+        assert_eq!(nets(&new), [Some(a), Some(a)]);
+    }
 
     /// The board texts of a resistor reading R1, as layer and position, after `edit` has set them
     /// up and the same footprint has been loaded again.

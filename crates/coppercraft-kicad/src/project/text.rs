@@ -136,9 +136,9 @@ impl Cx<'_> {
         if text.trim().is_empty() {
             return vec![];
         }
-        let Some(layer) = (if name == "Edge.Cuts" { None } else { self.layer(&name) }) else {
-            let what = if name == "Edge.Cuts" { "text on Edge.Cuts is left out: a fab would cut along it".to_string() } else { format!("texts on the KiCad layer {name}, which has no layer here, are left out") };
-            self.notes.note(&what, who);
+        // KiCad plots a text on Edge.Cuts with the outline, which it is no part of.
+        let Some(layer) = (if name == "Edge.Cuts" { Some(Layer::OUTLINE_MARKS) } else { self.layer(&name) }) else {
+            self.notes.note(&format!("texts on the KiCad layer {name}, which has no layer here, are left out"), who);
             return vec![];
         };
         let s = style(n);

@@ -1,8 +1,9 @@
 //! Save As: the project to a new place, bringing its libraries and job files, and no more of
 //! the old folder than that.
 
-use super::vcs;
+use super::{carry::Named, vcs};
 use crate::{Command, Error, params};
+use coppercraft_engine_core::{MovedModels, ProjectLib};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ fn library_models(lib: &Path) -> Vec<PathBuf> {
 }
 
 /// The files of the old project folder that Save As brings along, as paths inside it: part
-/// libraries with the 3D models their parts name, Output Job and rules files, git's ignore and
+/// libraries with the 3D models their parts name, Export Set and rules files, git's ignore and
 /// attributes lists, sheet templates, and the libraries the project lists by a path inside its
 /// folder. Nothing else: the folder may be Documents. The project's own library (`own_lib`) is
 /// left out, as it is written again under the new name, but its models are in.
@@ -53,12 +54,36 @@ fn carried(s: &crate::Session, old_dir: &Path, own_lib: Option<&Path>) -> Vec<Pa
     all
 }
 
-/// Copy the `carried` files into `to` without overwriting anything there; returns the files copied.
-fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
-    let mut copied = vec![];
-    for rel in carried {
+fn is_model(file: &Path) -> bool {
+    ext_is(file, &["step", "stp", "wrl"])
+}
+
+/// Copy the `carried` files into `to` without overwriting anything there; returns the files copied,
+/// and the libraries that came along with what each now calls its models.
+fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<(Vec<PathBuf>, Moved)> {
+    let (mut copied, mut moved) = (vec![], vec![]);
+    let (libs, rest): (Vec<&PathBuf>, Vec<&PathBuf>) = carried.iter().partition(|f| ext_is(f, &[coppercraft_parts::cclib::EXT]));
+    for rel in libs {
+        let (old, file) = (from.join(rel), to.join(rel));
+        let models = if file.exists() {
+            MovedModels { from: old.parent().map(Path::to_path_buf), file, paths: Default::default(), made: vec![] }
+        } else {
+            copied.push(file.clone());
+            super::carry::bring(&old, &file, &from.join("models"))?
+        };
+        copied.extend(models.made.iter().cloned());
+        moved.push((old, models));
+    }
+    let mut named = std::collections::BTreeMap::new();
+    for rel in rest {
         let dst = to.join(rel);
-        if dst.exists() {
+        // Nor may one pass for a model that a library there misses, or may miss if it cannot be read: the project's own library brings what it needs.
+        if is_model(rel) && rel.ancestors().skip(1).any(|dir| {
+            let named = named.entry(dir).or_insert_with(|| Named::in_folder(&to.join(dir), |_, _| ()));
+            rel.strip_prefix(dir).is_ok_and(|name| named.may_have(&name.to_string_lossy()))
+        }) && !dst.exists() { continue }
+        // A model brought with its library may have another name now.
+        if dst.exists() || is_model(rel) && !super::carry::spelled(to, &rel.to_string_lossy().replace('\\', "/")).is_empty() {
             continue;
         }
         if let Some(dir) = dst.parent() {
@@ -67,7 +92,7 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
         std::fs::copy(from.join(rel), &dst)?;
         copied.push(dst);
     }
-    Ok(copied)
+    Ok((copied, moved))
 }
 
 /// What stays in the old folder: everything in it, and in the folders files were carried from,
@@ -123,12 +148,26 @@ fn in_own_folder(s: &crate::Session, dest: &Path) -> bool {
 /// Save the project to `path`, over another project's file when that is what it is. Returns the
 /// file written, and a line for each thing done here that the user would not expect: a file that
 /// should have gone to the Trash and is still there, a document that made way for somebody else's.
-/// `lib` is written with it: all of the files are, or none, and then the design is as it was.
-pub(super) fn save_to(s: &mut crate::Session, path: &Path, lib: Option<&coppercraft_engine_core::ProjectLib>) -> crate::Result<(PathBuf, Vec<String>)> {
+/// `lib` is written with it: all of the files are, or none, and then the design is as it was. Last
+/// comes what [`crate::Session::follow_models`] is to be told once the project is at its new place.
+pub(super) fn save_to(s: &mut crate::Session, path: &Path, mut lib: Option<&mut ProjectLib>) -> crate::Result<(PathBuf, Vec<String>, Option<MovedModels>)> {
+    s.moved_models.clear();
+    let carry = lib.as_mut().map(|l| {
+        let mut carry = super::carry::Carry::from_to(s.own_dir(), &l.path);
+        carry.same = s.same_files.clone();
+        carry.take(l.contents.models_mut(), true);
+        carry
+    });
+    let (file, said) = write_to(s, path, lib.as_deref())?;
+    Ok((file, said, carry.map(|c| c.keep())))
+}
+
+fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> crate::Result<(PathBuf, Vec<String>)> {
     use coppercraft_model::file;
     let refuse = |e: file::Error| Error::Refused(e.to_string());
     let dest = file::destination(&s.project, path).map_err(refuse)?;
-    let library = lib.map(|l| (l.path.as_path(), l.text.as_str()));
+    let text = lib.map(|l| coppercraft_parts::cclib::text_with(&l.contents.parts, &l.contents.footprints)).unwrap_or_default();
+    let library = lib.map(|l| (l.path.as_path(), text.as_str()));
     s.keep_ids();
     let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
     if let Some(lib) = lib {
@@ -178,7 +217,8 @@ fn remember_originals(s: &crate::Session, file: &Path) -> Vec<String> {
 pub(super) fn not_saved(s: &crate::Session, path: &Path) -> Vec<String> {
     let lone = !ext_is(path, &["ccprj"]);
     let link = s.project.altium.as_ref().filter(|_| lone).map(|l| format!("{} holds one document and not the link to the Altium file it came from, {}. Once it is opened again, export.altium needs that file as `source`; save it as a project (.ccprj) to keep the link", path.file_name().unwrap_or_default().to_string_lossy(), l.path.display()));
-    link.into_iter().collect()
+    let kicad = s.project.kicad.as_ref().filter(|_| lone).map(|l| format!("{} holds one document and not the link to the KiCad project it came from, {}. Save it as a project (.ccprj) to keep the link", path.file_name().unwrap_or_default().to_string_lossy(), l.path.display()));
+    link.into_iter().chain(kicad).collect()
 }
 
 /// Refuse to replace a file that is not this project's own unless `overwrite` asks for it: from
@@ -282,7 +322,7 @@ pub(super) fn check_folder(s: &crate::Session, dest: &Path, overwrite: bool) -> 
 /// there (or one copied there from the old folder) must take the design's parts, and the old
 /// project's own library must be readable, or its parts would be left behind. Returns the project's
 /// own library for the new place.
-fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool, copy: bool) -> crate::Result<Option<coppercraft_engine_core::ProjectLib>> {
+fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool, copy: bool) -> crate::Result<Option<ProjectLib>> {
     let name = s.project.name.clone();
     super::name_from_path(s, to);
     let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
@@ -304,8 +344,8 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     s.project_lib_from(&new_lib, copied.as_deref().unwrap_or(&new_lib), alone)
 }
 
-/// The library files a save to a new place brought along: where each was, and where it is now.
-type Moved = Vec<(PathBuf, PathBuf)>;
+/// The library files a save to a new place brought along: where each was, and the one there now.
+type Moved = Vec<(PathBuf, MovedModels)>;
 
 /// Save the project to the new place in `v` and move the session there; the result, where the
 /// session was before, and the libraries that moved with it. The autosaves are left to the caller. When it fails the session stays
@@ -336,7 +376,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
     let old = s.path.clone();
     let old_lib = s.project_lib_path();
-    let lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite, copy)?;
+    let mut lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite, copy)?;
     s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
     if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
         std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
@@ -345,37 +385,48 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value, copy: bool) -> crate::R
     }
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
-    let (path, kept) = save_to(s, &a.path, lib.as_ref())?;
+    let mut absent = s.sheets_not_opened();
+    let (path, kept, models) = save_to(s, &a.path, lib.as_mut())?;
+    let still = coppercraft_model::file::sheets_not_opened(&s.project, &path);
+    absent.retain(|n| !still.contains(n));
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
     // The old project's own library was written under the new name, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
     let (mut copied, mut left, mut moved) = (vec![], vec![], vec![]);
     if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
         let carried = carried(s, &old_dir, own_lib.as_deref());
-        copied = copy_carried(&old_dir, &new_dir, &carried)
+        (copied, moved) = copy_carried(&old_dir, &new_dir, &carried)
             .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
-        moved.extend(carried.iter().filter(|f| ext_is(f, &[coppercraft_parts::cclib::EXT])).map(|f| (old_dir.join(f), new_dir.join(f))));
         let old_file = current(s);
         let orders = old_file.as_deref().map(coppercraft_model::change_order::path_of);
         let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref(), orders.as_deref()].into_iter().flatten().collect();
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
+    let repo = vcs::ensure_repo(&path)?;
     s.path = Some(path.clone());
+    if let Some(models) = models {
+        copied.extend(models.made.iter().cloned());
+        // The open project goes on where it was after a copy.
+        if !copy { s.follow_models(models) }
+    }
+    copied.sort();
     if let Some(lib) = lib {
         s.wrote_project_lib(lib);
     }
     s.see_disk();
     s.load_project_parts();
-    let repo = vcs::ensure_repo(&path)?;
     let count = left.len();
-    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept).collect();
+    let warnings: Vec<String> = not_saved(s, &path).into_iter().chain(kept)
+        .chain(absent.iter().map(|n| format!("{n} was missing when the project was opened, so it is not in the project saved here, and Update PCB there takes its parts off the board. To bring it along, put its file back, open the old project and save it here again")))
+        .collect();
     left.truncate(LEFT_LISTED);
     let mut out = json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo, "warnings": warnings});
     tell(&mut out, fate);
+    super::kicad_keep::after_save(s, old.as_deref(), &mut out);
     Ok((out, old, moved))
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Export Set and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A part or footprint open from a library that came along then saves into the copy; one from a library outside the project folder still saves there. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         let (mut out, old, moved) = save_elsewhere(s, v, false)?;
@@ -384,8 +435,11 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         for (id, file) in s.part_files.clone() {
             if let Some((_, new)) = moved.iter().find(|(old, _)| real(old) == real(&file)) {
-                s.record_part_file(&id, new);
+                s.record_part_file(&id, &new.file);
             }
+        }
+        for (_, models) in moved {
+            if s.part_files.values().any(|f| *f == models.file) { s.follow_models(models) }
         }
         s.dirty = false;
         if let Some(waiting) = crate::autosave::saved(s, old.as_deref()) {
@@ -396,7 +450,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Export Set and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused, and the open project's own file is refused too: use project.save for that), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty, on_disk) = (s.project.clone(), s.path.clone(), s.dirty, s.on_disk.clone());

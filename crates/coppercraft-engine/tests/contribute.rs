@@ -18,7 +18,8 @@ const SECRET: &str = "Kestrel";
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     // Settings a test gives CopperCraft's git are not for this one.
-    let out = Command::new("git").env("GIT_CONFIG_GLOBAL", "").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-C"]).arg(dir).args(args).output().unwrap();
+    // Nor does it tidy up in the background, where its lock file comes and goes while a test looks.
+    let out = Command::new("git").env("GIT_CONFIG_GLOBAL", "").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "maintenance.auto=false", "-C"]).arg(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim_end().to_string()
 }
@@ -45,6 +46,7 @@ impl World {
         let (bare, work) = (root.join("team.git"), root.join("work"));
         std::fs::create_dir_all(&bare).unwrap();
         sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        sh(&bare, &["config", "receive.autogc", "false"]);
         sh(&root, &["clone", "-q", "team.git", "work"]);
         cclib::save(&work.join("parts.cclib"), &[builtin("TEAM-R1"), builtin("TEAM-R2")]).unwrap();
         let mut w = World { s: project(&root, SECRET), root, bare, work };
@@ -208,7 +210,7 @@ type Placed = (Vec<String>, Vec<(String, i64, i64)>, Option<String>);
 fn on_board(s: &mut Session, part: &str) -> Placed {
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
-    s.run("pcb.board.add", json!({"name": "B", "outline": [["0mm", "0mm"], ["50mm", "0mm"], ["50mm", "50mm"], ["0mm", "50mm"]]})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
     assert_eq!(r["warnings"], json!([]));
     let c = &s.project.boards[0].components[0];
@@ -343,6 +345,19 @@ fn a_part_or_footprint_of_someone_else_is_never_replaced() {
     w.s.add_project_part(Part { id: "ZZ-SECOND".into(), ..p });
     let c = w.check(&["ZZ-SECOND"]);
     assert_eq!((&c["ready"], &c["parts"][0]["same_number"]), (&json!(true), &json!("ZZ-SENSOR")), "{c}");
+}
+
+#[test]
+fn a_model_that_the_library_misses_is_not_filled_by_another_part() {
+    let mut w = World::new("gap");
+    w.s.add_project_part(private_part(&w.root));
+    // In a file of its own in that folder; the pin is on parts.cclib.
+    let gap = Part { model3d: "models/zz-2.step".into(), ..builtin("TEAM-GAP") };
+    cclib::save(&w.work.join("gap.cclib"), &[gap]).unwrap();
+    w.others(&["gap.cclib"]);
+    w.send(&["ZZ-SENSOR"]).unwrap();
+    assert_eq!(sh(&w.bare, &["ls-tree", "-r", "--name-only", "main"]), "gap.cclib\nmodels/ZZ-2-2.step\nparts.cclib");
+    assert!(sh(&w.bare, &["cat-file", "blob", "main:parts.cclib"]).contains("\"models/ZZ-2-2.step\""));
 }
 
 #[test]

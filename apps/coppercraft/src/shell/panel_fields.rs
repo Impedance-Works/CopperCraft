@@ -106,7 +106,7 @@ pub fn soon_entries(kind: &str, section: &str) -> Vec<&'static str> {
 impl Shell {
     /// The Properties kind for what is selected: one object, else the document or board.
     pub(super) fn properties_kind(&self) -> Option<&'static str> {
-        // An Output Job tab has no sheet or board options: Properties shows its selected output.
+        // An Export Set tab has no sheet or board options: Properties shows its selected output.
         if self.oj_is(self.active) {
             return None;
         }

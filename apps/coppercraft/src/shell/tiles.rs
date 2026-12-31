@@ -80,7 +80,7 @@ pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rec
     let (min, max) = match (doc.kind, how) {
         (_, Fit::Area(r)) => corners(r.inflate(5_000_000)),
         (DocKind::Schematic, _) => {
-            let sheet = project.sheets.get(doc.index);
+            let sheet = doc.sheet().and_then(|i| project.sheets.get(i));
             let size = sheet.map_or(coppercraft_model::geom::pt(279_400_000, 215_900_000), |s| s.size);
             match sheet.map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects) {
                 Some(r) => corners(r.inflate(12_700_000)),
@@ -89,7 +89,7 @@ pub(super) fn fit(doc: &mut Doc, project: &coppercraft_model::Project, rect: Rec
         }
         (DocKind::Pcb, _) => {
             let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
-            let board = project.boards.get(doc.index).map(|b| &**b);
+            let board = doc.board().and_then(|i| project.boards.get(i)).map(|b| &**b);
             let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
             match shape.or_else(|| board.map(view::board_extent)).filter(|r| !r.is_empty()) {
                 Some(r) => corners(r.inflate(2_540_000)),
@@ -214,28 +214,30 @@ impl Shell {
             fit(doc, project, rect, rect, how);
         }
         doc.drawn = Some((rect, docking::uncovered().map_or(rect, |f| f.intersect(rect))));
-        let (xf, kind, index) = (doc.xf(rect), doc.kind, doc.index);
+        let (xf, kind, page) = (doc.xf(rect), doc.kind, doc.page);
         let pane = self.tiles.panes.entry(doc.key.clone()).or_default();
         match kind {
             DocKind::Schematic if design => {
-                let Some(sheet) = project.sheets.get(index) else { return };
+                let Some(si) = doc.sheet() else { return };
+                let Some(sheet) = project.sheets.get(si) else { return };
                 sheet_ground(&p, rect, doc, project);
-                pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed, self.rep.marks.built());
+                pane.sheet.update(Self::sheet_cache_key(self.session.edits, si, sheet, None), project, si, committed, self.rep.marks.built());
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
                 let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
                 view::sheet_glow(&p, &xf, &pane.sheet, sheet, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
-                view::port_xrefs(&p, &xf, project, index);
-                self.cross_draw_sheet(&p, &xf, index);
-                self.sheet_marks_draw(&p, &xf, index, None);
+                view::port_xrefs(&p, &xf, project, si);
+                self.cross_draw_sheet(&p, &xf, si);
+                self.sheet_marks_draw(&p, &xf, si, None);
             }
             DocKind::Pcb if design => {
-                let Some(board) = project.boards.get(index) else { return };
+                let Some(bi) = doc.board() else { return };
+                let Some(board) = project.boards.get(bi) else { return };
                 board_ground(&p, rect, doc);
-                if planning::is_on(index) {
-                    return planning::draw(&p, &xf, index, board);
+                if self.plan.is_on(bi) {
+                    return planning::draw(&p, &xf, &self.plan, bi, board);
                 }
-                let Some(super::flat::Flat { board, .. }) = self.flats.get(project, index) else { return };
+                let Some(super::flat::Flat { board, .. }) = self.flats.get(project, bi) else { return };
                 let board = &*board;
                 // The board the editor drew last is still ready in the editor's own cache.
                 let own = self.board_open.last() == Some(board.id.0);
@@ -245,7 +247,7 @@ impl Shell {
                     (&mut pane.board, &mut pane.rats, &mut pane.open, &mut pane.layers, &mut pane.layer)
                 };
                 let (shown, show) = (self.pn.board_view(board), &self.pn.show);
-                let key = board_key(self.flats.mark(self.session.edits), index, board, None, show);
+                let key = board_key(self.flats.mark(self.session.edits), bi, board, None, show);
                 let Some(rebuilt) = open.ready(cache, show.rats.then_some(&mut *rats), p.ctx(), key, board, &shown) else {
                     return board_open::notice(ui, rect, &board.name);
                 };
@@ -256,16 +258,17 @@ impl Shell {
                 if let Some(o) = board.options.as_ref().filter(|_| first) {
                     super::hide_layers(layers, &o.hidden_layers);
                 }
+                super::recolor_layers(p.ctx(), layers, board.stack.copper_count());
                 let looks = panels::layer_looks(layers, *layer, show);
-                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
-                super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[index], p.ctx()), layers);
+                view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)));
+                super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[bi], p.ctx()), layers);
                 if show.rats {
                     viewcmds::draw_rats(&p, &xf, board, checks::rats(rats, board, None));
                 }
-                if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
-                    checks::draw_marks(&p, &xf, index, marks, None);
+                if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {
+                    checks::draw_marks(&p, &xf, bi, marks, None);
                 }
-                view::board_selected(&p, &xf, index, project, &marked, egui::Stroke::new(1.5, view::SELECTED), 40);
+                view::board_selected(&p, &xf, bi, project, &marked, egui::Stroke::new(1.5, view::palette().selected()), 40);
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
             _ => {
@@ -275,6 +278,7 @@ impl Shell {
                 return;
             }
         }
+        let Some(index) = page.design() else { return };
         self.variant_marks(&p, &xf, kind, index);
     }
 

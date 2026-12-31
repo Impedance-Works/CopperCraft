@@ -1,7 +1,7 @@
 //! Tools > Annotate Schematics: number designators in a chosen order, with a start index, a
 //! suffix, a sheet scope and a proposed change list.
 
-use crate::{Error, Session};
+use crate::{Error, Session, params};
 use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -147,7 +147,10 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
 }
 
 pub fn run(s: &mut Session, v: Value) -> Result<Value, Error> {
-    let o: Opts = serde_json::from_value(v).map_err(|e| Error::Refused(format!("sch.tools.annotate: {e} (order: up_then_across, down_then_across, across_then_up, across_then_down; only: unannotated, reset, all)")))?;
+    let o: Opts = params("sch.tools.annotate", v).map_err(|e| match e {
+        Error::Params { msg, .. } => Error::Refused(format!("sch.tools.annotate: {msg} (order: up_then_across, down_then_across, across_then_up, across_then_down; only: unannotated, reset, all)")),
+        e => e,
+    })?;
     if let Some(&bad) = o.sheets.iter().find(|&&i| i >= s.project.sheets.len()) {
         return Err(Error::Refused(format!("no sheet {bad} (the project has {} sheets)", s.project.sheets.len())));
     }

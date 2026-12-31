@@ -47,6 +47,13 @@ pub fn get(c: &Component, name: &str) -> PartText {
     crate::param(&c.params, name).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default()
 }
 
+/// The font a part's designator or comment is drawn in: the one chosen for it, else the sheet's
+/// system font.
+pub fn drawn_font(c: &Component, name: &str, system: &TextFont) -> TextFont {
+    let chosen = get(c, name).font;
+    if chosen.is_default() { system.clone() } else { chosen }
+}
+
 pub fn set(c: &mut Component, name: &str, t: &PartText) {
     c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
     if *t != PartText::default() {

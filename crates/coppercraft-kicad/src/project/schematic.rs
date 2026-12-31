@@ -1,13 +1,13 @@
 //! A KiCad schematic as our sheets: one for each sheet file, however often KiCad uses it.
 
 use super::board::VARIANT;
-use super::nets::unescaped;
+use super::nets::{protected, restored, unescaped};
 use super::notes::Notes;
 use super::sheets::{Tree, Use, sheet_name};
 use super::symbol::{colour, shape};
 use super::text::{Style as TextStyle, hidden, resolved, style, yes};
 use super::variables::{Texts, Vars, of_sheets};
-use super::{Imported, Origins};
+use super::{Imported, Origins, SheetText};
 use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::Node;
 use crate::symbols::KICAD_TEXT;
@@ -108,7 +108,7 @@ fn font(s: &TextStyle) -> Font {
 }
 
 /// The size of the page, and the height that turns KiCad's Y, which goes down, into ours.
-fn page(root: &Node) -> (Point, Coord) {
+pub(crate) fn page(root: &Node) -> (Point, Coord) {
     let paper = root.find("paper");
     let name = paper.and_then(|p| p.arg(0)).unwrap_or("A4");
     let portrait = paper.is_some_and(|p| p.arg(1) == Some("portrait"));
@@ -846,24 +846,21 @@ fn link_board(ids: &HashMap<(usize, String), Id>, out: &mut Imported) {
 
 /// The nets KiCad has in the sheets `files` (name and text) below `root`, by KiCad's names.
 pub(crate) fn nets_of(files: &[(String, String)], root: &str) -> Result<Netlist, String> {
-    // The importer reads `{slash}` as `/`, which could then not be told from the slashes of the path.
-    const SLASH: &str = "\u{e000}";
-    let given = files.iter().map(|(name, text)| (PathBuf::from(name), text.replace("{slash}", SLASH))).collect();
+    // The importer reads KiCad's `{word}` escapes as signs, which could then not be told from the
+    // slashes and braces of the path; hold them as markers and put the words back after.
+    let given = files.iter().map(|(name, text)| (PathBuf::from(name), protected(text))).collect();
     let mut out = Imported::default();
-    import_given(Path::new(""), "", &[(PathBuf::from(root), String::new())], given, &Value::Null, &mut out)?;
+    import(Path::new(""), "", &[(PathBuf::from(root), String::new())], given, &Value::Null, &mut out)?;
     let mut nets = netlist(&out.project);
-    nets.nets.iter_mut().for_each(|n| n.name = n.name.replace(SLASH, "{slash}"));
+    nets.nets.iter_mut().for_each(|n| n.name = restored(&n.name));
     Ok(nets)
 }
 
-pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], settings: &Value, out: &mut Imported) -> Result<(), String> {
-    import_given(dir, name, tops, HashMap::new(), settings, out)
-}
-
-/// The same, where the files in `given` have the text there.
-fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashMap<PathBuf, String>, settings: &Value, out: &mut Imported) -> Result<(), String> {
+/// Read the sheets below the top sheets `tops`. Files in `given` have the text there.
+pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashMap<PathBuf, String>, settings: &Value, out: &mut Imported) -> Result<(), String> {
     let roots: Vec<PathBuf> = tops.iter().map(|t| t.0.clone()).collect();
-    let tree = Tree::open(dir, &roots, given, &mut out.warnings, &mut out.info)?;
+    let mut tree = Tree::open(dir, &roots, given, &mut out.warnings, &mut out.info)?;
+    tree.split_units(name);
     if roots.len() > 1 {
         out.warnings.push(format!("the project has {} top sheets: nets on them join only by global names, as in KiCad; check the nets", roots.len()));
     }
@@ -881,5 +878,6 @@ fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashM
     name_channels(&tree, &placed, &ids, &mut out.project);
     variants(&tree, &placed, &texts, settings, out);
     link_board(&ids, out);
+    out.sheets = tree.files.into_iter().map(|f| SheetText { path: f.path, text: f.text }).collect();
     Ok(())
 }

@@ -48,7 +48,7 @@ impl Shell {
         self.show_panel("view.panel.log");
     }
 
-    /// Manufacturer Part Search with the selected part's number filled in. Searching sends that
+    /// Find Parts with the selected part's number filled in. Searching sends that
     /// text to the supplier, so the person presses Search.
     fn supplier_links(&mut self) {
         let picked = self.selected_designators();
@@ -155,7 +155,7 @@ impl Shell {
 
     /// Open the sheet a component is on and select it.
     fn show_component(&mut self, sheet: usize, id: u64) {
-        if let Some(i) = self.docs.iter().position(|d| d.kind == super::DocKind::Schematic && d.index == sheet) {
+        if let Some(i) = self.docs.iter().position(|d| d.sheet() == Some(sheet)) {
             self.show_doc(i);
         }
         self.engine("edit.select", json!({"items": [coppercraft_engine::Sel::Sheet { sheet, id }]}));
@@ -192,12 +192,12 @@ fn component_rows(ui: &mut egui::Ui, data: &Value, sheets: &[String], picked: &[
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DocKind, Shell};
+    use super::super::Shell;
     use serde_json::json;
 
     fn with_part() -> Shell {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = shell.sheet_index().unwrap();
         shell.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R77"})).unwrap();
         shell

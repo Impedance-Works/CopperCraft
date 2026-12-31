@@ -100,7 +100,12 @@ type Pin = (String, String);
 
 #[test]
 fn pcb_counts_match_the_raw_records() {
-    for f in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("pcb_counts_match_the_raw_records", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let d = PcbDoc::read(&f).unwrap();
         let mut p = coppercraft_model::Project::new("t");
         let mut warnings = vec![];
@@ -166,6 +171,11 @@ fn pcb_counts_match_the_raw_records() {
         // shows them: the geometry has real webs under the board's own sliver rule, and no
         // report says whether Altium's batch DRC flagged them too.
         let all: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|x| x.kind.severity() == "error").collect();
+        // The exports and the net status count the ratsnest's lines: as many as the rule check finds.
+        let (open, lines) = (all.iter().filter(|x| x.kind == coppercraft_drc::Kind::Unrouted).count(), coppercraft_drc::ratsnest(&b).len());
+        let asked = coppercraft_drc::evaluated_rules(&b).iter().any(|r| r.0 == coppercraft_model::pcb::RuleKind::UnRoutedNet);
+        println!("open connections {lines} by the rule check {open} {}", if open == lines { "pass" } else if asked { "FAIL" } else { "not checked" });
+        assert!(open == lines || !asked, "the rule check and the ratsnest find the same connections open");
         let slivers = all.iter().filter(|x| x.kind == coppercraft_drc::Kind::MaskSliver).count();
         let v: Vec<_> = all.into_iter().filter(|x| x.kind != coppercraft_drc::Kind::MaskSliver || altium_drc(&f).is_some()).collect();
         println!("mask slivers {slivers}");
@@ -185,7 +195,12 @@ fn pcb_counts_match_the_raw_records() {
 
 #[test]
 fn schematic_netlist_matches_the_board() {
-    for prj in projects() {
+    let files = projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("schematic_netlist_matches_the_board", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let imp = coppercraft_altium_import::import(&prj).unwrap();
         let p = &imp.project;
         println!("sheets {} boards {} warnings {}", p.sheets.len(), p.boards.len(), imp.warnings.len());
@@ -261,7 +276,12 @@ fn no_bom(parts: &coppercraft_connect::channels::Design, d: &str) -> bool {
 /// that is not fitted leaves the pick-and-place only: the BOM never had it.
 #[test]
 fn variant_bom_drops_exactly_the_not_fitted_parts() {
-    for prj in projects() {
+    let files = projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("variant_bom_drops_exactly_the_not_fitted_parts", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let Some(b) = p.boards.first() else { continue };
         let s = coppercraft_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
@@ -295,7 +315,12 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
 fn outjob_variant_bom_leaves_out_its_dnp_parts() {
     let strict = std::env::var("COPPERCRAFT_CORPUS_DRC").map_or(true, |m| m != "report");
     let mut checked = 0;
-    for prj in projects() {
+    let files = projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("outjob_variant_bom_leaves_out_its_dnp_parts", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let (before, mut unknown) = (checked, 0);
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let Some(b) = p.boards.first() else { continue };
@@ -337,7 +362,12 @@ fn outjob_variant_bom_leaves_out_its_dnp_parts() {
 /// they do in Altium: overlapping pairs of text boxes stay near zero.
 #[test]
 fn imported_sheet_text_does_not_overlap() {
-    for prj in projects() {
+    let files = projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("imported_sheet_text_does_not_overlap", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let (mut texts, mut pairs) = (0, 0);
         for sheet in &p.sheets {

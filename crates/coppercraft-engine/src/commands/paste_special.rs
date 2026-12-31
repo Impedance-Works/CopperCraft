@@ -36,7 +36,6 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
     example: json!({"clipboard": {"kind": "board", "at": [0, 0], "board_items": []}, "at": ["10mm", "10mm"], "board": 0, "keep_nets": false, "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default = "yes")] keep_nets: bool, #[serde(default)] keep_designators: bool, layer: Option<LayerArg>, #[serde(default)] inline: bool }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_special", v)?;
@@ -59,7 +58,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             for i in &mut clip.board_items {
                 let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
                 if copper && !l.is_copper() {
-                    return Err(Error::Refused(format!("the clipboard has copper on a net and {l:?} is not copper: paste onto a copper layer, or set keep_nets false")));
+                    return Err(Error::Refused(format!("the clipboard has copper on a net and {} is not copper: paste onto a copper layer, or set keep_nets false", l.word())));
                 }
                 if let pcb::Kind::Text(t) = &mut i.kind {
                     move_text(t, l, was_last, last, true);

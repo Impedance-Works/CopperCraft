@@ -4,7 +4,7 @@
 use super::fp_choose::Target;
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::outjob_doc::mark;
-use super::{DocKind, Shell};
+use super::Shell;
 use coppercraft_engine::Session;
 use coppercraft_engine::commands::needs::{Need, footprint, needs};
 use egui::{Align, Layout, RichText, vec2};
@@ -111,7 +111,7 @@ impl Shell {
     }
 
     fn update_board(&self) -> usize {
-        self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0)
+        self.board_index().or_else(|| self.docs.iter().find_map(|d| d.board())).unwrap_or(0)
     }
 
     /// `name` was refused because parts have no footprint: show them.
@@ -291,8 +291,8 @@ mod tests {
     use super::*;
 
     /// R1 has a footprint; U1 and LOGO1 have none.
-    fn shell() -> Shell {
-        let mut shell = Shell::new(&egui::Context::default(), None);
+    fn shell(ctx: &egui::Context) -> Shell {
+        let mut shell = Shell::new(ctx, None);
         shell.session.run("project.new", json!({"name": "Sensor Board"})).unwrap();
         let mut bare = shell.session.library.get("RES-0603").unwrap().clone();
         (bare.id, bare.footprint, bare.mpn) = ("BARE".into(), Default::default(), String::new());
@@ -318,9 +318,23 @@ mod tests {
         out
     }
 
+    fn finish(ctx: &egui::Context, shell: &mut Shell) {
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the command never finished");
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                shell.jobs_frame(ui.ctx());
+                shell.export_window(ui.ctx());
+            }).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn update_pcb_asks_about_parts_with_no_footprint_first() {
-        let mut shell = shell();
+        let ctx = egui::Context::default();
+        let mut shell = shell(&ctx);
         shell.dispatch("sch.design.update_pcb");
         assert!(!shell.eco.open);
         assert!(list(&mut shell).iter().all(|r| r.ends_with("fit") || r.ends_with("fits")), "{:?}", list(&mut shell));
@@ -333,7 +347,6 @@ mod tests {
         assert_eq!(shell.align.need.as_ref().unwrap().left(), 2);
 
         assert!(shell.need_dev("need:off=LOGO1") && shell.need_dev("need:choose=U1") && shell.footprint_dev("fpc:sel=RES-0603") && shell.footprint_dev("fpc:ok"));
-        let ctx = egui::Context::default();
         ctx.run_ui(egui::RawInput::default(), |ui| shell.align_window(ui.ctx())).textures_delta.clear();
         assert_eq!(list(&mut shell), ["LOGO1 Not on the board", "U1 chosen just now"]);
         assert_eq!(shell.align.need.as_ref().unwrap().left(), 0);
@@ -344,7 +357,8 @@ mod tests {
 
     #[test]
     fn a_board_with_every_footprint_goes_straight_to_the_change_order() {
-        let mut shell = shell();
+        let ctx = egui::Context::default();
+        let mut shell = shell(&ctx);
         shell.session.run("sch.component.not_on_board", json!({"designators": ["U1", "LOGO1"]})).unwrap();
         shell.dispatch("sch.design.update_pcb");
         assert!(shell.align.need.is_none() && shell.eco.open);
@@ -352,19 +366,28 @@ mod tests {
 
     #[test]
     fn a_refused_fabrication_output_or_release_opens_the_same_window() {
-        let mut shell = shell();
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = shell(&ctx);
+        let dir = std::env::temp_dir().join(format!("cc-need-footprint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        shell.session.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).unwrap();
         for command in ["app.fabrication_outputs.nc_drill_files", "app.fabrication_outputs.ipc_2581_files", "app.assembly_outputs.generate_pick_and_place_files", "app.assembly_outputs.assembly_drawings"] {
             shell.dispatch(command);
+            finish(&ctx, &mut shell);
             assert!(matches!(shell.align.need.take().map(|d| d.why), Some(Why::Files(_))), "{command}");
         }
         shell.fab_outputs(0);
+        finish(&ctx, &mut shell);
         assert!(shell.align.need.take().is_some());
         // Files that are not for fabrication are made, and other refusals open nothing.
         shell.dispatch("app.export.netlist");
+        finish(&ctx, &mut shell);
         shell.engine("reports.test_point_report", json!({"board": 9}));
         shell.align.need = None;
         shell.engine("sch.tools.footprint_manager.set", json!({"designators": ["R9"], "footprint": "RES-0603"}));
         assert!(shell.align.need.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

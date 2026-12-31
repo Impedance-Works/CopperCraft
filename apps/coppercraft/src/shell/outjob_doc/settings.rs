@@ -142,7 +142,7 @@ fn gerber_layers(board: &coppercraft_model::pcb::Board) -> Vec<String> {
 impl Shell {
     /// The Rename window of one output.
     pub(super) fn oj_rename_window(&mut self, ctx: &egui::Context) {
-        let Some((job, output, mut name, container)) = state(|s| s.rename.clone()) else { return };
+        let Some((job, output, mut name, container)) = self.oj.rename.clone() else { return };
         let (mut ok, mut cancel) = (false, false);
         let title = if container { "Rename Container" } else { "Rename Output" };
         let shown = Popup { id: "outjob_rename", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
@@ -163,44 +163,44 @@ impl Shell {
                 self.engine("outjob.output.rename", json!({"job": job, "output": output, "name": name.trim()})).map(|v| (None, v["output"].as_str().map(String::from)))
             };
             match done {
-                Some((c, o)) => state(|s| {
-                    s.rename = None;
+                Some((c, o)) => {
+                    self.oj.rename = None;
                     if let Some(c) = c {
-                        s.focus = Some((job.clone(), c));
+                        self.oj.focus = Some((job.clone(), c));
                     }
                     if let Some(o) = o {
-                        s.selected = Some((job.clone(), o));
+                        self.oj.selected = Some((job, o));
                     }
-                }),
+                }
                 // Keep the window open so the name can be fixed; Messages says what is wrong.
-                None => state(|s| s.rename = Some((job, output, name, container))),
+                None => self.oj.rename = Some((job, output, name, container)),
             }
         } else if cancel || shown.close {
-            state(|s| s.rename = None);
+            self.oj.rename = None;
         } else {
-            state(|s| s.rename = Some((job, output, name, container)));
+            self.oj.rename = Some((job, output, name, container));
         }
     }
 
     /// The Gerber layer names of `board`, worked out again only after an edit.
     fn oj_layers(&mut self, board: usize) -> Vec<String> {
         let key = (self.session.edits, board);
-        if let Some(l) = state(|s| s.layers.as_ref().filter(|(k, _)| *k == key).map(|(_, l)| l.clone())) {
+        if let Some(l) = self.oj.layers.as_ref().filter(|(k, _)| *k == key).map(|(_, l)| l.clone()) {
             return l;
         }
         let l = self.session.project.boards.get(board).map(|b| gerber_layers(b)).unwrap_or_default();
-        state(|s| s.layers = Some((key, l.clone())));
+        self.oj.layers = Some((key, l.clone()));
         l
     }
 
-    /// Properties with an Output Job tab active: the selected output's settings, as Altium shows
+    /// Properties with an Export Set tab active: the selected output's settings, as Altium shows
     /// them, or "Nothing selected". Never the schematic's Document Options.
     pub(in crate::shell) fn oj_props(&mut self, ui: &mut Ui) {
         let Some(path) = self.oj_active() else { return };
         let t = solidcraft_theme::Tokens::get();
         let job = std::fs::read_to_string(&path).ok().and_then(|s| OutJob::parse(&s).ok());
-        let sel = state(|s| s.selected.clone()).filter(|(p, _)| *p == path).map(|(_, id)| id);
-        let board = state(|s| s.board).min(self.session.project.boards.len().saturating_sub(1));
+        let sel = self.oj.selected.clone().filter(|(p, _)| *p == path).map(|(_, id)| id);
+        let board = self.oj.board.min(self.session.project.boards.len().saturating_sub(1));
         let layers = self.oj_layers(board);
         let mut shown = false;
         let mut set: Option<(String, Value)> = None;
@@ -238,13 +238,13 @@ impl Shell {
                 ui.add_space(t.space_6);
                 if ui.button("Configure...").on_hover_text("Change this output's settings").clicked() {
                     let title = format!("{}: {}", o.name, kind_title(&o.kind));
-                    state(|s| s.config = Some(Config { job: path.clone(), output: id.clone(), title, fields: list.clone(), large: false }));
+                    self.oj.config = Some(Config { job: path.clone(), output: id.clone(), title, fields: list.clone(), large: false });
                 }
             }
         }
         if !shown {
             ui.label("Nothing selected");
-            ui.label(RichText::new("Click an output in the Output Job to see its settings here.").color(t.text_dim));
+            ui.label(RichText::new("Click an output in the Export Set to see its settings here.").color(t.text_dim));
         }
         if let Some(id) = &sel {
             if let Some(on) = enable {
@@ -260,7 +260,7 @@ impl Shell {
 
     /// The Configure window of one output: its settings, applied with OK.
     pub(in crate::shell) fn oj_config_window(&mut self, ctx: &egui::Context) {
-        let Some((title, mut fields, large)) = state(|s| s.config.as_ref().map(|c| (c.title.clone(), c.fields.clone(), c.large))) else { return };
+        let Some((title, mut fields, large)) = self.oj.config.as_ref().map(|c| (c.title.clone(), c.fields.clone(), c.large)) else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
         let shown = Popup { id: "outjob_config", title: &title, subtitle: "", size: if large { Size::Large } else { Size::Medium } }.show(ctx, |ui, part| match part {
@@ -318,22 +318,18 @@ impl Shell {
             Part::Status => {}
         });
         if ok || shown.enter {
-            let cfg = state(|s| s.config.take());
+            let cfg = self.oj.config.take();
             if let Some(c) = cfg {
                 let settings = changed(&fields);
                 if !settings.is_empty() && self.engine("outjob.output.set", json!({"job": c.job, "output": c.output, "settings": settings})).is_none() {
                     // Keep the window open so the setting can be fixed; Messages says what is wrong.
-                    state(|s| s.config = Some(Config { fields, ..c }));
+                    self.oj.config = Some(Config { fields, ..c });
                 }
             }
         } else if cancel || shown.close {
-            state(|s| s.config = None);
-        } else {
-            state(|s| {
-                if let Some(c) = s.config.as_mut() {
-                    c.fields = fields;
-                }
-            });
+            self.oj.config = None;
+        } else if let Some(c) = self.oj.config.as_mut() {
+            c.fields = fields;
         }
     }
 }

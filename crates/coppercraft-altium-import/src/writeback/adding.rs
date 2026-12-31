@@ -6,7 +6,7 @@ use super::*;
 /// every primitive of their footprint, and new primitives of the others, each with a fresh unique
 /// id. `place` has the record of a component that is in the file, and whether its footprint is new.
 /// Returns the new vias whose records could not hold their removed pads.
-pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file: &str, place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>) -> Vec<coppercraft_model::Id> {
+pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv: &Conv, (file, report): (&str, &mut Report), place: impl Fn(&coppercraft_model::pcb::Component) -> Option<(usize, bool)>, added_records: &mut BTreeMap<coppercraft_model::Id, (String, usize)>) -> Vec<coppercraft_model::Id> {
     let mut regions = 0;
     let mut unflagged = vec![];
     let removed = removed_pads(board);
@@ -15,7 +15,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
             Kind::Pour(p) => add_pour(doc, cv, p, it.net, Some(known.stale.contains(&it.id)), file, report),
-            Kind::Region { layer, polygon, kind } if copper::add_region(doc, None, *layer, polygon, *kind, cv.net(it.net), file) => {
+            Kind::Region { layer, polygon, kind } if copper::add_region(doc, cv, None, *layer, polygon, *kind, cv.net(it.net)) => {
                 known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
             }
@@ -26,7 +26,16 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
                     Ok(flagged) => {
                         rules.fill(doc, it, None);
                         unflagged.extend((!flagged).then_some(it.id));
-                        *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
+                        let stream = stream_of(&it.kind);
+                        let index = match stream {
+                            "Tracks6" => doc.tracks().len().checked_sub(1),
+                            "Arcs6" => doc.arcs().len().checked_sub(1),
+                            _ => None,
+                        };
+                        if let Some(index) = index {
+                            added_records.insert(it.id, (stream.to_string(), index));
+                        }
+                        *report.added.entry(stream.into()).or_default() += 1;
                     }
                 }
             }
@@ -60,7 +69,7 @@ pub(super) fn add_new(board: &Board, known: &copper::Known, doc: &mut PcbDoc, cv
         for it in c.footprint.items.iter().filter(|it| c.origin.is_none() || it.origin.is_none()).chain(&hidden) {
             // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
             if let Kind::Region { layer, polygon, kind } = &it.kind
-                && copper::add_region(doc, Some(owner), *layer, polygon, *kind, cv.net(it.net), file)
+                && copper::add_region(doc, cv, Some(owner), *layer, polygon, *kind, cv.net(it.net))
             {
                 known.keep_out(doc, it);
                 *report.added.entry("Regions6".into()).or_default() += 1;
@@ -177,11 +186,13 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
         "Tracks6" => {
             let t = &mut doc.tracks_mut()[n];
             t.patch(5, &none);
+            t.set_union_index(0);
             t.set_component(comp);
         }
         "Arcs6" => {
             let t = &mut doc.arcs_mut()[n];
             t.patch(5, &none);
+            t.set_union_index(0);
             t.set_component(comp);
         }
         "Vias6" => {

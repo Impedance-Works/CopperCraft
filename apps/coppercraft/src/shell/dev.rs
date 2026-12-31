@@ -6,7 +6,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `need:choose=R1`, `need:off=R1`, `need:undo=R1` and `need:go` those of Parts Need a Footprint, `contrib:open=ID,ID`, `contrib:to=LIBRARY`, `contrib:preview` and `contrib:send` open and press Contribute Part, `job:demo` and `job:busy` start a task that only waits, to show the progress popup with and without a known amount of work, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Export Set tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `need:choose=R1`, `need:off=R1`, `need:undo=R1` and `need:go` those of Parts Need a Footprint, `contrib:open=ID,ID`, `contrib:to=LIBRARY`, `contrib:preview` and `contrib:send` open and press Contribute Part, `job:demo` and `job:busy` start a task that only waits, to show the progress popup with and without a known amount of work, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press History's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board (or the tab
 //! `COPPERCRAFT_DOC` names), pans and zooms it for N frames, prints frame and canvas times (ms:
@@ -23,6 +23,7 @@
 //! the Projects panel does. A project or board that opens in the
 //! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice
 //! instead, and `=task` waits for that but pictures the progress of the last step's command.
+//! `COPPERCRAFT_GLIDE=0.4` pictures the texts Tidy Silkscreen moves that many seconds on their way.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
 //! A `COPPERCRAFT_FPS` run plays the keys and steps first and does not time them, so they set up
@@ -286,7 +287,7 @@ impl Shell {
         let all = [
             (self.board_open.busy(ctx), OPENING),
             (self.job_running(), "a background task"),
-            (super::outjob_doc::checking(), "the output job check"),
+            (self.oj.checking(), "the export set check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),
             (self.project_options.as_ref().is_some_and(|o| o.busy()), "Project Options"),
@@ -616,8 +617,8 @@ impl Shell {
                 shot_deadline(), self.dev.frame, self.dev.raw.as_ref().map(|r| r.1), self.dev.clicks.len(), self.dev.clicks.first(), self.dev.held, self.dev.quiet
             );
         }
-        // A shot of the 3D view waits for its scene and models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !super::view3d::building() && !self.dev_opening(ctx)))
+        // A shot waits for the 3D scene and models and the pictures on Home, which arrive in the background.
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !super::view3d::building() && !self.home.loading() && !self.dev_opening(ctx)))
             && let Some(path) = self.dev.shot.take()
         {
             self.dev.shooting = true;

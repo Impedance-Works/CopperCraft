@@ -71,6 +71,19 @@ fn touching_rectangle_takes_what_crosses_it() {
 }
 
 #[test]
+fn touching_rectangle_takes_a_polyline_along_its_path_not_its_box() {
+    let mut s = coppercraft_engine::session();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    let l = id(s.run("sch.place.drawing_tools.line", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"], ["2000mil", "2000mil"]]})).unwrap());
+    // The empty corner of the polyline's box holds none of it.
+    s.run("edit.select.touching_rectangle", json!({"sheet": 0, "a": ["1100mil", "1500mil"], "b": ["1300mil", "1700mil"], "replace": true})).unwrap();
+    assert!(s.selection.is_empty(), "{:?}", s.selection);
+    // A rectangle across a leg takes it.
+    s.run("edit.select.touching_rectangle", json!({"sheet": 0, "a": ["1400mil", "900mil"], "b": ["1600mil", "1100mil"], "replace": true})).unwrap();
+    assert_eq!(s.selection, vec![sel(l)]);
+}
+
+#[test]
 fn outside_area_takes_the_rest_and_selects_add_up() {
     let mut f = fixture();
     f.s.run("edit.select.outside_area", json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["3500mil", "2500mil"]})).unwrap();

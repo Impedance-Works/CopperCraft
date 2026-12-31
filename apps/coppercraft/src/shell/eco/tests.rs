@@ -82,8 +82,8 @@ fn changed() -> Shell {
     part(&mut s.session, "RES-0603", "R2", 3000);
     part(&mut s.session, "RES-0603", "R3", 5000);
     s.session.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"})).unwrap();
-    for (net, from, to) in [("A", "R1.2", "R2.1"), ("B", "R2.2", "R3.1")] {
-        s.session.run("sch.connect", json!({"sheet": 0, "from": from, "to": to, "net": net})).unwrap();
+    for (from, to) in [("R1.2", "R2.1"), ("R2.2", "R3.1")] {
+        s.session.run("sch.connect", json!({"from": from, "to": to})).unwrap();
     }
     s.open_eco(0);
     s

@@ -309,7 +309,7 @@ fn init_commit_status_log_read_discard_tag() {
 fn opening_outside_a_repository_says_how_to_fix() {
     let d = scratch("none");
     let e = open(&d).err().unwrap().to_string();
-    assert!(e.contains("vcs.init"), "{e}");
+    assert_eq!(e, format!("{} is not in a git repository yet. Start one with vcs.init (File > History > Start version control)", d.display()));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -657,6 +657,22 @@ mod merging {
         assert_eq!(net_of(&m), nets(&[(2, "GND"), (10, "GND"), (12, "VCC")]));
         assert_eq!(m.unions, [Union { id: Id(11), members: vec![Id(2), Id(12)] }]);
         assert_eq!(m.stripped, [off(10, None, 1), off(12, None, 2)]);
+    }
+
+    #[test]
+    fn a_tuning_pattern_follows_its_tracks_to_their_new_ids() {
+        use coppercraft_model::tuning::{Lane, Straight, Tuning, TuningSettings};
+        let base = board(&["GND", "VCC"], &[(2, "VCC")]);
+        let (mut ours, mut theirs) = (base.clone(), base.clone());
+        track(&mut ours, (10, "GND"));
+        track(&mut theirs, (10, "VCC"));
+        let settings = TuningSettings { amplitude: 1, space: 2, ..Default::default() };
+        // Up one track and back down the other.
+        let base_line = vec![Straight { a: pt(2, 0), b: pt(10, 0), width: 100 }];
+        theirs.tunings = vec![Tuning { id: Id(11), origin: None, settings, lanes: vec![Lane { base: base_line, members: vec![Id(2), Id(10)] }] }];
+        let m = clean(&base, &ours, &theirs);
+        assert_eq!((m.tunings[0].id, &m.tunings[0].lanes[0].members), (Id(11), &vec![Id(2), Id(12)]));
+        assert_eq!(m.tunings[0].settings, theirs.tunings[0].settings);
     }
 
     /// One id for two kinds of object is a clash too: a union names either by id alone.

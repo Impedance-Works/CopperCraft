@@ -88,7 +88,7 @@ pub(super) enum LibDo {
     FindOnBoard(String),
 }
 
-/// The right-click entries shared by Component Libraries and each library (None: the project's own).
+/// The right-click entries shared by Libraries and each library (None: the project's own).
 pub(super) fn library_menu(ui: &mut Ui, library: Option<&str>, todo: &mut Option<LibDo>) {
     for (label, what) in [
         ("New Component", LibDo::Command("app.new.library.schematic_library")),

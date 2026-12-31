@@ -77,7 +77,7 @@ impl Shell {
 
     pub(super) fn show_param_manager(&mut self) {
         let selection = self.session.selection.iter().filter_map(|s| if let Sel::Sheet { sheet, id } = s { Some((*sheet, *id)) } else { None }).collect();
-        let sheet = self.docs.get(self.active).filter(|d| d.kind == super::DocKind::Schematic).map(|d| d.index);
+        let sheet = self.sheet_index();
         self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, this_sheet: false, sheet, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None, cache: None });
     }
 

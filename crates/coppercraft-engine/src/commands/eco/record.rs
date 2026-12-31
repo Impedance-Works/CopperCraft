@@ -67,7 +67,7 @@ pub(in crate::commands) fn command() -> &'static Command {
     &PROJECT_CHANGE_ORDERS
 }
 
-cmd!(PROJECT_CHANGE_ORDERS, "project.change_orders", "Change Orders", "The engineering change orders made in this project, newest first: each run of Update PCB or Update Schematics that changed something, with its `number` (ECO 4), date, who ran it, `direction` (`to_board` or `to_schematic`), the board, the revision it came `after`, how many changes it `made` and of which `kinds`, and how many were left out. `undone` is true for one that was taken back with Undo. `limit` (default 20) says how many. With `number`, only that order, with every change (`kind`, `object`, `from`, `to`), the ids left out and its warnings. They are saved in <project>.cceco beside the project.", edits: false, effect: Reads,
+cmd!(PROJECT_CHANGE_ORDERS, "project.change_orders", "Change Orders", "The change orders made in this project, newest first: each run of Update PCB or Update Schematics that changed something, with its `number` (Change Order 4), date, who ran it, `direction` (`to_board` or `to_schematic`), the board, the revision it came `after`, how many changes it `made` and of which `kinds`, and how many were left out. `undone` is true for one that was taken back with Undo. `limit` (default 20) says how many. With `number`, only that order, with every change (`kind`, `object`, `from`, `to`), the ids left out and its warnings. They are saved in <project>.cceco beside the project.", edits: false, effect: Reads,
     example: json!({"limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]

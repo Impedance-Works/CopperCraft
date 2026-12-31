@@ -272,11 +272,128 @@ fn copper_a_nanometre_apart_is_joined_without_a_clearance() {
     }
 }
 
+/// How many connections of net A are open: by the ratsnest (which the exports and the net status
+/// use), the rule check, and the pieces its pads are on.
+fn open(b: &Board) -> [usize; 3] {
+    let rats = ratsnest(b).iter().filter(|r| r.net == NetId(0)).count();
+    assert_eq!(open_nets(b).is_some(), !ratsnest(b).is_empty(), "the export's warning");
+    let drc = run(b).iter().filter(|v| v.kind == Kind::Unrouted && v.message.contains("net A:")).count();
+    [rats, drc, world::World::new(b).pad_pieces(NetId(0), &HashSet::new()).saturating_sub(1)]
+}
+
+/// As on LimeSDR-USB 1v4 (#1155): a copper region ends on the top edge of a pad in the Altium file,
+/// and a nanometre above it once rounded.
+#[test]
+fn a_region_that_ends_on_a_pad_joins_it_for_the_export_and_the_rule_check() {
+    for (gap, want) in [(0, 0), (1, 0), (2, 1)] {
+        let mut b = board();
+        let (lo, hi) = (mm(0.5) + gap, mm(3.0));
+        let outline = vec![pt(-mm(0.5), lo), pt(mm(0.5), lo), pt(mm(0.5), hi), pt(-mm(0.5), hi)];
+        let region = pcb::Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline, holes: vec![] }, kind: RegionKind::Copper };
+        b.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), pad(2, "2", n(0), (0.0, 3.0)).into(), Item { id: Id(3), origin: None, net: n(0), kind: region }.into()];
+        assert_eq!(open(&b), [want; 3], "gap {gap}");
+    }
+}
+
+/// Random boards of pads, some with a hole that is plated or not, tracks, vias and pours in pieces,
+/// a nanometre or two apart in places: the export, the rule check and the router find the same open.
+#[test]
+fn all_find_the_same_connections_open() {
+    let mut seed = 1155u64;
+    let mut any = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let (mut joined, mut broken) = (0, 0);
+    for round in 0..300 {
+        let mut b = board();
+        for id in 1..=14 {
+            let net = n(any(2) as u32);
+            let at = pt(any(6) as Coord * (mm(1.0) + 1) + any(3) as Coord, any(6) as Coord * (mm(1.0) + 1) + any(3) as Coord);
+            let layer = Layer::Copper(any(2) as u8);
+            let mut item = pad(id, "1", net, (0.0, 0.0));
+            match any(5) {
+                0 | 1 => {
+                    let pcb::Kind::Pad(p) = &mut item.kind else { unreachable!() };
+                    (p.at, p.layer) = (at, layer);
+                    if any(2) == 0 {
+                        (p.layer, p.hole) = (Layer::MultiLayer, Some(Hole { diameter: mm(0.4), slot: None, plated: any(2) == 0 }));
+                    }
+                }
+                2 => item.kind = pcb::Kind::Track { layer, a: at, b: at + pt(mm(1.0), 0), width: mm(0.3) },
+                3 => item.kind = pcb::Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+                _ => {
+                    let square = |x| Polygon::new(vec![at + pt(x, 0), at + pt(x + mm(1.0), 0), at + pt(x + mm(1.0), mm(1.0)), at + pt(x, mm(1.0))]);
+                    let fill = vec![square(0), square(mm(1.0) + any(3) as Coord)];
+                    item.kind = pcb::Kind::Pour(pcb::Pour { name: "P".into(), layer, outline: square(0).outline, net, order: 0, remove_islands: false, settings: Default::default(), fill: fill.into(), poured: 0 });
+                }
+            }
+            b.items.push(item.into());
+        }
+        let found = open(&b);
+        assert_eq!(found, [found[0]; 3], "board {round}");
+        *if found[0] == 0 { &mut joined } else { &mut broken } += 1;
+    }
+    assert!(joined > 5 && broken > 100, "{joined} joined, {broken} not");
+}
+
 #[test]
 fn led_example_has_no_ratsnest() {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     assert!(ratsnest(&s.project.boards[0]).is_empty());
+}
+
+#[test]
+fn join_matches_trying_every_pair() {
+    let old = |net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>| {
+        let mut joined = vec![false; islands.len()];
+        joined[0] = true;
+        for _ in 1..islands.len() {
+            let mut best: Option<(i128, usize, Point, Point)> = None;
+            for (_, ia) in islands.iter().enumerate().filter(|(a, _)| joined[*a]) {
+                for (b, ib) in islands.iter().enumerate().filter(|(b, _)| !joined[*b]) {
+                    for &pa in &ia.1 {
+                        for &pb in &ib.1 {
+                            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
+                            let d = dx * dx + dy * dy;
+                            if best.is_none_or(|(bd, ..)| d < bd) {
+                                best = Some((d, b, pa, pb));
+                            }
+                        }
+                    }
+                }
+            }
+            let Some((_, b, pa, pb)) = best else { break };
+            joined[b] = true;
+            out.push(Rat { net, a: pa, b: pb });
+        }
+    };
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 40) % 9) as Coord
+    };
+    // On a grid this coarse many distances are equal.
+    for k in 0..40u32 {
+        let net = NetId(k);
+        let islands: Vec<(usize, Vec<Point>)> = (0..(2 + k as usize))
+            .map(|i| (i, (0..(1 + (i + k as usize) % 4)).map(|_| pt(next(), next())).collect()))
+            .collect();
+        let (mut want, mut got) = (vec![], vec![]);
+        old(net, &islands, &mut want);
+        rats::join(net, &islands, &mut got);
+        let ends = |rats: &[Rat]| rats.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>();
+        assert_eq!(ends(&got), ends(&want), "net {k}");
+    }
+}
+
+#[test]
+fn join_joins_two_thousand_islands() {
+    let islands: Vec<(usize, Vec<Point>)> = (0..2_000).map(|i| (i, vec![pt(i as Coord * 1000, (i % 17) as Coord * 1000)])).collect();
+    let mut out = vec![];
+    rats::join(NetId(0), &islands, &mut out);
+    assert_eq!(out.len(), 1_999);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! its schematic. File > New > Schematic and PCB add a document to the open project.
 //! Dev: `COPPERCRAFT_NEW_PROJECT=1` opens the dialog at start, for screenshots.
 
-use super::{DocKind, Shell};
+use super::{DocKind, Page, Shell};
 use coppercraft_engine::Session;
 use egui::RichText;
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ fn default_parent() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Documents").join("Coppercraft")
 }
 
-/// A step that writes files: outputs, the save itself, and output job templates (which go in the
+/// A step that writes files: outputs, the save itself, and export set templates (which go in the
 /// project folder, so they wait for the save).
 fn writes_files(step: &Value) -> bool {
     let c = step["command"].as_str().unwrap_or("");
@@ -59,7 +59,7 @@ pub(super) fn script(text: &str) -> Value {
     v
 }
 
-/// The bundled script's output job templates, added once the project is saved.
+/// The bundled script's export set templates, added once the project is saved.
 fn templates_after_save(text: &str) -> Vec<Value> {
     let v: Value = serde_json::from_str(text).expect("bundled script");
     v.as_array().into_iter().flatten().filter(|s| s["command"] == "project.add_template" && writes_files(s)).cloned().collect()
@@ -169,7 +169,7 @@ impl Shell {
             DocKind::Pcb => self.engine("pcb.board.add", json!({"name": name})).and_then(|v| v["board"].as_u64()),
         };
         if let Some(i) = made
-            && let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.index == i as usize)
+            && let Some(at) = self.docs.iter().position(|d| d.kind == kind && d.page == Page::Design(i as usize))
         {
             self.active = at;
             self.home.active = false;
@@ -304,7 +304,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{*, super::panels::PART_DOC};
+    use super::*;
 
     #[test]
     fn creates_both_starts_on_disk() {
@@ -320,7 +320,7 @@ mod tests {
                 assert!(dir.join(&f).exists(), "{f} missing in {}", dir.display());
             }
             assert_eq!((s.project.sheets.len(), s.project.boards.len(), s.dirty), (1, 1, false));
-            assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's output job");
+            assert_eq!(dir.join("JLCPCB.ccoutjob").exists(), template, "the USB start brings its fab's export set");
             assert_eq!(s.project.boards[0].outline.is_empty(), !template, "an empty start has no board shape until one is drawn");
             assert!(create(name, &dir, template, &SheetStyle::default()).is_err(), "a second project of the same name is refused");
         }
@@ -347,11 +347,11 @@ mod tests {
         for e in &crate::shell::home::EXAMPLES {
             let mut shell = Shell::new(&ctx, None);
             shell.np_use(session_from(&script(e.source)).unwrap(), String::new());
-            assert!(shell.docs.iter().all(|d| d.index < PART_DOC), "{}: a library tab is open", e.name);
+            assert!(shell.docs.iter().all(|d| matches!(d.page, Page::Design(_))), "{}: a library tab is open", e.name);
             assert!(!shell.docs[shell.active].name.is_empty(), "{}: nothing is shown", e.name);
             if let Some(id) = shell.session.editing.first().map(|p| p.id.clone()) {
                 shell.pe_open(json!({"part": id}));
-                assert!(shell.docs[shell.active].index >= PART_DOC, "{}: {id} does not open", e.name);
+                assert!(matches!(shell.docs[shell.active].page, Page::Part(_)), "{}: {id} does not open", e.name);
             }
         }
     }

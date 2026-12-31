@@ -182,7 +182,7 @@ impl Shell {
         }
         if let Some(q) = raw {
             let c = xf.p(q);
-            let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+            let ink = self.canvas_ink(Color32::from_rgb(0xFF, 0xE0, 0x40));
             paint_icon(p, egui::Rect::from_min_size(c + vec2(4.0, -22.0), vec2(18.0, 18.0)), ink);
             let label = with(|s| s.hover.as_ref().map_or("No net".to_string(), |h| h.1.clone()));
             let font = egui::FontId::proportional(12.0);
@@ -203,7 +203,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DocKind, Shell};
+    use super::super::Shell;
     const NET_BOX: (&str, usize) = (crate::shell::props::NET_BOX, 0);
     use coppercraft_model::geom::pt;
     use coppercraft_model::pcb;
@@ -220,8 +220,8 @@ mod tests {
     fn picking_copper_sets_the_selected_vias_net_in_one_undo_step() {
         let mm = |m: i64| m * 1_000_000;
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board");
-        let board = s.docs[s.active].index;
+        s.active = s.docs.iter().position(|d| d.board().is_some()).expect("a board");
+        let board = s.board_index().expect("a board");
         // A track on GND, and a via on no net to give it.
         s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [[mm(10), mm(10)], [mm(30), mm(10)]], "width": "0.5mm", "net": "GND"})).unwrap();
         s.session.run("pcb.place.via", json!({"board": board, "at": [mm(20), mm(30)], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();

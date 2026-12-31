@@ -1,7 +1,7 @@
 //! The Navigator panel's data: the document hierarchy, every component with its pins and nets, and the
 //! nets with their pins.
 
-use coppercraft_engine_core::{Command, Error};
+use coppercraft_engine_core::{Command, Error, params};
 use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,7 +60,7 @@ cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator pa
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct A { view: String, sheet: Option<usize> }
-        let a: A = serde_json::from_value(v).map_err(|e| Error::Refused(format!("project.navigator: {e}")))?;
+        let a: A = params("project.navigator", v)?;
         let p = &s.project;
         if let Some(i) = a.sheet.filter(|&i| i >= p.sheets.len()) {
             return Err(Error::Refused(format!("no sheet {i} (the project has {} sheets)", p.sheets.len())));
@@ -118,7 +118,7 @@ cmd!(SCH_NAVIGATOR_NET, "sch.navigator.net", "Interactive Navigation", "The net 
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, id: u64 }
-        let a: A = serde_json::from_value(v).map_err(|e| Error::Refused(format!("sch.navigator.net: {e}")))?;
+        let a: A = params("sch.navigator.net", v)?;
         let nl = coppercraft_connect::netlist(&s.project);
         let key = (a.sheet, coppercraft_model::Id(a.id));
         let Some(name) = nl.items.get(&key) else {

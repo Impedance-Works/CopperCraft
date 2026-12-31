@@ -81,7 +81,7 @@ fn face(b3: &Board3d, down: f64) -> f64 {
 
 /// Where a ray meets the board's face, or the place on it nearest to there that is still over
 /// what the scene shows: the board, and parts beside it.
-fn nearest(b3: &Board3d, (o, d): (Vec3, Vec3)) -> Vec3 {
+pub(super) fn nearest(b3: &Board3d, (o, d): (Vec3, Vec3)) -> Vec3 {
     let z = face(b3, d.z);
     let (lo, hi) = if b3.bounds.is_empty() { (Vec3::ZERO, Vec3::ZERO) } else { (b3.bounds.min, b3.bounds.max) };
     // Edge on, the ray never comes to the face: start from where it passes the board's middle.
@@ -323,6 +323,46 @@ mod tests {
         near(rig.middle(), place);
     }
 
+    /// #1351: the place a drag turns or zooms about is on the face that is seen, and near.
+    #[test]
+    fn a_pivot_is_on_the_face_seen_and_over_the_board() {
+        let mut rig = Rig::board();
+        rig.look(CLOSE, 1.0);
+        rig.enter();
+        let b3 = rig.scene();
+        let (b, mut cam) = (b3.bounds, rig.cam(|c| *c));
+        for (pitch, z) in [(0.0, None), (1e-4, Some(b3.thickness)), (-1e-4, Some(0.0)), (-1.2, Some(0.0))] {
+            cam.pitch = pitch;
+            for at in [pos2(0.0, 0.0), rig.window.center(), pos2(640.0, 480.0)] {
+                let p = super::nearest(&b3, super::ray(&cam, rig.window, at));
+                assert!(p.x >= b.min.x && p.x <= b.max.x && p.y >= b.min.y && p.y <= b.max.y, "{pitch} {at:?}: {p:?}");
+                assert!(z.is_none_or(|z| p.z == z), "{pitch}: {p:?}");
+            }
+        }
+    }
+
+    /// #1351: from below, any point of the board can be brought to the middle; 0 then fits, and
+    /// so does View > Fit.
+    #[test]
+    fn a_board_seen_from_below_can_be_panned_anywhere_and_fitted_again() {
+        let mut rig = Rig::board();
+        rig.look(CLOSE, 1.0);
+        rig.enter();
+        rig.cam(|c| super::super::picture::turn(c, 0.0, -400.0, Vec3::ZERO));
+        rig.frame();
+        assert!(rig.cam(|c| c.pitch) < 0.0);
+        let corner = rig.scene().bounds.min;
+        let corner = pos2(corner.x as f32 * MM, corner.y as f32 * MM);
+        let off = rig.free.center() - rig.drawn(corner);
+        rig.cam(|c| c.pan(f64::from(off.x), f64::from(off.y), 480.0));
+        assert!(rig.drawn(corner).distance(rig.free.center()) < 0.5);
+        rig.cam(|c| c.pan(1e5, 0.0, 480.0));
+        rig.shell.dispatch("view.fit_document");
+        rig.frame();
+        assert!(rig.cam(|c| c.pitch) < 0.0);
+        assert!(rig.drawn(rig.whole()).distance(rig.free.center()) < 40.0);
+    }
+
     #[test]
     fn a_view_past_the_board_goes_back_to_its_edge() {
         let mut rig = Rig::board();
@@ -460,7 +500,7 @@ mod tests {
         assert!(rig.window.contains(rig.shell.docs[board].to_screen(rig.window, place)));
     }
 
-    /// 3D Bodies in View Configuration, on a board and on a footprint.
+    /// 3D Bodies in Layers and Display, on a board and on a footprint.
     #[test]
     fn three_d_bodies_off_shows_the_bare_board_at_once() {
         let _held = view::BODIES_OFF.lock();

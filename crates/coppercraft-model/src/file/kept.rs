@@ -115,19 +115,29 @@ fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut o
     now.is_empty() || ours.any(|o| now.contains(&o))
 }
 
+/// Whether the file of `e` has the name that [`super::doc_paths`] gives a document called `name`
+/// with its id.
+fn named_after(e: &Entry, name: &str, fallback: &str) -> bool {
+    let stem = Path::new(&e.rel).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(rest) = stem.strip_prefix(&super::sanitise(name, fallback).to_lowercase()) else { return false };
+    let again = |n: &str| n.is_empty() || n.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok());
+    rest.is_empty() || rest.strip_prefix(&format!("-{}", e.id.0)).is_some_and(again)
+}
+
 /// The documents of the `.ccprj` at `header` that `project`, autosaved at `at`, had too, for an
 /// autosave that does not say: those with an id it has, unless they were saved since and hold
 /// something else. A wrong no makes a copy, and a wrong yes would lose somebody's work.
 /// Known gap: what somebody else saved before `at` cannot be told from what `project` was made
 /// from. But one with an id it has not is not its own, nor is one of another name that shares
 /// nothing with the one here, which else is that one before it was renamed. One that is as new
-/// has nothing to lose; one with only an outline, a sheet size or the like set has.
+/// has nothing to lose; one with only an outline, a sheet size or the like set has. Of one whose
+/// file is missing only the file's name can tell.
 fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
     let dir = dir_of(header);
     let had = |e: &Entry| {
         let file = dir.join(super::relative(&e.rel).ok()?);
         if !file.exists() {
-            return Some(if e.sheet { project.sheets.iter().any(|s| s.id == e.id) } else { project.boards.iter().any(|b| b.id == e.id) });
+            return Some(if e.sheet { project.sheets.iter().any(|s| s.id == e.id && named_after(e, &s.name, "Sheet")) } else { project.boards.iter().any(|b| b.id == e.id && named_after(e, &b.name, "Board")) });
         }
         let text = std::fs::read_to_string(&file).ok()?;
         let (same, ours) = if e.sheet {
@@ -151,6 +161,27 @@ pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeS
     let theirs: Vec<PathBuf> = super::read_previous(header).order.iter().filter(|e| !docs.contains(e)).filter_map(|e| Some(dir.join(super::relative(&e.rel).ok()?))).filter(|f| f.exists()).collect();
     let seen = Seen::since(header, at, !theirs.is_empty(), autosave).without(&theirs);
     (docs, seen)
+}
+
+/// The name a listed sheet or board is shown by: its file's name, without its folder.
+pub fn listed_name(rel: &str) -> String {
+    Path::new(rel).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| rel.to_string())
+}
+
+/// The sheets and boards that the `.ccprj` at `path` lists whose files were not there when `project` was opened.
+pub fn missing_documents(project: &Project, path: &Path) -> Vec<Entry> {
+    let Ok(header) = locate(path) else { return vec![] };
+    let dir = dir_of(&header);
+    super::read_previous(&header).order.into_iter().filter(|e| !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists())).filter(|e| project.left.path(&dir, e.id) == Some(e.rel.as_str())).collect()
+}
+
+/// The names of the sheets that the `.ccprj` at `path` lists and `project` does not hold because
+/// their files were not there: also those put back since, until the project is opened again.
+pub fn sheets_not_opened(project: &Project, path: &Path) -> Vec<String> {
+    let Ok(header) = locate(path) else { return vec![] };
+    let dir = dir_of(&header);
+    let absent = |e: &Entry| project.left.was_gone(e) || !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
+    listed_in(project, &header).kept.iter().filter(|e| e.sheet && absent(e)).map(|e| listed_name(&e.rel)).collect()
 }
 
 /// What a save of `project` to `path`, its own file, keeps of others' work.

@@ -76,8 +76,8 @@ fn usb_hub_pairs_route_in_any_given_order() {
     for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
         c["params"]["path"] = json!(root.join("usb-hub.ccprj"));
     }
-    let first = steps.iter().position(|c| c["command"] == "pcb.route.diff_pair").unwrap();
-    let last = steps.iter().rposition(|c| c["command"] == "pcb.route.diff_pair").unwrap();
+    let first = steps.iter().position(|c| c["command"] == "pcb.route.auto_route.pair").unwrap();
+    let last = steps.iter().rposition(|c| c["command"] == "pcb.route.auto_route.pair").unwrap();
     let end = steps.iter().rposition(|c| c["command"] == "project.save").unwrap();
     let mut legs: Vec<Value> = steps[first..=last].chunks(2).map(|c| json!([c[0]["params"], c[1]["params"]])).collect();
     legs.sort_by_key(|l| l[0]["from"].as_str().unwrap_or("").to_string());

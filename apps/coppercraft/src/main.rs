@@ -1,10 +1,10 @@
 //! Coppercraft: the desktop editor. Day 1 shell: menu bar, document tabs, Projects /
-//! Properties / Messages panels, the Active Bar over the canvas, PCB layer tabs and a status bar.
+//! Properties / Messages panels, the Tool Bar over the canvas, PCB layer tabs and a status bar.
 //! Every menu item and shortcut dispatches a command id; the engine arrives on day 8.
 
 mod shell;
 mod splash;
-mod view;
+use coppercraft_view as view;
 
 /// A build date, followed by the run number when packaged by CI.
 pub fn version() -> &'static str {
@@ -37,6 +37,7 @@ fn main() -> std::process::ExitCode {
     if coppercraft_cli::called() {
         return coppercraft_cli::main();
     }
+    shell::prefs::install_user_colors();
     match window() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -48,7 +49,8 @@ fn main() -> std::process::ExitCode {
 
 fn window() -> eframe::Result {
     let splash = splash::enabled();
-    let open = std::env::args_os().nth(1).map(Into::into);
+    // A full path, so folders beside the project are found wherever the app was started.
+    let open = std::env::args_os().nth(1).map(|p| std::path::absolute(&p).unwrap_or_else(|_| p.into()));
     // Files from Finder arrive as Apple events, not arguments; the guard lives until the app quits.
     #[cfg(target_os = "macos")]
     let (_events, inbox) = fmv_macos_events::Registration::install();

@@ -1,4 +1,4 @@
-# Board Planning Mode Active Bar: the board shape and its regions, no copper tools.
+# Board Planning Mode Tool Bar: the board shape and its regions, no copper tools.
 Board Shape
   Redefine Board Shape                          pcb.design.board_shape.redefine_board_shape icon=board-redefine
   Define from Rectangle                         pcb.design.board_shape.define_from_rectangle icon=board-rectangle
@@ -9,6 +9,7 @@ Edit Board Shape
 Split Lines
   Define Split Line                             pcb.design.board_shape.define_split_line icon=split-line
   Remove Split Line                             pcb.board.split_line.remove icon=split-line-remove
+---
 Layer Stack
   Layer Stack Manager                           pcb.layer_stack icon=layer-stack
   New Sub-Stack (Rigid-Flex)                    pcb.board.region.new_sub_stack icon=sub-stack

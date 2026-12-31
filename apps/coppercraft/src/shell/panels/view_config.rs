@@ -1,4 +1,4 @@
-//! View Configuration as in Altium: a Layers & Colors tab (layer sets, layers by group with an eye
+//! Layers and Display as in Altium: a Layers & Colors tab (layer sets, layers by group with an eye
 //! and a colour each, system colours) and a View Options tab (single layer mode, object visibility
 //! and transparency, net names). On a schematic, what the sheet shows.
 
@@ -10,18 +10,18 @@ use crate::shell::panel_parts::{CONTROL, empty, field, fold, section};
 use crate::shell::panel_rows::{NOTE, ROW, TEXT, line_text};
 use crate::shell::prop_rows::{dropdown_in, segmented_in, toggle_in};
 use crate::shell::soon::field_row;
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Shell, prefs};
 use crate::view;
 use coppercraft_model::pcb;
 use egui::{Align, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use solidcraft_theme::Tokens;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-/// The layer groups, in View Configuration's order.
+/// The layer groups, in Layers and Display's order.
 pub(super) const LAYER_GROUPS: [&str; 4] = ["Both Sides", "Inner Layers", "Mechanical Layers", "Other Layers"];
 
 /// The Both Sides rows: each kind's name.
-const PAIR_NAMES: [&str; 4] = ["Copper", "Overlay", "Solder Mask", "Paste"];
+const PAIR_NAMES: [&str; 4] = ["Copper", "Silkscreen", "Solder Mask", "Paste"];
 
 /// What part of a Both Sides row its kind name takes; the two cells share the rest.
 const PAIR_NAME: f32 = 0.4;
@@ -77,7 +77,7 @@ struct PairRow {
     bottom: Option<usize>,
 }
 
-/// What View Configuration lists, as indices into its layer list.
+/// What Layers and Display lists, as indices into its layer list.
 #[derive(Default)]
 struct Grouping {
     pairs: Vec<PairRow>,
@@ -86,7 +86,7 @@ struct Grouping {
     other: Vec<usize>,
 }
 
-/// The layers View Configuration lists, keeping only those `listed` allows.
+/// The layers Layers and Display lists, keeping only those `listed` allows.
 fn group_layers(ids: &[pcb::Layer], listed: impl Fn(usize, pcb::Layer) -> bool) -> Grouping {
     let bottom = bottom_copper(ids);
     let mut pairs: [[Option<usize>; 2]; PAIR_NAMES.len()] = [[None; 2]; PAIR_NAMES.len()];
@@ -139,10 +139,10 @@ fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// A layer's colour, small as in the layer tabs; a click opens the picker.
 fn colour(ui: &mut Ui, now: &mut Color32) {
     let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Layer colour"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Layer color"));
     let t = Tokens::get();
     ui.painter().rect(r.shrink(1.0), 2.0, *now, Stroke::new(1.0, if resp.hovered() || resp.has_focus() { t.accent } else { t.control_border }), StrokeKind::Outside);
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change the colour");
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change the color");
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         egui::color_picker::color_picker_color32(ui, now, egui::color_picker::Alpha::Opaque);
     });
@@ -179,7 +179,7 @@ impl Shell {
         if self.kind() != DocKind::Pcb {
             return empty(ui, "", "Open a schematic or PCB document", |_| {});
         }
-        let tabs = [(0, "Layers & Colors", "Which layers show, and in what colour"), (1, "View Options", "Single layer mode, objects and net names")];
+        let tabs = [(0, "Layers & Colors", "Which layers show, and in what color"), (1, "View Options", "Single layer mode, objects and net names")];
         if let Some(tab) = segmented_in(ui, vec2(ui.available_width(), CONTROL), self.pn.show.tab, &tabs) {
             self.pn.show.tab = tab;
         }
@@ -190,8 +190,8 @@ impl Shell {
     /// On a schematic: show or hide what is on the sheet.
     fn vc_sheet(&mut self, ui: &mut Ui) {
         section(ui, "View Options", None, None);
-        if let Some(grid) = toggle_in(ui, ROW, "Visible Grid", "The sheet's grid", crate::shell::prefs::sheet_grid_visible())
-            && let Err(e) = crate::shell::prefs::set_sheet_grid_visible(grid)
+        if let Some(grid) = toggle_in(ui, ROW, "Visible Grid", "The sheet's grid", prefs::sheet_grid_visible())
+            && let Err(e) = prefs::set_sheet_grid_visible(grid)
         {
             self.messages.push(e);
         }
@@ -205,12 +205,19 @@ impl Shell {
             (&view::SHOW_DIRECTIVES, "Directives", "Parameter sets, blankets and compile masks"),
             (&view::SHOW_COMPILE_MASKS, "Compile Masks", "The boxes that keep part of a sheet out of the netlist, with Directives on"),
             (&view::SHOW_DIFF_PAIRS, "Differential Pairs", "The marks that make two nets a differential pair, with Directives on"),
-            (&view::SHOW_NET_COLORS, "Net Colors", "Colour each net's wires"),
+            (&view::SHOW_NET_COLORS, "Net Colors", "Color each net's wires"),
         ]);
         ui.weak("This changes the screen only, not exports or checks.");
     }
 
     fn vc_layers(&mut self, ui: &mut Ui) {
+        let sets = view::ColorSet::ALL;
+        let now = sets.iter().position(|s| *s == prefs::board_colors());
+        if let Some(i) = field(ui, "Board Colors", "The colors boards are drawn in, on this computer only", |ui, width| choice(ui, width, now, &sets.map(view::ColorSet::title)))
+            && let Err(e) = prefs::set_board_colors(sets[i])
+        {
+            self.messages.push(e);
+        }
         let current = (0..LAYER_SETS.len()).find(|&i| self.layers.iter().all(|l| l.visible == in_set(i, l.id)));
         if let Some(i) = field(ui, "Layer Sets", "Show the layers of one kind", |ui, width| choice(ui, width, current, &LAYER_SETS)) {
             self.layers.iter_mut().for_each(|l| l.visible = in_set(i, l.id));
@@ -269,6 +276,15 @@ impl Shell {
             });
             if turn {
                 rows.iter().for_each(|&i| self.layers[i].visible = !all_on);
+            }
+        }
+        // A colour picked here is kept, in the colour set in use.
+        for l in &self.layers {
+            if l.color != view::layer_color(l.id, copper)
+                && let Err(e) = prefs::set_layer_color(l.id, copper, l.color)
+            {
+                self.messages.push(e);
+                break;
             }
         }
         if let Some(i) = make_current {
@@ -410,7 +426,7 @@ mod tests {
     use super::{LAYER_GROUPS, PAIR_NAMES, bottom_copper, group_layers, in_set, layer_group, outer};
     use coppercraft_model::pcb::Layer::*;
 
-    /// Every layer sits in one of View Configuration's groups, and the layer sets pick the
+    /// Every layer sits in one of Layers and Display's groups, and the layer sets pick the
     /// layers Altium's do.
     #[test]
     fn layers_group_and_sets_choose_like_altium() {
@@ -437,8 +453,8 @@ mod tests {
             let paired = [
                 (Copper(0), "Copper", false),
                 (bottom, "Copper", true),
-                (TopOverlay, "Overlay", false),
-                (BottomOverlay, "Overlay", true),
+                (TopOverlay, "Silkscreen", false),
+                (BottomOverlay, "Silkscreen", true),
                 (TopSolder, "Solder Mask", false),
                 (BottomSolder, "Solder Mask", true),
                 (TopPaste, "Paste", false),
@@ -471,7 +487,7 @@ mod tests {
     fn every_default_layer_is_grouped_once() {
         let ids: Vec<_> = crate::shell::default_layers().iter().map(|l| l.id).collect();
         let g = group_layers(&ids, |_, _| true);
-        assert_eq!(g.pairs.iter().map(|p| PAIR_NAMES[p.kind]).collect::<Vec<_>>(), ["Copper", "Overlay", "Solder Mask", "Paste"]);
+        assert_eq!(g.pairs.iter().map(|p| PAIR_NAMES[p.kind]).collect::<Vec<_>>(), ["Copper", "Silkscreen", "Solder Mask", "Paste"]);
         let mut seen: Vec<usize> = g.pairs.iter().flat_map(|p| [p.top, p.bottom]).flatten().collect();
         seen.extend_from_slice(&g.inner);
         seen.extend_from_slice(&g.mechanical);

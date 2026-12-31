@@ -32,7 +32,7 @@ pub(super) fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPla
     let (d, val) = labels;
     // The designator, value and parameters are set in the sheet's system font, as Altium prints them.
     // A font chosen for one text wins over the sheet's.
-    let face = |name| Some(coppercraft_model::part_text::get(c, name).font).filter(|f| !f.is_default()).unwrap_or_else(|| pins.face.clone());
+    let face = |name| coppercraft_model::part_text::drawn_font(c, name, &pins.face);
     label(v, &face(coppercraft_model::part_text::DESIGNATOR_TEXT), &d, thin, DESIGNATOR);
     if let Some(val) = val {
         label(v, &face(coppercraft_model::part_text::COMMENT_TEXT), &val, thin, PARAMETER);

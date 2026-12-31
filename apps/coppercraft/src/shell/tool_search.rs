@@ -178,7 +178,7 @@ impl Shell {
     fn search_entries(&self) -> Vec<Entry> {
         let set = self.menu_set();
         let context: Context = set.context();
-        // Icons are mostly on the Active Bar's rows.
+        // Icons are mostly on the Tool Bar's rows.
         fn icons<'a>(n: &'a Node, out: &mut std::collections::HashMap<&'a str, &'a str>) {
             if let (Some(c), Some(i)) = (&n.command, n.attr("icon")) {
                 out.entry(c).or_insert(i);

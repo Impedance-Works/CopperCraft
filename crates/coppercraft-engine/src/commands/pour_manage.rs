@@ -64,7 +64,6 @@ cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order
     example: json!({"board": 0, "ids": [51, 50]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, ids: Vec<u64> }
         let a: A = params("pcb.pour.reorder", v)?;
         let b = board_mut(s, a.board)?;
@@ -115,7 +114,6 @@ cmd!(PCB_POUR_SMALLEST_FIRST, "pcb.pour.smallest_first", "Smallest First", "Set 
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.pour.smallest_first", v)?;
         let b = board_mut(s, a.board)?;
@@ -130,7 +128,6 @@ cmd!(PCB_POUR_UNBLOCK, "pcb.pour.unblock", "Fix Pour Order", "Make pour `id`, wh
     example: json!({"board": 0, "id": 50}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64 }
         let a: A = params("pcb.pour.unblock", v)?;
         let b = board_mut(s, a.board)?;

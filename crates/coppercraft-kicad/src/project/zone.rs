@@ -8,7 +8,7 @@ use crate::import::{child_text, pin_hidden};
 use crate::sexpr::Node;
 use crate::slit::bridged;
 use coppercraft_model::geom::{Arc, Point, Polygon, distance_to_segment, mm, pt, ring_area};
-use coppercraft_model::pcb::{Item, KeepOutKinds, KeptOut, Kind, Layer, Pour, PourConnect, PourSettings, RegionKind};
+use coppercraft_model::pcb::{Item, KeepOutKinds, KeptOut, Kind, Layer, NetId, Pour, PourConnect, PourSettings, RegionKind};
 
 /// A pour with what of its KiCad zone waits for the others.
 struct Zone {
@@ -211,7 +211,19 @@ impl Cx<'_> {
             return vec![];
         }
         if let Some(k) = zone.find("keepout") {
-            let Some((kind, kinds)) = self.kept_out(zone, k, &who) else { return vec![] };
+            let named = child_text(zone, "name").unwrap_or("");
+            let exported = if frame.is_none() { self.exported_keepout(zone, k, named, &copper) } else { None };
+            let (kind, kinds, net) = match exported {
+                Some((net, kinds)) => (RegionKind::KeepOut, kinds, net),
+                None => match self.kept_out(zone, k, &who) {
+                    Some((kind, kinds)) => (kind, kinds, None),
+                    None if frame.is_none() && named.starts_with(crate::pcb::KEEPOUT_AREA_PREFIX) => {
+                        self.notes.note("a named keepout area has no matching CopperCraft keepout rule, so it is kept as a keepout for all copper", &who);
+                        (RegionKind::KeepOut, vec![], None)
+                    }
+                    None => return vec![],
+                },
+            };
             let every = if kind == RegionKind::KeepOut { Layer::KeepOut } else { Layer::MultiLayer };
             let layers = if copper.len() == self.copper.len() { vec![every] } else { copper.iter().filter_map(|c| self.layer(c)).collect() };
             let mut out = vec![];
@@ -220,7 +232,7 @@ impl Cx<'_> {
                 if let Some(f) = frame {
                     polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f.place.unapply(*p));
                 }
-                let it = self.item(&uuid, Kind::Region { layer: frame.map_or(layer, |f| f.layer(layer)), polygon, kind }, None);
+                let it = self.item(&uuid, Kind::Region { layer: frame.map_or(layer, |f| f.layer(layer)), polygon, kind }, net);
                 if !kinds.is_empty() {
                     self.keepouts.push(KeepOutKinds { id: it.id, kinds: kinds.clone() });
                 }
@@ -285,6 +297,38 @@ impl Cx<'_> {
         }
     }
 
+    /// A net-specific keepout CopperCraft wrote as a named rule area and a custom rule: the net it
+    /// lets in and the kinds it keeps out. Only the exact exporter shape is matched; anything else
+    /// falls back to the ordinary KiCad rule area flags.
+    fn exported_keepout(&mut self, zone: &Node, k: &Node, name: &str, copper: &[String]) -> Option<(Option<NetId>, Vec<KeptOut>)> {
+        let rule = self.keepout_rules.rules.get(name)?.clone();
+        let allowed = |what: &str| child_text(k, what) != Some("not_allowed");
+        if !["tracks", "vias", "pads", "copperpour"].iter().all(|w| allowed(w)) {
+            return None;
+        }
+        if child_text(zone, "net_name").is_some_and(|n| !n.is_empty()) {
+            return None;
+        }
+        if let Some(n) = zone.find("net").and_then(|x| x.arg(0))
+            && n != "0"
+            && !n.is_empty()
+        {
+            return None;
+        }
+        match &rule.layer {
+            Some(l) if !(copper.len() == 1 && copper.first().is_some_and(|c| c == l)) => return None,
+            None if copper.len() != self.copper.len() => return None,
+            _ => {}
+        }
+        self.keepout_rules.used.insert(rule.index);
+        // KiCad 10 names a net only on its copper, so one with none is known by this rule alone.
+        let net = self.nets.named(&rule.net);
+        if net.is_none() {
+            self.notes.note("a keepout rule names a net that is not on the board, so its keepout covers every net", name);
+        }
+        Some((net, rule.kinds))
+    }
+
     /// What the rule area `k` of `zone` keeps out: the kind of region, and the kinds of copper
     /// when it is not all of them. None when it keeps out nothing that is checked here.
     fn kept_out(&mut self, zone: &Node, k: &Node, who: &str) -> Option<(RegionKind, Vec<KeptOut>)> {
@@ -297,7 +341,8 @@ impl Cx<'_> {
             }
         }
         if no("footprints") {
-            self.notes.note("a rule area that keeps out footprints does not keep them out here", who);
+            let what = if kinds.is_empty() { "a rule area that keeps out only footprints is not in this design: it stays where it is in the KiCad files, and a new export leaves it out" } else { "a rule area that keeps out footprints does not keep them out here" };
+            self.notes.note(what, who);
         }
         if zone.find("placement").is_some_and(|p| child_text(p, "enabled") == Some("yes")) {
             self.notes.note("a rule area that places a sheet's parts together does not here", who);

@@ -161,6 +161,15 @@ fn interactive_partial_keeps_what_fits() {
 }
 
 #[test]
+fn a_line_on_the_keepout_layer_is_named_a_keepout() {
+    let mut s = session();
+    let id = s.project.new_id();
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::KeepOut, a: p(15.0, 5.0), b: p(15.0, 15.0), width: mm(0.1) } }.into());
+    let r: Value = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "stop", "partial": true})).unwrap();
+    assert_eq!(r["blocked"], json!([format!("keepout {}", id.0)]), "{r}");
+}
+
+#[test]
 fn pads_on_other_nets_are_refused() {
     let mut s = session();
     part(&mut s, "U1", p(15.0, 10.0), 1, 1.0, false);
@@ -257,6 +266,42 @@ fn b_line(s: &mut Session) -> Vec<u64> {
 fn only_unfinished(s: &Session) {
     let v = coppercraft_drc::check(&s.project.boards[0]);
     assert!(v.iter().all(|v| matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna)), "DRC: {:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+/// On the same B line in the way of a straight A route, Push Obstacles shoves it aside and reaches
+/// R2.1 with clean copper, while Stop refuses naming the B track and changes nothing. The steered
+/// pair uses these same single-track modes.
+#[test]
+fn interactive_shove_and_stop_on_the_same_obstacle() {
+    let build = || {
+        let mut s = session();
+        let line = b_line(&mut s);
+        (s, line)
+    };
+    let b_geometry = |s: &Session| -> Vec<(Point, Point)> {
+        s.project.boards[0].items.iter().filter(|i| i.net == Some(NetId(1))).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect()
+    };
+
+    let (mut s, line) = build();
+    let was = b_geometry(&s);
+    let r = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "shove"})).unwrap();
+    assert_eq!(r["reached"], json!(true), "{r}");
+    assert_eq!(r["tracks"], json!(1), "{r}");
+    let moved: Vec<u64> = r["moved"].as_array().unwrap().iter().flat_map(|m| m["ids"].as_array().unwrap()).map(|v| v.as_u64().unwrap()).collect();
+    assert!(line.iter().all(|id| moved.contains(id)), "the B line was not pushed: {r}");
+    assert_ne!(b_geometry(&s), was, "the obstacle's geometry did not change");
+    let a_tracks: Vec<(Point, Point)> = s.project.boards[0].items.iter().filter(|i| i.net == Some(NetId(0))).filter_map(|i| if let Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+    assert_eq!(a_tracks.len(), 1, "{a_tracks:?}");
+    let (a, b) = a_tracks[0];
+    assert!((a == p(5.0, 10.0) && b == p(25.0, 10.0)) || (a == p(25.0, 10.0) && b == p(5.0, 10.0)), "the route is not straight between its pads: {a:?} -> {b:?}");
+    assert_clean(&s);
+
+    let (mut s, line) = build();
+    let before = s.project.clone();
+    let err = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": ["R2.1"], "mode": "stop"})).unwrap_err().to_string();
+    assert!(err.contains("blocked by") && err.contains("(B)") && err.contains("shove"), "{err}");
+    assert!(line.iter().any(|id| err.contains(&format!("track {id}"))), "the stopping track is not named: {err}");
+    assert_eq!(s.project, before, "a refused stop route changed the board");
 }
 
 #[test]

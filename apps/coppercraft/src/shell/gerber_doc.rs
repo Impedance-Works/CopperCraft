@@ -1,18 +1,13 @@
 //! The Gerber preview, as Altium's CAMtastic view: File > Open of a fab zip, a folder or a single
-//! Gerber or drill file, or Preview beside an Output Job's results, opens a read-only document that
+//! Gerber or drill file, or Preview beside an Export Set's results, opens a read-only document that
 //! draws the files themselves (read back by `coppercraft_gerber::read`, not the board they came from), with
 //! a switch for each layer and a top and a bottom view. Nothing here changes the design.
 
-use super::{DocKind, Shell, panels::PART_DOC};
+use super::{DocKind, Page, Shell};
 use coppercraft_gerber::read::{self, Kind, Layer};
 use coppercraft_render::gerber::{self as gr, Px};
 use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-/// Gerber preview tabs use indices from here up: above the part editor's, below the Output Job's.
-pub(super) const GERBER_DOC: usize = PART_DOC + PART_DOC / 4;
-const _: () = assert!(GERBER_DOC > PART_DOC && GERBER_DOC + 1_000_000 < super::outjob_doc::OUTJOB_DOC);
 
 /// The picture last drawn: the view it was drawn for and the area of the files it covers.
 struct Shot {
@@ -30,14 +25,9 @@ struct Preview {
     shot: Option<Shot>,
 }
 
-struct State {
+#[derive(Default)]
+pub(super) struct State {
     open: Vec<Preview>,
-}
-
-static STATE: Mutex<State> = Mutex::new(State { open: vec![] });
-
-fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Does File > Open hand this to the preview rather than open it as a project?
@@ -49,13 +39,15 @@ pub(super) fn is_fab(path: &Path) -> bool {
 /// The file name extensions File > Open offers for the preview.
 pub(super) const EXTENSIONS: [&str; 13] = ["zip", "gbr", "drl", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gtp", "gbp", "gko", "gm1"];
 
-pub(super) fn gv_path(index: usize) -> Option<PathBuf> {
-    state(|s| s.open.get(index.checked_sub(GERBER_DOC)?).map(|p| p.path.clone()))
-}
+impl State {
+    pub(super) fn gv_path(&self, page: Page) -> Option<PathBuf> {
+        self.open.get(page.gerber()?).map(|p| p.path.clone())
+    }
 
-/// The tabs of the open previews.
-pub(super) fn docs() -> Vec<(String, DocKind, usize)> {
-    state(|s| s.open.iter().enumerate().map(|(i, p)| (format!("{} (Gerber)", p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), DocKind::Pcb, GERBER_DOC + i)).collect())
+    /// The tabs of the open previews.
+    pub(super) fn docs(&self) -> Vec<(String, DocKind, Page)> {
+        self.open.iter().enumerate().map(|(i, p)| (format!("{} (Gerber)", p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()), DocKind::Pcb, Page::Gerber(i))).collect()
+    }
 }
 
 impl Shell {
@@ -71,14 +63,12 @@ impl Shell {
         };
         let skipped: usize = layers.iter().map(|l| l.skipped).sum();
         self.messages.push(format!("Gerber preview of {}: {} files{}", path.display(), layers.len(), if skipped > 0 { format!(", {skipped} commands not drawn (step and repeat or unknown)") } else { String::new() }));
-        let i = state(|s| {
-            s.open.retain(|p| p.path != path);
-            let shown = layers.iter().map(|l| !matches!(l.kind, Kind::Paste | Kind::Other)).collect();
-            s.open.push(Preview { path, layers, shown, bottom: false, shot: None });
-            s.open.len() - 1
-        });
+        self.gv.open.retain(|p| p.path != path);
+        let shown = layers.iter().map(|l| !matches!(l.kind, Kind::Paste | Kind::Other)).collect();
+        self.gv.open.push(Preview { path, layers, shown, bottom: false, shot: None });
+        let i = self.gv.open.len() - 1;
         self.rebuild_docs();
-        if let Some(d) = self.docs.iter().position(|d| d.index == GERBER_DOC + i) {
+        if let Some(d) = self.docs.iter().position(|d| d.page == Page::Gerber(i)) {
             self.active = d;
             self.home.active = false;
             self.tool = super::tools::Tool::Select;
@@ -87,13 +77,15 @@ impl Shell {
 
     /// Whether the tab at `i` is a Gerber preview.
     pub(super) fn gv_is(&self, i: usize) -> bool {
-        self.docs.get(i).is_some_and(|d| d.index >= GERBER_DOC && d.index - GERBER_DOC < state(|s| s.open.len()))
+        self.docs.get(i).is_some_and(|d| d.page.gerber().is_some_and(|k| k < self.gv.open.len()))
     }
 
     /// Close the preview tab at `i`.
     pub(super) fn gv_close(&mut self, i: usize) {
-        if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(GERBER_DOC)) {
-            state(|s| (k < s.open.len()).then(|| s.open.remove(k)));
+        if let Some(k) = self.docs.get(i).and_then(|d| d.page.gerber()) {
+            if k < self.gv.open.len() {
+                self.gv.open.remove(k);
+            }
             self.rebuild_docs();
         }
     }
@@ -103,7 +95,7 @@ impl Shell {
         if !self.gv_is(self.active) {
             return false;
         }
-        let k = self.docs[self.active].index - GERBER_DOC;
+        let Some(k) = self.docs.get(self.active).and_then(|d| d.page.gerber()) else { return false };
         let full = ui.available_rect_before_wrap();
         // The layer list sits at the left of the area no panel covers, and Fit fills what is left of
         // it; before the panels are first laid out, wait a frame to fit.
@@ -115,9 +107,8 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         ui.painter().rect_filled(side, 0.0, t.file_background);
         let mut refit = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink(6.0)), |ui| {
-            state(|s| {
-                let Some(p) = s.open.get_mut(k) else { return };
+        if let Some(p) = self.gv.open.get_mut(k) {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink(6.0)), |ui| {
                 ui.strong(p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
                 ui.weak("Read back from the files: what the fab will see");
                 ui.horizontal(|ui| {
@@ -158,10 +149,10 @@ impl Shell {
                     }
                 });
             });
-        });
+        }
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
-        let Some((extent, bottom)) = state(|s| s.open.get(k).map(|p| (gr::extent(&p.layers), p.bottom))) else { return true };
+        let Some((extent, bottom)) = self.gv.open.get(k).map(|p| (gr::extent(&p.layers), p.bottom)) else { return true };
         let doc = &mut self.docs[self.active];
         if free.is_none() && doc.fit.is_some() {
             ui.ctx().request_repaint();
@@ -202,8 +193,7 @@ impl Shell {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, Color32::BLACK);
         let ctx = ui.ctx().clone();
-        state(|s| {
-            let Some(pv) = s.open.get_mut(k) else { return };
+        if let Some(pv) = self.gv.open.get_mut(k) {
             let mask = pv.shown.iter().enumerate().fold(0u64, |m, (i, v)| if *v { m | 1 << (i % 64) } else { m });
             let key = (w, h, (zoom * 1000.0) as i64, ((centre.x * 1000.0) as i64) << 1 ^ (centre.y * 1000.0) as i64, mask, bottom, pv.layers.len() as u64);
             let stale = pv.shot.as_ref().is_none_or(|s| s.key != key);
@@ -250,7 +240,7 @@ impl Shell {
                 // The picture was drawn through the same mirror, so it needs no flip of its own.
                 p.image(s.tex.id(), Rect::from_two_pos(a, b), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
-        });
+        }
         if let Some(hp) = resp.hover_pos() {
             let q = px.point((hp.x - rect.min.x) * ppp, (hp.y - rect.min.y) * ppp);
             let txt = format!("X {:.3} mm  Y {:.3} mm{}", q.x as f64 / 1e6, q.y as f64 / 1e6, if bottom { "  (from below)" } else { "" });

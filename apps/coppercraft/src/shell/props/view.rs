@@ -1,14 +1,14 @@
-//! The selection as Properties shows it: worked out once, kept until the selection, the design or
-//! the units change, and the commands its fields run.
+//! The selection as Properties shows it: worked out once, kept until the selection, the design,
+//! the units or the layer names change, and the commands its fields run.
 
 use super::super::panels::{arrays, dimprops, trust_badge};
 use super::super::blocked_pours::Warning;
 use super::super::prop_rows as rows;
 use super::super::{Shell, fp_choose};
-use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, kind_words, plural, table};
+use super::{Cells, Ed, Field, Lists, Look, MIXED, Set, board, coming_soon, dim, fold, kind_words, plural, spaced, table};
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::NetInfo;
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Shared, sch};
 use egui::{Ui, vec2};
 use serde_json::{Value, json};
@@ -50,7 +50,7 @@ pub enum Extra {
     #[default]
     None,
     /// The net of copper: its length and pads.
-    Net { board: usize, name: String, about: String },
+    Net { key: super::net_len::Key, name: String, pads: usize, length: Option<Coord> },
     /// A piece of a placed part.
     Owner { designator: String, part: Sel, text: bool },
     /// A part on a board: its pads with their nets, and its parameters.
@@ -70,6 +70,8 @@ pub(super) struct Key {
     mm: bool,
     active: usize,
     selection: Vec<Sel>,
+    /// The layer bar, whose names the rows use: a board still being opened has not filled it yet.
+    layers: Vec<(coppercraft_model::pcb::Layer, &'static str)>,
 }
 
 #[derive(Default)]
@@ -92,6 +94,8 @@ pub struct View {
     pub note: Option<(&'static str, String)>,
     /// A few words below everything.
     pub foot: String,
+    /// The help behind the closed Editing corners fold.
+    pub corner_help: String,
     pub extra: Extra,
     pub(super) soon: Option<&'static str>,
     /// The pour can never fill.
@@ -135,12 +139,13 @@ impl Shell {
     /// The view of the selection, worked out again only when it could have changed.
     fn view(&mut self) -> Option<Box<View>> {
         let (edits, project, mm, active) = (self.session.edits, self.session.project_replacement(), self.units_mm, self.active);
+        let layers: Vec<_> = self.layers.iter().map(|l| (l.id, l.name)).collect();
         let old = self.pn.props.take();
-        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection;
+        let same = |k: &Key| k.edits == edits && k.project == project && k.mm == mm && k.active == active && k.selection == self.session.selection && k.layers == layers;
         if old.as_ref().is_some_and(|v| v.key.as_ref().is_some_and(same)) {
             return old;
         }
-        let key = Key { edits, project, mm, active, selection: self.session.selection.clone() };
+        let key = Key { edits, project, mm, active, selection: self.session.selection.clone(), layers };
         let mut v = match *key.selection.first()? {
             Sel::Sheet { .. } => self.sheet_view(&key.selection)?,
             s => self.board_view(s.board()?, &key.selection)?,
@@ -169,12 +174,29 @@ impl Shell {
 
     pub(in crate::shell) fn view_props(&mut self, ui: &mut Ui) -> bool {
         if self.session.selection.is_empty() {
+            self.net_len.hide();
             return false;
         }
         let Some(mut v) = self.view() else {
+            self.net_len.hide();
             rows::header(ui, &format!("{} selected", self.session.selection.len()), "Nothing of it is in this document", None);
             return true;
         };
+        match &mut v.extra {
+            Extra::Net { key, length, .. } => {
+                *length = match self.session.project.boards.get(key.board) {
+                    Some(b) => self.net_len.get(ui.ctx(), *key, b),
+                    None => {
+                        self.net_len.hide();
+                        None
+                    }
+                };
+            }
+            _ => self.net_len.hide(),
+        }
+        if self.net_len.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
         // Known a moment after the edit that changed it.
         v.blocked = if let [Sel::Board { board, id }] = self.session.selection[..] { self.blocked_warning(board, id) } else { None };
         let sets = self.draw_view(ui, &mut v);
@@ -230,6 +252,11 @@ impl Shell {
             }
             if let Some(kind) = v.soon {
                 coming_soon(ui, kind);
+            }
+            if !v.corner_help.is_empty() {
+                fold(ui, ("corners", "Editing corners"), ("", dim()), false, None, |ui| {
+                    v.corner_help.lines().for_each(|l| rows::note(ui, l));
+                });
             }
         }
         out
@@ -289,11 +316,15 @@ impl Shell {
 
     fn view_extra(&mut self, ui: &mut Ui, v: &View) {
         match &v.extra {
-            Extra::Net { board, name, about } => rows::section(ui, |ui| {
-                rows::say(ui, "Whole net", "Its copper from end to end, and its pads", about, Tokens::get().text);
+            Extra::Net { key, name, pads, length } => rows::section(ui, |ui| {
+                let about = match length {
+                    Some(len) => format!("{}, {}", spaced(*len, self.units_mm), plural(*pads, "pad")),
+                    None => plural(*pads, "pad"),
+                };
+                rows::say(ui, "Whole net", "Its copper from end to end, and its pads", &about, Tokens::get().text);
                 ui.horizontal_wrapped(|ui| {
                     if rows::button(ui, "Select whole net", 14.0).on_hover_text("Select every track, via, pad and polygon on the net").clicked() {
-                        self.engine("pcb.select.net", json!({"board": board, "net": name}));
+                        self.engine("pcb.select.net", json!({"board": key.board, "net": name}));
                     }
                     self.similar_button(ui);
                 });
@@ -390,6 +421,17 @@ impl Shell {
         // Text of the sheet's own, such as "100mil", is read by its command.
         let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(set) };
         let Some(value) = value else { return };
+        if matches!(g.run, Run::Sheet)
+            && matches!(set.prop.as_str(), "width" | "height")
+            && let [Sel::Sheet { sheet, id }] = &g.items[..]
+            && let Some(item) = self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id))
+            && let sch::Kind::CompileMask { a, b } = &item.kind
+        {
+            let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+            let size = if set.prop == "width" { json!([&value, h]) } else { json!([w, &value]) };
+            self.engine("sch.resize", json!({"sheet": *sheet, "id": *id, "size": size}));
+            return;
+        }
         let items = v.items(group);
         let prop = set.prop.as_str();
         let mut p = match (set.ed, value) {

@@ -65,7 +65,7 @@ pub(crate) fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// The box a text's strokes (or TrueType outlines) fill, grown by half the stroke, in the world.
 /// Altium checks text by its rectangle too, and the box does not change when upside down text is
 /// turned to read.
-fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
+pub fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
     let t = &xf.words(t);
     let r: Rect = match &t.font {
         coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),

@@ -2,7 +2,7 @@
 //! came from and whether it still matches its library. Neither changes the design.
 
 use super::libsync::symbol_changes;
-use crate::{Command, Error, Session, params};
+use crate::{no_params, Command, Error, Session, params};
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -73,7 +73,8 @@ cmd!(MANAGEMENT, "sch.tools.component_management", "Component Management", "The 
 
 cmd!(FOOTPRINT_REPORT, "sch.tools.generate_footprint_report", "Generate Footprint Report", "Every footprint the schematic's components use, with how many parts have it, their designators, its pad count and whether a loaded library has it. `none` lists the components with no footprint, which cannot go on a board. Use it to see which footprints to check before a board is made; sch.tools.footprint_manager.set changes them.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
+    run: |s, v| {
+        no_params("sch.tools.generate_footprint_report", v)?;
         let mut by: BTreeMap<String, (String, BTreeSet<&str>)> = BTreeMap::new();
         let mut none: BTreeSet<&str> = BTreeSet::new();
         for (designator, units) in parts(s) {

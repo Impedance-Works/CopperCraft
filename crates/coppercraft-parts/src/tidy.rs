@@ -24,7 +24,7 @@ pub fn finish_footprint(fp: &mut Footprint) {
     }
 }
 
-fn push_courtyard(fp: &mut Footprint, r: Rect) {
+pub(crate) fn push_courtyard(fp: &mut Footprint, r: Rect) {
     let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
     let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
     for (k, next) in (first..first + 4).enumerate() {
@@ -212,8 +212,13 @@ mod tests {
             let pads: Vec<&Pad> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
             let silk: Vec<(Point, Point, Coord)> = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width } = i.kind { Some((a, b, width)) } else { None }).collect();
             let marks: Vec<Vec<Point>> = fp.items.iter().filter_map(|i| if let pcb::Kind::Region { layer: Layer::TopOverlay, polygon, .. } = &i.kind { Some(polygon.outline.clone()) } else { None }).collect();
+            // A part with no pads has no pin 1 to mark; its filled silk areas are the artwork.
+            if pads.is_empty() {
+                continue;
+            }
             let wants = MARKED.iter().any(|m| fp.name.contains(m)) && pads.len() > 1;
-            assert_eq!(marks.len(), usize::from(wants), "{} ({}) pin 1 marks", p.id, fp.name);
+            let expected_marks = if fp.name == "RaspberryPi_CM5" { 2 } else { usize::from(wants) };
+            assert_eq!(marks.len(), expected_marks, "{} ({}) pin 1 marks", p.id, fp.name);
             // Outline lines are long, come in mirrored pairs, join other lines or carry on one (where
             // a pad cut them); a lone one-sided dash does none of that.
             if pads.iter().map(|q| &q.name).collect::<std::collections::HashSet<_>>().len() > 2 {
@@ -254,9 +259,10 @@ mod tests {
                     let d = |v: Coord, lo: Coord, hi: Coord| (lo - v).max(v - hi).max(0) as f64;
                     d(centre.x, o.min.x, o.max.x).hypot(d(centre.y, o.min.y, o.max.y))
                 };
-                let one = pads.iter().filter(|q| q.name == "1" || q.name == "A1").map(|q| from(q)).fold(f64::MAX, f64::min);
-                let other = pads.iter().filter(|q| q.name != "1" && q.name != "A1").map(|q| from(q)).fold(f64::MAX, f64::min);
-                assert!(one < other && one < mm(1.5) as f64, "{} ({}): mark does not point at pin 1", p.id, fp.name);
+                let first = |name: &str| name == "1" || name == "A1" || fp.name == "RaspberryPi_CM5" && name == "101";
+                let one = pads.iter().filter(|q| first(&q.name)).map(|q| from(q)).fold(f64::MAX, f64::min);
+                let other = pads.iter().filter(|q| !first(&q.name)).map(|q| from(q)).fold(f64::MAX, f64::min);
+                assert!(one < other && one < mm(1.5) as f64, "{} ({}): mark does not point at pin 1 or the second connector's pin 101", p.id, fp.name);
             }
         }
         assert!(marked > 30, "only {marked} parts have a mark");
