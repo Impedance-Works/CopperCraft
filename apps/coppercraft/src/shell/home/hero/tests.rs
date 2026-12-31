@@ -1,7 +1,7 @@
 use super::*;
 use crate::shell::view3d::MOVES;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 1000.0));
 
@@ -94,11 +94,11 @@ fn a_big_picture_is_made_once_and_goes_with_the_project() {
     let data = dir.join("data");
     let files = |p: &Path| {
         let pictures = data.join("pictures");
-        [pictures::file(&pictures, p), pictures::stage_file(&pictures, p), pictures::lit_file(&pictures, p)]
+        [pictures::file(&pictures, p), pictures::stage_file(&pictures, p)]
     };
     shell.home.pictures.wide = Some((96, 96));
     settle(&ctx, &mut shell, 1.0);
-    let made = |files: &[PathBuf; 3]| files.each_ref().map(|f| f.metadata().and_then(|m| m.modified()).ok());
+    let made = |files: &[PathBuf; 2]| files.each_ref().map(|f| f.metadata().and_then(|m| m.modified()).ok());
     let first = made(&files(&paths[0]));
     assert!(first.iter().all(Option::is_some), "{first:?}");
     assert!(matches!(&shell.home.hero.scenes.last().unwrap().0, Scene::Big(Of::Project(p, _)) if *p == paths[0]));
@@ -132,22 +132,25 @@ fn a_big_picture_grows_with_the_window() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A project with a board gets a card, a `.jpg` of the asked width and its `-lit.png`.
+/// A project with a board gets a card, and a big picture of the asked width in place of the old ones.
 #[test]
-fn a_board_gets_a_card_and_both_pictures() {
+fn a_board_gets_a_card_and_a_big_picture() {
     let (dir, ctx, mut shell, paths) = home("board-card", &["One"]);
     let pictures = dir.join("data/pictures");
+    let old = pictures::OLD.map(|end| pictures::beside(&pictures, &paths[0], end));
+    std::fs::create_dir_all(&pictures).unwrap();
+    old.iter().for_each(|f| std::fs::write(f, "x").unwrap());
     shell.home.pictures.wide = Some((96, 96));
     settle(&ctx, &mut shell, 1.0);
     let card = shell.home.pictures.card(&paths[0]).unwrap();
     assert!(card.texture.is_some() && card.cutout && card.big.is_some());
     assert_eq!(image::image_dimensions(pictures::stage_file(&pictures, &paths[0])).unwrap(), (96, 60));
-    assert!(pictures::lit_file(&pictures, &paths[0]).is_file());
+    assert!(old.iter().all(|f| !f.exists()), "an old picture stayed");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The launch waits for a window over Home, ends at a click, and the light stops when nobody is
-/// there.
+/// The launch waits for a window over Home, and ends at a click. After it Home is
+/// still, wherever the pointer goes.
 #[test]
 fn the_launch_waits_and_can_be_skipped() {
     MOVES.set(true);
@@ -161,14 +164,15 @@ fn the_launch_waits_and_can_be_skipped() {
     assert!(matches!(shell.home.hero.launch, Launch::Since(t) if t == 5.0));
     click(&ctx, &mut shell, 5.5, pos2(900.0, 400.0));
     assert!(matches!(shell.home.hero.launch, Launch::Over) && shell.home.hero.launched(5.5).is_infinite());
-    let hero = &mut shell.home.hero;
-    (hero.pulse, hero.touched) = (10.0, 10.0);
-    ctx.run_ui(egui::RawInput { focused: true, ..Default::default() }, |ui| {
-        assert!(hero.pulse(ui.ctx(), 11.0).is_some(), "no light");
-        assert!(hero.pulse(ui.ctx(), 10.0 + IDLE + 30.0).is_none(), "light for nobody");
-    })
-    .textures_delta
-    .clear();
+    settle(&ctx, &mut shell, 20.0);
+    (0..10).for_each(|i| drop(frame(&ctx, &mut shell, 21.0 + f64::from(i), vec![])));
+    let place = |shell: &mut Shell, time, at| {
+        frame(&ctx, shell, time, vec![egui::Event::PointerMoved(at)]);
+        (0..5).map(|i| frame(&ctx, shell, time + 1.0 + f64::from(i), vec![]).1).last()
+    };
+    for at in [pos2(1500.0, 100.0), pos2(900.0, 600.0)] {
+        assert!(place(&mut shell, 40.0 + f64::from(at.y), at).is_some_and(|next| next > Duration::from_secs(60)), "Home keeps drawing");
+    }
     MOVES.set(false);
     std::fs::remove_dir_all(&dir).unwrap();
 }
