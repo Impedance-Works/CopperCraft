@@ -137,10 +137,10 @@ fn a_text_keeps_its_box() {
     assert_eq!(board_read_otherwise(12, &project(vec![], vec![text(3, Layer::TopOverlay, "Plain")])), None);
 }
 
-/// Text that Altium sets on several lines in its box is drawn wrapped here, with no warning about
-/// it being one line.
+/// Text that Altium sets on several lines in its box is drawn here on one, which the import says once
+/// for the board; not for text that is on one line there too.
 #[test]
-fn text_that_wraps_in_altium_is_not_said() {
+fn text_that_wraps_in_altium_is_said() {
     let boxed = |id, layer, words: &str, share: f64| {
         let mut it = text(id, layer, words);
         let Kind::Text(t) = &mut it.kind else { unreachable!() };
@@ -157,15 +157,18 @@ fn text_that_wraps_in_altium_is_not_said() {
         std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
         let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
         std::fs::remove_dir_all(&dir).ok();
-        warnings.into_iter().filter(|w| w.contains("several lines") || w.contains("drawn here on one")).collect::<Vec<_>>()
+        warnings.into_iter().filter(|w| w.contains("several lines")).collect::<Vec<_>>()
     };
     let top = Layer::TopOverlay;
     let fine = vec![boxed(1, top, "Fits its box", 1.2), boxed(2, top, "Only just wider", 0.95), boxed(3, top, "ONEWORD", 0.4), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0)];
     assert_eq!(said("fine", fine), [""; 0]);
     let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6), boxed(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5)];
-    assert_eq!(said("wrong", wrong.clone()), [""; 0]);
+    let w = said("wrong", wrong.clone());
+    assert_eq!(w.len(), 1);
+    assert!(w[0].starts_with("B.PcbDoc: 3 texts that Altium sets on several lines are drawn here on one") && w[0].contains("board: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
     wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5)));
-    assert_eq!(said("many", wrong), [""; 0]);
+    let w = said("many", wrong);
+    assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check"), "{}", w[0]);
 }
 
 /// Boards from the corpus have the same texts in a new file.

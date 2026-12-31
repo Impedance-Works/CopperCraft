@@ -24,6 +24,7 @@ mod sch;
 mod top;
 mod tuning;
 mod variants;
+mod wrapped;
 
 pub use pcb::{ISLANDS_REV, OWN_REV, board};
 pub use tuning::TUNING_REV;
@@ -325,6 +326,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     // Each board part says which schematic part it is, as Update PCB would have it.
     out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
+    // The words of a text come from the whole project.
+    out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
     let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
     out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {

@@ -7,7 +7,9 @@ pub use coppercraft_model::stroke_font::{strokes, strokes_spaced};
 /// The lines of `t` and the point in its own frame each starts from, before its angle: when it
 /// has a box whose width its words run past, the lines Altium wraps them to, one line apart up
 /// from `at`; otherwise the text as it is. Altium measures a box a little narrower, so words up
-/// to a tenth wider still fit on one line.
+/// to a tenth wider still fit on one line (the Altium import warning records its Gerbers of a
+/// public board: every text 2% wider than its box stayed on one line, and the next, 40% wider
+/// and more, wrapped; commit bbd99cdcd).
 pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     use coppercraft_model::pcb::TextFont;
     let Some(b) = t.text_box.filter(|b| b.width > 0) else { return vec![(t.text.clone(), Point::ZERO)] };
@@ -149,6 +151,29 @@ mod tests {
         let rt: Rect = board_outline(&tt).iter().flat_map(|p| p.outline.iter().copied()).collect();
         let rp: Rect = board_outline(&tt_plain).iter().flat_map(|p| p.outline.iter().copied()).collect();
         assert!(rt.width() < rp.width() && rt.height() > rp.height(), "{rt:?} vs {rp:?}");
+    }
+
+    #[test]
+    fn a_box_fits_words_up_to_a_tenth_wider_than_it() {
+        use coppercraft_model::pcb::{Layer, Text, TextBox, TextFont};
+        let height = 33_000_000;
+        let words = "AA AA";
+        let width = coppercraft_model::stroke_font::width_spaced(words, height, true);
+        assert_eq!(width, 154_000_000);
+        let boxed = |box_width| Text {
+            layer: Layer::TopOverlay,
+            at: pt(0, 0),
+            text: words.into(),
+            height,
+            stroke: 150_000,
+            angle: 0.0,
+            mirror: false,
+            font: TextFont::StrokeAltium,
+            text_box: Some(TextBox { width: box_width, height: 100_000_000, justify: 3 }),
+        };
+        let fits = text_lines(&boxed(140_000_000));
+        assert_eq!(fits, vec![(words.to_string(), Point::ZERO)]);
+        assert_eq!(text_lines(&boxed(139_999_999)).len(), 2);
     }
 
     #[test]
