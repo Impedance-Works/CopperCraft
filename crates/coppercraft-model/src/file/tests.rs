@@ -494,6 +494,23 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     }
 }
 
+/// A board that keeps silkscreen over solder mask openings says so, and needs the newest number;
+/// one that cuts it, as all did before, saves byte for byte as before.
+#[test]
+fn silk_over_mask_is_saved_only_when_kept_and_needs_ccpcb_6() {
+    let mut b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), ..Default::default() };
+    let plain = board_text(&b).unwrap();
+    assert_eq!(tag(&plain), "ccpcb 1");
+    assert!(!plain.contains("silk_over_mask"), "{plain}");
+    b.silk_over_mask = true;
+    let text = board_text(&b).unwrap();
+    assert_eq!(tag(&text), "ccpcb 6");
+    assert!(text.contains(r#""silk_over_mask":true"#), "{text}");
+    let back = parse_board(&text, "b").unwrap();
+    assert!(back.silk_over_mask);
+    assert_eq!(board_text(&back).unwrap(), text);
+}
+
 #[test]
 fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     let board = |protection| {
@@ -855,8 +872,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A

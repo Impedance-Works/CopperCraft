@@ -19,6 +19,7 @@ BoardHeader.layer_pairs:Vec<(u8,u8)> skip_serializing_if=Vec::is_empty
 BoardHeader.name:String
 BoardHeader.not_held:Vec<String> skip_serializing_if=Vec::is_empty
 BoardHeader.schematic_constraints:pcb::SchematicConstraints skip_serializing_if=pcb::SchematicConstraints::is_empty
+BoardHeader.silk_over_mask:bool skip_serializing_if=std::ops::Not::not
 BoardHeader.stackup:Option<pcb::ChosenStackup> skip_serializing_if=Option::is_none
 BoardLine rename_all=snake_case
 BoardLine::Array
