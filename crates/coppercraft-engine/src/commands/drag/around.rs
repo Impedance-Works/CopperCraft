@@ -37,6 +37,7 @@ pub(super) struct Rerouted {
 pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[Sel], mode: Mode) -> Result<Rerouted> {
     let mut straight = 0;
     let now = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+    let now: std::collections::HashMap<_, _> = now.items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some((i.id, (a, b))) } else { None }).collect();
     let tasks: Vec<_> = was.items.iter().filter_map(|old| {
         if items.contains(&Sel::Board { board, id: old.id.0 }) {
             return None;
@@ -45,8 +46,7 @@ pub(super) fn reroute(s: &mut Session, board: usize, was: &pcb::Board, items: &[
         if !layer.is_copper() {
             return None;
         }
-        let cur = now.items.iter().find(|i| i.id == old.id)?;
-        let pcb::Kind::Track { a, b, .. } = cur.kind else { return None };
+        let &(a, b) = now.get(&old.id)?;
         if (a, b) == (oa, ob) {
             return None;
         }

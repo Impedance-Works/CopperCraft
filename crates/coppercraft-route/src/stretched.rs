@@ -8,6 +8,7 @@ use coppercraft_geom::{Coord, Point, Rect};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, Board};
 use coppercraft_model::rules::Clearances;
+use rstar::{AABB, RTree, primitives::Rectangle};
 use std::collections::{HashMap, HashSet};
 
 /// The copper round stretched tracks. They are all held out to begin with, and join as they are
@@ -16,6 +17,8 @@ pub struct Stretched {
     board: Board,
     ix: Index,
     held: HashSet<Id>,
+    /// The obstacle of each stretched track in the index.
+    at: HashMap<Id, usize>,
     /// The line each kept track was before the drag.
     before: HashMap<Id, (Point, Point)>,
     walls: Vec<Wall>,
@@ -28,12 +31,18 @@ impl Stretched {
         let reach = Clearances::of(&coppercraft_drc::effective_rules(board)).reach() + 1_000_000;
         let boxes: Vec<Rect> = board.items.iter().filter(|i| held.contains(&i.id)).filter_map(|i| if let pcb::Kind::Track { a, b, width, .. } = i.kind { Some(Rect::new(a, b).inflate(width + reach)) } else { None }).collect();
         let on = |l: pcb::Layer| l.is_copper() || l == pcb::Layer::MultiLayer || l == pcb::Layer::KeepOut;
-        let few = around(board, &on, &on, &|r| boxes.iter().any(|b| b.intersects(&r)));
-        Stretched { ix: Index::new(&few), board: few, held, before: HashMap::new(), walls: vec![] }
+        // A part of a big board stretches a thousand tracks: a tree, as every item asks.
+        let corners = |r: &Rect| ([r.min.x, r.min.y], [r.max.x, r.max.y]);
+        let boxes = RTree::bulk_load(boxes.iter().map(corners).map(|(a, b)| Rectangle::from_corners(a, b)).collect());
+        let near = |r: Rect| boxes.locate_in_envelope_intersecting(&AABB::from_corners(corners(&r).0, corners(&r).1)).next().is_some();
+        let few = around(board, &on, &on, &near);
+        let ix = Index::new(&few);
+        let at = ix.obs.iter().enumerate().filter_map(|(i, o)| Some((few.items[o.src?].id, i))).filter(|(id, _)| held.contains(id)).collect();
+        Stretched { ix, board: few, held, at, before: HashMap::new(), walls: vec![] }
     }
 
     fn item(&self, id: Id) -> Option<&Ob> {
-        self.ix.obs.iter().find(|o| o.src.is_some_and(|s| self.board.items[s].id == id))
+        self.at.get(&id).map(|&i| &self.ix.obs[i])
     }
 
     /// Whether track `id` can stay the straight line it was stretched to: it comes too close to
