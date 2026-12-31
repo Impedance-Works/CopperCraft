@@ -761,3 +761,37 @@ fn fix_all_reports_rounds_and_cancelling_restores_the_board() {
     assert_eq!(s.project, before, "cancelling intra Fix All restores the board");
     assert_eq!(s.edits, edits, "cancelling intra Fix All adds no edit");
 }
+
+#[test]
+fn cancelling_during_a_fix_all_rule_check_restores_the_board() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let cancelling = |s: &mut Session, params: Value, stop_on: &str| {
+        let heard = Arc::new(Mutex::new(vec![]));
+        let to = heard.clone();
+        let want = stop_on.to_string();
+        let stop: progress::Sink = Arc::new(move |step, done, total| {
+            to.lock().unwrap().push((step.to_string(), done, total));
+            !step.contains(&want)
+        });
+        let e = progress::watch(stop, || s.run("pcb.tuning.apply", params)).unwrap_err().to_string();
+        assert!(e.contains("cancelled"), "{e}");
+        let heard = heard.lock().unwrap();
+        assert!(heard.iter().any(|h| h.0.contains(&stop_on)), "the rule check reports progress: {heard:?}");
+    };
+    for stop_on in ["checking design rules after tuning", "checked design rules after tuning"] {
+        let mut s = session();
+        two_bends(&mut s);
+        let before = s.project.clone();
+        let (edits, undo) = (s.edits, s.undo.len());
+        cancelling(&mut s, json!({"board": 0, "mode": "intra", "pair": "D", "all": true}), stop_on);
+        assert_eq!(s.project, before, "{stop_on}: cancelling the intra rule check restores the board");
+        assert_eq!((s.edits, s.undo.len()), (edits, undo), "{stop_on}: cancelling the intra rule check adds no edit or undo step");
+        let mut s = inter_three_pairs();
+        let before = s.project.clone();
+        let (edits, undo) = (s.edits, s.undo.len());
+        cancelling(&mut s, json!({"board": 0, "mode": "inter", "group": "Bus", "all": true}), stop_on);
+        assert_eq!(s.project, before, "{stop_on}: cancelling the inter rule check restores the board");
+        assert_eq!((s.edits, s.undo.len()), (edits, undo), "{stop_on}: cancelling the inter rule check adds no edit or undo step");
+    }
+}

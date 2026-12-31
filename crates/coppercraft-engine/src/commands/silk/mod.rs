@@ -9,14 +9,14 @@ mod space;
 use super::board_mut;
 use crate::{Command, Error, Sel, params};
 use callout::{Callout, Found};
-use coppercraft_model::geom::{Coord, Rect, to_mm};
+use coppercraft_model::geom::{Coord, Rect, ring_contains, to_mm};
 use coppercraft_model::part_text::{self, silk_text};
 use coppercraft_model::pcb::{Board, Component, Kind, Layer, Text};
 use coppercraft_model::{Id, pcb};
 use coppercraft_shapes::Place;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use place::{Placer, turned};
+use place::{Placer, beside, turned};
 use space::{Hull, Space};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -65,18 +65,73 @@ pub(super) struct Done {
 }
 
 fn labels(b: &Board, comments: bool) -> Vec<Label> {
+    b.components.iter().enumerate().flat_map(|(part, c)| labels_of(part, c, comments)).collect()
+}
+
+/// Those of one part, number `part`.
+fn labels_of(part: usize, c: &Component, comments: bool) -> Vec<Label> {
     let mut out = vec![];
-    for (part, c) in b.components.iter().enumerate() {
-        let mut seen = [false; 2];
-        for (item, i) in c.footprint.items.iter().enumerate() {
-            let Kind::Text(t) = &i.kind else { continue };
-            let Some(comment) = silk_text(c, t).filter(|&k| (comments || !k) && !std::mem::replace(&mut seen[usize::from(k)], true)) else { continue };
-            let Some(hull) = space::text_hull(t, Place::of(c)) else { continue };
-            let side = usize::from((t.layer == Layer::BottomOverlay) != c.placement.mirror);
-            out.push(Label { part, item, comment, side, text: t.clone(), hull });
-        }
+    let mut seen = [false; 2];
+    for (item, i) in c.footprint.items.iter().enumerate() {
+        let Kind::Text(t) = &i.kind else { continue };
+        let Some(comment) = silk_text(c, t).filter(|&k| (comments || !k) && !std::mem::replace(&mut seen[usize::from(k)], true)) else { continue };
+        let Some(hull) = space::text_hull(t, Place::of(c)) else { continue };
+        let side = usize::from((t.layer == Layer::BottomOverlay) != c.placement.mirror);
+        out.push(Label { part, item, comment, side, text: t.clone(), hull });
     }
     out
+}
+
+/// The parts of `only` whose designator lies on another part or on pads, and may be moved. It
+/// looks no further than round those texts.
+pub(super) fn crowded_among(b: &Board, only: &[Id]) -> Vec<Id> {
+    let labels: Vec<Label> = b.components.iter().enumerate()
+        .filter(|(_, c)| only.contains(&c.id) && !c.locked && !part_text::by_hand(c, false))
+        .flat_map(|(part, c)| labels_of(part, c, false))
+        .collect();
+    if labels.is_empty() {
+        return vec![];
+    }
+    let space = Space::around(b, &labels.iter().map(|l| l.hull.bbox).collect::<Vec<_>>());
+    labels.iter().filter(|l| !space.under(l.side, &l.hull, l.part).is_empty()).map(|l| b.components[l.part].id).collect()
+}
+
+/// Move the designators of the parts `only` that lie on another part or on pads to a clear spot
+/// beside their own part, as they are; one with no spot stays where it is, and text placed by
+/// hand is left wherever it was put. A part off the board, as a new one waits, may use spots there.
+pub(super) fn clear_crowded(b: &mut Board, only: &[Id]) {
+    let only = crowded_among(b, only);
+    if only.is_empty() {
+        return;
+    }
+    let labels = labels(b, false);
+    let skip: HashSet<(usize, Id)> = labels.iter().map(|l| (l.part, b.components[l.part].footprint.items[l.item].id)).collect();
+    let mut space = Space::of(b, &skip);
+    let mine: Vec<usize> = (0..labels.len()).filter(|&n| {
+        let l = &labels[n];
+        only.contains(&b.components[l.part].id)
+    }).collect();
+    for (n, l) in labels.iter().enumerate() {
+        space.set_down(l.side, l.hull, l.part, n);
+    }
+    let outline = std::mem::take(&mut space.outline);
+    for n in mine {
+        let l = &labels[n];
+        space.lift(n);
+        let about = space.bodies[l.part].map_or(space.courtyards[l.part].bbox, |h| h.bbox);
+        let on_board = outline.len() < 3 || ring_contains(&outline, about.centre());
+        space.outline = if on_board { outline.clone() } else { vec![] };
+        let found = beside(about, l.hull.bbox.width(), l.hull.bbox.height())
+            .map(|r| l.hull.moved(r.min - l.hull.bbox.min))
+            .find(|h| space.apart(l.side, h, 0, l.part) && space.open(l.side, h, l.part, false) && space.nearest(l.side, h, l.part));
+        space.set_down(l.side, found.unwrap_or(l.hull), l.part, n);
+        let Some(hull) = found else { continue };
+        let c = &mut b.components[l.part];
+        let pl = c.placement.xf();
+        if let Kind::Text(t) = &mut c.footprint.items[l.item].kind {
+            t.at = pl.unapply(pl.apply(t.at) + hull.bbox.min - l.hull.bbox.min);
+        }
+    }
 }
 
 /// Set the `stuck` ones of the labels `mine` in free space with a line to their parts. The ones with

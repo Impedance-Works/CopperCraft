@@ -26,10 +26,15 @@ pub(super) fn of_project(p: &Project) -> &'static str {
 ///
 /// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
 /// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
+///
+/// `ccsch 4`: a signal harness with a line width of its own.
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
     let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
-    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
+    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::SignalHarness { width: Some(_), .. })) {
         return SHEET_FORMAT;
+    }
+    if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
+        return "ccsch 3";
     }
     let newer = s.items.iter().any(|i| match &i.kind {
         sch::Kind::Component(c) => c.symbol.modes.is_some(),
@@ -49,10 +54,11 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 5`: length tuning patterns.
 ///
-/// `ccpcb 6`: locked tracks, arcs, vias, fills and pours. 0.2.4 reads `ccpcb 5` and would drop
-/// the locks without saying, so it has to refuse the file.
+/// `ccpcb 6`: board text with a width of its own, or locked tracks, arcs, vias, fills and pours.
+/// An older version would drop either without saying, so it has to refuse the file.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    if !b.live_locks().is_empty() {
+    let wide = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Text(t) if t.width.is_some());
+    if !b.live_locks().is_empty() || b.items.iter().chain(&b.shelved).any(|i| wide(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(wide)) {
         return BOARD_FORMAT;
     }
     if !b.tunings.is_empty() {

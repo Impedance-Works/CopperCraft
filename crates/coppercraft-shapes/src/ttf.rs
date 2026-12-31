@@ -445,10 +445,15 @@ fn glyph(f: &Face, c: char) -> Rc<Glyph> {
 /// left and its glyphs flip, as the Stroke font's do. Overlapping contours are merged, so the
 /// polygons never overlap one another.
 pub fn outlines(text: &str, family: &str, bold: bool, italic: bool, height: Coord, mirror: bool) -> Vec<Polygon> {
+    outlines_sized(text, family, bold, italic, height, height, mirror)
+}
+
+/// [`outlines`] with each character `width` wide, for text set wider or narrower than it is high.
+pub fn outlines_sized(text: &str, family: &str, bold: bool, italic: bool, height: Coord, width: Coord, mirror: bool) -> Vec<Polygon> {
     let f = face(family, bold, italic);
     let m = metrics(&f);
     let cell = (m.ascender - m.descender).max(1.0);
-    let s = height as f64 / cell;
+    let (sx, sy) = (width as f64 / cell, height as f64 / cell);
     let shear = if f.synth_italic { ITALIC_DEG.to_radians().tan() } else { 0.0 };
     let mut contours: Vec<Vec<IntPoint<i64>>> = Vec::new();
     let mut x0 = 0.0;
@@ -462,8 +467,8 @@ pub fn outlines(text: &str, family: &str, bold: bool, italic: bool, height: Coor
                 .iter()
                 .map(|&(x, y)| {
                     let y = y - m.descender;
-                    let x = (x + x0 + y * shear) * s;
-                    IntPoint::new((if mirror { -x } else { x }).round() as i64, (y * s).round() as i64)
+                    let x = (x + x0 + y * shear) * sx;
+                    IntPoint::new((if mirror { -x } else { x }).round() as i64, (y * sy).round() as i64)
                 })
                 .collect();
             contours.push(pts);
@@ -487,9 +492,14 @@ pub fn advance(text: &str, family: &str, bold: bool, height: Coord) -> Coord {
 
 /// [`advance`] in a style: a real italic face can be narrower or wider than its upright.
 pub fn advance_styled(text: &str, family: &str, bold: bool, italic: bool, height: Coord) -> Coord {
+    advance_sized(text, family, bold, italic, height)
+}
+
+/// [`advance_styled`] with each character `width` wide.
+pub fn advance_sized(text: &str, family: &str, bold: bool, italic: bool, width: Coord) -> Coord {
     let f = face(family, bold, italic);
     let m = metrics(&f);
-    let s = height as f64 / (m.ascender - m.descender).max(1.0);
+    let s = width as f64 / (m.ascender - m.descender).max(1.0);
     (text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| glyph(&f, c).advance).sum::<f64>() * s).round() as Coord
 }
 

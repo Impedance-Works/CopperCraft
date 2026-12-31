@@ -563,6 +563,9 @@ pub struct Text {
     pub at: Point,
     pub text: String,
     pub height: Coord,
+    /// Width of each character, for text set wider or narrower than it is high. None is its height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Coord>,
     pub stroke: Coord,
     pub angle: f64,
     pub mirror: bool,
@@ -571,6 +574,13 @@ pub struct Text {
     pub font: TextFont,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_box: Option<TextBox>,
+}
+
+impl Text {
+    /// How wide each of its characters is: its width when given, else its height.
+    pub fn wide(&self) -> Coord {
+        self.width.unwrap_or(self.height)
+    }
 }
 
 /// The box of a text that has one in Altium, from its `at` along and up from the text's angle.
