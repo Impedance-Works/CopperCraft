@@ -72,7 +72,6 @@ fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
         s.clearance.filter(|c| gap.map_or(*c != rules.clearance, |g| *c > g)).map(|c| mm("clearance", c)),
         s.edge_clearance.filter(|c| *c != rules.edge_clearance).map(|c| mm("clearance to the board edge", c)),
         s.min_width.filter(|w| *w != rules.min_width).map(|w| mm("smallest width", w)),
-        s.min_island.filter(|a| *a > 0).map(|a| format!("smallest island {} mm²", a as f64 / 1e12)),
         differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
         differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
     ].into_iter().flatten().collect();
