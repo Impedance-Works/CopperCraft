@@ -9,7 +9,7 @@
  returns `path` and `pages`. The title block shows the project's `Revision` parameter, else the git commit
  (`+` when there are unsaved or uncommitted changes), so commit first. The default export set puts the fab drawing
  in the Fab zip, the assembly drawing beside the BOM and the schematic in `Documentation/`; the JLCPCB and PCBWay
- export sets do the same. In the app: File > Schematic PDF.
+ export sets put the fab drawing in `Documentation/` with the schematic. In the app: File > Schematic PDF.
  IPC-2581: `export.ipc2581 {"board": 0}` writes one IPC-2581 revision C XML file (stackup, every layer's copper,
  mask, paste and legend, drills and slots, profile, packages, components, netlist, BOM with MPNs; `variant` marks
  unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
