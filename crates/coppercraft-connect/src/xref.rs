@@ -5,7 +5,7 @@
 
 use crate::spelling::same;
 use coppercraft_model::geom::{Point, mil, pt};
-use coppercraft_model::sch::{Justify, Kind, Sheet};
+use coppercraft_model::sch::{Justify, Kind};
 use coppercraft_model::{Id, Project};
 
 /// One port's cross reference: the text and where it goes.
@@ -15,11 +15,6 @@ pub struct PortXref {
     pub text: String,
     pub at: Point,
     pub justify: Justify,
-}
-
-/// Whether `sheet` shows its ports' cross references.
-pub fn shown(sheet: &Sheet) -> bool {
-    sheet.port_xrefs
 }
 
 /// `[Sheet 2B, ...]` for every other place a port named `name` on sheet `i` reaches: ports of that
@@ -48,7 +43,7 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
 /// The cross references to draw on sheet `i`: none unless it shows them. Each goes beside the
 /// port's end that no wire meets, 50 mil out.
 pub fn port_xrefs(project: &Project, i: usize) -> Vec<PortXref> {
-    let Some(sh) = project.sheets.get(i).filter(|s| shown(s)) else { return vec![] };
+    let Some(sh) = project.sheets.get(i).filter(|s| s.port_xrefs) else { return vec![] };
     let wired: Vec<Point> = sh.items.iter().filter_map(|it| if let Kind::Wire { points, .. } = &it.kind { Some([points.first().copied(), points.last().copied()]) } else { None }).flatten().flatten().collect();
     let gap = mil(50.0);
     sh.items

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clippy as CI runs it: findings print as usual, and the counts go to $1 (default: target/clippy.json).
+# Clippy as CI runs it: cargo's JSON findings go to target/clippy.jsonl, and the counts go to $1 (default: target/clippy.json).
 # Lints that are errors by default only warn here, so one of them cannot stop the count.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

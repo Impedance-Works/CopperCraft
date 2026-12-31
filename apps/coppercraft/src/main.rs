@@ -2,36 +2,11 @@
 //! Properties / Messages panels, the Tool Bar over the canvas, PCB layer tabs and a status bar.
 //! Every menu item and shortcut dispatches a command id; the engine arrives on day 8.
 
+mod built;
 mod shell;
 mod splash;
+mod version;
 use coppercraft_view as view;
-
-/// A build date, followed by the run number when packaged by CI.
-pub fn version() -> &'static str {
-    option_env!("COPPERCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
-}
-
-pub fn version_label() -> String {
-    version().to_string()
-}
-
-fn build_time_label() -> Option<String> {
-    format_build_time(option_env!("COPPERCRAFT_BUILD_TIME")?)
-}
-
-fn format_build_time(time: &str) -> Option<String> {
-    if time.len() != 4 || !time.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let (hour, minute) = time.split_at(2);
-    let (hour, minute) = (hour.parse::<u8>().ok()?, minute.parse::<u8>().ok()?);
-    if hour >= 24 || minute >= 60 {
-        return None;
-    }
-    let suffix = if hour < 12 { "am" } else { "pm" };
-    let hour = (hour + 11) % 12 + 1;
-    Some(format!("Built at {hour}:{minute:02}{suffix}"))
-}
 
 fn main() -> std::process::ExitCode {
     if coppercraft_cli::called() {
@@ -65,19 +40,8 @@ fn window() -> eframe::Result {
 #[cfg(test)]
 mod version_tests {
     #[test]
-    fn splash_formats_the_build_time_separately() {
-        use super::format_build_time;
-        for (time, label) in [
-            ("1030", "Built at 10:30am"),
-            ("0005", "Built at 12:05am"),
-            ("1200", "Built at 12:00pm"),
-            ("2130", "Built at 9:30pm"),
-        ] {
-            assert_eq!(format_build_time(time).as_deref(), Some(label));
-        }
-        for time in ["2430", "1260", "", "1:30", "083"] {
-            assert_eq!(format_build_time(time), None);
-        }
-        assert_eq!(super::shell::home_version_line(), format!("Schematic capture and PCB design  ·  Version {}", super::version()));
+    fn home_shows_the_version_under_the_name() {
+        let line = super::shell::home_version_line();
+        assert_eq!(line, format!("Schematic capture and PCB design  ·  Version {}", super::version::label()));
     }
 }

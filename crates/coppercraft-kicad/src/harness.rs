@@ -45,7 +45,7 @@ fn split(design: &Design, ours: &Netlist) -> BTreeSet<String> {
         for i in &mut s.items {
             match &mut i.kind {
                 Kind::HarnessConnector(c) => c.entries.clear(),
-                Kind::SignalHarness { points, name } => (*points, *name) = Default::default(),
+                Kind::SignalHarness { points, name, .. } => (*points, *name) = Default::default(),
                 _ => {}
             }
         }
