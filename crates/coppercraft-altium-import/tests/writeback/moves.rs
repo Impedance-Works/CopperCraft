@@ -134,7 +134,10 @@ fn synthetic_track_move_round_trips() {
 /// Runs in memory so no copy of its files is written anywhere.
 #[test]
 fn corpus_track_move_round_trips() {
-    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else {
+        coppercraft_skips::skip("corpus_track_move_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    };
     let src_dir = prj.parent().unwrap().to_path_buf();
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
 
@@ -175,6 +178,10 @@ fn corpus_track_move_round_trips() {
 #[test]
 fn corpus_track_move_on_every_board() {
     let sources: Vec<PathBuf> = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().take(1).chain(coppercraft_altium::corpus_files(&["PcbDoc"])).collect();
+    if sources.is_empty() {
+        coppercraft_skips::skip("corpus_track_move_on_every_board", "COPPERCRAFT_CORPUS");
+        return;
+    }
     let mut boards = 0;
     for src in &sources {
         let src_dir = src.parent().unwrap();

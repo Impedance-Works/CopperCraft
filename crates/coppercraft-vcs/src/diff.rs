@@ -346,7 +346,7 @@ fn sch_label(k: &sch::Kind) -> String {
         Blanket(b) => format!("blanket {}", b.name),
         Image(m) => format!("image at {}", at(m.a)),
         HarnessConnector(c) => format!("harness connector {}", c.type_name),
-        SignalHarness { name, points } => if name.is_empty() { format!("signal harness from {}", points.first().map(|p| at(*p)).unwrap_or_default()) } else { format!("signal harness {name}") },
+        SignalHarness { name, points, .. } => if name.is_empty() { format!("signal harness from {}", points.first().map(|p| at(*p)).unwrap_or_default()) } else { format!("signal harness {name}") },
     }
 }
 

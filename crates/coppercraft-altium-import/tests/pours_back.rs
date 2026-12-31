@@ -29,8 +29,8 @@ fn board(name: &str) -> (Project, PathBuf) {
     _ = std::fs::remove_dir_all(&dir);
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
     let outline = vec![pt(0, 0), pt(MM, 0), pt(MM, MM)];
-    let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
-    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(pour) }.into());
+    let new = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(new) }.into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
     export_new(&p, &dir).unwrap();
@@ -91,6 +91,48 @@ fn the_islands_of_a_polygon_are_read_and_written() {
     let (_, then) = render(&old, &src).unwrap();
     assert_eq!(then.warnings, now.warnings);
     assert!(!now.warnings.iter().any(|w| w.contains("GND")), "{:?}", now.warnings);
+}
+
+/// A new pour keeps its smallest island in a new Altium file, and that file says nothing about it
+/// being left out.
+#[test]
+fn a_new_pours_smallest_island_is_written_and_read_back() {
+    let dir = std::env::temp_dir().join(format!("cc-pours-island-new-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    let outline = vec![pt(0, 0), pt(MM, 0), pt(MM, MM)];
+    let new = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: true, settings: PourSettings { min_island: Some(5_000_000_000_000), ..Default::default() }, fill: Default::default(), poured: 0 };
+    b.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9000), origin: None, net: None, kind: Kind::Pour(new) }.into());
+    let mut p = Project::new("P");
+    p.boards.push(b.into());
+    let r = export_new(&p, &dir).unwrap();
+    let mut back = import(&dir.join("B.PcbDoc")).unwrap().project;
+    assert_eq!(pour(&mut back).settings.min_island, Some(5_000_000_000_000));
+    assert!(!r.warnings.iter().any(|w| w.contains("settings of their own")), "{:?}", r.warnings);
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An edited smallest island is written back, both set and cleared to keep every piece.
+#[test]
+fn an_edited_pours_smallest_island_is_written_and_read_back() {
+    let (mut p, src) = board("island-edit");
+    assert_eq!(pour(&mut p).settings.min_island, None);
+    pour(&mut p).settings.min_island = Some(6_000_000_000_000);
+    let (files, r) = render(&p, &src).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    d.to_compound().write(&src).unwrap();
+    let mut back = import(&src).unwrap().project;
+    assert_eq!(pour(&mut back).settings.min_island, Some(6_000_000_000_000));
+    assert_eq!(r.changed.get("Polygons6"), Some(&1), "{r:?}");
+    assert!(!r.warnings.iter().any(|w| w.contains("pour settings")), "{:?}", r.warnings);
+
+    pour(&mut back).settings.min_island = None;
+    let (files, _) = render(&back, &src).unwrap();
+    let d = PcbDoc::from_bytes(&files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    d.to_compound().write(&src).unwrap();
+    let mut back = import(&src).unwrap().project;
+    assert_eq!(pour(&mut back).settings.min_island, None);
+    _ = std::fs::remove_dir_all(src.parent().unwrap());
 }
 
 fn off(a: &[Point], b: &[Point]) -> f64 {
@@ -165,7 +207,12 @@ fn an_arc_moved_with_its_side_is_still_an_arc_and_one_that_was_bent_has_its_new_
 /// Pours with arcs on real boards: one straight corner moved, and everything else as it was.
 #[test]
 fn real_pours_keep_their_arcs() {
-    for f in coppercraft_altium::corpus_files(&["PcbDoc"]) {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("real_pours_keep_their_arcs", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for f in files {
         let d = PcbDoc::read(&f).unwrap();
         let was = import(&f).unwrap().project;
         let (mut n, mut kept, mut all, mut worst) = (0, 0, 0, 0.0f64);
@@ -248,6 +295,7 @@ fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
         let said = said(settings, rules).unwrap_or_default();
         assert!(said.starts_with("B.PcbDoc: 1 polygon with") && said.contains(want) && said.contains("before you repour"), "{want}: {said}");
     }
+    assert_eq!(said(PourSettings { min_island: Some(5_000_000_000_000), ..own }, &gap), None, "the smallest island is written");
     let unnamed = named("", PourSettings { clearance: Some(MM / 2), ..own }, &gap).unwrap();
     assert!(unnamed.contains(": no net on ") && unnamed.contains(" (clearance 0.5 mm)"), "{unnamed}");
 }

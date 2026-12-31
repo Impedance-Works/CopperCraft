@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn public_projects_come_back_byte_for_byte() {
         let Some(dir) = std::env::var_os("COPPERCRAFT_KICAD_CORPUS") else {
-            println!("skipped: COPPERCRAFT_KICAD_CORPUS names no folder of KiCad projects");
+            coppercraft_skips::skip("public_projects_come_back_byte_for_byte", "COPPERCRAFT_KICAD_CORPUS");
             return;
         };
         let (mut read, mut refused, mut folders) = (0, vec![], vec![std::path::PathBuf::from(dir)]);

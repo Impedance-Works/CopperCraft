@@ -184,11 +184,13 @@ pub struct Opts {
     pub ctrl: bool,
     /// The list of what the last click could have meant.
     pub pick_list: Option<super::pick_list::PickList>,
+    /// The press-and-hold that opens the list of what is under the pointer.
+    pub hold: super::pick_list::Hold,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0, pair: Default::default(), plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, drag_feedback: None, drag_drop_feedback: None, boxsel: None, ctrl: false, pick_list: None, hold: Default::default() }
     }
 }
 
@@ -647,25 +649,26 @@ impl Shell {
         let raw = self.pointer(resp, &xf);
         // Read before the click: the right click that ends a tool must not also open the menu.
         let busy = self.tool != Tool::Select || self.opts.carry != 0;
+        let hold = self.pick_list_hold(resp, &xf, raw, tol);
         let two = self.two_points();
-        if two {
+        if two && !hold {
             self.canvas_drag(resp, &xf, raw, tol);
         }
         let right = self.right_clicked(resp);
         if let Some(raw) = raw {
             let ctrl = self.read_modifiers(resp);
-            if resp.double_clicked() {
+            if !hold && resp.double_clicked() {
                 self.cross.centre |= self.tool == Tool::Select && self.st.tool.is_none();
                 self.tool_click(raw, Click::Double, tol);
             // Before the click picks: Ctrl on the border of the selected polygon would let go of it.
-            } else if resp.clicked() && !busy && self.poly_click(raw, tol) {
-            } else if resp.clicked() {
+            } else if !hold && resp.clicked() && !busy && self.poly_click(raw, tol) {
+            } else if !hold && resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
             } else if right {
                 self.tool_click(raw, Click::Right, tol);
             }
         }
-        if self.tool == Tool::Select && !two {
+        if self.tool == Tool::Select && !two && !hold {
             self.canvas_drag(resp, &xf, raw, tol);
         }
         // The net under the cursor, for the status bar.

@@ -98,7 +98,12 @@ mod tests {
     /// Every corpus file's streams survive a write and re-read unchanged.
     #[test]
     fn corpus_streams_round_trip() {
-        for path in crate::corpus_files(&["SchDoc", "SchLib", "PcbDoc", "PcbLib"]) {
+        let files = crate::corpus_files(&["SchDoc", "SchLib", "PcbDoc", "PcbLib"]);
+        if files.is_empty() {
+            coppercraft_skips::skip("corpus_streams_round_trip", "COPPERCRAFT_CORPUS");
+            return;
+        }
+        for path in files {
             let a = Compound::read(&path).unwrap();
             let b = Compound::from_bytes(&a.to_bytes().unwrap()).unwrap();
             assert_eq!(a.streams.len(), b.streams.len(), "{path:?}");

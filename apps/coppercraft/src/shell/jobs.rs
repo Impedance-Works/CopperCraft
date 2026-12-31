@@ -397,6 +397,7 @@ impl Shell {
     pub(super) fn jobs_frame(&mut self, ctx: &egui::Context) {
         let over = self.job_poll();
         super::popout::set_busy(ctx, !over);
+        self.tune_poll(ctx);
         if over {
             return;
         }

@@ -294,7 +294,12 @@ fn corpus_projects() -> Vec<std::path::PathBuf> {
 #[test]
 fn corpus_parts_keep_their_schematic_parts() {
     let (mut projects, mut parts) = (0, 0);
-    for prj in corpus_projects() {
+    let files = corpus_projects();
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_parts_keep_their_schematic_parts", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for prj in files {
         let Ok(imported) = coppercraft_altium_import::import(&prj) else { continue };
         let mut p = imported.project;
         p.name = "P".into();
