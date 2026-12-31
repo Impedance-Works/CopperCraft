@@ -192,7 +192,7 @@ impl Writing {
     }
 }
 
-fn there(path: &Path) -> bool {
+pub(super) fn there(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 

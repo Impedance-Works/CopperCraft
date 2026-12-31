@@ -152,9 +152,7 @@ pub(crate) fn styled(c: &Component, name: &str, drawn: LabelPlace, auto: impl Fn
     if let Some(at) = t.at {
         let p = ParamText { name: String::new(), at, size: l.size, angle: t.angle, justify: t.justify, show_name: false };
         // The words are the label's own; only the place comes from the stored text.
-        if let Some(s) = crate::params::text_place(c, &p, l.text.clone()) {
-            l = s;
-        }
+        l = crate::params::text_place(c, &p, l.text.clone());
     }
     l
 }

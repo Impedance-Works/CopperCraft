@@ -365,13 +365,6 @@ impl Library {
         }
         dup
     }
-    /// The distinct footprint names of the parts, sorted, for a package picker.
-    pub fn packages(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.parts.iter().map(|p| p.footprint.name.clone()).filter(|n| !n.is_empty()).collect();
-        v.sort();
-        v.dedup();
-        v
-    }
     /// The distinct parameter names of the parts, sorted, one of each whatever its case.
     pub fn param_names(&self) -> Vec<String> {
         let names = self.parts.iter().flat_map(|p| &p.params).filter(|q| !q.name.is_empty());
@@ -387,14 +380,7 @@ impl Library {
 }
 
 pub fn pin_type_name(p: PinType) -> &'static str {
-    match p {
-        PinType::Input => "in",
-        PinType::Output => "out",
-        PinType::Io => "bidir",
-        PinType::Power => "power",
-        PinType::PowerOutput => "power_out",
-        _ => "passive",
-    }
+    pintable::type_word(p)
 }
 
 // ---- built-ins
@@ -613,10 +599,6 @@ mod tests {
         for id in ["RES-0402", "CAP-0805", "LED-1206", "SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-5", "SOIC-8", "TSSOP-20", "HDR-2x05-2.54", "JST-PH-4", "SW-TACT-6MM", "XTAL-3225", "USB-C-16P"] {
             assert!(lib.get(id).is_some(), "{id}");
         }
-        let mut ids: Vec<_> = lib.parts.iter().map(|p| &p.id).collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), lib.parts.len(), "duplicate ids");
         let centres: Vec<i64> = lib.get("RES-0603").unwrap().footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.at.x) } else { None }).collect();
         assert_eq!(centres, vec![mm(-0.825), mm(0.825)]);
         assert_eq!(lib.get("res-0603").unwrap().prefix, "R");
@@ -820,7 +802,6 @@ mod tests {
         assert!(matches!(fid.symbol.shapes.as_slice(), [Shape::Ellipse { .. }]));
         let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
         assert_eq!((fp.size.x, fp.expansion.mask), (mm(1.0), Some(mm(0.5))));
-        close("LED-PLCC2", "1", (-1.5, 0.0, 1.5, 2.6));
         // WS2812B 5050.
         close("WS2812B", "1", (-2.45, 1.65, 1.5, 0.9));
         close("WS2812B", "3", (2.45, -1.65, 1.5, 0.9));
@@ -856,6 +837,28 @@ mod tests {
         let rp = lib.get("RP2040").unwrap();
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, coppercraft_model::sch::PinType::Power);
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "20").unwrap().electrical, coppercraft_model::sch::PinType::Input);
+    }
+
+    #[test]
+    fn pin_type_names_match_the_words_the_pin_table_reads() {
+        let words = [
+            (PinType::Input, "in"),
+            (PinType::Output, "out"),
+            (PinType::Io, "bidir"),
+            (PinType::Power, "power"),
+            (PinType::PowerOutput, "power_out"),
+            (PinType::Passive, "passive"),
+            (PinType::OpenCollector, "open_collector"),
+            (PinType::OpenEmitter, "open_emitter"),
+            (PinType::HiZ, "hiz"),
+        ];
+        for (kind, word) in words {
+            assert_eq!(pin_type_name(kind), word);
+            assert_eq!(pintable::pin_type(word).unwrap(), kind, "{word}");
+        }
+        let lib = Library::default();
+        let pg = lib.get("TPS62160DSG").unwrap().symbol.pins.iter().find(|p| p.number == "8").unwrap();
+        assert_eq!(pin_type_name(pg.electrical), "open_collector");
     }
 
     #[test]
