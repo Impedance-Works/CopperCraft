@@ -1,5 +1,7 @@
 # Benchmarks
 
+To find and fix something slow, follow [performance.md](performance.md), which uses these boards.
+
 `scripts/bench/bench.py` times CopperCraft on large designs. Each phase runs in its own
 `coppercraft-cli` process under `/usr/bin/time`, so every row has its own wall time and peak memory.
 Phases: import an Altium project and save it, open, netlist, ERC, schematic PDF, DRC and Gerbers.
