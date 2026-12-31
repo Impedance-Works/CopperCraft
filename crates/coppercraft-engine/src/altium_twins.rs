@@ -423,7 +423,8 @@ pub(crate) fn written(h: &Value, e: &Value) -> bool {
             let corners = |v: &Value, k: &str| [v["a"][k].as_i64(), v["b"][k].as_i64()];
             let same_box = ["x", "y"].iter().all(|k| {
                 let [mut p, mut q] = [corners(h, k), corners(e, k)];
-                (p.sort(), q.sort());
+                p.sort();
+                q.sort();
                 p[0].is_some() && p.iter().zip(&q).all(|(p, q)| near(&json(p), &json(q)))
             });
             x.iter().all(|(k, h)| match k.as_str() {

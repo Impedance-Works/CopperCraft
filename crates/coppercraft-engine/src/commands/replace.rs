@@ -625,7 +625,7 @@ mod tests {
             s.run("sch.component.set_param", json!({"designator": "R1", "name": name, "value": value})).unwrap();
         }
         let r = s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805"})).unwrap();
-        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("may describe the old part")).collect();
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).filter(|w| w.contains("may describe the old part")).collect();
         assert_eq!(said, ["R1: Clamping Voltage (9V) may describe the old part, and was kept: check it, or clear it with sch.component.set_param"]);
         assert_eq!(param(&part(&s, "R1").1.params, "Power Dissipation"), Some(""), "it can only be the old part's");
     }

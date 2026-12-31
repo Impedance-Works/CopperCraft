@@ -160,7 +160,8 @@ fn facts(p: &Project) -> Facts {
         // Of a part that was deleted from the sheets, nothing is left to say.
         not.retain(|x| there(x));
         other.retain(|x: &String| there(x.split(' ').next().unwrap()));
-        (not.sort(), other.sort());
+        not.sort();
+        other.sort();
         // A part of a sheet and the one it left on the board can both be told by one name.
         not.dedup();
         put(&mut out, format!("variant {}", v.name), json!([not, other]));
@@ -589,7 +590,7 @@ fn trips(seeds: impl IntoIterator<Item = u64>, rounds: usize, update: bool) {
     let seeds = std::sync::Mutex::new(seeds.into_iter().collect::<Vec<_>>());
     let bad = std::sync::Mutex::new(vec![]);
     std::thread::scope(|t| for _ in 0..8 {
-        t.spawn(|| while let Some(seed) = { let s = seeds.lock().unwrap().pop(); s } {
+        t.spawn(|| while let Some(seed) = { seeds.lock().unwrap().pop() } {
             let done = std::panic::catch_unwind(|| {
                 let mut c = Trip::new(seed, update);
                 (1..=rounds).for_each(|k| c.round(k));
