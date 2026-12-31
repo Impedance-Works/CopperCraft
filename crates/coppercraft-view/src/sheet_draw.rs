@@ -206,13 +206,21 @@ pub fn port(p: &egui::Painter, xf: &Xf, port: &sch::Port, style: &sch::Style) {
 
 /// Draw a net label.
 pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
-    net_label_in(p, xf, l, rgb(NET_LABEL));
+    net_label_in(p, xf, l, rgb(NET_LABEL), None);
 }
 
-/// A net label in colour `ink` (its own Color, when it has one).
-fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
+/// A net label in colour `ink` (its own Color, when it has one), with the line under a
+/// name on a bare pin when it has one.
+fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32, line: Option<[Point; 2]>) {
     let (angle, anchor) = l.readable();
     glow_text(p, xf, || words::net_label_mark(l));
+    // The default font is egui's here: the line is as long as the name it draws, which the estimate
+    // the other renderers use is not.
+    let px = xf.len(l.height());
+    let drawn = || (l.font.is_stroke() && px >= 3.0).then(|| l.underline_of((f64::from(laid_out(p, &sch::parse_overbar(&l.text).0, px, ink).size().x / px) * l.height() as f64) as i64)).flatten();
+    if let Some([a, b]) = line.and_then(|line| drawn().or(Some(line))) {
+        p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W / 2, 1.0, ink));
+    }
     name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, ink);
 }
 
@@ -259,6 +267,25 @@ pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch:
     }
 }
 
+fn sheet_item_visible(cache: &SheetCache, item: &sch::Item, idx: usize, view: &coppercraft_model::geom::Rect, highlight_ids: Option<&[u64]>) -> bool {
+    highlight_ids.is_none_or(|ids| ids.contains(&item.id.0))
+        && cache.boxes.get(idx).copied().flatten().is_none_or(|b| b.intersects(view))
+        && sch_shown(&item.kind)
+}
+
+/// No ERC crosses draw first, under the net names, so they never hide a first letter.
+fn no_erc_items(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, view: &coppercraft_model::geom::Rect, highlight_ids: Option<&[u64]>) {
+    for (idx, item) in sheet.items.iter().enumerate() {
+        if !sheet_item_visible(cache, item, idx, view, highlight_ids) || !matches!(item.kind, sch::Kind::NoErc { .. }) {
+            continue;
+        }
+        let item = cache.built.get(&idx).unwrap_or(item);
+        if let sch::Kind::NoErc { at, violation } = &item.kind {
+            no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5);
+        }
+    }
+}
+
 pub(super) fn sheet_items(
     p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, highlight_ids: Option<&[u64]>,
 ) -> coppercraft_model::geom::Rect {
@@ -268,14 +295,10 @@ pub(super) fn sheet_items(
     let clip = p.clip_rect().expand(margin);
     let view: coppercraft_model::geom::Rect = [xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect();
     let colors = if highlight_ids.is_none() { cache.colors.as_ref() } else { None };
+    no_erc_items(p, xf, cache, sheet, &view, highlight_ids);
     for idx in harness_look::draw_order(&sheet.items) {
         let item = &sheet.items[idx];
-        if highlight_ids.is_some_and(|ids| !ids.contains(&item.id.0))
-            || cache.boxes.get(idx).copied().flatten().is_some_and(|b| !b.intersects(&view))
-        {
-            continue;
-        }
-        if !sch_shown(&item.kind) {
+        if !sheet_item_visible(cache, item, idx, &view, highlight_ids) || matches!(item.kind, sch::Kind::NoErc { .. }) {
             continue;
         }
         let item = cache.built.get(&idx).unwrap_or(item);
@@ -296,7 +319,7 @@ pub(super) fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
+            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)), cache.bare_pin_lines.get(&item.id).copied()),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => self::port(p, xf, port, &item.style),
             sch::Kind::SheetSymbol(s) => {

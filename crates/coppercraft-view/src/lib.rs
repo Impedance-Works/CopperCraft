@@ -388,6 +388,8 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
+    /// The lines under net labels on bare pins, by label id, worked out once per sheet.
+    bare_pin_lines: std::collections::HashMap<Id, [Point; 2]>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -433,6 +435,7 @@ impl SheetCache {
         let room = sch::LabelRoom::new(shown);
         self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
+        self.bare_pin_lines = coppercraft_model::contact::bare_pin_lines(shown);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -468,6 +471,7 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
+            bare_pin_lines: coppercraft_model::contact::bare_pin_lines(&sheet),
             boxes: vec![None; sheet.items.len()],
             harness: harness_view::connectors(&sheet),
             ..Default::default()
