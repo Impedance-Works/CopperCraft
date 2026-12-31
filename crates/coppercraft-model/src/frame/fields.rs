@@ -268,4 +268,13 @@ mod tests {
         assert_eq!(f.get("Note1"), None, "the project note is not mixed in");
         assert_eq!(f.get("Note2"), Some("Sheet note"));
     }
+
+    #[test]
+    fn notes_are_in_number_order_and_ignore_lookalikes() {
+        let mut f = Fields::default();
+        for (name, value) in [("Note10", "Ten"), ("Note2", "Two"), ("Note1", " "), ("Notes", "No"), ("NoteX", "No"), ("note 3", "Three")] {
+            f.set(name, value);
+        }
+        assert_eq!(f.notes(), ["Two", "Three", "Ten"]);
+    }
 }

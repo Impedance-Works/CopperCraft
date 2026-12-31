@@ -4,6 +4,7 @@ use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 mod inner;
+mod joined;
 mod nested;
 mod scoped;
 

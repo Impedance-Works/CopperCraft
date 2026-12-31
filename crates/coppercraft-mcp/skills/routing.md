@@ -155,7 +155,7 @@ recomputing the report after every edit, up to 64 edits (exactly 64 is allowed w
 blocking suggestion reason, a malformed suggestion report, a failed step or needing more edits refuses the whole Fix All with nothing changed;
 on success it is one undo step and the result has `all`, `rule`/`group`, `applied` and `patterns`. The result
 names `rule` (also `group`), `kind`, `pair`, `net`, `before`, `after`, `target` and `patterns`; a refused step
-changes nothing.
+changes nothing. Cancelling a running suggestion report, apply or Fix All stops it at the next report and leaves the board as it was.
 To change a pattern already placed, use `pcb.tuning.set` (the app's tuning tool does this when you click a
 placed pattern: keys 1/2 change its miter and 3/4 its space, comma and full stop its amplitude, Space its
 corners and S toggles Single Side on a Sawtooth; click or Enter keeps the change as one undo step, Esc cancels it).
