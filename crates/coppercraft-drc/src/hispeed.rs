@@ -241,6 +241,8 @@ impl Run {
 pub struct PairPad {
     pub at: Point,
     pub reach: f64,
+    /// The one layer the pad has copper on; none for a pad on every layer.
+    pub layer: Option<Layer>,
 }
 
 /// Ends this close are drawn to meet a lead-in, as lengths count them.
@@ -249,13 +251,14 @@ const LEAD_MEET: f64 = 5_000.0;
 /// is not the end of a fan-in.
 const LEAD_MOST: f64 = 5_000_000.0;
 
-fn pair_pad(p: &Pad, at: Point) -> PairPad {
-    PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0 }
+fn pair_pad(p: &Pad, at: Point, layer: Layer) -> PairPad {
+    let through = layer == Layer::MultiLayer || p.hole.as_ref().is_some_and(|h| h.plated);
+    PairPad { at, reach: p.size.x.max(p.size.y) as f64 / 2.0, layer: (!through).then_some(layer) }
 }
 
 fn item_pads(items: &[coppercraft_model::Shared<Item>]) -> Vec<PairPad> {
     items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(p) => Some(pair_pad(p, p.at)),
+        pcb::Kind::Pad(p) => Some(pair_pad(p, p.at, p.layer)),
         _ => None,
     }).collect()
 }
@@ -263,14 +266,20 @@ fn item_pads(items: &[coppercraft_model::Shared<Item>]) -> Vec<PairPad> {
 /// Every pad of `net`, free or part of a footprint, where it lands.
 pub fn net_pads(board: &Board, net: NetId) -> Vec<PairPad> {
     let mut out: Vec<PairPad> = board.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) => Some(pair_pad(p, p.at)),
+        pcb::Kind::Pad(p) if p.net.or(i.net) == Some(net) => Some(pair_pad(p, p.at, p.layer)),
         _ => None,
     }).collect();
+    let copper = Copper::of(board);
     for c in &board.components {
         let place = Place::of(c);
         for i in &c.footprint.items {
             if let pcb::Kind::Pad(p) = &i.kind && p.net.or(i.net) == Some(net) {
-                out.push(pair_pad(p, place.p(p.at)));
+                // A part on the bottom has its pads on the other side.
+                let layer = match copper.targets(p.layer, place.mirror())[..] {
+                    [pos] => copper.0[pos],
+                    _ => p.layer,
+                };
+                out.push(pair_pad(p, place.p(p.at), layer));
             }
         }
     }
@@ -313,7 +322,7 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
     for pad in pads {
         let Some(sep) = other_pads.iter().map(|o| pad.at.distance(o.at)).filter(|d| *d > 0.0).min_by(|a, b| a.total_cmp(b)) else { continue };
         for (i, r) in runs.iter().enumerate() {
-            if spans[i].is_none() {
+            if spans[i].is_none() || pad.layer.is_some_and(|l| l != r.layer) {
                 continue;
             }
             let pitch = r.width as f64 + max_gap(r.layer).unwrap_or(0.0);
@@ -344,42 +353,45 @@ fn lead_in(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], pads: &[PairPad], ot
     }).collect()
 }
 
-/// Follow one uncoupled lead-in from a pad until it reaches a coupled stretch or `bound`.
+/// Follow the uncoupled copper from a pad, on one layer, until the sides run coupled. Only a path
+/// that gets there is a lead-in; its first `bound` is left out.
 fn walk_lead(runs: &[Run], spans: &[Option<Vec<(f64, f64)>>], ends: &[(Point, Point)], start: usize, forward: bool, bound: f64, intervals: &mut [Vec<(f64, f64)>]) {
-    let mut seen = HashSet::new();
-    let mut stack = vec![(start, forward, 0.0)];
-    while let Some((i, forward, mut used)) = stack.pop() {
-        if used >= bound - 1.0 || !seen.insert((i, forward)) {
-            continue;
-        }
+    let mut seen = HashSet::from([(start, forward)]);
+    // Each run reached: which way it is walked, how far from the pad it starts, and the one before.
+    let mut reached = vec![(start, forward, 0.0, None::<usize>)];
+    let mut next = 0;
+    while let Some(&(i, forward, used, _)) = reached.get(next) {
+        let at = next;
+        next += 1;
         let r = &runs[i];
         let Some(sp) = spans[i].as_deref() else { continue };
-        if r.len <= 0.0 {
-            continue;
-        }
-        let prefix = if forward {
-            sp.first().map_or(r.len, |s| s.0.min(r.len))
-        } else {
-            sp.last().map_or(r.len, |s| (r.len - s.1).max(0.0))
-        };
-        let take = prefix.min(bound - used).max(0.0);
-        if take > 0.0 {
-            intervals[i].push(if forward { (0.0, take) } else { (r.len - take, r.len) });
-            used += take;
-        }
-        if prefix < r.len || used >= bound - 1.0 {
+        if !sp.is_empty() {
+            let mut back = Some(at);
+            while let Some(k) = back {
+                let (j, forward, used, before) = reached[k];
+                let (r, sp) = (&runs[j], spans[j].as_deref().unwrap_or_default());
+                let prefix = if forward {
+                    sp.first().map_or(r.len, |s| s.0.min(r.len))
+                } else {
+                    sp.last().map_or(r.len, |s| (r.len - s.1).max(0.0))
+                };
+                let take = prefix.min(bound - used);
+                if take > 0.0 {
+                    intervals[j].push(if forward { (0.0, take) } else { (r.len - take, r.len) });
+                }
+                back = before;
+            }
             continue;
         }
         let exit = if forward { ends[i].1 } else { ends[i].0 };
         for (j, o) in runs.iter().enumerate() {
-            if j == i || spans[j].is_none() || o.layer != r.layer {
+            if j == i || o.layer != r.layer {
                 continue;
             }
-            if ends[j].0.distance(exit) <= LEAD_MEET {
-                stack.push((j, true, used));
-            }
-            if ends[j].1.distance(exit) <= LEAD_MEET {
-                stack.push((j, false, used));
+            for (end, way) in [(ends[j].0, true), (ends[j].1, false)] {
+                if end.distance(exit) <= LEAD_MEET && seen.insert((j, way)) {
+                    reached.push((j, way, used + r.len, Some(at)));
+                }
             }
         }
     }
@@ -804,6 +816,79 @@ mod tests {
         track(&mut b, 1, pt(mm(25.0), mm(10.35)), pt(mm(35.0), mm(10.35)), mm(0.2));
         let v = check(&b);
         assert!(v.iter().any(|v| v.message.contains("USB_P runs")), "{v:?}");
+    }
+
+    /// What the two sides have apart from each other, on a board whose sides never couple in part.
+    fn apart_of(b: &Board) -> [Coord; 2] {
+        let side = |net: u32| b.items.iter().filter(|i| i.net == Some(NetId(net))).cloned().collect::<Vec<_>>();
+        pair_apart(&side(0), &side(1), &|_| Some(mm(0.2)))
+    }
+
+    /// The fan-in of `pad_fan_in_to_widely_spaced_pads_is_not_uncoupled_length`, on copper layer `layer`.
+    fn fan_in(b: &mut Board, layer: u8) {
+        pad_at(b, 0, (5.0, 9.0));
+        pad_at(b, 1, (5.0, 11.0));
+        trace(b, 0, layer, (5.0, 9.0), (6.0, 10.0), 0.2);
+        trace(b, 1, layer, (5.0, 11.0), (6.0, 10.35), 0.2);
+        trace(b, 0, layer, (6.0, 10.0), (15.0, 10.0), 0.2);
+        trace(b, 1, layer, (6.0, 10.35), (15.0, 10.35), 0.2);
+    }
+
+    #[test]
+    fn sides_that_never_come_together_have_no_lead_in() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 14.0));
+        trace(&mut b, 0, 0, (5.0, 9.0), (15.0, 9.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 14.0), (15.0, 14.0), 0.2);
+        assert_eq!(apart_of(&b), [mm(10.0), mm(10.0)]);
+        assert!(check(&b).iter().any(|v| v.message.contains("USB_P runs")), "{:?}", check(&b));
+    }
+
+    #[test]
+    fn only_the_end_that_reaches_the_coupled_stretch_has_a_lead_in() {
+        let mut b = board(uncoupled_rule(0.1));
+        fan_in(&mut b, 0);
+        // Stubs from two more pads, which stop before they meet anything.
+        pad_at(&mut b, 0, (30.0, 9.0));
+        pad_at(&mut b, 1, (30.0, 14.0));
+        trace(&mut b, 0, 0, (30.0, 9.0), (25.0, 9.0), 0.2);
+        trace(&mut b, 1, 0, (30.0, 14.0), (25.0, 14.0), 0.2);
+        assert_eq!(apart_of(&b), [mm(5.0), mm(5.0)]);
+    }
+
+    #[test]
+    fn a_lead_that_changes_layer_before_it_couples_is_counted() {
+        let mut b = board(uncoupled_rule(0.1));
+        pad_at(&mut b, 0, (5.0, 9.0));
+        pad_at(&mut b, 1, (5.0, 11.0));
+        trace(&mut b, 0, 0, (5.0, 9.0), (6.0, 9.0), 0.2);
+        trace(&mut b, 1, 0, (5.0, 11.0), (6.0, 11.0), 0.2);
+        via_at(&mut b, 0, (6.0, 9.0));
+        via_at(&mut b, 1, (6.0, 11.0));
+        trace(&mut b, 0, 1, (6.0, 9.0), (7.0, 10.0), 0.2);
+        trace(&mut b, 1, 1, (6.0, 11.0), (7.0, 10.35), 0.2);
+        trace(&mut b, 0, 1, (7.0, 10.0), (15.0, 10.0), 0.2);
+        trace(&mut b, 1, 1, (7.0, 10.35), (15.0, 10.35), 0.2);
+        // On purpose: a lead-in is followed on the pad's own layer only, so what runs from the pad
+        // to the via, and on from there, is uncoupled length.
+        assert!(apart_of(&b).iter().all(|apart| *apart > mm(2.0)), "{:?}", apart_of(&b));
+    }
+
+    #[test]
+    fn a_pad_starts_a_lead_in_only_on_a_layer_it_has_copper_on() {
+        let mut b = board(uncoupled_rule(0.1));
+        fan_in(&mut b, 1);
+        assert!(apart_of(&b).iter().all(|apart| *apart > mm(1.0)), "{:?}", apart_of(&b));
+        assert!(check(&b).iter().any(|v| v.message.contains("USB_P runs")), "{:?}", check(&b));
+        // Through-hole pads are on both.
+        for i in &mut b.items {
+            if let pcb::Kind::Pad(p) = &mut i.kind {
+                p.layer = Layer::MultiLayer;
+                p.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+            }
+        }
+        assert_eq!(apart_of(&b), [0, 0]);
     }
 
     fn widths(min: f64, max: f64) -> LayerWidths {
