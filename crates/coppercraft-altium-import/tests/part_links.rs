@@ -404,6 +404,34 @@ fn channel_parts_keep_the_names_the_board_has() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A board part whose Altium record only has the sheet's designator (C1) takes the channel's own
+/// name (C1A), from its unique id path and the project's designator format, and the placement file
+/// uses that name.
+#[test]
+fn channel_parts_are_named_from_their_channel_when_the_board_holds_the_sheet_name() {
+    let mut p = Project::new("P");
+    p.params.push(coppercraft_model::Param { name: "ChannelDesignatorFormatString".into(), value: "$Component$ChannelAlpha".into() });
+    p.sheets.push(sheet("Top.SchDoc", vec![symbol(1, "LEFT", "Child.SchDoc"), symbol(2, "RIGHT", "Child.SchDoc")]).into());
+    p.sheets.push(sheet("Child.SchDoc", vec![part(6, "C1", "CAP", "CCCCCCCC", (1, 1))]).into());
+    let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), ..Default::default() };
+    for c in [placed(21, "C1", "1/6", ""), placed(22, "C1", "2/6", "")] {
+        b.components.push(c.into());
+    }
+    p.boards.push(b.into());
+    let dir = std::env::temp_dir().join(format!("coppercraft-links-channel-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    coppercraft_altium_import::writeback::export_new(&p, &dir).unwrap();
+    let imported = coppercraft_altium_import::import(&dir.join("P.PrjPcb")).unwrap();
+    let names: Vec<&str> = imported.project.boards[0].components.iter().map(|c| c.designator.as_str()).collect();
+    assert_eq!(names, ["C1A", "C1B"]);
+    let mut warnings = vec![];
+    let s = coppercraft_outjob::PnpSettings { columns: vec!["Designator".into()], ..Default::default() };
+    let (_, rows) = coppercraft_outjob::pnp_table(&imported.project, &imported.project.boards[0], None, &s, &mut warnings).unwrap();
+    assert_eq!(rows, [["C1A"], ["C1B"]], "{warnings:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A sheet nothing opens repeats a designator of the design with other parameters. The import takes
 /// the board part's from the sheets under the top alone, and so does the export: nothing changed.
 #[test]

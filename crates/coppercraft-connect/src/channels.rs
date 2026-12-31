@@ -170,6 +170,27 @@ pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Des
         }
     }
     key_board(d, board);
+    name_board(d, board);
+}
+
+/// Give a board part the name of its channel when the board still calls it as the sheet does (R1
+/// for R1A): an Altium board record holds that source name, and the channel's own name is what
+/// the board shows. A board name of its own (R1_CH1) stays.
+pub fn name_board(d: &Design, board: &mut pcb::Board) {
+    let index = crate::variants::Index::new(d);
+    for c in &mut board.components {
+        let Some(name) = index.name_of(&c.part) else { continue };
+        let drawn = d.drawn.get(name).map_or(name, String::as_str);
+        if c.designator != drawn || name == drawn {
+            continue;
+        }
+        let old = std::mem::replace(&mut c.designator, name.to_string());
+        for item in &mut c.footprint.items {
+            if let coppercraft_model::pcb::Kind::Text(t) = &mut item.kind && t.text == old {
+                t.text = name.to_string();
+            }
+        }
+    }
 }
 
 /// A step of a key (`40:3`) as a step of Altium's path: `\\3SYMBOL`.
