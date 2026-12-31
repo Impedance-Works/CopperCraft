@@ -21,7 +21,6 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         ] }),
         "pcb.route.retrace_selected" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
-            p("net", Kind::Net, false, "Net name; unused for retracing."),
             p("items", Kind::Any, false, "List of track ids to retrace; default the selection."),
             p("width", Kind::Length, false, "Width to use: \"min\", \"preferred\" (default), \"max\" or \"current\", or a length such as \"0.3mm\"."),
         ] }),

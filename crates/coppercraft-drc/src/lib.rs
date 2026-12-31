@@ -19,6 +19,7 @@ mod length;
 mod live;
 mod material;
 mod mfg;
+mod near;
 mod missing_layer;
 mod no_net;
 pub mod names;
@@ -39,6 +40,7 @@ pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, length_groups, pair_apart, within_pair};
 pub use mfg::text_box;
+pub use near::check_near;
 pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
 pub use cut_off::{CutOff, cut_off};
@@ -434,6 +436,30 @@ pub fn check(board: &Board) -> Vec<Violation> {
     out
 }
 
+/// One violation per pair of items, at their closest pieces (a pour is many pieces).
+#[derive(Default)]
+struct Nearest {
+    seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)>,
+    found: Vec<Violation>,
+}
+
+impl Nearest {
+    fn add(&mut self, d: f64, v: Violation) {
+        let key = (v.kind, v.items[0].clone(), v.items[1].clone());
+        match self.seen.get_mut(&key) {
+            Some((k, best)) if d < *best => {
+                self.found[*k] = v;
+                *best = d;
+            }
+            Some(_) => {}
+            None => {
+                self.seen.insert(key, (self.found.len(), d));
+                self.found.push(v);
+            }
+        }
+    }
+}
+
 /// Run every check with exactly `rules` (no fallbacks).
 pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     let step = |n, what| _ = coppercraft_model::progress::report(what, n, 8);
@@ -760,16 +786,53 @@ impl<'a> Ctx<'a> {
         bare.filter_map(|i| Some((i, nets.get(&uf.find(i))?.clone()))).collect()
     }
 
+    /// The clearance or short between objects `i` and `j`, in the order the sweep looks at them,
+    /// with its distance and the violation it makes.
+    fn pair_fault(&self, clearances: &Clearances<'_>, tie_nets: &HashMap<usize, HashSet<NetId>>, opened: &HashSet<(usize, usize)>, margin: Coord, i: usize, j: usize) -> Option<(f64, Violation)> {
+        let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
+        let (oi, oj) = (&self.objs[i], &self.objs[j]);
+        // Copper of one net, on no net, or of one item never clashes.
+        if oi.net == oj.net || oi.owner == oj.owner {
+            return None;
+        }
+        // A net tie joins its nets on purpose.
+        if self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net) {
+            return None;
+        }
+        // Nothing at `margin` or beyond can short or break a clearance.
+        let (d, at) = distance_within(&oi.geo, &oj.geo, margin as f64 + 1.0)?;
+        let both = oi.net.is_some() && oj.net.is_some();
+        let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
+        let (kind, message) = if both && d <= TOUCH {
+            let r = applicable(self.rules, &RuleKind::ShortCircuit, ia, Some(ib))?;
+            if matches!(r.values(), RuleValues::ShortCircuit(sc) if sc.allowed == Some(true)) {
+                return None;
+            }
+            (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
+        } else {
+            // No clearance rule asks for more than `margin`. Copper may come up to a bare hole
+            // of its own net, and an area run over it, where the drill does not open the net.
+            if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && !opened.contains(&(i.min(j), i.max(j))) {
+                return None;
+            }
+            let (r, gap) = clearances.between(ia, ib)?;
+            if d + SLACK >= gap as f64 {
+                return None;
+            }
+            (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap)), to_mm(d.max(0.0).round() as Coord)))
+        };
+        let (ka, kb) = if oi.key <= oj.key { (oi.key.clone(), oj.key.clone()) } else { (oj.key.clone(), oi.key.clone()) };
+        let message = message.replace("{a}", &ka.to_string()).replace("{b}", &kb.to_string());
+        Some((d, Violation { kind, message, at, items: vec![ka, kb] }))
+    }
+
     /// Clearance and shorts, from one sweep over each layer, then what is not connected.
     fn pairs(&mut self, board: &Board) {
         let clearances = Clearances::of(self.rules);
         // At least TOUCH, so copper of two nets that near is a short on a board without a clearance too.
         let margin = clearances.reach().max(TOUCH as Coord);
         let tie_nets = self.tie_nets();
-        let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
-        // One violation per pair of items, at their closest pieces (a pour is many pieces).
-        let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
-        let mut found = vec![];
+        let mut closest = Nearest::default();
         for layer in 0..self.copper.count() {
             let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].layer == layer).collect();
             idx.sort_by_key(|&i| self.objs[i].geo.bbox.min.x);
@@ -784,55 +847,12 @@ impl<'a> Ctx<'a> {
                     if bj.min.y > bi.max.y + margin || bj.max.y < bi.min.y - margin {
                         continue;
                     }
-                    let (oi, oj) = (&self.objs[i], &self.objs[j]);
-                    // Copper of one net, on no net, or of one item never clashes.
-                    if oi.net == oj.net || oi.owner == oj.owner {
-                        continue;
-                    }
-                    // A net tie joins its nets on purpose.
-                    if self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) || tie_joins(i, oj.net) || tie_joins(j, oi.net) {
-                        continue;
-                    }
-                    // Nothing at `margin` or beyond can short or break a clearance.
-                    let Some((d, at)) = distance_within(&oi.geo, &oj.geo, margin as f64 + 1.0) else { continue };
-                    let both = oi.net.is_some() && oj.net.is_some();
-                    let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
-                    let (kind, message) = if both && d <= TOUCH {
-                        let Some(r) = applicable(self.rules, &RuleKind::ShortCircuit, ia, Some(ib)) else { continue };
-                        if matches!(r.values(), RuleValues::ShortCircuit(sc) if sc.allowed == Some(true)) {
-                            continue;
-                        }
-                        (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
-                    } else {
-                        // No clearance rule asks for more than `margin`. Copper may come up to a bare hole
-                        // of its own net, and an area run over it, where the drill does not open the net.
-                        if d + SLACK >= margin as f64 || ia.net.is_some() && ia.net == ib.net && !opened.contains(&(i.min(j), i.max(j))) {
-                            continue;
-                        }
-                        let Some((r, gap)) = clearances.between(ia, ib) else { continue };
-                        if d + SLACK >= gap as f64 {
-                            continue;
-                        }
-                        (Kind::Clearance, format!("{}: {{a}} and {{b}} are {:.3} mm apart", label(r, &mm_str(gap)), to_mm(d.max(0.0).round() as Coord)))
-                    };
-                    let (ka, kb) = if oi.key <= oj.key { (oi.key.clone(), oj.key.clone()) } else { (oj.key.clone(), oi.key.clone()) };
-                    let message = message.replace("{a}", &ka.to_string()).replace("{b}", &kb.to_string());
-                    let v = Violation { kind, message, at, items: vec![ka.clone(), kb.clone()] };
-                    match seen.get_mut(&(kind, ka.clone(), kb.clone())) {
-                        Some((k, best)) if d < *best => {
-                            found[*k] = v;
-                            *best = d;
-                        }
-                        Some(_) => {}
-                        None => {
-                            seen.insert((kind, ka, kb), (found.len(), d));
-                            found.push(v);
-                        }
-                    }
+                    let Some((d, v)) = self.pair_fault(&clearances, &tie_nets, &opened, margin, i, j) else { continue };
+                    closest.add(d, v);
                 }
             }
         }
-        self.out.extend(found);
+        self.out.extend(closest.found);
         let mut joined = self.connected();
         self.unrouted(board, &mut joined);
         self.find_stranded(board, &mut joined);
@@ -882,6 +902,11 @@ impl<'a> Ctx<'a> {
 
     /// Copper too close to the board edge or a cutout, or off the board altogether.
     fn edges(&mut self, board: &Board) {
+        self.edges_some(board, None);
+    }
+
+    /// [`Ctx::edges`] for only the free items `ids` when given.
+    pub(crate) fn edges_some(&mut self, board: &Board, only: Option<&HashSet<Id>>) {
         let material = material::Material::of(board);
         let segs = material.edges();
         if segs.is_empty() {
@@ -891,10 +916,19 @@ impl<'a> Ctx<'a> {
         let off = material.off();
         let mut seen: HashSet<ItemRef> = HashSet::new();
         let mut found = vec![];
+        let total = match only {
+            Some(ids) => self.objs.iter().filter(|o| matches!(&o.key, ItemRef::Item(id) if ids.contains(id))).count(),
+            None => 0,
+        };
+        let mut done = 0usize;
         for o in &self.objs {
-            if seen.contains(&o.key) {
+            if only.is_some_and(|ids| !matches!(&o.key, ItemRef::Item(id) if ids.contains(id))) || seen.contains(&o.key) {
                 continue;
             }
+            if total > 0 && done.is_multiple_of(32) {
+                let _ = coppercraft_model::progress::report("Checking the board edge", done, total);
+            }
+            done += 1;
             let Some(rule) = applicable(self.rules, &RuleKind::BoardOutlineClearance, &self.infos[o.info], None) else { continue };
             let Some(limit) = rule.length("GAP").map(|l| l.0) else { continue };
             let probe: Rect = o.geo.bbox.inflate(limit);

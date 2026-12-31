@@ -22,7 +22,12 @@ fn in_range(v: i32) -> bool {
 
 #[test]
 fn every_data_stream_round_trips() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("every_data_stream_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let c = Compound::read(&path).unwrap();
         let mut n = 0;
         for s in c.streams.iter().filter(|s| s.path.ends_with("/Data")) {
@@ -37,7 +42,12 @@ fn every_data_stream_round_trips() {
 
 #[test]
 fn whole_file_round_trips() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("whole_file_round_trips", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let doc = PcbDoc::read(&path).unwrap();
         let c = doc.to_compound();
         assert_eq!(c.streams.len(), doc.compound.streams.len());
@@ -56,7 +66,12 @@ fn whole_file_round_trips() {
 
 #[test]
 fn counts_match_headers_and_streams_fully_framed() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("counts_match_headers_and_streams_fully_framed", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let doc = PcbDoc::read(&path).unwrap();
         for (name, d) in &doc.streams {
             let header = doc.compound.stream(&format!("/{name}/Header")).unwrap_or_else(|| panic!("{name}: no Header"));
@@ -81,7 +96,12 @@ fn counts_match_headers_and_streams_fully_framed() {
 
 #[test]
 fn indices_and_geometry_are_sane() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("indices_and_geometry_are_sane", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let doc = PcbDoc::read(&path).unwrap();
         let (nets, comps) = (doc.nets().len(), doc.components().len());
         let net_ok = |n: Option<u16>| n.is_none_or(|n| (n as usize) < nets);
@@ -161,7 +181,12 @@ fn indices_and_geometry_are_sane() {
 
 #[test]
 fn layer_names_agree_with_board_stack() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("layer_names_agree_with_board_stack", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let doc = PcbDoc::read(&path).unwrap();
         let stack = doc.stack_layers();
         assert!(!stack.is_empty());
@@ -179,7 +204,12 @@ fn layer_names_agree_with_board_stack() {
 
 #[test]
 fn editing_one_track_changes_only_that_record() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("editing_one_track_changes_only_that_record", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let mut doc = PcbDoc::read(&path).unwrap();
         let before = doc.tracks().to_vec();
         let i = before.len() / 2;
@@ -212,7 +242,12 @@ fn editing_one_track_changes_only_that_record() {
 
 #[test]
 fn editing_props_and_adding_a_record_updates_header() {
-    for path in corpus() {
+    let files = corpus();
+    if files.is_empty() {
+        coppercraft_skips::skip("editing_props_and_adding_a_record_updates_header", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in files {
         let mut doc = PcbDoc::read(&path).unwrap();
         let n = doc.components().len();
         let old = doc.components()[0].get("PATTERN");
@@ -237,7 +272,12 @@ fn editing_props_and_adding_a_record_updates_header() {
 
 #[test]
 fn moving_a_pad_and_via_reads_back() {
-    for path in corpus() {
+    let paths = corpus();
+    if paths.is_empty() {
+        coppercraft_skips::skip("moving_a_pad_and_via_reads_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for path in paths {
         let mut doc = PcbDoc::read(&path).unwrap();
         let (px, vy) = (doc.pads()[3].x(), doc.vias()[2].y());
         doc.pads_mut()[3].set_x(px + 100);

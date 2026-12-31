@@ -18,8 +18,13 @@ use upgraded::{corpus, upgraded};
 #[test]
 fn the_corpus_has_the_nets_kicad_finds() {
     let all = corpus();
-    let Some(cli) = kicad_cli().filter(|_| !all.is_empty()) else {
-        return eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
+    if all.is_empty() {
+        coppercraft_skips::skip("the_corpus_has_the_nets_kicad_finds", "COPPERCRAFT_KICAD_CORPUS");
+        return;
+    }
+    let Some(cli) = kicad_cli() else {
+        coppercraft_skips::skip("the_corpus_has_the_nets_kicad_finds", "kicad-cli");
+        return;
     };
     let (mut nets, mut failed) = (0, vec![]);
     for pro in &all {
@@ -452,6 +457,9 @@ const CASES: [Case; 13] = [
 fn small_sheets_have_the_nets_kicad_finds() {
     let mut wrong = String::new();
     let cli = kicad_cli();
+    if cli.is_none() {
+        coppercraft_skips::skip("small_sheets_have_the_nets_kicad_finds", "kicad-cli");
+    }
     for (name, make, want) in CASES {
         let dir = temp_dir("case");
         make(&dir);

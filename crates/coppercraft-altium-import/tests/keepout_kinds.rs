@@ -106,7 +106,12 @@ fn a_keepout_keeps_out_the_same_kinds_of_object() {
 /// On real boards: what the keepouts keep out is the same after a new file as before it.
 #[test]
 fn corpus_keepouts_come_back() {
-    for (n, src) in coppercraft_altium::corpus_files(&["PcbDoc"]).into_iter().enumerate() {
+    let files = coppercraft_altium::corpus_files(&["PcbDoc"]);
+    if files.is_empty() {
+        coppercraft_skips::skip("corpus_keepouts_come_back", "COPPERCRAFT_CORPUS");
+        return;
+    }
+    for (n, src) in files.into_iter().enumerate() {
         let p = import(&src).unwrap().project;
         // A record on the keepout layer is one with or without the flag, and is written with it.
         let kinds = |d: &PcbDoc| kept_out(d).into_iter().filter(|k| k.1 != 31).collect::<Vec<_>>();

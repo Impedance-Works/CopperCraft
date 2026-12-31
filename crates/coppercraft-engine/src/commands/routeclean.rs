@@ -38,8 +38,6 @@ struct A {
 struct Retrace {
     #[serde(default)]
     board: usize,
-    #[allow(dead_code)]
-    net: Option<String>,
     items: Option<Vec<u64>>,
     width: Option<Value>,
 }
@@ -938,6 +936,7 @@ mod tests {
     use coppercraft_model::pcb;
     use serde_json::json;
     use std::cell::Cell;
+    use coppercraft_model::geom::Coord;
 
     thread_local!(pub(super) static WORK: Cell<usize> = const { Cell::new(0) });
 
@@ -1381,14 +1380,14 @@ mod tests {
         let mut s = board();
         let plus = line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"]]), "D+");
         line(&mut s, json!([["5mm", "10mm"], ["10mm", "10mm"]]), "D-");
-        s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"TOPLAYER_MINWIDTH": "0.15mm", "TOPLAYER_PREFWIDTH": "0.2mm", "TOPLAYER_MAXWIDTH": "0.3mm"}})).unwrap();
+        s.run("rules.set", json!({"name": "DiffPairsRouting", "values": {"TOPLAYER_MINWIDTH": "0.15mm", "TOPLAYER_PREFWIDTH": "0.2mm", "TOPLAYER_MAXWIDTH": "0.3048mm"}})).unwrap();
         let run = |s: &mut Session, width: &str| s.run("pcb.route.retrace_selected", json!({"items": plus.clone(), "width": width})).unwrap();
         run(&mut s, "preferred");
         assert_eq!(width_of(&s, plus[0]), 200_000);
         run(&mut s, "min");
         assert_eq!(width_of(&s, plus[0]), 150_000);
         run(&mut s, "max");
-        assert_eq!(width_of(&s, plus[0]), 300_000);
+        assert_eq!(width_of(&s, plus[0]), 304_800);
     }
 
     #[test]
@@ -1398,8 +1397,8 @@ mod tests {
             s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": pts, "width": "0.254mm", "net": net})).unwrap()["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>()
         };
         let a = add(&mut s, json!([["5mm", "10mm"], ["20mm", "10mm"]]), "A")[0];
-        add(&mut s, json!([["5mm", "10.6mm"], ["20mm", "10.6mm"]]), "B");
-        for (name, x, y, net) in [("1", "5mm", "10mm", "A"), ("2", "20mm", "10mm", "A"), ("1", "5mm", "10.6mm", "B"), ("2", "20mm", "10.6mm", "B")] {
+        add(&mut s, json!([["5mm", "10.55mm"], ["20mm", "10.55mm"]]), "B");
+        for (name, x, y, net) in [("1", "5mm", "10mm", "A"), ("2", "20mm", "10mm", "A"), ("1", "5mm", "10.55mm", "B"), ("2", "20mm", "10.55mm", "B")] {
             s.run("pcb.place.pad", json!({"at": [x, y], "size": ["0.3mm", "0.3mm"], "name": name, "net": net})).unwrap();
         }
         s.run("rules.set", json!({"name": "Wide A", "kind": "Width", "scope1": "InNet('A')", "values": {"MINLIMIT": "0.2mm", "PREFEREDWIDTH": "0.6mm", "MAXLIMIT": "0.8mm"}})).unwrap();
