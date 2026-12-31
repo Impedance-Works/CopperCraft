@@ -6,13 +6,18 @@
 //! the ratsnest. A second test strips the nets of the example boards one at a time and routes them
 //! again. `routes/baseline.json` holds the results; a scene may get better but not worse.
 //!
+//! The second test takes long, so it runs only with `COPPERCRAFT_ROUTE_BOARDS=all`: in the run after
+//! each merge into staging (`scripts/ci/full-tests.sh`), not for a pull request. The small cases in
+//! `coppercraft-route` (`tests/cases.rs`) stand in for it everywhere else.
+//!
 //! `COPPERCRAFT_ROUTE_BASELINE=write` rewrites the baseline, `COPPERCRAFT_ROUTE_ONLY=push` runs the
 //! scenes with that in their name, and `COPPERCRAFT_ROUTE_SHOTS=dir` saves a picture of each
 //! scene's furthest point. Times are printed, never compared: they mean something only side by
 //! side on one computer.
 
 use crate::spread::spread;
-use coppercraft_drc::{Kind, check, ratsnest};
+use checks::{breaks, missing};
+use coppercraft_drc::ratsnest;
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use coppercraft_model::Id;
@@ -20,8 +25,12 @@ use coppercraft_route::{InteractiveRoute, Mode, Moved, Options, Proposal, Start}
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+#[path = "../../coppercraft-route/tests/checks/mod.rs"]
+mod checks;
 
 const MODES: [(&str, Mode); 2] = [("walkaround", Mode::Walkaround), ("shove", Mode::Shove)];
 
@@ -103,27 +112,6 @@ fn steps(path: &[Value], start: Point) -> Vec<Step> {
         }
     }
     out
-}
-
-/// Rule breaks by kind. What a half-finished route always has is left out, and what one track of a
-/// pair or a length group cannot satisfy alone.
-fn breaks(b: &Board) -> BTreeMap<String, usize> {
-    let mut m = BTreeMap::new();
-    for v in check(b) {
-        if !matches!(v.kind, Kind::Unrouted | Kind::NetAntenna | Kind::UnconnectedPin | Kind::AcuteAngle | Kind::DiffPair | Kind::MatchedLength | Kind::NetLength) {
-            *m.entry(format!("{:?}", v.kind)).or_default() += 1;
-        }
-    }
-    m
-}
-
-/// Connections still missing, by net.
-fn missing(b: &Board, but: Option<NetId>) -> BTreeMap<NetId, usize> {
-    let mut m = BTreeMap::new();
-    for r in ratsnest(b).iter().filter(|r| Some(r.net) != but) {
-        *m.entry(r.net).or_default() += 1;
-    }
-    m
 }
 
 fn with(b: &Board, p: &Proposal) -> Board {
@@ -332,7 +320,18 @@ struct Sweep {
 
 #[test]
 fn examples_route_again_no_worse_than_the_baseline() {
+    // Written to stderr itself, so that the line shows although the test passes.
+    let all = std::env::var("COPPERCRAFT_ROUTE_BOARDS").is_ok_and(|v| v == "all");
     let only = std::env::var("COPPERCRAFT_ROUTE_ONLY").unwrap_or_default();
+    let said = match (all, only.is_empty()) {
+        (false, _) => "Example boards re-routed: NONE. examples_route_again_no_worse_than_the_baseline did NOT run; COPPERCRAFT_ROUTE_BOARDS=all runs it.".into(),
+        (true, true) => "Example boards re-routed: all.".into(),
+        (true, false) => format!("Example boards re-routed: only those with {only:?} in their name."),
+    };
+    writeln!(std::io::stderr(), "{said}").unwrap();
+    if !all {
+        return;
+    }
     let mut now = BTreeMap::new();
     println!("{:<28} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "example", "cases", "done", "clean", "start", "p50", "p95", "max");
     let names: Vec<&str> = ["led-board", "rp2040-min", "usb-4layer", "usb-hub"].into_iter().filter(|name| name.contains(&only)).collect();

@@ -147,9 +147,15 @@ fn plain(xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, outlines: bool) -> usize {
     }
 }
 
-/// Whether a whole board is more than a view may take, so that each frame has to count what it shows.
-pub(super) fn heavy<'a>(all: impl Iterator<Item = (&'a pcb::Kind, Option<&'a Tess>)>) -> bool {
-    all.map(|(k, t)| full(None, k, t)).sum::<usize>() > VIEW
+/// Vertices a primitive takes at most, at any zoom.
+pub(super) fn load(k: &pcb::Kind, tess: Option<&Tess>) -> usize {
+    full(None, k, tess)
+}
+
+/// Whether a whole board, of that [`load`], is more than a view may take, so that each frame has to
+/// count what it shows.
+pub(super) fn heavy(load: usize) -> bool {
+    load > VIEW
 }
 
 /// Text smaller than this is left out of a coarse view: it cannot be read.

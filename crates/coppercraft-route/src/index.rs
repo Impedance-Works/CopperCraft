@@ -63,6 +63,9 @@ pub(crate) struct Index {
     trees: Vec<RTree<Entry>>,
     /// The largest clearance any rule asks, to widen searches.
     pub max_gap: Coord,
+    /// The stretch of arc each chord of one belongs to, and the corners of the octagon round each.
+    arc_of: HashMap<usize, usize>,
+    stretches: Vec<Vec<Point>>,
     /// Obstacles looked at so far, and how many may be before the searches give up.
     pub used: Cell<usize>,
     limit: Cell<usize>,
@@ -134,7 +137,8 @@ impl Index {
             .collect();
         let outline = of_kind(&world.rules, &RuleKind::BoardOutlineClearance).into_iter().filter_map(|r| r.length("GAP")).map(|l| l.0);
         let max_gap = outline.fold(Clearances::of(&world.rules).reach(), i64::max);
-        Index { world, obs, trees, max_gap, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
+        let (arc_of, stretches) = stretches(&obs, n);
+        Index { world, obs, trees, max_gap, arc_of, stretches, used: Cell::new(0), limit: Cell::new(usize::MAX), gaps: RefCell::default() }
     }
 
     /// From here on the searches may look at `n` more obstacles in all; None is no limit. This is
@@ -181,6 +185,58 @@ impl Index {
     pub fn near(&self, layer: usize, r: Rect) -> impl Iterator<Item = usize> + '_ {
         self.trees[layer].locate_in_envelope_intersecting(&aabb(r)).map(|e| e.data)
     }
+}
+
+/// An arc is many short chords. Corners taken from each would swamp the path search, so every run of
+/// chords that turns up to 22.5 degrees gets one octagon to walk round.
+fn stretches(obs: &[Ob], layers: usize) -> (HashMap<usize, usize>, Vec<Vec<Point>>) {
+    const MAX_STEP: f64 = 20.0;
+    // Half the octagon's 45 degrees: longer stretches lose narrow curved channels.
+    const MAX_TURN: f64 = 23.0;
+    let heading = |(a, b): (Point, Point)| ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees();
+    let mut runs: Vec<Vec<usize>> = vec![];
+    // The last one-segment obstacle of each layer (and of the board edge): its index, and how far its
+    // run has turned and which it is, once it has one.
+    let mut last: Vec<Option<(usize, f64, Option<usize>)>> = vec![None; layers + 1];
+    for (i, o) in obs.iter().enumerate() {
+        let &[(a, b)] = &o.shape.segs[..] else { continue };
+        let slot = &mut last[o.layer.unwrap_or(layers)];
+        let joins = slot.and_then(|(j, turned, run)| {
+            let p = &obs[j];
+            if p.shape.segs[0].1 != a || p.shape.r != o.shape.r || p.info != o.info || p.key != o.key {
+                return None;
+            }
+            let turn = ((heading((a, b)) - heading(p.shape.segs[0]) + 540.0) % 360.0 - 180.0).abs();
+            (turn > 0.01 && turn < MAX_STEP && turned + turn <= MAX_TURN).then_some((j, turned + turn, run))
+        });
+        *slot = Some(match joins {
+            Some((j, turned, run)) => {
+                let r = run.unwrap_or_else(|| {
+                    runs.push(vec![j]);
+                    runs.len() - 1
+                });
+                runs[r].push(i);
+                (i, turned, Some(r))
+            }
+            None => (i, 0.0, None),
+        });
+    }
+    let of = runs.iter().enumerate().flat_map(|(n, run)| run.iter().map(move |&i| (i, n))).collect();
+    let corners = runs.iter().map(|run| bounding_octagon(run.iter().flat_map(|&i| obs[i].shape.segs.iter().flat_map(|&(a, b)| [a, b])))).collect();
+    (of, corners)
+}
+
+/// The corners of the smallest octagon with 45 degree sides that holds the points.
+fn bounding_octagon(points: impl Iterator<Item = Point>) -> Vec<Point> {
+    // The furthest the points reach east, north-east, north, and so on round.
+    let mut far = [Coord::MIN; 8];
+    for p in points {
+        for (f, v) in far.iter_mut().zip([p.x, p.x + p.y, p.y, p.y - p.x, -p.x, -p.x - p.y, -p.y, p.x - p.y]) {
+            *f = (*f).max(v);
+        }
+    }
+    let [e, ne, n, nw, w, sw, s, se] = far;
+    vec![pt(e, ne - e), pt(ne - n, n), pt(n - nw, n), pt(-w, nw - w), pt(-w, w - sw), pt(s - sw, -s), pt(se - s, -s), pt(e, e - se)]
 }
 
 /// Something in the way: a board obstacle or one of our walls.
@@ -360,14 +416,26 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// The convex octagon hull our centreline must stay out of, around a key.
+    /// The stretch of arc a key is a chord of.
+    pub fn stretch(&self, k: Key) -> Option<usize> {
+        match k {
+            Key::Ob(i) => self.ix.arc_of.get(&i).copied(),
+            Key::Wall(_) => None,
+        }
+    }
+
+    /// The convex octagon hull our centreline must stay out of, around a key: for a chord of an
+    /// arc, around its whole stretch.
     pub fn hull(&self, k: Key) -> std::rc::Rc<Vec<Point>> {
         if let Some(h) = self.hulls.borrow().get(&k) {
             return h.clone();
         }
         let s = self.shape(k);
         let r = (s.r + self.gap(k) as f64 + self.width as f64 / 2.0).ceil() as Coord + 2;
-        let h = std::rc::Rc::new(octagon_hull(s.segs.iter().flat_map(|&(a, b)| [a, b]), r));
+        let h = std::rc::Rc::new(match self.stretch(k) {
+            Some(n) => octagon_hull(self.ix.stretches[n].iter().copied(), r),
+            None => octagon_hull(s.segs.iter().flat_map(|&(a, b)| [a, b]), r),
+        });
         self.hulls.borrow_mut().insert(k, h.clone());
         h
     }

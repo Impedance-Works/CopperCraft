@@ -3,6 +3,8 @@ use coppercraft_geom::{Rect, mil, pt};
 use coppercraft_model::pcb::{Edge, Item, Kind, Net, Pad, PadShape, Via};
 use coppercraft_model::rules::RuleSet;
 
+mod arc;
+
 fn p(x: f64, y: f64) -> Point {
     pt(mm(x), mm(y))
 }

@@ -15,6 +15,7 @@ serde.workspace = true
 
 [dev-dependencies]
 coppercraft-pour = { path = "../coppercraft-pour" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -266,6 +266,55 @@ fn usb_4layer_step() {
     check(include_str!("../../../examples/usb-4layer/design.json"));
 }
 
+/// Counts what `write_to` hands over at once.
+#[derive(Default)]
+struct Pieces {
+    text: Vec<u8>,
+    writes: usize,
+    largest: usize,
+}
+
+impl std::io::Write for Pieces {
+    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        self.largest = self.largest.max(part.len());
+        self.text.extend_from_slice(part);
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A file of several gigabytes must not be built up in memory first: it leaves entity by entity.
+#[test]
+fn the_file_is_written_as_it_goes_not_built_in_memory() {
+    let p = design(include_str!("../../../examples/usb-4layer/design.json"));
+    let mut out = Pieces::default();
+    let models = coppercraft_models::StepModels::new(&p);
+    let written = step::write_to(&p, 0, None, "x", &mut vec![], &models, &mut out).unwrap();
+    assert_eq!((written.bytes, written.solids), (out.text.len() as u64, String::from_utf8_lossy(&out.text).matches("MANIFOLD_SOLID_BREP(").count()));
+    assert!(out.writes > 1000 && out.largest * 20 < out.text.len(), "{} writes, the largest {} of {} bytes", out.writes, out.largest, out.text.len());
+}
+
+#[test]
+fn a_write_that_fails_is_reported() {
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let p = design(include_str!("../../../examples/led-board/design.json"));
+    let models = coppercraft_models::StepModels::new(&p);
+    let failed = step::write_to(&p, 0, None, "x", &mut vec![], &models, &mut Full).err().map(|e| e.to_string());
+    assert_eq!(failed.as_deref(), Some("could not write the STEP file: disk full"));
+}
+
 #[test]
 fn step_output_runs_in_a_job_and_follows_the_variant() {
     let mut p = design(include_str!("../../../examples/led-board/design.json"));
@@ -282,6 +331,63 @@ fn step_output_runs_in_a_job_and_follows_the_variant() {
     let text = std::fs::read_to_string(rep.outputs[0].path.join(&rep.outputs[0].files[0])).unwrap();
     let names: Vec<String> = Step::parse(&text).solids().into_keys().collect();
     assert!(names.contains(&"J1".to_string()) && !names.contains(&"D1".to_string()), "{names:?}");
+    // In a zipped container the file goes in whole too.
+    job.containers[0].zip = true;
+    let zipped = run(&job, &p, 0, &root, None).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&zipped.outputs[0].path).unwrap()).unwrap();
+    let mut inside = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name(&zipped.outputs[0].files[0]).unwrap(), &mut inside).unwrap();
+    assert_eq!(Step::parse(&inside).solids().into_keys().collect::<Vec<_>>(), names);
     assert!(matches!(step::write(&p, 4, None, "x", &mut vec![]), Err(e) if e.contains("no board 4")));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every file and folder under `root`, hidden ones too, relative to it.
+fn under(root: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    let mut left = vec![root.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+            out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            if path.is_dir() {
+                left.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn no_temporary_file_is_left_beside_the_output_after_success_or_refusal() {
+    let p = design(include_str!("../../../examples/led-board/design.json"));
+    let mut no_outline = p.clone();
+    no_outline.boards[0].outline.clear();
+    let file = format!("{}-3D.step", p.name.replace(' ', "_"));
+    for zip in [false, true] {
+        let root = std::env::temp_dir().join(format!("coppercraft-outjob-spool-{zip}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut job = OutJob::new("t");
+        job.containers.push(Container { name: "Docs".into(), folder: "out/docs".into(), zip, outputs: vec![Output::new("STEP", Kind::Step)], extra: Default::default() });
+
+        let e = run(&job, &no_outline, 0, &root, None).unwrap_err().to_string();
+        assert!(e.contains("outline"), "{e}");
+        assert_eq!(under(&root), Vec::<String>::new(), "zip {zip}: after a refused board");
+
+        // Made, and then a later output of the same container stops the run.
+        job.containers[0].outputs.push(Output::new("Later", Kind::Unsupported { type_name: "Later".into() }));
+        assert!(run(&job, &p, 0, &root, None).is_err());
+        assert_eq!(under(&root), Vec::<String>::new(), "zip {zip}: after a later output failed");
+
+        job.containers[0].outputs.pop();
+        let report = run(&job, &p, 0, &root, None).unwrap();
+        assert_eq!(report.outputs[0].files, std::slice::from_ref(&file));
+        let made = if zip { vec!["out".to_string(), "out/docs.zip".into()] } else { vec!["out".into(), "out/docs".into(), format!("out/docs/{file}")] };
+        assert_eq!(under(&root), made, "zip {zip}");
+        // Again, over what is there: the temporary file is then made in the output's own folder.
+        run(&job, &p, 0, &root, None).unwrap();
+        assert_eq!(under(&root), made, "zip {zip}: the second time");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
