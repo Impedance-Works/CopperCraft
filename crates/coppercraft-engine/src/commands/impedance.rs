@@ -63,7 +63,7 @@ fn target(v: &Value) -> crate::Result<f64> {
 }
 
 /// A profile and its solution on every layer, as JSON.
-pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
+fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
     let layers: Vec<Value> = imp::solve(stack, p)
         .into_iter()
         .map(|r| match r {

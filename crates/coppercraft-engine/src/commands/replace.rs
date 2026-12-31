@@ -506,6 +506,21 @@ mod tests {
         library.get(id).unwrap().footprint.name.clone()
     }
 
+    fn wide_0603(s: &Session) -> coppercraft_parts::Part {
+        let mut part = s.library.get("RES-0603").unwrap().clone();
+        part.id = "RES-0603-WIDE".into();
+        for i in &mut part.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
+                p.size.x += 200_000;
+            }
+        }
+        part
+    }
+
+    fn pad_sizes(f: &coppercraft_model::pcb::Footprint) -> Vec<coppercraft_model::geom::Point> {
+        f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
+    }
+
     #[test]
     fn replace_takes_the_new_parts_fields_and_update_pcb_swaps_the_footprint() {
         let mut s = crate::session();
@@ -598,16 +613,7 @@ mod tests {
     fn same_footprint_name_with_other_pads_is_still_swapped() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
-        let mut other = s.library.get("RES-0603").unwrap().clone();
-        other.id = "RES-0603-WIDE".into();
-        for i in &mut other.footprint.items {
-            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
-                p.size.x += 200_000;
-            }
-        }
-        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
-            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
-        };
+        let other = wide_0603(&s);
         let wide = pad_sizes(&other.footprint);
         let mut same = other.clone();
         same.id = "RES-0603-WIDE-2".into();
@@ -628,16 +634,7 @@ mod tests {
     fn old_pads_kept_under_the_wanted_name_are_warned_about_until_fixed() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
-        let mut wide = s.library.get("RES-0603").unwrap().clone();
-        wide.id = "RES-0603-WIDE".into();
-        for i in &mut wide.footprint.items {
-            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
-                p.size.x += 200_000;
-            }
-        }
-        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
-            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
-        };
+        let wide = wide_0603(&s);
         let wanted = pad_sizes(&wide.footprint);
         s.library.add([wide]);
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();

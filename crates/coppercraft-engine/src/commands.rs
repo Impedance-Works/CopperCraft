@@ -7,6 +7,7 @@ use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// A length: nanometres, or a string with a unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,6 +56,26 @@ impl P {
     pub fn pt(self) -> Point {
         pt(self.0.0, self.1.0)
     }
+}
+
+/// Where an exported file goes: `path` names a file with one of `extensions` or a folder that gets
+/// `default`; relative paths are in the project's folder, and no path means `Project Outputs`.
+pub(crate) fn target(s: &Session, path: Option<PathBuf>, default: &str, extensions: &[&str]) -> PathBuf {
+    let base = s.path.as_deref().map(design::project_dir).unwrap_or_default();
+    let p = match path {
+        Some(p) if p.is_relative() => base.join(p),
+        Some(p) => p,
+        None => base.join("Project Outputs"),
+    };
+    if p.extension().is_some_and(|e| extensions.iter().copied().any(|x| e.eq_ignore_ascii_case(x))) { p } else { p.join(default) }
+}
+
+/// Write `bytes` to `path`, making its folder. A failed write's message ends with `hint`.
+pub(crate) fn write_file(path: &Path, bytes: &[u8], hint: &str) -> Result<()> {
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).map_err(|e| Error::Refused(format!("could not make {}: {e}", d.display())))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| Error::Refused(format!("could not write {}: {e} ({hint})", path.display())))
 }
 
 mod altium;
@@ -675,6 +696,9 @@ cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) co
 pub(crate) fn sheet_mut(s: &mut Session, i: usize) -> Result<&mut sch::Sheet> {
     s.project.sheets.get_mut(i).map(|x| &mut **x).ok_or_else(|| Error::Refused(format!("no sheet {i}")))
 }
+pub(crate) fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+}
 pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
     s.project.boards.get_mut(i).map(|x| &mut **x).ok_or_else(|| Error::Refused(format!("no board {i}")))
 }
@@ -683,7 +707,7 @@ pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
 pub fn sch_anchor(i: &sch::Item) -> Point {
     match &i.kind {
             sch::Kind::Component(c) => c.placement.at,
-            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points[0],
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points.first().copied().unwrap_or_default(),
             sch::Kind::NetLabel(l) => l.at,
             sch::Kind::PowerPort(p) => p.at,
             sch::Kind::Port(p) => p.at,
@@ -691,7 +715,7 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
             sch::Kind::BusEntry { a, .. } => *a,
             sch::Kind::SheetSymbol(x) => x.at,
             sch::Kind::HarnessConnector(x) => x.at,
-            sch::Kind::SignalHarness { points, .. } => points[0],
+            sch::Kind::SignalHarness { points, .. } => points.first().copied().unwrap_or_default(),
             sch::Kind::Text(t) => t.at,
             sch::Kind::Shape(sh) => sh.bbox().centre(),
             sch::Kind::TextFrame(f) => f.a,

@@ -58,7 +58,7 @@ fn drawing_shapes_place_move_turn_and_undo() {
     }
     assert_eq!(s.project.sheets[0].items.len(), n + 9);
 
-    // Shapes move and turn like everything else now.
+    // Shapes move and turn.
     let rect = ids[2].as_u64().unwrap();
     s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": rect}], "dx": "100mil", "dy": "-100mil"})).unwrap();
     let sch::Kind::Shape(sch::Shape::Rect { a, b, .. }) = item(&s, &ids[2]) else { panic!() };
