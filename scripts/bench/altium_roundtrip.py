@@ -52,7 +52,7 @@ def exports(name, project, work, out, tools):
     """Run both ways out. Returns {way: (folder, seconds, problem)}."""
     source, away, saved = work / "original", work / "away", work / "saved"
     shutil.copytree(project.parent, source, ignore=shutil.ignore_patterns(".git"), symlinks=False)
-    env = {**os.environ, "COPPERCRAFT_HOME": str(work / "home"), "COPPERCRAFT_NO_PROMPT": "1", "COPPERCRAFT_UPDATE_CHECK": "0"}
+    env = {**os.environ, "COPPERCRAFT_HOME": str(work / "home"), "COPPERCRAFT_NO_PROMPT": "1"}
     copy = source / project.name
     ccprj = saved / f"{name}.ccprj"
     script = work / "patched.json"
@@ -98,10 +98,12 @@ def second_opinion(name, way, project, folder, out, tools, ours):
 def compare(name, way, project, folder, out, tools):
     exported = find_project(folder) if folder.is_dir() else None
     if not exported:
-        return None, 0
+        return None, 0, f"no exported project in {folder}; check the export log for {name}.{way}"
     report = out / f"{name}.{way}.json"
     took, bad = run([tools.compare, project, exported, "--json", report], out / f"{name}.{way}.txt", timeout=tools.timeout)
-    return (None if bad else json.loads(report.read_text())), took
+    if bad:
+        return None, took, f"compare: {bad}"
+    return json.loads(report.read_text()), took, None
 
 
 def board(name, project, out, tools):
@@ -110,9 +112,10 @@ def board(name, project, out, tools):
     totals = {}
     try:
         for way, (folder, took, bad) in exports(name, project, work, out, tools).items():
-            found, checked = compare(name, way, project, folder, out, tools)
-            print(f"  {way}: {took:.0f} s{f', FAILED: {bad}' if bad else ''}", flush=True)
-            totals[way] = {"seconds": round(took, 1), "problem": bad}
+            found, checked, compare_bad = compare(name, way, project, folder, out, tools)
+            problem = bad or compare_bad
+            print(f"  {way}: {took:.0f} s{f', FAILED: {problem}' if problem else ''}", flush=True)
+            totals[way] = {"seconds": round(took, 1), "problem": problem}
             if not found:
                 continue
             losses = [g for g in found["groups"] if not g["harmless"]]
