@@ -8,7 +8,7 @@ use coppercraft_model::impedance;
 use coppercraft_model::pcb::{Board, RuleKind};
 use coppercraft_model::pairs;
 use coppercraft_model::rules::{ObjectInfo, ObjectKind};
-use coppercraft_model::sch::{Blanket, Kind, Sheet};
+use coppercraft_model::sch::{Blanket, Item, Kind, Sheet};
 use coppercraft_model::{Id, Param, Project};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -196,7 +196,7 @@ fn add_params(params: &[Param], classes: &mut BTreeSet<String>, pairs_wanted: &m
         if q.name.eq_ignore_ascii_case("ClassName") && !q.value.trim().is_empty() {
             classes.insert(q.value.trim().to_string());
         }
-        if q.name.eq_ignore_ascii_case("DifferentialPair") {
+        if ["DifferentialPair", "DifferentialPairs"].iter().any(|n| q.name.eq_ignore_ascii_case(n)) {
             let v = q.value.trim();
             if !v.is_empty() && !v.eq_ignore_ascii_case("true") && !v.eq_ignore_ascii_case("false") {
                 pairs_wanted.insert(v.to_string());
@@ -205,7 +205,7 @@ fn add_params(params: &[Param], classes: &mut BTreeSet<String>, pairs_wanted: &m
     }
 }
 
-fn set_nets(project: &Project, netlist: &super::Netlist, sheet: usize, item: &crate::sch::Item, at: Point) -> BTreeSet<String> {
+fn set_nets(project: &Project, netlist: &super::Netlist, sheet: usize, item: &Item, at: Point) -> BTreeSet<String> {
     let mut nets = BTreeSet::new();
     if let Some(n) = netlist.directives.get(&(sheet, item.id)) {
         nets.insert(n.clone());
@@ -226,7 +226,7 @@ fn set_nets(project: &Project, netlist: &super::Netlist, sheet: usize, item: &cr
     nets
 }
 
-fn item_target(project: &Project, netlist: &super::Netlist, sheet: usize, item: &crate::sch::Item) -> Option<String> {
+fn item_target(project: &Project, netlist: &super::Netlist, sheet: usize, item: &Item) -> Option<String> {
     let mut classes = BTreeSet::new();
     let mut pairs_wanted = BTreeSet::new();
     let nets = match &item.kind {

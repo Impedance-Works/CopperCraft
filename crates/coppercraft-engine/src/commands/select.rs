@@ -253,18 +253,20 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
     if let Some(q) = a.at {
         let (q, tol) = (q.pt(), a.tolerance.map_or(500_000, |t| t.0));
         // Small things before wires before directives before bodies; the topmost of equals.
-        let directive = |sel: Sel| match (doc, sel) {
-            (Doc::Sheet(si), Sel::Sheet { sheet, id }) if si == sheet => s.project.sheets.get(si).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).is_some_and(|i| matches!(i.kind, sch::Kind::ParameterSet(_))),
-            _ => false,
-        };
-        let rank = |i: usize| match (doc, &geos[i].1) {
-            (Doc::Sheet(_), _) if directive(geos[i].0) => 2,
-            (Doc::Sheet(_), g) if g.is_path() => 1,
-            (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 => 0,
-            (Doc::Sheet(_), _) => 3,
-            (_, Geo::Boards(_)) => 4,
-            (_, Geo::Area(_)) => 3,
-            _ => 2,
+        let rank = |i: usize| {
+            let kind = match (doc, geos[i].0) {
+                (Doc::Sheet(si), Sel::Sheet { sheet, id }) if si == sheet => s.project.sheets.get(si).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(|i| &i.kind),
+                _ => None,
+            };
+            match (doc, &geos[i].1) {
+                (Doc::Sheet(_), _) if matches!(kind, Some(sch::Kind::ParameterSet(_))) => 2,
+                (Doc::Sheet(_), g) if g.is_path() => 1,
+                (Doc::Sheet(_), Geo::Boxed(r)) if r.width().max(r.height()) < 6_000_000 && !matches!(kind, Some(sch::Kind::Component(_) | sch::Kind::Blanket(_))) => 0,
+                (Doc::Sheet(_), _) => 3,
+                (_, Geo::Boards(_)) => 4,
+                (_, Geo::Area(_)) => 3,
+                _ => 2,
+            }
         };
         return (0..geos.len()).rev().filter(|&i| geos[i].1.near(q, tol)).min_by_key(|&i| rank(i)).map(|i| geos[i].0).ok_or_else(|| Error::Refused(format!("{id}: nothing at that point")));
     }
