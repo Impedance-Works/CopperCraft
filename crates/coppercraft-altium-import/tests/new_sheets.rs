@@ -239,3 +239,87 @@ fn corpus_projects_take_a_new_sheet() {
         _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Every unique id in the sheet files `names` of `dir`, in the order they are in.
+fn ids(dir: &Path, names: &[&str]) -> Vec<String> {
+    names.iter().flat_map(|n| SchDoc::read(&dir.join(n)).unwrap().objects().iter().filter_map(|r| r.get_str("UNIQUEID")).collect::<Vec<_>>()).collect()
+}
+
+/// Sheets Top and Other from new Altium files, Top with a part of the id `held`, then a part added to
+/// `onto` and exported over them.
+fn parts_added(name: &str, held: &str, onto: &[usize]) -> PathBuf {
+    let dir = folder(name);
+    let mut p = Project::new("P");
+    let mut first = part(1, "R1");
+    let Kind::Component(c) = &mut first.kind else { unreachable!() };
+    c.unique_id = held.into();
+    p.sheets.push(sheet(2, "Top", vec![first]).into());
+    p.sheets.push(sheet(3, "Other", vec![wire(4, 25_400_000)]).into());
+    export_new(&p, &dir.join("in")).unwrap();
+    let src = dir.join("in/P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    for &s in onto {
+        p.sheets[s].items.push(part(9000 + s as u64, &format!("R9{s}")).into());
+    }
+    export(&p, &src, &dir.join("out")).unwrap();
+    dir.join("out")
+}
+
+#[test]
+fn parts_added_to_two_sheets_at_once_get_ids_of_their_own() {
+    let out = parts_added("two-sheets", "", &[0, 1]);
+    let all = ids(&out, &["Top.SchDoc", "Other.SchDoc"]);
+    assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), all.len(), "{all:?}");
+}
+
+/// A part moved in Altium to another sheet keeps its id, which may be the one the next new part
+/// would have got where it came from.
+#[test]
+fn a_new_part_does_not_get_the_id_of_a_part_on_another_sheet() {
+    let added = |out: &Path| {
+        let doc = SchDoc::read(&out.join("Other.SchDoc")).unwrap();
+        doc.objects().iter().find(|r| r.kind() == Some(coppercraft_altium::sch::RecordType::Component)).and_then(|r| r.get_str("UNIQUEID")).unwrap()
+    };
+    let id = added(&parts_added("moved-first", "", &[1]));
+    let out = parts_added("moved-second", &id, &[1]);
+    assert_ne!(added(&out), id);
+}
+
+/// So does one made like a part that is on its sheet, and a wire: any object of another sheet file
+/// keeps its id to itself.
+#[test]
+fn a_copied_part_does_not_get_the_id_of_an_object_on_another_sheet() {
+    // A copy of R1 as it was imported is made like it, with its record to copy.
+    let copied = |p: &mut Project| {
+        let mut copy = (**p.sheets[0].items.iter().find(|i| matches!(i.kind, Kind::Component(_))).unwrap()).clone();
+        (copy.id, copy.origin) = (Id(9000), None);
+        let Kind::Component(c) = &mut copy.kind else { unreachable!() };
+        (c.designator, c.unique_id) = ("R90".into(), String::new());
+        p.sheets[0].items.push(copy.into());
+    };
+    let added = |out: &Path| {
+        let doc = SchDoc::read(&out.join("Top.SchDoc")).unwrap();
+        let parts = doc.objects().iter().filter(|r| r.kind() == Some(coppercraft_altium::sch::RecordType::Component));
+        parts.filter_map(|r| r.get_str("UNIQUEID")).nth(1).unwrap()
+    };
+    let first = parts_added("copy-first", "", &[]);
+    let src = first.with_file_name("in").join("P.PrjPcb");
+    let mut p = import(&src).unwrap().project;
+    copied(&mut p);
+    export(&p, &src, &first).unwrap();
+    let id = added(&first);
+    for on_wire in [false, true] {
+        let out = parts_added("copy-second", "", &[]);
+        let other = out.with_file_name("in").join("Other.SchDoc");
+        let bytes = std::fs::read(&other).unwrap();
+        let mut doc = SchDoc::read(&other).unwrap();
+        let kind = if on_wire { coppercraft_altium::sch::RecordType::Wire } else { coppercraft_altium::sch::RecordType::Sheet };
+        doc.objects_mut().iter_mut().find(|r| r.kind() == Some(kind)).unwrap().set("UNIQUEID", id.as_str());
+        std::fs::write(&other, coppercraft_altium::patch::sch_doc(&doc, &bytes).unwrap()).unwrap();
+        let src = out.with_file_name("in").join("P.PrjPcb");
+        let mut p = import(&src).unwrap().project;
+        copied(&mut p);
+        export(&p, &src, &out).unwrap();
+        assert_ne!(added(&out), id, "on_wire {on_wire}");
+    }
+}

@@ -503,40 +503,6 @@ impl SheetGhost {
     }
 }
 
-/// Everything placed on a sheet, for Fit All Objects.
-pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::EMPTY;
-    for item in &sheet.items {
-        match &item.kind {
-            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
-            sch::Kind::HarnessConnector(c) => {
-                r.add(c.at);
-                r.add(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y));
-            }
-            sch::Kind::Component(c) => {
-                r.add(c.placement.at);
-                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
-            }
-            sch::Kind::NetLabel(l) => r.add(l.at),
-            sch::Kind::PowerPort(p) => r.add(p.at),
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
-            sch::Kind::Port(p) => r.add(p.at),
-            sch::Kind::SheetSymbol(s) => r.add(s.at),
-            sch::Kind::Text(t) => r.add(t.at),
-            sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => {
-                let (lo, hi) = f.shown_box();
-                r = r.union(coppercraft_model::geom::Rect::new(lo, hi));
-            }
-            sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
-            sch::Kind::ParameterSet(p) => r.add(p.at),
-            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
-            _ => {}
-        }
-    }
-    r
-}
-
 thread_local! {
     /// Textures of the project's pictures by hash; `None` for bytes that are not a PNG.
     static PICTURES: std::cell::RefCell<std::collections::HashMap<String, Option<egui::TextureHandle>>> = Default::default();

@@ -261,10 +261,6 @@ impl Shell {
         }
     }
 
-    fn dt_fill(&self) -> Color32 {
-        self.dt_fill_for(self.main_doc())
-    }
-
     /// Draw the tabs `here`, with `shown` the one in front, and say what a click asked for.
     pub(super) fn doc_tabs_row(&self, ui: &mut Ui, here: &[usize], shown: Option<usize>, fill: Color32, style: Style, act: &mut Option<Act>) {
         let on = |i: usize| Some(i) == shown;
@@ -378,7 +374,7 @@ impl Shell {
 
     fn doc_tabs(&mut self, ui: &mut Ui) {
         let mut act = None;
-        let fill = self.dt_fill();
+        let fill = self.dt_fill_for(self.main_doc());
         ui.horizontal(|ui| {
             self.home_tab(ui);
             if !self.pn_none_open() {
@@ -438,7 +434,7 @@ impl Shell {
         self.tool = tools::Tool::Select;
     }
 
-    fn dt_close_requested(&mut self, what: CloseTabs, i: usize) {
+    pub(super) fn dt_close_requested(&mut self, what: CloseTabs, i: usize) {
         if self.pn_none_open() {
             return;
         }
@@ -465,16 +461,6 @@ impl Shell {
         } else {
             self.dt_finish_close(docs);
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn dt_close_others_for_test(&mut self, i: usize) {
-        self.dt_close_requested(CloseTabs::Others, i);
-    }
-
-    #[cfg(test)]
-    pub(super) fn dt_close_type_for_test(&mut self, i: usize) {
-        self.dt_close_requested(CloseTabs::Type, i);
     }
 
     pub(in crate::shell) fn dt_request_single_close(&mut self, i: usize) {

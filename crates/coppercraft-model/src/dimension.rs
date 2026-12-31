@@ -94,6 +94,7 @@ pub enum DimUnit {
     Mm,
     Mil,
     In,
+    Cm,
 }
 
 impl DimUnit {
@@ -102,6 +103,7 @@ impl DimUnit {
             DimUnit::Mm => "mm",
             DimUnit::Mil => "mil",
             DimUnit::In => "in",
+            DimUnit::Cm => "cm",
         }
     }
 
@@ -110,6 +112,7 @@ impl DimUnit {
             "mm" => Some(DimUnit::Mm),
             "mil" | "mils" | "th" => Some(DimUnit::Mil),
             "in" | "inch" | "inches" => Some(DimUnit::In),
+            "cm" => Some(DimUnit::Cm),
             _ => None,
         }
     }
@@ -119,6 +122,7 @@ impl DimUnit {
             DimUnit::Mm => 1e6,
             DimUnit::Mil => 25_400.0,
             DimUnit::In => 25_400_000.0,
+            DimUnit::Cm => 1e7,
         }
     }
 }
