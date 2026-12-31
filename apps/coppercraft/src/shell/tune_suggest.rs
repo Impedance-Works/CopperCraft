@@ -4,6 +4,7 @@
 //! never changes the board. The selected suggestion is exposed for the Enter and Fix All workers.
 
 use super::Shell;
+use super::jobs::Worker;
 use super::prop_rows;
 use super::tools::Tool;
 use super::tune_tool::Mode;
@@ -274,6 +275,7 @@ struct PreviewKey {
 pub(super) struct State {
     show: bool,
     key: Option<Key>,
+    loading: bool,
     suggestions: Vec<TuneSuggestion>,
     viable: Vec<usize>,
     selected: Option<usize>,
@@ -311,7 +313,8 @@ impl Shell {
         self.tune_suggest = State { show, ..Default::default() };
     }
 
-    /// Read `pcb.tuning.suggest` for the active board and tuning mode. Read-only.
+    /// Read `pcb.tuning.suggest` for the active board and tuning mode, off the window's thread.
+    /// Read-only, so a cancelled or stale result touches nothing.
     fn tune_suggest_reload(&mut self, select_first: bool) {
         let Some((board, mode)) = self.tune_suggest_context() else {
             self.tune_suggest_clear();
@@ -321,27 +324,41 @@ impl Shell {
             self.tune_suggest_clear();
             return;
         };
+        if self.job_running() {
+            return;
+        }
         self.tune_suggest.key = Some(key);
+        self.tune_suggest.loading = true;
         self.tune_suggest.suggestions.clear();
         self.tune_suggest.viable.clear();
         self.tune_suggest.selected = None;
         self.tune_suggest.error = None;
         *self.tune_suggest.preview.borrow_mut() = None;
-        match self.session.run("pcb.tuning.suggest", json!({"board": board, "mode": mode.name()})) {
-            Ok(v) => {
-                let list = v.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
-                self.tune_suggest.suggestions = list.iter().filter_map(TuneSuggestion::parse).collect();
-                self.tune_suggest.viable = self.tune_suggest.suggestions.iter().enumerate().filter(|(_, s)| s.viable()).map(|(i, _)| i).collect();
-                self.tune_suggest.dismissed = !select_first;
-                if select_first && !self.tune_suggest.viable.is_empty() {
-                    self.tune_suggest.selected = Some(0);
+        let params = json!({"board": board, "mode": mode.name()});
+        let mut copy = self.session.clone();
+        let work = move |worker: &Worker<Result<Value, String>>| worker.watch(|| copy.run("pcb.tuning.suggest", params).map_err(|e| e.to_string()));
+        let done = move |shell: &mut Shell, got: Result<Result<Value, String>, String>| {
+            if shell.tune_suggest.key != Some(key) || shell.tune_suggest_current_key() != Some(key) {
+                return;
+            }
+            shell.tune_suggest.loading = false;
+            match got {
+                Ok(Ok(v)) => {
+                    let list = v.get("suggestions").and_then(Value::as_array).cloned().unwrap_or_default();
+                    shell.tune_suggest.suggestions = list.iter().filter_map(TuneSuggestion::parse).collect();
+                    shell.tune_suggest.viable = shell.tune_suggest.suggestions.iter().enumerate().filter(|(_, s)| s.viable()).map(|(i, _)| i).collect();
+                    shell.tune_suggest.dismissed = !select_first;
+                    if select_first && !shell.tune_suggest.viable.is_empty() {
+                        shell.tune_suggest.selected = Some(0);
+                    }
+                }
+                Ok(Err(e)) | Err(e) => {
+                    shell.tune_suggest.error = Some(e);
+                    shell.tune_suggest.dismissed = !select_first;
                 }
             }
-            Err(e) => {
-                self.tune_suggest.error = Some(e.to_string());
-                self.tune_suggest.dismissed = !select_first;
-            }
-        }
+        };
+        self.run_job("Suggest Tuning", true, work, done);
     }
 
     fn tune_suggest_sync(&mut self) {
@@ -354,6 +371,9 @@ impl Shell {
         };
         if self.tune_suggest.key != Some(key) {
             self.tune_suggest_reload(false);
+        } else if self.tune_suggest.loading && !self.job_running() {
+            self.tune_suggest.loading = false;
+            self.tune_suggest.error = Some("cancelled".into());
         }
     }
 
@@ -514,15 +534,13 @@ impl Shell {
 
     fn tune_suggest_apply_selected(&mut self) -> bool {
         let Some((label, params)) = self.tune_suggest_selected_identity() else { return false };
-        match self.session.run("pcb.tuning.apply", params) {
-            Ok(v) => {
-                let n = v["patterns"].as_array().map_or(0, Vec::len);
-                let rule = v["rule"].as_str().map(|r| format!(" in group {r}")).unwrap_or_default();
-                self.messages.push(format!("Tuning: applied the suggestion for {label}{rule} ({n} pattern{})", if n == 1 { "" } else { "s" }));
-                self.tune_suggest_after_apply();
-            }
-            Err(e) => self.messages.push(format!("Tuning: {e}")),
-        }
+        self.engine_job("pcb.tuning.apply", params, move |shell, v| {
+            let Some(v) = v else { return };
+            let n = v["patterns"].as_array().map_or(0, Vec::len);
+            let rule = v["rule"].as_str().map(|r| format!(" in group {r}")).unwrap_or_default();
+            tune_suggest_say(shell, format!("Tuning: applied the suggestion for {label}{rule} ({n} pattern{})", if n == 1 { "" } else { "s" }));
+            shell.tune_suggest_after_apply();
+        });
         true
     }
 
@@ -533,14 +551,13 @@ impl Shell {
             return self.tune_suggest_fix_all_group(board, &group);
         }
         let Some(pair) = self.tune_suggest_current_pair() else { return false };
-        match self.session.run("pcb.tuning.apply", json!({"board": board, "mode": "intra", "pair": pair.as_str(), "all": true})) {
-            Ok(v) => {
-                let n = v["applied"].as_array().map_or(0, Vec::len);
-                self.messages.push(format!("Tuning: fixed pair {pair} ({n} pattern{})", if n == 1 { "" } else { "s" }));
-                self.tune_suggest_after_apply();
-            }
-            Err(e) => self.messages.push(format!("Tuning: {e}")),
-        }
+        let params = json!({"board": board, "mode": "intra", "pair": pair.as_str(), "all": true});
+        self.engine_job("pcb.tuning.apply", params, move |shell, v| {
+            let Some(v) = v else { return };
+            let n = v["applied"].as_array().map_or(0, Vec::len);
+            tune_suggest_say(shell, format!("Tuning: fixed pair {pair} ({n} pattern{})", if n == 1 { "" } else { "s" }));
+            shell.tune_suggest_after_apply();
+        });
         true
     }
 
@@ -548,29 +565,32 @@ impl Shell {
     /// one by one, recomputing the report after each edit, as one undo step. Any refusal rolls the
     /// whole group back through `Session::run` so a failed Fix All changes nothing.
     fn tune_suggest_fix_all_group(&mut self, board: usize, group: &str) -> bool {
-        match self.session.run("pcb.tuning.apply", json!({"board": board, "mode": "inter", "group": group, "all": true})) {
-            Ok(v) => {
-                let applied = v["applied"].as_array().map_or(0, Vec::len);
-                let patterns = v["patterns"].as_array().map_or(0, Vec::len);
-                if applied == 0 {
-                    self.messages.push(format!("Tuning: group {group} already matches; nothing to apply"));
-                } else {
-                    self.messages.push(format!(
+        let group = group.to_string();
+        let params = json!({"board": board, "mode": "inter", "group": group.as_str(), "all": true});
+        self.engine_job("pcb.tuning.apply", params, move |shell, v| {
+            let Some(v) = v else { return };
+            let applied = v["applied"].as_array().map_or(0, Vec::len);
+            let patterns = v["patterns"].as_array().map_or(0, Vec::len);
+            if applied == 0 {
+                tune_suggest_say(shell, format!("Tuning: group {group} already matches; nothing to apply"));
+            } else {
+                tune_suggest_say(
+                    shell,
+                    format!(
                         "Tuning: fixed group {group} ({applied} suggestion{}, {patterns} pattern{})",
                         if applied == 1 { "" } else { "s" },
                         if patterns == 1 { "" } else { "s" }
-                    ));
-                    self.tune_suggest_after_apply();
-                }
+                    ),
+                );
+                shell.tune_suggest_after_apply();
             }
-            Err(e) => self.messages.push(format!("Tuning: {e}")),
-        }
+        });
         true
     }
 
     fn tune_suggest_cycle(&mut self) {
         self.tune_suggest_sync();
-        if !self.tune_suggest.show {
+        if !self.tune_suggest.show || self.tune_suggest.loading {
             return;
         }
         let len = self.tune_suggest.viable.len();
@@ -642,6 +662,7 @@ impl Shell {
         }
         self.tune_suggest_sync();
         let show = self.tune_suggest.show;
+        let loading = self.tune_suggest.loading;
         let error = self.tune_suggest.error.clone();
         let suggestions = self.tune_suggest.suggestions.clone();
         let selected = self.tune_suggest.selected.and_then(|i| self.tune_suggest.viable.get(i).copied());
@@ -659,6 +680,10 @@ impl Shell {
             }
             if let Some(e) = &error {
                 prop_rows::note(ui, &format!("Suggestions: {e}"));
+                return;
+            }
+            if loading {
+                prop_rows::note(ui, "Looking for length tuning suggestions...");
                 return;
             }
             if suggestions.is_empty() {
@@ -811,6 +836,13 @@ impl Shell {
         text += &format!("\nSuggestion {} of {total} · Tab next · Enter apply · Esc dismiss", vi + 1);
         let col = if pv.error.is_some() { SHORT } else { MEANDER };
         hud(p, xf.p(anchor) + vec2(16.0, 14.0), &text, col, pv.error.as_deref());
+    }
+}
+
+fn tune_suggest_say(shell: &mut Shell, text: String) {
+    match shell.messages.items.last_mut() {
+        Some(m) if m.source == "Apply Tuning Suggestion" => m.text = text,
+        _ => shell.messages.push(text),
     }
 }
 
@@ -1052,6 +1084,16 @@ pub(super) mod tests {
         click_rendered_at(r, at);
         for _ in 0..2 {
             frame_texts(r, vec![]);
+        }
+    }
+
+    fn wait_for_job(s: &mut Shell, ctx: &egui::Context, what: &str) {
+        let start = std::time::Instant::now();
+        while s.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "{what} never finished: {:?}", s.messages.last());
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| s.jobs_frame(ui.ctx()));
+            out.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
@@ -1433,4 +1475,96 @@ pub(super) mod tests {
         assert!(!blocked.viable());
         assert!(blocked.row_text().contains("no room"));
     }
+    #[test]
+    fn suggestions_load_off_the_window_thread_and_cancel_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut s = inter_shell(&ctx);
+        s.tune_tool("pcb.route.tune_length");
+        let before = s.session.project.clone();
+        let edits = s.session.edits;
+        s.jobs.wait_not_at_all();
+        s.tune_suggest_opt_in(true);
+        assert!(s.job_running(), "the suggestion report runs as a background job");
+        assert_eq!(s.session.project, before, "loading the report changes nothing");
+        s.job_cancel();
+        assert!(!s.job_running());
+        assert_eq!(s.session.project, before);
+        assert_eq!(s.session.edits, edits);
+        s.tune_suggest_opt_in(true);
+        wait_for_job(&mut s, &ctx, "the suggestion report");
+        assert_eq!(s.tune_suggest.viable.len(), 2, "{:?}", s.tune_suggest.suggestions);
+        assert_eq!(s.session.project, before);
+        assert_eq!(s.session.edits, edits);
+    }
+
+    #[test]
+    fn enter_applies_the_selected_suggestion_in_a_job_and_cancel_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        assert!(s.selected_tuning_suggestion().is_some(), "the preview has a selected suggestion");
+        let before = s.session.project.clone();
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+        s.jobs.wait_not_at_all();
+        assert!(s.tune_suggest_apply_selected(), "Enter starts the apply job");
+        assert!(s.job_running(), "applying runs off the window thread");
+        assert_eq!(s.session.project, before, "the board waits for the job");
+        s.job_cancel();
+        assert!(!s.job_running());
+        assert_eq!(s.session.project, before, "Cancel leaves the design unchanged");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undo));
+        assert!(s.selected_tuning_suggestion().is_some(), "Cancel keeps the selected suggestion");
+        assert!(s.tune_suggest_apply_selected());
+        wait_for_job(&mut s, &ctx, "the applied suggestion");
+        assert_eq!(s.session.edits, edits + 1, "applying is one edit: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), undo + 1, "applying is one undo step");
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo takes the suggestion back");
+    }
+
+    #[test]
+    fn fix_all_runs_in_a_job_and_cancel_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        assert_eq!(s.tune_suggest_current_pair().as_deref(), Some("D"));
+        let before = s.session.project.clone();
+        let (edits, undo) = (s.session.edits, s.session.undo.len());
+        s.jobs.wait_not_at_all();
+        assert!(s.tune_suggest_fix_all(), "Fix All starts a background job");
+        assert!(s.job_running(), "Fix All runs off the window thread");
+        assert_eq!(s.session.project, before, "the board waits for the job");
+        s.job_cancel();
+        assert!(!s.job_running());
+        assert_eq!(s.session.project, before, "Cancel leaves the design unchanged");
+        assert_eq!((s.session.edits, s.session.undo.len()), (edits, undo));
+        assert!(s.tune_suggest_fix_all());
+        wait_for_job(&mut s, &ctx, "Fix All");
+        assert_eq!(s.session.edits, edits + 1, "Fix All is one edit: {:?}", s.messages.last());
+        assert_eq!(s.session.undo.len(), undo + 1, "Fix All is one undo step");
+        assert!(s.messages.last().is_some_and(|m| m.contains("fixed pair D")), "{:?}", s.messages.last());
+        s.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.session.project, before, "one undo takes Fix All back");
+    }
+
+    #[test]
+    fn a_result_that_arrives_after_the_design_changed_is_dropped() {
+        let ctx = egui::Context::default();
+        let mut s = intra_shell(&ctx);
+        s.tune_tool("pcb.route.interactive_skew_tuning");
+        s.tune_suggest_opt_in(true);
+        s.jobs.wait_not_at_all();
+        assert!(s.tune_suggest_apply_selected());
+        assert!(s.job_running());
+        s.session.run("pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-10mm"], "b": ["60mm", "30mm"]})).unwrap();
+        let changed = s.session.project.clone();
+        let edits = s.session.edits;
+        wait_for_job(&mut s, &ctx, "the stale apply");
+        assert_eq!(s.session.project, changed, "the design change is kept and the stale result left out");
+        assert_eq!(s.session.edits, edits);
+        assert!(s.messages.last().is_some_and(|m| m.contains("run it again")), "{:?}", s.messages.last());
+    }
+
 }

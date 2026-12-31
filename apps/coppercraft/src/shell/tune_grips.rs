@@ -13,7 +13,6 @@ use coppercraft_model::Id;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::pcb;
 use coppercraft_model::tuning::{Lane, Tuning};
-use coppercraft_route::pattern;
 use egui::{Shape, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
 
@@ -177,18 +176,17 @@ fn grip_at(base: &Base, at: Point, tol: Coord) -> Option<Grip> {
 }
 
 /// The straight track the pattern sits in, middle of both lanes for a pair, in run order.
-fn host_lines(b: &pcb::Board, t: &Tuning) -> Option<Vec<(Point, Point)>> {
-    let mut flat = b.clone();
-    let hosts = pattern::straighten(&mut flat, t.id).ok()?;
-    let l0 = hosts.first()?.lines.as_slice();
-    if l0.is_empty() {
+fn host_lines(t: &Tuning) -> Option<Vec<(Point, Point)>> {
+    let l0 = t.lanes.first()?;
+    let lines0: Vec<(Point, Point)> = l0.base.iter().map(|s| (s.a, s.b)).collect();
+    if lines0.is_empty() {
         return None;
     }
     match t.lanes.as_slice() {
-        [_, _] if hosts.len() >= 2 && hosts[1].lines.len() == l0.len() => {
+        [_, l1] if l1.base.len() == lines0.len() => {
             let (s0, e0) = lane_ends(&t.lanes[0])?;
             let d = e0 - s0;
-            let mut l1: Vec<(Point, Point)> = hosts[1].lines.to_vec();
+            let mut l1: Vec<(Point, Point)> = l1.base.iter().map(|s| (s.a, s.b)).collect();
             let proj = |p: Point| (p.x - s0.x) as f64 * d.x as f64 + (p.y - s0.y) as f64 * d.y as f64;
             if let (Some(first), Some(last)) = (l1.first(), l1.last())
                 && proj(first.0) > proj(last.1)
@@ -198,9 +196,9 @@ fn host_lines(b: &pcb::Board, t: &Tuning) -> Option<Vec<(Point, Point)>> {
                     *s = (s.1, s.0);
                 }
             }
-            Some(l0.iter().zip(&l1).map(|(&(a0, b0), &(a1, b1))| (middle((a0, a1)), middle((b0, b1)))).collect())
+            Some(lines0.iter().zip(&l1).map(|(&(a0, b0), &(a1, b1))| (middle((a0, a1)), middle((b0, b1)))).collect())
         }
-        _ => Some(l0.to_vec()),
+        _ => Some(lines0),
     }
 }
 
@@ -301,7 +299,7 @@ impl Shell {
         let base = base_of(board, b, t)?;
         match h.grip {
             Grip::Start | Grip::End => {
-                let host = host_lines(b, t)?;
+                let host = host_lines(t)?;
                 let total: f64 = host.iter().map(|&(a, b)| a.distance(b)).sum();
                 let start_c = along(&host, base.start)?;
                 let end_c = along(&host, base.end)?;
