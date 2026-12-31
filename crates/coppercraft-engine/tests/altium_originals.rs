@@ -5,6 +5,8 @@ use coppercraft_engine::{Session, autosave, session};
 use serde_json::{Value, json};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
+mod kept;
+
 struct Bench(PathBuf);
 
 impl Drop for Bench {
