@@ -29,7 +29,7 @@
  (works without a board). `reports.test_point_report {"board": 0}` writes `<project>-TestPoints.csv`: every pad of a
  test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm (from the board's user origin, as the
  Gerbers are; pass `"absolute": true` if the Gerbers were written that way), side (Top, Bottom, Both for
- through-hole), pad size and hole, and returns `nets_without_test_point` (nets with two or more pads and no probe):
+ through-hole), pad size and hole (names with commas or quotes are quoted as CSV fields), and returns `nets_without_test_point` (nets with two or more pads and no probe):
  place `TP-1.5` parts on those nets when the assembler tests boards.
 
 ## Schematic PDF page setup
