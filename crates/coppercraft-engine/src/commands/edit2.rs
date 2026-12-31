@@ -958,6 +958,11 @@ mod tests {
     }
 }
 
+/// Whether a board object can be locked.
+pub(crate) fn lockable(k: &pcb::Kind) -> bool {
+    matches!(k, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_) | pcb::Kind::Fill { .. } | pcb::Kind::Pour(_))
+}
+
 /// Board components named by `designators`, or the selected ones.
 fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<Sel>> {
     let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
@@ -975,26 +980,49 @@ fn parts(s: &Session, board: usize, names: &Option<Vec<String>>) -> Result<Vec<S
 
 fn set_lock(s: &mut Session, v: Value, lock: bool, id: &str) -> Result<Value> {
     #[derive(Deserialize)]
-    struct A { #[serde(default)] board: usize, designators: Option<Vec<String>> }
+    struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, items: Option<Vec<Sel>> }
     let a: A = params(id, v)?;
-    let sels = parts(s, a.board, &a.designators)?;
+    let mut sels = vec![];
+    if let Some(names) = &a.designators {
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        sels.extend(names.iter().map(|d| b.components.iter().find(|c| &c.designator == d).map(|c| Sel::Board { board: a.board, id: c.id.0 }).ok_or_else(|| Error::Refused(format!("no component {d} on board {} (inspect.list shows the designators)", a.board)))).collect::<Result<Vec<_>>>()?);
+    }
+    if let Some(items) = &a.items {
+        sels.extend(items.iter().copied());
+    }
+    if a.designators.is_none() && a.items.is_none() {
+        sels.extend(s.selection.iter().copied().filter(|x| matches!(x, Sel::Board { board, .. } if *board == a.board)));
+    }
+    if sels.is_empty() {
+        return Err(Error::Refused("no components or board objects selected; select some or pass `designators` or `items`".into()));
+    }
     let b = board_mut(s, a.board)?;
-    let mut done = vec![];
+    let (mut done, mut done_items) = (vec![], vec![]);
     for sel in sels {
-        let Sel::Board { id, .. } = sel else { continue };
-        if let Some(c) = b.components.iter_mut().find(|c| c.id.0 == id) {
+        let Sel::Board { id: oid, .. } = sel else { continue };
+        if let Some(c) = b.components.iter_mut().find(|c| c.id.0 == oid) {
             c.locked = lock;
             done.push(c.designator.clone());
+            continue;
         }
+        let Some(item) = b.items.iter().find(|i| i.id.0 == oid) else {
+            return Err(Error::Refused(format!("no object {oid} on board {}", a.board)));
+        };
+        if !lockable(&item.kind) {
+            let name = super::pcb_route::name_of(b, &coppercraft_route::ItemRef::Item(item.id));
+            return Err(Error::Refused(format!("{name} cannot be locked: only tracks, arcs, vias, fills and pours can")));
+        }
+        b.set_locked(Id(oid), lock);
+        done_items.push(oid);
     }
-    Ok(json!({"locked": lock, "parts": done}))
+    Ok(json!({"locked": lock, "parts": done, "items": done_items}))
 }
 
-cmd!(PCB_LOCK, "pcb.lock", "Lock Components", "Lock board parts (`designators`, or the selection) so moves, drags, aligns and rotations refuse them until `pcb.unlock`. Use it on connectors and mounting holes that must not shift.", edits: true,
+cmd!(PCB_LOCK, "pcb.lock", "Lock Objects", "Lock board parts (`designators`) or board objects (`items`, or the selection): tracks, arcs, vias, fills and pours stay put until `pcb.unlock`; moves, drags, aligns and rotations refuse them, and routing leaves them alone. Use it on connectors, mounting holes and copper that must not shift.", edits: true,
     example: json!({"designators": ["J1"]}),
     run: |s, v| set_lock(s, v, true, "pcb.lock"));
 
-cmd!(PCB_UNLOCK, "pcb.unlock", "Unlock Components", "Unlock board parts (`designators`, or the selection) so they can be moved again.", edits: true,
+cmd!(PCB_UNLOCK, "pcb.unlock", "Unlock Objects", "Unlock board parts (`designators`) or board objects (`items`, or the selection) so they can be moved and changed again.", edits: true,
     example: json!({"designators": ["J1"]}),
     run: |s, v| set_lock(s, v, false, "pcb.unlock"));
 

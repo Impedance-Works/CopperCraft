@@ -36,7 +36,7 @@ Swap two equal pins of a part on the board (gate inputs, GPIOs) to untangle rout
 with `sch.update_from_pcb {"board": 0}`: renamed designators, swapped footprints and swapped pins
 (the symbol's pin numbers and names follow). It lists each change in `changes`, and takes
 `preview` and `leave_out` as Update PCB does.
-Change tracks, arcs, vias and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
+Change tracks, arcs, vias, fills, pours and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
 "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
 (`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
 Geometry too: tracks take `start`/`end`, arcs `centre`/`radius`/`start_angle`/`end_angle`, vias `at` and

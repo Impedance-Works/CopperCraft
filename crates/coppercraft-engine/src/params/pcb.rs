@@ -265,10 +265,12 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
         "pcb.lock" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("designators", Kind::Any, false, "List of designators to lock; default the selection."),
+            p("items", Kind::Any, false, "List of board objects as {in: \"board\", board, id} to lock; default the selection."),
         ] }),
         "pcb.unlock" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("designators", Kind::Any, false, "List of designators to unlock; default the selection."),
+            p("items", Kind::Any, false, "List of board objects as {in: \"board\", board, id} to unlock; default the selection."),
         ] }),
         "pcb.arrange.within_rectangle" => Some(const { &[
             p("board", Kind::Whole, false, "Board index; default 0."),
@@ -311,6 +313,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("mask_expansion", Kind::Any, false, "Mask expansion as a length, or null for the board rules; default unchanged."),
             p("protection", Kind::Any, false, "IPC-4761 via type such as VII, or null for none; default unchanged."),
             p("net", Kind::Any, false, "Net name, or null for no net; default unchanged."),
+            p("locked", Kind::Yes, false, "Whether to lock the object, for tracks, arcs, vias, fills and pours; default unchanged."),
         ] }),
         "pcb.flip" => Some(const { &[
             p("items", Kind::Any, false, "List of items as [{in: \"board\"|\"part\", ...}]; default the selection."),

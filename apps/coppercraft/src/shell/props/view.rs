@@ -441,7 +441,7 @@ impl Shell {
                 None => json!({prop: value}),
             },
         };
-        let copper = group.is_none() || matches!(g.run, Run::Items);
+        let copper = group.is_none() || matches!(g.run, Run::Items) || prop == "locked";
         let mut with = |key: &str, v: Value| p[key] = v;
         let command = match &g.run {
             Run::Nothing | Run::Array => return,

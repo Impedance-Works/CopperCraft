@@ -276,7 +276,7 @@ fn hits(s: &Session, a: &A, board: usize, how: How, id: &str) -> Result<Vec<Sel>
             out
         }
         How::Free => b.items.iter().map(|i| Sel::Board { board, id: i.id.0 }).collect(),
-        How::Locked => b.components.iter().filter(|c| c.locked).map(|c| Sel::Board { board, id: c.id.0 }).collect(),
+        How::Locked => b.components.iter().filter(|c| c.locked).map(|c| Sel::Board { board, id: c.id.0 }).chain(b.items.iter().filter(|i| b.is_locked(i.id)).map(|i| Sel::Board { board, id: i.id.0 })).collect(),
         How::Physical => {
             if let Some(scope) = a.scope {
                 return scoped_connection(s, a, board, scope, id);
@@ -366,10 +366,10 @@ cmd!(SEL_FREE, "edit.select.free_objects", "Select Free Objects", "Select every 
 cmd!(DESEL_FREE, "edit.deselect.free_objects", "Deselect Free Objects", "Take every object that is not part of a component out of the selection, leaving the parts.", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.deselect.free_objects", How::Free, false));
-cmd!(SEL_LOCKED, "edit.select.all_locked", "Select All Locked", "Select every locked component (pcb.lock).", edits: false, effect: Selects,
+cmd!(SEL_LOCKED, "edit.select.all_locked", "Select All Locked", "Select every locked component or board object (pcb.lock).", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.select.all_locked", How::Locked, true));
-cmd!(DESEL_LOCKED, "edit.deselect.all_locked", "Deselect All Locked", "Take every locked component out of the selection, so a move or align leaves them alone.", edits: false, effect: Selects,
+cmd!(DESEL_LOCKED, "edit.deselect.all_locked", "Deselect All Locked", "Take every locked component or board object out of the selection, so a move or align leaves them alone.", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.deselect.all_locked", How::Locked, false));
 cmd!(SEL_PHYSICAL, "edit.select.physical_connection", "Select Physical Connection", "Select the run of tracks, arcs and vias that touch the picked one (`item`, a point `at`, or the selected track), up to the pads at its ends. Optional `scope: layer | vias | all` limits the run to same-net routing on the picked layer, adds its touching vias, or follows the same-net run across layers. For a via seed, `layer` chooses its starting layer.", edits: false, effect: Selects,

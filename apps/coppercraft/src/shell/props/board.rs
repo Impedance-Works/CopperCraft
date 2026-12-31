@@ -140,7 +140,7 @@ fn what(k: &Kind) -> What {
 
 /// The rows of a primitive. Where it is only shows for `one`; `editable` is false inside a part,
 /// and `last` is the board's bottom copper layer.
-fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, f: &mut Rows) {
+fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, locked: Option<bool>, f: &mut Rows) {
     const G: &str = "General";
     if !matches!(k, Kind::Text(_) | Kind::Dimension(_) | Kind::Pad(_) | Kind::Pour(_)) {
         f.add(G, "Net", "net", Ed::Net, V::Net(net));
@@ -255,6 +255,9 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
             f.add("Location", "Rotation", "rotation", Ed::Deg, V::Deg(t.angle));
         }
         Kind::Dimension(_) => {}
+    }
+    if let Some(on) = locked {
+        f.add("Location", "Locked", "locked", Ed::Check, V::On(on));
     }
 }
 
@@ -382,7 +385,7 @@ impl Shell {
                 Sel::Part { id, item, .. } => {
                     let Some((c, k)) = places.part(id).and_then(|c| Some((c, view::part_item_of(b, c, item)?))) else { continue };
                     let net = if let Kind::Pad(p) = &k { p.net } else { None };
-                    kind_rows(&k, net, one, false, last, &mut buf);
+                    kind_rows(&k, net, one, false, last, None, &mut buf);
                     if matches!(k, Kind::Text(_)) {
                         // Its words are the part's own.
                         if let Some(r) = buf.0.iter_mut().find(|r| r.prop == "text") {
@@ -399,7 +402,8 @@ impl Shell {
                 }
                 Sel::Board { id, .. } => {
                     if let Some(i) = places.item(id) {
-                        kind_rows(&i.kind, net_of(i), one, true, last, &mut buf);
+                        let lockable = matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_) | Kind::Fill { .. } | Kind::Pour(_));
+                        kind_rows(&i.kind, net_of(i), one, true, last, lockable.then(|| b.is_locked(i.id)), &mut buf);
                         what(&i.kind)
                     } else if let Some(c) = places.part(id) {
                         component_rows(c, one, &mut buf);
