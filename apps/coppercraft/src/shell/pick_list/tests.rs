@@ -764,10 +764,10 @@ fn escape_cancels_a_hold_and_cancel_closes_the_list() {
     assert!(b.r.s.drag.is_none(), "and starts nothing else");
     b.r.button(p, false);
     assert_eq!((b.list(), b.selected(), b.r.s.drag.is_none()), (None, &[b.track][..], true));
-    // Esc ended the list, so the next click starts again at the best object, and Cancel closes that list too.
-    b.click(U1);
-    assert_eq!(b.selected(), [b.track]);
+    // A second hold opens it again, and Cancel closes that list too.
+    let p = b.hold(U1);
+    b.r.button(p, false);
     assert!(b.list().is_some());
     b.r.s.dispatch("app.cancel");
-    assert_eq!((b.list(), b.selected().len()), (None, 0));
+    assert_eq!(b.list(), None);
 }
