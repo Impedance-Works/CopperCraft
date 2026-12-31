@@ -121,7 +121,7 @@ cmd!(PROJECT_COMPARE_KICAD, "project.compare_kicad", "Compare KiCad Projects", "
         Ok(json!({"same": found.is_empty(), "count": found.len(), "changes": changes}))
     });
 
-cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, pictures, barcodes, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The project's own library is filled from the parts placed on the sheets and board (their symbols and footprints), leaving a part the library already has as it is. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts any parts added since then in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. A KiCad project, schematic, board or rules file over 1 GB is refused before it is read, naming the file, its size and the limit. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, barcodes, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The project's own library is filled from the parts placed on the sheets and board (their symbols and footprints), leaving a part the library already has as it is. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts any parts added since then in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. A KiCad project, schematic, board or rules file over 1 GB is refused before it is read, naming the file, its size and the limit. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.kicad_pro"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -779,6 +779,51 @@ mod tests {
         assert!(text.contains("${KIPRJMOD}/other.step") && !text.contains("mine.step") && unwritten == "[]", "{unwritten} {text}");
         let (text, unwritten) = swap("", true, "embedded");
         assert!(unwritten.contains("3D model") && unwritten.contains("R1") && !text.contains("other.step"), "{unwritten} {text}");
+        std::fs::remove_dir_all(top).ok();
+    }
+
+    /// A part with a model inside the board file and one beside it keeps both through an edit, a
+    /// save and another import, the embedded one byte for byte.
+    #[test]
+    fn an_edited_part_keeps_its_embedded_model_and_its_file_model() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-embed-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join("board");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.step"), "ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        let board = board_with_models(&[model_tag("kicad-embed://in.step", ""), model_tag("${KIPRJMOD}/mine.step", "")]);
+        let at = board.rfind(')').unwrap();
+        let embed = format!("(embedded_files (file (name \"in.step\") (type model) (data |{EMBEDDED_STEP}|)))");
+        std::fs::write(dir.join("Demo.kicad_pcb"), format!("{}{})", &board[..at], embed)).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let open = |at: &std::path::Path| {
+            let mut s = crate::session();
+            s.run("project.import_kicad", json!({"path": at})).unwrap();
+            s
+        };
+        // Each part of the board here has one of the models.
+        let held = |s: &crate::Session| {
+            s.project.boards[0].components.iter().map(|c| {
+                let b = &c.footprint.bodies;
+                let bytes = |id| s.project.models.iter().find(|m| Some(m.id) == id).map(|m| m.step.clone());
+                (c.designator.clone(), b.len(), b.iter().map(|b| (b.file.clone(), bytes(b.model))).collect::<Vec<_>>())
+            }).collect::<Vec<_>>()
+        };
+        let pro = dir.join("Demo.kicad_pro");
+        let read = coppercraft_kicad::project::import_project(&pro).unwrap().read;
+        let mut s = open(&dir);
+        let before = held(&s);
+        for c in &mut s.project.boards[0].components {
+            c.placement.at.x += 1_000_000;
+            c.footprint.bodies.iter_mut().for_each(|b| b.placement = Some(coppercraft_model::pcb::ModelPlacement { rotation: [90.0, 0.0, 0.0], ..Default::default() }));
+        }
+        let out = top.join("saved");
+        let saved = coppercraft_kicad::save::save_into(&s.project, &pro, &read, &out).unwrap();
+        assert!(saved.unwritten.is_empty(), "{:?}", saved.unwritten);
+        let text = std::fs::read_to_string(out.join("Demo.kicad_pcb")).unwrap();
+        assert!(text.contains(&embed) && text.contains("kicad-embed://in.step") && text.contains("${KIPRJMOD}/mine.step"), "{text}");
+        std::fs::copy(dir.join("mine.step"), out.join("mine.step")).unwrap();
+        assert_eq!(held(&open(&out)), before);
         std::fs::remove_dir_all(top).ok();
     }
 

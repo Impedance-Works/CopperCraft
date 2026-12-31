@@ -1,13 +1,9 @@
 //! Pictures on a sheet, which KiCad keeps in its file as text.
 
-use super::board::Cx;
-use super::graphic::{Frame, cell_areas};
-use super::layers::names;
 use super::schematic::Sx;
-use crate::import::{child_text, num, p2};
+use crate::import::{child_text, p2};
 use crate::sexpr::Node;
 use coppercraft_model::geom::{mm, pt};
-use coppercraft_model::pcb::{Item, Kind as BoardKind, RegionKind};
 use coppercraft_model::sch::{Image, Kind};
 use std::io::Cursor;
 
@@ -81,21 +77,6 @@ fn image_reader(raw: &[u8]) -> Option<image::ImageReader<Cursor<&[u8]>>> {
     image::ImageReader::new(Cursor::new(raw)).with_guessed_format().ok()
 }
 
-/// A reader with the picture's limits set, and its width and height in pixels.
-fn limited(raw: &[u8]) -> Option<(image::ImageReader<Cursor<&[u8]>>, u32, u32)> {
-    let mut limits = image::Limits::default();
-    (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
-    let mut probe = image_reader(raw)?;
-    probe.limits(limits.clone());
-    let (w, h) = probe.into_dimensions().ok()?;
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return None;
-    }
-    let mut reader = image_reader(raw)?;
-    reader.limits(limits);
-    Some((reader, w, h))
-}
-
 /// PNG bytes and the size in millimetres of a picture; JPEG and BMP are converted.
 fn read(raw: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
     if raw.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -108,101 +89,20 @@ fn read(raw: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
     } else {
         return None;
     };
-    let (reader, w, h) = limited(raw)?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
+    let mut probe = image_reader(raw)?;
+    probe.limits(limits.clone());
+    let (w, h) = probe.into_dimensions().ok()?;
+    if w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return None;
+    }
+    let mut reader = image_reader(raw)?;
+    reader.limits(limits);
     let image = reader.decode().ok()?;
     let mut out = Cursor::new(vec![]);
     image.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some((out.into_inner(), millimetres(f64::from(w), f64::from(h), ppi)))
-}
-
-/// The pixels of a picture in any format this reads, as RGBA bytes, within the size limits.
-fn pixels(raw: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let (reader, w, h) = limited(raw)?;
-    let image = reader.decode().ok()?;
-    Some((w, h, image.to_rgba8().into_raw()))
-}
-
-/// The picture bytes of an `image` node.
-fn picture_bytes(n: &Node) -> Option<Vec<u8>> {
-    let data: String = match n.find("data") {
-        Some(Node::List(v)) => v.iter().skip(1).filter_map(Node::text).collect(),
-        _ => String::new(),
-    };
-    bytes(&data)
-}
-
-impl Cx<'_> {
-    /// A picture on the board or in a part, as the filled areas of its dark pixels on its layer.
-    pub fn board_picture(&mut self, n: &Node, frame: &Frame, uuid: &str, who: &str) -> Vec<Item> {
-        let Some(name) = names(n).first().map(ToString::to_string) else { return vec![] };
-        let Some(layer) = self.layer(&name) else {
-            self.notes.note(&format!("pictures on the KiCad layer {name}, which has no layer here, are left out"), who);
-            return vec![];
-        };
-        let Some(raw) = picture_bytes(n) else {
-            self.notes.note("a picture that cannot be read is left out", who);
-            return vec![];
-        };
-        let Some((w, h, rgba)) = pixels(&raw) else {
-            self.notes.note("a picture that cannot be read is left out", who);
-            return vec![];
-        };
-        let scale = child_text(n, "scale").and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
-        let ppi = picture_ppi(&raw);
-        let (width, height) = (mm(f64::from(w) * 25.4 / ppi * scale), mm(f64::from(h) * 25.4 / ppi * scale));
-        if width <= 0 || height <= 0 {
-            self.notes.note("a picture with no size is left out", who);
-            return vec![];
-        }
-        let (mut dark, mut opaque) = (vec![], vec![]);
-        for row in rgba.chunks_exact(w as usize * 4) {
-            let (mut d, mut o) = (vec![false; w as usize], vec![false; w as usize]);
-            for (col, cell) in row.chunks_exact(4).enumerate() {
-                let on = cell[3] >= 128;
-                o[col] = on;
-                d[col] = on && u32::from(cell[0]) * 299 + u32::from(cell[1]) * 587 + u32::from(cell[2]) * 114 < 128_000;
-            }
-            dark.push(d);
-            opaque.push(o);
-        }
-        let grid = if dark.iter().any(|row| row.iter().any(|&on| on)) { dark } else { opaque };
-        let at = n.find("at");
-        let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
-        let angle = at.map_or(0.0, |a| num(a, 2));
-        let layer = frame.layer(layer);
-        cell_areas(&grid, (width, height), frame.local(point), angle).into_iter().map(|polygon| {
-            self.item(uuid, BoardKind::Region { layer, polygon, kind: RegionKind::Copper }, None)
-        }).collect()
-    }
-}
-
-/// The dots per inch a picture's header gives, or the usual when it says none.
-fn picture_ppi(raw: &[u8]) -> f64 {
-    if raw.starts_with(b"\xff\xd8") {
-        return jfif_ppi(raw);
-    }
-    if raw.starts_with(b"BM") {
-        return bmp_ppi(raw);
-    }
-    if !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return USUAL_PPI;
-    }
-    let number = |at: usize| -> Option<f64> {
-        let b: [u8; 4] = raw.get(at..at + 4)?.try_into().ok()?;
-        Some(f64::from(u32::from_be_bytes(b)))
-    };
-    let mut at = 8;
-    while let Some(len) = number(at) {
-        let Some(kind) = raw.get(at + 4..at + 8) else { break };
-        if kind == b"pHYs" && raw.get(at + 16) == Some(&1) && let Some(per_metre) = number(at + 8).filter(|v| *v > 0.0) {
-            return ppi_from_metre(per_metre);
-        }
-        if kind == b"IDAT" {
-            break;
-        }
-        at += len as usize + 12;
-    }
-    USUAL_PPI
 }
 
 /// The width and height of a PNG in millimetres.
@@ -215,12 +115,29 @@ fn size(png: &[u8]) -> Option<(f64, f64)> {
     if w <= 0.0 || h <= 0.0 || w > f64::from(MAX_SIDE) || h > f64::from(MAX_SIDE) || w * h > MAX_PIXELS as f64 {
         return None;
     }
-    Some(millimetres(w, h, picture_ppi(png)))
+    let mut at = 8;
+    let mut per_metre = None;
+    while let Some(len) = number(at) {
+        let kind = png.get(at + 4..at + 8)?;
+        if kind == b"pHYs" && png.get(at + 16) == Some(&1) {
+            per_metre = number(at + 8).filter(|v| *v > 0.0);
+        }
+        if kind == b"IDAT" {
+            break;
+        }
+        at += len as usize + 12;
+    }
+    let ppi = per_metre.map_or(USUAL_PPI, ppi_from_metre);
+    Some(millimetres(w, h, ppi))
 }
 
 impl Sx<'_> {
     pub fn picture(&mut self, n: &Node) {
-        let Some((png, (w, h))) = picture_bytes(n).and_then(|b| read(&b)) else {
+        let data: String = match n.find("data") {
+            Some(Node::List(v)) => v.iter().skip(1).filter_map(Node::text).collect(),
+            _ => String::new(),
+        };
+        let Some((png, (w, h))) = bytes(&data).and_then(|b| read(&b)) else {
             return self.notes.note("a picture that cannot be read is left out", "");
         };
         let scale = child_text(n, "scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0);

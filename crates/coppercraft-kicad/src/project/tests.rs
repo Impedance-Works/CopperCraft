@@ -422,18 +422,14 @@ fn text_in_a_box_turns_with_it_and_is_mirrored_in_it() {
 }
 
 #[test]
-fn a_picture_is_drawn_where_it_is_on_its_layer() {
+fn a_reference_picture_adds_nothing_to_the_board_and_is_said() {
     let data = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGNgYGD4z4AE/gMADwMB/5OV1yAAAAAASUVORK5CYII=";
-    let r = one(&format!(r#"(image (at 10 20) (scale 10) (layer "B.SilkS") (uuid "00000000-0000-4000-8000-000000000001") (data "{data}"))"#));
-    assert!(!warned(&r, "picture"), "{:?}", r.warnings);
-    let b = &r.project.boards[0];
-    let found: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Region { layer, polygon, .. } = &i.kind { Some((*layer, polygon.bbox())) } else { None }).collect();
-    assert_eq!(found.len(), 2, "two dark pixels");
-    assert!(found.iter().all(|(l, _)| *l == Layer::BottomOverlay));
-    let bb = found.into_iter().map(|(_, r)| r).reduce(|a, b| a.union(b)).unwrap();
-    let px = 25.4 / 300.0 * 10.0;
-    for (got, want) in [(bb.min.x, 10.0 - px), (bb.max.x, 10.0 + px), (bb.min.y, -20.0 - px), (bb.max.y, -20.0 + px)] {
-        assert!((got - mm(want)).abs() <= 1, "{bb:?} vs {want} mm");
+    let image = format!(r#"(image (at 10 20) (scale 10) (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000001") (data "{data}"))"#);
+    let part = format!(r#"(footprint "L:P" (layer "F.Cu") (uuid "f1") (at 5 5) (property "Reference" "U1" (at 0 0) (layer "F.SilkS") (hide yes) (uuid "r1")) {image})"#);
+    for body in [image.clone(), part] {
+        let r = one(&body);
+        assert!(!r.project.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Region { .. })), "{body}");
+        assert!(warned(&r, "reference picture is left out"), "{:?}", r.warnings);
     }
 }
 
@@ -462,8 +458,92 @@ fn coded(kind: &str, text: &str) -> String {
 fn a_barcode_that_would_not_scan_is_left_out_and_said() {
     for (kind, text, why) in [("qr", "ABC", "QR"), ("microqr", "ABC", "QR"), ("datamatrix", "ABC", "QR"), ("code39", "A_B", "cannot hold"), ("code128", "5 \u{b5}F", "cannot hold")] {
         let r = one(&coded(kind, text));
-        assert!(warned(&r, why), "{kind}: {:?}", r.warnings);
+        assert!(warned(&r, why) && warned(&r, &format!("the {kind} barcode at 20, 10 mm is left out")), "{kind}: {:?}", r.warnings);
         assert!(r.project.boards[0].items.iter().all(|i| !matches!(i.kind, Kind::Region { .. } | Kind::Text(_))), "{kind}");
+    }
+}
+
+/// The widths in modules along a line through the middle of the bars [`coded`] draws, from the
+/// first bar to the last. Ten modules of nothing have to lie on each side.
+fn scanned(r: &Imported) -> Vec<i64> {
+    let bars: Vec<_> = r.project.boards[0].items.iter().filter_map(|i| if let Kind::Region { polygon, .. } = &i.kind { Some(polygon.bbox()) } else { None }).collect();
+    let mut bars: Vec<(i64, i64)> = bars.iter().inspect(|b| assert!(b.min.y < mm(-10.0) && b.max.y > mm(-10.0), "{b:?}")).map(|b| (b.min.x, b.max.x)).collect();
+    bars.sort_unstable();
+    let module = bars.iter().map(|(a, b)| b - a).min().unwrap() as f64;
+    let in_modules = |nm: i64| {
+        let n = (nm as f64 / module).round();
+        assert!((nm as f64 / module - n).abs() < 0.001 && n > 0.0, "{nm} of {module}");
+        n as i64
+    };
+    // The text the import adds lies below the bars, so the line meets nothing but them.
+    let text_top = r.project.boards[0].items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.at.y + t.height) } else { None });
+    assert!(text_top.into_iter().all(|y| y < mm(-10.0)));
+    let mut widths = vec![];
+    for (i, &(a, b)) in bars.iter().enumerate() {
+        if i > 0 {
+            widths.push(in_modules(a - bars[i - 1].1));
+        }
+        widths.push(in_modules(b - a));
+    }
+    widths
+}
+
+/// Code 39 read by its own rule, not by a table of patterns: in each character the two wide bars
+/// add up, with weights 1 2 4 7 0, to a place in the row of ten that the wide space picks.
+fn read_code39(widths: &[i64]) -> String {
+    assert_eq!(widths.len() % 10, 9);
+    let mut out = String::new();
+    for c in widths.chunks(10) {
+        assert!(c.iter().all(|&w| w == 1 || w == 2), "{c:?}");
+        assert!(c.len() == 9 || c[9] == 1, "a narrow gap: {c:?}");
+        let bars: Vec<usize> = (0..5).filter(|i| c[2 * i] == 2).collect();
+        let spaces: Vec<usize> = (0..4).filter(|i| c[2 * i + 1] == 2).collect();
+        out.push(match (bars.len(), spaces.as_slice()) {
+            (2, &[space]) => {
+                let n = bars.iter().map(|&i| [1, 2, 4, 7, 0][i]).sum::<usize>();
+                let row = ["UVWXYZ-. *", "1234567890", "ABCDEFGHIJ", "KLMNOPQRST"][space];
+                row.chars().nth(if n == 11 { 9 } else { n - 1 }).unwrap()
+            }
+            (0, &[0, 1, 2]) => '$',
+            (0, &[0, 1, 3]) => '/',
+            (0, &[0, 2, 3]) => '+',
+            (0, &[1, 2, 3]) => '%',
+            _ => panic!("no Code 39 character: {c:?}"),
+        });
+    }
+    out.strip_prefix('*').and_then(|t| t.strip_suffix('*')).expect("start and stop").into()
+}
+
+/// The widths of the Code 128 symbols 0 to 105, as ISO/IEC 15417 lists them.
+const WIDTHS128: &str = "212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232";
+
+/// Code 128 in set B, with its check symbol and stop.
+fn read_code128(widths: &[i64]) -> String {
+    let (body, stop) = widths.split_at(widths.len() - 7);
+    assert_eq!(stop, [2, 3, 3, 1, 1, 1, 2], "stop");
+    let values: Vec<usize> = body.chunks(6).map(|c| {
+        let w: String = c.iter().map(ToString::to_string).collect();
+        WIDTHS128.split(' ').position(|p| p == w).unwrap_or_else(|| panic!("no Code 128 symbol: {w}"))
+    }).collect();
+    let (&check, data) = values.split_last().unwrap();
+    assert_eq!(data[0], 104, "start B");
+    assert_eq!(check, (data[0] + data.iter().enumerate().map(|(i, v)| i * v).sum::<usize>()) % 103, "check symbol");
+    data[1..].iter().map(|&v| {
+        assert!(v < 95, "{v}");
+        char::from(32 + u8::try_from(v).unwrap())
+    }).collect()
+}
+
+#[test]
+fn the_drawn_bars_read_back_as_the_text() {
+    for text in ["0123456789", "ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-. ", "$/+%", "a1 b2"] {
+        let r = one(&coded("code39", text));
+        assert_eq!(read_code39(&scanned(&r)), text.to_uppercase());
+    }
+    let all: Vec<char> = (32u8..127).map(char::from).filter(|c| !matches!(c, '"' | '\\' | '$')).collect();
+    for text in all.chunks(12).map(String::from_iter).chain(["$".into()]) {
+        let r = one(&coded("code128", &text));
+        assert_eq!(read_code128(&scanned(&r)), text);
     }
 }
 

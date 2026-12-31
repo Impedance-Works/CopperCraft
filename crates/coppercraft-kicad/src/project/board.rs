@@ -104,6 +104,8 @@ pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -
     out
 }
 
+pub(super) const PICTURE: &str = "a reference picture is left out; KiCad puts none in its fabrication files either";
+
 /// What a board holds that no place here has, by the head of its node.
 const LEFT_OUT: [(&str, &str); 2] = [
     ("target", "an alignment target is left out"),
@@ -195,10 +197,8 @@ impl Cx<'_> {
                     let made = self.text(n, n.arg(0).unwrap_or(""), None, &frame, uuid, n.arg(0).unwrap_or(""));
                     self.items.extend(made);
                 }
-                "image" => {
-                    let made = self.board_picture(n, &frame, uuid, "");
-                    self.items.extend(made);
-                }
+                // KiCad's pictures are for reference and are in none of its fabrication files.
+                "image" => self.notes.note(PICTURE, ""),
                 "barcode" => {
                     let made = self.barcode(n, &frame, uuid, "");
                     self.items.extend(made);

@@ -188,7 +188,11 @@ impl Cx<'_> {
         let grid = match modules(kind, &text) {
             Ok(bars) => vec![bars],
             Err(why) => {
-                self.notes.fab(why, who);
+                // Each is named with where it is in KiCad, whose Y is down the page.
+                let at = frame.place.apply(frame.local(point));
+                let part = if who.is_empty() { String::new() } else { format!(" of {who}") };
+                let at = format!("{kind} barcode{part} at {}, {} mm", at.x as f64 / 1e6, -at.y as f64 / 1e6);
+                self.notes.fab(&format!("the {at} is left out: {why}"), who);
                 return vec![];
             }
         };
@@ -214,8 +218,8 @@ fn modules(kind: &str, text: &str) -> Result<Vec<bool>, &'static str> {
     match kind {
         "code39" if !text.is_empty() && text.chars().all(|c| c != '*' && CODE39_CHARS.contains(c.to_ascii_uppercase())) => Ok(code39(text)),
         "code128" if !text.is_empty() && text.bytes().all(|b| (32..=126).contains(&b)) => Ok(code128(text)),
-        "code39" | "code128" => Err("a barcode with no text, or with characters its type cannot hold, is left out"),
-        _ => Err("QR, Micro QR and Data Matrix codes are left out, because CopperCraft cannot draw one that scans"),
+        "code39" | "code128" => Err("it has no text, or characters its type cannot hold"),
+        _ => Err("CopperCraft cannot yet draw a QR, Micro QR or Data Matrix code that scans"),
     }
 }
 
