@@ -62,6 +62,11 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(Default::default)
 }
 
+fn rough_cache() -> &'static Cache {
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 fn hash_of(tag: &str, bytes: &[u8], display: bool) -> u64 {
     let mut h = DefaultHasher::new();
     (tag, display).hash(&mut h);
@@ -104,16 +109,22 @@ pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
 /// The largest STEP file read (SolidCraft's own import limit).
 const MAX_STEP_BYTES: usize = 512 << 20;
 
-fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
+fn quick_mesh(bytes: &[u8]) -> Option<Mesh> {
     if bytes.len() > MAX_STEP_BYTES {
         return None;
     }
     // STEP is 7-bit text; a stray 8-bit byte can only be inside a name, which is not used here.
-    let text = String::from_utf8_lossy(bytes);
-    if display && let Ok(mesh) = quick::mesh(&text) {
+    quick::mesh(&String::from_utf8_lossy(bytes)).ok()
+}
+
+fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
+    if bytes.len() > MAX_STEP_BYTES {
+        return None;
+    }
+    if display && let Some(mesh) = quick_mesh(bytes) {
         return Some(mesh);
     }
-    mesh_by_kernel(&text, display)
+    mesh_by_kernel(&String::from_utf8_lossy(bytes), display)
 }
 
 fn mesh_by_kernel(text: &str, display: bool) -> Option<Mesh> {
@@ -165,14 +176,22 @@ fn covers_faces(mesh: &Mesh, face_count: usize) -> bool {
     !mesh.triangles.is_empty() && covered.into_iter().all(|seen| seen)
 }
 
-fn cached(key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
-    if let Some(m) = cache().lock().ok()?.get(&key) {
+fn cached_in(cache: &Cache, key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
+    if let Some(m) = cache.lock().ok()?.get(&key) {
         return m.clone();
     }
     // Read outside the lock: a model takes a while and other parts should not wait on it.
     let m = read().map(Arc::new);
-    cache().lock().ok()?.insert(key, m.clone());
+    cache.lock().ok()?.insert(key, m.clone());
     m
+}
+
+fn cached(key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
+    cached_in(cache(), key, read)
+}
+
+fn quick_cached(key: u64, src: &Source) -> Option<Arc<Mesh>> {
+    cached_in(rough_cache(), key, || read_quick(src))
 }
 
 /// A model's cache key and how to read it: the file of an embedded model is its bytes, of a
@@ -196,6 +215,51 @@ impl StepModels<'_> {
             }
         }
     }
+
+    fn rough_of(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
+        let (key, src) = self.source(r)?;
+        if let Ok(have) = cache().lock()
+            && let Some(m) = have.get(&key)
+        {
+            return m.clone();
+        }
+        quick_cached(key, &src).or_else(|| cached(key, || read(&src, self.display)))
+    }
+
+    fn todos(&self, models: &[ModelRef], rough: bool) -> Vec<(u64, Source<'_>)> {
+        let mut todo = vec![];
+        let (Ok(have), Ok(rough_have)) = (cache().lock(), rough_cache().lock()) else { return todo };
+        for r in models {
+            if let Some((k, s)) = self.source(r)
+                && !todo.iter().any(|(t, _)| *t == k)
+                && (if rough { !have.contains_key(&k) && !rough_have.get(&k).is_some_and(|m| m.is_some()) } else { !have.contains_key(&k) })
+            {
+                todo.push((k, s));
+            }
+        }
+        todo
+    }
+
+    /// Runs `read` over `todo`, spread over the cores.
+    fn spread<'p>(&self, todo: &[(u64, Source<'p>)], read: impl Fn(u64, &Source<'p>) + Sync) {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // What is only looked at leaves half the cores to the rest of the computer.
+        let threads = (if self.display { cores / 2 } else { cores }).min(todo.len());
+        if threads < 2 {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (next, read) = (&next, &read);
+        std::thread::scope(|sc| {
+            for _ in 0..threads {
+                sc.spawn(move || {
+                    while let Some((k, s)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        read(*k, s);
+                    }
+                });
+            }
+        });
+    }
 }
 
 fn read(s: &Source, display: bool) -> Option<Mesh> {
@@ -205,40 +269,36 @@ fn read(s: &Source, display: bool) -> Option<Mesh> {
     }
 }
 
+fn read_quick(s: &Source) -> Option<Mesh> {
+    match s {
+        Source::Bytes(b) => quick_mesh(b),
+        Source::File(p) => quick_mesh(&std::fs::read(p).ok()?),
+    }
+}
+
 impl Models for StepModels<'_> {
     fn mesh(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
         let (key, src) = self.source(r)?;
         cached(key, || read(&src, self.display))
     }
 
-    /// Reads every model not yet cached, spread over the machine's cores.
+    fn rough(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
+        self.rough_of(r)
+    }
+
+    /// Reads every model not yet cached, spread over the thread limit.
     fn prefetch(&self, models: &[ModelRef]) {
-        let mut todo: Vec<(u64, Source)> = vec![];
-        {
-            let Ok(have) = cache().lock() else { return };
-            for r in models {
-                if let Some((k, s)) = self.source(r)
-                    && !have.contains_key(&k)
-                    && !todo.iter().any(|(t, _)| *t == k)
-                {
-                    todo.push((k, s));
-                }
-            }
-        }
-        // What is only looked at leaves half the cores to the rest of the computer.
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let threads = (if self.display { cores / 2 } else { cores }).min(todo.len());
-        if threads < 2 {
-            return;
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|sc| {
-            for _ in 0..threads {
-                sc.spawn(|| {
-                    while let Some((k, s)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        cached(*k, || read(s, self.display));
-                    }
-                });
+        let todo = self.todos(models, false);
+        self.spread(&todo, |k, s| {
+            cached(k, || read(s, self.display));
+        });
+    }
+
+    fn prefetch_rough(&self, models: &[ModelRef]) {
+        let todo = self.todos(models, true);
+        self.spread(&todo, |k, s| {
+            if quick_cached(k, s).is_none() {
+                cached(k, || read(s, self.display));
             }
         });
     }

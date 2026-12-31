@@ -190,3 +190,98 @@ fn a_part_that_cannot_be_judged_is_named_whichever_side_of_the_rule_it_is_on() {
     // Nothing near it went unchecked.
     assert!(run(35.0).is_empty(), "{:?}", run(35.0));
 }
+
+/// Models whose precise mesh is a 1 mm cube, counted by file; `fast` also gives rough cubes
+/// without reading precisely, while slow rough reads the precise mesh instead.
+struct CountModels {
+    fast: bool,
+    meshed: std::cell::RefCell<Vec<String>>,
+}
+
+impl CountModels {
+    fn path(m: &coppercraft_3d::ModelRef) -> String {
+        match m {
+            coppercraft_3d::ModelRef::Path(p) => p.clone(),
+            coppercraft_3d::ModelRef::Embedded(id) => format!("id{}", id.0),
+        }
+    }
+    fn cube(path: &str) -> std::sync::Arc<coppercraft_3d::Mesh> {
+        let z = if path == "high.step" { 100.0 } else { 0.0 };
+        let mut b = coppercraft_3d::geo::Builder::default();
+        b.cuboid(coppercraft_3d::Vec3::new(0.0, 0.0, z), coppercraft_3d::Vec3::new(1.0, 1.0, z + 1.0));
+        std::sync::Arc::new(b.mesh)
+    }
+}
+
+impl coppercraft_3d::Models for CountModels {
+    fn mesh(&self, m: &coppercraft_3d::ModelRef) -> Option<std::sync::Arc<coppercraft_3d::Mesh>> {
+        let p = Self::path(m);
+        self.meshed.borrow_mut().push(p.clone());
+        Some(Self::cube(&p))
+    }
+    fn rough(&self, m: &coppercraft_3d::ModelRef) -> Option<std::sync::Arc<coppercraft_3d::Mesh>> {
+        let p = Self::path(m);
+        if self.fast { Some(Self::cube(&p)) } else { self.mesh(m) }
+    }
+}
+
+fn model_part(s: &mut Session, designator: &str, x: f64, file: &str) -> Component {
+    let mut c = part(s, designator, x, &[(0.0, 0.0)], false);
+    c.footprint.bodies = vec![pcb::Body { file: file.into(), height: mm(1.0), ..pcb::Body::for_model(vec![], None) }];
+    c
+}
+
+fn body_violations(b: &pcb::Board, models: &dyn coppercraft_3d::Models) -> Vec<coppercraft_drc::Violation> {
+    use coppercraft_3d::clearance::{Exact, SlabKind, slabs};
+    use coppercraft_drc::{BodyKind, BodyShape, body_clearance};
+    let slab_kind = |k: SlabKind| match k {
+        SlabKind::Body => BodyKind::Body,
+        SlabKind::MadeUp => BodyKind::MadeUp,
+        SlabKind::Leads => BodyKind::Leads,
+        SlabKind::Box => BodyKind::Box,
+    };
+    let bodies: Vec<BodyShape> = slabs(b, models).into_iter().map(|x| BodyShape { component: x.component, hull: x.hull, z: x.z, kind: slab_kind(x.kind) }).collect();
+    let exact = Exact::new(b, models);
+    let which = |(c, k): (usize, BodyKind)| (c, match k {
+        BodyKind::Body => SlabKind::Body,
+        BodyKind::MadeUp => SlabKind::MadeUp,
+        BodyKind::Leads => SlabKind::Leads,
+        BodyKind::Box => SlabKind::Box,
+    });
+    let mut found = vec![];
+    body_clearance(b, &bodies, &|i, j, reach, up| exact.distance(which(i), which(j), reach, up), &mut found);
+    found
+}
+
+#[test]
+fn far_bodies_are_not_meshed_precisely_and_the_same_violations_are_found() {
+    let mut s = board();
+    let mut rule = Rule::new(RuleKind::ComponentClearance, "Bodies", 1);
+    rule.set("GAP", "0.01mm");
+    rule.set("VERTICALGAP", "10mil");
+    rule.set("COLLISIONCHECKMODE", "3");
+    let parts = vec![
+        model_part(&mut s, "U1", 25.0, "u1.step"),
+        model_part(&mut s, "U2", 25.0, "u2.step"),
+        model_part(&mut s, "U3", 45.0, "far.step"),
+        model_part(&mut s, "U4", 25.0, "high.step"),
+    ];
+    let b: &mut pcb::Board = &mut s.project.boards[0];
+    b.rules = vec![rule];
+    b.components = parts.into_iter().map(Into::into).collect();
+
+    let fast = CountModels { fast: true, meshed: Default::default() };
+    let found = body_violations(b, &fast);
+    let meshed = fast.meshed.borrow();
+    assert!(meshed.iter().any(|m| m == "u1.step") && meshed.iter().any(|m| m == "u2.step"), "{meshed:?}");
+    assert!(meshed.iter().all(|m| m != "far.step"), "a body far from everything was meshed precisely: {meshed:?}");
+    assert!(meshed.iter().all(|m| m != "high.step"), "a body far above everything was meshed precisely: {meshed:?}");
+
+    let precise = CountModels { fast: false, meshed: Default::default() };
+    let same = body_violations(b, &precise);
+    let said = |v: &[coppercraft_drc::Violation]| v.iter().map(|v| (v.kind, v.message.clone(), v.at)).collect::<Vec<_>>();
+    assert_eq!(said(&found), said(&same));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, coppercraft_drc::Kind::ComponentClearance);
+    assert!(found[0].message.contains("U1") && found[0].message.contains("U2"), "{}", found[0].message);
+}

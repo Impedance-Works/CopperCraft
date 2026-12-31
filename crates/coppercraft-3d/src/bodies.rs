@@ -30,12 +30,19 @@ pub enum ModelStatus {
 /// Finds and tessellates 3D models.
 pub trait Models {
     fn mesh(&self, model: &ModelRef) -> Option<Arc<Mesh>>;
+    /// A rough mesh of `model`, for finding which bodies may clash before meshing them
+    /// precisely: its bounds may be off by the reader's error. Defaults to the precise mesh.
+    fn rough(&self, model: &ModelRef) -> Option<Arc<Mesh>> {
+        self.mesh(model)
+    }
     fn status(&self, model: &ModelRef) -> ModelStatus {
         self.mesh(model).map_or(ModelStatus::Unavailable, ModelStatus::Ready)
     }
     /// Called before a build with every model it will ask for, so slow ones can be read
     /// together (STEP files in parallel) instead of one at a time.
     fn prefetch(&self, _models: &[ModelRef]) {}
+    /// [`Models::prefetch`] for [`Models::rough`].
+    fn prefetch_rough(&self, _models: &[ModelRef]) {}
 }
 
 /// No models at all: every body is generated.

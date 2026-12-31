@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cad_mesh::Mesh;
 use cad_values::Vec3;
@@ -14,7 +15,7 @@ use coppercraft_geom::{Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb;
 
 use crate::geo::Builder;
-use crate::{Models, board, bodies};
+use crate::{ModelRef, Models, board, bodies};
 
 /// Within this of a face of the board (mm) counts as on it: leads stand on their pads.
 const FACE: f64 = 1e-3;
@@ -261,46 +262,171 @@ fn stand_in(c: &pcb::Component, frame: &bodies::Frame) -> Option<Mesh> {
     Some(out.mesh)
 }
 
-/// The slabs of every component body on `b` (no board meshes are built).
+/// The slabs of component `i`'s bodies with `models`.
+fn component_slabs(i: usize, c: &pcb::Component, models: &dyn Models, top: f64, under: f64) -> Vec<Slab> {
+    let frame = bodies::Frame::new(c, top, under);
+    let (shapes, held) = bodies::shapes(c, &frame, models);
+    let stand_in = stand_in(c, &frame);
+    let mut out = vec![];
+    // Each connected part of the mesh (a moulded body, one lead) on its own, so the space
+    // between a through-hole part's leads under the board stays free.
+    let shown = shapes.iter().map(|m| (m, if held { SlabKind::Body } else { SlabKind::MadeUp }));
+    for (m, kind) in shown.chain(stand_in.iter().map(|m| (m, SlabKind::Box))) {
+        for group in parts(m) {
+            let (mut above, mut below) = (vec![], vec![]);
+            for v in group.iter().map(|&i| m.positions[i]) {
+                if v.z >= top - FACE {
+                    above.push(v);
+                } else if v.z <= under + FACE {
+                    below.push(v);
+                }
+            }
+            // A lead through the board has vertices only at its ends: each side still reaches
+            // the face it comes out of.
+            let spans = !above.is_empty() && !below.is_empty();
+            for (vs, face, far) in [(above, top, c.placement.mirror), (below, under, !c.placement.mirror)] {
+                if vs.len() < 3 {
+                    continue;
+                }
+                let nm = |f: f64| (f * 1e6).round() as i64;
+                let start = if spans { (face, face) } else { (f64::MAX, f64::MIN) };
+                let (lo, hi) = vs.iter().fold(start, |(lo, hi), v| (lo.min(v.z), hi.max(v.z)));
+                let hull = convex_hull(vs.iter().map(|v| pt(nm(v.x), nm(v.y))).collect());
+                if hull.len() >= 3 {
+                    out.push(Slab { component: i, designator: c.designator.clone(), hull, z: (nm(lo), nm(hi)), kind: if far && kind == SlabKind::MadeUp { SlabKind::Leads } else { kind } });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A model source that returns the rough mesh through [`Models::mesh`].
+struct Rough<'a>(&'a dyn Models);
+
+impl Models for Rough<'_> {
+    fn mesh(&self, model: &ModelRef) -> Option<Arc<Mesh>> {
+        self.0.rough(model)
+    }
+}
+
+/// The rough box and heights of a component's bodies, and how far its rough mesh may be off.
+struct Reach {
+    rect: Rect,
+    z: (i64, i64),
+    err: i64,
+    models: bool,
+}
+
+/// The largest horizontal gap and finite vertical gap the Component Clearance rules ask; a
+/// missing vertical gap on any rule means no height can rule a pair out.
+fn rules_reach(b: &pcb::Board) -> (i64, Option<i64>) {
+    let rules: Vec<&pcb::Rule> = b.rules.iter().filter(|r| r.kind() == pcb::RuleKind::ComponentClearance).collect();
+    if rules.is_empty() {
+        return (254_000, None);
+    }
+    let gap = rules.iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
+    let mut vertical: Option<i64> = None;
+    for r in &rules {
+        let Some(v) = r.length("VERTICALGAP") else { return (gap, None) };
+        vertical = Some(vertical.unwrap_or(i64::MIN).max(v.0));
+    }
+    (gap, Some(vertical.unwrap_or(0).max(0)))
+}
+
+/// The board outline as the DRC check sees it (arcs flattened to 2 um).
+fn edge_ring(b: &pcb::Board) -> Vec<Point> {
+    let mut ring = vec![];
+    for e in &b.outline {
+        match e {
+            pcb::Edge::Line { a, .. } => ring.push(*a),
+            pcb::Edge::Arc { arc } => {
+                let pts = arc.flatten(2000);
+                ring.extend(&pts[..pts.len().saturating_sub(1)]);
+            }
+        }
+    }
+    ring
+}
+
+/// Whether `r` is wholly inside the ring, clear of its edge.
+fn away_from_edge(ring: &[Point], r: Rect) -> bool {
+    if r.is_empty() || !coppercraft_geom::ring_contains(ring, r.min) {
+        return false;
+    }
+    let n = ring.len();
+    (0..n).all(|i| !Rect::new(ring[i], ring[(i + 1) % n]).intersects(&r))
+}
+
+/// Which components have a body close enough (in plan or height, with room for the rough
+/// reader's error) to another body or the board edge that a violation is possible.
+fn needed(b: &pcb::Board, approx: &[Vec<Slab>]) -> Vec<bool> {
+    let reach: Vec<Option<Reach>> = approx.iter().enumerate().map(|(i, slabs)| {
+        let (mut rect, mut z) = (Rect::EMPTY, (i64::MAX, i64::MIN));
+        for s in slabs {
+            s.hull.iter().for_each(|p| rect.add(*p));
+            z = (z.0.min(s.z.0), z.1.max(s.z.1));
+        }
+        if rect.is_empty() {
+            return None;
+        }
+        let (w, h, d) = (rect.width() as f64 / 1e6, rect.height() as f64 / 1e6, (z.1 - z.0) as f64 / 1e6);
+        // The quick reader's chords may fall inside the precise shape by a share of its size,
+        // with a floor for small parts.
+        let err = ((w.hypot(h).max(d) * 0.02 + 0.1) * 1e6).ceil() as i64;
+        Some(Reach { rect, z, err, models: !bodies::models_of(&b.components[i]).is_empty() })
+    }).collect();
+    let (gap, vertical) = rules_reach(b);
+    let mut out = vec![false; b.components.len()];
+    for i in 0..reach.len() {
+        let Some(a) = &reach[i] else { continue };
+        for j in i + 1..reach.len() {
+            let Some(c) = &reach[j] else { continue };
+            if (!a.models && !c.models) || !a.rect.inflate(a.err + gap + c.err).intersects(&c.rect) {
+                continue;
+            }
+            if let Some(vgap) = vertical {
+                let dz = ((a.z.0 - a.err) - (c.z.1 + c.err)).max((c.z.0 - c.err) - (a.z.1 + a.err));
+                if dz >= vgap {
+                    continue;
+                }
+            }
+            out[i] |= a.models;
+            out[j] |= c.models;
+        }
+    }
+    let ring = edge_ring(b);
+    if ring.len() >= 3 {
+        for (i, r) in reach.iter().enumerate() {
+            if let Some(r) = r && r.models && !away_from_edge(&ring, r.rect.inflate(r.err)) {
+                out[i] = true;
+            }
+        }
+    }
+    out
+}
+
+/// The slabs of every component body on `b` (no board meshes are built). Bodies far from
+/// everything else use the quick reader's rough bounds; only those that could break a clearance
+/// or overhang the edge are meshed precisely.
 pub fn slabs(b: &pcb::Board, models: &dyn Models) -> Vec<Slab> {
     let t = board::thickness(b);
     let (top, under) = (t + board::COPPER, -board::COPPER);
-    // Read every model first, spread over the cores, as the 3D view does.
-    models.prefetch(&b.components.iter().flat_map(|c| bodies::models_of(c)).map(|(r, _)| r).collect::<Vec<_>>());
+    let refs: Vec<ModelRef> = b.components.iter().flat_map(|c| bodies::models_of(c)).map(|(r, _)| r).collect();
+    models.prefetch_rough(&refs);
+    let rough = Rough(models);
+    let approx: Vec<Vec<Slab>> = b.components.iter().enumerate().map(|(i, c)| component_slabs(i, c, &rough, top, under)).collect();
+    let needed = needed(b, &approx);
+    let wanted: Vec<ModelRef> = b.components.iter().enumerate().filter(|(i, _)| needed[*i]).flat_map(|(_, c)| bodies::models_of(c)).map(|(r, _)| r).collect();
+    if !wanted.is_empty() {
+        models.prefetch(&wanted);
+    }
     let mut out = vec![];
-    for (i, c) in b.components.iter().enumerate() {
-        let frame = bodies::Frame::new(c, top, under);
-        let (shapes, held) = bodies::shapes(c, &frame, models);
-        let stand_in = stand_in(c, &frame);
-        // Each connected part of the mesh (a moulded body, one lead) on its own, so the space
-        // between a through-hole part's leads under the board stays free.
-        let shown = shapes.iter().map(|m| (m, if held { SlabKind::Body } else { SlabKind::MadeUp }));
-        for (m, kind) in shown.chain(stand_in.iter().map(|m| (m, SlabKind::Box))) {
-            for group in parts(m) {
-                let (mut above, mut below) = (vec![], vec![]);
-                for v in group.iter().map(|&i| m.positions[i]) {
-                    if v.z >= top - FACE {
-                        above.push(v);
-                    } else if v.z <= under + FACE {
-                        below.push(v);
-                    }
-                }
-                // A lead through the board has vertices only at its ends: each side still reaches
-                // the face it comes out of.
-                let spans = !above.is_empty() && !below.is_empty();
-                for (vs, face, far) in [(above, top, c.placement.mirror), (below, under, !c.placement.mirror)] {
-                    if vs.len() < 3 {
-                        continue;
-                    }
-                    let nm = |f: f64| (f * 1e6).round() as i64;
-                    let start = if spans { (face, face) } else { (f64::MAX, f64::MIN) };
-                    let (lo, hi) = vs.iter().fold(start, |(lo, hi), v| (lo.min(v.z), hi.max(v.z)));
-                    let hull = convex_hull(vs.iter().map(|v| pt(nm(v.x), nm(v.y))).collect());
-                    if hull.len() >= 3 {
-                        out.push(Slab { component: i, designator: c.designator.clone(), hull, z: (nm(lo), nm(hi)), kind: if far && kind == SlabKind::MadeUp { SlabKind::Leads } else { kind } });
-                    }
-                }
-            }
+    for ((i, c), rough_slabs) in b.components.iter().enumerate().zip(approx) {
+        if needed[i] {
+            out.extend(component_slabs(i, c, models, top, under));
+        } else {
+            out.extend(rough_slabs);
         }
     }
     out

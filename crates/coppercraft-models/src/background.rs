@@ -147,6 +147,10 @@ impl Models for BackgroundModels<'_> {
             self.mesh(r);
         }
     }
+
+    fn prefetch_rough(&self, models: &[ModelRef]) {
+        self.prefetch(models);
+    }
 }
 
 #[cfg(test)]
