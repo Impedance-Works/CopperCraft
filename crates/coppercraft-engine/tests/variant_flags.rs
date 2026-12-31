@@ -32,7 +32,7 @@ fn kicad_variant_flags_drive_the_bom_and_positions() {
     for build in builds {
         let variant = if build == "Base" { "" } else { build };
         let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": variant, "group": false, "columns": ["Designator", "Value"]})).unwrap();
-        let pos = s.run("reports.pick_place", json!({"board": 0, "variant": variant, "columns": ["Designator", "Value"]})).unwrap();
+        let pos = s.run("reports.pick_place", json!({"board": 0, "variant": variant})).unwrap();
         let (bom, pos) = (designs(&bom), designs(&pos));
         for line in &lines[1..] {
             let c: Vec<&str> = line.split(',').collect();
@@ -74,14 +74,15 @@ fn a_variant_command_sets_the_flags_and_excluded_parts_leave_both_reports() {
     let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_bom": false, "in_pos_files": false})).unwrap();
     assert_eq!((&r["not_in_bom"], &r["not_in_pos_files"], &r["not_on_board"]), (&json!(["R1"]), &json!(["R1"]), &json!([])), "{r}");
     let bom_names = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator"]})).unwrap();
-    let pos_names = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite", "columns": ["Designator"]})).unwrap();
+    let pos_names = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
     assert_eq!(bom_names["rows"], json!([["R2"]]));
-    assert_eq!(pos_names["rows"], json!([["R2"]]));
+    let pos_designators: Vec<&str> = pos_names["rows"].as_array().unwrap().iter().filter_map(|r| r[0].as_str()).collect();
+    assert_eq!(pos_designators, ["R2"]);
     // Not on the board is its own flag: it stays in the BOM and in the positions.
     let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R2"], "on_board": false})).unwrap();
     assert_eq!(r["not_on_board"], json!(["R2"]));
     let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator"]})).unwrap();
-    let pos = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite", "columns": ["Designator"]})).unwrap();
+    let pos = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
     assert!(bom["rows"].to_string().contains("R2") && pos["rows"].to_string().contains("R2"), "{bom} {pos}");
     let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_bom": true, "in_pos_files": true})).unwrap();
     assert_eq!((&r["not_in_bom"], &r["not_in_pos_files"]), (&json!([]), &json!([])));
@@ -105,5 +106,25 @@ fn exported_kicad_writes_the_variant_flags_back() {
     assert!(bench["not_on_board"].as_array().unwrap().contains(&json!("R6")), "{bench}");
     assert!(bench["not_in_bom"].as_array().unwrap().contains(&json!("R3")), "{bench}");
     assert!(bench["not_in_pos_files"].as_array().unwrap().contains(&json!("R4")), "{bench}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn altium_export_warns_about_flags_it_cannot_write() {
+    let mut s = session();
+    for (id, params) in [
+        ("sch.sheet.add", json!({"name": "Main"})),
+        ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})),
+        ("pcb.board.add", json!({"name": "Main"})),
+        ("project.variant.add", json!({"name": "Lite"})),
+        ("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_bom": false})),
+    ] {
+        s.run(id, params).unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("coppercraft-variant-flags-altium-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let r = s.run("export.altium", json!({"dir": &dir})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("R1") && warnings.contains("not in the BOM"), "{warnings}");
     let _ = std::fs::remove_dir_all(&dir);
 }

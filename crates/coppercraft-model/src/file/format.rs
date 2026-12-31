@@ -15,7 +15,7 @@ use crate::{Project, pcb, sch};
 ///
 /// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
 ///
-/// `ccprj 5`: a variant that keeps parts out of the bill of materials or the position files, or off
+/// `ccprj 4`: a variant that keeps parts out of the bill of materials or the position files, or off
 /// the board.
 pub(super) fn of_project(p: &Project) -> &'static str {
     if p.variants.iter().any(|v| !v.not_in_bom.is_empty() || !v.not_in_pos_files.is_empty() || !v.not_on_board.is_empty()) {

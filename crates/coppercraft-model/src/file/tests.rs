@@ -174,8 +174,12 @@ fn variant_flags_raise_the_project_format_and_round_trip() {
     });
     let text = save(&p, &header).unwrap();
     let saved = std::fs::read_to_string(&text).unwrap();
-    assert!(saved.starts_with(r#"{"format":"ccprj 5","#), "{saved}");
+    assert!(saved.starts_with(r#"{"format":"ccprj 4","#), "{saved}");
     assert_eq!(open(&text).unwrap().variants, p.variants);
+    p.kicad = Some(crate::KicadLink::default());
+    p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let text = save(&p, &header).unwrap();
+    assert!(std::fs::read_to_string(&text).unwrap().starts_with(r#"{"format":"ccprj 4","#));
 }
 
 #[test]
