@@ -170,20 +170,21 @@ pub fn key_board_by_path(drawn: &Project, symbols: &HashMap<Id, String>, d: &Des
         }
     }
     key_board(d, board);
-    name_board(d, board);
 }
 
 /// Give a board part the name of its channel when the board still calls it as the sheet does (R1
 /// for R1A): an Altium board record holds that source name, and the channel's own name is what
-/// the board shows. A board name of its own (R1_CH1) stays.
+/// the board shows. A board name of its own (R1_CH1) stays, as does a name another part has.
 pub fn name_board(d: &Design, board: &mut pcb::Board) {
     let index = crate::variants::Index::new(d);
+    let mut taken: std::collections::HashSet<String> = board.components.iter().map(|c| c.designator.clone()).collect();
     for c in &mut board.components {
         let Some(name) = index.name_of(&c.part) else { continue };
         let drawn = d.drawn.get(name).map_or(name, String::as_str);
-        if c.designator != drawn || name == drawn {
+        if c.designator != drawn || name == drawn || taken.contains(name) {
             continue;
         }
+        taken.insert(name.to_string());
         let old = std::mem::replace(&mut c.designator, name.to_string());
         for item in &mut c.footprint.items {
             if let coppercraft_model::pcb::Kind::Text(t) = &mut item.kind && t.text == old {

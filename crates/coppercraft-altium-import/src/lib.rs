@@ -324,7 +324,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let part_of_it = coppercraft_connect::top::only(std::borrow::Cow::Borrowed(&sheets));
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&part_of_it.sheets, b)).collect();
     // Each board part says which schematic part it is, as Update PCB would have it.
-    out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b));
+    out.project.boards.iter_mut().for_each(|b| {
+        coppercraft_connect::channels::key_board_by_path(&sheets, &symbols, &design, b);
+        coppercraft_connect::channels::name_board(&design, b);
+    });
     out.warnings.extend(other_channel_names(&design, &out.project.boards));
     // The words of a text come from the whole project.
     out.warnings.extend((0..out.project.boards.len()).filter_map(|i| wrapped::warning(&out.project, i)));
