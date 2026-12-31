@@ -36,21 +36,21 @@ those of its own net too; a layer change on a plated hole of the net uses that h
 
 ## Differential pairs and length tuning
 
-**Differential pairs (USB D+/D-).** To have a pair routed for you on one layer, `pcb.route.auto_route.pair {"from": "J1", "to": "U1"}`:
+**Differential pairs (USB D+/D-).** To have a pair routed for you, `pcb.route.auto_route.pair {"from": "J1", "to": "U1"}`:
 two tracks side by side at the DiffPairsRouting rule's width and gap, going around other copper as one, with
 short stubs into the pads. A rule with an `IMPEDANCEPROFILE` property (a blanket's "90R diff") routes at the
 width and gap that profile solves to on the layer instead, and DRC checks the pair against those: tracks at the
 profile width, never closer than its gap. A Width rule naming a profile starts interactive routes (P,T) at the
 width it solves to on the current layer, and switching layers mid-route takes that layer's width. Pairs are found from net names (D+/D-, USB_P/USB_N, DP/DN); name one with `pair`
 ("D") or `nets` (["D+", "D-"]), or give the pads, positive first (`"from": ["J1.A6", "J1.A7"]`). Route the pair
-first, before other tracks crowd it; `through` points steer it. Several pairs (a hub's ports) go in one
+first, before other tracks crowd it; `through` points steer it on one layer. Several pairs (a hub's ports) go in one
 `pcb.route.diff_pairs_all {"routes": [{"from": "J1", "to": "U1"}, {"from": "J2", "to": "U1"}]}`: each entry takes
 auto_route.pair's params, and a pair blocked by one routed before it is moved to the front and the lot routed again
 (`order` in the result). When two parts are too close for both tracks to leave their pads, the refusal says so:
 move a part further away. Pairs whose nets are not named that way go in
 the Differential Pairs Editor: `pcb.diff_pair.set {"board": 0, "name": "CLK", "positive": "CLK_A", "negative": "CLK_B"}`
-(`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). The automatic pair stays on one layer, and is refused
-if it would have to cross (D+ left of D- at one end, right at the other): flip or rotate a part, or steer it with `pcb.route.diff_pair` and a via. Fine pitch
+(`{"auto": true}` adds every named pair, `{}` lists them, `pcb.diff_pair.delete {"name": "CLK"}` removes one). It stays on one layer where that works and otherwise changes layers with two vias at a time (`layers` and `vias` in the result say what it used), which also reaches a part on the other side of the board and swaps D+ and D- round. With `layer` or `through` it stays on one layer, and is refused
+if it would have to cross (D+ left of D- at one end, right at the other): leave those out, flip or rotate a part, or steer it with `pcb.route.diff_pair` and a via. Fine pitch
 parts (USB-C at 0.5 mm) need a smaller Clearance rule than the starter 10 mil, for example
 `rules.set {"name": "Clearance", "values": {"GAP": "0.15mm"}}` and a matching DiffPairsRouting gap. Each
 bend makes the outside track longer: the result gives both `lengths` and the `mismatch`. Add

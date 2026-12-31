@@ -257,7 +257,7 @@ fn space_and_the_conflict_mode_change_the_pair_under_way() {
         assert_eq!(live(&s).pair().options().mode, MODES[want as usize].0);
     }
     let keys: Vec<String> = s.pair_keys().into_iter().map(|(k, _)| k).collect();
-    assert_eq!(keys, ["Click", "Space", "Shift+R", "+ -", "Shift+W", "Backspace", "Esc"]);
+    assert_eq!(keys, ["Click", "Space", "Shift+R", "+ -", "Shift+W", "Backspace", "Ctrl+Enter", "Esc"]);
 }
 
 #[test]
@@ -396,4 +396,15 @@ fn a_track_laid_under_the_pair_is_not_shorted_when_it_is_finished() {
     let mut left = coppercraft_drc::check(&s.session.project.boards[0]);
     left.retain(|v| !matches!(v.kind, coppercraft_drc::Kind::Unrouted | coppercraft_drc::Kind::NetAntenna));
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn finishing_by_itself_changes_layer_to_reach_the_far_pads_in_one_undo_step() {
+    let mut s = shell_with_u1_on(Layer::Copper(2));
+    click(&mut s, 5.0, 20.25);
+    assert!(s.tool_key("pcb.route.diff_pair.finish"));
+    assert!(s.live_pair.is_none() && s.tool == Tool::Pair, "{:?}", said(&s));
+    assert!(copper(&s).iter().filter(|c| c.starts_with("via")).count() >= 2, "{:?}", copper(&s));
+    s.session.run("edit.undo", json!({})).unwrap();
+    assert!(copper(&s).is_empty());
 }

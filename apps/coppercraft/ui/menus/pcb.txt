@@ -478,6 +478,7 @@ Route
   Smaller Arc While Routing                     pcb.route.arc_smaller
   Larger Arc While Routing                      pcb.route.arc_larger
   Interactive Differential Pair Routing         pcb.route.diff_pair
+  Finish Differential Pair Automatically        pcb.route.diff_pair.finish
   Interactive Length Tuning                     pcb.route.tune_length
   Interactive Diff Pair Length Tuning           pcb.route.interactive_diff_pair_length_tuning
   Interactive Skew Tuning                       pcb.route.interactive_skew_tuning

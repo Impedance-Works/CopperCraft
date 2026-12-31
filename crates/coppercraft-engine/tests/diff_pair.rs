@@ -185,13 +185,13 @@ fn refusals_name_the_problem_and_change_nothing() {
         }
     }
     let before2 = s.project.clone();
-    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap_err().to_string();
+    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "layer": "top"})).unwrap_err().to_string();
     assert!(e.contains("cross"), "{e}");
     assert_eq!(s.project, before2);
     // A wall of GND across the board blocks it, and the error names it.
     let mut s = session();
     part(&mut s, "W1", p(14.0, 10.0), (1.0, 19.6), &[("1", p(0.0, 0.0), "GND")]);
-    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap_err().to_string();
+    let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "layer": "top"})).unwrap_err().to_string();
     assert!(e.contains("W1.1"), "{e}");
     let _ = before;
 }
@@ -361,7 +361,7 @@ fn parts_too_close_for_both_escapes_say_move_a_part() {
             s.project.boards[0].components.retain(|c| c.designator != "U1");
             let row: Vec<(&str, Point, &str)> = ["1", "2", "3", "4"].iter().zip(["GND", "D+", "D-", "GND"]).enumerate().map(|(i, (n, net))| (*n, p(-2.0, -0.75 + 0.5 * i as f64), net)).collect();
             part(&mut s, "U1", p(4.0 + dx + 2.0, 10.0 + dy), (1.0, 0.3), &row);
-            if let Err(e) = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})) {
+            if let Err(e) = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "layer": "top"})) {
                 let e = e.to_string();
                 assert!(!e.contains("other track of the pair"), "{e}");
                 if e.contains("would touch") {
@@ -388,7 +388,7 @@ fn diff_pairs_all_routes_each_pair_and_names_the_one_that_cannot_fit() {
     let mut s = session();
     part(&mut s, "W1", p(14.0, 10.0), (1.0, 19.6), &[("1", p(0.0, 0.0), "GND")]);
     let before = s.project.clone();
-    let e = s.run("pcb.route.diff_pairs_all", json!({"routes": [{"from": "J1", "to": "U1", "pair": "D"}]})).unwrap_err().to_string();
+    let e = s.run("pcb.route.diff_pairs_all", json!({"routes": [{"from": "J1", "to": "U1", "pair": "D", "layer": "top"}]})).unwrap_err().to_string();
     assert!(e.contains("pair D from J1 to U1") && e.contains("W1.1"), "{e}");
     assert_eq!(s.project, before);
     let e = s.run("pcb.route.diff_pairs_all", json!({"routes": []})).unwrap_err().to_string();

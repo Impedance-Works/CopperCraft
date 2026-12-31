@@ -177,3 +177,54 @@ fn a_long_way_over_a_busy_board_is_found() {
         done(&mut s, "U1");
     }
 }
+
+/// `finish` with `partial`: stops may fall short, but the pair has to end on its pads.
+#[test]
+fn finish_refuses_a_pair_that_does_not_reach_its_pads() {
+    let mut s = walled();
+    track(&mut s, 1, &[[15.0, 0.4], [15.0, 19.6]], "GND");
+    let before = copper(&s);
+    let way = json!([["12mm", "10mm"], "auto", "U1"]);
+    let e = auto(&mut s, json!({"to_points": way, "pair": "D", "partial": true, "finish": true})).unwrap_err();
+    assert!(e.contains("could not be finished") && e.contains("found no way"), "{e}");
+    assert_eq!(copper(&s), before);
+    auto(&mut s, json!({"to_points": way, "pair": "D", "partial": true})).unwrap();
+}
+
+/// The command that routes part to part by itself takes the other layer too, unless one is named.
+#[test]
+fn auto_route_pair_changes_layers_when_one_is_not_enough() {
+    let route = json!({"from": "J1", "to": "U1", "pair": "D"});
+    let mut s = walled();
+    let before = copper(&s);
+    let mut one = route.clone();
+    one["layer"] = json!("top");
+    assert!(s.run("pcb.route.auto_route.pair", one).is_err());
+    assert_eq!(copper(&s), before);
+    let r = s.run("pcb.route.auto_route.pair", route.clone()).unwrap();
+    assert!(wrong(&s).is_empty(), "{:?}", wrong(&s));
+    assert_eq!(r["vias"], json!(4), "{r}");
+    assert_eq!(r["layers"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["pads"]["to"][0].as_str().unwrap().split('.').next(), Some("U1"));
+    let mut all = walled();
+    let r = all.run("pcb.route.diff_pairs_all", json!({"routes": [route]})).unwrap();
+    assert_eq!(r["routes"][0]["vias"], json!(4), "{r}");
+    assert_eq!(copper(&all), copper(&s));
+}
+
+#[test]
+fn auto_route_pair_reaches_a_part_on_the_other_side() {
+    let mut s = session();
+    let mut c = (**s.project.boards[0].components.iter().find(|c| c.designator == "U1").unwrap()).clone();
+    for i in &mut c.footprint.items {
+        if let Kind::Pad(p) = &mut i.kind {
+            p.layer = Layer::Copper(1);
+        }
+    }
+    let k = s.project.boards[0].components.iter().position(|c| c.designator == "U1").unwrap();
+    s.project.boards[0].components[k] = c.into();
+    let r = s.run("pcb.route.auto_route.pair", json!({"from": "J1", "to": "U1", "pair": "D"})).unwrap();
+    assert!(wrong(&s).is_empty(), "{:?}", wrong(&s));
+    assert_eq!(r["layers"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["vias"], json!(2), "{r}");
+}

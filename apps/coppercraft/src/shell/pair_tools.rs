@@ -74,6 +74,11 @@ impl Shell {
                 self.tool = Tool::Pair;
                 true
             }
+            "pcb.route.diff_pair.finish" => {
+                self.tool = Tool::Pair;
+                self.pair_auto_finish();
+                true
+            }
             "pcb.route.auto_route.pair" => {
                 self.tool = Tool::DiffPair { from: None };
                 true

@@ -12,6 +12,7 @@ use coppercraft_route::{Corner, Hop, InteractivePair, Mode, PairProposal, PairSt
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod across;
 mod thin;
 
 pub fn all() -> Vec<&'static Command> {
@@ -168,9 +169,17 @@ struct Steer {
     ground_vias: bool,
     #[serde(default)]
     partial: bool,
+    /// Refused unless the pair ends finished, even with `partial`.
+    #[serde(default)]
+    finish: bool,
 }
 
 impl Steer {
+    /// All defaults, from `from` to nowhere yet.
+    fn from_to(from: Stop) -> Steer {
+        Steer { board: 0, from, to_points: vec![], pair: None, layer: None, mode: None, corner: None, width: None, gap: None, via_size: None, via_spacing: None, gather: None, arc_radius: None, ground_vias: false, partial: false, finish: false }
+    }
+
     /// The widths the caller asked for, by `width` or a `"width:"` stop.
     fn asked_widths(&self) -> Vec<i64> {
         let mut widths: Vec<i64> = self.width.map(|w| w.0).into_iter().collect();
@@ -346,6 +355,10 @@ fn steer(s: &mut Session, a: Steer) -> Result<Value> {
     };
     let mut r = InteractivePair::start(b, &start_of(b, &a)?, l, opts).map_err(Error::Refused)?;
     let Went { stuck, found } = through(b, &mut r, &a)?;
+    if a.finish && !r.finished() {
+        let why = stuck.unwrap_or_default().join(", ");
+        return Err(Error::Refused(format!("pair {} could not be finished, and nothing has changed{}{why}", r.pair().name, if why.is_empty() { "" } else { ": " })));
+    }
     let pair = r.pair().clone();
     let ignores = a.mode == Some(Mode::Ignore) || a.to_points.iter().any(|t| matches!(t, Stop::Name(n) if n == "mode:ignore"));
     let proposal = r.commit();
@@ -420,7 +433,7 @@ fn lay(s: &mut Session, board: usize, pair: &coppercraft_route::Pair, out: &Pair
     }))
 }
 
-cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) the way a person steers it with the mouse: both tracks go together from `from` to each of `to_points` in turn, at the width and gap the pair's rule or impedance profile gives on each layer. `from` is a pad (\"J1.2\"), both pads, a part (\"J1\"), or a point [x, y] on a pad, a via or the end of an unfinished pair, so a pair stopped half way can be carried on. A stop is a point (a corner), a pad or part to finish on, \"via\" to drop two vias together and carry on one layer down (\"via:bottom\" names the layer), \"flip\" to put the bend at the other end, \"back\" to take the last corner or layer change back, or \"auto\" before the pad or part to finish on: the pair then finds its own way there over the whole board, changing layer where it must and as thin and with vias as small as its rules allow where it does not fit otherwise, and `found` gives the stops it took, to use or change in another call. The vias go where the pair is on its way to the point before them. A setting may also be a stop and holds from there on: \"width:0.2mm\", \"gap:0.15mm\", \"via_size:0.45mm/0.2mm\", \"via_spacing:0.6mm\", \"gather:1mm\" (how far from the pads the two tracks come together), \"mode:shove\", \"corner:arc45\", \"ground_vias:on\"; the same names set them from the start. `mode` is walkaround, shove, hug_push (around things, pushing only where there is no way around), stop or ignore (straight over other copper, which `blocked` then names). With `partial` a stop that cannot be reached is taken as far as it goes, and the next tried from there, instead of refused. The result has both lengths, the mismatch, the impedance against its target, how far the two run apart at pads and vias, `ends`, where to carry on from, in `thin` each stretch it laid thinner than its layer's usual width on its own (unless `width` or a \"width:\" stop asked for it), with layer, width, length, from and to, and in `warnings` the sizes asked for that a rule does not allow. Before it stays, the whole pair and all it pushed are checked against the board: a clearance, a short or an open end refuses it and changes nothing. Without `to_points`, but with `to`, it routes from part to part by itself, as pcb.route.auto_route.pair does.", edits: true,
+cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair Routing", "Route a differential pair (USB D+ and D-) the way a person steers it with the mouse: both tracks go together from `from` to each of `to_points` in turn, at the width and gap the pair's rule or impedance profile gives on each layer. `from` is a pad (\"J1.2\"), both pads, a part (\"J1\"), or a point [x, y] on a pad, a via or the end of an unfinished pair, so a pair stopped half way can be carried on. A stop is a point (a corner), a pad or part to finish on, \"via\" to drop two vias together and carry on one layer down (\"via:bottom\" names the layer), \"flip\" to put the bend at the other end, \"back\" to take the last corner or layer change back, or \"auto\" before the pad or part to finish on: the pair then finds its own way there over the whole board, changing layer where it must and as thin and with vias as small as its rules allow where it does not fit otherwise, and `found` gives the stops it took, to use or change in another call. The vias go where the pair is on its way to the point before them. A setting may also be a stop and holds from there on: \"width:0.2mm\", \"gap:0.15mm\", \"via_size:0.45mm/0.2mm\", \"via_spacing:0.6mm\", \"gather:1mm\" (how far from the pads the two tracks come together), \"mode:shove\", \"corner:arc45\", \"ground_vias:on\"; the same names set them from the start. `mode` is walkaround, shove, hug_push (around things, pushing only where there is no way around), stop or ignore (straight over other copper, which `blocked` then names). With `partial` a stop that cannot be reached is taken as far as it goes, and the next tried from there, instead of refused; with `finish` the whole call is still refused unless the pair ends on its pads. The result has both lengths, the mismatch, the impedance against its target, how far the two run apart at pads and vias, `ends`, where to carry on from, in `thin` each stretch it laid thinner than its layer's usual width on its own (unless `width` or a \"width:\" stop asked for it), with layer, width, length, from and to, and in `warnings` the sizes asked for that a rule does not allow. Before it stays, the whole pair and all it pushed are checked against the board: a clearance, a short or an open end refuses it and changes nothing. Without `to_points`, but with `to`, it routes from part to part by itself, as pcb.route.auto_route.pair does.", edits: true,
     example: json!({"board": 0, "from": "J1", "to_points": [["12mm", "8mm"], "via:bottom", ["20mm", "8mm"], "via:top", "U1"], "pair": "D", "mode": "walkaround"}),
     run: |s, v| {
         if v.get("to_points").is_none() && v.get("to").is_some() {
@@ -478,63 +491,9 @@ pub(super) fn pick_pair(b: &pcb::Board, pair: Option<&str>, nets: Option<&[Strin
     }
 }
 
-cmd!(PCB_ROUTE_AUTO_PAIR, "pcb.route.auto_route.pair", "Auto Route Pair", "Let CopperCraft route a differential pair (USB D+ and D-) side by side from one part to another: two tracks at the DiffPairsRouting rule's width and gap, going around other copper together, with short stubs into the pads. `from` and `to` are parts (\"J1\") or their two pads, positive first; the pair is found from net names (D+/D-, USB_P/USB_N, DP/DN), or name it with `pair` or `nets`. When a part has a pair net on two pads (USB-C's A6/B6 and A7/B7), the extra pads are tied in under it (`join_duplicates`, on by default): a same-layer link where there is room, else a stub to a via pair and a link on the other outer layer; the ties count towards the lengths. The result gives both lengths and the mismatch against the MatchedLengths rule's tolerance. To choose the way yourself, corner by corner and with layer changes, use pcb.route.diff_pair with `to_points`.", edits: true,
-    example: json!({"board": 0, "from": "J1", "to": "U1", "pair": "D", "layer": "top"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: PairAt, to: PairAt, pair: Option<String>, nets: Option<[String; 2]>, width: Option<Len>, gap: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<P>, join_duplicates: Option<bool> }
-        let a: A = params("pcb.route.auto_route.pair", v)?;
-        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let pair = pick_pair(b, a.pair.as_deref(), a.nets.as_ref(), &a.from, &a.to)?;
-        let end = |at: &PairAt| -> Result<coppercraft_route::PairEnd> {
-            match at {
-                PairAt::Part(d) => coppercraft_route::pair_end(b, &pair, d).map_err(Error::Refused),
-                PairAt::Pads([p, n]) => Ok(coppercraft_route::PairEnd { pos: p.clone(), neg: n.clone() }),
-            }
-        };
-        let (ea, eb) = (end(&a.from)?, end(&a.to)?);
-        let opts = coppercraft_route::PairOptions { width: a.width.map(|w| w.0), gap: a.gap.map(|g| g.0), layer: a.layer.as_ref().map(|l| layer(b, l)).transpose()?, through: a.through.iter().map(|p| p.pt()).collect() };
-        let r = coppercraft_route::route_pair(b, &pair, &ea, &eb, &opts).map_err(Error::Refused)?;
-        let mut work = b.clone();
-        let was = work.clone();
-        let ids: Vec<Id> = (0..r.ids_needed()).map(|_| s.project.new_id()).collect();
-        let mut new = r.apply(&mut work, &mut ids.into_iter());
-        let mut ties = vec![];
-        if a.join_duplicates != Some(false) {
-            for des in [a.from.part(), a.to.part()] {
-                let t = coppercraft_route::join_duplicates(&work, &r.pair, des, r.layer, r.width).map_err(Error::Refused)?;
-                let ids: Vec<Id> = (0..t.ids_needed()).map(|_| s.project.new_id()).collect();
-                new.extend(t.apply(&mut work, &mut ids.into_iter()));
-                let name = |n| work.net_name(n).unwrap_or("?").to_string();
-                ties.extend(t.ties.iter().map(|x| json!({"pad": x.pad, "at": [x.at.x, x.at.y], "net": name(x.net), "length": x.length, "vias": x.vias.len()})));
-            }
-        }
-        gate(&work, &r.pair, &coppercraft_route::check_route(&was, &work, &r, &new), &new, false)?;
-        let refill = (s.refill_pours, s.lists_stale_pours());
-        let b = board_mut(s, a.board)?;
-        *b = work;
-        let pours = repour_crossed(b, &was, refill.0, refill.1)?;
-        let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
-        let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
-        let mismatch = (lp - ln).abs();
-        Ok(json!({
-            "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
-            "pair": r.pair.name,
-            "nets": [pn, nn],
-            "pads": {"from": [ea.pos, ea.neg], "to": [eb.pos, eb.neg]},
-            "layer": layer_name(b, r.layer),
-            "width": r.width,
-            "gap": r.gap,
-            "lengths": {pn: lp, nn: ln},
-            "mismatch": mismatch,
-            "tolerance": r.tolerance,
-            "matched": r.tolerance.map(|t| mismatch <= t),
-            "ties": ties,
-            "thin": json!([]),
-            "repoured": pours.repoured,
-            "stale_pours": pours.stale,
-        }))
-    });
+cmd!(PCB_ROUTE_AUTO_PAIR, "pcb.route.auto_route.pair", "Auto Route Pair", "Let CopperCraft route a differential pair (USB D+ and D-) side by side from one part to another: two tracks at the DiffPairsRouting rule's width and gap, going around other copper together, with short stubs into the pads. It stays on one layer where that works, and otherwise changes layers with two vias at a time (also when the two parts are on different sides of the board); give `layer` to hold it on that one; with `through` points it stays on one layer too. `layers` and `vias` say what it used. `from` and `to` are parts (\"J1\") or their two pads, positive first; the pair is found from net names (D+/D-, USB_P/USB_N, DP/DN), or name it with `pair` or `nets`. When a part has a pair net on two pads (USB-C's A6/B6 and A7/B7), the extra pads are tied in under it (`join_duplicates`, on by default): a same-layer link where there is room, else a stub to a via pair and a link on the other outer layer; the ties count towards the lengths. The result gives both lengths and the mismatch against the MatchedLengths rule's tolerance. To choose the way yourself, corner by corner, use pcb.route.diff_pair with `to_points`.", edits: true,
+    example: json!({"board": 0, "from": "J1", "to": "U1", "pair": "D"}),
+    run: across::run);
 
 cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential Pairs", "Route several differential pairs (a USB hub's upstream and downstream ports) and find an order that fits them all: a pair that is blocked by one routed before it is moved to the front and the lot is routed again. Each entry of `routes` takes the params of pcb.route.auto_route.pair (`from`, `to`, and optionally `pair`, `nets`, `through`, `layer`); `width`, `gap`, `layer` and `join_duplicates` at the top apply to every entry that does not set its own. The result lists each pair's result in the order given and `order`, the order that worked.", edits: true,
     example: json!({"board": 0, "routes": [{"from": "J1", "to": "U1", "pair": "UP_D"}, {"from": "J2", "to": "U1", "pair": "DN1_D"}]}),
