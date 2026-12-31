@@ -5,11 +5,11 @@ use coppercraft_geom::{Coord, Point, pt};
 pub use coppercraft_model::stroke_font::{strokes, strokes_spaced};
 
 /// The lines of `t` and the point in its own frame each starts from, before its angle: when it
-/// has a box whose width its words run past, the lines Altium wraps them to, one line apart up
-/// from `at`; otherwise the text as it is. Altium measures a box a little narrower, so words up
-/// to a tenth wider still fit on one line (measured on Altium's Gerbers of a public board: every
-/// text 2% wider than its box stayed on one line, and the next, 40% wider and more, wrapped;
-/// commit bbd99cdcd).
+/// has a box whose width its words run past, the lines Altium wraps them to, a guessed line apart
+/// up from `at`; otherwise the text as it is. Altium measures a box a little narrower, so words
+/// up to a tenth wider still fit on one line (measured on Altium's Gerbers of a public board:
+/// every text 2% wider than its box stayed on one line, and the next, 40% wider and more,
+/// wrapped; commit bbd99cdcd).
 pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     use coppercraft_model::pcb::TextFont;
     let Some(b) = t.text_box.filter(|b| b.width > 0) else { return vec![(t.text.clone(), Point::ZERO)] };
@@ -26,7 +26,7 @@ pub fn text_lines(t: &coppercraft_model::pcb::Text) -> Vec<(String, Point)> {
     lines.into_iter().enumerate().map(|(i, line)| (line, pt(0, (n - 1 - i) as Coord * step))).collect()
 }
 
-/// The distance between two lines of `t` in a box.
+/// The distance between two lines of `t` in a box: a guess, as Altium's spacing has not been measured.
 fn line_step(t: &coppercraft_model::pcb::Text) -> Coord {
     t.height.max(1) * 3 / 2
 }

@@ -137,10 +137,10 @@ fn a_text_keeps_its_box() {
     assert_eq!(board_read_otherwise(12, &project(vec![], vec![text(3, Layer::TopOverlay, "Plain")])), None);
 }
 
-/// Text that Altium sets on several lines in its box is drawn wrapped here, with no warning about
-/// it being one line.
+/// Text that Altium sets on several lines in its box is drawn wrapped here, which the import says once
+/// for the board, warning what may differ; not for text that is on one line there too.
 #[test]
-fn text_that_wraps_in_altium_is_not_said() {
+fn text_that_wraps_in_altium_is_said() {
     let boxed = |id, layer, words: &str, share: f64| {
         let mut it = text(id, layer, words);
         let Kind::Text(t) = &mut it.kind else { unreachable!() };
@@ -157,20 +157,37 @@ fn text_that_wraps_in_altium_is_not_said() {
         std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
         let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
         std::fs::remove_dir_all(&dir).ok();
-        warnings.into_iter().filter(|w| w.contains("several lines") || w.contains("drawn here on one")).collect::<Vec<_>>()
+        warnings.into_iter().filter(|w| w.contains("drawn wrapped here")).collect::<Vec<_>>()
     };
     let top = Layer::TopOverlay;
     let fine = vec![boxed(1, top, "Fits its box", 1.2), boxed(2, top, "Only just wider", 0.95), boxed(3, top, "ONEWORD", 0.4), text(4, top, "No box at all"), boxed(5, top, ".t", 20.0)];
     assert_eq!(said("fine", fine), [""; 0]);
     let mut wrong = vec![boxed(1, Layer::Mechanical(1), "SHUTTER SYNC", 0.6), boxed(2, top, "Two\r\nlines", 2.0), boxed(3, top, ".t", 1.5)];
-    let wraps = |it: &Item| match &it.kind {
-        Kind::Text(t) => coppercraft_shapes::font::text_lines(t).len() > 1,
-        _ => false,
-    };
-    assert!(wraps(&wrong[0]) && wraps(&wrong[1]), "the boxed texts wrap here");
-    assert_eq!(said("wrong", wrong.clone()), [""; 0]);
+    let w = said("wrong", wrong.clone());
+    assert_eq!(w.len(), 1);
+    assert!(w[0].starts_with("B.PcbDoc: 3 texts that Altium sets on several lines in a box are drawn wrapped here") && w[0].contains("board: \"A long board name\" on Top Silkscreen, \"Two lines\" on Top Silkscreen, \"SHUTTER SYNC\" on Mechanical 1. Check them"), "{}", w[0]);
     wrong.extend((4..9).map(|k| boxed(k, Layer::BottomOverlay, &format!("Again {}", k / 2), 0.5)));
-    assert_eq!(said("many", wrong), [""; 0]);
+    let w = said("many", wrong);
+    assert!(w[0].contains("8 texts") && w[0].contains("\"Again 2\" on Bottom Silkscreen (2 times)") && w[0].contains("on Top Silkscreen and 1 more. Check them before making Gerbers"), "{}", w[0]);
+}
+
+/// A wrapped box says once that the line spacing is a guess and the box's height and line-up are ignored.
+#[test]
+fn wrapped_text_says_what_may_differ_from_altium() {
+    let mut it = text(1, Layer::TopOverlay, "Two\r\nlines");
+    let Kind::Text(t) = &mut it.kind else { unreachable!() };
+    t.font = coppercraft_model::pcb::TextFont::StrokeAltium;
+    t.text_box = Some(TextBox { width: 20_000_000, height: 5_000_000, justify: 3 });
+    let (files, _) = render_new(&project(vec![], vec![it])).unwrap();
+    let dir = std::env::temp_dir().join(format!("coppercraft-wrapped-says-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("B.PcbDoc"), &files.iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1).unwrap();
+    std::fs::write(dir.join("P.PrjPcb"), "[Design]\r\nVersion=1.0\r\n\r\n[Document1]\r\nDocumentPath=B.PcbDoc\r\n\r\n[Parameter1]\r\nName=t\r\nValue=A long board name\r\n").unwrap();
+    let warnings = import(&dir.join("P.PrjPcb")).unwrap().warnings;
+    std::fs::remove_dir_all(&dir).ok();
+    let w: Vec<_> = warnings.into_iter().filter(|w| w.contains("drawn wrapped here")).collect();
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("1 text that Altium sets on several lines in a box is drawn wrapped here") && w[0].contains("the gap between lines is a guess and the box's height and how its lines line up are ignored, so the lines and where they sit may differ from Altium") && w[0].contains("\"Two lines\" on Top Silkscreen. Check it before making Gerbers"), "{}", w[0]);
 }
 
 /// Boards from the corpus have the same texts in a new file.
