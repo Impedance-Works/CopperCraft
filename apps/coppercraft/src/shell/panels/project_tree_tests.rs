@@ -214,7 +214,7 @@ fn project_models_and_pictures_have_named_folded_folders() {
     assert_eq!(nodes[models].note, "4");
     assert_eq!(nodes[pictures].note, "1");
     assert!(!nodes[models].is_open(&a.s.pn.tree.folds) && !nodes[pictures].is_open(&a.s.pn.tree.folds), "folded at the start");
-    a.s.pn.tree.folds.extend([("models".to_string(), true), ("pictures".to_string(), true)]);
+    a.s.pn.tree.reveal(["models".to_string(), "pictures".to_string()], vec![]);
     rows(&mut a.s);
     let nodes = &a.s.pn.tree.nodes;
     let models = nodes.iter().position(|n| n.label == "3D Models").unwrap();
@@ -249,7 +249,7 @@ fn used_models_and_pictures_leave_other_files_and_unused_ones_stay() {
     let picture = std::path::Path::new(&a.picture_file).file_name().unwrap().to_string_lossy().to_string();
     assert!(!others.contains(&picture), "a used picture stays out of Other Files: {others:?}");
     // The rows keep their hover path and right-click action.
-    a.s.pn.tree.folds.extend([("models".to_string(), true), ("pictures".to_string(), true)]);
+    a.s.pn.tree.reveal(["models".to_string(), "pictures".to_string()], vec![]);
     let texts = frame(&ctx, &mut a.s, vec![]);
     let model_file = a.model_files[0].clone();
     dialog::take_log();
