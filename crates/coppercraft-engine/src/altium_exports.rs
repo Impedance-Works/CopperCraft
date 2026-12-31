@@ -7,11 +7,11 @@ use crate::altium_merge::{Obj, board_pairs, match_up, renumber, sheet_pairs};
 use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
-use coppercraft_altium_import::import;
+use coppercraft_altium_import::{import, kept::linked};
 use coppercraft_altium_import::kept::DIR;
 use coppercraft_model::altium_link::EXPORTS;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
-use coppercraft_model::pcb::{Board, Kind, NetId};
+use coppercraft_model::pcb::{Kind, NetId};
 use coppercraft_model::{AltiumLink, Id, Project, sch};
 use coppercraft_vcs::{pcb_object, sch_object};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -33,6 +33,9 @@ const WRITTEN_KEPT: usize = 5000;
 const RECORD_MAX: usize = 32 << 20;
 const ALL_MAX: usize = 128 << 20;
 const COUNT_MAX: usize = 100;
+/// The ids from here on are of objects in the whole sheets of an export that are not of the
+/// design: whoever reads them gives them ids of its own.
+const APART: u64 = 1 << 48;
 
 /// One export.
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,11 +52,9 @@ pub struct Export {
     /// The documents, with only what was new in them.
     sheets: Vec<String>,
     boards: Vec<String>,
-    /// The documents as the export left them, with the ids things have here.
-    #[serde(default)]
+    /// The sheets as the export left them, with the ids things have here. Boards are written whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     whole_sheets: Vec<String>,
-    #[serde(default)]
-    whole_boards: Vec<String>,
 }
 
 fn file(link: &AltiumLink, store: &Path) -> PathBuf {
@@ -83,6 +84,9 @@ fn name(of: &str, e: &Export) -> String {
 
 /// What the record at `file` holds. `left` is how much may still be unpacked.
 fn record(file: &Path, left: &mut usize) -> Option<Export> {
+    if linked(file) || file.parent().is_some_and(linked) {
+        return None;
+    }
     let mut text = vec![];
     let packed = std::io::BufReader::new(std::fs::File::open(file).ok()?);
     let most = RECORD_MAX.min(*left);
@@ -119,10 +123,9 @@ fn beside(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<(PathBuf, Export)> {
 fn newest(all: &mut Vec<Export>) {
     all.sort_by_key(|e| e.at);
     all.drain(..all.len().saturating_sub(KEPT));
-    let size = |e: &Export| e.sheets.iter().chain(&e.boards).map(String::len).sum::<usize>() + e.ours.len() * 8;
-    let mut total: usize = all.iter().map(size).sum();
+    let mut total: usize = all.iter().map(Export::size).sum();
     while total > ALL_MAX && all.len() > 1 {
-        total -= size(&all.remove(0));
+        total -= all.remove(0).size();
     }
 }
 
@@ -157,6 +160,9 @@ fn merge(link: &AltiumLink, store: &Path, there: &[(PathBuf, Export)]) -> Vec<Ex
 /// them an object made here and moved in Altium is asked about there. Of the same state of the
 /// Altium files, records older than the [`KEPT`] newest are removed: no one reads them any more.
 pub fn share(link: &AltiumLink, store: &Path, dir: &Path) {
+    if linked(&dir.join(DIR)) {
+        return;
+    }
     let own = key(&link.files);
     let there = beside(dir, |of| of == own);
     let all = merge(link, store, &there);
@@ -240,7 +246,9 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         b.components.retain(|c| c.origin.is_some());
     }
     let as_it_was = || AltiumLink { path: main.into(), ..link.clone() }.differs(main).is_empty();
-    if link.kept(store).is_none() || known.sheets == p.sheets && known.boards == p.boards && as_it_was() {
+    // Nothing is kept beside a design with sheets outside its folder, so only what is new is.
+    let nothing_new = known.sheets == p.sheets && known.boards == p.boards;
+    if link.kept(store).is_none() || nothing_new && (!link.away.is_empty() || as_it_was()) {
         return Ok(());
     }
     let mut whole = import(main).map_err(|e| e.to_string())?.project;
@@ -256,10 +264,9 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
     only(&mut there, |i| ids.contains_key(&i.0));
     let mut next = p.next_id.max(1);
     each_id(&mut p.clone(), &mut |i| next = next.max(i.0 + 1));
-    let mut wnext = next;
+    let mut apart = APART;
     let mut wids = ids_here(p, &whole);
-    renumber(&mut whole, &mut wids, &mut wnext);
-    (whole.models, whole.altium) = Default::default();
+    renumber(&mut whole, &mut wids, &mut apart);
     renumber(&mut there, &mut ids, &mut next);
     let text = |e: coppercraft_model::file::Error| e.to_string();
     let mut all = exports(link, store);
@@ -273,36 +280,26 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         sheets: there.sheets.iter().map(|s| write_sheet(s).map_err(text)).collect::<Result<_, _>>()?,
         boards: there.boards.iter().map(|b| write_board(b).map_err(text)).collect::<Result<_, _>>()?,
         whole_sheets: whole.sheets.iter().map(|s| write_sheet(s).map_err(text)).collect::<Result<_, _>>()?,
-        whole_boards: whole.boards.iter().map(|b| write_board(b).map_err(text)).collect::<Result<_, _>>()?,
-    };
+    }
+    .fitting(RECORD_MAX);
     all.retain(|e| e.files != export.files);
     all.push(export);
     newest(&mut all);
     save(link, store, &all)
 }
 
-/// The id in `p` of each object of `there`, which an export of `p` just wrote, as far as it can
-/// be told by what it is and where.
+/// The id in `p` of each object on the sheets of `there`, which an export of `p` just wrote, as
+/// far as it can be told by what it is and where.
 fn ids_here(p: &Project, there: &Project) -> HashMap<u64, u64> {
     let mut ids = HashMap::new();
     find(p, &Project::default(), there, &mut ids);
     // What could not be written as it is here is found by what is beside it.
     let used: HashSet<u64> = ids.values().copied().collect();
-    let mine = |i: Id, kind| Obj { id: i, key: Some(i.0).filter(|i| used.contains(i)).map(|i| i.to_string()), same: 0, kind };
     let found = ids.clone();
-    let its = |i: Id, kind| Obj { id: i, key: found.get(&i.0).map(u64::to_string), same: 1, kind };
-    let all = |b: &Board, one: &dyn Fn(Id, &'static str) -> Obj| {
-        let items = b.items.iter().chain(&b.shelved).map(|i| one(i.id, pcb_object(&i.kind))).collect::<Vec<_>>();
-        [items, b.components.iter().map(|c| one(c.id, "component")).collect()]
-    };
     for (i, j) in sheet_pairs(p, there) {
-        let of = |s: &sch::Sheet, one: &dyn Fn(Id, &'static str) -> Obj| s.items.iter().map(|i| one(i.id, sch_object(&i.kind))).collect::<Vec<_>>();
-        match_up(&of(&p.sheets[i], &mine), &of(&there.sheets[j], &its), true, &mut ids);
-    }
-    for (i, j) in board_pairs(p, there) {
-        for (a, b) in all(&p.boards[i], &mine).iter().zip(&all(&there.boards[j], &its)) {
-            match_up(a, b, true, &mut ids);
-        }
+        let mine = p.sheets[i].items.iter().map(|i| Obj { id: i.id, key: Some(i.id.0).filter(|i| used.contains(i)).map(|i| i.to_string()), same: 0, kind: sch_object(&i.kind) }).collect::<Vec<_>>();
+        let its = there.sheets[j].items.iter().map(|i| Obj { id: i.id, key: found.get(&i.id.0).map(u64::to_string), same: 1, kind: sch_object(&i.kind) }).collect::<Vec<_>>();
+        match_up(&mine, &its, true, &mut ids);
     }
     ids
 }
@@ -324,6 +321,20 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    /// How many bytes its record is, unpacked.
+    fn size(&self) -> usize {
+        serde_json::to_vec(self).map_or(0, |t| t.len())
+    }
+
+    /// Without the whole sheets where they would make a record larger than `most`, which
+    /// nothing reads: what is new is still remembered.
+    fn fitting(mut self, most: usize) -> Export {
+        if self.size() > most {
+            self.whole_sheets.clear();
+        }
+        self
+    }
+
     fn says_no_more_than(&self, other: &Export) -> bool {
         (&self.files, &self.ours, &self.sheets, &self.boards) == (&other.files, &other.ours, &other.sheets, &other.boards) && self.at <= other.at && self.taken <= other.taken
     }
@@ -336,15 +347,11 @@ impl Export {
         Some((Project { sheets, boards, altium: Some(AltiumLink { files: self.files.clone(), ..Default::default() }), ..Default::default() }, self.taken))
     }
 
-    /// The whole of it as the export wrote it, or None when an older CopperCraft kept only what
-    /// was new.
+    /// The sheets as the export wrote them, or none when an older CopperCraft kept only what was
+    /// new.
     fn whole(&self) -> Option<Project> {
-        if self.whole_sheets.is_empty() && self.whole_boards.is_empty() {
-            return None;
-        }
-        let sheets = self.whole_sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?;
-        let boards = self.whole_boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?;
-        Some(Project { sheets, boards, ..Default::default() })
+        let sheets = self.whole_sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<Vec<_>>>()?;
+        (!sheets.is_empty()).then(|| Project { sheets, ..Default::default() })
     }
 
     /// With its documents under other names.
@@ -359,8 +366,8 @@ impl Export {
         }
         if let Some(mut p) = self.whole().filter(|_| !to.is_empty()) {
             rename(&mut p, to);
-            if let (Ok(sheets), Ok(boards)) = (p.sheets.iter().map(|s| write_sheet(s)).collect(), p.boards.iter().map(|b| write_board(b)).collect()) {
-                (out.whole_sheets, out.whole_boards) = (sheets, boards);
+            if let Ok(sheets) = p.sheets.iter().map(|s| write_sheet(s)).collect() {
+                out.whole_sheets = sheets;
             }
         }
         out
@@ -439,34 +446,31 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
         _ => (0..if from.is_some() { last } else { all.len() }).rev().find(|k| all[*k].taken || files(*k) || objects(*k)),
     };
     if let Some(k) = given {
-        // When Altium's files are the export's, each document it changed starts from what it
-        // wrote: a part it could not redraw stays as the file has it, and only a change made
-        // here since the export is one here.
+        // When Altium's files are the export's, each sheet it changed starts from what it wrote: a
+        // part it could not redraw stays as the file has it, and only a change made here since
+        // the export is one here.
         let whole = all[k].taken || files(k) || from == Some(true);
-        if let Some(w) = all[k].whole().filter(|_| whole) {
+        let mut e = read[k].clone();
+        if let Some(mut w) = all[k].whole().filter(|_| whole) {
+            let mut own = HashMap::new();
+            each_id(&mut w, &mut |i| if i.0 < APART { own.insert(i.0, i.0); });
+            renumber(&mut w, &mut own, next);
             let changed = |file: &str| {
                 let Some(link) = ours.altium.as_ref() else { return true };
                 let Some(key) = ours.altium_key(file) else { return true };
                 all[k].files.get(key) != link.files.get(key)
             };
             for s in w.sheets.iter().filter(|s| changed(&s.file)) {
+                e.sheets.retain(|x| x.id != s.id);
                 match base.sheets.iter_mut().find(|b| b.id == s.id) {
                     Some(b) => *b = s.clone(),
                     None => base.sheets.push(s.clone()),
                 }
             }
-            for b in w.boards.iter().filter(|b| changed(&b.file)) {
-                match base.boards.iter_mut().find(|x| x.id == b.id) {
-                    Some(x) => *x = b.clone(),
-                    None => base.boards.push(b.clone()),
-                }
-            }
-            ids = same(base);
-        } else {
-            let was = base.clone();
-            add(&read[k], ours, base);
-            ids = found(&read[k], &was, &same(base));
         }
+        let was = base.clone();
+        add(&e, ours, base);
+        ids = found(&e, &was, &same(base));
     }
     let mut asks = vec![];
     if from.is_none() && given != Some(last) {
@@ -519,5 +523,20 @@ fn add(e: &Project, ours: &Project, base: &mut Project) {
         b.items.extend(x.items.into_iter().filter(|i| same(i.id, pcb_object(&i.kind))));
         b.shelved.extend(x.shelved.into_iter().filter(|i| same(i.id, pcb_object(&i.kind))));
         b.components.extend(x.components.into_iter().filter(|c| same(c.id, "component")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Export;
+
+    /// A record too large to be read back keeps what was new and drops the whole sheets.
+    #[test]
+    fn a_record_too_large_keeps_what_is_new() {
+        let e = Export { files: Default::default(), at: 1, taken: false, ours: vec![7], sheets: vec!["new".into()], boards: vec![], whole_sheets: vec!["w".repeat(1000)] };
+        let size = e.size();
+        assert_eq!(e.clone().fitting(size).whole_sheets.len(), 1);
+        let cut = e.fitting(size - 1);
+        assert!(cut.whole().is_none() && cut.sheets == ["new"] && cut.size() < 200, "{}", cut.size());
     }
 }

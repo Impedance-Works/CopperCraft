@@ -320,7 +320,7 @@ fn two_sheets(name: &str, repeated: bool) -> Bench {
 
 fn value_of(s: &Session, designator: &str) -> Option<String> {
     s.project.sheets.iter().flat_map(|sh| &sh.items).find_map(|i| match &i.kind {
-        Kind::Component(c) if c.designator == designator => c.params.iter().find(|p| p.name == "Value").map(|p| p.value.clone()),
+        coppercraft_model::sch::Kind::Component(c) if c.designator == designator => c.params.iter().find(|p| p.name == "Value").map(|p| p.value.clone()),
         _ => None,
     })
 }
@@ -345,7 +345,7 @@ fn a_part_added_to_a_sheet_used_twice_loads_after_export() {
     s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": ["3000mil", "2000mil"], "designator": "C9", "value": "100n"})).unwrap();
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
-    let added = s.project.sheets.iter().any(|sh| sh.items.iter().any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "C9")));
+    let added = s.project.sheets.iter().any(|sh| sh.items.iter().any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "C9")));
     assert!(added, "{r:#}");
 }
 
@@ -358,7 +358,7 @@ fn a_part_that_could_not_be_redrawn_loads_after_export() {
     s.run("sch.component.replace", json!({"designator": "R1", "part": "CAP-0603", "connections": "leave"})).unwrap();
     b.to_altium(&mut s, false);
     let r = s.run("project.reload_altium", json!({"keep": true})).unwrap();
-    let replaced = s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, Kind::Component(c) if c.designator == "R1" && c.lib_ref == "CAP-0603"));
+    let replaced = s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R1" && c.lib_ref == "CAP-0603"));
     assert!(replaced, "{r:#}");
 }
 

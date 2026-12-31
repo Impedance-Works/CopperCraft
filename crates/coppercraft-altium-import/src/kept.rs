@@ -30,7 +30,20 @@ fn is_hash(name: &str) -> bool {
 }
 
 fn place(dir: &Path, hash: &str) -> Result<PathBuf> {
-    if is_hash(hash) { Ok(dir.join(DIR).join(format!("{hash}.gz"))) } else { Err(Error::other("the project has no proper hash for it")) }
+    if !is_hash(hash) {
+        return Err(Error::other("the project has no proper hash for it"));
+    }
+    let file = dir.join(DIR).join(format!("{hash}.gz"));
+    if linked(&dir.join(DIR)) || linked(&file) {
+        return Err(Error::other(format!("{DIR} or a copy in it is a link, which is not followed: put the folder or file itself there")));
+    }
+    Ok(file)
+}
+
+/// Whether `path` is a link. The copies and records of a project, which may come from anyone, are
+/// never read or written through one.
+pub fn linked(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_symlink())
 }
 
 /// Whether the project folder `dir` has any copy, of whatever file.

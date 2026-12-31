@@ -142,6 +142,23 @@ fn a_listed_file_that_links_out_of_the_folder_is_not_written_over() {
     assert_eq!(std::fs::read_to_string(out.join("S.PcbLib")).unwrap(), "edited");
 }
 
+/// The folder of the copies may come from anyone as a link to another: nothing is written there.
+#[cfg(unix)]
+#[test]
+fn copies_are_not_written_through_a_linked_folder() {
+    let b = Bench::new("review-linked");
+    let mut s = b.open();
+    let elsewhere = b.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let dir = b.cc().join("altium-originals");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"})).unwrap();
+    let _ = s.run("project.save", json!({}));
+    let _ = export(&mut s, &b.root.join("out"), json!({}));
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
 /// A project that lists a source and a generated output: only the source is copied, and an export
 /// from the copy still has the entry of the output.
 #[test]
