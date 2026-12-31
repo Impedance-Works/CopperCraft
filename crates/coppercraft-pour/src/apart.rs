@@ -35,7 +35,7 @@ impl<'a> Before<'a> {
     pub(crate) fn holds(&self, book: &Book, idx: usize, order: u32, s: &Settings, cu: &Layered) -> bool {
         let Kind::Pour(p) = &book.board.items[idx].kind else { return false };
         let plane = book.copper.pos(p.layer).is_none_or(|l| matches!(book.copper.0[l], Layer::Plane(_)));
-        !plane && p.poured != 0 && stamp_as(&self.book, idx, order, &p.fill, &self.s, cu) == Some(p.poured) && !self.joins(book, idx, s, cu)
+        !plane && p.poured != 0 && stamp_as(&self.book, idx, order, &p.fill, &self.s, cu, false) == Some(p.poured) && !self.joins(book, idx, s, cu)
     }
 
     /// Whether the fill joins its net's pads and vias by the plain values where `book` has others.

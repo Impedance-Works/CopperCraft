@@ -418,7 +418,7 @@ fn repour_layer(book: &Book, was: Option<&Before>, (layer, pours, mut cu): Job, 
             watch.done.fetch_add(1, Relaxed);
             if changed && let Kind::Pour(p) = &board.items[idx].kind {
                 let by_layer = Layered::of(&cu, &book.copper);
-                if stamp_in(book, idx, &p.fill, s, &by_layer) == Some(p.poured) || was.is_some_and(|w| w.holds(book, idx, p.order, s, &by_layer)) {
+                if stamp_in(book, idx, &p.fill, s, &by_layer) == Some(p.poured) || stamped_alone(book, idx, p.order, s, &by_layer) || was.is_some_and(|w| w.holds(book, idx, p.order, s, &by_layer)) {
                     return None;
                 }
             }
@@ -539,6 +539,7 @@ fn stale_stamps(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bo
     let pours: Vec<usize> = (0..board.items.len()).filter(|i| count(board.items[*i].id) && matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
     let cu = Layered::of(cu, &book.copper);
     let mut old: Vec<(usize, u64)> = stamps(&book, &pours, s, &cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).collect();
+    old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if stamped_alone(&book, *i, p.order, s, &cu)));
     if !old.is_empty() && let Some(was) = apart::before(board) {
         let was = Before::of(&was);
         old.retain(|(i, _)| !matches!(&board.items[*i].kind, Kind::Pour(p) if was.holds(&book, *i, p.order, s, &cu)));
@@ -797,11 +798,20 @@ fn stamp(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> 
 /// [`stamp`] on copper already sorted by layer.
 fn stamp_in(book: &Book, idx: usize, fill: &[Polygon], s: &Settings, cu: &Layered) -> Option<u64> {
     let Kind::Pour(p) = &book.board.items[idx].kind else { return None };
-    stamp_as(book, idx, p.order, fill, s, cu)
+    stamp_as(book, idx, p.order, fill, s, cu, true)
+}
+
+/// Whether the pour at item index `idx` has had nothing change since a version that did not look at
+/// the other pours of its net stamped it, with `order` for its place. A stamp of today's never
+/// comes out as one of those.
+fn stamped_alone(book: &Book, idx: usize, order: u32, s: &Settings, cu: &Layered) -> bool {
+    let Kind::Pour(p) = &book.board.items[idx].kind else { return false };
+    p.poured != 0 && stamp_as(book, idx, order, &p.fill, s, cu, false) == Some(p.poured)
 }
 
 /// [`stamp`] as if the pour's order number were `order`, with the same pours above it.
-fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &Layered) -> Option<u64> {
+/// With `beside`, the other pours of its net count, as they join its copper.
+fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings, cu: &Layered, beside: bool) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let (board, layers) = (book.board, &book.copper);
     let item = &board.items[idx];
@@ -865,7 +875,8 @@ fn stamp_as(book: &Book, idx: usize, order: u32, fill: &[Polygon], s: &Settings,
             }
         }
     }
-    if !plane && p.remove_islands && s.remove_islands && p.net.or(item.net).is_some() {
+    if beside && !plane && p.remove_islands && s.remove_islands && p.net.or(item.net).is_some() {
+        "beside".hash(&mut h);
         for other in &board.items {
             if other.id != item.id && let Kind::Pour(q) = &other.kind
                 && q.net.or(other.net) == p.net.or(item.net) && layers.pos(q.layer) == Some(layer) {
