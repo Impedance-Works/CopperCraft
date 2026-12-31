@@ -43,19 +43,15 @@ pub(super) fn read(cx: &Ctx, d: &PcbDoc, warnings: &mut Vec<String>) -> Vec<(usi
     out
 }
 
-/// Altium's name of a DIMENSIONKIND.
+/// What a DIMENSIONKIND is called in a warning. Only the kinds that are read have a name: what those
+/// draw in public Altium boards shows what they are. The others go by their number.
 fn kind_name(kind: i64) -> String {
     match kind {
         1 => "linear".into(),
-        2 => "angular".into(),
         3 => "radial".into(),
         4 => "leader".into(),
-        5 => "datum".into(),
-        6 => "baseline".into(),
-        7 => "center".into(),
-        9 => "linear diameter".into(),
-        10 => "radial diameter".into(),
-        k => format!("kind {k}"),
+        10 => "diameter".into(),
+        k => format!("of kind {k}"),
     }
 }
 

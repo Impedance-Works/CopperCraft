@@ -169,7 +169,7 @@ fn dimensions_left_out_are_said_by_kind_and_layer() {
         warnings.into_iter().filter(|w| w.contains("dimension")).map(|w| w.split_once(": ").unwrap().1.split_once(", so Gerbers").unwrap().0.to_string()).collect::<Vec<_>>()
     };
     assert_eq!(said("none", &[]), [""; 0]);
-    assert_eq!(said("one", &[("2", "MECHANICAL5")]), ["1 dimension was not imported (1 angular, on Mechanical 5)"]);
-    assert_eq!(said("two", &[("7", "MECHANICAL5"); 2]), ["2 dimensions were not imported (2 center, on Mechanical 5)"]);
-    assert_eq!(said("kinds", &[("5", "MECHANICAL15"), ("8", "MECHANICAL1")]), ["2 dimensions were not imported (1 datum, on Mechanical 15; 1 kind 8, on Mechanical 1)"]);
+    assert_eq!(said("one", &[("2", "MECHANICAL5")]), ["1 dimension was not imported (1 of kind 2, on Mechanical 5)"]);
+    assert_eq!(said("two", &[("7", "MECHANICAL5"); 2]), ["2 dimensions were not imported (2 of kind 7, on Mechanical 5)"]);
+    assert_eq!(said("kinds", &[("5", "MECHANICAL15"), ("8", "MECHANICAL1")]), ["2 dimensions were not imported (1 of kind 5, on Mechanical 15; 1 of kind 8, on Mechanical 1)"]);
 }
