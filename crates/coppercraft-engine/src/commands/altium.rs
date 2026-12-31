@@ -10,25 +10,32 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM, &LIB_EXPORT_ALTIUM]
 }
 
-cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Internal planes have no stored fill, so they are filled here from the plane rules, keeping every copper neck as Altium does. Save it with project.save. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists anything that was not imported (a board outline corner whose value cannot be read is left out, and the warning names the corner and value); `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. The project's own library is filled from the parts placed on the sheets and board (their symbols and footprints); a part the library already has is left as it is. Internal planes have no stored fill, so they are filled here from the plane rules, keeping every copper neck as Altium does. Save it with project.save. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists anything that was not imported (a board outline corner whose value cannot be read is left out, and the warning names the corner and value), and parts it could not pair with a footprint and add to the library; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.PrjPcb"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_altium", v)?;
         let imp = coppercraft_altium_import::import(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        // The project library is filled from the placed parts before anything else uses it.
+        let parts = coppercraft_altium_import::library::from_project(&imp.project);
         let mut out = super::imported::show(s, imp.project, &imp.warnings, &imp.info);
+        for p in parts {
+            if s.library.get(&p.id).is_none() {
+                s.add_project_part(p);
+            }
+        }
         if let (Some(w), Some(warnings)) = (super::altium_reload::keep_originals(s), out["warnings"].as_array_mut()) {
             warnings.push(json!(w));
         }
-        // The import fills no library, and Update PCB needs each part it places.
+        // Parts whose symbols and footprints could not be paired still need a library of their own.
         let missing: std::collections::BTreeSet<&str> = s.project.sch_components().map(|(_, c)| c.lib_ref.as_str()).filter(|r| !r.is_empty() && s.library.get(r).is_none()).collect();
         if !missing.is_empty()
             && let Some(warnings) = out["warnings"].as_array_mut()
         {
             let named = missing.iter().take(10).copied().collect::<Vec<_>>().join(", ");
             let more = if missing.len() > 10 { ", ..." } else { "" };
-            warnings.push(json!(format!("{} parts on the sheets are not in the library ({named}{more}), so Design > Update PCB Document (pcb.update_from_schematic) cannot use them: save the project (File > Save Project As; project.save), then File > Import > Altium Library and pick the same project (library.import.altium {})", missing.len(), json!({"files": a.path}))));
+            warnings.push(json!(format!("{} parts on the sheets are still not in the library ({named}{more}), so Design > Update PCB Document (pcb.update_from_schematic) cannot use them: add the library that has their footprints, or save the project (project.save) and run library.import.altium {}", missing.len(), json!({"files": a.path}))));
         }
         Ok(out)
     });

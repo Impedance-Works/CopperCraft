@@ -23,6 +23,7 @@ const HELP: &str = concat!("coppercraft-cli <command>
   netlist <project>          the schematic's nets
   convert <x.PrjPcb|x.SchDoc|x.PcbDoc|x.kicad_pro|x.kicad_pcb|x.kicad_sch> <out-dir> [--overwrite]
         import an Altium or KiCad design and write it as a .ccprj project in <out-dir>
+        (an Altium import fills the project's own .cclib with the parts it placed)
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
         (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)
@@ -240,8 +241,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if to.is_file() && !overwrite {
                 return Err(format!("{} already exists: choose another folder, or add --overwrite to replace that project", to.display()));
             }
-            let save = if to.is_file() { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
-            let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            let lib = s.project_lib(&to.with_extension("cclib")).map_err(|e| format!("{out}: {e}"))?;
+            if let Some(l) = &lib {
+                s.list_project_lib(&l.path);
+            }
+            let text = lib.as_ref().map(|l| l.text());
+            let library = lib.as_ref().map(|l| (l.path.as_path(), text.as_deref().unwrap_or_default()));
+            let trash = |_: &std::path::Path| Err("only a save of the open project deletes files".into());
+            let written = if to.is_file() {
+                coppercraft_model::file::save_replacing_with(&s.project, std::path::Path::new(out), library).map(|s| s.file)
+            } else {
+                coppercraft_model::file::save_own_with(&s.project, std::path::Path::new(out), &trash, library).map(|s| s.file)
+            }
+            .map_err(|e| format!("{out}: {e}"))?;
             // The project does not say which folder of this computer it came from.
             if let Some(Err(e)) = s.project.altium.as_ref().map(|l| l.remember(&coppercraft_engine::altium_originals(), &written)) {
                 eprintln!("warning: where the Altium files are could not be kept ({e}): give project.find_altium that place as `source`");

@@ -363,6 +363,75 @@ fn pairing(units: &[coppercraft_model::sch::Symbol], f: &Footprint) -> Result<()
     if missing.is_empty() { Ok(()) } else { Err(format!("pins {} have no pad on footprint {}", missing.join(", "), f.name)) }
 }
 
+/// Make one part from a symbol (its units) and the footprint it uses.
+fn part_of(id: String, s: Sym, fp: Footprint) -> Part {
+    let prefix: String = s.designator.chars().take_while(|c| c.is_alphabetic()).collect();
+    let datasheet = param(&s.params, &["Datasheet", "ComponentLink1URL", "HelpURL"]);
+    let skip = ["Comment", "Datasheet", "ComponentLink1URL", "ComponentLink1Description", "HelpURL", "Manufacturer", "Manufacturer Part Number", "MPN", "Description"];
+    Part {
+        id,
+        mpn: param(&s.params, &["Manufacturer Part Number", "MPN", "Manufacturer Part Number 1", "Mfr Part Number", "Part Number"]),
+        manufacturer: param(&s.params, &["Manufacturer", "Manufacturer 1", "Mfr"]),
+        description: if s.description.is_empty() { param(&s.params, &["Description"]) } else { s.description },
+        prefix: if prefix.is_empty() { "U".into() } else { prefix },
+        params: s.params.into_iter().filter(|p| !skip.iter().any(|k| p.name.eq_ignore_ascii_case(k)) && !p.value.trim().is_empty() && p.value.trim() != "*").collect(),
+        symbol: s.units[0].clone(),
+        units: if s.units.len() > 1 { s.units } else { vec![] },
+        footprint: fp,
+        datasheet: if datasheet.starts_with("http") { datasheet } else { String::new() },
+        source: format!("imported from Altium {}", s.source),
+        ..Part::default()
+    }
+}
+
+/// Parts for a project's own library from the parts placed in an imported design: each library
+/// reference on a sheet with its symbol and the footprint its board has. A part already in a
+/// library is left to the caller, as are parts whose pins have no pad on their footprint.
+pub fn from_project(p: &Project) -> Vec<Part> {
+    let mut groups: BTreeMap<&str, Vec<&Component>> = BTreeMap::new();
+    for (_, c) in p.sch_components() {
+        if !c.lib_ref.is_empty() {
+            groups.entry(c.lib_ref.as_str()).or_default().push(c);
+        }
+    }
+    let mut out = vec![];
+    for (lib_ref, comps) in groups {
+        // The first designator placed, with all its units.
+        let designator = comps[0].designator.as_str();
+        let mut units: Vec<&Component> = comps.iter().copied().filter(|c| c.designator == designator).collect();
+        units.sort_by_key(|c| c.part);
+        units.dedup_by_key(|c| c.part);
+        let first = units[0];
+        let symbols: Vec<coppercraft_model::sch::Symbol> = units.iter().map(|c| c.symbol.clone()).collect();
+        let uids: Vec<&str> = comps.iter().map(|c| c.unique_id.as_str()).filter(|u| !u.is_empty()).collect();
+        let same_name = |bc: &&coppercraft_model::Shared<coppercraft_model::pcb::Component>| first.footprints.is_empty() || first.footprints.iter().any(|n| n.eq_ignore_ascii_case(&bc.footprint.name));
+        let placed = p.boards.iter().flat_map(|b| &b.components).find(|bc| same_name(bc) && uids.iter().any(|u| bc.unique_id.ends_with(u)))
+            .or_else(|| p.boards.iter().flat_map(|b| &b.components).find(|bc| same_name(bc) && bc.designator == designator));
+        let mut dropped = 0;
+        let fp = match placed {
+            Some(bc) => canonical(bc.footprint.clone(), &bc.designator, coppercraft_model::param(&bc.params, "Comment"), &mut dropped),
+            None if first.footprints.is_empty() => Footprint::default(),
+            None => continue,
+        };
+        if !fp.name.is_empty() && pairing(&symbols, &fp).is_err() {
+            continue;
+        }
+        let file = first.origin.as_ref().map_or("", |o| o.file.as_str());
+        let sym = Sym {
+            lib_ref: lib_ref.to_string(),
+            description: first.description.clone(),
+            designator: designator.to_string(),
+            params: first.params.clone(),
+            units: symbols,
+            footprints: first.footprints.clone(),
+            unique_id: first.unique_id.clone(),
+            source: format!("{file}:{lib_ref}"),
+        };
+        out.push(part_of(lib_ref.to_string(), sym, fp));
+    }
+    out
+}
+
 /// Read Altium libraries and designs and pair their symbols with footprints into parts.
 /// `only` keeps the named symbols (LibReference) when not empty.
 pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
@@ -418,23 +487,7 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
         if by_id.contains_key(&id) {
             continue;
         }
-        let prefix: String = s.designator.chars().take_while(|c| c.is_alphabetic()).collect();
-        let datasheet = param(&s.params, &["Datasheet", "ComponentLink1URL", "HelpURL"]);
-        let skip = ["Comment", "Datasheet", "ComponentLink1URL", "ComponentLink1Description", "HelpURL", "Manufacturer", "Manufacturer Part Number", "MPN", "Description"];
-        let part = Part {
-            id: id.clone(),
-            mpn: param(&s.params, &["Manufacturer Part Number", "MPN", "Manufacturer Part Number 1", "Mfr Part Number", "Part Number"]),
-            manufacturer: param(&s.params, &["Manufacturer", "Manufacturer 1", "Mfr"]),
-            description: if s.description.is_empty() { param(&s.params, &["Description"]) } else { s.description },
-            prefix: if prefix.is_empty() { "U".into() } else { prefix },
-            params: s.params.into_iter().filter(|p| !skip.iter().any(|k| p.name.eq_ignore_ascii_case(k)) && !p.value.trim().is_empty() && p.value.trim() != "*").collect(),
-            symbol: s.units[0].clone(),
-            units: if s.units.len() > 1 { s.units } else { vec![] },
-            footprint: fp,
-            datasheet: if datasheet.starts_with("http") { datasheet } else { String::new() },
-            source: format!("imported from Altium {}", s.source),
-            ..Part::default()
-        };
+        let part = part_of(id.clone(), s, fp);
         by_id.insert(id, part);
     }
     let symbol_only = by_id.values().filter(|p| p.symbol_only()).count();
