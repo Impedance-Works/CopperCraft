@@ -108,7 +108,7 @@ fn ring_edges(g: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
     (0..g.len()).map(|i| (g[i], g[(i + 1) % g.len()]))
 }
 
-fn seg_touches_rect(a: Point, b: Point, r: Rect, tol: Coord) -> bool {
+pub(super) fn seg_touches_rect(a: Point, b: Point, r: Rect, tol: Coord) -> bool {
     let r = r.inflate(tol);
     if r.contains(a) || r.contains(b) {
         return true;
@@ -117,27 +117,11 @@ fn seg_touches_rect(a: Point, b: Point, r: Rect, tol: Coord) -> bool {
     (0..4).any(|i| segment_distance(a, b, c[i], c[(i + 1) % 4]) == 0.0)
 }
 
-/// The box of a schematic part: body shapes, and the pins out to their wire ends.
-fn component_box(c: &sch::Component) -> Rect {
-    let mut r = Rect::new(c.placement.at, c.placement.at);
-    for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
-        r.add(c.placement.apply(pin.at));
-        r.add(c.placement.apply(pin.hot()));
-    }
-    for sh in &c.symbol.shapes {
-        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } = sh {
-            r.add(c.placement.apply(*a));
-            r.add(c.placement.apply(*b));
-        }
-    }
-    r
-}
-
 fn sheet_geo(item: &sch::Item, value: Option<&str>) -> Geo {
     let at = |q: Point, d: Coord| Geo::Boxed(Rect::new(q, q).inflate(d));
     let path = item.kind.path().map(|points| Geo::Path(points, 0));
     match &item.kind {
-        sch::Kind::Component(c) => Geo::Boxed(component_box(c)),
+        sch::Kind::Component(c) => Geo::Boxed(coppercraft_model::sch::component_box(c)),
         sch::Kind::HarnessConnector(c) => Geo::Boxed(Rect::new(c.at, c.at + pt(c.size.x, -c.size.y))),
         sch::Kind::NetLabel(l) => Geo::Boxed(l.rect()),
         sch::Kind::PowerPort(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(2_540_000)),
@@ -313,6 +297,8 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
         _ => vec![],
     };
     let on = |pts: &[Point], q: Point| pts.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(q, w[0], w[1]) <= 1.0);
+    let ends = |pts: &[Point]| [pts.first().copied(), pts.last().copied()].into_iter().flatten();
+    let junctions: Vec<Point> = sh.items.iter().filter_map(|i| if let sch::Kind::Junction { at } = &i.kind { Some(*at) } else { None }).collect();
     // The seed is a wire, or a part that sits on one by a point of its own.
     let point_of = |k: &sch::Kind| match k {
         sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => Some(*at),
@@ -335,7 +321,8 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
     if wires.is_empty() {
         return Err(Error::Refused("edit.select.connection: pick a wire, bus, or a junction or label on one".into()));
     }
-    // Grow over wires that touch (end on end, or end on the side of another), of the same kind.
+    // Grow over wires of the same kind that join: end on end, end on the side of another, on a
+    // shared corner, or at a junction.
     let mut k = 0;
     while k < wires.len() {
         let (cl, pts) = (class(&sh.items[wires[k]].kind), path(&sh.items[wires[k]].kind));
@@ -344,7 +331,10 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
                 continue;
             }
             let other = path(&i.kind);
-            let touch = pts.windows(2).any(|a| other.windows(2).any(|b| segment_distance(a[0], a[1], b[0], b[1]) <= 1.0));
+            let touch = ends(&pts).any(|q| on(&other, q))
+                || ends(&other).any(|q| on(&pts, q))
+                || pts.iter().any(|p| other.iter().any(|q| p.distance(*q) <= 1.0))
+                || junctions.iter().any(|&j| on(&pts, j) && on(&other, j));
             if touch {
                 wires.push(n);
             }
@@ -366,6 +356,38 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
 /// Lasso Select on a schematic sheet (edit.select.lasso_select with `sheet`).
 pub(super) fn lasso(s: &mut Session, v: Value) -> Result<Value> {
     run(s, v, "edit.select.lasso_select", How::Lasso, true)
+}
+
+/// Apply the matched objects to the selection and return the command's result.
+pub(super) fn apply_selection(s: &mut Session, replace: bool, toggle: bool, add: bool, hit: &[Sel]) -> Value {
+    if replace {
+        s.selection.clear();
+    }
+    let before = s.selection.len();
+    if toggle {
+        for sel in hit {
+            let group = super::convert::group_of(s, *sel);
+            if s.selection.contains(sel) {
+                s.selection.retain(|x| !group.contains(x));
+            } else {
+                for x in group {
+                    if !s.selection.contains(&x) {
+                        s.selection.push(x);
+                    }
+                }
+            }
+        }
+    } else if add {
+        for sel in hit {
+            if !s.selection.contains(sel) {
+                s.selection.push(*sel);
+            }
+        }
+    } else {
+        s.selection.retain(|x| !hit.contains(x));
+    }
+    let matched = hit.len();
+    json!({"matched": matched, "selected": s.selection.len(), "changed": s.selection.len().abs_diff(before), "items": hit})
 }
 
 fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value> {
@@ -399,33 +421,7 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
             _ => return Err(Error::Refused(format!("{id}: connections are selected on a schematic sheet (see pcb.select_connected for copper)"))),
         },
     };
-    if a.replace {
-        s.selection.clear();
-    }
-    let before = s.selection.len();
-    if how == How::Toggle {
-        for sel in &hit {
-            let group = super::convert::group_of(s, *sel);
-            if s.selection.contains(sel) {
-                s.selection.retain(|x| !group.contains(x));
-            } else {
-                for x in group {
-                    if !s.selection.contains(&x) {
-                        s.selection.push(x);
-                    }
-                }
-            }
-        }
-    } else if add {
-        for sel in &hit {
-            if !s.selection.contains(sel) {
-                s.selection.push(*sel);
-            }
-        }
-    } else {
-        s.selection.retain(|x| !hit.contains(x));
-    }
-    Ok(json!({"matched": hit.len(), "selected": s.selection.len(), "changed": s.selection.len().abs_diff(before), "items": hit}))
+    Ok(apply_selection(s, a.replace, how == How::Toggle, add, &hit))
 }
 
 cmd!(SEL_INSIDE, "edit.select.inside_area", "Select Inside Area", "Add to the selection the objects of `sheet` (or `board`) wholly inside the rectangle with corners `a` and `b`. `replace: true` clears the selection first.", edits: false, effect: Selects,
@@ -440,7 +436,7 @@ cmd!(SEL_TOUCHING_RECT, "edit.select.touching_rectangle", "Select Touching Recta
 cmd!(SEL_TOUCHING_LINE, "edit.select.touching_line", "Select Touching Line", "Add to the selection the objects of `sheet` (or `board`) that the line from `a` to `b` crosses or touches.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "500mil"]}),
     run: |s, v| run(s, v, "edit.select.touching_line", How::TouchingLine, true));
-cmd!(SEL_CONNECTION, "edit.select.connection", "Select Connection", "Add to the selection the whole physical connection of a wire (or bus, or harness): the wires that touch it end to end or side on, and the junctions, net labels, power ports and bus entries on them. Name the wire with `item`, or a point `at` on it, or select it first.", edits: false, effect: Selects,
+cmd!(SEL_CONNECTION, "edit.select.connection", "Select Connection", "Add to the selection the whole physical connection of a wire (or bus, or harness): the wires that touch it end to end or side on, or cross at a junction, and the junctions, net labels, power ports and bus entries on them. Name the wire with `item`, or a point `at` on it, or select it first.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "at": ["1500mil", "1000mil"]}),
     run: |s, v| run(s, v, "edit.select.connection", How::Connection, true));
 cmd!(SEL_TOGGLE, "edit.select.toggle_selection", "Toggle Selection", "Flip whether one object is selected: `item`, or the object under the point `at`.", edits: false, effect: Selects,
@@ -462,3 +458,29 @@ cmd!(DESEL_TOUCHING_LINE, "edit.deselect.touching_line", "Deselect Touching Line
 cmd!(DESEL_TOGGLE, "edit.deselect.toggle_selection", "Deselect Toggle Selection", "Flip whether one object is selected: `item`, or the object under the point `at` (the same as edit.select.toggle_selection).", edits: false, effect: Selects,
     example: json!({"sheet": 0, "at": ["1500mil", "1000mil"]}),
     run: |s, v| run(s, v, "edit.deselect.toggle_selection", How::Toggle, false));
+
+#[cfg(test)]
+mod tests {
+    use crate::{Sel, Session};
+    use serde_json::json;
+
+    fn wire(s: &mut Session, points: serde_json::Value) -> u64 {
+        s.run("sch.place.wire", json!({"sheet": 0, "points": points})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn connection_does_not_join_wires_that_cross_without_a_junction() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let across = wire(&mut s, json!([["1000mil", "1000mil"], ["3000mil", "1000mil"]]));
+        let down = wire(&mut s, json!([["2000mil", "0mil"], ["2000mil", "2000mil"]]));
+        let r = s.run("edit.select.connection", json!({"sheet": 0, "at": ["1500mil", "1000mil"]})).unwrap();
+        assert_eq!(s.selection, vec![Sel::Sheet { sheet: 0, id: across }], "{r}");
+        assert!(!s.selection.contains(&Sel::Sheet { sheet: 0, id: down }));
+        // A junction at the crossing joins them.
+        s.run("sch.place.manual_junction", json!({"sheet": 0, "at": ["2000mil", "1000mil"]})).unwrap();
+        let r = s.run("edit.select.connection", json!({"sheet": 0, "at": ["1500mil", "1000mil"], "replace": true})).unwrap();
+        assert!(s.selection.contains(&Sel::Sheet { sheet: 0, id: across }), "{r}");
+        assert!(s.selection.contains(&Sel::Sheet { sheet: 0, id: down }), "{r}");
+    }
+}

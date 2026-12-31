@@ -1,10 +1,10 @@
 //! STEP export of the assembled board: the laminate with its holes and every fitted part's body
 //! as solid B-reps, for a mechanical CAD tool to check fit in an enclosure.
 
-use super::design::project_dir;
 use super::objects::variant_or_active;
 use super::pdf::document_project;
 use coppercraft_outjob::step::Failed;
+use super::target;
 use crate::{Command, Error, params};
 use serde::Deserialize;
 use serde_json::json;
@@ -31,14 +31,7 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         let p = coppercraft_model::panel::flatten_project(&document_project(s), a.board).map_err(Error::Refused)?;
         let variant = variant_or_active(&p, a.variant);
         let mut warnings = vec![];
-        let base = s.path.as_deref().map(project_dir).unwrap_or_default();
-        let path = match a.path {
-            Some(p) if p.is_relative() => base.join(p),
-            Some(p) => p,
-            None => base.join("Project Outputs"),
-        };
-        let is_file = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"));
-        let path = if is_file { path } else { path.join(format!("{}-3D.step", p.name)) };
+        let path = target(s, a.path, &format!("{}-3D.step", p.name), &["step", "stp"]);
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
         // A board that cannot be exported says why in its own words, not as a failed write.

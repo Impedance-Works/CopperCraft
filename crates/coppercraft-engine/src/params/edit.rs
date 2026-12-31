@@ -281,6 +281,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("at", Kind::Point, true, "Point near the track end to move [x, y]."),
             p("to", Kind::Point, true, "New position of the track end [x, y]."),
+            p("layer", Kind::Layer, false, "Layer of the track, when tracks on several layers share the point."),
             p("tolerance", Kind::Length, false, "How near the track end must be to at; default 0.25mm."),
         ] }),
         "edit.slice_tracks" => Some(const { &[

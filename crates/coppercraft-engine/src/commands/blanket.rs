@@ -285,6 +285,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn pair_sides_share_a_base_whatever_joins_the_suffix() {
+        let side = |n| super::pair_side(n);
+        assert_eq!((side("USB+"), side("USB-")), (Some(("USB".into(), true)), Some(("USB".into(), false))));
+        assert_eq!((side("USB_D+"), side("USB_D-")), (Some(("USB_D".into(), true)), Some(("USB_D".into(), false))));
+        assert_eq!((side("CLK-_P"), side("CLK-_N")), (Some(("CLK".into(), true)), Some(("CLK".into(), false))));
+        assert_eq!((side("USB"), side("CAN_H")), (None, None));
+        assert_ne!(side("USB_D+").unwrap().0, side("USB-").unwrap().0);
+    }
+
+    #[test]
     fn a_blanket_carries_class_pairs_and_impedance_to_the_board() {
         let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
