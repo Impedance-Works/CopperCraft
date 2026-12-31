@@ -59,6 +59,14 @@ impl Bench {
         s
     }
 
+    /// The project opened, with a via placed here and saved.
+    fn with_via(&self) -> Session {
+        let mut s = self.open();
+        s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        s
+    }
+
     fn altium(&self) -> &Path {
         self.prj.parent().unwrap()
     }
@@ -154,9 +162,7 @@ fn a_save_removes_nothing_from_the_copies() {
 #[test]
 fn exports_that_cannot_be_taken_in_stay() {
     let b = Bench::new("copies-exports");
-    let mut s = b.open();
-    s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-    s.run("project.save", json!({})).unwrap();
+    let mut s = b.with_via();
     export(&mut s, &b.root.join("out"), json!({})).unwrap();
     let beside = || std::fs::read_dir(b.cc().join("altium-originals")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("export-")).count();
     assert_eq!(beside(), 1);
@@ -460,9 +466,7 @@ fn all_kept(cc: &Path) -> Vec<String> {
 #[test]
 fn a_save_over_another_project_keeps_its_copies() {
     let b = Bench::new("copies-over");
-    let mut s = b.open();
-    s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-    s.run("project.save", json!({})).unwrap();
+    let mut s = b.with_via();
     export(&mut s, &b.root.join("out"), json!({})).unwrap();
     let was = all_kept(&b.cc());
     assert_eq!(was.len(), 4);

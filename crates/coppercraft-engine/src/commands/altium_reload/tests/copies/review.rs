@@ -65,9 +65,7 @@ fn with_no_originals_and_no_copy_no_new_files_are_written_unasked() {
 #[test]
 fn a_record_with_the_last_time_there_is_does_not_stop_an_export() {
     let b = Bench::new("review-at");
-    let mut s = b.open();
-    s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-    s.run("project.save", json!({})).unwrap();
+    let mut s = b.with_via();
     export(&mut s, &b.root.join("out"), json!({})).unwrap();
     let dir = b.cc().join("altium-originals");
     let f = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("export-")).unwrap();
@@ -89,9 +87,7 @@ fn a_record_with_the_last_time_there_is_does_not_stop_an_export() {
 #[test]
 fn records_that_unpack_to_too_much_do_not_fill_memory() {
     let b = Bench::new("review-bomb");
-    let mut s = b.open();
-    s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-    s.run("project.save", json!({})).unwrap();
+    let mut s = b.with_via();
     export(&mut s, &b.root.join("out"), json!({})).unwrap();
     let dir = b.cc().join("altium-originals");
     let f = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("export-")).unwrap();
@@ -115,9 +111,7 @@ fn records_that_unpack_to_too_much_do_not_fill_memory() {
 #[test]
 fn two_people_who_export_the_same_make_no_file_twice_with_other_bytes() {
     let b = Bench::new("review-two");
-    let mut s = b.open();
-    s.run("pcb.place.via", json!({"board": 0, "at": ["50mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
-    s.run("project.save", json!({})).unwrap();
+    let mut s = b.with_via();
     copy_dir(&b.cc(), &b.root.join("two"));
     export(&mut s, &b.root.join("o1"), json!({})).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
