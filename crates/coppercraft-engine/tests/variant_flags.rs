@@ -28,12 +28,16 @@ fn kicad_variant_flags_drive_the_bom_and_positions() {
     let head: Vec<&str> = lines[0].split(',').collect();
     let col = |name: &str| head.iter().position(|h| *h == name).unwrap_or_else(|| panic!("no column {name}"));
     let builds = ["Base", "Trim", "Bench"];
+    let base_pos = s.run("reports.pick_place", json!({"board": 0, "variant": ""})).unwrap();
+    let base_rows = base_pos["rows"].as_array().unwrap();
+    assert_eq!(base_rows.len(), 6, "{base_pos}");
     let mut checked = 0;
     for build in builds {
         let variant = if build == "Base" { "" } else { build };
-        let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": variant, "group": false, "columns": ["Designator", "Value"]})).unwrap();
-        let pos = s.run("reports.pick_place", json!({"board": 0, "variant": variant})).unwrap();
-        let (bom, pos) = (designs(&bom), designs(&pos));
+        let bom_report = s.run("reports.bill_of_materials", json!({"board": 0, "variant": variant, "group": false, "columns": ["Designator", "Value"]})).unwrap();
+        let pos_report = s.run("reports.pick_place", json!({"board": 0, "variant": variant})).unwrap();
+        let (bom, pos) = (designs(&bom_report), designs(&pos_report));
+        let (mut bom_want, mut pos_want) = (vec![], vec![]);
         for line in &lines[1..] {
             let c: Vec<&str> = line.split(',').collect();
             if c[col("build")] != build {
@@ -45,6 +49,14 @@ fn kicad_variant_flags_drive_the_bom_and_positions() {
             let dnp = c[col("dnp")] == "1";
             let want_bom = c[col("bom")] == "1" && !dnp;
             let want_pos = c[col("pos")] == "1" && !dnp;
+            if want_bom {
+                bom_want.push((d.to_string(), c[col("bom_value")].to_string()));
+            }
+            if want_pos {
+                let mut row = base_rows.iter().find(|r| r[0] == d).cloned().unwrap_or_else(|| panic!("{d} is not in the base positions"));
+                row[1] = json!(c[col("pos_value")]);
+                pos_want.push(row);
+            }
             let got_bom = bom.iter().find(|(x, _)| x == d);
             let got_pos = pos.iter().find(|(x, _)| x == d);
             assert_eq!(got_bom.is_some(), want_bom, "{build} {d}: BOM {got_bom:?}, want {want_bom}");
@@ -56,6 +68,8 @@ fn kicad_variant_flags_drive_the_bom_and_positions() {
                 assert_eq!(v, c[col("pos_value")], "{build} {d}: position value");
             }
         }
+        assert_eq!(bom, bom_want, "{build}: exact BOM rows");
+        assert_eq!(pos_report["rows"], json!(pos_want), "{build}: exact position rows");
     }
     assert_eq!(checked, 18);
 }
@@ -70,22 +84,37 @@ fn a_variant_command_sets_the_flags_and_excluded_parts_leave_both_reports() {
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
     s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let base_pos = s.run("reports.pick_place", json!({"board": 0, "variant": ""})).unwrap();
+    let base_rows = base_pos["rows"].as_array().unwrap();
+    assert_eq!(base_rows.len(), 2, "{base_pos}");
+    let r2_pos = base_rows.iter().find(|r| r[0] == "R2").expect("R2 is placed").clone();
+    assert_eq!(r2_pos[1], "10k", "{r2_pos}");
     s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
-    let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_bom": false, "in_pos_files": false})).unwrap();
+    let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_bom": false})).unwrap();
+    assert_eq!((&r["not_in_bom"], &r["not_in_pos_files"], &r["not_on_board"]), (&json!(["R1"]), &json!([]), &json!([])), "{r}");
+    let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator", "Value"]})).unwrap();
+    let pos = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
+    assert_eq!(bom["rows"], json!([["R2", "10k"]]), "{bom}");
+    assert_eq!(pos["rows"], base_pos["rows"], "{pos} {base_pos}");
+    let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_pos_files": false})).unwrap();
     assert_eq!((&r["not_in_bom"], &r["not_in_pos_files"], &r["not_on_board"]), (&json!(["R1"]), &json!(["R1"]), &json!([])), "{r}");
-    let bom_names = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator"]})).unwrap();
-    let pos_names = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
-    assert_eq!(bom_names["rows"], json!([["R2"]]));
-    let pos_designators: Vec<&str> = pos_names["rows"].as_array().unwrap().iter().filter_map(|r| r[0].as_str()).collect();
-    assert_eq!(pos_designators, ["R2"]);
+    let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator", "Value"]})).unwrap();
+    let pos = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
+    assert_eq!(bom["rows"], json!([["R2", "10k"]]), "{bom}");
+    assert_eq!(pos["rows"], json!([r2_pos.clone()]), "{pos}");
     // Not on the board is its own flag: it stays in the BOM and in the positions.
     let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R2"], "on_board": false})).unwrap();
     assert_eq!(r["not_on_board"], json!(["R2"]));
-    let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator"]})).unwrap();
+    let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator", "Value"]})).unwrap();
     let pos = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
-    assert!(bom["rows"].to_string().contains("R2") && pos["rows"].to_string().contains("R2"), "{bom} {pos}");
+    assert_eq!(bom["rows"], json!([["R2", "10k"]]), "{bom}");
+    assert_eq!(pos["rows"], json!([r2_pos]), "{pos}");
     let r = s.run("project.variant.set_flags", json!({"variant": "Lite", "designators": ["R1"], "in_bom": true, "in_pos_files": true})).unwrap();
-    assert_eq!((&r["not_in_bom"], &r["not_in_pos_files"]), (&json!([]), &json!([])));
+    assert_eq!((&r["not_in_bom"], &r["not_in_pos_files"], &r["not_on_board"]), (&json!([]), &json!([]), &json!(["R2"])), "{r}");
+    let bom = s.run("reports.bill_of_materials", json!({"board": 0, "variant": "Lite", "group": false, "columns": ["Designator", "Value"]})).unwrap();
+    let pos = s.run("reports.pick_place", json!({"board": 0, "variant": "Lite"})).unwrap();
+    assert_eq!(bom["rows"], json!([["R1", "10k"], ["R2", "10k"]]), "{bom}");
+    assert_eq!(pos["rows"], base_pos["rows"], "{pos} {base_pos}");
     s.run("project.variant.exclude", json!({"designators": ["R2"]})).unwrap();
     let list = s.run("project.variant.list", json!({})).unwrap();
     assert_eq!(list["variants"][0]["not_on_board"], json!([]));
