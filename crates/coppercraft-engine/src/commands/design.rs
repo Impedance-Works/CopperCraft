@@ -107,7 +107,7 @@ cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. T
         }
         let symbol = part.unit(unit);
         let pins: Vec<Value> = symbol.pins.iter().map(|p| json!({"pin": p.number, "name": p.name, "at": placement.apply(p.hot())})).collect();
-        let attrs = sch::PartAttrs { kind: part.part_type(), ..Default::default() };
+        let attrs = sch::PartAttrs { kind: part.part_type(), library: s.part_source(&part.id), ..Default::default() };
         let comp = sch::Component { designator: designator.clone(), part: unit, part_count: units, placement, symbol, lib_ref: part.id, description: part.description, params: ps, footprints: Some(part.footprint.name).filter(|f| !f.is_empty()).into_iter().collect(), unique_id: String::new(), shown: None, attrs };
         let before = s.project.clone();
         let mut out = push_sch(s, a.sheet, sch::Kind::Component(comp))?;

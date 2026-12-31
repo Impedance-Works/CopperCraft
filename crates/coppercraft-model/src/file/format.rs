@@ -25,9 +25,9 @@ pub(super) fn of_project(p: &Project) -> &'static str {
 /// types of a parameter set's parameters.
 ///
 /// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
-/// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
+/// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`], and the library each placed part came from.
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
-    let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
+    let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || !c.attrs.library.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
     if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
         return SHEET_FORMAT;
     }

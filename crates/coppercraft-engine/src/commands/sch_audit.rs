@@ -299,6 +299,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
         struct A { designators: Vec<String>, part: String }
         let a: A = params("sch.tools.swap_parts", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
+        let source = s.part_source(&part.id);
         let mut swapped = vec![];
         let mut refuse = None;
         for sh in &mut s.project.sheets {
@@ -314,6 +315,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 }
                 c.symbol = symbol;
                 c.lib_ref = part.id.clone();
+                c.attrs.library.clone_from(&source);
                 c.description = part.description.clone();
                 c.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
                 c.part_count = part.unit_count();

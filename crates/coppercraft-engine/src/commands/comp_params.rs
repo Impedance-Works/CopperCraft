@@ -195,7 +195,10 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
         if let Some(value) = a.value.filter(|_| !is_des) {
             match name.to_ascii_lowercase().as_str() {
                 "description" => c.description = value,
-                "libreference" => c.lib_ref = value,
+                "libreference" => {
+                    c.lib_ref = value;
+                    c.attrs.library.clear();
+                }
                 _ => set_param(&mut c.params, &canonical(&name), value),
             }
         }
