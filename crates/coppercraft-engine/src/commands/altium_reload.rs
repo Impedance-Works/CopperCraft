@@ -1,6 +1,6 @@
 //! What changed in the Altium files behind an imported design, and taking it in.
 
-use crate::altium_exports::{Export, exports_of, holder};
+use crate::altium_exports::{Export, Holder, damaged, exports_of, holder, of_another};
 use crate::altium_names::keep_top;
 use crate::altium_merge::{Ask, Both, Sides, line_up, rows, together};
 use crate::{no_params, Command, Error, Session, params};
@@ -73,7 +73,7 @@ fn if_from_export(ours: &Project, kept: &Project, other: Result<(Sides, Both, Ve
 }
 
 impl Look {
-    fn at(p: &Project, who: &str, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>) -> crate::Result<Look> {
+    fn at(p: &Project, who: &Holder, link: &AltiumLink, store: Option<&Path>, from_export: Option<bool>) -> crate::Result<Look> {
         let refused = |e: coppercraft_altium_import::Error| Error::Refused(format!("could not read the Altium files at {}: {e}. If Altium is still saving, try again in a moment", link.path.display()));
         let now = import(&link.path).map_err(refused)?;
         let base = match store.and_then(|s| link.kept(s)) {
@@ -81,6 +81,8 @@ impl Look {
             None => Err("CopperCraft has no copy of the files as they were imported".to_string()),
         };
         let all = store.map(|s| exports_of(p, who, link, s)).unwrap_or_default();
+        let another = store.zip(now.project.altium.as_ref()).is_some_and(|(s, l)| of_another(&all, &l.files, who, link, s));
+        let from_export = from_export.or(another.then_some(false));
         let sides = base.and_then(|base| {
             let again = (from_export.is_none() && !all.is_empty()).then(|| base.clone());
             let found = both_sides(p, base, now.project.clone(), &all, from_export)?;
@@ -158,7 +160,7 @@ fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
 
 /// The Altium files as they are now, in the ids of `p` where that can be worked out: what a
 /// comparison with `p` starts from. `who` is the [`holder`] of `p`.
-pub fn altium_now(p: &Project, who: &str, store: Option<&Path>) -> crate::Result<Project> {
+pub fn altium_now(p: &Project, who: &Holder, store: Option<&Path>) -> crate::Result<Project> {
     let look = Look::at(p, who, &changed(p)?.0, store, None)?;
     Ok(look.sides.map_or(look.now.project, |(s, _)| s.theirs))
 }
@@ -173,6 +175,11 @@ pub fn keep_copy(link: &AltiumLink, store: &Path) -> Option<String> {
 /// [`keep_copy`] for the design of `s`, where the session keeps such copies.
 pub fn keep_originals(s: &Session) -> Option<String> {
     keep_copy(s.project.altium.as_ref()?, s.altium_originals.as_deref()?)
+}
+
+/// [`damaged`] for the design of `s`, where the session keeps such copies.
+fn damaged_exports(s: &Session) -> Option<String> {
+    damaged(s.project.altium.as_ref()?, s.altium_originals.as_deref()?)
 }
 
 /// Whether an export may write over the Altium files a design was imported from. The app's words
@@ -203,7 +210,7 @@ fn changes(s: &Session) -> crate::Result<Value> {
         _ if look.asks().next().is_some() => FROM_EXPORT,
         _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
     };
-    let warnings = Vec::from_iter(look.says_otherwise(false));
+    let warnings: Vec<String> = look.says_otherwise(false).into_iter().chain(damaged_exports(s)).collect();
     let asks: Vec<Value> = look.asks().map(|a| if a.document { json!({"document": a.object}) } else { json!({"object": a.object, "here": a.here, "there": a.there}) }).collect();
     Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "asks": asks, "why": look.why, "warnings": warnings, "next": next}))
 }
@@ -283,8 +290,10 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
         };
         let top = |p: &Project| top_sheet(p).map(|t| p.sheets[t].name.clone());
         let no_top = top(&s.project).filter(|_| top(&project).is_none()).map(|name| format!("{name} was the top sheet and is not any more, so every sheet is in the netlist now: name the top sheet with sch.set_top_sheet"));
+        // Of the files that were loaded until now.
+        let damaged = damaged_exports(s).filter(|_| kept);
         s.swap_project(project);
-        let warnings: Vec<String> = look.now.warnings.into_iter().chain(otherwise).chain(no_top).chain(keep_originals(s)).collect();
+        let warnings: Vec<String> = look.now.warnings.into_iter().chain(otherwise).chain(damaged).chain(no_top).chain(keep_originals(s)).collect();
         Ok(json!({"files": files, "loaded": theirs, "kept": if kept { here.clone() } else { Some(vec![]) }, "dropped": if kept { Some(vec![]) } else { here }, "warnings": warnings, "info": look.now.info, "next": "design.check {} checks the result; export.altium writes the changes made here back"}))
     });
 

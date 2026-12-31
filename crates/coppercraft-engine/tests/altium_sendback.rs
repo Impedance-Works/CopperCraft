@@ -574,7 +574,9 @@ fn a_part_that_cannot_be_replaced_in_the_file_stays_whole() {
 }
 
 mod chains;
+mod lost;
 mod net;
+mod review;
 mod rounds;
 mod named;
 mod wide;

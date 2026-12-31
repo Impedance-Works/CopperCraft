@@ -3,12 +3,13 @@
 //! 2.54 nm, and without what it has no place for.
 
 use crate::altium_merge::{Nets, Obj, Sides, board_pairs, hash, match_up, sheet_pairs};
+use crate::altium_saved::{one_list, only_used};
 use crate::commands::add_existing::each_id;
 use crate::commands::replace::{REPLACED, settle_in_file};
 use coppercraft_altium_import::{on_grid, writeback::there_and_back};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::expansion::Expansions;
-use coppercraft_model::pcb::{self, Board, NetId};
+use coppercraft_model::pcb::{self, Board};
 use coppercraft_model::sch::{self, Sheet};
 use coppercraft_model::{Id, Param, Project, Shared, param};
 use coppercraft_vcs::{pcb_object, sch_object};
@@ -137,8 +138,30 @@ pub(crate) fn near(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// With each box from its lowest corner to its highest: one that was turned or mirrored here has
+/// others, Altium's files have these, and all draw the same.
 pub(crate) fn json(v: &impl Serialize) -> Value {
-    serde_json::to_value(v).unwrap_or_default()
+    fn boxed(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                m.values_mut().for_each(boxed);
+                if !["rect", "round_rect"].iter().any(|s| m.get("shape").is_some_and(|x| x == s)) && m.get("type").is_none_or(|t| t != "fill") {
+                    return;
+                }
+                for k in ["x", "y"] {
+                    let at = |c: &str| m.get(c)?.get(k)?.as_i64();
+                    if let (Some(a), Some(b)) = (at("a"), at("b")) {
+                        (m["a"][k], m["b"][k]) = (a.min(b).into(), a.max(b).into());
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(boxed),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(v).unwrap_or_default();
+    boxed(&mut v);
+    v
 }
 
 /// Without where it was read from, for a pour without its fill, which Altium works out itself (and
@@ -476,7 +499,23 @@ pub fn quiet(base: &Project, ours: &Project) -> Project {
     // Beside empty documents everything is new on both sides.
     let sheets = base.sheets.iter().map(|s| Sheet { id: s.id, ..Default::default() }.into()).collect();
     let boards = base.boards.iter().map(|b| Board { id: b.id, ..Default::default() }.into()).collect();
-    settled(&Project { sheets, boards, ..Default::default() }, ours, base, false).1
+    let mut out = settled(&Project { sheets, boards, ..Default::default() }, ours, base, false).1;
+    let gone = gone(ours);
+    for b in &mut out.boards {
+        let Some(o) = ours.boards.iter().find(|o| o.id == b.id) else { continue };
+        for c in &mut b.components {
+            if let Some(o) = o.components.iter().find(|o| o.id == c.id && o.part != c.part) && gone(&o.part) && gone(&c.part) {
+                c.part.clone_from(&o.part);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the way to a part goes through something that `p` has not on its sheets.
+fn gone(p: &Project) -> impl Fn(&str) -> bool {
+    let here: HashSet<u64> = p.sheets.iter().flat_map(|s| &s.items).map(|i| i.id.0).collect();
+    move |part| part.split('/').filter_map(|i| i.split(':').next()?.parse().ok()).any(|i: u64| !here.contains(&i))
 }
 
 /// A board part of which one side changed parameters and the other the rest: both changes in one.
@@ -535,8 +574,7 @@ fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Pro
         *t = Sheet { items, ..new }.into();
         base.sheets[k] = Sheet { items: was, ..b }.into();
     }
-    let here: HashSet<u64> = ours.sheets.iter().flat_map(|s| &s.items).map(|i| i.id.0).collect();
-    let gone = |part: &str| part.split('/').filter_map(|i| i.split(':').next()?.parse().ok()).any(|i: u64| !here.contains(&i));
+    let gone = gone(ours);
     for t in &mut theirs.boards {
         let Some(o) = ours.boards.iter().find(|o| o.id == t.id && *o != t) else { continue };
         let k = base.boards.iter().position(|b| b.id == t.id).unwrap_or_else(|| {
@@ -547,16 +585,13 @@ fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Pro
         if b == o || b == t {
             continue;
         }
-        // With the nets numbered as in `theirs`. One it does not have gets a number of its own.
-        let as_theirs = |b: &Board, own: u32| {
-            let to: Vec<NetId> = b.nets.iter().zip(own..).map(|(n, k)| t.net(&n.name).unwrap_or(NetId(k))).collect();
-            let mut b = b.clone();
-            b.each_net(|n| *n = n.and_then(|n| to.get(n.0 as usize).copied()));
-            b
-        };
-        let names = b.nets.clone();
+        // All three with one list of nets: a net that `theirs` does not have is still the same one in
+        // the other two.
+        let (mut names, mut nets) = (b.nets.clone(), t.nets.clone());
         let half = half_covered(o);
-        let (mut b, o) = (as_theirs(b, 1 << 30), as_theirs(o, 1 << 31));
+        let (mut b, mut o) = ((**b).clone(), (**o).clone());
+        one_list(&mut b, &mut nets);
+        one_list(&mut o, &mut nets);
         let head = |b: &Board| Board { items: vec![], shelved: vec![], components: vec![], ..b.clone() };
         let same = |x: &pcb::Item, y: &pcb::Item| near(&json(&bare(x)), &json(&bare(y)));
         let (mut items, mut shelved, mut components) = (t.items.clone(), t.shelved.clone(), t.components.clone());
@@ -581,11 +616,13 @@ fn settled(base: &Project, ours: &Project, theirs: &Project, lock: bool) -> (Pro
             }
         }
         let (was, new) = settings(head(&b), &head(&o), head(t));
-        let new = Board { items, shelved, components, nets: t.nets.clone(), ..new };
-        b = Board { items: b.items, shelved: b.shelved, components: b.components, ..was };
+        let mut new = Board { items, shelved, components, nets: nets.clone(), ..new };
+        only_used(&mut new, &t.nets.iter().map(|n| n.name.clone()).collect());
+        b = Board { items: b.items, shelved: b.shelved, components: b.components, nets, ..was };
+        only_used(&mut b, &names.iter().map(|n| n.name.clone()).collect());
         // The base in its own numbers again.
-        let own: HashMap<NetId, NetId> = (0..names.len() as u32).rev().zip(names.iter().rev()).map(|(k, n)| (t.net(&n.name).unwrap_or(NetId((1 << 30) + k)), NetId(k))).collect();
-        b.each_net(|n| *n = n.and_then(|n| own.get(&n).copied()));
+        one_list(&mut b, &mut names);
+        b.nets = names;
         base.boards[k] = b.into();
         *t = new.into();
     }

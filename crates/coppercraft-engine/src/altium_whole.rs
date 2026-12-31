@@ -73,6 +73,11 @@ pub(crate) fn read(dir: &Path, files: &Files, next: &mut u64) -> Option<Project>
     Some(p)
 }
 
+/// The file that [`keep`] made of the export that wrote `files`, when it is gone or damaged.
+pub(crate) fn damaged(dir: &Path, files: &Files) -> Option<PathBuf> {
+    read(dir, files, &mut 1).is_none().then(|| place(dir, files))
+}
+
 /// The document of `p` with this id.
 fn has(p: &Project, id: Id) -> bool {
     p.sheets.iter().any(|s| s.id == id) || p.boards.iter().any(|b| b.id == id)
@@ -80,7 +85,7 @@ fn has(p: &Project, id: Id) -> bool {
 
 /// The documents of `whole`, by id, that those of `theirs` may have been made from and not from the
 /// ones of `base`, as nothing of what the export replaced is there. True when that is certain: most
-/// of what it put there is.
+/// of what it put there is. What is gone does not make it so, as it can be gone from both.
 pub(crate) fn seen_in(base: &Project, whole: &Project, theirs: &Project) -> HashMap<Id, bool> {
     let [b, w, t] = [base, whole, theirs].map(marks);
     let none = HashMap::new();
@@ -92,7 +97,7 @@ pub(crate) fn seen_in(base: &Project, whole: &Project, theirs: &Project) -> Hash
         let old: Vec<bool> = b.keys().filter(|h| of(b, h) > of(w, h)).map(|h| of(t, h) > of(w, h)).collect();
         let new: Vec<bool> = w.keys().filter(|h| of(w, h) > of(b, h)).map(|h| of(t, h) > of(b, h)).collect();
         let there = new.iter().filter(|n| **n).count();
-        let certain = 2 * there > new.len() || new.is_empty() && !old.is_empty();
+        let certain = 2 * there > new.len();
         (!old.contains(&true) && (there > 0 || !old.is_empty())).then_some((i, certain))
     }).collect()
 }

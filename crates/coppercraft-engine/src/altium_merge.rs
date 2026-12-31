@@ -891,6 +891,7 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
             d.imported = n;
         }
     }
+    clashes.extend(altium_net::deleted_nets([b, o, t]));
     for a in s.asks.iter().filter(|a| a.document) {
         clashes.push(format!("{} may come from the last export and was changed after it: some of what that export changed is there, and some is not", a.object));
     }
@@ -1001,5 +1002,18 @@ mod tests {
         let theirs = project(2, &[(110, 0), (111, 1_000_000)], vec![tuning(220, 2, &[110, 111])]);
         let ids = same_ids(&base, &theirs, true);
         assert_eq!((ids.get(&220), ids.get(&110), ids.get(&111)), (None, Some(&10), Some(&11)));
+    }
+
+    /// What two sets of changes give is looked at once more, and does not stand when it lost one.
+    #[test]
+    fn what_is_put_together_is_checked() {
+        let was = project(1, &[(10, 0), (11, 1_000_000)], vec![]);
+        let theirs = project(1, &[(10, 0)], vec![]);
+        let sides = |quiet: &Project| Sides { base: was.clone(), ours: was.clone(), theirs: theirs.clone(), quiet: quiet.clone(), asks: vec![], unsure: vec![], drawn: Default::default(), called: Default::default(), moved: Default::default() };
+        let both = together(&sides(&was), &[], &[]).unwrap();
+        assert_eq!((both.project.boards[0].items.len(), both.clashes), (1, vec![]));
+        // The track that is gone in Altium was moved here, which the merge is not told.
+        let why = together(&sides(&project(1, &[(10, 0), (11, 5_000_000)], vec![])), &[], &[]).err().unwrap();
+        assert!(why.contains("changed here, it would be gone"), "{why}");
     }
 }

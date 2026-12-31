@@ -209,7 +209,7 @@ fn write_to(s: &mut crate::Session, path: &Path, lib: Option<&ProjectLib>) -> cr
 /// not say it. What to say when that fails.
 fn remember_originals(s: &crate::Session, file: &Path) -> Vec<String> {
     let (Some(link), Some(store)) = (s.project.altium.as_ref().filter(|_| ext_is(file, &["ccprj"])), &s.altium_originals) else { return vec![] };
-    let e = link.remember(store, file).err().map(|e| e.to_string()).or_else(|| crate::altium_exports::saved_as(link, store, &crate::altium_exports::holder(s), file).err());
+    let e = link.remember(store, file).err().map(|e| e.to_string()).or_else(|| crate::altium_exports::saved_as(&s.project, link, store, &crate::altium_exports::holder(s), file).err());
     e.map(|e| format!("where the Altium files are could not be kept in {} ({e}). Once the project is opened again, give project.find_altium that place as `source`", store.display())).into_iter().collect()
 }
 

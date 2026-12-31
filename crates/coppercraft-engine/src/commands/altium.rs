@@ -39,7 +39,9 @@ fn remember_export(s: &crate::Session, dir: &std::path::Path, files: &[String]) 
     let (link, store) = (s.project.altium.as_ref()?, s.altium_originals.as_deref()?);
     let own = link.path.file_name()?.to_string_lossy();
     let main = files.iter().find(|f| **f == *own).or_else(|| files.iter().find(|f| f.to_lowercase().ends_with(".prjpcb")))?;
-    let e = crate::altium_exports::remember(&s.project, &crate::altium_exports::holder(s), link, store, &dir.join(main)).err()?;
+    // Closed without a save, the design is what its file has now.
+    let saved = s.path.as_ref().filter(|_| s.dirty).map(|p| coppercraft_model::file::open(p).unwrap_or_default());
+    let e = crate::altium_exports::remember(&s.project, &crate::altium_exports::holder(s), saved.as_ref(), link, store, &dir.join(main)).err()?;
     Some(format!("what is new in these files could not be remembered ({e}): an object made here and then moved in Altium will be there twice when the files are loaded again"))
 }
 

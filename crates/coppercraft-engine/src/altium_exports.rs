@@ -5,6 +5,7 @@
 
 use crate::altium_merge::{board_pairs, one_net_a_name, renumber, sheet_pairs};
 use crate::altium_names::{Names, as_exported, rename};
+use crate::altium_saved::Saved;
 use crate::altium_twins::{find, same_item};
 use crate::altium_whole;
 use crate::Session;
@@ -46,11 +47,30 @@ pub struct Export {
     /// Empty when an older CopperCraft remembered it, which did not say.
     #[serde(default)]
     by: BTreeSet<String>,
+    /// The files of [`Self::by`] that did not have what was sent when they were last written, each
+    /// with the session that sent it: closed without a save, that work is only in Altium's files.
+    #[serde(default)]
+    unsaved: BTreeMap<String, String>,
+    /// What of it a file of [`Self::unsaved`] has had since: work that another session got back.
+    #[serde(default)]
+    seen: BTreeSet<u64>,
+    /// What the file of the design had another way, when that is not all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved: Option<Saved>,
+    /// The whole of it was kept, so that it is lost when it is not there.
+    #[serde(default)]
+    whole: bool,
     /// Where the whole of it is kept, and what its documents are called now.
     #[serde(skip)]
     dir: PathBuf,
     #[serde(skip)]
     names: Names,
+    /// What is in the design though its file did not have it when this was sent, for `saved`.
+    #[serde(skip)]
+    back: HashSet<Id>,
+    /// It has only what [`Self::shared_with`] left.
+    #[serde(skip)]
+    partly: bool,
 }
 
 /// What a comparison with Altium's files starts from. See [`start_from`].
@@ -87,12 +107,32 @@ pub fn exports(link: &AltiumLink, store: &Path) -> Vec<Export> {
     all
 }
 
-/// Which design a session has open: its file, or what no other has while it was not saved.
-pub fn holder(s: &Session) -> String {
-    match &s.path {
-        Some(p) => holder_at(p),
-        None => format!("{}#{}", s.unsaved_autosave.display(), s.project_replacement()),
-    }
+/// What is wrong with what is kept of the exports of the design behind `link`, for the user.
+pub fn damaged(link: &AltiumLink, store: &Path) -> Option<String> {
+    let all = file(link, store);
+    let bad = match std::fs::read(&all) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => Some(all),
+        Ok(t) => match serde_json::from_slice::<Vec<Export>>(&t) {
+            Err(_) => Some(all),
+            Ok(v) if v.iter().any(|e| e.wrote().is_none()) => Some(all),
+            Ok(v) => v.iter().filter(|e| e.whole).find_map(|e| altium_whole::damaged(&link.folder(store), &e.files)),
+        },
+    }?;
+    Some(format!("what CopperCraft kept of an export of this design is damaged ({}), so it cannot tell all that was sent with it: what was sent and changed again in Altium may be asked about, and an object made here and moved there can be there twice. Compare the design with Altium's files after a load. The next export.altium keeps a new copy", bad.display()))
+}
+
+/// Which design a session has open: its file, or what no other has while it was not saved, and
+/// the session, until it opens another.
+pub struct Holder {
+    file: String,
+    session: String,
+}
+
+/// The [`Holder`] of what `s` has open.
+pub fn holder(s: &Session) -> Holder {
+    let session = format!("{}#{}", s.unsaved_autosave.display(), s.project_replacement());
+    Holder { file: s.path.as_ref().map_or_else(|| session.clone(), |p| holder_at(p)), session }
 }
 
 fn holder_at(path: &Path) -> String {
@@ -100,14 +140,25 @@ fn holder_at(path: &Path) -> String {
     file.canonicalize().unwrap_or(file).to_string_lossy().into_owned()
 }
 
-/// The design of `was` is saved as `path` now: its exports are of that file too, and those of a
-/// design that was there before are not.
-pub fn saved_as(link: &AltiumLink, store: &Path, was: &str, path: &Path) -> Result<(), String> {
+/// `p`, the design of `was`, is saved as `path` now: its exports are of that file too, and those of
+/// a design that was there before are not.
+pub fn saved_as(p: &Project, link: &AltiumLink, store: &Path, was: &Holder, path: &Path) -> Result<(), String> {
     let now = holder_at(path);
     let mut all = exports(link, store);
     let mut changed = false;
-    for e in all.iter_mut().filter(|e| !e.by.is_empty() && was != now) {
-        changed |= if e.by.contains(was) { e.by.insert(now.clone()) } else { e.by.remove(&now) };
+    for e in all.iter_mut().filter(|e| !e.by.is_empty()) {
+        if !e.by.contains(&was.file) {
+            changed |= e.by.remove(&now);
+        } else if e.is_of(was) {
+            changed |= e.by.insert(now.clone()) | e.unsaved.remove(&now).is_some();
+        } else if let Some(by) = e.unsaved.get(&was.file).cloned() {
+            let has = e.shared_ids(p);
+            changed |= e.by.insert(now.clone()) | (e.unsaved.insert(now.clone(), by.clone()) != Some(by)) | has.iter().any(|i| !e.seen.contains(&i.0));
+            e.seen.extend(has.iter().map(|i| i.0));
+            if let Some(s) = e.saved.as_mut().filter(|s| s.of.contains(&was.file)) {
+                changed |= s.of.insert(now.clone());
+            }
+        }
         if e.by.is_empty() {
             // Not empty, which would make it everyone's.
             e.by.insert(String::new());
@@ -117,16 +168,24 @@ pub fn saved_as(link: &AltiumLink, store: &Path, was: &str, path: &Path) -> Resu
 }
 
 /// The exports that `p`, the design `who`, can come back from, its own last. Of one that another
-/// copy of the design sent, only what `p` has too is known here: what else that copy sent comes in
-/// as made in Altium, and was not deleted here.
-pub fn exports_of(p: &Project, who: &str, link: &AltiumLink, store: &Path) -> Vec<Export> {
-    let (own, others): (Vec<_>, Vec<_>) = exports(link, store).into_iter().partition(|e| e.held_by(who));
-    others.into_iter().filter_map(|e| e.shared_with(p)).chain(own).collect()
+/// copy of the design sent, or that was sent from work which was never saved, only what `p` has
+/// too is known here: what else was sent comes in as made in Altium, and was not deleted here.
+pub fn exports_of(p: &Project, who: &Holder, link: &AltiumLink, store: &Path) -> Vec<Export> {
+    let (own, others): (Vec<_>, Vec<_>) = exports(link, store).into_iter().partition(|e| e.is_of(who));
+    others.into_iter().filter_map(|e| e.shared_with(p, who)).chain(own).collect()
+}
+
+/// Whether the files `now` are just what another design than `who` sent: then they do not come from
+/// the last one of `known`, its exports as [`exports_of`] has them.
+pub fn of_another(known: &[Export], now: &BTreeMap<String, String>, who: &Holder, link: &AltiumLink, store: &Path) -> bool {
+    let all = exports(link, store);
+    let sent = |own: bool| all.iter().any(|e| e.held_by(&who.file) == own && e.files == *now);
+    known.last().is_some_and(|e| !e.partly) && sent(false) && !sent(true)
 }
 
 /// Remember what is in the Altium files at `main`, which an export of `p`, the design `who`,
-/// just wrote: whole, and what of it is new.
-pub fn remember(p: &Project, who: &str, link: &AltiumLink, store: &Path, main: &Path) -> Result<(), String> {
+/// just wrote: whole, and what of it is new. `saved` is what the file of the design has, when that is not all of it.
+pub fn remember(p: &Project, who: &Holder, saved: Option<&Project>, link: &AltiumLink, store: &Path, main: &Path) -> Result<(), String> {
     let mut known = p.clone();
     known.sheets.retain(|s| s.imported > 0);
     known.boards.retain(|b| b.imported > 0);
@@ -141,6 +200,7 @@ pub fn remember(p: &Project, who: &str, link: &AltiumLink, store: &Path, main: &
         return Ok(());
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
+    let sent = p;
     let mut p = p.clone();
     as_exported(&mut p, &there, None)?;
     let p = &p;
@@ -160,30 +220,37 @@ pub fn remember(p: &Project, who: &str, link: &AltiumLink, store: &Path, main: &
     renumber(&mut there, &mut ids, &mut next);
     let text = |e: coppercraft_model::file::Error| e.to_string();
     let mut all = exports(link, store);
-    let mut by: BTreeSet<String> = all.iter().filter(|e| e.files == files && e.by.contains(who)).flat_map(|e| e.by.clone()).collect();
-    by.insert(who.into());
+    let mut by: BTreeSet<String> = all.iter().filter(|e| e.files == files && e.by.contains(&who.file)).flat_map(|e| e.by.clone()).collect();
+    by.insert(who.file.clone());
+    let unsaved = if saved.is_none() { BTreeMap::new() } else { by.iter().map(|f| (f.clone(), who.session.clone())).collect() };
     let export = Export {
         files,
         taken: false,
+        saved: saved.map(|s| Saved::new(&who.file, sent, s, &ours)),
         ours,
         sheets: there.sheets.iter().map(|s| write_sheet(s).map_err(text)).collect::<Result<_, _>>()?,
         boards: there.boards.iter().map(|b| write_board(b).map_err(text)).collect::<Result<_, _>>()?,
         drawn,
         by,
+        unsaved,
+        seen: BTreeSet::new(),
+        whole: true,
         dir: dir.clone(),
         names: Names::new(),
+        back: HashSet::new(),
+        partly: false,
     };
     all.retain(|e| e.files != export.files);
     all.push(export);
-    let mut own = all.iter().filter(|e| e.held_by(who)).count();
-    all.retain(|e| !e.held_by(who) || { own -= 1; own < KEPT });
+    let mut own = all.iter().filter(|e| e.held_by(&who.file)).count();
+    all.retain(|e| !e.held_by(&who.file) || { own -= 1; own < KEPT });
     all.drain(..all.len().saturating_sub(KEPT_OF_ALL));
     altium_whole::only(&dir, all.iter().map(|e| &e.files));
     save(link, store, &all)
 }
 
 /// Whether an export draws the part anew, as it was put in the place of another here.
-fn drawn_again(i: &sch::Item) -> bool {
+pub(crate) fn drawn_again(i: &sch::Item) -> bool {
     matches!(&i.kind, sch::Kind::Component(c) if is_replaced(c))
 }
 
@@ -208,22 +275,38 @@ impl Export {
         self.by.is_empty() || self.by.contains(who)
     }
 
-    /// Only what `p` has as this export sent it, by id, kind and place. None when there is nothing.
-    fn shared_with(&self, p: &Project) -> Option<Export> {
+    /// Whether what `who` has open comes from all that was sent.
+    fn is_of(&self, who: &Holder) -> bool {
+        self.held_by(&who.file) && self.unsaved.get(&who.file).is_none_or(|s| *s == who.session)
+    }
+
+    /// What `p` has as this export sent it, by id, kind and place.
+    fn shared_ids(&self, p: &Project) -> HashSet<Id> {
+        self.wrote().map(|(sent, _)| placed(&sent).intersection(&placed(p)).map(|x| x.0).collect()).unwrap_or_default()
+    }
+
+    /// Only what `p`, the design `who`, has or had as this export sent it, and what its file had
+    /// then. None when there is nothing.
+    fn shared_with(&self, p: &Project, who: &Holder) -> Option<Export> {
         let (mut sent, _) = self.wrote()?;
         let docs = |p: &Project| p.sheets.iter().map(|s| (s.id, s.file.clone())).chain(p.boards.iter().map(|b| (b.id, b.file.clone()))).collect::<HashSet<_>>();
-        let here: HashSet<(Id, String)> = placed(p);
-        let mut keep: HashSet<Id> = placed(&sent).intersection(&here).map(|x| x.0).collect();
-        if keep.is_empty() {
+        let mut back = self.shared_ids(p);
+        back.extend(self.seen.iter().map(|i| Id(*i)));
+        let saved = self.saved.as_ref().filter(|s| s.of.contains(&who.file));
+        if back.is_empty() && saved.is_none() {
             return None;
         }
-        keep.extend(docs(&sent).intersection(&docs(p)).map(|x| x.0));
+        back.extend(docs(&sent).intersection(&docs(p)).map(|x| x.0));
+        let mut keep = back.clone();
+        keep.extend(saved.iter().flat_map(|s| &s.had).map(|i| Id(*i)));
         only(&mut sent, |i| keep.contains(&i));
         let sheets = sent.sheets.iter().map(|s| write_sheet(s).ok()).collect::<Option<_>>()?;
         let boards = sent.boards.iter().map(|b| write_board(b).ok()).collect::<Option<_>>()?;
         let drawn = self.drawn.iter().filter(|v| serde_json::from_value::<sch::Item>((*v).clone()).is_ok_and(|i| keep.contains(&i.id))).cloned().collect();
-        // Its folder has the whole of it, with edits that `p` does not have: not to start from.
-        Some(Export { ours: self.ours.iter().copied().filter(|i| keep.contains(&Id(*i))).collect(), sheets, boards, drawn, dir: PathBuf::new(), ..self.clone() })
+        // Its folder has the whole of it, with edits that `p` does not have: to start from only
+        // when it is known what `p` had in their place.
+        let dir = if saved.is_some() { self.dir.clone() } else { PathBuf::new() };
+        Some(Export { ours: self.ours.iter().copied().filter(|i| keep.contains(&Id(*i))).collect(), sheets, boards, drawn, dir, back, partly: true, saved: saved.cloned(), ..self.clone() })
     }
 
     /// The documents it wrote, with only what was new in them, and whether they were seen where
@@ -236,7 +319,7 @@ impl Export {
 
     /// With its documents under other names.
     pub(crate) fn renamed(&self, to: &Names) -> Export {
-        let mut out = Export { names: to.clone(), ..self.clone() };
+        let mut out = Export { names: to.clone(), saved: self.saved.as_ref().map(|s| s.renamed(to)), ..self.clone() };
         // One that cannot be read is left as it is, for `project` to say so.
         if let Some((mut p, _)) = self.wrote().filter(|_| !to.is_empty()) {
             rename(&mut p, to);
@@ -421,6 +504,16 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
             sure = put.whole(base, w, &all[*k], seen, from == Some(true));
         }
         ids = found(&new, &was, &same(base));
+        // Of an export that all of the design is from, nothing is to be put back.
+        if let Some(s) = all[*k].saved.as_ref().filter(|_| all[*k].partly) {
+            let docs = theirs.sheets.len() + theirs.boards.len();
+            let sheets = sheet_pairs(base, theirs).into_iter().filter(|x| sure.contains(&x.1)).map(|x| base.sheets[x.0].id);
+            let boards = board_pairs(base, theirs).into_iter().filter(|x| sure.contains(&(theirs.sheets.len() + x.1))).map(|x| base.boards[x.0].id);
+            let certain: HashSet<Id> = sheets.chain(boards).collect();
+            let gone = s.put_back(base, &mut drawn, |i| certain.contains(&i), sure.contains(&docs), &all[*k].back);
+            // Something new here can have the same id.
+            ids.retain(|_, i| !gone.contains(i));
+        }
     }
     let likely = put.places(&read[last], |id| likely.contains(&id));
     let unsure = put.edited().filter(|j| from.is_none() && !sure.contains(j)).map(|j| (j, likely.contains(&j))).collect();

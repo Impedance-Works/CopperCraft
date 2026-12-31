@@ -115,10 +115,12 @@ fn new_number(was: &Facts, now: &Facts, d: &str) -> String {
 }
 
 /// What a variant says in `now`, with the number that each part had before.
-fn variant_by(now: &Facts, was: &Facts, key: &str) -> Option<BTreeSet<String>> {
+fn variant_by(now: &Facts, was: &Facts, key: &str) -> Option<Vec<String>> {
     let lists: [Vec<String>; 2] = serde_json::from_str(now.get(key)?).unwrap();
     let old = |d: &str| renamed(was, now, &format!("part {d} place")).map_or_else(|| d.to_string(), |k| k[5..k.len() - 6].to_string());
-    Some(lists.iter().flatten().map(|x| x.split_once(' ').map_or_else(|| old(x), |(d, rest)| format!("{} {rest}", old(d)))).collect())
+    let mut out: Vec<String> = lists.iter().flatten().map(|x| x.split_once(' ').map_or_else(|| old(x), |(d, rest)| format!("{} {rest}", old(d)))).collect();
+    out.sort();
+    Some(out)
 }
 
 /// The names of the texts a part shows. One without a value is not drawn, and a part without a
@@ -190,7 +192,10 @@ fn facts(p: &Project) -> Facts {
         let on = &b.name;
         fields(&mut out, &format!("board {on}"), &**b, &["id", "name", "file", "nets", "rules", "components", "items", "shelved", "imported", "not_held", "own_settings", "layer_pairs", "unions", "stripped", "classes", "component_classes", "pairs", "impedance"]);
         for r in &b.rules {
-            put(&mut out, format!("rule {} on {on}", r.name()), value(r));
+            // A field that is empty in the file says as much as none.
+            let mut v = value(r);
+            v.as_array_mut().unwrap().retain(|f| !f.as_str().unwrap().ends_with('='));
+            put(&mut out, format!("rule {} on {on}", r.name()), v);
         }
         for (what, v) in [("class", value(&b.classes)), ("component class", value(&b.component_classes)), ("pair", value(&b.pairs)), ("impedance", value(&b.impedance))] {
             v.as_array().unwrap().iter().for_each(|c| put(&mut out, format!("{what} {} on {on}", c["name"].as_str().unwrap()), c.clone()));
@@ -353,8 +358,8 @@ struct Trip {
 }
 
 impl Trip {
-    fn new(seed: u64, update: bool) -> Trip {
-        let (mut s, dir) = drawn(&format!("wide-{update}-{seed}"));
+    fn new(seed: u64, update: bool, lost: bool) -> Trip {
+        let (mut s, dir) = drawn(&format!("wide-{update}-{lost}-{seed}"));
         run(&mut s, "project.variant.add", json!({"name": "Lite"}));
         imported(&mut s, &dir);
         Trip { s: opened(&dir), dir, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)), n: 0, update, log: vec![] }
@@ -511,7 +516,13 @@ impl Trip {
         let same = |k: &str| k.ends_with(" locked") && !now.contains_key(k) || k.starts_with("variant ") && variant_by(&now, &was, k) == variant_by(&ours, &was, k);
         // A variant that only calls a part by its new number is as it was.
         let only_renamed = |f: &Facts, k: &str| k.starts_with("variant ") && f.contains_key(k) && variant_by(f, &was, k) == variant_by(&was, &was, k);
-        let there: BTreeSet<String> = there.into_iter().filter(|k| !only_renamed(&now, k)).collect();
+        // What was saved here after the import and taken away again before the export leaves a file
+        // as it was imported. Nothing says that it came from the export, so what was saved stays.
+        let mut same_file = before.clone();
+        same_file.sheets.retain(|s| as_imported("altium", &s.file));
+        same_file.boards.retain(|b| as_imported("altium", &b.file));
+        let same_file = facts(&coppercraft_model::Project { sheets: same_file.sheets, boards: same_file.boards, ..Default::default() });
+        let there: BTreeSet<String> = there.into_iter().filter(|k| !only_renamed(&now, k) && !same_file.contains_key(k)).collect();
         let both: Vec<_> = there.iter().filter(|k| here.contains(*k) && !only_renamed(&ours, k) && now.get(*k) != ours.get(*k) && !same(k)).collect();
         assert_eq!(both, Vec::<&String>::new(), "changed on both sides, and Altium's stands without a word");
         let mut want = ours.clone();
@@ -540,11 +551,18 @@ impl Trip {
             for l in &mut lists {
                 l.iter_mut().for_each(|x| *x = x.split_once(' ').map_or_else(|| new(x), |(d, rest)| format!("{} {rest}", new(d))));
                 l.sort();
-                l.dedup();
             }
+            // Two of one name with one value are two parts: see `facts` for the first list.
+            lists[0].dedup();
             *v = json!(lists).to_string();
         }
         let is = facts(&self.s.project);
+        // A design that says nothing of the scope has the one that follows from its sheets, which an
+        // export writes down.
+        let scope = json!(format!("NetIdentifierScope={}", coppercraft_connect::effective_scope(&self.s.project).name())).to_string();
+        if !is.contains_key("project parameter NetIdentifierScope") && want.get("project parameter NetIdentifierScope") == Some(&scope) {
+            want.remove("project parameter NetIdentifierScope");
+        }
         assert_eq!(told(&is, &want), "", "loaded again");
         self.log.push("loaded again".into());
         if self.r.below(3) == 0 {
@@ -553,6 +571,29 @@ impl Trip {
             run(&mut self.s, "edit.redo", json!({}));
             assert_eq!(told(&facts(&self.s.project), &is), "", "loaded again once more");
         }
+    }
+
+    /// A round in which what is sent is lost here, as the design is closed without a save.
+    fn lost_round(&mut self, k: usize) {
+        self.log.push(format!("-- round {k}, not saved"));
+        let times = self.r.below(4);
+        self.edits(times);
+        self.reopen();
+        // The saved design as Altium's files would have it.
+        let mut saved = coppercraft_engine::session();
+        saved.project = self.s.project.clone();
+        let was = facts(&sent_back(&mut saved, &self.dir).0.project);
+        let times = 1 + self.r.below(5);
+        self.edits(times);
+        self.send();
+        let mut s = coppercraft_engine::session();
+        s.altium_originals = Some(self.dir.join("kept"));
+        run(&mut s, "project.open", json!({"path": self.dir.join("cc/S.ccprj")}));
+        self.s = s;
+        self.log.push("closed without a save".into());
+        let times = self.r.below(3);
+        let (_, now) = self.in_altium(times);
+        self.reload((was, now));
     }
 
     fn round(&mut self, k: usize) {
@@ -586,14 +627,14 @@ impl Drop for Trip {
     }
 }
 
-fn trips(seeds: impl IntoIterator<Item = u64>, rounds: usize, update: bool) {
+fn trips(seeds: impl IntoIterator<Item = u64>, rounds: usize, update: bool, lost: bool) {
     let seeds = std::sync::Mutex::new(seeds.into_iter().collect::<Vec<_>>());
     let bad = std::sync::Mutex::new(vec![]);
     std::thread::scope(|t| for _ in 0..8 {
         t.spawn(|| while let Some(seed) = { seeds.lock().unwrap().pop() } {
             let done = std::panic::catch_unwind(|| {
-                let mut c = Trip::new(seed, update);
-                (1..=rounds).for_each(|k| c.round(k));
+                let mut c = Trip::new(seed, update, lost);
+                (1..=rounds).for_each(|k| if lost && k % 2 == 1 { c.lost_round(k) } else { c.round(k) });
             });
             if done.is_err() {
                 bad.lock().unwrap().push(seed);
@@ -610,11 +651,20 @@ const FOUND: [u64; 33] = [31, 33, 44, 125, 138, 187, 191, 209, 213, 252, 253, 27
 
 #[test]
 fn no_trip_loses_anything() {
-    trips((1..=10).chain(FOUND), 4, true);
+    trips((1..=10).chain(FOUND), 4, true, false);
 }
 
 /// The same when the board is not updated before the files are sent.
 #[test]
 fn no_trip_loses_anything_with_a_board_left_behind() {
-    trips((1..=8).chain([24, 169]), 4, false);
+    trips((1..=8).chain([24, 169]), 4, false, false);
+}
+
+/// Seeds of the next test that found a fault once.
+const LOST: [u64; 24] = [26, 54, 57, 72, 111, 159, 178, 182, 201, 221, 240, 264, 284, 298, 307, 312, 343, 383, 391, 462, 806, 1048, 1124, 1518];
+
+/// The same when every other time what was sent is not saved here: it is Altium's then.
+#[test]
+fn no_trip_loses_what_was_not_saved_here() {
+    trips((1..=6).chain(LOST), 4, true, true);
 }

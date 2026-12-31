@@ -7,7 +7,7 @@ use coppercraft_model::{Id, sch};
 const RELOAD: &str = "project.reload_altium";
 
 /// The drawn design as it was imported, saved and opened, with a variant.
-fn begun(name: &str) -> (Session, PathBuf) {
+pub(super) fn begun(name: &str) -> (Session, PathBuf) {
     let (mut s, dir) = drawn(name);
     run(&mut s, "project.variant.add", json!({"name": "Lite"}));
     imported(&mut s, &dir);
@@ -15,14 +15,14 @@ fn begun(name: &str) -> (Session, PathBuf) {
 }
 
 /// Send the design and put the files where Altium has them. Gives what the export warned of.
-fn send(s: &mut Session, dir: &std::path::Path) -> String {
+pub(super) fn send(s: &mut Session, dir: &std::path::Path) -> String {
     let warnings = sent_back(s, dir).1;
     over_the_originals(dir);
     warnings
 }
 
 /// The files changed in Altium by `change`, as far as our own writer does what Altium would.
-fn there(dir: &std::path::Path, change: impl FnOnce(&mut Session)) {
+pub(super) fn there(dir: &std::path::Path, change: impl FnOnce(&mut Session)) {
     let mut a = coppercraft_engine::session();
     run(&mut a, "project.import_altium", json!({"path": dir.join("altium/S.PrjPcb")}));
     change(&mut a);
@@ -33,11 +33,11 @@ fn there(dir: &std::path::Path, change: impl FnOnce(&mut Session)) {
     }
 }
 
-fn find(s: &Session, is: impl Fn(&sch::Kind) -> bool) -> Id {
+pub(super) fn find(s: &Session, is: impl Fn(&sch::Kind) -> bool) -> Id {
     s.project.sheets[0].items.iter().find(|i| is(&i.kind)).unwrap().id
 }
 
-fn on_sheet(id: Id) -> Value {
+pub(super) fn on_sheet(id: Id) -> Value {
     json!([{"in": "sheet", "sheet": 0, "id": id}])
 }
 
@@ -119,14 +119,8 @@ fn what_may_have_been_removed_there_is_named() {
     });
     let labels = |s: &Session| s.project.sheets[0].items.iter().filter(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.text == "MINE")).count();
     let was = s.project.clone();
-    match s.run(RELOAD, json!({"keep": true})) {
-        Ok(r) => {
-            assert!(r["warnings"].to_string().contains("from_export"), "{r}");
-            assert_eq!(labels(&s), 1);
-            run(&mut s, "edit.undo", json!({}));
-        }
-        Err(e) => assert!(e.to_string().contains("from_export"), "{e}"),
-    }
+    let e = s.run(RELOAD, json!({"keep": true})).unwrap_err().to_string();
+    assert!(e.contains("from_export") && e.contains("MINE"), "{e}");
     assert!(s.project == was);
     run(&mut s, RELOAD, json!({"keep": true, "from_export": true}));
     assert_eq!(labels(&s), 0);
@@ -570,4 +564,29 @@ fn a_locked_part_deleted_there_is_named() {
         assert!(said.contains("R1"), "sent: {sent}: {said}");
         _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// A new part of a sheet that is used twice knows here which of the two it is in a way of its own,
+/// and an export writes a path for that. Moved here and on another net there, only that counts.
+#[test]
+fn a_new_part_of_a_repeated_sheet_can_change_on_both_sides() {
+    let (mut s, dir) = begun("repeated-new");
+    super::res(&mut s, 1, "R9", 2000, 6000);
+    super::wire(&mut s, 1, (2200, 6000), (2800, 6000));
+    super::label(&mut s, 1, 2500, 6000, "FAR");
+    run(&mut s, UPDATE, json!({}));
+    let of = |s: &Session, d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap_or_else(|| panic!("no {d}")).clone();
+    assert!(of(&s, "R9A").unique_id.starts_with(coppercraft_connect::channels::LINK));
+    send(&mut s, &dir);
+    there(&dir, |a| {
+        let label = a.project.sheets[1].items.iter().find(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.text == "FAR")).unwrap().id;
+        run(a, "sch.set_property", json!({"sheet": 1, "id": label, "name": "text", "value": "NEAR"}));
+        run(a, UPDATE, json!({}));
+    });
+    run(&mut s, "pcb.component.place", json!({"board": 0, "designator": "R9B", "at": ["400mil", "1400mil"], "bottom": true}));
+    super::rounds::set(&mut s, "R3", "Value", "47k");
+    run(&mut s, RELOAD, json!({"keep": true}));
+    let net = |d: &str| of(&s, d).footprint.items.iter().filter_map(|i| i.net).filter_map(|n| s.project.boards[0].net_name(n)).any(|n| n.contains("NEAR"));
+    assert!(net("R9A") && net("R9B") && of(&s, "R9B").placement.mirror);
+    _ = std::fs::remove_dir_all(dir);
 }

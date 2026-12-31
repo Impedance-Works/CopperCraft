@@ -205,7 +205,7 @@ fn a_replaced_part_that_came_back_is_edited_and_not_drawn_again() {
     _ = std::fs::remove_dir_all(dir);
 }
 
-fn set(s: &mut Session, d: &str, name: &str, value: &str) {
+pub(super) fn set(s: &mut Session, d: &str, name: &str, value: &str) {
     run(s, "sch.set_param", json!({"designator": d, "name": name, "value": value}));
 }
 
@@ -217,11 +217,11 @@ fn hidden(s: &Session, d: &str) -> bool {
     part(s, d).unwrap().symbol.pins.iter().find(|p| p.number == "1").unwrap().hidden
 }
 
-fn value(s: &Session, d: &str) -> String {
+pub(super) fn value(s: &Session, d: &str) -> String {
     coppercraft_model::param(&part(s, d).unwrap().params, "Value").unwrap().to_string()
 }
 
-fn labels(s: &Session) -> Vec<String> {
+pub(super) fn labels(s: &Session) -> Vec<String> {
     s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::NetLabel(l) = &i.kind { Some(l.text.clone()) } else { None }).collect()
 }
 

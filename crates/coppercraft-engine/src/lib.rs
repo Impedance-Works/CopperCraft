@@ -16,6 +16,7 @@ pub mod altium_merge;
 mod altium_names;
 mod altium_net;
 mod altium_rest;
+mod altium_saved;
 mod altium_twins;
 mod altium_whole;
 pub mod autosave;

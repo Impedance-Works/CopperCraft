@@ -35,32 +35,7 @@ pub(super) fn share(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
     };
     let was = [&o, &a, &b].map(names);
 
-    // A net renamed on one side is renamed on the other and in the base, with the classes, pairs
-    // and rules that name it, so it is the same net in all three.
-    let (ra, rb) = (renames(&o, &a), renames(&o, &b));
-    let mut clashes: BTreeMap<String, (String, String, String)> = BTreeMap::new();
-    let (mut to_o, mut to_a, mut to_b) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for x in ra.keys().chain(rb.keys()) {
-        let (ya, yb) = (ra.get(x), rb.get(x));
-        let y = match (ya, yb) {
-            (Some(ya), Some(yb)) if ya != yb => {
-                let y = if prefer == Some("theirs") { yb } else { ya };
-                if prefer.is_none() {
-                    clashes.insert(y.clone(), (x.clone(), ya.clone(), yb.clone()));
-                }
-                y
-            }
-            (Some(y), _) | (_, Some(y)) => y,
-            _ => continue,
-        };
-        to_o.insert(x.clone(), y.clone());
-        to_a.insert(ya.unwrap_or(x).clone(), y.clone());
-        to_b.insert(yb.unwrap_or(x).clone(), y.clone());
-    }
-    for (board, to) in [(&mut o, &mut to_o), (&mut a, &mut to_a), (&mut b, &mut to_b)] {
-        to.retain(|x, y| x != y);
-        rename(board, to);
-    }
+    let clashes = one_name_each([&mut o, &mut a, &mut b], prefer);
 
     // One list: the base's nets in their order, then ours, then theirs. Two nets of one board
     // that had the same name before stay two.
@@ -123,6 +98,37 @@ impl Shared {
         b.each_net(|n| *n = n.and_then(|n| to.get(n.0 as usize)).map(|n| NetId(*n)));
         write_board(&b).unwrap_or(text)
     }
+}
+
+/// A net renamed on one side is renamed on the other and in the base, with the classes, pairs and
+/// rules that name it, so it is the same net in all three. Returns those that both sides renamed,
+/// by the name they have then: what each was called in the base, on our side and on theirs.
+pub fn one_name_each([o, a, b]: [&mut Board; 3], prefer: Option<&str>) -> BTreeMap<String, (String, String, String)> {
+    let (ra, rb) = (renames(o, a), renames(o, b));
+    let mut clashes: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let (mut to_o, mut to_a, mut to_b) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for x in ra.keys().chain(rb.keys()) {
+        let (ya, yb) = (ra.get(x), rb.get(x));
+        let y = match (ya, yb) {
+            (Some(ya), Some(yb)) if ya != yb => {
+                let y = if prefer == Some("theirs") { yb } else { ya };
+                if prefer.is_none() {
+                    clashes.insert(y.clone(), (x.clone(), ya.clone(), yb.clone()));
+                }
+                y
+            }
+            (Some(y), _) | (_, Some(y)) => y,
+            _ => continue,
+        };
+        to_o.insert(x.clone(), y.clone());
+        to_a.insert(ya.unwrap_or(x).clone(), y.clone());
+        to_b.insert(yb.unwrap_or(x).clone(), y.clone());
+    }
+    for (board, to) in [(o, &mut to_o), (a, &mut to_a), (b, &mut to_b)] {
+        to.retain(|x, y| x != y);
+        rename(board, to);
+    }
+    clashes
 }
 
 fn names(b: &Board) -> Vec<String> {

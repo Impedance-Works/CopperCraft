@@ -7,6 +7,7 @@ use coppercraft_model::pcb::{self, Board};
 use coppercraft_model::sch::{self, Sheet};
 use coppercraft_model::tuning::Tuning;
 use coppercraft_model::{Id, Project};
+use coppercraft_vcs::one_net_name_each;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -41,22 +42,6 @@ fn things(p: &Project) -> Things<'_> {
     out
 }
 
-/// A part with each box of its symbol from its lowest corner to its highest: a mirrored part is
-/// written with the other two, which draws the same.
-fn boxed(mut v: Value) -> Value {
-    for s in v["kind"].get_mut("symbol").and_then(|s| s.get_mut("shapes")).and_then(Value::as_array_mut).into_iter().flatten() {
-        if s["shape"] != "rect" && s["shape"] != "round_rect" {
-            continue;
-        }
-        for k in ["x", "y"] {
-            if let (Some(a), Some(b)) = (s["a"][k].as_i64(), s["b"][k].as_i64()) {
-                (s["a"][k], s["b"][k]) = (a.min(b).into(), a.max(b).into());
-            }
-        }
-    }
-    v
-}
-
 impl Thing<'_> {
     fn is(&self, other: &Thing) -> bool {
         match (self, other) {
@@ -83,7 +68,7 @@ impl Thing<'_> {
                 if let sch::Kind::Component(c) = &mut i.kind {
                     c.params.retain(|p| p.name != crate::commands::replace::REPLACED);
                 }
-                boxed(without(json(&i), &["id", "origin"]))
+                without(json(&i), &["id", "origin"])
             }
             Thing::Board(b) => {
                 let mut v = without(json(&Board { items: vec![], shelved: vec![], components: vec![], nets: vec![], tunings: b.tunings.iter().map(|t| Tuning { origin: None, ..t.clone() }).collect(), ..(*b).clone() }), &["id", "imported", "file", "nets", "own_settings", "not_held", "layer_pairs"]);
@@ -199,11 +184,69 @@ pub(crate) fn marks(p: &Project) -> HashMap<Id, HashMap<u64, usize>> {
     out
 }
 
+/// The designs with each net under the one name it has when both sides are put together: the base,
+/// what `quiet` is, ours and theirs. See [`one_net_name_each`].
+fn one_name_a_net([b, q, o, t]: [&Project; 4]) -> [Project; 4] {
+    let mut all = [b, q, o, t].map(Project::clone);
+    for was in &b.boards {
+        let at = [b, q, o, t].map(|p| p.boards.iter().position(|x| x.id == was.id));
+        let [Some(kb), kq, Some(ko), Some(kt)] = at else { continue };
+        let (mut nb, mut no, mut nt) = ((**was).clone(), (*o.boards[ko]).clone(), (*t.boards[kt]).clone());
+        if nb.nets == no.nets && nb.nets == nt.nets {
+            continue;
+        }
+        one_net_name_each([&mut nb, &mut no, &mut nt], None);
+        if let Some(kq) = kq {
+            let mut nq = (*q.boards[kq]).clone();
+            for n in &mut nq.nets {
+                if let Some(k) = was.net(&n.name) {
+                    n.name.clone_from(&nb.nets[k.0 as usize].name);
+                }
+            }
+            all[1].boards[kq] = nq.into();
+        }
+        (all[0].boards[kb], all[2].boards[ko], all[3].boards[kt]) = (nb.into(), no.into(), nt.into());
+    }
+    all
+}
+
+/// The nets that one side deleted while the other put something on them, each as a clash. What was
+/// on such a net before is on none, or on another, as that side has it.
+pub(crate) fn deleted_nets([b, o, t]: [&Project; 3]) -> Vec<String> {
+    let [b, _, o, t] = one_name_a_net([b, b, o, t]);
+    let mut out = vec![];
+    for was in &b.boards {
+        let of = |p: &Project| p.boards.iter().find(|x| x.id == was.id).cloned();
+        let (Some(o), Some(t)) = (of(&o), of(&t)) else { continue };
+        let on = |b: &Board| -> HashMap<(Id, Id), BTreeSet<String>> {
+            let one = |of: Id, i: &pcb::Item| {
+                let (mut i, mut nets) = (i.clone(), BTreeSet::new());
+                i.each_net(|n| nets.extend(n.and_then(|n| b.net_name(n)).map(str::to_string)));
+                ((of, i.id), nets)
+            };
+            let parts = b.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| one(c.id, i)));
+            b.items.iter().chain(&b.shelved).map(|i| one(Id(0), i)).chain(parts).collect()
+        };
+        let before = on(was);
+        for (gone, used, [where_gone, where_used]) in [(&o, &t, ["here", "in Altium"]), (&t, &o, ["in Altium", "here"])] {
+            let lost: BTreeSet<&str> = was.nets.iter().map(|n| n.name.as_str()).filter(|n| gone.net(n).is_none()).collect();
+            if lost.is_empty() {
+                continue;
+            }
+            let new = on(used).into_iter().flat_map(|(k, nets)| nets.into_iter().filter(|n| before.get(&k).is_none_or(|b| !b.contains(n))).collect::<Vec<_>>());
+            let new: BTreeSet<String> = new.filter(|n| lost.contains(n.as_str())).collect();
+            out.extend(new.into_iter().map(|n| format!("net {n} of board {} was deleted {where_gone} and something was put on it {where_used}", was.name)));
+        }
+    }
+    out
+}
+
 /// Why `new`, both sides put together, cannot stand: what it lost, brought back or changed that
 /// Altium's files did not.
 pub fn check(s: &Sides, new: &Project) -> Result<(), String> {
-    let [base, ours, theirs, now] = [&s.base, &s.ours, &s.theirs, new].map(things);
-    let quiet = things(&s.quiet);
+    let named = one_name_a_net([&s.base, &s.quiet, &s.ours, &s.theirs]);
+    let [base, quiet, ours, theirs] = named.each_ref().map(things);
+    let now = things(new);
     let mut wrong = vec![];
     // A variant can say nothing of a part that is gone now, so that is no change of it.
     let lists = |p: &Project| {
@@ -238,7 +281,7 @@ pub fn check(s: &Sides, new: &Project) -> Result<(), String> {
             continue;
         }
         let of = |x: Option<&Thing>| x.map_or(Value::Null, Thing::json);
-        let h = s.drawn.get(&id).map(|c| boxed(serde_json::json!({ "kind": c })));
+        let h = s.drawn.get(&id).map(|c| serde_json::json!({ "kind": json(c) }));
         if let Some(what) = otherwise([&of(b), &o.json(), &r.json(), &of(t)], h.as_ref()) {
             let what = if what.is_empty() { "it".into() } else { format!("its {what}") };
             wrong.push(format!("{} ({what} would change)", o.name(&s.ours, id)));
@@ -273,7 +316,7 @@ pub fn check(s: &Sides, new: &Project) -> Result<(), String> {
                 if there["part"].as_str().unwrap_or_default().is_empty() {
                     there["part"] = here["part"].clone();
                 }
-                let h = s.drawn.get(&id).map(|c| boxed(serde_json::json!({ "kind": c })));
+                let h = s.drawn.get(&id).map(|c| serde_json::json!({ "kind": json(c) }));
                 if let Some(what) = dropped([&was, &there, &here], h.as_ref()) {
                     let what = if what.is_empty() { "a change".into() } else { format!("a change of its {what}") };
                     wrong.push(format!("{} ({what} in Altium would not be loaded)", b.name(&s.base, id)));
