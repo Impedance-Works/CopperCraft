@@ -319,6 +319,7 @@ mod tests {
         let tab = s.docs.iter().position(|d| d.page.report().is_some_and(|k| k < 10)).expect("a report tab opened");
         assert_eq!(s.active, tab, "the report is the active document");
         assert!(s.dr_is(tab) && s.docs[tab].name.starts_with("DRC Report"));
+        assert_eq!((s.docs[tab].sheet(), s.docs[tab].board()), (None, None), "a report tab is neither a sheet nor a board");
         let r = s.check_reports[0].clone();
         assert_eq!(r.rows.len(), n, "the tab lists what pcb.drc found");
         assert_eq!(full_summary(&r.rows, &r.evaluated).iter().map(|x| x.1).sum::<usize>(), n);

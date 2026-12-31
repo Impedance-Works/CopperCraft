@@ -73,11 +73,11 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("sheet", Kind::Whole, false, "Limit components and nets to one sheet; default all sheets."),
         ] }),
         "project.import_kicad" => Some(const { &[
-            p("path", Kind::Text, true, "Path to a .kicad_pro, .kicad_pcb, .kicad_sch file or its folder."),
+            p("path", Kind::Text, true, "Path to a .kicad_pro, .kicad_pcb, .kicad_sch file or its folder; files over 1 GB are refused before reading."),
         ] }),
         "project.compare_kicad" => Some(const { &[
-            p("a", Kind::Text, true, "Folder or file of the first KiCad project."),
-            p("b", Kind::Text, true, "Folder or file of the second KiCad project."),
+            p("a", Kind::Text, true, "Folder or file of the first KiCad project; files over 1 GB are refused before reading."),
+            p("b", Kind::Text, true, "Folder or file of the second KiCad project; files over 1 GB are refused before reading."),
         ] }),
         "project.variant.list" => Some(&[]),
         "project.variant.add" => Some(const { &[
