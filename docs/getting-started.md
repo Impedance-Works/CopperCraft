@@ -11,8 +11,9 @@ From an empty project to files a board house can make. The same steps are in the
    sheet to drop it. Space rotates it, Esc stops placing.
 3. **Wire them up.** Place > Wire (`P, W`). Click a pin, click once at each corner,
    and finish on the other pin. Right-click or Esc ends the wire.
-4. **Send the design to the board.** Design > Update PCB Document (`D, U`). The footprints land
-   beside the board, joined by thin lines (the ratsnest) that show what must connect.
+4. **Send the design to the board.** Design > Update PCB Document (`D, U`). In the Review Changes
+   window click Execute Changes. The footprints land beside the board, joined by thin lines
+   (the ratsnest) that show what must connect.
 5. **Draw the board shape.** Open the board tab, then Design > Board Shape > Define from Rectangle
    (`D, S, F`) and click two opposite corners. This outline is the board the fab cuts out.
 6. **Place the parts on the board.** Drag each part inside the outline. To turn one, select it and
@@ -25,7 +26,7 @@ From an empty project to files a board house can make. The same steps are in the
    the status bar says how many pours are out of date: click it to refill them.
 9. **Check the design.** Tools > Design Rule Check (`T, D, R`). Problems are listed in Messages;
    click one to jump to it. Fix them until it says no violations.
-10. **Add the JLCPCB export set.** File > New > Export Set from Template > JLCPCB (`F, N, J, J`).
+10. **Add the JLCPCB export set.** File > New > Export Set from Template > JLCPCB (`F, N, F, J`).
     This adds `JLCPCB.ccoutjob` to the project: Gerbers, drill, BOM and pick and place in the
     shapes JLCPCB asks for. For another fab, choose Custom... instead and give the set a name.
 11. **Make the fab files.** View > Panels > Export Sets, pick the JLCPCB set and click Run All.

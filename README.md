@@ -21,14 +21,14 @@
 
 ## Download
 
-Free, with no account and no licence key. Opens KiCad and Altium projects.
+Free, with no account and no licence key. Opens KiCad 8, 9 and 10 and Altium projects.
 
 | System | Download |
 |---|---|
-| **Windows**, 64-bit | **[Installer (.exe)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-windows-x64-Setup.exe)** |
+| **Windows**, x86-64 | **[Installer (.exe)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-windows-x64-Setup.exe)** |
 | **Mac**, Apple silicon and Intel | **[App (.zip)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-macos-universal.zip)** |
-| **Linux**, 64-bit Debian and Ubuntu | **[Package (.deb)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-amd64.deb)** |
-| **Linux**, 64-bit Fedora, Arch and others | **[AppImage](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-x86_64.AppImage)** |
+| **Linux**, x86-64 Debian and Ubuntu | **[Package (.deb)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-amd64.deb)** |
+| **Linux**, x86-64 Fedora, Arch and others | **[AppImage](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-x86_64.AppImage)** |
 
 <details>
 <summary>If it does not open, or shows a warning</summary>
@@ -37,13 +37,13 @@ The alpha is not signed with Microsoft or Apple yet.
 
 - **Windows:** choose **More info**, then **Run anyway**.
 - **Mac:** unzip it and move the app to Applications. If it is blocked, open **System Settings > Privacy & Security** and choose **Open Anyway**.
-- **AppImage:** first allow it to run: `chmod +x CopperCraft-linux-x86_64.AppImage`. It needs glibc 2.39, so a system from 2024 or later.
+- **Linux:** both downloads need glibc 2.39 and the usual desktop libraries (X11 or Wayland, Vulkan, poppler and curl). **AppImage:** first allow it to run: `chmod +x CopperCraft-linux-x86_64.AppImage`.
 
 Only download it from this page. The [release](../../releases/latest) has checksums.
 
 </details>
 
-Installed copies check for updates. We count those checks to know how many copies are in use each day, by system and version. We never store your address. To count a copy once, we keep a scrambled mark until the day ends, then delete it; our host's backups can hold it for up to 30 more days.
+The installed Mac, Windows and Debian/Ubuntu copies check for updates, and the `.deb` adds a signed apt source. The AppImage does not update itself, so download a new one to replace it. We count those checks to know how many copies are in use each day, by system and version. We never store your address. To count a copy once, we keep a scrambled mark until the day ends, then delete it; our host's backups can hold it for up to 30 more days.
 
 > [!NOTE]
 > **CopperCraft is an open alpha, so expect bugs.** Work on a copy of your project, and check the fab files before you order a board.
@@ -67,22 +67,22 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 
 | | |
 |---|---|
-| **Schematic** | Multi-sheet and hierarchical designs, buses and harnesses, electrical rule check, variants |
-| **Board** | Walkaround and push-and-shove routing, differential pairs, length tuning, copper pours, impedance profiles, design rule check, panels |
-| **3D** | The assembled board, and STEP export |
-| **Parts** | A starter library, symbol and footprint editors, footprint generators, supplier search |
-| **History** | Built-in git history, visual compare, and merging object by object |
+| **Schematic** | Multi-sheet and hierarchical designs, buses and harnesses, electrical rule check, variants, change orders between schematic and board |
+| **Board** | Walkaround and push-and-shove routing, differential pairs, length tuning, copper pours, teardrops, stackups, impedance profiles, design rule check, panels |
+| **3D** | The assembled board with part 3D models, clearance checks, and STEP export |
+| **Parts** | A starter library, symbol and footprint editors, footprint generators, datasheet checks, LCSC part search |
+| **History** | Built-in git history, visual compare, merging object by object, and fab releases |
 
 ## Bring your projects with you
 
 | | |
 |---|---|
-| **Import** | KiCad 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards and libraries |
-| **Export** | A KiCad 10 project, or edits back into the KiCad 10 files it came from. An Altium project, or supported edits back into an imported one |
-| **Fab files** | Gerber X2, Excellon drill, IPC-2581 |
-| **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable export set |
+| **Import** | KiCad 8, 9 and 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards, libraries and OutJobs |
+| **Export** | A KiCad 10 project, or edits back into the KiCad 10 files it came from. An Altium project or library, or supported edits back into the imported files |
+| **Fab files** | Gerber X2 with job file, Excellon drill, IPC-2581, fab notes and drawing |
+| **Assembly** | BOM, pick and place, assembly drawing PDF, STEP and test points, from reusable export sets such as JLCPCB and PCBWay |
 
-Exports go to a new folder, so your originals stay as they were.
+Exports write where you choose, so pick a new folder to keep your originals as they were. Saving into KiCad files makes a backup first.
 
 ## Quick start
 
@@ -99,7 +99,7 @@ Exports go to a new folder, so your originals stay as they were.
 | Pour copper | Place > Polygon Pour | `P,G` |
 | Check | Tools > Design Rule Check | `T,D,R` |
 
-[Getting started](docs/getting-started.md) covers each step through to the fab files.
+Update PCB opens **Review Changes**; click **Execute Changes** to put the footprints on the board. **Tools > Check Design for Fabrication** runs the overall check before you order. The same steps are in the app under **Help > Getting Started**, and [getting started](docs/getting-started.md) covers each step through to the fab files.
 
 ## Scripts and AI agents
 
@@ -124,11 +124,11 @@ To design with an agent, add the MCP server, which comes with the app, and descr
 coppercraft-cli mcp setup
 ```
 
-On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to. For another tool, `mcp setup --print` shows the settings to copy.
+On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to. For the AppImage, run it with `--cli` before the command (or link it as `coppercraft-cli`). For another tool, `mcp setup --print` shows the settings to copy. A headless MCP agent can also drive the window you have open with `coppercraft-cli mcp --attach`.
 
-The agent can run every command, and gets pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
+The MCP agent can run every command, and gets pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing, and a script stops at its first failure with earlier steps kept.
 
-You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
+You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes the design and always before files or network commands, and one undo takes back the design changes it made for a request. In the panel, only you can mark a part verified. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
 
 ## Build it yourself
 
@@ -136,7 +136,7 @@ You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes
 
 - **Mac:** first run `xcode-select --install`.
 - **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
-- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
+- **Debian and Ubuntu:** first run `sudo apt-get install build-essential ca-certificates cmake curl git libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev lld pkg-config poppler-utils`.
 
 ```sh
 git clone https://github.com/Impedance-Works/CopperCraft
@@ -146,25 +146,26 @@ cargo run --release -p coppercraft
 
 ## Files made for git
 
-Design files are plain text with one object per line, so moving a part changes one line, and two people can merge their work.
+The project, schematic, board and library files are plain text with one object per line, so moving a part changes one line, and two people can merge their work. New projects get a `.gitignore` for outputs and a `.gitattributes` that merges them object by object; 3D models and pictures sit beside them.
 
 | File | What it holds |
 |---|---|
-| `.ccprj` | Project: documents, variants, parameters |
+| `.ccprj` | Project: documents, variants, parameters, libraries and links |
 | `.ccsch` | Schematic sheet |
 | `.ccpcb` | Board |
-| `.cclib` | Library: parts with their symbols and footprints |
-| `.ccoutjob` | Export set |
+| `.cclib` | Library: parts with their symbols and footprints, and 3D models |
+| `.ccoutjob` | Export set (JSON) |
 | `.ccrules` | Design rules |
+| `.cceco` | Change order: updates between schematic and board |
 
 ## Good to know
 
-- Some edits to imported Altium projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
-- STEP export uses simple bodies for parts.
+- Some edits to imported Altium projects are not exported yet, and an import lists any pad or hole it cannot hold in the design check. [See which](https://coppercraft.app/import/?from=github#limits).
+- STEP export uses each part's 3D model where it has one, and simple bodies for parts without one.
 
 ## Show how you made it
 
-Designed a board in CopperCraft? Place the `CopperCraft-Badge-S` part on it (gold with an ENIG finish), and paste this into your project's README:
+Designed a board in CopperCraft? Place `CopperCraft-Badge-S`, `-M` or `-L` on it (gold on an ENIG finish, silver on HASL), or `CopperCraft-Mark` for a small board, and paste this into your project's README:
 
 <a href="https://coppercraft.app/?from=badge"><img src="images/designed-in.svg" alt="Designed in CopperCraft" height="48"></a>
 
@@ -214,17 +215,19 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 | `coppercraft-mcp` | MCP server for agents |
 | `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
 | `coppercraft-keymap` | Shortcut chords |
-| `coppercraft-update` | Update channels, and updates for the packaged Mac and Windows apps |
+| `coppercraft-update` | Update channels, and updates for the packaged Mac, Windows and Linux apps |
+| `coppercraft-skips` | Tests say when they skip, and why |
+| `coppercraft-bench` | Spec-to-board benchmark for agents |
 
 </details>
 
 ## Licence
 
-CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence. A changed version also needs [its own name and logo](TRADEMARKS.md).
+CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence. A changed version also needs [its own name and icon](TRADEMARKS.md), and [NOTICE](NOTICE) has the extra permissions.
 
 ## Credits
 
-CopperCraft is inspired by [SolidCraft](https://github.com/tangency-labs/solidcraft), an open-source 3D CAD app in Rust, and builds on its code for the interface, the 3D view, STEP files and the tools that agents use. Thank you to the people who make it. CopperCraft is a separate project. It is not affiliated with or endorsed by SolidCraft.
+CopperCraft is inspired by [SolidCraft](https://github.com/tangency-labs/solidcraft), an open-source 3D CAD app in Rust, and builds on its code for the interface, the 3D view, reading STEP files and the tools that agents use. Thank you to the people who make it. The keys of the KiCad keyboard preset come from KiCad, and [NOTICE](NOTICE) lists the other third-party work. CopperCraft is a separate project. It is not affiliated with or endorsed by SolidCraft.
 
 <details>
 <summary>Boards in the pictures</summary>
