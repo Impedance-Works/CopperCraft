@@ -26,7 +26,7 @@ fn line(net: u16) -> Vec<u8> {
 }
 
 /// GND, VCC and SIG with a track each, and `extra` streams beside the ones that refer to them.
-fn board(name: &str, extra: &[(&str, Vec<u8>)]) -> PathBuf {
+fn board(name: &str, extra: &[(&str, Vec<u8>)]) -> (tempfile::TempDir, PathBuf) {
     const NETS: [&str; 3] = ["GND", "VCC", "SIG"];
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
@@ -57,24 +57,21 @@ fn board(name: &str, extra: &[(&str, Vec<u8>)]) -> PathBuf {
         c.storages.push(format!("/{name}"));
         c.streams.push(Stream { path: format!("/{name}/Data"), data });
     }
-    let dir = std::env::temp_dir().join(format!("coppercraft-net-references-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("Board.PcbDoc");
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    let src = dir.path().join("Board.PcbDoc");
     c.write(&src).unwrap();
-    src
+    (dir, src)
 }
 
 /// The board with this net table, as (old net, name), written back.
-fn edited(src: &PathBuf, table: &[(u32, &str)]) -> Result<PcbDoc, String> {
+fn edited(src: &Path, table: &[(u32, &str)]) -> Result<PcbDoc, String> {
     let mut p = import(src).unwrap().project;
     let b = &mut *p.boards[0];
     for i in &mut b.items {
         i.net = i.net.and_then(|n| table.iter().position(|t| t.0 == n.0)).map(|k| NetId(k as u32));
     }
     b.nets = table.iter().map(|t| Net { name: t.1.into() }).collect();
-    let done = render(&p, src).map(|(files, _)| PcbDoc::from_bytes(&files[0].1).unwrap()).map_err(|e| e.to_string());
-    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
-    done
+    render(&p, src).map(|(files, _)| PcbDoc::from_bytes(&files[0].1).unwrap()).map_err(|e| e.to_string())
 }
 
 fn records<'a>(d: &'a PcbDoc, stream: &str) -> &'a [PropRecord] {
@@ -100,7 +97,7 @@ fn s<const N: usize>(names: [&str; N]) -> [String; N] {
 
 #[test]
 fn everything_on_a_net_follows_it() {
-    let d = edited(&board("delete", &[]), &[(2, "SIG"), (1, "3V3")]).unwrap();
+    let d = edited(&board("delete", &[]).1, &[(2, "SIG"), (1, "3V3")]).unwrap();
     let (lines, from_tos, tuned, marks) = named(&d);
     assert_eq!(lines, [("3V3".to_string(), 1), ("SIG".into(), 2), ("3V3".into(), 1)], "the lines of the deleted net are gone");
     assert_eq!(from_tos, s(["3V3", "SIG"]));
@@ -111,7 +108,7 @@ fn everything_on_a_net_follows_it() {
 /// A rename alone moves no net number, but the names must follow.
 #[test]
 fn names_follow_a_rename_in_place() {
-    let d = edited(&board("rename", &[]), &[(0, "GND"), (1, "3V3"), (2, "SIG")]).unwrap();
+    let d = edited(&board("rename", &[]).1, &[(0, "GND"), (1, "3V3"), (2, "SIG")]).unwrap();
     let (lines, from_tos, tuned, marks) = named(&d);
     assert_eq!((lines.len(), marks.len()), (4, 3));
     assert_eq!((from_tos, tuned), (s(["GND", "3V3", "SIG"]).to_vec(), s(["GND", "3V3", "SIG"]).to_vec()));
@@ -120,7 +117,7 @@ fn names_follow_a_rename_in_place() {
 /// Constraints can name nets, and are not read: with any in the file the export still refuses.
 #[test]
 fn constraints_that_are_not_read_still_refuse() {
-    let src = board("constraints", &[("ConstraintManager", framed(&wide("eJwDAAAAAAE=")))]);
+    let (_dir, src) = board("constraints", &[("ConstraintManager", framed(&wide("eJwDAAAAAAE=")))]);
     let e = edited(&src, &[(1, "VCC"), (2, "SIG")]).err().expect("refused");
     assert!(e.contains("ConstraintManager"), "{e}");
 }

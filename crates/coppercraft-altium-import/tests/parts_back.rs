@@ -45,17 +45,16 @@ fn part(k: i64) -> Component {
 }
 
 /// A project of a board with parts R1 to R3 and a free track, as read from the Altium file at the path.
-fn board(name: &str) -> (Project, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("cc-parts-back-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+fn board(name: &str) -> (Project, PathBuf, tempfile::TempDir) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), nets: vec![Net { name: "GND".into() }], ..Default::default() };
     b.components.extend((1..=3).map(|k| part(k).into()));
     b.items.push(item(9000, Some(0), Kind::Track { layer: Layer::Copper(0), a: pt(0, 0), b: pt(5 * MM, 0), width: 200_000 }).into());
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let src = dir.join("B.PcbDoc");
-    (import(&src).unwrap().project, src)
+    export_new(&p, dir.path()).unwrap();
+    let src = dir.path().join("B.PcbDoc");
+    (import(&src).unwrap().project, src, dir)
 }
 
 fn written(p: &Project, src: &Path) -> (PcbDoc, Report) {
@@ -143,7 +142,7 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
     use coppercraft_altium::ole::Stream;
     use coppercraft_altium::pcb::{Data, PropRecord, Records};
     for numbered in [true, false] {
-        let (mut p, src) = board(if numbered { "lists" } else { "lists-by-id" });
+        let (mut p, src, _dir) = board(if numbered { "lists" } else { "lists-by-id" });
         let d = PcbDoc::read(&src).unwrap();
         let mut items = vec![];
         for k in [2, 0, 1] {
@@ -174,7 +173,7 @@ fn the_parameter_lists_of_other_parts_stay_theirs() {
 
 #[test]
 fn a_deleted_part_leaves_the_file_with_all_it_owns() {
-    let (mut p, src) = board("deleted");
+    let (mut p, src, _dir) = board("deleted");
     let was = PcbDoc::read(&src).unwrap();
     p.boards[0].components.retain(|c| c.designator != "R1");
     let (now, r) = written(&p, &src);
@@ -187,7 +186,7 @@ fn a_deleted_part_leaves_the_file_with_all_it_owns() {
 #[test]
 fn a_swapped_footprint_takes_the_place_of_the_old_one() {
     for again in [false, true] {
-        let (mut p, src) = board(if again { "again" } else { "swapped" });
+        let (mut p, src, _dir) = board(if again { "again" } else { "swapped" });
         let was = PcbDoc::read(&src).unwrap();
         let c = &mut p.boards[0].components[1];
         c.footprint = footprint("NEW", 3, 50_000);
@@ -222,7 +221,7 @@ fn a_swapped_footprint_takes_the_place_of_the_old_one() {
 
 #[test]
 fn a_pad_added_to_a_part_is_written() {
-    let (mut p, src) = board("pad");
+    let (mut p, src, _dir) = board("pad");
     let mut pad = footprint("OLD", 3, 50_000).items.remove(2);
     pad.net = None;
     p.boards[0].components[2].footprint.items.push(pad);

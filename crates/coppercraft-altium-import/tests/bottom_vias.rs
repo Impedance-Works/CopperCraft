@@ -11,8 +11,8 @@ use coppercraft_model::pcb::{Kind, Layer};
 /// one from the plane to the bottom and one from the top to the signal layer.
 #[test]
 fn blind_vias_in_a_bottom_part_keep_their_layers_both_ways() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-bottom-vias-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::create_dir_all(dir.join("in")).unwrap();
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "39"), ("LAYER39NEXT", "32"), ("LAYER32NEXT", "0")]));
@@ -58,5 +58,4 @@ fn blind_vias_in_a_bottom_part_keep_their_layers_both_ways() {
     p.boards[0].imported = 6;
     let err = export(&p, &src, &dir.join("old")).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(err.contains("bottom-side parts") && err.contains("import it again first"), "{err}");
-    std::fs::remove_dir_all(&dir).ok();
 }

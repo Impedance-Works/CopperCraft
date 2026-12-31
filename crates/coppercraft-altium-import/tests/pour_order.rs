@@ -18,18 +18,14 @@ const MOST: P = (1, [10.0, -2.2, 20.0, 7.8], 7);
 const SOME: P = (1, [10.0, -6.0, 20.0, 4.0], 7);
 const AWAY: P = (2, [40.0, 0.0, 50.0, 10.0], 8);
 
-struct Made(PathBuf);
-
-impl Drop for Made {
-    fn drop(&mut self) {
-        _ = std::fs::remove_dir_all(self.0.parent().unwrap());
-    }
+struct Made {
+    path: PathBuf,
+    _dir: tempfile::TempDir,
 }
 
 /// An Altium board file with those pours, named by their place in the list.
 fn file(name: &str, pours: &[P]) -> Made {
-    let dir = std::env::temp_dir().join(format!("cc-pour-order-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let nets = ["GND", "A", "B"].map(|n| Net { name: n.into() }).to_vec();
     let mut b = Board { name: "B".into(), file: "B.PcbDoc".into(), nets, ..Default::default() };
     for (k, &(net, [x0, y0, x1, y1], order)) in pours.iter().enumerate() {
@@ -40,9 +36,9 @@ fn file(name: &str, pours: &[P]) -> Made {
     }
     let mut p = Project::new("P");
     p.boards.push(b.into());
-    export_new(&p, &dir).unwrap();
-    let made = Made(dir.join("B.PcbDoc"));
-    assert_eq!(in_file(&std::fs::read(&made.0).unwrap()), pours.iter().map(|p| p.2).collect::<Vec<_>>());
+    export_new(&p, dir.path()).unwrap();
+    let made = Made { path: dir.path().join("B.PcbDoc"), _dir: dir };
+    assert_eq!(in_file(&std::fs::read(&made.path).unwrap()), pours.iter().map(|p| p.2).collect::<Vec<_>>());
     made
 }
 
@@ -51,7 +47,7 @@ fn in_file(bytes: &[u8]) -> Vec<u32> {
 }
 
 fn read(f: &Made) -> Project {
-    import(&f.0).unwrap().project
+    import(&f.path).unwrap().project
 }
 
 fn pours(p: &mut Project) -> Vec<&mut Pour> {
@@ -103,18 +99,18 @@ fn other_pours_keep_their_numbers() {
 #[test]
 fn an_untouched_board_is_written_back_with_the_numbers_of_the_file() {
     let f = file("untouched", &[BIG, MOST, AWAY]);
-    let was = std::fs::read(&f.0).unwrap();
+    let was = std::fs::read(&f.path).unwrap();
     let mut p = read(&f);
     for numbers in [[7, 3, 8], [3, 7, 8]] {
         set(&mut p, &numbers);
-        let (now, r) = back(&p, &f.0);
+        let (now, r) = back(&p, &f.path);
         assert!(now == was, "{numbers:?} changed the file");
         assert!(r.changed.is_empty() && r.warnings.is_empty(), "{numbers:?}: {r:?}");
     }
     // Another change leaves the numbers alone.
     set(&mut p, &[7, 3, 8]);
     pours(&mut p)[2].name = "X".into();
-    let (now, r) = back(&p, &f.0);
+    let (now, r) = back(&p, &f.path);
     assert_eq!((in_file(&now), r.changed.get("Polygons6")), (vec![3, 7, 8], Some(&1)));
 }
 
@@ -124,13 +120,13 @@ fn an_order_set_by_hand_wins() {
     let f = file("by-hand", &[BIG, MOST, AWAY]);
     let mut p = read(&f);
     set(&mut p, &[8, 7, 3]);
-    let (now, r) = back(&p, &f.0);
+    let (now, r) = back(&p, &f.path);
     assert_eq!((in_file(&now), r.changed.get("Polygons6")), (vec![8, 7, 3], Some(&2)));
     set(&mut p, &[3, 7, 8]);
     let id = |p: &Project, k: usize| p.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Pour(_))).nth(k).unwrap().id;
     coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
     assert_eq!(coppercraft_pour::pour_ids(&p.boards[0]), [id(&p, 0), id(&p, 1), id(&p, 2)]);
-    assert_eq!(in_file(&back(&p, &f.0).0), [3, 7, 8]);
+    assert_eq!(in_file(&back(&p, &f.path).0), [3, 7, 8]);
 }
 
 /// A new pour has its number among those of the board, so the file gets these for the others too.
@@ -144,5 +140,5 @@ fn a_new_pour_takes_the_numbers_of_the_board_along() {
         (p.name, p.order) = ("NEW".into(), 9);
     }
     p.boards[0].items.push(it);
-    assert_eq!(in_file(&back(&p, &f.0).0), [7, 3, 9]);
+    assert_eq!(in_file(&back(&p, &f.path).0), [7, 3, 9]);
 }

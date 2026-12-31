@@ -12,10 +12,8 @@ use coppercraft_model::{Id, Param, Project};
 use std::path::{Path, PathBuf};
 
 /// An empty folder for the test `name`.
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cc-whole-edits-{}-{name}", std::process::id()));
-    _ = std::fs::remove_dir_all(&dir);
-    dir
+fn folder(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// A project of a sheet with part R1 and a board with part R1, as read from new Altium files.
@@ -46,7 +44,8 @@ fn set(c: &mut Component, name: &str, to: &str) {
 
 #[test]
 fn a_part_with_one_edit_that_cannot_be_written_still_gets_the_others() {
-    let dir = folder("part");
+    let tmp = folder("part");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let c = part(&mut p, 0);
     let at = c.placement.at + pt(25_400_000, 0);
@@ -66,7 +65,8 @@ fn a_part_with_one_edit_that_cannot_be_written_still_gets_the_others() {
 
 #[test]
 fn texts_that_are_not_plain_ascii_are_written_and_a_bar_does_not_split_a_record() {
-    let dir = folder("texts");
+    let tmp = folder("texts");
+    let dir = tmp.path().to_path_buf();
     let (mut p, mut src) = original(&dir.join("in"));
     // Each written over the one before: a value all of Windows-1252, one that is not, and plain again.
     for (k, text) in ["10 \u{b5}F \u{b1}5%", "4.7 k\u{3a9}", "33k"].into_iter().enumerate() {
@@ -110,7 +110,8 @@ fn twins(dir: &Path) -> (Project, PathBuf) {
 
 #[test]
 fn documents_of_one_name_in_two_folders_keep_to_their_own_edits() {
-    let dir = folder("twins");
+    let tmp = folder("twins");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = twins(&dir);
     assert_eq!(p.sheets.iter().map(|s| (s.name.as_str(), s.file.as_str())).collect::<Vec<_>>(), [("Top", "Top.SchDoc"), ("Top", "B/Top.SchDoc")]);
     set(part(&mut p, 1), "Value", "22k");
@@ -140,7 +141,8 @@ fn documents_of_one_name_in_two_folders_keep_to_their_own_edits() {
 /// A sheet over the two sheets of one name: its symbols both say Top.SchDoc.
 #[test]
 fn symbols_for_two_sheets_of_one_file_name_are_said_and_can_be_told_apart() {
-    let dir = folder("twin-symbols");
+    let tmp = folder("twin-symbols");
+    let dir = tmp.path().to_path_buf();
     let (_, src) = twins(&dir);
     let symbol = |id: u64, name: &str, y: i64| Item { id: Id(id), origin: None, style: Default::default(), kind: Kind::SheetSymbol(SheetSymbol { name: name.into(), file: "Top.SchDoc".into(), at: pt(25_400_000, y), size: pt(25_400_000, 25_400_000), ..Default::default() }) };
     let mut main = Project::new("M");
@@ -170,7 +172,8 @@ fn symbols_for_two_sheets_of_one_file_name_are_said_and_can_be_told_apart() {
 /// name, wherever it is in the list.
 #[test]
 fn a_document_beside_the_project_keeps_the_bare_name() {
-    let dir = folder("beside");
+    let tmp = folder("beside");
+    let dir = tmp.path().to_path_buf();
     let (_, src) = original(&dir);
     std::fs::create_dir_all(dir.join("A")).unwrap();
     std::fs::copy(src.with_file_name("Top.SchDoc"), dir.join("A/Top.SchDoc")).unwrap();
@@ -185,7 +188,8 @@ fn a_document_beside_the_project_keeps_the_bare_name() {
 
 #[test]
 fn a_refused_export_leaves_the_files_that_were_there() {
-    let dir = folder("whole");
+    let tmp = folder("whole");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let to = dir.join("out");
     export(&p, &src, &to).unwrap();
@@ -211,7 +215,8 @@ fn a_refused_export_leaves_the_files_that_were_there() {
 /// as it was put. It was written from the record as already edited, so it landed off by the same move.
 #[test]
 fn a_part_copied_from_one_edited_in_the_same_export_goes_where_it_was_put() {
-    let dir = folder("copied");
+    let tmp = folder("copied");
+    let dir = tmp.path().to_path_buf();
     let (mut p, src) = original(&dir.join("in"));
     let mut new = part(&mut p, 0).clone();
     let at = new.placement.at + pt(50_800_000, 25_400_000);
@@ -226,5 +231,4 @@ fn a_part_copied_from_one_edited_in_the_same_export_goes_where_it_was_put() {
     let back = import(&dir.join("out/P.PrjPcb")).unwrap().project;
     let got: Vec<_> = back.sheets[0].items.iter().filter_map(|i| if let Kind::Component(c) = &i.kind { (c.designator == "R2").then(|| (c.placement.at, c.placement.rotation, value(c, "Value"))) } else { None }).collect();
     assert_eq!(got, [(at, 0.0, "10k".to_string())]);
-    std::fs::remove_dir_all(dir).unwrap();
 }

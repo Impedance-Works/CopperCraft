@@ -40,14 +40,13 @@ fn doc(flagged: u16) -> PcbDoc {
     doc
 }
 
-fn saved(name: &str, doc: &PcbDoc) -> (PathBuf, Imported) {
-    let dir = std::env::temp_dir().join(format!("coppercraft-keepouts-{}", std::process::id())).join(name);
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(dir.join("in")).unwrap();
-    let src = dir.join("in/Board.PcbDoc");
+fn saved(name: &str, doc: &PcbDoc) -> (tempfile::TempDir, PathBuf, Imported) {
+    let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("in")).unwrap();
+    let src = dir.path().join("in/Board.PcbDoc");
     doc.to_compound().write(&src).unwrap();
     let got = import(&src).unwrap();
-    (src, got)
+    (dir, src, got)
 }
 
 fn back(p: &coppercraft_model::Project, src: &std::path::Path) -> (Report, PcbDoc) {
@@ -83,7 +82,7 @@ fn copper(b: &Board) -> Vec<(String, String)> {
 
 #[test]
 fn keepouts_on_a_copper_layer_are_not_copper() {
-    let (_, got) = saved("import", &doc(FLAG));
+    let (_dir, _, got) = saved("import", &doc(FLAG));
     let b = &got.project.boards[0];
     assert_eq!(count(b), (10, 10));
     // Each covers what was drawn: the track with its round ends, the arc, the ring, the fill.
@@ -118,9 +117,9 @@ fn keepouts_on_a_copper_layer_are_not_copper() {
     without.arcs_mut().retain(|p| p.flags() & FLAG == 0);
     without.fills_mut().retain(|p| p.flags() & FLAG == 0);
     without.regions_mut().retain(|p| p.flags() & FLAG == 0);
-    let (_, bare) = saved("bare", &without);
+    let (_dir, _, bare) = saved("bare", &without);
     assert_eq!(copper(b), copper(&bare.project.boards[0]));
-    assert_ne!(copper(b), copper(&saved("copper", &doc(0)).1.project.boards[0]));
+    assert_ne!(copper(b), copper(&saved("copper", &doc(0)).2.project.boards[0]));
     assert!(!got.warnings.iter().any(|w| w.contains("keepout")), "{:?}", got.warnings);
 }
 
@@ -139,7 +138,7 @@ fn a_keepout_for_some_kinds_of_object_is_named() {
     p.set("KEEPOUTRESTRICTIONS", "7");
     r.set_props(&p);
     d.regions_mut()[1] = r;
-    let (_, got) = saved("some", &d);
+    let (_dir, _, got) = saved("some", &d);
     assert_eq!(count(&got.project.boards[0]), (10, 10));
     let said: Vec<&String> = got.warnings.iter().filter(|w| w.contains("keep out only some kinds")).collect();
     assert!(said.len() == 1 && said[0].contains("2 keepout(s)"), "{said:?}");
@@ -148,7 +147,7 @@ fn a_keepout_for_some_kinds_of_object_is_named() {
 #[test]
 fn keepouts_are_written_back_as_keepouts() {
     let d = doc(FLAG);
-    let (src, got) = saved("back", &d);
+    let (_dir, src, got) = saved("back", &d);
     let p = got.project;
     let was = flagged(&d);
     assert_eq!(was.len(), 10);
@@ -165,7 +164,7 @@ fn keepouts_are_written_back_as_keepouts() {
         let (r, now) = back(&q, &src);
         assert!(r.warnings.is_empty(), "{name}: {:?}", r.warnings);
         assert_eq!(flagged(&now).iter().filter(|f| f.2 == if mirror { 32 } else { 1 }).count(), if mirror { 5 } else { 10 });
-        let (_, again) = saved(name, &now);
+        let (_dir2, _, again) = saved(name, &now);
         let (a, b) = (own(&q.boards[0]), own(&again.project.boards[0]));
         assert_eq!(a.len(), b.len());
         for ((l, p), (m, q)) in a.iter().zip(&b) {
@@ -181,7 +180,7 @@ fn keepouts_are_written_back_as_keepouts() {
 fn got_wide(d: &PcbDoc) -> Polygon {
     let mut d = d.clone();
     d.tracks_mut()[1].set_width(30 * MIL);
-    let (_, got) = saved("wide", &d);
+    let (_dir, _, got) = saved("wide", &d);
     got.project.boards[0].items.iter().find_map(|i| match &i.kind {
         Kind::Region { polygon, .. } if i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == 1) => Some(polygon.clone()),
         _ => None,
@@ -191,7 +190,7 @@ fn got_wide(d: &PcbDoc) -> Polygon {
 #[test]
 fn an_edited_keepout_is_written() {
     let d = doc(FLAG);
-    let (src, got) = saved("edit", &d);
+    let (_dir, src, got) = saved("edit", &d);
     let p = got.project;
     let edit = |f: &dyn Fn(&mut Polygon, &mut Layer, &mut RegionKind)| {
         let mut q = p.clone();
@@ -246,7 +245,7 @@ fn an_edited_keepout_is_written() {
 #[test]
 fn keepouts_go_into_a_new_altium_file() {
     let was = doc(FLAG);
-    let (src, got) = saved("new", &was);
+    let (_dir, src, got) = saved("new", &was);
     let again = |name: &str, p: &coppercraft_model::Project| {
         let out = src.parent().unwrap().join(name);
         let r = export_new(p, &out).unwrap();
@@ -286,10 +285,11 @@ fn keepouts_go_into_a_new_altium_file() {
 #[test]
 fn an_older_project_leaves_the_keepouts_and_is_named() {
     let d = doc(FLAG);
-    let (src, got) = saved("old", &d);
+    let (_dir, src, got) = saved("old", &d);
     let mut p = got.project;
     // What it read then: everything as copper.
-    let mut old = saved("old-copper", &doc(0)).1.project;
+    let (_dir, _, old_got) = saved("old-copper", &doc(0));
+    let mut old = old_got.project;
     std::mem::swap(&mut p.boards[0], &mut old.boards[0]);
     p.boards[0].imported = 7;
     let (r, now) = back(&p, &src);

@@ -19,26 +19,11 @@ const MIL: i32 = 10_000;
 const SIG: u32 = 7;
 const PAIR: u32 = 9;
 
-struct Files(PathBuf);
+struct Files(PathBuf, tempfile::TempDir);
 
-impl Drop for Files {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
-    }
-}
-
-/// A fresh scratch folder, unique even when another run left one with this process id.
-fn scratch(name: &str) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    loop {
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("coppercraft-tuning-{}-{name}-{n}", std::process::id()));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return dir,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => panic!("cannot make scratch folder {}: {e}", dir.display()),
-        }
-    }
+/// A fresh scratch folder.
+fn scratch(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 /// A run of 60 mil along y with one round bump of 5 mil, on `net`: its tracks and arc, and what the
@@ -137,9 +122,9 @@ fn board(name: &str, change: impl FnOnce(&mut PcbDoc)) -> Files {
         c.streams.push(coppercraft_altium::ole::Stream { path: "/UnionNames/Data".into(), data: UnionNames(doc.union_names().to_vec()).encode() });
     }
     let dir = scratch(name);
-    let src = dir.join("Board.PcbDoc");
+    let src = dir.path().join("Board.PcbDoc");
     c.write(&src).unwrap();
-    Files(src)
+    Files(src, dir)
 }
 
 fn read(f: &Files) -> (Project, Vec<String>) {
@@ -1053,10 +1038,11 @@ fn public_oak_tuning() {
     };
     let original = std::fs::read(&src).unwrap();
     let source = PcbDoc::from_bytes(&original).unwrap();
-    let dir = scratch("oak");
+    let temp = scratch("oak");
+    let dir = temp.path().to_path_buf();
     let scratch_file = dir.join("BW1098OAK.PcbDoc");
     std::fs::write(&scratch_file, &original).unwrap();
-    let f = Files(scratch_file);
+    let f = Files(scratch_file, temp);
     let got = import(&f.0).unwrap();
     let said = got.warnings.iter().filter(|w| w.contains("length tuning")).count();
     assert_eq!(said, 0, "length tuning import warnings");

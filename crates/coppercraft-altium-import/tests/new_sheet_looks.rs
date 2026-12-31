@@ -15,19 +15,12 @@ use std::path::PathBuf;
 const STEP: i64 = 254_000;
 
 /// An empty folder that is deleted when the test is done.
-struct Folder(PathBuf);
+struct Folder(PathBuf, tempfile::TempDir);
 
 impl Folder {
     fn new(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("cc-new-sheet-looks-{}-{name}", std::process::id()));
-        _ = std::fs::remove_dir_all(&dir);
-        Folder(dir)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        _ = std::fs::remove_dir_all(&self.0);
+        let dir = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        Folder(dir.path().to_path_buf(), dir)
     }
 }
 

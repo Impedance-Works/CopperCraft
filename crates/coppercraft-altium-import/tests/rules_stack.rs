@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 
 const FILE: &str = "Board.PcbDoc";
 
-struct Dir(PathBuf);
+struct Dir(PathBuf, tempfile::TempDir);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("coppercraft-rules-stack-{}-{name}", std::process::id()));
-        std::fs::remove_dir_all(&d).ok();
+        let temp = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        let d = temp.path().to_path_buf();
         std::fs::create_dir_all(d.join("in")).unwrap();
-        Dir(d)
+        Dir(d, temp)
     }
     fn source(&self) -> PathBuf {
         self.0.join("in").join(FILE)
@@ -27,12 +27,6 @@ impl Dir {
         let to = self.0.join(name);
         let r = export(&imp.project, &self.source(), &to).unwrap();
         (r, std::fs::read(to.join(FILE)).unwrap(), to.join(FILE))
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
     }
 }
 
