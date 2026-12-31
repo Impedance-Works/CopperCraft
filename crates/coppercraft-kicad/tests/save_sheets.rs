@@ -192,7 +192,7 @@ fn a_part_that_is_not_fitted_says_so() {
     let dir = temp_dir("dnp");
     let from = project(&dir.join("old"));
     let off = |names: &'static [&'static str]| move |p: &mut Project| {
-        p.variants.push(StoredVariant { name: "KiCad".into(), not_fitted: names.iter().map(|n| PartRef::Legacy(n.to_string())).collect(), overrides: vec![], active: true });
+        p.variants.push(StoredVariant { name: "KiCad".into(), not_fitted: names.iter().map(|n| PartRef::Legacy(n.to_string())).collect(), overrides: vec![], active: true, ..Default::default() });
         coppercraft_connect::variants::resolve(p, &Default::default());
     };
     let e = edited(&from, &dir.join("new"), off(&["R1"])).unwrap();

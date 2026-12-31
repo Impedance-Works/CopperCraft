@@ -589,10 +589,13 @@ fn name_channels(tree: &Tree, placed: &[Vec<Placed>], ids: &HashMap<(usize, Stri
     }
 }
 
-/// A KiCad variant: which parts it fits or leaves out, and the fields it changes.
+/// A KiCad variant: which parts it fits or leaves out, its three flags, and the fields it changes.
 #[derive(Default)]
 struct Changes {
     off: BTreeMap<String, bool>,
+    not_in_bom: BTreeMap<String, bool>,
+    not_in_pos_files: BTreeMap<String, bool>,
+    not_on_board: BTreeMap<String, bool>,
     values: BTreeMap<(String, String), Param>,
 }
 
@@ -602,10 +605,7 @@ fn resolve_vars(fields: &Vars, vars: &Vars, text: &str, notes: &mut Notes, who: 
 }
 
 /// What a variant changes that our overrides cannot hold.
-pub(super) const CANNOT: [(&str, &str); 4] = [
-    ("in_bom", "a variant changes whether a part is in the bill of materials, which it cannot here"),
-    ("on_board", "a variant changes whether a part is on the board, which it cannot here"),
-    ("in_pos_files", "a variant changes whether a part is in the position files, which it cannot here"),
+pub(super) const CANNOT: [(&str, &str); 1] = [
     ("exclude_from_sim", "a variant changes whether a part is excluded from simulation, which it cannot here"),
 ];
 
@@ -627,6 +627,34 @@ fn sheet_off(u: &Use, name: &str) -> bool {
         }
         off
     })
+}
+
+/// Whether a sheet symbol above `u` leaves its parts out of the BOM or the position files, or off
+/// the board, in `name`.
+fn sheet_flags(u: &Use, name: &str) -> [bool; 3] {
+    let mut out = [false; 3];
+    for (_, nodes) in &u.levels {
+        for v in nodes.iter().filter(|v| child_text(v, "name") == Some(name)) {
+            for (i, word) in ["in_bom", "in_pos_files", "on_board"].iter().enumerate() {
+                if let Some(x) = child_text(v, word) {
+                    out[i] = x == "no";
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Read a variant's three flags of a symbol into its changes.
+fn unit_flags(v: &Node, designator: &str, ch: &mut Changes) {
+    if designator.is_empty() {
+        return;
+    }
+    for (word, list) in [("in_bom", &mut ch.not_in_bom), ("in_pos_files", &mut ch.not_in_pos_files), ("on_board", &mut ch.on_board)] {
+        if let Some(x) = child_text(v, word) {
+            list.insert(designator.to_string(), x == "no");
+        }
+    }
 }
 
 /// Whether unit `unit` of `p` is left out in `name`.
@@ -716,9 +744,19 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                     let entry = fit.entry(unit.designator.clone()).or_insert(false);
                     *entry |= unit_off(p, unit, u, name);
                 }
+                if !designator.is_empty() {
+                    for (name, ch) in changes.iter_mut() {
+                        let [no_bom, no_pos, no_board] = sheet_flags(u, name);
+                        if no_bom { ch.not_in_bom.insert(designator.to_string(), true); }
+                        if no_pos { ch.not_in_pos_files.insert(designator.to_string(), true); }
+                        if no_board { ch.on_board.insert(designator.to_string(), true); }
+                    }
+                }
                 for v in &unit.variants {
                     let Some(name) = child_text(v, "name").filter(|n| !n.is_empty()) else { continue };
-                    let Some(Changes { values, .. }) = changes.get_mut(name) else { continue };
+                    let Some(ch) = changes.get_mut(name) else { continue };
+                    unit_flags(v, designator, ch);
+                    let Changes { values, .. } = ch;
                     // The part as it is in this use of its sheet and in this variant.
                     let mut own = fields.get(&(file, p.id)).cloned().unwrap_or_default();
                     own.insert("REFERENCE".into(), unit.designator.clone());
@@ -776,12 +814,14 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
             }
             None => {
                 out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", off.len()));
-                out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: refs(&off), overrides: vec![], active: true });
+                out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: refs(&off), overrides: vec![], active: true, ..Default::default() });
             }
         }
     }
-    for (name, Changes { off: fit, values }) in changes {
+    for (name, Changes { off: fit, not_in_bom, not_in_pos_files, on_board, values }) in changes {
         let mut gone: BTreeSet<String> = fit.into_iter().filter(|(d, off)| *off && !d.is_empty()).map(|(d, _)| d).collect();
+        let flagged = |m: BTreeMap<String, bool>| -> Vec<PartRef> { m.into_iter().filter(|(_, excluded)| *excluded).map(|(d, _)| PartRef::Legacy(d)).collect() };
+        let (bom, pos, board) = (flagged(not_in_bom), flagged(not_in_pos_files), flagged(on_board));
         let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
         match out.project.variants.iter_mut().find(|v| v.name == name) {
             Some(v) => {
@@ -790,11 +830,14 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 let more: Vec<PartRef> = refs(&gone).into_iter().filter(|r| !v.not_fitted.contains(r)).collect();
                 v.not_fitted.extend(more);
                 v.overrides.extend(overrides);
+                for (list, extra) in [(&mut v.not_in_bom, bom), (&mut v.not_in_pos_files, pos), (&mut v.not_on_board, board)] {
+                    list.extend(extra.into_iter().filter(|r| !list.contains(r)));
+                }
             }
             None => {
                 gone.extend(board_only.iter().cloned());
                 let active = name == VARIANT;
-                out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), overrides, active });
+                out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), not_in_bom: bom, not_in_pos_files: pos, not_on_board: board, overrides, active });
             }
         }
     }

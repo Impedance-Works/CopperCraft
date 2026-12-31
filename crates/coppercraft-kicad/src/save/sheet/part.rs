@@ -206,6 +206,66 @@ fn path_node(path: &str, designator: &str, unit: u32) -> Node {
     node("path").str(path).child(node("reference").str(designator)).child(node("unit").int(unit.into()))
 }
 
+/// The path node of one use of a sheet, with the variant nodes of `vars`.
+fn path_vars(path: &str, designator: &str, unit: u32, vars: &[Node]) -> Node {
+    path_node(path, designator, unit).children(vars.iter().cloned())
+}
+
+/// The `project` node of `existing`, with the names and variants of `named` and the other uses kept.
+fn project_node(existing: Option<&Node>, project: &str, named: &[Named], vars: &dyn Fn(&str) -> Vec<Node>) -> Node {
+    let mut out = node("project").str(project);
+    let mut put = HashSet::new();
+    if let Some(Node::List(items)) = existing {
+        for c in items.iter().skip(2) {
+            let at = if c.head() == Some("path") {
+                c.arg(0).and_then(|p| named.iter().find(|x| x.0.as_str() == p)).map(|x| (x.0.as_str(), x.1.as_str(), x.2))
+            } else { None };
+            match at {
+                Some((path, d, u)) if put.insert(path.to_string()) => out = out.child(path_vars(path, d, u, &vars(d))),
+                _ => out = out.child(c.clone()),
+            }
+        }
+    }
+    for (path, d, u) in named {
+        if put.insert(path.clone()) {
+            out = out.child(path_vars(path, d, *u, &vars(d)));
+        }
+    }
+    out
+}
+
+/// Write the names and variant nodes of the uses `named` on symbol `n`, keeping another project's
+/// instances. Writes nothing when they are already that.
+pub(super) fn with_variants<'a>(e: &mut Edits<'a>, n: Ref<'a>, project: &str, named: &[Named], vars: &dyn Fn(&str) -> Vec<Node>) {
+    let all = n.find("instances");
+    let existing: Vec<(bool, Node)> = all.map(|i| i.find_all("project").map(|p| (p.word(0) == project, p.to_node())).collect()).unwrap_or_default();
+    let mine = existing.iter().position(|(is, _)| *is);
+    let conflict = mine.is_some_and(|i| existing[i + 1..].iter().any(|(_, node)| node.find_all("path").any(|p| named.iter().any(|x| p.arg(0) == Some(x.0.as_str())))));
+    let own = project_node(mine.map(|i| &existing[i].1), project, named, vars);
+    let mut want = node("instances");
+    let mut placed = false;
+    for (k, (is, node)) in existing.iter().enumerate() {
+        match (*is, mine == Some(k) && !conflict) {
+            (true, true) => {
+                want = want.child(own.clone());
+                placed = true;
+            }
+            (true, false) => {}
+            (false, _) => want = want.child(node.clone()),
+        }
+    }
+    if !placed {
+        want = want.child(own);
+    }
+    if all.is_some_and(|i| i.to_node() == want) {
+        return;
+    }
+    match all {
+        Some(i) => e.replace(i, &want),
+        None => e.append(n, &want),
+    }
+}
+
 /// A symbol of a library: its name with the library's, and the drawing's own name in the sheet where
 /// that is another.
 pub(super) struct Library {
@@ -268,12 +328,12 @@ fn head(id: &str, at: &Placement, unit: u32, flags: [bool; 3], uuid: &str, pg: P
         .child(node("uuid").str(uuid))
 }
 
-fn instances(project: &str, named: &[Named]) -> Node {
-    node("instances").child(node("project").str(project).children(named.iter().map(|(p, d, u)| path_node(p, d, *u))))
+fn instances(project: &str, named: &[Named], vars: &dyn Fn(&str) -> Vec<Node>) -> Node {
+    node("instances").child(node("project").str(project).children(named.iter().map(|(p, d, u)| path_vars(p, d, *u, &vars(d)))))
 }
 
 /// A part KiCad does not have yet. `labels` is where the sheet shows its designator and value.
-pub(super) fn new(c: &Component, x: &Around, uuid: &str, named: &[Named], labels: (LabelPlace, Option<LabelPlace>), ids: &mut dyn FnMut(Node) -> Node) -> Node {
+pub(super) fn new(c: &Component, x: &Around, uuid: &str, named: &[Named], vars: &dyn Fn(&str) -> Vec<Node>, labels: (LabelPlace, Option<LabelPlace>), ids: &mut dyn FnMut(Node) -> Node) -> Node {
     let pg = x.page;
     let (bom, board) = built(c.attrs.kind);
     let library = x.library.as_ref();
@@ -311,7 +371,7 @@ pub(super) fn new(c: &Component, x: &Around, uuid: &str, named: &[Named], labels
     n = n.children(fields(c).into_iter().filter(|f| !matches!(f.0, "Value" | "Datasheet")).map(|(name, v)| put(name, v)));
     n = n.children(pins(c).into_iter().map(|p| ids(node("pin").str(p))));
     if c.attrs.locked { n = n.child(node("locked").atom("yes")) }
-    n.child(instances(x.project, named))
+    n.child(instances(x.project, named, vars))
 }
 
 /// Write a changed power symbol. `hot` is its place in the symbol's own frame.
@@ -340,5 +400,5 @@ pub(super) fn new_power(p: &PowerPort, x: &Around, uuid: &str, named: &[Named], 
     n.child(hidden("Reference", named.first().map_or("#PWR", |x| &x.1)))
         .child(property("Value", &escaped(&p.net), pg.at(f.at, f.angle), !p.show_net, crate::util::effects(f.size, Some(&f.justify), false)))
         .child(hidden("Footprint", "")).child(hidden("Datasheet", "")).child(hidden("Description", ""))
-        .child(ids(node("pin").str("1"))).child(instances(x.project, named))
+        .child(ids(node("pin").str("1"))).child(instances(x.project, named, &|_| vec![]))
 }

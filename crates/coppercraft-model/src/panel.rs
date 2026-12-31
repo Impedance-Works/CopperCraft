@@ -484,7 +484,9 @@ pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> 
             let Some(d) = project.boards.iter().flat_map(|b| &b.components).find(|c| c.id == *board_part).map(|c| &c.designator) else { return vec![] };
             flat.components.iter().filter(|c| base_designator(&c.designator) == Some(d)).map(|c| PartRef::BoardPart { board_part: c.id, was: was.clone() }).collect()
         };
-        v.not_fitted = v.not_fitted.iter().flat_map(|r| std::iter::once(r.clone()).chain(copies(r))).collect();
+        for list in [&mut v.not_fitted, &mut v.not_in_bom, &mut v.not_in_pos_files, &mut v.not_on_board] {
+            *list = list.iter().flat_map(|r| std::iter::once(r.clone()).chain(copies(r))).collect();
+        }
         v.overrides = v.overrides.iter().flat_map(|(r, q)| std::iter::once((r.clone(), q.clone())).chain(copies(r).into_iter().map(|c| (c, q.clone())))).collect();
     }
     p.boards[bi] = flat.into();

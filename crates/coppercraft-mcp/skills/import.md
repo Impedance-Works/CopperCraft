@@ -4,7 +4,8 @@
 
 Starting from a KiCad design: `project.import_kicad {"path": "design.kicad_pro"}` (or its .kicad_pcb, top .kicad_sch or folder; KiCad 8, 9 or 10) loads its
 schematic and board as the open project, then `project.save {"path": "design.ccprj"}` (an imported project has no path yet, so give one). From a shell: `coppercraft-cli convert design.kicad_pro out/`. Its nets are KiCad's own, by
-KiCad's names: `/Power/EN` is the label EN on the sheet Power, and `Net-(R1-Pad2)` a net with no label. A sheet used twice keeps a designator for each use.
+KiCad's names: `/Power/EN` is the label EN on the sheet Power, and `Net-(R1-Pad2)` a net with no label. A sheet used twice keeps a designator for each use. KiCad variants keep whether a part is not fitted, not in the BOM or position files, or not on the board:
+`project.variant.list` shows them, `project.variant.set_flags` sets them, and export.kicad writes them back.
 `sch.design.make_schematic_library` puts the design's parts in its own library. `warnings` names each thing that differs from the KiCad project: tell the user about them,
 and run `sch.erc` and `pcb.drc` before `export.gerbers`. The rules are KiCad's: a check set to Ignore there is off here (`DRCCHECK=FALSE`), a pad's own clearance and
 zone connection are rules for a pad class (`PadClearance_…`, `PadConnect_…`), and a custom rule is read whole or named in `warnings`, so check those by hand (a rules file without `(version 1)` is not used at all, as in KiCad). The smallest hole is in the `HoleSize` rule alone, not in `RoutingVias`. Nothing but `project.save_kicad` changes the KiCad files (not `project.save` or the autosave); `export.kicad` writes a new KiCad project where told.

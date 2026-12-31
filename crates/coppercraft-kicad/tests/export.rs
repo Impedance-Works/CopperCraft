@@ -4,7 +4,7 @@ mod common;
 use coppercraft_model::geom::{Arc, Placement, Point, Polygon, mm, pt};
 use coppercraft_model::pcb::{self, Board, Edge, Footprint, Hole, Layer, LayerStack, Net, NetClass, NetId, Pad, PadShape, StackKind, StackLayer};
 use coppercraft_model::sch::{self, Kind, PowerPort, PowerStyle, Sheet};
-use coppercraft_model::{Id, Project};
+use coppercraft_model::{Id, Project, Variant};
 use common::*;
 use std::path::Path;
 
@@ -220,6 +220,30 @@ fn writes_every_file_and_they_parse() {
     let lib = std::fs::read_to_string(&files.symbol_lib).unwrap();
     assert_eq!(lib.matches("(power global)").count(), 1, "one power symbol for GND");
     assert_eq!(lib.matches("(symbol \"RES\"").count(), 1, "one resistor symbol shared by both sheets");
+}
+
+#[test]
+fn variant_flags_are_written_to_kicad_and_read_back() {
+    let mut p = project();
+    p.variants.push(Variant {
+        name: "Lite".into(),
+        not_fitted: vec!["R2".into()],
+        not_in_bom: vec!["R1".into()],
+        not_in_pos_files: vec!["R2".into()],
+        ..Default::default()
+    }.into());
+    coppercraft_connect::variants::load(&mut p);
+    let dir = temp_dir("variant-flags");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text: String = files.schematics.iter().chain(&files.boards).map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    assert!(text.contains("(in_bom no)") && text.contains("(in_pos_files no)") && text.contains("(dnp yes)"), "{text}");
+    assert!(text.contains("(exclude_from_bom yes)") && text.contains("(exclude_from_pos_files yes)"), "{text}");
+    let got = coppercraft_kicad::project::import_project(&files.project).unwrap().project;
+    let v = got.variants.iter().find(|v| v.name == "Lite").expect("Lite is written");
+    assert_eq!(v.not_in_bom.iter().map(|r| r.was()).collect::<Vec<_>>(), ["R1"]);
+    assert_eq!(v.not_in_pos_files.iter().map(|r| r.was()).collect::<Vec<_>>(), ["R2"]);
+    assert_eq!(v.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["R2"]);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// An exported KiCad 10 project opens, edits and saves back without its headers being rewritten.

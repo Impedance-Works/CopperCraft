@@ -128,6 +128,7 @@ mod update_links;
 mod usb_4layer;
 mod usb_hub;
 mod variant_findings;
+mod variant_flags;
 mod variant_identity;
 mod variants;
 mod vcs;

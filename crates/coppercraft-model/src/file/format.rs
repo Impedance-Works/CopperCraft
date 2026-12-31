@@ -14,9 +14,15 @@ use crate::{Project, pcb, sch};
 /// `ccprj 2`: the font new text starts with.
 ///
 /// `ccprj 3`: the KiCad files it came from, and which of its 3D models are theirs.
+///
+/// `ccprj 5`: a variant that keeps parts out of the bill of materials or the position files, or off
+/// the board.
 pub(super) fn of_project(p: &Project) -> &'static str {
-    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+    if p.variants.iter().any(|v| !v.not_in_bom.is_empty() || !v.not_in_pos_files.is_empty() || !v.not_on_board.is_empty()) {
         return PROJECT_FORMAT;
+    }
+    if p.kicad.is_some() || p.models.iter().any(|m| m.kicad.is_some()) {
+        return "ccprj 3";
     }
     if p.font.is_default() { "ccprj 1" } else { "ccprj 2" }
 }

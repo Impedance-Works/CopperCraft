@@ -17,6 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Part {
     designator: String,
     off: bool,
+    /// Flags the .PrjPcb cannot say.
+    not_in_bom: bool,
+    not_in_pos_files: bool,
+    not_on_board: bool,
     /// Name and value, the alternate part's (`LibReference`) not among them.
     params: Vec<(String, String)>,
     alternate: String,
@@ -83,12 +87,13 @@ pub fn build(project: &Project, of: &[StoredVariant], path: impl Fn(&str, &str) 
             let mut out = Built { name: v.name.clone(), parts: BTreeMap::new() };
             let mut add = |seen: &Variant, t: Target, id: String| {
                 let name = t.name;
-                let mut p = Part { designator: name.into(), off: seen.not_fitted.iter().any(|d| d == name), ..Default::default() };
+                let has = |list: &[String]| list.iter().any(|d| d == name);
+                let mut p = Part { designator: name.into(), off: has(&seen.not_fitted), not_in_bom: has(&seen.not_in_bom), not_in_pos_files: has(&seen.not_in_pos_files), not_on_board: has(&seen.not_on_board), ..Default::default() };
                 for (_, q) in seen.overrides.iter().filter(|(d, _)| d == name) {
                     if q.name == "LibReference" { p.alternate.clone_from(&q.value) } else { p.params.push((q.name.clone(), q.value.clone())) }
                 }
                 p.params.sort();
-                if p.off || !p.params.is_empty() || !p.alternate.is_empty() {
+                if p.off || p.not_in_bom || p.not_in_pos_files || p.not_on_board || !p.params.is_empty() || !p.alternate.is_empty() {
                     // Two parts of a repeated sheet can share a path: the second goes by its name.
                     let id = if out.parts.get(&id).is_some_and(|q| q.designator != p.designator) { t.name.to_string() } else { id };
                     out.parts.entry(id).or_insert(p);
@@ -314,11 +319,24 @@ impl Section {
     }
 }
 
+/// What a part's flags are called in a warning.
+fn flag_words(p: &Part) -> Vec<&'static str> {
+    let mut out = vec![];
+    if p.not_in_bom { out.push("not in the BOM"); }
+    if p.not_in_pos_files { out.push("not in the position files"); }
+    if p.not_on_board { out.push("not on board"); }
+    out
+}
+
 /// `file` with its variants `was` turned into `now`, and what could not be written. Variants are
 /// matched by name, and one that is left over on both sides and does the same was renamed.
 pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>) {
+    let flags: Vec<String> = now.iter().flat_map(|n| n.parts.values().filter_map(|p| {
+        let words = flag_words(p);
+        if words.is_empty() { None } else { Some(format!("{} in variant {} ({})", p.designator, n.name, words.join(", "))) }
+    })).collect();
     if was == now {
-        return (file.to_vec(), vec![]);
+        return (file.to_vec(), flags);
     }
     let mut from: Vec<Option<usize>> = now.iter().map(|n| was.iter().position(|w| w.name == n.name)).collect();
     for (k, n) in now.iter().enumerate() {
@@ -424,6 +442,7 @@ pub fn patch(file: &[u8], was: &[Built], now: &[Built]) -> (Vec<u8>, Vec<String>
         Ok(_) => out.into_bytes(),
         Err(_) => out.chars().flat_map(|c| u8::try_from(c).map_or_else(|_| c.to_string().into_bytes(), |b| vec![b])).collect(),
     };
+    left.extend(flags);
     (bytes, left)
 }
 
