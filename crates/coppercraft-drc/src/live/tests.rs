@@ -211,6 +211,106 @@ fn a_drag_joins_the_still_copper_up_once_for_each_thing_that_starts_to_move() {
 }
 
 #[test]
+fn a_drag_preview_can_add_or_drop_parts_and_change_their_pads() {
+    let net = |n: u32| Some(NetId(n));
+    let pad = |id: u64, n: u32, x: f64, y: f64| Item {
+        id: Id(id), origin: None, net: net(n),
+        kind: pcb::Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(y)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: net(n) }),
+    };
+    let track = |id: u64, n: u32, x: f64| Item {
+        id: Id(id), origin: None, net: net(n),
+        kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(x), 0), b: pt(mm(x + 1.0), 0), width: mm(0.2) },
+    };
+    let make_part = |id: u64, items: Vec<Item>| Component {
+        part: String::new(), id: Id(id), origin: None, designator: format!("U{id}"),
+        placement: coppercraft_geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
+        footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false,
+    };
+    let mut before = Board { nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], ..Default::default() };
+    before.items = vec![track(1, 0, 1.0).into(), track(2, 0, 4.0).into()];
+    before.components = vec![
+        make_part(10, vec![pad(11, 0, 0.0, 3.0), pad(12, 1, 1.0, 3.0)]).into(),
+        make_part(20, vec![pad(21, 0, 6.0, 3.0), pad(22, 1, 7.0, 3.0)]).into(),
+        make_part(30, vec![pad(31, 0, 12.0, 3.0)]).into(),
+    ];
+    let moved: HashSet<Id> = [Id(10), Id(20)].into_iter().collect();
+    let mut live = LiveRats::default();
+    live.update(&before, None);
+    let check = |live: &mut LiveRats, now: &Board, step: &str| {
+        let want = ratsnest_in_drag(now, &before);
+        assert_eq!(live.update(now, Some(&before)), &want[..], "{step}");
+    };
+    let mut now = shifted(&before, &moved, pt(mm(1.0), mm(0.5)));
+    check(&mut live, &now, "move two parts");
+    assert_eq!(live.built, 1);
+    let second = &mut *now.components.iter_mut().find(|c| c.id == Id(20)).unwrap();
+    second.footprint.items.push(track(90, 0, 6.0));
+    check(&mut live, &now, "a moving part gains a pad");
+    assert_eq!(live.built, 1);
+    let first = (**before.components.iter().find(|c| c.id == Id(10)).unwrap()).clone();
+    now.components.retain(|c| c.id != Id(10));
+    check(&mut live, &now, "a moving part is gone");
+    assert_eq!(live.built, 1);
+    let mut back = first;
+    back.placement.at = back.placement.at + pt(mm(2.0), 0);
+    back.footprint.items.push(pad(91, 1, 2.0, 4.0));
+    now.components.push(back.into());
+    check(&mut live, &now, "the part comes back with another pad");
+    assert_eq!(live.built, 1);
+    now.components.insert(0, make_part(40, vec![pad(41, 0, 16.0, 3.0)]).into());
+    check(&mut live, &now, "a new part joins the drag");
+    assert_eq!(live.built, 2);
+    now.components.retain(|c| c.id != Id(40));
+    check(&mut live, &now, "the new part is gone");
+    assert_eq!(live.built, 2);
+    let dropped = now;
+    assert_eq!(live.update(&before, None), &ratsnest(&before)[..], "cancelled");
+    assert_eq!(live.update(&dropped, None), &ratsnest(&dropped)[..], "dropped");
+    assert_eq!(live.update(&before, None), &ratsnest(&before)[..], "undo");
+    assert_eq!(live.update(&dropped, None), &ratsnest(&dropped)[..], "redo");
+}
+
+#[test]
+fn the_same_board_from_another_drag_start_works_its_lines_out_again() {
+    let net = Some(NetId(0));
+    let rect = |x0: f64, x1: f64| Polygon { outline: vec![pt(mm(x0), mm(-1.0)), pt(mm(x1), mm(-1.0)), pt(mm(x1), mm(1.0)), pt(mm(x0), mm(1.0))], holes: vec![] };
+    let pad = |id: u64, x: f64, y: f64| Item {
+        id: Id(id), origin: None, net,
+        kind: pcb::Kind::Pad(Pad { name: "1".into(), at: pt(mm(x), mm(y)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(0.6), mm(0.6)), bottom: None, mid: None, expansion: Default::default(), hole: None, net }),
+    };
+    let mut gap = rect(-1.0, 6.0);
+    gap.holes.push(vec![pt(mm(2.0), mm(-0.9)), pt(mm(4.0), mm(-0.9)), pt(mm(4.0), mm(0.9)), pt(mm(2.0), mm(0.9))]);
+    let pour = pcb::Kind::Pour(pcb::Pour {
+        name: "P".into(), layer: Layer::Copper(0), outline: rect(-1.0, 6.0).outline, net, order: 0, remove_islands: false,
+        settings: Default::default(), fill: vec![gap].into(), poured: 0,
+    });
+    let board = |at: f64| {
+        let mut b = Board { nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], ..Default::default() };
+        b.items = vec![
+            pad(1, 0.0, 0.0).into(),
+            pad(2, at, 0.0).into(),
+            Item { id: Id(3), origin: None, net, kind: pour.clone() }.into(),
+            Item { id: Id(4), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(10.0), mm(10.0)), b: pt(mm(11.0), mm(10.0)), width: mm(0.2) } }.into(),
+        ];
+        b
+    };
+    let current = board(3.0);
+    let old1 = board(9.0);
+    let mut old2 = current.clone();
+    if let pcb::Kind::Track { a, b: end, .. } = &mut old2.items[3].kind {
+        *a = *a + pt(mm(1.0), 0);
+        *end = *end + pt(mm(1.0), 0);
+    }
+    let (want1, want2) = (ratsnest_in_drag(&current, &old1), ratsnest_in_drag(&current, &old2));
+    assert_eq!((want1.len(), want2.len()), (0, 1), "the two drag starts give different lines");
+    let mut live = LiveRats::default();
+    assert_eq!(live.update(&current, Some(&old1)), &want1[..], "the first drag");
+    assert_eq!(live.update(&current, Some(&old2)), &want2[..], "the same board from another drag start");
+    assert_eq!(live.update(&current, None), &ratsnest(&current)[..], "dropped");
+    assert_eq!(live.update(&current, Some(&old1)), &want1[..], "a new drag on the same board");
+}
+
+#[test]
 fn commands_on_the_led_board_keep_the_ratsnest_right() {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
