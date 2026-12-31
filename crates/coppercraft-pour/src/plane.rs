@@ -387,7 +387,7 @@ pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
         let same = |p: &Pour, q: &Pour| *q == Pour { order: q.order, poured: q.poured, ..p.clone() };
         far.retain(|id| {
             let Some((i, p)) = was.items.iter().enumerate().find_map(|(i, it)| if let Kind::Pour(p) = &it.kind && it.id == *id { Some((i, p)) } else { None }) else { return false };
-            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && (stamp_in(&book, i, &p.fill, &s, &by_layer) == Some(p.poured) || stamped_alone(&book, i, p.order, &s, &by_layer))
+            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && stamp_in(&book, i, &p.fill, &s, &by_layer) == Some(p.poured)
         });
     } else {
         far.clear();

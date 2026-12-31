@@ -518,7 +518,7 @@ pub fn set_orders(board: &mut Board, new: &[(Id, u32)]) {
     let by_layer = Layered::of(&cu, &book.copper);
     let fresh: Vec<(usize, u64)> = changed.iter().filter_map(|&(i, old)| {
         let Kind::Pour(p) = &board.items[i].kind else { return None };
-        (p.poured != 0 && (stamp_as(&book, i, old, &p.fill, &s, &by_layer, true) == Some(p.poured) || stamped_alone(&book, i, old, &s, &by_layer) || was.as_ref().is_some_and(|w| w.holds(&book, i, old, &s, &by_layer)))).then(|| Some((i, stamp_in(&book, i, &p.fill, &s, &by_layer)?)))?
+        (p.poured != 0 && (stamp_as(&book, i, old, &p.fill, &s, &by_layer) == Some(p.poured) || was.as_ref().is_some_and(|w| w.holds(&book, i, old, &s, &by_layer)))).then(|| Some((i, stamp_in(&book, i, &p.fill, &s, &by_layer)?)))?
     }).collect();
     for (i, h) in fresh {
         if let Kind::Pour(p) = &mut board.items[i].kind {

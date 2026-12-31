@@ -20,16 +20,11 @@ pub fn unjoined(board: &Board) -> Vec<Id> {
         // A plane keeps its islands.
         let Some(layer) = book.copper.pos(p.layer).filter(|l| !matches!(book.copper.0[*l], Layer::Plane(_))) else { return false };
         let (s, net) = (base.with_pour(&p.settings), p.net.or(board.items[idx].net));
+        let later = |i: usize| book.rank(i).is_some_and(|r| Some(r) >= book.rank(idx));
         let mut own = vec![];
-        for c in cu.iter().filter(|c| c.layer == layer && c.net == net && !c.drilled && !matches!(c.role, Role::Cutout | Role::KeepOut | Role::Hole(_)) && c.item != Some(idx)) {
+        for c in cu.iter().filter(|c| c.layer == layer && c.net == net && !c.drilled && !matches!(c.role, Role::Cutout | Role::KeepOut | Role::Hole(_)) && c.item.is_none_or(|i| !later(i))) {
             if connection_for(&book, c, &s, &p.settings) != Connect::None {
                 c.geo.grown(0.0, tol as f64, &mut own);
-            }
-        }
-        for other in &board.items {
-            if other.id != board.items[idx].id && let Kind::Pour(q) = &other.kind
-                && q.net.or(other.net) == net && book.copper.pos(q.layer) == Some(layer) {
-                own.extend(geo::union(&geo::polygon(std::slice::from_ref(&q.outline))).into_iter().flatten());
             }
         }
         let own = geo::Pieces::new(own);

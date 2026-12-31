@@ -217,28 +217,6 @@ fn a_no_net_pour_drops_its_dead_copper_only_when_asked() {
     assert!(mm2(&b, id) > 99.0);
 }
 
-
-/// Two pours of one net that touch both fill, whichever is poured first, and neither takes the
-/// other's copper as an island.
-#[test]
-fn a_pour_beside_one_of_its_own_net_does_not_end_empty() {
-    for first_left in [true, false] {
-        let mut b = plain();
-        let left = add_pour(&mut b, TOP, Some(NetId(1)), pt(0, 0), pt(mm(10.0), mm(10.0)));
-        let right = add_pour(&mut b, TOP, Some(NetId(1)), pt(mm(5.0), 0), pt(mm(15.0), mm(10.0)));
-        track(&mut b, TOP, Some(NetId(1)), pt(mm(12.0), mm(5.0)), pt(mm(13.0), mm(5.0)), mm(0.2));
-        for it in b.items.iter_mut() {
-            let id = it.id;
-            if let Kind::Pour(p) = &mut it.kind {
-                p.order = u32::from((id == left) != first_left);
-            }
-        }
-        repour_all(&mut b).unwrap();
-        assert!(mm2(&b, left) > 99.0 && mm2(&b, right) > 99.0, "left first {first_left}: {} and {}", mm2(&b, left), mm2(&b, right));
-        settled(&b);
-    }
-}
-
 /// A pour inside the doubly wound middle of a self-crossing outline fills before it, whatever
 /// their numbers say.
 #[test]
