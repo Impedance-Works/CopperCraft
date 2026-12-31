@@ -217,7 +217,7 @@ fn mask_growth(b: &Board) -> Coord {
         }
     }
     let rule = of_kind(&b.rules, &RuleKind::SolderMaskExpansion).iter().filter_map(|r| r.length("EXPANSION")).map(|l| l.0).max().unwrap_or(0);
-    let item = b.items.iter().map(own).chain(b.components.iter().flat_map(|c| c.footprint.items.iter()).map(own)).max().unwrap_or(0);
+    let item = b.items.iter().map(|i| own(i)).chain(b.components.iter().flat_map(|c| c.footprint.items.iter()).map(|i| own(i))).max().unwrap_or(0);
     rule.max(item).max(0)
 }
 

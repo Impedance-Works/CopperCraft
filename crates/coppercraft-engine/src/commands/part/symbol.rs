@@ -194,29 +194,22 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
         #[derive(Deserialize)]
         struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Radius>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool,
             at: Option<P>, #[serde(default)] text: String, size: Option<Len>, #[serde(default)] angle: f64, justify: Option<sch::Justify>, unit: Option<u32>, #[serde(default)] points: Vec<P>, corner: Option<Radius> }
-        fn full() -> f64 {
-            360.0
-        }
         let a: A = params("part.shape.add", v)?;
         super::super::footprint::needs_part(&a.part)?;
         let width = a.width.map_or(254_000, |w| w.0);
-        let ends = || match (a.a, a.b) {
-            (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
-            _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
-        };
         let points: Vec<Point> = a.points.iter().map(|q| q.pt()).collect();
         let shape = match a.shape.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
             "line" | "polyline" if points.len() >= 2 => sch::Shape::Polyline { points, width },
             "line" => {
-                let (x, y) = ends()?;
+                let (x, y) = ends(a.a, a.b, &a.shape)?;
                 sch::Shape::Line { a: x, b: y, width }
             }
             "rect" | "rectangle" => {
-                let (x, y) = ends()?;
+                let (x, y) = ends(a.a, a.b, &a.shape)?;
                 sch::Shape::Rect { a: x, b: y, width, filled: a.filled }
             }
             "round_rect" | "rounded_rectangle" | "roundrect" => {
-                let (x, y) = ends()?;
+                let (x, y) = ends(a.a, a.b, &a.shape)?;
                 let radius = a.corner.map_or(Ok(pt(mm(0.508), mm(0.508))), |r| r.xy("corner"))?;
                 sch::Shape::RoundRect { a: x, b: y, radius, width, filled: a.filled }
             }

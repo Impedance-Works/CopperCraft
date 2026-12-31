@@ -66,21 +66,6 @@ pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
 /// The thinnest schematic line drawn.
 pub(super) const THIN: Coord = look::LINE_W;
 
-pub(super) fn anchor(j: sch::Justify) -> (f64, f64) {
-    use sch::Justify::*;
-    match j {
-        BottomLeft => (0.0, 0.0),
-        BottomCentre => (0.5, 0.0),
-        BottomRight => (1.0, 0.0),
-        MiddleLeft => (0.0, 0.5),
-        MiddleCentre => (0.5, 0.5),
-        MiddleRight => (1.0, 0.5),
-        TopLeft => (0.0, 1.0),
-        TopCentre => (0.5, 1.0),
-        TopRight => (1.0, 1.0),
-    }
-}
-
 /// The area a sheet's objects cover.
 pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     let mut r = Rect::EMPTY;
@@ -151,7 +136,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
 pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
     let thin = v.len(THIN).max(v.px(1.0));
     for x in coppercraft_connect::xref::port_xrefs(project, i) {
-        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, sch::justify_anchor(x.justify), thin, PORT_TEXT);
     }
 }
 
@@ -171,13 +156,19 @@ fn pdf_layer(k: &sch::Kind) -> &'static str {
     }
 }
 
+/// What `draw_sheet` draws first, under the wires and names.
+fn in_first_pass(kind: &sch::Kind) -> bool {
+    matches!(kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } | sch::Kind::NoErc { .. })
+}
+
 /// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
 pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     v.box_bottom = true;
     let thin = v.len(THIN).max(v.px(1.0));
     let room = sch::LabelRoom::new(sheet);
+    let bare_pin_lines = coppercraft_model::contact::bare_pin_lines(sheet);
     for item in &sheet.items {
-        if matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+        if in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
@@ -192,13 +183,22 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 v.fill(&[&r], MASK, 60);
                 v.polyline(&r, thin, MASK_LINE, 255, true);
             }
+            sch::Kind::NoErc { at, violation } => {
+                let d = 762_000;
+                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
+                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
+                if violation.is_some() {
+                    let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
+                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
+                }
+            }
             _ => {}
         }
     }
     let harnesses = harness_view::connectors(sheet);
     for i in harness_look::draw_order(&sheet.items) {
         let item = &sheet.items[i];
-        if !matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+        if !in_first_pass(&item.kind) {
             v.canvas.layer(Some(pdf_layer(&item.kind)));
         }
         v.tint = item_tint(item);
@@ -225,16 +225,11 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
             sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
-            sch::Kind::NoErc { at, violation } => {
-                let d = 762_000;
-                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
-                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
-                if violation.is_some() {
-                    let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
-                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
-                }
-            }
+            sch::Kind::NoErc { .. } => {}
             sch::Kind::NetLabel(l) => {
+                if let Some([a, b]) = bare_pin_lines.get(&item.id) {
+                    v.segments(&[(*a, *b)], v.len(THIN / 2).max(v.px(0.5)), NET_LABEL);
+                }
                 // Upright, just off the hot spot, where the canvas draws it and `Label::rect` hits it.
                 let (angle, anchor) = l.readable();
                 v.name_in(&l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, thin, NET_LABEL);
@@ -264,7 +259,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                     v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, sch::justify_anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }

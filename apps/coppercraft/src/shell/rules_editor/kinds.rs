@@ -1,6 +1,7 @@
 //! What the editor knows about each kind of rule: Altium's name for it, its constraints, and the
 //! one value that sums a rule up in the tree and the list.
 
+use crate::shell::panels::len_number;
 use coppercraft_model::pcb::{Rule, RuleKind};
 use coppercraft_model::rules::rule::{COMMON_KEYS, parse_bool};
 use coppercraft_model::rules::{Category, SiKind, parse_length};
@@ -268,7 +269,7 @@ pub fn summary(r: &Rule, mm: bool) -> String {
     if !r.enabled() {
         return "Off".into();
     }
-    let number = |key: &str| r.length(key).map(|l| super::show_len(l.0, mm));
+    let number = |key: &str| r.length(key).map(|l| len_number(l.0, mm));
     let unit = if mm { "mm" } else { "mil" };
     let one = |key: &str| number(key).map(|n| format!("{n} {unit}"));
     let both = |a: Option<String>, b: Option<String>, sep: &str| Some(format!("{}{sep}{}", a?, b?));
@@ -281,7 +282,7 @@ pub fn summary(r: &Rule, mm: bool) -> String {
         K::Width => one("PREFEREDWIDTH").or_else(|| one("MINLIMIT")),
         K::RoutingVias => both(number("WIDTH"), number("HOLEWIDTH"), " / "),
         K::DiffPairsRouting => {
-            let width = r.props().iter().find(|(k, _)| k.ends_with("_PREFWIDTH")).and_then(|(_, v)| parse_length(v)).map(|nm| super::show_len(nm, mm));
+            let width = r.props().iter().find(|(k, _)| k.ends_with("_PREFWIDTH")).and_then(|(_, v)| parse_length(v)).map(|nm| len_number(nm, mm));
             both(width, number("MOSTFREQGAP"), " / ").or_else(|| one("MOSTFREQGAP"))
         }
         K::HoleSize | K::Length => both(number("MINLIMIT"), number("MAXLIMIT"), " to "),

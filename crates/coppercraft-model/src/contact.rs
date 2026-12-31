@@ -9,7 +9,7 @@
 
 use crate::sch::{HarnessConnector, HarnessEntry, Item, Kind, Port, Sheet, SheetEntry, SheetSymbol, Side};
 use coppercraft_geom::{Point, Rect, RectGrid, distance_to_segment, pt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How far apart two things on one spot can be (0.02 mil, the rounding of Altium's coordinates).
 pub const ROUNDING: f64 = 508.0;
@@ -276,6 +276,26 @@ impl<T: Copy + PartialEq> Contacts<T> {
         }
         out
     }
+}
+
+/// The line each net label on a bare pin gets under its name: a label whose connection
+/// point is a pin end with no wire on it gets a line along its text, so the name reads
+/// as belonging to that pin. Labels justified by their middle or top get none.
+pub fn bare_pin_lines(sheet: &Sheet) -> HashMap<crate::Id, [Point; 2]> {
+    let wires = Lines::new(sheet.items.iter().filter_map(|i| match &i.kind {
+        Kind::Wire { points, .. } => Some(((), points.as_slice())),
+        _ => None,
+    }));
+    let mut pins = HashSet::new();
+    for item in &sheet.items {
+        if matches!(item.kind, Kind::Component(_)) {
+            pins.extend(terminals(item));
+        }
+    }
+    sheet.items.iter().filter_map(|item| match &item.kind {
+        Kind::NetLabel(l) if pins.contains(&l.at) && !wires.hit(l.at) => l.underline().map(|line| (item.id, line)),
+        _ => None,
+    }).collect()
 }
 
 /// Where junction dots go on a sheet without anyone placing them: a point where three or more

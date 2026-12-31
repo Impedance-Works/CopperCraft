@@ -465,7 +465,6 @@ pub fn either_or<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
 
 /// What a row or a filter is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code, reason = "the Review Changes window uses these next")]
 pub enum Mark {
     Added,
     Changed,
@@ -475,7 +474,6 @@ pub enum Mark {
 }
 
 /// The small square sign for a [`Mark`]; hover names it.
-#[allow(dead_code, reason = "the Review Changes window uses this next")]
 pub fn mark(ui: &mut egui::Ui, kind: Mark, side: f32) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
     let (colour, name, lines): (_, _, &[&[(f32, f32)]]) = match kind {
@@ -497,7 +495,6 @@ pub fn mark(ui: &mut egui::Ui, kind: Mark, side: f32) -> egui::Response {
 }
 
 /// A filter with its count, lit when chosen.
-#[allow(dead_code, reason = "the Review Changes window uses this next")]
 pub fn chip(ui: &mut egui::Ui, text: &str, count: usize, on: bool, kind: Option<Mark>) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
     let edge = if on { t.accent } else { t.dialog_rule };

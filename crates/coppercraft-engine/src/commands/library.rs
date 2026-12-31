@@ -147,12 +147,21 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
             Some((_, f)) => f.clone(),
             None => project_lib(s)?,
         };
-        if pinned.is_some() {
-            if !replace && let Some((from, _)) = s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).map(|(_, v)| v) {
-                return Err(Error::Refused(format!("library `{from}` already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+        // Ids that differ only in capitals are one part: `get` finds either.
+        let in_pinned = s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).map(|(k, (from, _))| (k.clone(), from.clone()));
+        let in_project = s.project_parts.iter().find(|p| p.eq_ignore_ascii_case(&part.id)).cloned();
+        if let Some((name, _)) = &pinned {
+            if !replace && let Some((id, from)) = &in_pinned {
+                return Err(Error::Refused(format!("library `{from}` already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
             }
-        } else if s.project_parts.iter().any(|p| p.eq_ignore_ascii_case(&part.id)) && !replace {
-            return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
+            if let Some(id) = &in_project {
+                return Err(Error::Refused(format!("the project's own library has a part `{id}`, which would hide the one in `{name}`; give this one another `id`")));
+            }
+        } else if !replace && let Some(id) = &in_project {
+            return Err(Error::Refused(format!("the project already has a part `{id}`; send \"replace\": true to overwrite it, or give another `id`")));
+        }
+        if let Some(id) = in_project.or(in_pinned.map(|(id, _)| id)) {
+            part.id = id; // replaced under the name it has
         }
         let linked_before = if pinned.is_none() {
             s.pinned.iter().find(|(k, _)| k.eq_ignore_ascii_case(&part.id)).and_then(|(_, (name, _))| Some((name.clone(), s.library.get(&part.id)?.clone())))
@@ -206,6 +215,22 @@ pub(super) fn store_import(s: &mut Session, out: Option<&str>, mut parts: Vec<co
     Ok(file)
 }
 
+/// Whether two paths name the same file, even when the file has not been written yet.
+fn same_library_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if same_file(a, b) {
+        return true;
+    }
+    let near = |p: &std::path::Path| {
+        let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let dir = full.parent().filter(|d| !d.as_os_str().is_empty()).map(std::path::Path::to_path_buf);
+        match dir.as_deref().and_then(|d| d.canonicalize().ok()) {
+            Some(dir) => dir.join(full.file_name().unwrap_or_default()),
+            None => full,
+        }
+    };
+    near(a) == near(b)
+}
+
 /// The library file an import writes (`out`, or the project's own), and whether that is the
 /// project's own.
 fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf, bool)> {
@@ -216,7 +241,7 @@ fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf
             if f.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
                 return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
             }
-            let same = own.as_ref() == Some(&f);
+            let same = own.as_ref().is_some_and(|own| same_library_path(own, &f));
             (f, same)
         }
         None => (project_lib(s)?, true),
@@ -469,7 +494,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
         Ok(json!({"id": id, "out": file, "warnings": warnings, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
     });
 
-cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false, effect: Reads,
+cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`. Quotes around a cell are dropped, and a separator inside quotes stays in the cell.", edits: false, effect: Reads,
     example: json!({"csv": "1, PB5, bidir\n2, PB3, bidir\n3, PB4, bidir\n4, GND, power_in\n5, PB0, bidir\n6, PB1, bidir\n7, PB2, bidir\n8, VCC, power_in"}),
     run: |_, v| {
         #[derive(Deserialize)]
@@ -728,14 +753,16 @@ mod tests {
         let small = s.run("library.search", json!({"category": "Resistor", "limit": 2})).unwrap();
         assert_eq!(small.as_array().unwrap().len(), 2);
         let pkg = s.run("library.search", json!({"package": "0603", "limit": 200})).unwrap();
-        assert!(pkg.as_array().unwrap().iter().all(|p| p["package"].as_str().unwrap().contains("0603")));
+        let pkg = pkg.as_array().unwrap();
+        assert!(!pkg.is_empty() && pkg.iter().all(|p| p["package"].as_str().unwrap().contains("0603")));
         let none = s.run("library.search", json!({"trust": "verified"})).unwrap();
         assert!(none.as_array().unwrap().is_empty(), "nothing built in is verified");
         assert!(s.run("library.search", json!({"trust": "maybe"})).unwrap_err().to_string().contains("reference-checked"));
         let with = s.run("library.search", json!({"query": "stm32", "pins": true})).unwrap();
         assert!(with[0]["pins"].is_array());
         let no_mpn = s.run("library.search", json!({"has_mpn": false, "limit": 500})).unwrap();
-        assert!(no_mpn.as_array().unwrap().iter().all(|p| p["mpn"] == ""));
+        let no_mpn = no_mpn.as_array().unwrap();
+        assert!(!no_mpn.is_empty() && no_mpn.iter().all(|p| p["mpn"] == ""));
     }
 
     #[test]
@@ -982,6 +1009,8 @@ mod tests {
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[h.0, h.1 - 1_000_000], [h.0, h.1 + 1_000_000]]})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": [h.0, h.1 + 1_000_000], "net": "OVER"})).unwrap();
         assert_eq!(coppercraft_connect::netlist(&s.project).net_of("U1", "3"), Some("OVER"));
+        let erc = s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(erc.contains("wire_over_pin") && erc.contains("U1.3"), "{erc}");
         // Nothing clean to do: refuse with a hint.
         let e = s.run("sch.connect", json!({"from": "U1.1", "to": "U1.1"})).unwrap_err().to_string();
         assert!(e.contains("same point"), "{e}");
@@ -1226,14 +1255,14 @@ mod tests {
         a["id"] = json!("component_1");
         a["mpn"] = json!("LOCAL-1");
         let r = s.run("library.create_part", a).unwrap();
-        assert!(r["warnings"].to_string().contains("component_1") && r["warnings"].to_string().contains("team"), "{r}");
+        assert!(r["warnings"].to_string().contains("Component_1") && r["warnings"].to_string().contains("team"), "{r}");
         assert_eq!(s.library.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("component_1")).count(), 1);
         assert_eq!(s.library.get("Component_1").unwrap().mpn, "LOCAL-1");
         assert_eq!((s.part_source("component_1").as_str(), s.part_source("Component_1").as_str()), ("Project", "Project"));
         s.run("project.save", json!({})).unwrap();
         let mut t = crate::session();
         let r = t.run("project.open", json!({"path": file})).unwrap();
-        assert!(r["warnings"].to_string().contains("component_1") && r["warnings"].to_string().contains("team"), "{r}");
+        assert!(r["warnings"].to_string().contains("Component_1") && r["warnings"].to_string().contains("team"), "{r}");
         assert_eq!(t.library.parts.iter().filter(|p| p.id.eq_ignore_ascii_case("component_1")).count(), 1);
         assert_eq!(t.library.get("Component_1").unwrap().mpn, "LOCAL-1");
         std::fs::remove_dir_all(d).ok();
@@ -1301,6 +1330,54 @@ mod tests {
         s.undo();
         assert_eq!(s.project.libraries.len(), 1);
         assert_eq!(s.library.get("ATTINY85-20SU").unwrap().description, mine.description);
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn an_import_with_another_spelling_of_the_project_library_reloads_the_session() {
+        let root = dir("import-own");
+        let (syms, fps) = (root.join("symbols"), root.join("footprints/Fix.pretty"));
+        std::fs::create_dir_all(&syms).unwrap();
+        std::fs::create_dir_all(&fps).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(syms.join("Fix.kicad_sym"), SYM).unwrap();
+        std::fs::write(fps.join("RES2.kicad_mod"), MOD).unwrap();
+        let mut s = crate::session();
+        s.run("project.save", json!({"path": root.join("p.ccprj")})).unwrap();
+        let symbol = format!("{}:R", syms.join("Fix.kicad_sym").display());
+        let footprint = fps.join("RES2.kicad_mod");
+        let r = s.run("part.create", json!({"symbol": symbol, "footprint": footprint, "id": "SECOND", "out": root.join("sub/../p.cclib")})).unwrap();
+        assert!(s.library.get("SECOND").is_some(), "{r}");
+        assert_eq!(s.run("library.search", json!({"query": "SECOND"})).unwrap().as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn part_ids_that_differ_only_in_case_do_not_duplicate_a_pinned_or_project_part() {
+        let d = dir("case-id");
+        let mut s = crate::session();
+        s.run("project.save", json!({"path": d.join("c.ccprj")})).unwrap();
+        let mut pinned = s.library.get("RES-0603").unwrap().clone();
+        pinned.id = "TEAM-R1".into();
+        s.library.add([pinned]);
+        s.pinned.insert("TEAM-R1".into(), ("team".into(), d.join("team.cclib")));
+        let mut made = ap2112();
+        made["id"] = json!("team-r1");
+        // A part of the project's own wins over a linked one, under the id that one has.
+        assert_eq!(s.run("library.create_part", made).unwrap()["id"], "TEAM-R1");
+        let mut first = ap2112();
+        first["id"] = json!("TEAM-R2");
+        first["mpn"] = json!("TEST-LDO-CASE-A");
+        s.run("library.create_part", first).unwrap();
+        let mut second = ap2112();
+        second["id"] = json!("team-r2");
+        second["mpn"] = json!("TEST-LDO-CASE-B");
+        let e = s.run("library.create_part", second.clone()).unwrap_err().to_string();
+        assert!(e.contains("already has a part `TEAM-R2`"), "{e}");
+        second["replace"] = json!(true);
+        assert_eq!(s.run("library.create_part", second).unwrap()["id"], "TEAM-R2");
+        let kept = coppercraft_parts::cclib::load(&d.join("c.cclib")).unwrap();
+        assert_eq!(kept.iter().filter(|p| p.id.eq_ignore_ascii_case("team-r2")).count(), 1);
         std::fs::remove_dir_all(d).ok();
     }
 }

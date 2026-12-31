@@ -191,7 +191,7 @@ impl Fields {
         // A sheet with its own notes or revision history shows those, not a mix with the project's.
         // Any note counts, however it is numbered; the revision history starts at its first entry.
         let own_notes = own.iter().filter(given).any(|p| in_list(&p.name, "note"));
-        let own_history = own.iter().filter(given).any(|p| key(&p.name) == "rev1");
+        let own_history = own.iter().filter(given).any(|p| list_index(&key(&p.name), "rev") == Some(1));
         let hidden: Vec<&str> = [("note", own_notes), ("rev", own_history)].into_iter().filter_map(|(l, has)| has.then_some(l)).collect();
         for p in project.params.iter().filter(|p| !hidden.iter().any(|l| in_list(&p.name, l))).chain(own).filter(given) {
             self.set(&p.name, &p.value);
@@ -240,5 +240,32 @@ impl Fields {
         }
         out.push_str(rest);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Param;
+    use crate::sch::Sheet;
+
+    fn fields_with(project: &[(&str, &str)], sheet: &[(&str, &str)]) -> Fields {
+        let param = |(name, value): &(&str, &str)| Param { name: (*name).into(), value: (*value).into() };
+        let mut p = Project::default();
+        p.params = project.iter().map(param).collect();
+        let mut sh = Sheet { name: "Main".into(), ..Default::default() };
+        sh.params = sheet.iter().map(param).collect();
+        p.sheets.push(sh.into());
+        Fields::of(&p, 0)
+    }
+
+    #[test]
+    fn a_sheets_own_list_hides_the_projects_whole_list_whatever_field_comes_first() {
+        let f = fields_with(&[("Rev1", "A")], &[("Rev1 Date", "2026-12-02")]);
+        assert_eq!(f.get("Rev1"), None, "the project revision is not mixed in");
+        assert_eq!(f.get("Rev1 Date"), Some("2026-12-02"));
+        let f = fields_with(&[("Note1", "Project note")], &[("Note2", "Sheet note")]);
+        assert_eq!(f.get("Note1"), None, "the project note is not mixed in");
+        assert_eq!(f.get("Note2"), Some("Sheet note"));
     }
 }

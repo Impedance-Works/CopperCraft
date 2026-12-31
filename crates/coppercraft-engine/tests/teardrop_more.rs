@@ -27,7 +27,7 @@ fn tear_at(s: &Session, horizontal: bool) -> Id {
     }).unwrap_or_else(|| panic!("no {} teardrop", if horizontal { "horizontal" } else { "vertical" }))
 }
 
-fn state(s: &Session) -> (bool, usize, usize, usize, Vec<Sel>) {
+fn state(s: &Session) -> (bool, u64, usize, usize, Vec<Sel>) {
     (s.dirty, s.edits, s.undo.len(), s.redo.len(), s.selection.clone())
 }
 

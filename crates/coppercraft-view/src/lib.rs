@@ -388,6 +388,8 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
+    /// The lines under net labels on bare pins, by label id, worked out once per sheet.
+    bare_pin_lines: std::collections::HashMap<Id, [Point; 2]>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -433,6 +435,7 @@ impl SheetCache {
         let room = sch::LabelRoom::new(shown);
         self.labels = shown.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
+        self.bare_pin_lines = coppercraft_model::contact::bare_pin_lines(shown);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -468,6 +471,7 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
+            bare_pin_lines: coppercraft_model::contact::bare_pin_lines(&sheet),
             boxes: vec![None; sheet.items.len()],
             harness: harness_view::connectors(&sheet),
             ..Default::default()
@@ -497,40 +501,6 @@ impl SheetGhost {
         p.multiply_opacity(0.6);
         sheet_cached(&p, &xf, &self.cache, &self.sheet);
     }
-}
-
-/// Everything placed on a sheet, for Fit All Objects.
-pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::EMPTY;
-    for item in &sheet.items {
-        match &item.kind {
-            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
-            sch::Kind::HarnessConnector(c) => {
-                r.add(c.at);
-                r.add(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y));
-            }
-            sch::Kind::Component(c) => {
-                r.add(c.placement.at);
-                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
-            }
-            sch::Kind::NetLabel(l) => r.add(l.at),
-            sch::Kind::PowerPort(p) => r.add(p.at),
-            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
-            sch::Kind::Port(p) => r.add(p.at),
-            sch::Kind::SheetSymbol(s) => r.add(s.at),
-            sch::Kind::Text(t) => r.add(t.at),
-            sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => {
-                let (lo, hi) = f.shown_box();
-                r = r.union(coppercraft_model::geom::Rect::new(lo, hi));
-            }
-            sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
-            sch::Kind::ParameterSet(p) => r.add(p.at),
-            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
-            _ => {}
-        }
-    }
-    r
 }
 
 thread_local! {

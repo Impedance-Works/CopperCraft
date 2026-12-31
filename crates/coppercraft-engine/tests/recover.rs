@@ -788,13 +788,13 @@ fn a_recovery_matches_sheets_to_their_files_by_id() {
         assert_eq!(b == ids[1], what != "moved", "{what}: {listed:?}");
         check(b, &["PART_B", "PART_B2"], &["PART_A", "PART_C", "PART_X"]);
         check(ids[2], &["PART_C"], &["PART_A", "PART_B", "PART_B2", "PART_X"]);
-        for (id, path) in &listed {
-            if ![ids[0], b, ids[1], ids[2]].contains(id) {
-                let text = std::fs::read_to_string(file.parent().unwrap().join(path)).unwrap();
-                let (own, parts) = sheet_parts(&text);
-                assert_eq!(own, *id, "{what}: {path} holds sheet {own}");
-                assert!(parts.iter().all(|p| p.as_str() == "PART_X"), "{what}: sheet {id} holds {parts:?}");
-            }
+        let extra: Vec<(u64, &String)> = listed.iter().filter(|(id, _)| ![ids[0], b, ids[1], ids[2]].contains(id)).map(|(id, path)| (*id, path)).collect();
+        assert_eq!(extra.len(), if what == "added" { 1 } else { 0 }, "{what}: {listed:?}");
+        for (id, path) in extra {
+            let text = std::fs::read_to_string(file.parent().unwrap().join(path)).unwrap();
+            let (own, parts) = sheet_parts(&text);
+            assert_eq!(own, id, "{what}: {path} holds sheet {own}");
+            assert_eq!(parts, vec!["PART_X".to_string()], "{what}: sheet {id} holds {parts:?}");
         }
         coppercraft_model::file::open(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -895,7 +895,7 @@ fn discarding_a_recovery_whose_saved_file_cannot_be_read_is_refused() {
     let e = again.run("project.discard_changes", json!({"documents": ["Main"], "remove_unsaved": true})).unwrap_err().to_string();
     assert!(e.contains("cannot be read") && e.contains("Save to keep what is open here"), "{e}");
     assert_eq!(again.project, recovered, "the sheets stay");
-    assert!(again.document_changes().sheets.iter().all(|&changed| changed), "{:?}", again.document_changes().sheets);
+    assert_eq!(again.document_changes().sheets, [true]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -914,7 +914,7 @@ fn discarding_a_recovery_with_a_readable_saved_file_still_works() {
     assert_ne!(again.project.sheets, saved);
     again.run("project.discard_changes", json!({"documents": ["Main"]})).unwrap();
     assert_eq!(again.project.sheets, saved);
-    assert!(again.document_changes().sheets.iter().all(|&changed| !changed));
+    assert_eq!(again.document_changes().sheets, [false]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

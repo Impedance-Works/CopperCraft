@@ -270,6 +270,22 @@ pub fn first_embeddable(candidates: impl IntoIterator<Item = Vec<u8>>) -> Option
     candidates.into_iter().find(|b| embeddable(b))
 }
 
+/// The PostScript names of the system Arial and Times New Roman faces.
+const SYSTEM_PS: [[&str; 4]; 2] = [["ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT"], ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT"]];
+/// The file names of the system Arial and Times New Roman faces.
+const SYSTEM_FILES: [[[&str; 2]; 4]; 2] = [
+    [["Arial.ttf", "arial.ttf"], ["Arial Bold.ttf", "arialbd.ttf"], ["Arial Italic.ttf", "ariali.ttf"], ["Arial Bold Italic.ttf", "arialbi.ttf"]],
+    [["Times New Roman.ttf", "times.ttf"], ["Times New Roman Bold.ttf", "timesbd.ttf"], ["Times New Roman Italic.ttf", "timesi.ttf"], ["Times New Roman Bold Italic.ttf", "timesbi.ttf"]],
+];
+
+/// The system font for `serif` in style `k` from `dirs`, or none when no candidate is embeddable.
+fn find_system(dirs: &[&std::path::Path], serif: bool, k: usize) -> Option<(&'static [u8], &'static str)> {
+    let fam = usize::from(serif);
+    let files = dirs.iter().flat_map(|d| SYSTEM_FILES[fam][k].iter().map(move |f| d.join(f)));
+    let bytes = first_embeddable(files.filter_map(|p| std::fs::read(p).ok()))?;
+    Some((&*Box::leak(bytes.into_boxed_slice()), SYSTEM_PS[fam][k]))
+}
+
 /// The system's own Arial or Times New Roman in a style, when the machine has it: Altium draws
 /// with these, and Liberation's capitals are a little shorter, so text placed from their metrics
 /// only matches Altium's output pixel for pixel in the real face. Used only for a font named
@@ -280,25 +296,11 @@ pub fn first_embeddable(candidates: impl IntoIterator<Item = Vec<u8>>) -> Option
 fn system(serif: bool, k: usize) -> Option<(&'static [u8], &'static str)> {
     static FOUND: std::sync::OnceLock<[[Option<(&'static [u8], &'static str)>; 4]; 2]> = std::sync::OnceLock::new();
     let all = FOUND.get_or_init(|| {
-        let mut out = [[None; 4]; 2];
         if std::env::var("COPPERCRAFT_SYSTEM_FONTS").is_ok_and(|v| v == "0") {
-            return out;
+            return [[None; 4]; 2];
         }
-        const PS: [[&str; 4]; 2] = [["ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT"], ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT"]];
-        const FILES: [[[&str; 2]; 4]; 2] = [
-            [["Arial.ttf", "arial.ttf"], ["Arial Bold.ttf", "arialbd.ttf"], ["Arial Italic.ttf", "ariali.ttf"], ["Arial Bold Italic.ttf", "arialbi.ttf"]],
-            [["Times New Roman.ttf", "times.ttf"], ["Times New Roman Bold.ttf", "timesbd.ttf"], ["Times New Roman Italic.ttf", "timesi.ttf"], ["Times New Roman Bold Italic.ttf", "timesbi.ttf"]],
-        ];
-        let dirs = ["/System/Library/Fonts/Supplemental", "/Library/Fonts", "C:\\Windows\\Fonts", "/usr/share/fonts/truetype/msttcorefonts"];
-        for fam in 0..2 {
-            for k in 0..4 {
-                let files = dirs.iter().flat_map(|d| FILES[fam][k].iter().map(move |f| std::path::Path::new(d).join(f)));
-                if let Some(bytes) = first_embeddable(files.filter_map(|p| std::fs::read(p).ok())) {
-                    out[fam][k] = Some((&*Box::leak(bytes.into_boxed_slice()), PS[fam][k]));
-                }
-            }
-        }
-        out
+        let dirs = ["/System/Library/Fonts/Supplemental", "/Library/Fonts", "C:\\Windows\\Fonts", "/usr/share/fonts/truetype/msttcorefonts"].map(std::path::Path::new);
+        [false, true].map(|serif| [0, 1, 2, 3].map(|k| find_system(&dirs, serif, k)))
     });
     all[usize::from(serif)][k]
 }
@@ -634,13 +636,18 @@ pub fn placed_letters(text: &str, family: &str, bold: bool, italic: bool, height
 mod tests {
     #[test]
     fn a_system_arial_or_times_stands_in_for_liberation_with_the_same_widths() {
+        let mut used_system = false;
         for (name, liberation) in [("Arial", "LiberationSans"), ("Times New Roman", "LiberationSerif")] {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
                 let f = face(name, bold, italic);
                 let parsed = ttf_parser::Face::parse(f.data, 0).expect("the chosen face parses");
+                let k = usize::from(bold) + 2 * usize::from(italic);
+                let want_system = if name == "Arial" { SYSTEM_PS[0][k] } else { SYSTEM_PS[1][k] };
+                assert!(f.ps_name == want_system || f.ps_name.starts_with(liberation), "{name} {bold} {italic}: {}", f.ps_name);
                 // Whichever face is used, a different PostScript name tells the two apart in caches
                 // and PDFs, and Arial and Liberation Sans (Times and Liberation Serif) advance alike.
                 if !f.ps_name.starts_with(liberation) {
+                    used_system = true;
                     let lib = ttf_parser::Face::parse(face_liberation(name, bold, italic), 0).unwrap();
                     let adv = |p: &ttf_parser::Face, c: char| p.glyph_index(c).and_then(|g| p.glyph_hor_advance(g)).map(|a| f64::from(a) / f64::from(p.units_per_em()));
                     for c in "Hxg0.".chars() {
@@ -650,6 +657,34 @@ mod tests {
                 }
             }
         }
+        if !used_system {
+            println!("skipping comparison with system Arial and Times New Roman: they are not installed");
+        }
+    }
+
+    #[test]
+    fn system_font_files_are_picked_for_the_right_family_and_style() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-system-fonts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
+            ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"],
+        ];
+        for (fam, set) in [&SANS, &SERIF].into_iter().enumerate() {
+            for (k, name) in names[fam].iter().enumerate() {
+                std::fs::write(dir.join(name), set[k]).unwrap();
+            }
+        }
+        let dirs = [dir.as_path()];
+        for (fam, set) in [&SANS, &SERIF].into_iter().enumerate() {
+            for (k, bytes) in set.iter().enumerate() {
+                let (data, ps) = find_system(&dirs, fam == 1, k).expect("the test font file is found");
+                assert_eq!(ps, SYSTEM_PS[fam][k]);
+                assert!(data == *bytes, "{}", SYSTEM_PS[fam][k]);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A copy of Liberation Sans with its OS/2 `fsType` set to `fs`.
@@ -726,14 +761,15 @@ mod tests {
     #[test]
     fn every_listed_family_draws_in_its_own_file() {
         for (i, fam) in FAMILIES.into_iter().enumerate() {
-            for bold in [false, true] {
-                let f = resolve(fam, bold, false, false);
+            let has_italic = matches!(i, 2 | 3);
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let f = resolve(fam, bold, italic, false);
                 let face = ttf_parser::Face::parse(f.data, 0).unwrap();
                 let named = |id| face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| n.to_string()).collect::<Vec<_>>();
                 assert!(named(1).iter().chain(&named(16)).any(|n| n == fam), "{fam}: {:?}", named(1));
                 assert!(i < 4 || named(6).iter().any(|n| n == f.ps_name), "{}: {:?}", f.ps_name, named(6));
-                assert!(f.synth_bold != (bold && has_bold(fam)) || !bold, "{fam}");
-                assert!(!outlines("R1 +5V", fam, bold, false, 1_000_000, false).is_empty(), "{fam}");
+                assert_eq!((f.synth_bold, f.synth_italic), (bold && !has_bold(fam), italic && !has_italic), "{fam} {bold} {italic}");
+                assert!(!outlines("R1 +5V", fam, bold, italic, 1_000_000, false).is_empty(), "{fam} {bold} {italic}");
                 assert!(embeddable(f.data), "{fam} goes into a PDF");
             }
         }

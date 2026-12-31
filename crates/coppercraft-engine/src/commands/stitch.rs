@@ -236,7 +236,6 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
             return Ok(json!({"removed": removed, "repoured": pours.repoured, "stale_pours": pours.stale}));
         }
         let o = TeardropOptions { objects, nets, only, length: a.length.unwrap_or(1.0), width: a.width.unwrap_or(1.0) };
-        going("Placing teardrops", 0, 0)?;
         let (made, stopped) = watching(|| coppercraft_route::teardrops(b, &o));
         if stopped || made.cancelled {
             return Err(cancelled());

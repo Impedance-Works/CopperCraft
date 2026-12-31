@@ -2,7 +2,7 @@
 //! a placed component, or make a library part from it. Only the query text leaves the machine.
 
 use super::sheets;
-use crate::{Command, Error, Result, Session, params, params_part};
+use crate::{Command, Error, Result, params, params_part};
 use coppercraft_model::{Id, sch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -109,13 +109,10 @@ fn cache_file(dir: &std::path::Path, query: &str, limit: usize) -> PathBuf {
 
 /// The hits for `query`, from the cache when it is under a day old, else from the parts library;
 /// an older cached answer stands in when the library cannot be reached. Returns the source too.
-fn lookup(s: &Session, query: &str, limit: usize, refresh: bool, cache_only: bool) -> Result<(Vec<Hit>, &'static str, u64)> {
-    lookup_in(&s.supplier_cache, s.supplier_fixture.as_deref(), query, limit, refresh, cache_only)
-}
-
 fn lookup_in(dir: &std::path::Path, fixture: Option<&std::path::Path>, query: &str, limit: usize, refresh: bool, cache_only: bool) -> Result<(Vec<Hit>, &'static str, u64)> {
     let file = cache_file(dir, query, limit);
-    let cached: Option<CacheFile> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let cached: Option<CacheFile> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok())
+        .filter(|c: &CacheFile| c.query.eq_ignore_ascii_case(query));
     if let Some(c) = &cached
         && (cache_only || (!refresh && now().saturating_sub(c.fetched) < FRESH_SECS))
     {
@@ -165,7 +162,7 @@ cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Find Parts", "Search the JLC
             return Err(Error::Refused("`query` is empty; give a manufacturer part number or keywords such as \"AMS1117\"".into()));
         }
         let limit = a.limit.unwrap_or(20).clamp(1, 100);
-        let (hits, source, fetched) = lookup(s, q, limit, a.refresh, a.cache_only)?;
+        let (hits, source, fetched) = lookup_in(&s.supplier_cache, s.supplier_fixture.as_deref(), q, limit, a.refresh, a.cache_only)?;
         let results: Vec<Value> = hits
             .iter()
             .map(|h| {
@@ -287,6 +284,7 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Session;
 
     fn fixture() -> Session {
         let mut s = crate::session();
@@ -329,6 +327,19 @@ mod tests {
         warm(s.supplier_cache.clone(), Some(fix), "AMS1117-X", 25).unwrap();
         let r = s.run("part.search.supplier", json!({"query": "AMS1117-X", "limit": 25, "cache_only": true})).unwrap();
         assert_eq!(r["count"], 6);
+    }
+
+    #[test]
+    fn cached_answers_are_used_only_for_the_query_that_asked_for_them() {
+        let mut s = fixture();
+        let r = s.run("part.search.supplier", json!({"query": "10k 0603"})).unwrap();
+        assert_eq!(r["source"], "fixture");
+        s.supplier_fixture = Some(PathBuf::from("/nonexistent/none.json"));
+        for other in ["10k_0603", "10k/0603"] {
+            let e = s.run("part.search.supplier", json!({"query": other})).unwrap_err().to_string();
+            assert!(e.contains("offline") && e.contains(other), "{e}");
+        }
+        assert_eq!(s.run("part.search.supplier", json!({"query": "10k 0603"})).unwrap()["source"], "cache");
     }
 
     #[test]
