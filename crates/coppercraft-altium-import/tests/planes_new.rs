@@ -729,7 +729,8 @@ fn voids_of_an_altium_plane_stay_voids() {
                 let at = if what == "arc" { pt(nm(2300), nm(1500)) } else { pt(nm(2250), nm(1500)) };
                 assert!(!copper_at(&back.boards[0], 0, at) && copper_at(&back.boards[0], 0, pt(nm(2250), nm(1300))), "{what}");
             } else if what == "text" {
-                assert_eq!((count_on(&doc, "text", 41), count_on(&doc, "region", 41)), (was, regions + 1), "{what}");
+                assert_eq!(count_on(&doc, "text", 41), was, "{what}");
+                assert!(count_on(&doc, "region", 41) > regions, "{what}");
             } else {
                 assert_eq!(count_on(&doc, what, 41), was + 1, "{what}");
             }

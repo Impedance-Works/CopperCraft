@@ -439,8 +439,10 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`].
-pub(crate) const BOARD_REV: u32 = crate::TUNING_REV;
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`]; 17: see [`PLANE_VOID_REV`].
+pub(crate) const BOARD_REV: u32 = PLANE_VOID_REV;
+/// The [`BOARD_REV`] from which text and the copper of parts drawn on an internal plane are voids.
+pub(crate) const PLANE_VOID_REV: u32 = crate::TUNING_REV + 1;
 /// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
 /// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
@@ -1156,7 +1158,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, rev: u32, 
                 made.push(it.id);
             }
         }
-        plane_voids(b, project, layer);
+        plane_voids_as(b, project, layer, rev >= PLANE_VOID_REV);
         if !whole {
             made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
         }
@@ -1206,19 +1208,24 @@ fn fill_void(a: Point, b: Point, angle: f64) -> Polygon {
     Polygon { outline: outline.to_vec(), holes: vec![] }
 }
 
+/// The gap text `t` makes in a plane, in the coordinates `t` has.
+fn text_voids(t: &Text) -> Vec<Polygon> {
+    if t.font.is_stroke() {
+        coppercraft_shapes::font::board_text(t).into_iter().map(|(a, b)| capsule(a, b, t.stroke)).collect()
+    } else {
+        coppercraft_shapes::font::board_outline(t)
+    }
+}
+
 /// The void that `kind`, drawn on plane `layer`, makes in Altium: a gap of its own shape, strokes
 /// with their width. None for anything else.
-fn void_polygons(kind: &Kind, layer: Layer) -> Option<Vec<Polygon>> {
+fn void_polygons(kind: &Kind, layer: Layer, texts: bool) -> Option<Vec<Polygon>> {
     match kind {
         Kind::Track { layer: x, a, b, width } if *x == layer => Some(vec![capsule(*a, *b, *width)]),
         Kind::Arc { layer: x, arc, width } if *x == layer => Some(arc.flatten(1_000).windows(2).map(|w| capsule(w[0], w[1], *width)).collect()),
         Kind::Fill { layer: x, a, b, angle } if *x == layer => Some(vec![fill_void(*a, *b, *angle)]),
         Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer => Some(vec![polygon.clone()]),
-        Kind::Text(t) if t.layer == layer => Some(if t.font.is_stroke() {
-            coppercraft_shapes::font::board_text(t).into_iter().map(|(a, b)| capsule(a, b, t.stroke)).collect()
-        } else {
-            coppercraft_shapes::font::board_outline(t)
-        }),
+        Kind::Text(t) if texts && t.layer == layer => Some(text_voids(t)),
         _ => None,
     }
 }
@@ -1226,8 +1233,13 @@ fn void_polygons(kind: &Kind, layer: Layer) -> Option<Vec<Polygon>> {
 /// The split lines (strokes), fills, regions, texts and footprint copper on plane `layer` become
 /// cutouts.
 pub(crate) fn plane_voids(b: &mut Board, project: &mut Project, layer: Layer) {
+    plane_voids_as(b, project, layer, true);
+}
+
+/// [`plane_voids`], with the texts and the copper of parts too when `texts`.
+fn plane_voids_as(b: &mut Board, project: &mut Project, layer: Layer, texts: bool) {
     let mut cuts = vec![];
-    b.items.retain(|it| match void_polygons(&it.kind, layer) {
+    b.items.retain(|it| match void_polygons(&it.kind, layer, texts) {
         Some(polys) => {
             cuts.extend(polys.into_iter().map(|p| (it.origin.clone(), p)));
             false
@@ -1237,11 +1249,30 @@ pub(crate) fn plane_voids(b: &mut Board, project: &mut Project, layer: Layer) {
     for (o, polygon) in cuts {
         b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into());
     }
+    if !texts {
+        return;
+    }
     for c in &mut b.components {
+        let pl = c.placement.xf();
+        let placed: Vec<Option<Vec<Polygon>>> = {
+            let place = coppercraft_shapes::Place::of(c);
+            c.footprint.items.iter().map(|it| match &it.kind {
+                Kind::Text(t) if t.layer == layer => Some(
+                    text_voids(&place.text(t))
+                        .into_iter()
+                        .map(|poly| Polygon {
+                            outline: poly.outline.into_iter().map(|q| pl.unapply(q)).collect(),
+                            holes: poly.holes.into_iter().map(|h| h.into_iter().map(|q| pl.unapply(q)).collect()).collect(),
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            }).collect()
+        };
         let items = std::mem::take(&mut c.footprint.items);
         let mut kept = Vec::with_capacity(items.len());
-        for it in items {
-            let Some(polys) = void_polygons(&it.kind, layer) else {
+        for (it, polys) in items.into_iter().zip(placed) {
+            let Some(polys) = polys.or_else(|| void_polygons(&it.kind, layer, true)) else {
                 kept.push(it);
                 continue;
             };

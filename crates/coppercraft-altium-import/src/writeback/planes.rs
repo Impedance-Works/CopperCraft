@@ -219,7 +219,7 @@ fn near_ring(ring: &[Point], p: Point) -> f64 {
 /// which Altium takes out of a plane too, and which other programs do not take for copper.
 /// Those along the board's edge are left out, as [`Planes::finish`] makes them from the edge.
 fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
-    fn one(it: &mut Item, layer: Layer, edge: &[Point], pullback: Coord) -> bool {
+    fn one(it: &mut Item, layer: Layer, edge: Option<&[Point]>, pullback: Coord) -> bool {
         let Kind::Region { layer: l, polygon, kind: RegionKind::Cutout } = &it.kind else { return true };
         if *l != layer {
             return true;
@@ -227,7 +227,7 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
         // An arc was read as short lines.
         let stream = it.origin.as_ref().map_or("", |o| if o.stream == "Arcs6" { "Tracks6" } else { o.stream.as_str() });
         let shape = keepout::drawn(stream, layer, polygon);
-        if let Some(Kind::Track { a, b, width, .. }) = &shape
+        if let (Some(edge), Some(Kind::Track { a, b, width, .. })) = (edge, &shape)
             && (width - 2 * pullback).abs() <= NEAR
             && [*a, *b].iter().all(|&p| near_ring(edge, p) <= NEAR as f64)
         {
@@ -238,9 +238,9 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
         }
         true
     }
-    b.items.retain_mut(|it| one(it, layer, edge, pullback));
+    b.items.retain_mut(|it| one(it, layer, Some(edge), pullback));
     for c in &mut b.components {
-        c.footprint.items.retain_mut(|it| one(it, layer, edge, pullback));
+        c.footprint.items.retain_mut(|it| one(it, layer, None, pullback));
     }
 }
 
