@@ -125,9 +125,10 @@ fn via_rule(b: &mut Board) -> Option<Rule> {
 }
 
 /// Copper on plane `layer`, which would cut it in Altium, and how many objects there Altium had as
-/// voids. The import makes cutouts of the free lines, arcs, fills and regions on an Altium plane, so
-/// one that is copper was drawn here or was on a signal layer. Only texts and the objects of parts
-/// stay as they are, on a layer that is [`Layer::Plane`] as nothing but Altium's own planes are.
+/// voids. The import makes cutouts of the lines, arcs, fills, regions, texts and footprint copper on
+/// an Altium plane, so one that is copper was drawn here or was on a signal layer. An older import
+/// left texts and the objects of parts as they are, on a layer that is [`Layer::Plane`] as nothing
+/// but Altium's own planes are.
 fn drawn_on(b: &Board, layer: Layer, copper: usize) -> (Option<&'static str>, usize) {
     let what = |it: &Item, on: &dyn Fn(Layer) -> Layer| {
         let (l, what) = match &it.kind {
@@ -218,7 +219,7 @@ fn near_ring(ring: &[Point], p: Point) -> f64 {
 /// which Altium takes out of a plane too, and which other programs do not take for copper.
 /// Those along the board's edge are left out, as [`Planes::finish`] makes them from the edge.
 fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
-    b.items.retain_mut(|it| {
+    fn one(it: &mut Item, layer: Layer, edge: &[Point], pullback: Coord) -> bool {
         let Kind::Region { layer: l, polygon, kind: RegionKind::Cutout } = &it.kind else { return true };
         if *l != layer {
             return true;
@@ -233,12 +234,14 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
             return false;
         }
         if let Some(kind) = shape {
-            let mut item = (**it).clone();
-            item.kind = kind;
-            *it = item.into();
+            it.kind = kind;
         }
         true
-    });
+    }
+    b.items.retain_mut(|it| one(it, layer, edge, pullback));
+    for c in &mut b.components {
+        c.footprint.items.retain_mut(|it| one(it, layer, edge, pullback));
+    }
 }
 
 impl Planes {

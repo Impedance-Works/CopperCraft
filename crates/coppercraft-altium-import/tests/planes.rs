@@ -72,6 +72,17 @@ fn records(path: &Path) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     (d.fills().iter().map(|f| f.raw().to_vec()).collect(), d.regions().iter().map(|r| r.raw().to_vec()).collect())
 }
 
+fn all_records(path: &Path) -> Vec<(&'static str, Vec<u8>)> {
+    let d = PcbDoc::read(path).unwrap();
+    let mut out = vec![];
+    out.extend(d.tracks().iter().map(|x| ("Tracks6", x.raw().to_vec())));
+    out.extend(d.arcs().iter().map(|x| ("Arcs6", x.raw().to_vec())));
+    out.extend(d.fills().iter().map(|x| ("Fills6", x.raw().to_vec())));
+    out.extend(d.texts().iter().map(|x| ("Texts6", x.raw().to_vec())));
+    out.extend(d.regions().iter().map(|x| ("Regions6", x.raw().to_vec())));
+    out
+}
+
 #[test]
 fn a_fill_and_a_region_on_a_plane_are_voids_and_stay_as_they_were_in_altium() {
     let (dir, src) = synthetic("voids", |_| {});
@@ -139,17 +150,141 @@ fn a_void_from_a_region_is_moved_deleted_and_put_on_a_copper_layer() {
     assert!(back.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Region { layer: Layer::Copper(0), kind: RegionKind::Cutout, .. })));
 }
 
+/// Free text and the copper a footprint draws on an internal plane are gaps there, in the pour,
+/// the Gerbers and everything else, and the file keeps its records.
+fn text_and_part_graphics_on_plane(doc: &mut PcbDoc) {
+    let mut t = build::text("I", 0, None);
+    t.set_layer(AL::Plane(1));
+    t.set_x(2200 * 10_000);
+    t.set_y(1200 * 10_000);
+    t.set_height(200 * 10_000);
+    t.set_stroke_width(20 * 10_000);
+    doc.texts_mut().push(t);
+    doc.components_mut().push(PropRecord::from_pairs(&[("SOURCEDESIGNATOR", "U1"), ("PATTERN", "P"), ("LAYER", "TOP"), ("X", "0mil"), ("Y", "0mil"), ("ROTATION", "0")]));
+    let mut tr = build::track();
+    tr.set_layer(AL::Plane(1));
+    tr.set_x1(2100 * 10_000);
+    tr.set_y1(2500 * 10_000);
+    tr.set_x2(2400 * 10_000);
+    tr.set_y2(2500 * 10_000);
+    tr.set_width(60 * 10_000);
+    tr.set_component(Some(0));
+    doc.tracks_mut().push(tr);
+    let mut a = build::arc();
+    a.set_layer(AL::Plane(1));
+    a.set_cx(2600 * 10_000);
+    a.set_cy(2500 * 10_000);
+    a.set_radius(80 * 10_000);
+    a.set_start_angle(0.0);
+    a.set_end_angle(90.0);
+    a.set_width(40 * 10_000);
+    a.set_component(Some(0));
+    doc.arcs_mut().push(a);
+    let mut f = build::fill();
+    f.set_layer(AL::Plane(1));
+    f.set_x1(2100 * 10_000);
+    f.set_y1(2300 * 10_000);
+    f.set_x2(2300 * 10_000);
+    f.set_y2(2380 * 10_000);
+    f.set_component(Some(0));
+    doc.fills_mut().push(f);
+    let mut ft = build::text("H", 0, None);
+    ft.set_layer(AL::Plane(1));
+    ft.set_x(2500 * 10_000);
+    ft.set_y(1200 * 10_000);
+    ft.set_height(150 * 10_000);
+    ft.set_stroke_width(15 * 10_000);
+    ft.set_component(Some(0));
+    doc.texts_mut().push(ft);
+}
+
 #[test]
-fn text_on_a_plane_and_a_split_plane_are_warned_about() {
+fn text_and_footprint_graphics_on_a_plane_are_voids_and_stay_as_they_were_in_altium() {
+    let (dir, src) = synthetic("art", text_and_part_graphics_on_plane);
+    let imp = coppercraft_altium_import::import(&src).unwrap();
+    assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+    let b = &imp.project.boards[0];
+    let all: Vec<&Item> = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| c.footprint.items.iter())).collect();
+    assert!(!all.iter().any(|i| match &i.kind {
+        Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } => *layer == Layer::Plane(0),
+        Kind::Text(t) => t.layer == Layer::Plane(0),
+        _ => false,
+    }), "no copper drawn on the plane");
+    let count = |stream: &str| all.iter().filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == stream) && matches!(i.kind, Kind::Region { layer: Layer::Plane(0), kind: RegionKind::Cutout, .. })).count();
+    assert_eq!((count("Fills6"), count("Regions6"), count("Tracks6")), (2, 1, 1));
+    assert!(count("Arcs6") >= 1 && count("Texts6") >= 2, "the arc and both texts are cutouts");
+    assert!(plane_copper(b, pt(nm(2800), nm(2800))), "the plane itself");
+    for at in [pt(nm(2250), nm(2500)), pt(nm(2200), nm(2340)), pt(nm(2600), nm(2580))] {
+        assert!(!plane_copper(b, at), "a footprint graphic cuts the plane at {at:?}");
+    }
+    for it in all.iter().copied().filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Texts6")) {
+        if let Kind::Region { polygon, .. } = &it.kind {
+            assert!(!plane_copper(b, polygon.bbox().centre()), "text cuts the plane");
+        }
+    }
+    let out = dir.join("same");
+    let r = export(&imp.project, &src, &out).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(all_records(&out.join("Board.PcbDoc")) == all_records(&src));
+}
+
+#[test]
+fn moving_or_deleting_a_void_from_a_text_or_a_part_is_named_and_leaves_the_record() {
+    let (dir, src) = synthetic("edited-art", text_and_part_graphics_on_plane);
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    for stream in ["Texts6", "Tracks6"] {
+        for delete in [false, true] {
+            let mut p = p.clone();
+            let b = &mut p.boards[0];
+            let is = |i: &Item| {
+                i.origin.as_ref().is_some_and(|o| o.stream == stream)
+                    && matches!(i.kind, Kind::Region { layer: Layer::Plane(0), kind: RegionKind::Cutout, .. })
+            };
+            if let Some(k) = b.items.iter().position(|i| is(i)) {
+                if delete {
+                    b.items.remove(k);
+                } else if let Kind::Region { polygon, .. } = &mut b.items[k].kind {
+                    polygon.outline.iter_mut().for_each(|q| q.x += nm(100));
+                }
+            } else {
+                for c in &mut b.components {
+                    if let Some(k) = c.footprint.items.iter().position(is) {
+                        if delete {
+                            c.footprint.items.remove(k);
+                        } else if let Kind::Region { polygon, .. } = &mut c.footprint.items[k].kind {
+                            polygon.outline.iter_mut().for_each(|q| q.x += nm(100));
+                        }
+                        break;
+                    }
+                }
+            }
+            let out = dir.join(format!("{stream}-{delete}"));
+            let r = export(&p, &src, &out).unwrap();
+            assert!(r.warnings.iter().any(|w| w.contains(stream)), "{stream} delete={delete}: {:?}", r.warnings);
+            assert!(all_records(&out.join("Board.PcbDoc")) == all_records(&src));
+        }
+    }
+}
+
+#[test]
+fn text_on_a_plane_is_a_void_and_a_split_plane_is_warned_about() {
     let (_, src) = synthetic("warned", |doc| {
         let mut t = build::text("X", 0, None);
         t.set_layer(AL::Plane(1));
+        t.set_x(2200 * 10_000);
+        t.set_y(1200 * 10_000);
+        t.set_height(200 * 10_000);
+        t.set_stroke_width(20 * 10_000);
         doc.texts_mut().push(t);
         doc.polygons_mut().push(PropRecord::from_pairs(&[("LAYER", "PLANE1"), ("NET", "1"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "500mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "500mil"), ("VY2", "500mil")]));
     });
-    let w = coppercraft_altium_import::import(&src).unwrap().warnings;
-    assert!(w.iter().any(|w| w.contains("1 text") && w.contains("negative") && w.contains("Gerber")), "{w:?}");
+    let imp = coppercraft_altium_import::import(&src).unwrap();
+    let w = &imp.warnings;
+    assert!(!w.iter().any(|w| w.contains("negative") || w.contains("Gerber")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("split") && w.contains("do not make fab files")), "{w:?}");
+    let b = &imp.project.boards[0];
+    let voids: Vec<_> = b.items.iter().filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Texts6") && matches!(i.kind, Kind::Region { kind: RegionKind::Cutout, .. })).collect();
+    assert!(!voids.is_empty() && !b.items.iter().any(|i| matches!(i.kind, Kind::Text(_))), "text on the plane is a void");
     let (_, plain) = synthetic("plain", |_| {});
     let w = coppercraft_altium_import::import(&plain).unwrap().warnings;
     assert!(!w.iter().any(|w| w.contains("split") || w.contains("negative")), "{w:?}");

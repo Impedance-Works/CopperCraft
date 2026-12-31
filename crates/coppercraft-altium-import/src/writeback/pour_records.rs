@@ -329,15 +329,16 @@ pub(super) fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, fi
     }).collect()
 }
 
-/// The voids the import made in internal planes from tracks, arcs and fills, by the record each
-/// came from. [`by_origin`] leaves them out, so an edit to one is found here. (Voids from regions
-/// are compared with the other regions.)
+/// The voids the import made in internal planes from tracks, arcs, fills and texts, by the record
+/// each came from, in footprints too. [`by_origin`] leaves them out, so an edit to one is found
+/// here. (Voids from regions are compared with the other regions.)
 pub(super) fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &'a Polygon)>> {
     let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for it in &b.items {
+    let items = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| c.footprint.items.iter()));
+    for it in items {
         if let (Some(Origin { file: f, stream, index }), Kind::Region { layer, polygon, kind: RegionKind::Cutout }) = (&it.origin, &it.kind)
             && f == file
-            && matches!(stream.as_str(), "Tracks6" | "Arcs6" | "Fills6")
+            && matches!(stream.as_str(), "Tracks6" | "Arcs6" | "Fills6" | "Texts6")
         {
             out.entry((stream.as_str(), *index)).or_default().push((*layer, polygon));
         }

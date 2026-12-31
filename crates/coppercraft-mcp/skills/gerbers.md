@@ -19,8 +19,8 @@
  polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
  `pcb.tools.polygon_pours.repour_modified {"board": 0}` (Tools > Polygon Pours > Repour Modified) fixes it and leaves the others as
  they are. Repouring every pour of an imported board can give copper that differs from Altium's.
- The fab exports and export sets warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
- copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few,
+ The fab exports and export sets warn, in `warnings`, of text and footprint objects still drawn as copper on an internal plane:
+ they are copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few,
  and repeat what an Altium import could not hold (`import_loss` in pcb.drc), waived or not: do not order that board from these files.
  `export.kicad` repeats that too.
  Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),

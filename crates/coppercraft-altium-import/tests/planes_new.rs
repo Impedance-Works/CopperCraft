@@ -708,12 +708,13 @@ fn a_layer_made_a_plane_here_stays_a_signal_layer_in_the_original() {
 }
 
 /// What cut a plane in Altium still does in a new file, also after the plane was a signal layer here
-/// for a while. Texts and the objects of parts are drawn here as copper, which is said.
+/// for a while. Texts become polygon cutouts, as Altium has them.
 #[test]
 fn voids_of_an_altium_plane_stay_voids() {
     for what in DRAWN {
         let mut doc = original();
         let was = count_on(&doc, what, 41);
+        let regions = count_on(&doc, "region", 41);
         drawn(&mut doc, AL::Plane(3), what);
         let mut p = read(&folder(&format!("void-{what}")), &doc);
         for turned in [false, true] {
@@ -727,10 +728,12 @@ fn voids_of_an_altium_plane_stay_voids() {
             if matches!(what, "track" | "arc") {
                 let at = if what == "arc" { pt(nm(2300), nm(1500)) } else { pt(nm(2250), nm(1500)) };
                 assert!(!copper_at(&back.boards[0], 0, at) && copper_at(&back.boards[0], 0, pt(nm(2250), nm(1300))), "{what}");
+            } else if what == "text" {
+                assert_eq!((count_on(&doc, "text", 41), count_on(&doc, "region", 41)), (was, regions + 1), "{what}");
             } else {
                 assert_eq!(count_on(&doc, what, 41), was + 1, "{what}");
             }
-            assert_eq!(said.iter().any(|w| w.contains("cut its copper in Altium")), matches!(what, "text" | "part"), "{what}: {said:?}");
+            assert!(!said.iter().any(|w| w.contains("cut its copper in Altium")), "{what}: {said:?}");
         }
     }
 }
