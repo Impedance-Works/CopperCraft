@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any of them: `net` (a name, or null for no net). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any copper kind: `net` (a name, or null for no net; text and dimensions have none). Vias and free pads also take `mask` (covered, open_top, open_bottom or open) and `mask_expansion` (a length, or null for the board rules). Vias also take `protection`, how the fab closes them up: an IPC-4761 type such as VII (filled and capped), or null for none. Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -192,6 +192,12 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if let Some(n) = net {
                         p.net = n;
                     }
+                }
+                pcb::Kind::Text(_) if net.is_some() => {
+                    return Err(Error::Refused(format!("item {id} is text, which has no net: remove it from the items, or set a property other than net")));
+                }
+                pcb::Kind::Dimension(_) if net.is_some() => {
+                    return Err(Error::Refused(format!("item {id} is a dimension, which has no net: remove it from the items, or set a property other than net")));
                 }
                 _ => {}
             }

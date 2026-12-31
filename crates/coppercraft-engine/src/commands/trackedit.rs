@@ -70,8 +70,11 @@ cmd!(BREAK_TRACK, "edit.move.break_track", "Break Track", "Break straight track 
         if t <= 0.0 || t >= 1.0 || at == p || at == q {
             return Err(Error::Refused("that point is at the end of the track: break it somewhere along its length".into()));
         }
-        let new = split(s, a.board, Id(a.item), at)?;
         let corner = a.to.map_or(at, |t| t.pt());
+        if corner == p || corner == q {
+            return Err(Error::Refused("the new corner would sit on the track's end and leave a piece with no length: give `to` further along the track".into()));
+        }
+        let new = split(s, a.board, Id(a.item), at)?;
         let b = board_mut(s, a.board)?;
         for i in b.items.iter_mut().filter(|i| i.id.0 == a.item || i.id == new) {
             if let pcb::Kind::Track { a: p, b: q, .. } = &mut i.kind {
@@ -91,7 +94,11 @@ cmd!(DRAG_TRACK_END, "edit.move.drag_track_end", "Drag Track End", "Move the tra
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, at: P, to: P, tolerance: Option<Len> }
         let a: A = params("edit.move.drag_track_end", v)?;
-        let (q, to, tol) = (a.at.pt(), a.to.pt(), a.tolerance.map_or(250_000, |t| t.0) as f64);
+        let tol = a.tolerance.map_or(250_000, |t| t.0);
+        if tol < 0 {
+            return Err(Error::Refused("tolerance cannot be negative: give a distance such as \"0.25mm\", or leave it out".into()));
+        }
+        let (q, to, tol) = (a.at.pt(), a.to.pt(), tol as f64);
         let b = board_mut(s, a.board)?;
         let end = b
             .items
@@ -134,7 +141,10 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, a: P, b: P, layer: Option<super::board::LayerArg>, gap: Option<Len> }
         let a: A = params("edit.slice_tracks", v)?;
-        let (c, d, gap) = (a.a.pt(), a.b.pt(), a.gap.map_or(0, |g| g.0).max(0));
+        if a.gap.is_some_and(|g| g.0 < 0) {
+            return Err(Error::Refused("gap cannot be negative: give a length such as \"1mm\", or leave it out".into()));
+        }
+        let (c, d, gap) = (a.a.pt(), a.b.pt(), a.gap.map_or(0, |g| g.0));
         if c == d {
             return Err(Error::Refused("the slice line needs two different points `a` and `b`".into()));
         }
@@ -150,6 +160,9 @@ cmd!(SLICE_TRACKS, "edit.slice_tracks", "Slice Tracks", "Cut every straight trac
             .collect();
         if cuts.is_empty() {
             return Err(Error::Refused("the line crosses no track: draw it across the tracks to cut".into()));
+        }
+        if gap > 0 && cuts.iter().any(|(_, at, p, q)| dist(*at, *p) * 2.0 <= gap as f64 || dist(*at, *q) * 2.0 <= gap as f64) {
+            return Err(Error::Refused(format!("gap {:.3} mm is too long for the track it would cut: use a smaller gap, or leave it out", gap as f64 / 1e6)));
         }
         let mut made = vec![];
         for (id, at, p, q) in cuts {

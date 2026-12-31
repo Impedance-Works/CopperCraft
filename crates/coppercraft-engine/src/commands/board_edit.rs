@@ -220,7 +220,7 @@ impl Shape {
     }
 }
 
-cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` it goes through every layer; without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
+cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mounting pad, a pad for a wire). With a `hole` above zero it goes through every layer (`hole` 0 or left out is a surface pad); without one it sits on `layer` (top by default). Shapes: round, rect, octagon, roundrect.", edits: true,
     example: json!({"board": 0, "at": ["20mm", "10mm"], "size": ["1.6mm", "1.6mm"], "hole": "0.8mm", "shape": "round", "name": "TP1", "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -231,13 +231,19 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
             return Err(Error::Refused("a pad needs a size above zero, e.g. \"size\": [\"1.5mm\", \"1.5mm\"]".into()));
         }
         if let Some(h) = a.hole
+            && h.0 < 0
+        {
+            return Err(Error::Refused(format!("the hole ({:.3} mm) must be above zero: give a positive `hole`, or leave it out for a surface-mount pad", h.0 as f64 / 1e6)));
+        }
+        let hole = a.hole.filter(|h| h.0 > 0);
+        if let Some(h) = hole
             && h.0 >= size.x.min(size.y)
         {
             return Err(Error::Refused(format!("the hole ({:.3} mm) must be smaller than the pad ({:.3} mm): make `size` bigger or `hole` smaller", h.0 as f64 / 1e6, size.x.min(size.y) as f64 / 1e6)));
         }
         let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
-        let l = match (&a.hole, &a.layer) {
+        let l = match (&hole, &a.layer) {
             (Some(_), _) => pcb::Layer::MultiLayer,
             (None, Some(l)) => layer(b, l)?,
             (None, None) => pcb::Layer::Copper(0),
@@ -248,7 +254,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let net = net_id(b, a.net);
         let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
-        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
+        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) }.into());
         Ok(json!({"id": id.0}))
     });
@@ -347,7 +353,7 @@ fn corners(b: &pcb::Board) -> Vec<Option<Point>> {
     }).collect()
 }
 
-cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. With nothing to do it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
+cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner of the board outline: move corner `index` (or the corner nearest `at`) `to` a point, `delete` it, or `split` edge `index` with a new corner at `to`. Give `index` or `at` to edit; with neither it lists the corners. Corners next to an arc edge cannot move: redraw that shape with Design > Board Shape.", edits: true,
     example: json!({"board": 0, "index": 1, "to": ["52mm", "2mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -366,6 +372,7 @@ cmd!(OUTLINE_VERTEX, "pcb.outline.vertex", "Edit Board Shape", "Edit one corner 
                 let p = p.pt();
                 corners(b).iter().enumerate().filter_map(|(i, c)| c.map(|c| (i, c.distance(p)))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0).ok_or_else(|| Error::Refused("the outline is all arcs; redraw it with Design > Board Shape".into()))?
             }
+            (None, None) if a.to.is_some() || a.delete || a.split => return Err(Error::Refused("say which corner: give its `index`, or `at` a point near it (pcb.outline.vertex with only `board` lists the corners)".into())),
             (None, None) => return Ok(json!({"corners": list(b)})),
         };
         let line = |i: usize| matches!(b.outline[i], pcb::Edge::Line { .. });
