@@ -198,6 +198,17 @@ fn rul_import_then_drc() {
 }
 
 #[test]
+fn ccrules_error_counts_blank_lines() {
+    let dir = scratch("lines");
+    let path = dir.join("bad.ccrules");
+    std::fs::write(&path, "{\"format\":\"ccrules 1\"}\n\nnot json\n").unwrap();
+    let mut s = session();
+    let e = s.run("rules.import", json!({"path": path})).unwrap_err().to_string();
+    assert!(e.contains("line 3"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rules_save_with_the_board() {
     let mut s = session();
     s.run("rules.set", json!({"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "values": {"GAP": "0.4mm"}})).unwrap();
