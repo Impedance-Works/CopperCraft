@@ -55,14 +55,18 @@ fn shown(view: &str) -> String {
 #[test]
 fn every_state_says_what_happens_next_and_only_offers_what_works() {
     let all = ["Check Now", "Restart to Update", "Update", "Restart", "Try Again", "Copy Command to Switch to Staging", "Copy Command to Switch to Main", "Copy Command to Add It"];
+    let at = crate::version::offered("0.3.0+2026.12.30.624945").1.unwrap();
+    let ready = format!("0.3.0 beta, built {at}, is ready.");
+    let available = format!("0.3.0 beta, built {at}, is available.");
+    let downloading = format!("Downloading 0.3.0 beta, built {at}: 31 of 74 MB.");
     let cases: &[(&str, &[&str], &[&str])] = &[
-        ("itself,current,staging,beta", &["Every change, as soon as it lands", "Beta 2026.12.24.3410", "Up to date. Last checked today at ", "every hour"], &["Check Now"]),
+        ("itself,current,staging,beta", &["Every change, as soon as it lands", "0.3.0 beta", "Built 30 December 2026, 6:12 pm", "Up to date. Last checked today at ", "every hour"], &["Check Now"]),
         ("itself,current,main,release", &["Finished releases only.\n", "0.1.2", "Up to date."], &["Check Now"]),
         ("itself,current,main,beta", &["You keep this beta until a newer release is out.", "Waiting for the next release."], &["Check Now"]),
-        ("itself,ready,staging,beta", &["2026.12.24.3412 is ready.", "You are asked about unsaved work first."], &["Restart to Update"]),
-        ("itself,downloading,staging,beta", &["Downloading 2026.12.24.3412: 31 of 74 MB.", "You can keep working."], &[]),
+        ("itself,ready,staging,beta", &[&ready, "You are asked about unsaved work first."], &["Restart to Update"]),
+        ("itself,downloading,staging,beta", &[&downloading, "You can keep working."], &[]),
         ("itself,downloading-unknown,main,release", &["Downloading 0.1.3: 31 MB so far."], &[]),
-        ("itself,offered,staging,beta", &["2026.12.24.3412 is available."], &["Check Now"]),
+        ("itself,offered,staging,beta", &[&available], &["Check Now"]),
         ("itself,checking,main,release", &["Checking for updates."], &[]),
         ("itself,failed,main,release", &["Could not check: no connection. Last checked yesterday at "], &["Check Now"]),
         ("system,offered,main,release", &["This follows the software source", "0.1.3 is available.", "It asks for your password."], &["Update", "Copy Command to Switch to Staging"]),
@@ -115,7 +119,7 @@ fn restart_to_update_asks_about_unsaved_work_and_cancel_keeps_it_waiting() {
     assert!(shell.quitting() && !told.contains(&ViewportCommand::Close));
     click(&ctx, &mut shell, "Cancel");
     assert!(!shell.quitting() && shell.session.dirty);
-    assert_eq!(shell.update_view().state, State::Ready("2026.12.24.3412".into()));
+    assert_eq!(shell.update_view().state, State::Ready("0.3.0+2026.12.30.624945".into()));
 
     click(&ctx, &mut shell, "Restart to Update");
     let told = click(&ctx, &mut shell, "Don't Save");

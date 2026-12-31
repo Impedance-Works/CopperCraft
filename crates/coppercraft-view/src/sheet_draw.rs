@@ -206,13 +206,21 @@ pub fn port(p: &egui::Painter, xf: &Xf, port: &sch::Port, style: &sch::Style) {
 
 /// Draw a net label.
 pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
-    net_label_in(p, xf, l, rgb(NET_LABEL));
+    net_label_in(p, xf, l, rgb(NET_LABEL), None);
 }
 
-/// A net label in colour `ink` (its own Color, when it has one).
-fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
+/// A net label in colour `ink` (its own Color, when it has one), with the line under a
+/// name on a bare pin when it has one.
+fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32, line: Option<[Point; 2]>) {
     let (angle, anchor) = l.readable();
     glow_text(p, xf, || words::net_label_mark(l));
+    // The default font is egui's here: the line is as long as the name it draws, which the estimate
+    // the other renderers use is not.
+    let px = xf.len(l.height());
+    let drawn = || (l.font.is_stroke() && px >= 3.0).then(|| l.underline_of((f64::from(laid_out(p, &sch::parse_overbar(&l.text).0, px, ink).size().x / px) * l.height() as f64) as i64)).flatten();
+    if let Some([a, b]) = line.and_then(|line| drawn().or(Some(line))) {
+        p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W / 2, 1.0, ink));
+    }
     name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, ink);
 }
 
@@ -259,6 +267,25 @@ pub fn sheet_cached(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch:
     }
 }
 
+fn sheet_item_visible(cache: &SheetCache, item: &sch::Item, idx: usize, view: &coppercraft_model::geom::Rect, highlight_ids: Option<&[u64]>) -> bool {
+    highlight_ids.is_none_or(|ids| ids.contains(&item.id.0))
+        && cache.boxes.get(idx).copied().flatten().is_none_or(|b| b.intersects(view))
+        && sch_shown(&item.kind)
+}
+
+/// No ERC crosses draw first, under the net names, so they never hide a first letter.
+fn no_erc_items(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, view: &coppercraft_model::geom::Rect, highlight_ids: Option<&[u64]>) {
+    for (idx, item) in sheet.items.iter().enumerate() {
+        if !sheet_item_visible(cache, item, idx, view, highlight_ids) || !matches!(item.kind, sch::Kind::NoErc { .. }) {
+            continue;
+        }
+        let item = cache.built.get(&idx).unwrap_or(item);
+        if let sch::Kind::NoErc { at, violation } = &item.kind {
+            no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5);
+        }
+    }
+}
+
 pub(super) fn sheet_items(
     p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, highlight_ids: Option<&[u64]>,
 ) -> coppercraft_model::geom::Rect {
@@ -268,13 +295,10 @@ pub(super) fn sheet_items(
     let clip = p.clip_rect().expand(margin);
     let view: coppercraft_model::geom::Rect = [xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect();
     let colors = if highlight_ids.is_none() { cache.colors.as_ref() } else { None };
-    for (idx, item) in sheet.items.iter().enumerate() {
-        if highlight_ids.is_some_and(|ids| !ids.contains(&item.id.0))
-            || cache.boxes.get(idx).copied().flatten().is_some_and(|b| !b.intersects(&view))
-        {
-            continue;
-        }
-        if !sch_shown(&item.kind) {
+    no_erc_items(p, xf, cache, sheet, &view, highlight_ids);
+    for idx in harness_look::draw_order(&sheet.items) {
+        let item = &sheet.items[idx];
+        if !sheet_item_visible(cache, item, idx, &view, highlight_ids) || matches!(item.kind, sch::Kind::NoErc { .. }) {
             continue;
         }
         let item = cache.built.get(&idx).unwrap_or(item);
@@ -295,7 +319,7 @@ pub(super) fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
+            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL)), cache.bare_pin_lines.get(&item.id).copied()),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => self::port(p, xf, port, &item.style),
             sch::Kind::SheetSymbol(s) => {
@@ -307,13 +331,14 @@ pub(super) fn sheet_items(
                     sheet_entry(p, xf, s, e, false);
                 }
             }
-            sch::Kind::SignalHarness { points, name } => {
-                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, xf.stroke(look::HARNESS_W, 3.5, rgb(HARNESS)));
+            sch::Kind::SignalHarness { points, name, width } => {
+                let line = xf.stroke(width.map_or(look::HARNESS_W, sch::LineWidth::nm), 2.0, rgb(item.style.color.unwrap_or(HARNESS)));
+                sheet_line(p, points.iter().map(|q| xf.p(*q)), false, line);
                 if let Some(q) = points.first() {
-                    text(p, xf, *q, name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
+                    text(p, xf, *q, name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS_TEXT));
                 }
             }
-            sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
+            sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c, cache.harness.get(&item.id), &sheet.system_font),
             sch::Kind::Text(t) => free_text(p, xf, t, &coppercraft_model::params::special(&t.text, &[&sheet.params]), rgb(item.style.color.unwrap_or(DESIGNATOR))),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s, &sheet.params),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
@@ -347,6 +372,11 @@ pub(super) fn sheet_items(
                 let r = egui::Rect::from_two_pos(xf.p(*a), xf.p(*b));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0xB0, 0xB0, 0xB0, 60), Stroke::new(1.0 + glow_px(), rgb(0x808080)), egui::StrokeKind::Middle);
             }
+        }
+    }
+    for item in &sheet.items {
+        if let sch::Kind::HarnessConnector(c) = &item.kind && highlight_ids.is_none_or(|ids| ids.contains(&item.id.0)) {
+            harness_marks(p, xf, cache, c, item.id);
         }
     }
     view
@@ -542,37 +572,42 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch:
     }
 }
 
-/// A harness connector: a pale box with the type above it, each entry as a small flag on the
-/// entry edge with its name inside, and a square where the signal harness leaves.
-fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
-    use coppercraft_connect::harness::{entry_point, entry_side, exit_point};
-    let line = Stroke::new(1.0 + glow_px(), rgb(HARNESS));
-    let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
-    p.rect(r, 0.0, fill_rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
-    text(p, xf, c.at, &c.type_name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
-    let inward = match entry_side(c) {
-        sch::Side::Left => (1.0, 0.0),
-        sch::Side::Right => (-1.0, 0.0),
-        sch::Side::Top => (0.0, -1.0),
-        sch::Side::Bottom => (0.0, 1.0),
-    };
-    for e in &c.entries {
-        let at = entry_point(c, e);
-        let (w, h) = (xf.len(1_016_000), xf.len(1_016_000));
-        let a = xf.p(at);
-        let flag = egui::Rect::from_center_size(a + vec2(inward.0 * w, -inward.1 * h) * 0.5, vec2(w, h));
-        p.rect(flag, 0.0, rgb(HARNESS), line, egui::StrokeKind::Middle);
-        let anchor = match entry_side(c) {
-            sch::Side::Left => Align2::LEFT_CENTER,
-            sch::Side::Right => Align2::RIGHT_CENTER,
-            sch::Side::Top => Align2::CENTER_TOP,
-            sch::Side::Bottom => Align2::CENTER_BOTTOM,
-        };
-        text(p, xf, at + coppercraft_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, look::TEXT_H, anchor, 0.0, rgb(HARNESS));
+/// A harness connector: a curly brace from the harness to the signal names, with a tick at each
+/// entry. The box it takes up shows only while it is lit (hovered or selected).
+fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector, info: Option<&harness_view::Connector>, font: &sch::Font) {
+    let drawing = harness_look::connector(c, font);
+    let colour = rgb(info.and_then(|i| i.color).unwrap_or(HARNESS));
+    sheet_line(p, drawing.brace.iter().map(|q| xf.p(*q)), false, xf.stroke(harness_look::BRACE_W, 1.5, colour));
+    for tick in drawing.ticks {
+        p.line_segment(tick.map(|q| xf.p(q)), xf.stroke(look::LINE_W, 1.0, rgb(WIRE)));
     }
-    let ex = xf.p(exit_point(c));
-    let s = xf.len(1_270_000).max(3.0);
-    p.rect_filled(egui::Rect::from_center_size(ex, vec2(s, s)), 0.0, rgb(HARNESS));
+    for name in drawing.names {
+        name_in(p, xf, &font.face, name, rgb(HARNESS_SIGNAL));
+    }
+    name_in(p, xf, &font.face, drawing.title, rgb(HARNESS_TEXT));
+    if glow_px() > 0.0 {
+        let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
+        p.rect_stroke(r, 0.0, Stroke::new(1.0, rgb(HARNESS_SIGNAL)), egui::StrokeKind::Middle);
+    }
+}
+
+/// The direction marks of the harness entries, over the wires they sit on.
+fn harness_marks(p: &egui::Painter, xf: &Xf, cache: &SheetCache, c: &sch::HarnessConnector, id: Id) {
+    use coppercraft_connect::harness::{entry_point, entry_side};
+    let info = cache.harness.get(&id);
+    for (k, e) in c.entries.iter().enumerate() {
+        let flow = info.map(|i| i.flow(k)).unwrap_or_default();
+        match harness_look::mark(entry_point(c, e), entry_side(c), flow) {
+            Mark::Arrows(arrows) => {
+                for a in arrows {
+                    p.add(Shape::convex_polygon(a.map(|q| xf.p(q)).to_vec(), rgb(WIRE), Stroke::NONE));
+                }
+            }
+            Mark::Ring(at, r) => {
+                p.circle(xf.p(at), xf.len(r).max(2.0), Color32::WHITE, xf.stroke(harness_look::RING_W, 1.0, rgb(WIRE)));
+            }
+        }
+    }
 }
 
 pub(super) fn anchor(j: sch::Justify) -> Align2 {

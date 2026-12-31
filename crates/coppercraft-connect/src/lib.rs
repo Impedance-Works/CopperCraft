@@ -16,6 +16,7 @@ pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
 mod harness_bus;
+pub mod harness_view;
 mod joints;
 pub mod kicad;
 mod naming;

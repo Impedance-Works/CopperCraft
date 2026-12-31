@@ -3,7 +3,7 @@
 //! its own pads, silk, regions and body. Rings are closed polygons in board nanometres.
 
 use crate::pcb::{Component, Kind, PadShape};
-use coppercraft_geom::{Arc, Coord, Placement, Point, convex_hull, pt};
+use coppercraft_geom::{Arc, Coord, Placement, Point, Rect, convex_hull, pt};
 
 pub type Ring = Vec<Point>;
 
@@ -91,6 +91,21 @@ fn kind_rings(k: &Kind, min_r: Coord, map: &dyn Fn(Point) -> Point) -> Option<Ve
 /// The rings a board primitive is outlined with.
 pub fn item_rings(k: &Kind, min_r: Coord) -> Option<Vec<Ring>> {
     kind_rings(k, min_r, &|p| p)
+}
+
+/// The box one board object fills, with `text` giving the box of a text object.
+pub fn kind_box(k: &Kind, text: &dyn Fn(&crate::pcb::Text) -> Rect) -> Rect {
+    match k {
+        Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2),
+        Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
+        Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
+        Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
+        Kind::Fill { a, b, angle, .. } => fill_ring(*a, *b, *angle).into_iter().collect(),
+        Kind::Region { polygon, .. } => polygon.bbox(),
+        Kind::Pour(p) => p.outline.iter().copied().collect(),
+        Kind::Text(t) => text(t),
+        Kind::Dimension(d) => d.bbox(),
+    }
 }
 
 /// The rings of a placed part: its pads, silkscreen, regions, fills and body outlines, each turned

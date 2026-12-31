@@ -15,6 +15,7 @@ mod holds;
 mod holes;
 mod islands;
 mod keepout;
+pub use keepout::kept_out;
 mod length;
 mod live;
 mod material;

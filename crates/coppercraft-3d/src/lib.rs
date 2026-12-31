@@ -139,15 +139,23 @@ enum Stand {
 }
 
 impl BodyCache {
-    /// A cache for a view that holds at most `limits`.
-    pub fn limited(limits: Limits) -> BodyCache {
-        BodyCache { limits: Some(limits), ..BodyCache::default() }
-    }
-
     /// Forgets the parts drawn without their model, so the next build asks for it again: call
     /// it when models have arrived from the background.
     pub fn retry(&mut self) {
         self.parts.retain(|_, p| p.4 == Stand::No);
+    }
+
+    /// Forgets the parts the limits left without their model once a part has gone from `b` or has
+    /// other models, as they may fit now. Asking at every build would load and split them each time.
+    fn retry_capped(&mut self, b: &pcb::Board) {
+        if self.parts.values().all(|p| p.4 != Stand::Capped) {
+            return;
+        }
+        let refs = |c: &pcb::Component| bodies::models_of(c).into_iter().map(|(r, _)| r).collect::<Vec<_>>();
+        let now: HashMap<_, _> = b.components.iter().map(|c| (c.id, c)).collect();
+        if self.parts.iter().any(|(id, p)| now.get(id).is_none_or(|c| p.0 != ***c && refs(&p.0) != refs(c))) {
+            self.parts.retain(|_, p| p.4 != Stand::Capped);
+        }
     }
 }
 
@@ -214,6 +222,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
     let cached = previous.and_then(|(was, was_display, pieces)| {
         (was == *b && was_display == display).then_some(pieces)
     });
+    cache.retry_capped(b);
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).flat_map(|c| bodies::models_of(c)).map(|(r, _)| r).collect();
     let build_board = || {
@@ -539,7 +548,7 @@ pub fn without_bodies(b: &Board3d) -> Board3d {
     out
 }
 
-/// The point of the board's top face under the middle of the box, for orbiting about.
+/// The point under the middle of the box at the board's mid-plane (half its thickness), for orbiting about.
 pub fn centre(b: &Board3d) -> Vec3 {
     let c = b.bounds.center();
     Vec3::new(c.x, c.y, b.thickness / 2.0)
