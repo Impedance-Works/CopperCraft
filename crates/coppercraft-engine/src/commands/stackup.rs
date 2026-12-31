@@ -1,5 +1,7 @@
 //! What the fab builds: board thickness, copper weight, surface finish and colours.
 
+use super::stack_moves::{Moves, by_count, by_names, carry, copper_rows};
+use super::stackup_apply::{left_out, refusal};
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Coord, mm, to_mm};
@@ -118,72 +120,13 @@ pub(super) fn onto_board(fp: &mut pcb::Footprint, b: &pcb::Board) -> Result<()> 
     Ok(())
 }
 
-/// Where layer `l` of a board with `n` copper layers is in one with `m`; `None` when it is dropped.
-pub(super) fn moved(l: pcb::Layer, n: usize, m: usize) -> Option<pcb::Layer> {
-    match l {
-        pcb::Layer::Copper(i) if i as usize + 1 == n => Some(pcb::Layer::Copper(m as u8 - 1)),
-        // Already outside the stack: leave it, so adding the layer back mends it.
-        pcb::Layer::Copper(i) if i as usize >= n => Some(l),
-        pcb::Layer::Copper(i) if i > 0 && i as usize + 1 >= m => None,
-        _ => Some(l),
-    }
-}
-
-/// The impedance profiles of `b` for a stack of `m` copper layers: their layer settings follow the
-/// layers. One for a dropped layer goes; so does one that used a dropped layer as a reference,
-/// unless it only turns its layer off.
-pub(super) fn follow(b: &pcb::Board, m: usize) -> Vec<coppercraft_model::impedance::ImpedanceProfile> {
-    let n = b.stack.copper_count().max(2);
-    let mut out = b.impedance.clone();
-    for p in &mut out {
-        p.layers.retain_mut(|x| {
-            let Some(layer) = moved(x.layer, n, m) else { return false };
-            x.layer = layer;
-            let refs = [x.top_ref, x.bottom_ref];
-            let now = refs.map(|r| r.and_then(|r| moved(r, n, m)));
-            let whole = refs.iter().zip(&now).all(|(a, b)| a.is_some() == b.is_some());
-            (x.top_ref, x.bottom_ref) = if whole { (now[0], now[1]) } else { (None, None) };
-            whole || x.off
-        });
-    }
-    out
-}
-
-/// Renumber the copper of `b`, free and in its footprints, for a stack of `m` copper layers: the old bottom's moves to the
-/// new bottom; copper on an inner layer the new stack drops is refused.
-pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
-    let n = b.stack.copper_count().max(2);
-    let blocked = super::stackup_apply::in_the_way(b, m);
-    if !blocked.is_empty() {
-        let (why, fix) = super::stackup_apply::refusal(b, m, &blocked);
-        return Err(Error::Refused(format!("{why} {fix}")));
-    }
-    // Items and parts are shared: copy one only when one of its layers changes.
-    let moves = |it: &pcb::Item| it.kind.layers().into_iter().flatten().any(|l| moved(l, n, m) != Some(l));
-    let shift = |it: &mut pcb::Item| it.kind.layers_mut().into_iter().for_each(|l| *l = moved(*l, n, m).unwrap_or(*l));
-    for it in b.items.iter_mut().chain(&mut b.shelved).filter(|it| moves(it)) {
-        shift(it);
-    }
-    for c in b.components.iter_mut().filter(|c| c.footprint.items.iter().any(moves)) {
-        c.footprint.items.iter_mut().for_each(shift);
-    }
-    b.impedance = follow(b, m);
-    // Removed pad shapes are on inner layers. One whose layer is dropped, or becomes the new
-    // bottom, is forgotten: the pad there is a full one.
-    for s in &mut b.stripped {
-        s.layers.retain(|l| !matches!(l, pcb::Layer::Copper(i) if (*i as usize) < n && *i as usize + 1 >= m));
-    }
-    b.stripped.retain(|s| !s.layers.is_empty());
-    Ok(())
-}
-
 /// The copper of `b` for a stack of `m` layers: a layer that stays keeps its name and kind, and new
 /// ones, signal layers with free names, go in above the bottom.
 pub(super) fn counted(b: &pcb::Board, m: usize) -> Vec<(String, StackKind)> {
-    let old: Vec<(String, StackKind)> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| (l.name.clone(), l.kind)).collect();
+    let old: Vec<(String, StackKind)> = copper_rows(&b.stack).into_iter().map(|l| (l.name.clone(), l.kind)).collect();
     let mut out: Vec<(String, StackKind)> = vec![];
-    for i in 0..m {
-        let kept = if i + 1 == m { old.last().filter(|_| old.len() > 1) } else { old.get(i).filter(|_| i == 0 || i + 1 < old.len()) };
+    for (i, from) in by_count(old.len().max(2), m).into_iter().enumerate() {
+        let kept = from.and_then(|p| old.get(p));
         let free = |n: &String| !old.iter().chain(&out).any(|o| o.0.eq_ignore_ascii_case(n));
         let name = || if i == 0 { "Top Layer".into() } else if i + 1 == m { "Bottom Layer".into() } else { (i..).map(|k| format!("Mid-Layer {k}")).find(free).unwrap_or_default() };
         let row = kept.cloned().unwrap_or_else(|| (name(), StackKind::Signal));
@@ -193,9 +136,11 @@ pub(super) fn counted(b: &pcb::Board, m: usize) -> Vec<(String, StackKind)> {
 }
 
 /// Rebuild the copper layers (top to bottom) with FR-4 between them, keeping the finished
-/// thickness and the outer copper weight. Copper on the old bottom moves to the new bottom;
-/// copper on an inner layer the new stack drops is refused.
+/// thickness and the outer copper weight. The copper goes with its layer: the old bottom's to the new
+/// bottom, an inner layer's to where its name now is. Copper on an inner layer the new stack drops is
+/// refused.
 fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
+    let named = matches!(arg, LayersArg::List(_));
     let list: Vec<(String, StackKind)> = match arg {
         LayersArg::Count(m) => counted(b, m),
         LayersArg::List(v) => v
@@ -223,7 +168,13 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             return Err(Error::Refused(format!("`{n}` is an outer layer and parts sit on it: only inner layers can be planes")));
         }
     }
-    renumber(b, m)?;
+    // Which old layer each one is. An imported plane keeps its own number, with its copper on it.
+    let from = if named { by_names(&b.stack, &list.iter().map(|l| l.0.as_str()).collect::<Vec<_>>()) } else { by_count(b.stack.copper_count().max(2), m) };
+    let was: Vec<Option<pcb::StackLayer>> = from.iter().map(|f| f.and_then(|p| copper_rows(&b.stack).get(p).copied().cloned())).collect();
+    let label = |k: usize| was[k].as_ref().and_then(|l| l.layer).filter(|l| matches!(l, pcb::Layer::Plane(_))).unwrap_or(pcb::Layer::Copper(k as u8));
+    let moves = Moves::new(b, &from, (0..m).map(label).collect());
+    carry(b, &moves, |b, blocked| if named { left_out(b, blocked) } else { refusal(b, m, blocked) })?;
+    let planes: Vec<bool> = list.iter().map(|l| l.1 == StackKind::Plane).collect();
     let total = b.thickness();
     let old_cu: Vec<&pcb::StackLayer> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).collect();
     let outer = old_cu.first().map(|l| l.thickness).unwrap_or(35_000);
@@ -259,18 +210,22 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk), ply: Ply::of(mat), altium: None });
         }
         let t = if k == 0 || k + 1 == m { outer } else { inner };
-        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None });
+        let (kind, altium) = was[k].as_ref().map_or((kind, None), |l| (l.kind, l.altium));
+        layers.push(pcb::StackLayer { layer: Some(label(k)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None, altium });
     }
     // Keep any non-copper, non-dielectric entries (mask, overlay, paste) at the outside.
     let top: Vec<pcb::StackLayer> = b.stack.layers.iter().take_while(|l| !matches!(l.kind, StackKind::Signal | StackKind::Plane | StackKind::Dielectric)).cloned().collect();
     let bottom: Vec<pcb::StackLayer> = b.stack.layers.iter().rev().take_while(|l| !matches!(l.kind, StackKind::Signal | StackKind::Plane | StackKind::Dielectric)).cloned().collect::<Vec<_>>().into_iter().rev().collect();
-    let old = std::mem::replace(&mut b.stack.layers, top.into_iter().chain(layers).chain(bottom).collect());
-    b.stack.keep_altium(&pcb::LayerStack { layers: old });
+    b.stack.layers = top.into_iter().chain(layers).chain(bottom).collect();
+    // A layer that becomes a signal layer, or a plane, takes its copper along.
+    for (k, plane) in planes.into_iter().enumerate() {
+        coppercraft_model::copper::set_plane(b, k, plane);
+    }
     b.stackup = None;
     Ok(())
 }
 
-cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layers`, the copper layers top to bottom (a count like 4, or names such as [\"Top Layer\", {\"name\": \"GND\", \"kind\": \"plane\"}, {\"name\": \"PWR\", \"kind\": \"plane\"}, \"Bottom Layer\"]; copper on the old bottom layer moves to the new one), finished `thickness` (\"1.6mm\"), `copper` weight of the outer layers (\"1oz\", \"2oz\", \"35um\") and of `inner_copper`, surface `finish` (HASL, HASL lead-free, ENIG, OSP...), solder `mask` and `silk` colours. With only `board` it returns the current stackup. `preset` puts a published stackup on the board (\"JLC04161H-7628\"), as pcb.stackup.apply does, before the other settings. It goes into the Gerber job file and the fab readme.", edits: true,
+cmd!(PCB_STACKUP, "pcb.stackup", "Layer Stack", "Set what the fab builds: `layers`, the copper layers top to bottom (a count like 4, or names such as [\"Top Layer\", {\"name\": \"GND\", \"kind\": \"plane\"}, {\"name\": \"PWR\", \"kind\": \"plane\"}, \"Bottom Layer\"]; copper on the old bottom layer moves to the new one, and an inner layer's copper goes where its name goes: a new name renames the layer in that place, and an inner layer left out must be empty), finished `thickness` (\"1.6mm\"), `copper` weight of the outer layers (\"1oz\", \"2oz\", \"35um\") and of `inner_copper`, surface `finish` (HASL, HASL lead-free, ENIG, OSP...), solder `mask` and `silk` colours. With only `board` it returns the current stackup. `preset` puts a published stackup on the board (\"JLC04161H-7628\"), as pcb.stackup.apply does, before the other settings. It goes into the Gerber job file and the fab readme.", edits: true,
     example: json!({"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}),
     run: |s, v| {
         #[derive(Deserialize)]

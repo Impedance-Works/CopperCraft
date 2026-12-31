@@ -16,7 +16,6 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct A {
     board: Option<usize>,
     layer: Option<LayerArg>,

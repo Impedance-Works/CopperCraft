@@ -201,6 +201,7 @@ impl Shell {
                 };
                 let _ = self.session.run("edit.select", json!({"items": [Sel::Board { board, id }]}));
                 self.tool = Tool::Select;
+                self.clear_drag_feedback();
                 (self.drag, self.drag_view, self.opts.carry) = (Some(raw), None, 2);
             }
             (Op::Physical, _) => {

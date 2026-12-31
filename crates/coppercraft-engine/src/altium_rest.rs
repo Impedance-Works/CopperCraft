@@ -61,6 +61,7 @@ fn words(field: &str) -> String {
         "stripped" => "removed pad shapes",
         "tables" => "drill and stack tables",
         "template" => "sheet template",
+        "tunings" => "length tuning patterns",
         f => return f.replace('_', " "),
     }
     .into()
@@ -146,6 +147,7 @@ impl Rest {
             let mut b = Board { nets: vec![], components: vec![], items: vec![], shelved: vec![], file: String::new(), ..b.clone() };
             b.arrays.sort_by_key(|x| x.id);
             b.unions.sort_by_key(|x| x.id);
+            b.tunings.sort_by_key(|x| x.id);
             b.tables.sort_by_key(|x| x.id);
             b.keepout_kinds.sort_by_key(|x| x.id);
             b.own_settings.sort_by_key(|x| x.id);
@@ -180,6 +182,7 @@ mod tests {
     use coppercraft_model::impedance::ImpedanceProfile;
     use coppercraft_model::pcb::{self, Board, Layer};
     use coppercraft_model::sch::{self, Sheet};
+    use coppercraft_model::tuning::Tuning;
     use coppercraft_model::variant::StoredVariant;
     use coppercraft_model::{Id, LibraryPin, Model, Param, Project};
     use serde::{Serialize, de::DeserializeOwned};
@@ -256,6 +259,7 @@ mod tests {
             arrays: one(json!({"id": 30, "child": "D", "at": pt(0, 0), "rows": 1, "cols": 1, "spacing": pt(1, 1)})),
             copied: Default::default(),
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
+            tunings: vec![Tuning { id: Id(33), origin: None, settings: Default::default(), lanes: vec![] }],
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
             keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
             own_settings: vec![pcb::OwnSettings { id: Id(20) }],
@@ -339,6 +343,7 @@ mod tests {
             left: Default::default(),
             next_id: 9,
             altium: Some(Default::default()),
+            kicad: Some(Default::default()),
             font: pcb::TextFont::StrokeAltium,
         };
         assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium"], |p| p), [""; 0]);

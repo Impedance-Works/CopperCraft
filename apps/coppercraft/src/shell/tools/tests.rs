@@ -476,3 +476,68 @@ fn tidy_drops_repeats_and_straight_middles() {
     // A path that doubles back keeps its turn.
     assert_eq!(tidy(&[pt(0, 0), pt(10, 0), pt(5, 0)]).len(), 3);
 }
+
+#[test]
+fn clicking_a_tuning_pattern_selects_its_tracks_and_arcs_and_shift_click_toggles_it() {
+    let mut s = Shell::new(&egui::Context::default(), None);
+    s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+    for (name, x) in [("a", "0mm"), ("b", "20mm")] {
+        s.session.run("pcb.place.pad", json!({"board": 0, "name": name, "at": [x, "0mm"], "size": ["0.25mm", "0.25mm"], "shape": "round", "net": "A"})).unwrap();
+    }
+    s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "0mm"], ["20mm", "0mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+    let r = s.session.run("pcb.route.tune_length", json!({"board": 0, "net": "A", "target": "26mm", "amplitude": "1mm", "spacing": "0.4mm"})).unwrap();
+    let pid = r["tuned"][0]["patterns"][0].as_u64().unwrap();
+    let (want, points) = {
+        let b = &s.session.project.boards[0];
+        let t = b.tuning(coppercraft_model::Id(pid)).unwrap();
+        let mut want: Vec<u64> = t.members().map(|m| m.0).collect();
+        want.sort_unstable();
+        let mut points = vec![];
+        let (mut tracks, mut arcs) = (0, 0);
+        for i in &b.items {
+            if !t.owns(i.id) {
+                continue;
+            }
+            match &i.kind {
+                pcb::Kind::Track { a, b, .. } if a != b => {
+                    tracks += 1;
+                    points.push((i.id.0, pt((a.x + b.x) / 2, (a.y + b.y) / 2)));
+                }
+                pcb::Kind::Arc { arc, .. } => {
+                    arcs += 1;
+                    points.push((i.id.0, arc.mid_point()));
+                }
+                _ => {}
+            }
+        }
+        assert!(tracks > 0 && arcs > 0, "the pattern has tracks and arcs: {tracks}, {arcs}");
+        (want, points)
+    };
+    let selected = |s: &Shell| {
+        let mut ids: Vec<u64> = s.session.selection.iter().filter_map(|x| match *x {
+            Sel::Board { board: 0, id } => Some(id),
+            _ => None,
+        }).collect();
+        ids.sort_unstable();
+        ids
+    };
+    for (member, q) in points {
+        s.opts.shift = false;
+        s.tool_click(q, Click::Left, 50_000);
+        assert_eq!(selected(&s), want, "clicking member {member}");
+        s.opts.shift = true;
+        s.tool_click(q, Click::Left, 50_000);
+        assert!(s.session.selection.is_empty(), "shift-clicking member {member} off");
+        s.tool_click(q, Click::Left, 50_000);
+        assert_eq!(selected(&s), want, "shift-clicking member {member} on");
+    }
+    // An ordinary track picks and toggles on its own.
+    let plain = s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["0mm", "6mm"], ["10mm", "6mm"]], "width": "0.2mm", "net": "B"})).unwrap()["ids"][0].as_u64().unwrap();
+    let q = pt(5_000_000, 6_000_000);
+    s.opts.shift = false;
+    s.tool_click(q, Click::Left, 50_000);
+    assert_eq!(s.session.selection, [Sel::Board { board: 0, id: plain }]);
+    s.opts.shift = true;
+    s.tool_click(q, Click::Left, 50_000);
+    assert!(s.session.selection.is_empty());
+}

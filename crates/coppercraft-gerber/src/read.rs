@@ -111,6 +111,54 @@ impl Layer {
     }
 }
 
+/// The copper layer number an X2 file function names, if it says.
+fn copper_from_function(function: &str) -> Option<u32> {
+    let mut f = function.split(',').map(str::trim);
+    if f.next()? != "Copper" {
+        return None;
+    }
+    f.next()?.trim_start_matches('L').parse().ok()
+}
+
+/// The number after `prefix` when the rest is all digits.
+fn number_after(s: &str, prefix: &str) -> Option<u32> {
+    let digits = s.strip_prefix(prefix)?;
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Whether `tag` starts a layer name in `s`, not a piece of a longer word.
+fn has_tag(s: &str, tag: &str) -> bool {
+    s.match_indices(tag).any(|(at, _)| at == 0 || !s.as_bytes()[at - 1].is_ascii_alphanumeric())
+}
+
+/// The copper layer number from the top in a KiCad inner layer name: `In10.Cu` and `In10_Cu` are 11.
+fn inner_copper_number(s: &str) -> Option<u32> {
+    for (at, _) in s.match_indices("in") {
+        if at > 0 && s.as_bytes()[at - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let rest = &s[at + 2..];
+        let digits = rest.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            continue;
+        }
+        let after = &rest[digits..];
+        let Some(after) = after.strip_prefix("_cu").or_else(|| after.strip_prefix(".cu")) else { continue };
+        if !(after.is_empty() || after.starts_with('.')) {
+            continue;
+        }
+        if let Ok(n) = rest[..digits].parse::<u32>()
+            && n > 0
+        {
+            return n.checked_add(1);
+        }
+    }
+    None
+}
+
 /// Classify a file from its function, or its name when it has none (Protel and KiCad names).
 fn classify(name: &str, function: &str) -> (Kind, Side, Option<u32>) {
     let f: Vec<&str> = function.split(',').map(str::trim).collect();
@@ -122,7 +170,7 @@ fn classify(name: &str, function: &str) -> (Kind, Side, Option<u32>) {
     };
     match f[0] {
         "Copper" => {
-            let n = f.get(1).and_then(|l| l.trim_start_matches('L').parse().ok());
+            let n = copper_from_function(function);
             return (Kind::Copper, f.get(2).map_or(Side::Inner, |s| side_of(s)), n);
         }
         "Soldermask" => return (Kind::Mask, side_of(f.get(1).unwrap_or(&"")), None),
@@ -135,33 +183,61 @@ fn classify(name: &str, function: &str) -> (Kind, Side, Option<u32>) {
     }
     let n = name.to_ascii_lowercase();
     let ext = n.rsplit_once('.').map_or("", |e| e.1);
-    let has = |s: &str| n.contains(s);
-    let numbered = |p: &str| ext.strip_prefix(p).is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()));
-    match ext {
-        "gtl" => (Kind::Copper, Side::Top, Some(1)),
-        "gbl" => (Kind::Copper, Side::Bottom, None),
-        "gts" => (Kind::Mask, Side::Top, None),
-        "gbs" => (Kind::Mask, Side::Bottom, None),
-        "gtp" => (Kind::Paste, Side::Top, None),
-        "gbp" => (Kind::Paste, Side::Bottom, None),
-        "gto" => (Kind::Legend, Side::Top, None),
-        "gbo" => (Kind::Legend, Side::Bottom, None),
-        "gko" | "gm1" => (Kind::Profile, Side::Both, None),
-        "drl" | "txt" | "xln" | "exc" => (Kind::Drill, Side::Both, None),
-        // Altium's internal planes (GP1...) and mid layers (G1...).
-        _ if numbered("gp") || numbered("g") => (Kind::Copper, Side::Inner, None),
-        _ if has("f_cu") || has("f.cu") => (Kind::Copper, Side::Top, Some(1)),
-        _ if has("b_cu") || has("b.cu") => (Kind::Copper, Side::Bottom, None),
-        _ if has("in") && has("_cu") => (Kind::Copper, Side::Inner, None),
-        _ if has("f_mask") || has("f.mask") => (Kind::Mask, Side::Top, None),
-        _ if has("b_mask") || has("b.mask") => (Kind::Mask, Side::Bottom, None),
-        _ if has("f_paste") || has("f.paste") => (Kind::Paste, Side::Top, None),
-        _ if has("b_paste") || has("b.paste") => (Kind::Paste, Side::Bottom, None),
-        _ if has("f_silk") || has("f.silk") => (Kind::Legend, Side::Top, None),
-        _ if has("b_silk") || has("b.silk") => (Kind::Legend, Side::Bottom, None),
-        _ if has("edge") => (Kind::Profile, Side::Both, None),
-        _ => (Kind::Other, Side::Both, None),
+    let protel = match ext {
+        "gtl" => Some((Kind::Copper, Side::Top, Some(1))),
+        "gbl" => Some((Kind::Copper, Side::Bottom, None)),
+        "gts" => Some((Kind::Mask, Side::Top, None)),
+        "gbs" => Some((Kind::Mask, Side::Bottom, None)),
+        "gtp" => Some((Kind::Paste, Side::Top, None)),
+        "gbp" => Some((Kind::Paste, Side::Bottom, None)),
+        "gto" => Some((Kind::Legend, Side::Top, None)),
+        "gbo" => Some((Kind::Legend, Side::Bottom, None)),
+        "gko" | "gm1" => Some((Kind::Profile, Side::Both, None)),
+        "drl" | "txt" | "xln" | "exc" => Some((Kind::Drill, Side::Both, None)),
+        // Altium's internal planes (GP1...) and mid layers (G1...), and KiCad's inner layers.
+        _ => {
+            if number_after(ext, "gp").is_some_and(|n| n > 0) {
+                Some((Kind::Copper, Side::Inner, None))
+            } else {
+                number_after(ext, "g").filter(|n| *n > 0).map(|n| (Kind::Copper, Side::Inner, n.checked_add(1)))
+            }
+        }
+    };
+    if let Some(protel) = protel {
+        return protel;
     }
+    let has = |s: &str| has_tag(&n, s);
+    if has("f_cu") || has("f.cu") {
+        return (Kind::Copper, Side::Top, Some(1));
+    }
+    if has("b_cu") || has("b.cu") {
+        return (Kind::Copper, Side::Bottom, None);
+    }
+    if let Some(copper) = inner_copper_number(&n) {
+        return (Kind::Copper, Side::Inner, Some(copper));
+    }
+    if has("f_mask") || has("f.mask") {
+        return (Kind::Mask, Side::Top, None);
+    }
+    if has("b_mask") || has("b.mask") {
+        return (Kind::Mask, Side::Bottom, None);
+    }
+    if has("f_paste") || has("f.paste") {
+        return (Kind::Paste, Side::Top, None);
+    }
+    if has("b_paste") || has("b.paste") {
+        return (Kind::Paste, Side::Bottom, None);
+    }
+    if has("f_silk") || has("f.silk") {
+        return (Kind::Legend, Side::Top, None);
+    }
+    if has("b_silk") || has("b.silk") {
+        return (Kind::Legend, Side::Bottom, None);
+    }
+    if has("edge") {
+        return (Kind::Profile, Side::Both, None);
+    }
+    (Kind::Other, Side::Both, None)
 }
 
 /// Is this file name one the preview reads?
@@ -169,7 +245,7 @@ pub fn is_fab_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let ext = n.rsplit_once('.').map_or("", |e| e.1);
     matches!(ext, "gbr" | "ger" | "pho" | "art" | "drl" | "xln" | "exc" | "gtl" | "gbl" | "gts" | "gbs" | "gtp" | "gbp" | "gto" | "gbo" | "gko" | "gm1")
-        || (ext.len() == 3 && (ext.starts_with("gp") || ext.starts_with("gm") || (ext.starts_with('g') && ext[1..].parse::<u32>().is_ok())))
+        || ["g", "gp", "gm"].iter().any(|p| number_after(ext, p).is_some_and(|n| n > 0))
 }
 
 /// Read one file's text: Excellon when it looks like a drill file, else Gerber.
@@ -192,10 +268,14 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
     });
     let (objs, function, skipped) = if drill { excellon(text) } else { gerber(text, x2) };
     let function = if function.is_empty() && drill { "Plated".to_string() } else { function };
+    let from_function = copper_from_function(&function).is_some();
     let (kind, side, mut copper) = classify(name, &function);
     // Altium names no X2 file function on its copper but writes the layer's place in the stack.
-    if kind == Kind::Copper && copper.is_none() {
-        copper = text.lines().take(40).find_map(|l| l.split("Layer_Physical_Order=").nth(1)).and_then(|n| n.trim_end_matches('*').trim().parse().ok());
+    if kind == Kind::Copper
+        && !from_function
+        && let Some(n) = text.lines().take(40).find_map(|l| l.split("Layer_Physical_Order=").nth(1)).and_then(|n| n.trim_end_matches('*').trim().parse().ok())
+    {
+        copper = Some(n);
     }
     let negative = text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"));
     Layer { name: name.to_string(), function, kind, side, copper, objs, negative, skipped }
@@ -1104,6 +1184,74 @@ mod tests {
         assert_eq!(l.objs[0].geom, Geom::Disc { at: pt(25_400_000, 25_400_000), d: 812_800 });
         assert_eq!(l.objs[1].geom, Geom::Disc { at: pt(38_100_000, -12_700_000), d: 812_800 });
         assert_eq!(l.objs[2].geom, Geom::Stroke { width: 1_016_000, pts: vec![pt(12_700_000, 12_700_000), pt(25_400_000, 12_700_000)] });
+    }
+
+    #[test]
+    fn protel_and_kicad_inner_copper_names_are_recognised() {
+        let g = "%FSLAX46Y46*%%MOMM*%%ADD10C,0.25*%D10*X0Y0D03*M02*";
+        for n in 1..=9 {
+            assert!(is_fab_file(&format!("board.g{n}")) && is_fab_file(&format!("BOARD.G{n}")), ".g{n}");
+        }
+        for n in [10, 11, 14, 99, 100] {
+            assert!(is_fab_file(&format!("board.g{n}")), ".g{n}");
+        }
+        for name in ["board-In1_Cu.gbr", "board-In10_Cu.gbr", "BOARD-IN10_CU.GBR", "board-In10.Cu.gbr", "Board2024-In12_Cu.gbr"] {
+            assert!(is_fab_file(name), "{name}");
+        }
+        for (name, copper) in [
+            ("board.g1", Some(2)),
+            ("board.G9", Some(10)),
+            ("board.g10", Some(11)),
+            ("BOARD.G12", Some(13)),
+            ("board.g30", Some(31)),
+            ("board-In1_Cu.gbr", Some(2)),
+            ("board-In10_Cu.gbr", Some(11)),
+            ("BOARD-IN10_CU.GBR", Some(11)),
+            ("board-In10.Cu.gbr", Some(11)),
+            ("Board2024-In12_Cu.gbr", Some(13)),
+        ] {
+            let l = read_text(name, g);
+            assert_eq!((l.kind, l.side, l.copper), (Kind::Copper, Side::Inner, copper), "{name}");
+        }
+        for name in ["board-F_Cu.gbr", "Board2-F.Cu.gbr"] {
+            let l = read_text(name, g);
+            assert_eq!((l.kind, l.side, l.copper), (Kind::Copper, Side::Top, Some(1)), "{name}");
+        }
+        for name in ["board-B_Cu.gbr", "Board2-B.Cu.gbr"] {
+            let l = read_text(name, g);
+            assert_eq!((l.kind, l.side), (Kind::Copper, Side::Bottom), "{name}");
+        }
+        for name in ["Board2.gbr", "Board10.gbr", "Mini_Cu.gbr"] {
+            let l = read_text(name, g);
+            assert_eq!((l.kind, l.side, l.copper), (Kind::Other, Side::Both, None), "{name}");
+        }
+        assert_eq!(read_text("board.GP1", g).kind, Kind::Copper);
+        for name in ["board.gp1", "board.GP10", "board.gm1", "board.gm12"] {
+            assert!(is_fab_file(name), "{name}");
+        }
+        for name in ["board.g", "board.g0", "board.gx", "board.g1x", "board.gp", "board.gp0", "board.gm0", "board.gmz", "board.g10.bak"] {
+            assert!(!is_fab_file(name), "{name}");
+        }
+        for name in ["board.g", "board.g0", "board.gx", "board.g1x"] {
+            assert_eq!(read_text(name, g).kind, Kind::Other, "{name}");
+        }
+    }
+
+    #[test]
+    fn file_functions_win_over_names_and_altium_stack_order() {
+        let body = "%FSLAX46Y46*%%MOMM*%%ADD10C,0.25*%D10*X0Y0D03*M02*";
+        let with = |f: &str| format!("%TF.FileFunction,{f}*%{body}");
+        let l = read_text("board-In2_Cu.gbr", &with("Copper,L7,Inr"));
+        assert_eq!((l.kind, l.side, l.copper), (Kind::Copper, Side::Inner, Some(7)));
+        let l = read_text("board.g2", &with("Copper,L7,Inr"));
+        assert_eq!((l.kind, l.side, l.copper), (Kind::Copper, Side::Inner, Some(7)));
+        let l = read_text("board-B_Cu.gbr", &with("Copper,L1,Top"));
+        assert_eq!((l.kind, l.side, l.copper), (Kind::Copper, Side::Top, Some(1)));
+        let both = format!("%TF.FileFunction,Copper,L7,Inr*%\nG04 Layer_Physical_Order=4*\n{body}");
+        assert_eq!(read_text("board-In2_Cu.gbr", &both).copper, Some(7));
+        let altium = format!("G04 Layer_Physical_Order=4*\n{body}");
+        assert_eq!(read_text("board.g2", &altium).copper, Some(4));
+        assert_eq!(read_text("board-In2_Cu.gbr", &altium).copper, Some(4));
     }
 
     #[test]

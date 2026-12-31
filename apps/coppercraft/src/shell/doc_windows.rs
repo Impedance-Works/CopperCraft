@@ -6,8 +6,9 @@
 //! and a press or a key in one makes it active. A window has its own tabs, tool bar and side
 //! panels, while the main window keeps its docking layout.
 
-use super::{DocKey, DocKind, Fit, Shell, docking, popout, tiles, tools};
-use egui::{Context, Event, Id, LayerId, Rect, Sense, Ui, Vec2, ViewportCommand, ViewportId, vec2};
+pub(super) use super::popout::bring_up;
+use super::{DocKey, DocKind, Fit, Shell, doc_tabs, docking, popout, tiles, tools};
+use egui::{Context, Event, Id, LayerId, Rect, Sense, Ui, Vec2, ViewportId, vec2};
 
 /// How wide a document window's Projects and Properties panels are until dragged, and the least
 /// they can be made.
@@ -87,13 +88,6 @@ pub(super) fn size(ctx: &Context) -> Vec2 {
 /// The place of a window opened from a menu: over the main one, a little down and right.
 pub(super) fn beside(ctx: &Context) -> popout::Out {
     popout::Out::over(ctx, Rect::from_min_size(ctx.viewport_rect().min + vec2(60.0, 60.0), size(ctx)))
-}
-
-/// Put a window in front, from the dock or taskbar if need be.
-pub(super) fn bring_up(ctx: &Context, window: ViewportId) {
-    ctx.send_viewport_cmd_to(window, ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd_to(window, ViewportCommand::Focus);
-    ctx.request_repaint_of(window);
 }
 
 fn modal_up(ctx: &Context) -> bool {
@@ -465,18 +459,12 @@ impl Shell {
         let (keys, shown, mut projects, mut properties) = (win_state.keys.clone(), win_state.shown.clone(), win_state.projects.open, win_state.properties.open);
         let here: Vec<usize> = keys.iter().filter_map(|k| self.doc_at(k)).collect();
         let on = self.doc_at(&shown);
-        let fill = self.dt_fill_for(on);
-        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
         let ctx = ui.ctx().clone();
-        let mut act = None;
-        egui::Panel::top(("doc_tabs", win)).frame(frame).show_separator_line(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.push_id(("doc_window_tabs", win), |ui| self.doc_tabs_row(ui, &here, on, fill, &mut act));
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let _ = ui.toggle_value(&mut projects, "Projects").on_hover_text("Show or hide the Projects panel");
-                let _ = ui.toggle_value(&mut properties, "Properties").on_hover_text("Show or hide the Properties panel");
-            });
-        });
+        let (act, command) = if super::top_row::used(&ctx) {
+            self.window_top_row(ui, win, &here, on, (&mut projects, &mut properties))
+        } else {
+            (self.window_strip(ui, win, &here, on, (&mut projects, &mut properties)), None)
+        };
         if let Some(w) = self.windows.open.iter_mut().find(|w| w.id == win) {
             w.projects.open = projects;
             w.properties.open = properties;
@@ -484,6 +472,25 @@ impl Shell {
         if let Some(act) = act {
             self.tab_act(&ctx, act, Some(win));
         }
+        if let Some(command) = command {
+            self.dispatch(command);
+        }
+    }
+
+    /// The row under the title bar of a window of documents, where the system draws that bar.
+    fn window_strip(&mut self, ui: &mut Ui, win: u64, here: &[usize], on: Option<usize>, (projects, properties): (&mut bool, &mut bool)) -> Option<doc_tabs::Act> {
+        let fill = self.dt_fill_for(on);
+        let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
+        let mut act = None;
+        egui::Panel::top(("doc_tabs", win)).frame(frame).show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.push_id(("doc_window_tabs", win), |ui| self.doc_tabs_row(ui, here, on, fill, doc_tabs::Style::Strip, &mut act));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let _ = ui.toggle_value(projects, "Projects").on_hover_text("Show or hide the Projects panel");
+                let _ = ui.toggle_value(properties, "Properties").on_hover_text("Show or hide the Properties panel");
+            });
+        });
+        act
     }
 
     /// The Projects and Properties panels of a window, each in a side panel of its own.
@@ -621,6 +628,7 @@ impl Shell {
 mod tests {
     use super::popout::fake;
     use super::*;
+    use egui::ViewportCommand;
     use coppercraft_engine::{Sel, autosave};
     use coppercraft_model::geom::{Point, pt};
     use egui::{Key, Modifiers, Pos2, pos2};

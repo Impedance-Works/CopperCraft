@@ -31,6 +31,21 @@ fn golden_boards_score_full_marks() {
     }
 }
 
+/// The guide an agent reads first is under 10 KB (the MCP tests hold it to that), and the script in
+/// it builds the `led` spec's board: full marks with no other reading. It does not show that an agent
+/// writes such a script for another board from that guide alone.
+#[test]
+fn the_script_in_the_first_guide_scores_full_marks() {
+    let guide = coppercraft_mcp::guide("workflow").unwrap();
+    let script = guide.split("```json").nth(1).and_then(|rest| rest.split("```").next()).unwrap();
+    let dir = temp("guide");
+    let project = dir.join("board").join("board.ccprj");
+    scripted_agent(&serde_json::from_str(script).unwrap(), &project).unwrap();
+    let sc = score(&Spec::load(&root().join("led")).unwrap(), &project);
+    assert_eq!(sc.points, 100.0, "{}", sc.json());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn the_scorer_takes_points_off() {
     let spec = Spec::load(&root().join("led")).unwrap();

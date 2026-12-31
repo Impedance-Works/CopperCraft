@@ -78,6 +78,10 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         }
         .map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
         let mut r = r;
+        if let Some(m) = super::eco::missing_sheets(s) {
+            r.warnings.retain(|w| !(w.contains("no longer on any sheet") && w.contains("Update PCB")));
+            r.warnings.insert(0, m);
+        }
         r.warnings.extend(r.planes.iter().flat_map(super::altium_planes::cut_off));
         r.warnings.extend(coppercraft_connect::netlist(&s.project).altium_differs);
         r.warnings.extend(remember_export(s, &dir, &r.files));
@@ -127,7 +131,7 @@ fn with_models(p: &coppercraft_model::Project) -> std::borrow::Cow<'_, coppercra
         return std::borrow::Cow::Borrowed(p);
     }
     let mut p = p.clone();
-    super::part_3d::embed_named(&mut p, |file| Some(file.to_string()));
+    super::part_3d::embed_named(&mut p, |file| Some(file.to_string()), |_| None);
     std::borrow::Cow::Owned(p)
 }
 
@@ -491,8 +495,14 @@ mod tests {
 
     #[test]
     fn imports_the_corpus_when_present() {
-        let Ok(dir) = std::env::var("COPPERCRAFT_CORPUS") else { return };
-        let Some(prj) = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("prjpcb"))) else { return };
+        let Ok(dir) = std::env::var("COPPERCRAFT_CORPUS") else {
+            coppercraft_skips::skip("imports_the_corpus_when_present", "COPPERCRAFT_CORPUS");
+            return;
+        };
+        let Some(prj) = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("prjpcb"))) else {
+            coppercraft_skips::skip("imports_the_corpus_when_present", "COPPERCRAFT_CORPUS");
+            return;
+        };
         let mut s = crate::session();
         let r = s.run("project.import_altium", json!({"path": prj})).unwrap();
         assert!(r["boards"].as_u64().unwrap() >= 1);

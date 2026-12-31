@@ -27,6 +27,7 @@ coppercraft-drc = { path = "../../crates/coppercraft-drc" }
 coppercraft-gerber = { path = "../../crates/coppercraft-gerber" }
 coppercraft-render = { path = "../../crates/coppercraft-render" }
 coppercraft-3d = { path = "../../crates/coppercraft-3d" }
+coppercraft-ui = { path = "../../crates/coppercraft-ui" }
 coppercraft-view = { path = "../../crates/coppercraft-view" }
 coppercraft-models = { path = "../../crates/coppercraft-models" }
 bytemuck = "1"
@@ -56,8 +57,9 @@ fmv-macos-events = "0.2"
 solidcraft-3dx-client = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
 muda = { version = "0.21.2", default-features = false }
-# Reads Reduce Motion for the 3D view's flip.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
+# Reads Reduce Motion for the 3D view's flip, and merges the title bar with the top row.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSToolbar", "NSView", "NSWindow", "NSWorkspace"] }
 # Automated runs start as an accessory app (no Dock icon, never frontmost); see `splash::headless`.
 # The workspace patch makes this the same winit that eframe uses.
 winit = { version = "0.30", default-features = false }
@@ -66,5 +68,7 @@ winit = { version = "0.30", default-features = false }
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
+coppercraft-ui = { path = "../../crates/coppercraft-ui", features = ["test-helpers"] }
 coppercraft-view = { path = "../../crates/coppercraft-view", features = ["test-helpers"] }
+coppercraft-skips = { path = "../../crates/coppercraft-skips" }
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

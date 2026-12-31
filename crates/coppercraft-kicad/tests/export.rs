@@ -121,6 +121,7 @@ fn board() -> Board {
         outline,
         cutouts: vec![],
         unions: vec![],
+        tunings: vec![],
         stripped: vec![],
         keepout_kinds: vec![],
         own_settings: vec![],
@@ -219,6 +220,82 @@ fn writes_every_file_and_they_parse() {
     let lib = std::fs::read_to_string(&files.symbol_lib).unwrap();
     assert_eq!(lib.matches("(power global)").count(), 1, "one power symbol for GND");
     assert_eq!(lib.matches("(symbol \"RES\"").count(), 1, "one resistor symbol shared by both sheets");
+}
+
+/// An exported KiCad 10 project opens, edits and saves back without its headers being rewritten.
+#[test]
+fn exported_kicad_10_files_open_edit_and_save() {
+    let mut p = project();
+    for it in &mut p.boards[0].items {
+        if let pcb::Kind::Via(v) = &mut it.kind {
+            v.mask.open = pcb::Sides { top: true, bottom: false };
+        }
+    }
+    let dir = temp_dir("export-open-edit-save");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let board_root = coppercraft_kicad::sexpr::parse(&board).unwrap();
+    assert_eq!(board_root.find("version").and_then(|v| v.arg(0)), Some("20260206"), "{board}");
+    assert_eq!(board_root.find_all("net").count(), 0, "KiCad 10 names nets where they are used: {board}");
+    assert!(board.contains("(net \"GND\")") && !board.contains("(net_name"), "{board}");
+    let via = board_root.find_all("via").next().expect("a via");
+    let tenting = via.find("tenting").expect("tenting is written");
+    assert_eq!((tenting.find("front").and_then(|n| n.arg(0)), tenting.find("back").and_then(|n| n.arg(0))), (Some("no"), Some("yes")), "{board}");
+    for file in &files.schematics {
+        let text = std::fs::read_to_string(file).unwrap();
+        let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
+        assert_eq!(root.find("version").and_then(|v| v.arg(0)), Some("20260306"), "{}", file.display());
+        assert!(!text.contains("(Datasheet \"~\"") && !text.contains("(name \"~\""), "{}", file.display());
+    }
+    let got = coppercraft_kicad::project::import_project(&files.project).unwrap();
+    assert!(!got.warnings.iter().any(|w| w.contains("KiCad 9")), "{:?}", got.warnings);
+    let mut edited = got.project.clone();
+    let mut moved = false;
+    for it in &mut edited.boards[0].items {
+        if let pcb::Kind::Track { width, .. } = &mut it.kind {
+            *width = mm(0.35);
+            moved = true;
+            break;
+        }
+    }
+    assert!(moved, "a track to edit");
+    let mut named = false;
+    for sheet in &mut edited.sheets {
+        for it in &mut sheet.items {
+            if let sch::Kind::Component(c) = &mut it.kind {
+                if let Some(p) = c.params.iter_mut().find(|p| p.name == "Value") {
+                    p.value = "22k".into();
+                    named = true;
+                    break;
+                }
+            }
+        }
+        if named {
+            break;
+        }
+    }
+    assert!(named, "a value to edit");
+    let out = temp_dir("export-open-edit-save-out");
+    let saved = coppercraft_kicad::save::save_into(&edited, &files.project, &got.read, &out).unwrap();
+    assert!(saved.changed.iter().any(|f| f.ends_with("demo.kicad_pcb")), "{:?}", saved.changed);
+    assert!(saved.changed.iter().any(|f| f.ends_with(".kicad_sch")), "{:?}", saved.changed);
+    let saved_board = std::fs::read_to_string(out.join("demo.kicad_pcb")).unwrap();
+    let saved_root = coppercraft_kicad::sexpr::parse(&saved_board).unwrap();
+    assert_eq!(saved_root.find("version").and_then(|v| v.arg(0)), Some("20260206"), "{saved_board}");
+    assert!(saved_board.contains("(width 0.35)") && saved_board.contains("(net \"GND\")"), "{saved_board}");
+    let mut sheet_text = String::new();
+    for path in saved.files.iter().filter(|p| p.extension().is_some_and(|e| e == "kicad_sch")) {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert_eq!(coppercraft_kicad::sexpr::parse(&text).unwrap().find("version").and_then(|v| v.arg(0)), Some("20260306"), "{}", path.display());
+        sheet_text.push_str(&text);
+    }
+    assert!(sheet_text.contains("\"22k\""), "{sheet_text}");
+    let again = coppercraft_kicad::project::import_project(&out.join("demo.kicad_pro")).unwrap();
+    let width = again.project.boards[0].items.iter().find_map(|i| if let pcb::Kind::Track { width, .. } = &i.kind { Some(*width) } else { None });
+    assert!(width == Some(mm(0.35)), "{width:?}");
+    assert!(again.project.sheets.iter().flat_map(|s| s.items.iter()).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.params.iter().any(|p| p.name == "Value" && p.value == "22k"))));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&out).ok();
 }
 
 fn check_ok(o: &std::process::Output, what: &str) {
@@ -335,10 +412,27 @@ fn board_extras_reach_the_files() {
     assert!(pcb.contains("(clearance 0.4)"), "pour clearance");
     assert!(pcb.contains("(connect_pads yes"), "direct pad connection");
     assert!(pcb.contains("filled_polygon"));
-    assert!(pcb.contains("Coppercraft:MountingHole"), "free NPTH pad becomes a mounting hole");
+    assert!(pcb.contains("(footprint \"MountingHole\""), "free NPTH pad becomes a mounting hole");
     let dru = std::fs::read_to_string(files.rules.as_ref().expect("a rules file")).unwrap();
     assert!(dru.contains("(constraint clearance (min 0.4mm))"), "{dru}");
     assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
+}
+
+/// A class's clearance in KiCad is held against everything, so a narrower rule does not set it.
+#[test]
+fn a_clearance_rule_with_a_narrower_side_is_not_a_class_clearance() {
+    let mut p = project();
+    for (name, other) in [("PolygonGap", "inPoly"), ("TrackGap", "(InNetClass('Power')) and (iswire)")] {
+        p.boards[0].rules.push(rule(pcb::RuleKind::Clearance, name, &[("SCOPE1EXPRESSION", other), ("SCOPE2EXPRESSION", "(InNetClass('Fast') or InNetClass('Power'))"), ("GAP", "0.5mm")]));
+    }
+    let dir = temp_dir("narrowclass");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&files.project).unwrap()).unwrap();
+    assert_eq!(json["net_settings"]["classes"][1]["clearance"], 0.15);
+    let dru = std::fs::read_to_string(files.rules.as_ref().unwrap()).unwrap();
+    for condition in ["A.Type == 'Zone' && (B.NetClass == 'Fast' || B.NetClass == 'Power')", "A.NetClass == 'Power' && A.Type == 'Track'"] {
+        assert!(dru.contains(condition), "{condition}\n{dru}");
+    }
 }
 
 /// A 10 mm square of copper with a 2 mm square hole in the middle.
@@ -361,11 +455,12 @@ fn copper_regions_keep_their_holes() {
     let dir = temp_dir("holes");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let board = std::fs::read_to_string(&files.boards[0]).unwrap();
-    // Four outline corners, four hole corners and the two ends of the slit that joins them.
-    assert_eq!(points(&board, "gr_poly"), [10], "board region");
-    assert_eq!(points(&board, "fp_poly"), [10], "footprint region");
+    // Four outline corners, the hole walked round from and back to its right end, and the two
+    // ends of the slit, on the outline.
+    assert_eq!(points(&board, "gr_poly"), [11], "board region");
+    assert_eq!(points(&board, "fp_poly"), [11], "footprint region");
     let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(fp_poly")).expect("a library footprint with the region");
-    assert_eq!(points(&lib, "fp_poly"), [10], "library footprint");
+    assert_eq!(points(&lib, "fp_poly"), [11], "library footprint");
 }
 
 #[test]
@@ -593,6 +688,27 @@ fn every_board_keeps_its_classes_and_rules() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A class's pair width and gap come back from its DiffPairsRouting rule, and the Default class
+/// from the board-wide one; a board without pair rules keeps the defaults.
+#[test]
+fn pair_sizes_of_classes_reach_the_project() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.classes.push(NetClass { name: "Usb".into(), nets: vec!["SIG".into()] });
+    b.rules.push(rule(pcb::RuleKind::DiffPairsRouting, "PowerPairs", &[("SCOPE1EXPRESSION", "InNetClass('Power')"), ("TOPLAYER_PREFWIDTH", "0.13mm"), ("MOSTFREQGAP", "0.18mm")]));
+    b.rules.push(rule(pcb::RuleKind::DiffPairsRouting, "UsbPairs", &[("SCOPE1EXPRESSION", "InDifferentialPairClass('Usb')"), ("TOPLAYER_PREFWIDTH", "0.11mm"), ("MOSTFREQGAP", "0.16mm")]));
+    b.rules.push(rule(pcb::RuleKind::DiffPairsRouting, "Pairs", &[("SCOPE1EXPRESSION", "All"), ("TOPLAYER_PREFWIDTH", "0.3mm"), ("MOSTFREQGAP", "0.4mm")]));
+    let dir = temp_dir("pairs");
+    let read = |p: &Project, name: &str| -> Vec<(f64, f64)> {
+        let files = coppercraft_kicad::write_project(p, &dir, name).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&files.project).unwrap()).unwrap();
+        json["net_settings"]["classes"].as_array().unwrap().iter().map(|c| (c["diff_pair_width"].as_f64().unwrap(), c["diff_pair_gap"].as_f64().unwrap())).collect()
+    };
+    assert_eq!(read(&p, "demo"), vec![(0.3, 0.4), (0.13, 0.18), (0.11, 0.16)]);
+    assert_eq!(read(&project(), "plain"), vec![(0.2, 0.25), (0.2, 0.25)]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn pictures_left_out_are_named_by_sheet() {
     let mut p = project();
@@ -691,6 +807,38 @@ fn kicad_never_prints_a_reference_of_its_own() {
     let references: Vec<&str> = board.split("(property \"Reference\"").skip(1).map(|s| s.split("(property").next().unwrap()).collect();
     assert_eq!(references.len(), 2);
     assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
+}
+
+#[test]
+fn parts_say_when_they_are_left_out_of_bom_or_pick_and_place() {
+    let mut p = project();
+    p.boards[0].components.truncate(1);
+    p.boards[0].components[0].footprint.items.retain(|i| !matches!(&i.kind, pcb::Kind::Pad(p) if p.hole.is_some()));
+    let base = p.boards[0].components[0].clone();
+    let param = |name: &str, value: &str| coppercraft_model::Param { name: name.into(), value: value.into() };
+    let part = |d: &str, kind: Option<&str>, pick: Option<&str>| {
+        let mut c = base.clone();
+        c.designator = d.into();
+        c.unique_id = format!("uid-{d}");
+        if let Some(k) = kind {
+            c.params.push(param(pcb::COMPONENT_KIND, k));
+        }
+        if let Some(v) = pick {
+            c.params.push(param(pcb::PICK_AND_PLACE, v));
+        }
+        c
+    };
+    p.boards[0].components.extend([
+        part("R2", Some("Standard (No BOM)"), None),
+        part("R3", None, Some("No")),
+        part("R4", Some("Standard (No BOM)"), Some("No")),
+    ]);
+    let dir = temp_dir("part-attr");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let attrs: Vec<&str> = board.split("(attr ").skip(1).map(|s| s.split(')').next().unwrap()).collect();
+    assert_eq!(attrs, ["smd", "smd exclude_from_bom", "smd exclude_from_pos_files", "smd exclude_from_pos_files exclude_from_bom"]);
 }
 
 /// A part's `.Designator` and `.Comment` text follow the part in KiCad too.

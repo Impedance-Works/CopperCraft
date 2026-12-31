@@ -10,6 +10,7 @@ mod remote;
 mod step;
 mod words;
 
+use super::carry::Named;
 use super::choosefp::pairing;
 use super::libs::{self, git, is_folder, refuse};
 use super::library::part_diff;
@@ -261,7 +262,7 @@ fn chosen(s: &Session, id: &str) -> Result<(Part, Option<String>)> {
 }
 
 fn clean_mine(s: &Session, p: &Part, pool: &mut Pool) -> Clean {
-    let dir = super::part_3d::library_dir(s, &p.id);
+    let dir = super::part_3d::library_dir(s, p);
     clean(p, pool, &|from| match from {
         Source::File(path) => super::part_3d::read_model(dir.as_deref(), path).map(|(b, _)| b).map_err(|e| e.to_string()),
         Source::Embedded(id) => s.project.models.iter().find(|m| m.id == id).map(|m| m.step.to_vec()).ok_or_else(|| "the model is not in this project".into()),
@@ -348,7 +349,10 @@ fn plan(s: &Session, a: &Ask, pin: &LibraryPin, url: &str, theirs: Option<&Their
         }
         shared.push(same);
     }
-    let mut paths = Paths { theirs, file: out.file.clone(), pool: &pool, named: BTreeMap::new(), write: vec![] };
+    let folder = folder_of(&out.file);
+    let libraries = theirs.files.keys().filter(|f| f.ends_with(".cclib") && folder_of(f) == folder);
+    let taken = Named::of(libraries.map(|f| cclib::parse_all(std::str::from_utf8(&theirs.remote.bytes(f).ok()?).ok()?).ok()));
+    let mut paths = Paths { theirs, taken, file: out.file.clone(), pool: &pool, named: BTreeMap::new(), write: vec![] };
     let mut add = vec![];
     for (mut p, same) in new.into_iter().zip(shared) {
         let stem = if p.footprint.name.is_empty() { p.id.clone() } else { p.footprint.name.clone() };
@@ -392,6 +396,8 @@ fn list_sent(out: &mut Plan, lines: &[String], names: &Names) {
 /// Where the 3D models go in the repository: `models/<footprint>.step` beside the library file.
 struct Paths<'a> {
     theirs: &'a Theirs,
+    /// What the libraries in that folder call their models.
+    taken: Named,
     file: String,
     pool: &'a Pool,
     /// Model path in a cleaned part -> path for the library.
@@ -406,7 +412,7 @@ impl Paths<'_> {
             return p.clone();
         }
         let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || "._-+".contains(c) { c } else { '-' }).collect();
-        let stem = stem.trim_start_matches('.');
+        let stem = self.taken.stem(stem.trim_start_matches('.'), bytes);
         for n in 1.. {
             let name = format!("models/{stem}{}.step", if n == 1 { String::new() } else { format!("-{n}") });
             let at = beside(&self.file, &name);
@@ -418,7 +424,7 @@ impl Paths<'_> {
                 self.named.insert(path.into(), there.clone());
                 return there;
             }
-            if self.write.iter().any(|(f, _)| f.eq_ignore_ascii_case(&at)) { continue }
+            if self.taken.has(&name) || self.write.iter().any(|(f, _)| f.eq_ignore_ascii_case(&at)) { continue }
             self.write.push((at, bytes.clone()));
             self.named.insert(path.into(), name.clone());
             return name;

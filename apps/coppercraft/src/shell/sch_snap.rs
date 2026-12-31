@@ -238,7 +238,7 @@ impl Shell {
                     "edit.move.rotate_selection_clockwise" => self.engine("edit.rotate", json!({"angle": 270, "about": about})),
                     _ => self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..], "about": about})),
                 };
-                self.drag_view = None;
+                (self.drag_view, self.opts.drag_feedback) = (None, None);
             }
             // Move breaks connections, Drag keeps them, as in Altium.
             "edit.move.move" | "edit.move.move_selection" | "edit.move.drag" => {

@@ -11,11 +11,14 @@ mod drills;
 mod fab;
 mod geom;
 mod hispeed;
+mod holds;
 mod holes;
 mod keepout;
 mod length;
+mod live;
 mod material;
 mod mfg;
+mod missing_layer;
 mod no_net;
 pub mod names;
 mod cut_off;
@@ -25,6 +28,7 @@ mod parallel;
 mod placement;
 mod routing;
 mod smd;
+mod stranded;
 mod vias;
 mod select;
 pub mod world;
@@ -32,10 +36,13 @@ pub mod world;
 pub use area::Areas;
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
-pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};
+pub use hispeed::{GroupNet, LengthGroup, length_groups, pair_apart, within_pair};
+pub use mfg::text_box;
 pub use length::{Delay, net_delays, net_length};
 pub use routing::acute_angles;
 pub use cut_off::{CutOff, cut_off};
+pub use live::LiveRats;
+pub use holds::{joins, parted};
 pub use rats::{Rat, open_nets, ratsnest, ratsnest_in_drag};
 pub use select::query;
 pub use world::Info;
@@ -248,6 +255,9 @@ pub enum Kind {
     ViaSize,
     EdgeClearance,
     Unrouted,
+    /// Copper on a layer the board's stack does not have: no fab file has it. One for each layer and
+    /// kind of object.
+    MissingLayer,
     /// Copper drawn on the board that is on no net. A warning, one for each connected piece.
     NoNet,
     /// Copper inside a keepout region.
@@ -404,6 +414,7 @@ struct Ctx<'a> {
     /// different nets may touch.
     ties: HashMap<usize, Id>,
     removed: Removed<'a>,
+    stranded: Vec<stranded::Stranded>,
 }
 
 /// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
@@ -429,6 +440,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
     cx.unknown_layers();
+    cx.missing_layers(board);
     step(1, "Checking clearances");
     cx.pairs(board);
     step(2, "Checking the board edge");
@@ -436,6 +448,7 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    cx.report_stranded();
     step(4, "Checking for open connections");
     cx.routing(board);
     cx.vias();
@@ -471,7 +484,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+        Ctx { board, rules, widths: HashMap::new(), rule_layers: coppercraft_model::copper::rule_layers(board), infos: vec![], nets: Nets::of(board), copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ringless: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board), stranded: vec![] }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -819,7 +832,9 @@ impl<'a> Ctx<'a> {
             }
         }
         self.out.extend(found);
-        self.unrouted(board, &mut self.connected());
+        let mut joined = self.connected();
+        self.unrouted(board, &mut joined);
+        self.find_stranded(board, &mut joined);
         self.no_net(board);
     }
 

@@ -4,9 +4,10 @@
 use super::kinds::{self, F};
 use super::{RulesEditor, Sel, read_len, scope, set_value, show_len, tree::right};
 use crate::shell::prop_rows::{self, text_box};
-use coppercraft_model::pcb::{Board, RuleKind};
-use coppercraft_model::rules::format_length;
+use coppercraft_model::layer_name::{shown_in_scope, stored_in};
+use coppercraft_model::pcb::{Board, Rule, RuleKind};
 use coppercraft_model::rules::rule::{fmt_bool, parse_bool};
+use coppercraft_model::rules::{format_length, parse_length};
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit::type_face;
@@ -33,6 +34,22 @@ fn edit(ui: &mut Ui, id: &str, width: f32, text: &mut String, unit: &str, wrong:
     let r = ui.add_sized(size, text_box(ui, text, "", focused, wrong).id(id).min_size(size).desired_width(width - 20.0));
     ui.painter().text(pos2(r.rect.right() - 10.0, r.rect.center().y), Align2::RIGHT_CENTER, unit, FontId::proportional(13.0), Tokens::get().text_dim);
     r
+}
+
+/// The heading over a connect rule's values for objects with `prefix`.
+fn apart_heading(prefix: &str) -> &str {
+    match prefix {
+        "THPAD." => "Through-Hole Pads",
+        "SMDPAD." => "SMD Pads",
+        "PAD." => "Pads",
+        "VIA." => "Vias",
+        _ => prefix,
+    }
+}
+
+/// The value of `key` under `prefix`, or the common value when the rule has none there.
+fn value<'a>(r: &'a Rule, prefix: &str, key: &str) -> Option<&'a str> {
+    r.get(&format!("{prefix}{key}")).or_else(|| r.get(key))
 }
 
 /// A label `width` wide in front of a control.
@@ -76,7 +93,7 @@ impl RulesEditor {
         self.head(ui, i);
         line(ui);
         let binary = kind.is_binary();
-        let mut texts = [self.draft[i].scope1().to_string(), self.draft[i].scope2().to_string()];
+        let mut texts = [shown_in_scope(self.draft[i].scope1()), shown_in_scope(self.draft[i].scope2())];
         let titles = ["Where The First Object Matches", "Where The Second Object Matches"];
         let mut changed = [false; 2];
         let across = binary && ui.available_width() > 560.0;
@@ -94,10 +111,10 @@ impl RulesEditor {
         }
         let [first, second] = texts;
         if changed[0] {
-            self.draft[i].set_scope1(&first);
+            self.draft[i].set_scope1(&stored_in(&first));
         }
         if changed[1] {
-            self.draft[i].set_scope2(&second);
+            self.draft[i].set_scope2(&stored_in(&second));
         }
         line(ui);
         ui.label(RichText::new("Constraints").size(15.0).strong());
@@ -143,18 +160,27 @@ impl RulesEditor {
     fn constraints(&mut self, ui: &mut Ui, i: usize, mm: bool) {
         let kind = self.draft[i].kind();
         let clearance = kind == RuleKind::Clearance;
+        let apart = self.draft[i].is_apart();
+        let prefixes: Vec<&'static str> = if apart { kinds::apart_prefixes(&self.draft[i]) } else { vec![""] };
         let from = ui.cursor().min;
         let edge = ui.max_rect().right();
-        let form: Vec<F> = kinds::fields(&kind).into_iter().filter(|f| !kinds::unused(&self.draft[i], f)).collect();
-        let names = form.iter().map(|f| match f {
+        let fields = kinds::fields(&kind);
+        let names = fields.iter().map(|f| match f {
             F::Len(_, l) | F::Time(_, l) | F::Choice(_, l, _) => l.to_string(),
             F::Bool(..) => String::new(),
         });
         let labels = label_width(ui, names);
         let picture = clearance && ui.available_width() >= labels + CONTROL + PICTURE.x + 24.0;
         ui.vertical(|ui| {
-            for f in form {
-                self.constraint(ui, i, &f, labels, mm);
+            for p in prefixes {
+                if apart {
+                    ui.label(RichText::new(apart_heading(p)).size(14.0).strong());
+                }
+                for f in &fields {
+                    if !kinds::unused(&self.draft[i], f, p) {
+                        self.constraint(ui, i, f, p, labels, mm);
+                    }
+                }
             }
             if clearance && crate::shell::soon::shown() {
                 ui.horizontal(|ui| {
@@ -180,64 +206,69 @@ impl RulesEditor {
         self.raw_values(ui, i);
     }
 
-    fn constraint(&mut self, ui: &mut Ui, i: usize, f: &F, labels: f32, mm: bool) {
+    fn constraint(&mut self, ui: &mut Ui, i: usize, f: &F, prefix: &str, labels: f32, mm: bool) {
         ui.horizontal(|ui| match *f {
             F::Len(key, name) => {
                 label(ui, labels, name);
-                self.length(ui, i, key, mm);
+                self.length(ui, i, key, prefix, mm);
             }
             F::Time(key, name) => {
                 label(ui, labels, name);
-                let shown = kinds::time(&self.draft[i], key).unwrap_or_default();
-                let mut buf = self.bufs.remove(key).unwrap_or(shown);
+                let own = format!("{prefix}{key}");
+                let at = if self.draft[i].get(&own).is_some() { own.as_str() } else { key };
+                let shown = kinds::time(&self.draft[i], at).unwrap_or_default();
+                let mut buf = self.bufs.remove(&own).unwrap_or(shown);
                 let read = |t: &str| t.trim().parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0);
                 let wrong = |t: &str| !t.trim().is_empty() && read(t).is_none();
                 let bad = wrong(&buf);
-                let r = edit(ui, key, CONTROL.min(ui.available_width()), &mut buf, "ps", bad);
+                let r = edit(ui, &own, CONTROL.min(ui.available_width()), &mut buf, "ps", bad);
                 if r.changed() && read(&buf).is_some() {
-                    set_value(&mut self.draft[i], key, buf.trim().to_string());
+                    set_value(&mut self.draft[i], &own, buf.trim().to_string());
                 }
                 if r.has_focus() || wrong(&buf) {
-                    self.bufs.insert(key.to_string(), buf);
+                    self.bufs.insert(own, buf);
                 }
             }
             F::Choice(key, name, choices) => {
                 label(ui, labels, name);
-                let now = self.draft[i].get(key).unwrap_or("").to_string();
+                let own = format!("{prefix}{key}");
+                let now = value(&self.draft[i], prefix, key).unwrap_or("").to_string();
                 let width = CONTROL.min(ui.available_width());
                 prop_rows::dropdown(ui, width, kinds::worded(choices, &now), |ui| {
                     for (value, words) in choices {
                         if ui.selectable_label(now == *value, *words).clicked() {
-                            set_value(&mut self.draft[i], key, value.to_string());
+                            set_value(&mut self.draft[i], &own, value.to_string());
                         }
                     }
                 });
             }
             F::Bool(key, name) => {
-                let on = self.draft[i].get(key).and_then(parse_bool).unwrap_or(false);
+                let own = format!("{prefix}{key}");
+                let on = value(&self.draft[i], prefix, key).and_then(parse_bool).unwrap_or(false);
                 ui.set_max_width(labels + 12.0 + CONTROL);
                 if let Some(on) = prop_rows::toggle(ui, name, "", on) {
-                    set_value(&mut self.draft[i], key, fmt_bool(on).into());
+                    set_value(&mut self.draft[i], &own, fmt_bool(on).into());
                 }
             }
         });
     }
 
-    fn length(&mut self, ui: &mut Ui, i: usize, key: &'static str, mm: bool) {
-        let shown = self.draft[i].length(key).map(|l| show_len(l.0, mm)).unwrap_or_default();
-        let mut buf = self.bufs.remove(key).unwrap_or(shown);
+    fn length(&mut self, ui: &mut Ui, i: usize, key: &'static str, prefix: &str, mm: bool) {
+        let own = format!("{prefix}{key}");
+        let shown = value(&self.draft[i], prefix, key).and_then(parse_length).map(|nm| show_len(nm, mm)).unwrap_or_default();
+        let mut buf = self.bufs.remove(&own).unwrap_or(shown);
         let wrong = |buf: &str| !buf.trim().is_empty() && read_len(buf, mm).is_none();
         let width = CONTROL.min(ui.available_width());
         let bad = wrong(&buf);
-        let r = edit(ui, key, width, &mut buf, if mm { "mm" } else { "mil" }, bad);
+        let r = edit(ui, &own, width, &mut buf, if mm { "mm" } else { "mil" }, bad);
         if r.changed()
             && let Some(nm) = read_len(&buf, mm)
         {
-            set_value(&mut self.draft[i], key, format_length(nm));
+            set_value(&mut self.draft[i], &own, format_length(nm));
         }
         // Keep what is being typed, and what cannot be read; else show the stored value again.
         if r.has_focus() || wrong(&buf) {
-            self.bufs.insert(key.to_string(), buf);
+            self.bufs.insert(own, buf);
         }
     }
 
@@ -345,9 +376,9 @@ impl RulesEditor {
             let rule = &self.draft[i];
             let (on, plain) = (rule.enabled(), FontId::proportional(14.0));
             let ink = if on { t.text } else { t.text_dim };
-            let mut texts = vec![(rule.name().to_string(), ink), ((n + 1).to_string(), ink), (if on { "On" } else { "Off" }.into(), if on { t.form_success } else { t.text_dim }), (rule.scope1().to_string(), ink)];
+            let mut texts = vec![(rule.name().to_string(), ink), ((n + 1).to_string(), ink), (if on { "On" } else { "Off" }.into(), if on { t.form_success } else { t.text_dim }), (shown_in_scope(rule.scope1()), ink)];
             if kind.is_binary() {
-                texts.push((rule.scope2().to_string(), ink));
+                texts.push((shown_in_scope(rule.scope2()), ink));
             }
             texts.push((kinds::summary(rule, mm), ink));
             for (c, (text, ink)) in texts.into_iter().enumerate() {

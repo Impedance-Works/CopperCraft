@@ -18,6 +18,7 @@ pub mod file;
 pub mod flip;
 pub mod frame;
 pub mod impedance;
+pub mod kicad_link;
 pub mod layer_name;
 pub mod order;
 pub mod outline;
@@ -33,9 +34,11 @@ pub mod sch;
 pub mod sch_look;
 pub mod shared;
 pub mod stroke_font;
+pub mod tuning;
 pub mod variant;
 
 pub use altium_link::AltiumLink;
+pub use kicad_link::KicadLink;
 pub use order::ORDER_FIELDS;
 pub use shared::Shared;
 pub use variant::{PartRef, StoredVariant};
@@ -188,6 +191,10 @@ pub struct LibraryPin {
 pub struct Model {
     pub id: Id,
     pub name: String,
+    /// For one that the KiCad import embedded: [`Model::kicad_tag`] of the path KiCad named it by,
+    /// so that a save into the KiCad files knows it is the same model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad: Option<String>,
     #[serde(skip)]
     pub step: Vec<u8>,
     /// [`Model::sha256`] once worked out. Never change `step` in place: make a new model.
@@ -196,8 +203,13 @@ pub struct Model {
 }
 
 impl Model {
+    /// Stands for a KiCad model path, which can name a user's folders and so is not kept itself.
+    pub fn kicad_tag(path: &str) -> String {
+        altium_link::fingerprint(path.as_bytes())[..16].into()
+    }
+
     pub fn new(id: Id, name: String, step: Vec<u8>) -> Self {
-        Model { id, name, step, hash: StepHash::default() }
+        Model { id, name, kicad: None, step, hash: StepHash::default() }
     }
 
     /// Opened without its file, which was not there: its parts are drawn with a plain body, and
@@ -283,6 +295,9 @@ pub struct Project {
     /// The Altium files it was imported from, which export.altium starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub altium: Option<AltiumLink>,
+    /// The KiCad project it was imported from, with the fingerprints of the files that were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kicad: Option<KicadLink>,
     /// The font its sheets and new board text start with (project.font).
     #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
     pub font: pcb::TextFont,

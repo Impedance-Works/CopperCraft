@@ -52,6 +52,33 @@ fn a_preview_returns_the_edited_copy_and_leaves_the_session_alone() {
     assert!(s.preview("sch.place.wire", json!({"sheet": 9, "points": [["0mil", "0mil"], ["1mil", "0mil"]]})).is_err());
 }
 
+/// A preview with a result keeps every guard: no project, selection, dirty or history change, on
+/// success, command error and refused command alike.
+#[test]
+fn a_preview_with_result_returns_the_result_and_restores_the_session_after_refusals() {
+    let mut s = two_sheets_and_a_board();
+    let placed = s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]]})).unwrap();
+    let id = placed["id"].as_u64().unwrap();
+    s.run("edit.select", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+    s.dirty = false;
+    let snapshot = |s: &Session| {
+        let (undo, redo) = s.history();
+        (s.project.clone(), s.selection.clone(), s.dirty, undo.into_iter().map(str::to_string).collect::<Vec<_>>(), redo.into_iter().map(str::to_string).collect::<Vec<_>>(), s.edits)
+    };
+    let before = snapshot(&s);
+    let (p, result) = s.preview_with_result("sch.place.wire", json!({"sheet": 1, "points": [["0mil", "0mil"], ["500mil", "0mil"]]})).unwrap();
+    assert!(result["id"].is_u64(), "{result}");
+    assert_eq!(p.sheets[1].items.len(), before.0.sheets[1].items.len() + 1);
+    assert_eq!(snapshot(&s), before, "a preview leaves the session as it was");
+    s.dirty = true;
+    let before = snapshot(&s);
+    assert!(s.preview_with_result("sch.place.wire", json!({"sheet": 9, "points": [["0mil", "0mil"], ["1mil", "0mil"]]})).is_err());
+    assert_eq!(snapshot(&s), before, "a failed preview restores the session");
+    let e = s.preview_with_result("edit.undo", json!({})).unwrap_err().to_string();
+    assert!(e.contains("cannot be previewed"), "{e}");
+    assert_eq!(snapshot(&s), before, "a refused preview leaves the session as it was");
+}
+
 /// Only drags and placements preview: undo, save and the like are refused and change nothing.
 #[test]
 fn a_preview_refuses_commands_with_other_effects() {

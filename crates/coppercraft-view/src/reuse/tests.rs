@@ -1,0 +1,89 @@
+use super::super::BoardCache;
+use coppercraft_model::{Id, pcb};
+use serde_json::{Value, json};
+
+/// Everything a cache holds that is drawn or picked from is what building from nothing gives.
+fn same_as_new(kept: &mut BoardCache, key: &mut u64, b: &pcb::Board, step: &str) {
+    *key += 1;
+    assert!(kept.update(*key, b), "{step}: nothing was rebuilt");
+    let new = BoardCache::build(*key, b);
+    assert!(kept.prims == new.prims, "{step}: primitives");
+    assert!(kept.tess == new.tess, "{step}: triangles");
+    assert!(kept.owners == new.owners, "{step}: owners");
+    assert_eq!((&kept.across, kept.heavy, &kept.layers, &kept.edges), (&new.across, new.heavy, &new.layers, &new.edges), "{step}");
+    assert!(kept.shape == new.shape, "{step}: board shape");
+    let tree = |c: &BoardCache| {
+        let mut all: Vec<_> = c.tree.iter().map(|e| (e.data, e.geom().lower(), e.geom().upper())).collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(tree(kept), tree(&new), "{step}: tree");
+    assert!(kept.free.borrow().is_empty(), "{step}: places for names");
+}
+
+/// Where the points of each pour's triangles are, to tell kept ones from new ones.
+fn pours(c: &BoardCache) -> Vec<(Id, *const super::super::Point)> {
+    let drawn = c.prims.iter().zip(&c.tess).zip(&c.owners);
+    let pours = drawn.filter(|((p, _), _)| matches!(p.1, pcb::Kind::Pour(_)));
+    pours.map(|((_, t), o)| (Id(o.0), t.as_ref().map_or(std::ptr::null(), |t| t.pts.as_ptr()))).collect()
+}
+
+#[test]
+fn a_kept_cache_is_the_one_built_from_nothing() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+    for layer in ["top", "bottom"] {
+        s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": [["1mm", "1mm"], ["24mm", "1mm"], ["24mm", "14mm"], ["1mm", "14mm"]]})).unwrap();
+    }
+    s.run("pcb.place.text", json!({"board": 0, "layer": "top_overlay", "at": ["2mm", "12mm"], "text": "Rev A", "height": "1mm"})).unwrap();
+    s.run("pcb.place.arc", json!({"board": 0, "layer": "top_overlay", "centre": ["20mm", "4mm"], "radius": "2mm", "start": 0, "end": 270, "width": "0.2mm"})).unwrap();
+    s.run("pcb.place.layer_stack_table", json!({"board": 0, "at": ["30mm", "0mm"]})).unwrap();
+
+    let board = |s: &coppercraft_engine::Session| (*s.project.boards[0]).clone();
+    let (mut kept, mut key) = (BoardCache::default(), 0);
+    let mut check = |b: &pcb::Board, step: &str| same_as_new(&mut kept, &mut key, b, step);
+    check(&board(&s), "start");
+
+    let part = |d: &str| s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().id;
+    let first = |f: fn(&pcb::Kind) -> bool| s.project.boards[0].items.iter().find(|i| f(&i.kind)).unwrap().id;
+    let ids = [part("R1"), part("D1"), first(|k| matches!(k, pcb::Kind::Via(_))), first(|k| matches!(k, pcb::Kind::Track { .. })), first(|k| matches!(k, pcb::Kind::Text(_)))];
+    let on = |id: Id| json!([{"in": "board", "board": 0, "id": id}]);
+    let run = |s: &mut coppercraft_engine::Session, cmd: &str, v: Value| s.run(cmd, v).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+    for id in ids {
+        for (dx, dy) in [("0.2mm", "0mm"), ("1mm", "1mm"), ("-3mm", "2mm")] {
+            let p = s.preview("pcb.drag", json!({"items": on(id), "dx": dx, "dy": dy, "mode": "ignore"})).unwrap();
+            check(&p.boards[0], &format!("drag {id:?} by {dx}, {dy}"));
+        }
+        check(&board(&s), "Esc");
+        run(&mut s, "pcb.drag", json!({"items": on(id), "dx": "1mm", "dy": "0.5mm", "mode": "ignore"}));
+        check(&board(&s), "dropped");
+        s.undo().unwrap();
+        check(&board(&s), "undo");
+        s.redo().unwrap();
+        check(&board(&s), "redo");
+    }
+    run(&mut s, "pcb.pour.repour", json!({"board": 0}));
+    check(&board(&s), "repour");
+    run(&mut s, "pcb.component.place", json!({"board": 0, "designator": "R1", "at": ["13mm", "7mm"], "bottom": true}));
+    check(&board(&s), "a part to the bottom");
+    for id in ids {
+        run(&mut s, "edit.delete", json!({"items": on(id)}));
+        check(&board(&s), "delete");
+    }
+    s.undo().unwrap();
+    check(&board(&s), "undo a delete");
+}
+
+#[test]
+fn a_drag_cuts_no_pour_again() {
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+    s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": "bottom", "points": [["1mm", "1mm"], ["24mm", "1mm"], ["24mm", "14mm"], ["1mm", "14mm"]]})).unwrap();
+    let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id;
+    let mut cache = BoardCache::build(1, &s.project.boards[0]);
+    let before = pours(&cache);
+    assert!(!before.is_empty() && before.iter().all(|p| !p.1.is_null()));
+    let p = s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": r1}], "dx": "1mm", "dy": "0mm", "mode": "ignore"})).unwrap();
+    assert!(cache.update(2, &p.boards[0]));
+    assert_eq!(pours(&cache), before);
+}

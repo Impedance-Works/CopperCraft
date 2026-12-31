@@ -2,17 +2,18 @@
 
 use crate::sexpr::{Node, node};
 use crate::fields::{Field, TEXT_MM, field};
-use crate::labels::{self, Written};
+use crate::harness::Bridges;
+use crate::labels::{self, UnderPorts, Written};
 use crate::symbols::{SymLib, justify_str, power_points_down, shape_nodes, text_node};
 use crate::util::*;
 use coppercraft_connect::channels::{Design, LeftOff, Repeat, expand, left_off, port_name, repeat_port, symbol_name};
-use coppercraft_connect::{NetScope, child_sheet, entry_point, hierarchical, net_scope, port_ends, repeat_net};
+use coppercraft_connect::{NetScope, Netlist, child_sheet, effective_scope, entry_point, hierarchical, port_ends, repeat_net};
 use coppercraft_model::contact::{CONTACT_REACH, ROUNDING};
 use coppercraft_model::geom::{Coord, Placement, Point, distance_to_segment, mm as to_nm};
 use coppercraft_model::sch::{Component, Kind, LabelPlace, LabelRoom, PortIo, PowerPort, Shape, Sheet, SheetEntry, SheetSymbol, Side, junction_points, masked};
 use coppercraft_model::sch_look;
 use coppercraft_model::{Id, Project, param};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Where a model sheet's items land on a KiCad page: shifted to be non-negative, then Y flipped.
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +28,10 @@ pub struct Page {
 pub type Steps = (i64, i64);
 
 impl Page {
+    /// A page of KiCad's own, `h` high, on which things stay where they are.
+    pub(crate) fn of_height(h: Coord) -> Page {
+        Page { dx: 0, dy: 0, h, w: 0 }
+    }
     pub fn p(&self, p: Point) -> (f64, f64) {
         (mm(p.x + self.dx), mm(self.h - (p.y + self.dy)))
     }
@@ -195,7 +200,7 @@ pub fn plan<'a>(project: &'a Project, name: &str) -> Plan<'a> {
             SheetOut { file, uses: vec![], entry_names: HashSet::new() }
         })
         .collect();
-    let synth_children = if root_sheet.is_none() { tops.clone() } else { vec![] };
+    let synth_children = if root_sheet.is_none() { tops } else { vec![] };
     // Walk the tree from the root: each compiled sheet is one instance of its drawn sheet.
     let root_path = format!("/{root_uuid}");
     let mut stack: Vec<(usize, String)> = match root_sheet {
@@ -232,20 +237,24 @@ pub fn plan<'a>(project: &'a Project, name: &str) -> Plan<'a> {
 }
 
 fn prop(name: &str, value: &str, x: f64, y: f64, hide: bool) -> Node {
-    node("property").str(name).str(value).child(at_angle(x, y, 0.0)).child(effects(TEXT_MM, None, hide))
+    let n = node("property").str(name).str(value).child(at_angle(x, y, 0.0));
+    let n = if hide { n.child(node("hide").atom("yes")) } else { n };
+    n.child(effects(TEXT_MM, None, false))
 }
 
 /// A property shown where `f` says.
 fn prop_at(name: &str, value: &str, pg: &Page, f: &Field, hide: bool) -> Node {
     let (x, y) = pg.p(f.at);
-    node("property").str(name).str(value).child(at_angle(x, y, f.angle)).child(effects(f.size, Some(&f.justify), hide))
+    let n = node("property").str(name).str(value).child(at_angle(x, y, f.angle));
+    let n = if hide { n.child(node("hide").atom("yes")) } else { n };
+    n.child(effects(f.size, Some(&f.justify), false))
 }
 
-fn stroke0() -> Node {
+pub(crate) fn stroke0() -> Node {
     node("stroke").child(node("width").num(0.0)).child(node("type").atom("default"))
 }
 
-fn io_shape(io: PortIo) -> &'static str {
+pub(crate) fn io_shape(io: PortIo) -> &'static str {
     match io {
         PortIo::Output => "output",
         PortIo::Input => "input",
@@ -263,7 +272,7 @@ fn junction_node(at_: (f64, f64), seed: &str) -> Node {
 }
 
 /// Whether anything on the sheet connects at `q`, other than the port `me`.
-fn touches(sheet: &Sheet, me: usize, q: Point) -> bool {
+pub(crate) fn touches(sheet: &Sheet, me: usize, q: Point) -> bool {
     let on = |p: Point| p.distance(q) <= ROUNDING;
     sheet.items.iter().enumerate().any(|(i, it)| match &it.kind {
         Kind::Wire { points, .. } | Kind::Bus { points, .. } => points.windows(2).any(|w| distance_to_segment(q, w[0], w[1]) <= ROUNDING),
@@ -301,7 +310,7 @@ pub fn unwritten(plan: &Plan, project: &Project) -> Vec<String> {
 /// Where KiCad needs junctions: our T joints, which need no item, and power symbols on the middle
 /// of a wire. Points with a junction item already are left out. Both ends of a wire shorter than
 /// our reach touch what one of them is on, so the end that is there is looked for.
-fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
+pub(crate) fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
     let mut at = junction_points(sheet);
     let inside = |q: Point| {
         sheet.items.iter().any(|i| matches!(&i.kind, Kind::Wire { points, .. } if points.windows(2).any(|w| w.iter().all(|p| p.distance(q) > ROUNDING) && distance_to_segment(q, w[0], w[1]) <= ROUNDING)))
@@ -316,7 +325,7 @@ fn junctions_needed(sheet: &Sheet) -> Vec<Point> {
 
 /// Which way a label's text runs from its point. KiCad centres the text of a global or
 /// hierarchical label in its box; only a plain one stands on its wire.
-fn label_justify(angle: f64, boxed: bool) -> &'static str {
+pub(crate) fn label_justify(angle: f64, boxed: bool) -> &'static str {
     match (quarter(angle) as i64, boxed) {
         (180 | 270, true) => "right",
         (_, true) => "left",
@@ -345,16 +354,25 @@ pub struct Ctx<'a> {
     pub symlib: &'a mut SymLib,
     /// Footprint name (as the model has it) to its name in the footprint library.
     pub fp_names: &'a HashMap<String, String>,
+    /// The library name a board part has, by (its designator or unique id, footprint name in lower case).
+    pub fp_parts: &'a HashMap<(String, String), String>,
     pub plan: &'a Plan<'a>,
     pub pwr_count: &'a mut u32,
     /// Component unique id to the path of its KiCad instance, for the board's `(path)`.
     pub paths: &'a mut HashMap<String, String>,
     /// The same by designator, for a board part whose unique id is no schematic part's.
     pub refs: &'a mut HashMap<String, String>,
+    /// The fields of each symbol, by its instance's path, which the board's footprint has too.
+    pub fields: &'a mut HashMap<String, Vec<(String, String)>>,
+    pub nets: &'a Netlist,
+    /// The nets named by a port and, on the sheet above it, by another label.
+    pub under: &'a mut UnderPorts,
     /// Net names whose labels all stay global ([`labels::entangled`]).
     pub entangled: &'a HashMap<String, bool>,
     /// Names whose labels are all plain ([`labels::plain_names`]).
     pub plain: &'a HashSet<String>,
+    /// What joins in KiCad the nets only a signal harness joins.
+    pub bridges: &'a Bridges,
 }
 
 /// The symbol's mirror and rotation as KiCad writes them. See the calibration test.
@@ -420,7 +438,7 @@ fn holder<'c>(c: &'c Component, value: &str, text: &str) -> &'c str {
 
 /// The part's designator and value where the schematic shows them; the value with the property that
 /// holds it and its text.
-fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option<LabelPlace>)) -> (Option<Field>, Option<(String, String, Field)>) {
+pub(crate) fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option<LabelPlace>)) -> (Option<Field>, Option<(String, String, Field)>) {
     let (name, text) = shown;
     let field = |l: &LabelPlace| field(l, &c.placement);
     let shows = |l: &LabelPlace| !l.text.trim().is_empty();
@@ -435,7 +453,11 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
     let fp = c
         .footprints
         .first()
-        .map(|f| format!("{}:{}", ctx.fp_nick, ctx.fp_names.get(f).cloned().unwrap_or_else(|| sanitize(f))))
+        .map(|f| {
+            let parts = [refs.first().map_or(c.designator.as_str(), |r| r.1), c.unique_id.as_str()];
+            let own = parts.iter().find_map(|p| ctx.fp_parts.get(&(p.to_string(), f.to_lowercase())));
+            format!("{}:{}", ctx.fp_nick, own.or_else(|| ctx.fp_names.get(f)).cloned().unwrap_or_else(|| sanitize(f)))
+        })
         .unwrap_or_default();
     let (designator, comment) = part_fields(c, &value, shown);
     // A property where the schematic shows it, or hidden.
@@ -464,7 +486,7 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
         .child(place("Reference", refs.first().map_or(&c.designator, |r| r.1)))
         .child(place("Value", &value))
         .child(prop("Footprint", &fp, x, y, true))
-        .child(prop("Datasheet", param(&c.params, "Datasheet").unwrap_or("~"), x, y, true))
+        .child(prop("Datasheet", param(&c.params, "Datasheet").filter(|v| !v.is_empty() && *v != "~").unwrap_or(""), x, y, true))
         .child(prop("Description", &c.description, x, y, true));
     let mut seen: HashSet<String> = OWN_FIELDS.map(String::from).into();
     for p in &c.params {
@@ -513,12 +535,16 @@ fn part_node(ctx: &mut Ctx, w: &Writing, id: Id, c: &Component, room: &LabelRoom
         LeftOff::All => Fit::NotFitted,
         _ => Fit::Fitted,
     };
-    component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit)
+    let (n, sym) = component_node(ctx, &w.pg, &seed, c, room.labels(c), &refs, fit);
+    for (path, _) in refs.iter().filter(|_| named.is_some()) {
+        ctx.fields.entry(format!("{path}/{}", uuid(&seed))).or_insert_with(|| crate::fields::of_symbol(&n));
+    }
+    (n, sym)
 }
 
 /// Where a power port's net name goes: past its symbol, which is smaller than ours, on the side ours
 /// has it.
-fn power_field(p: &PowerPort, rotation: f64) -> Field {
+pub(crate) fn power_field(p: &PowerPort, rotation: f64) -> Field {
     use coppercraft_model::sch::PowerStyle::*;
     let end = match p.style {
         Circle => 1.905,
@@ -565,8 +591,18 @@ fn power_nodes(ctx: &mut Ctx, w: &Writing, seed: &str, p: &PowerPort, local: boo
     (out, sym)
 }
 
+/// The angle of a pin on this side, and how its name is set.
+pub(crate) fn pin_side(s: Side) -> (f64, &'static str) {
+    match s {
+        Side::Left => (180.0, "left"),
+        Side::Right => (0.0, "right"),
+        Side::Top => (90.0, "right"),
+        Side::Bottom => (270.0, "left"),
+    }
+}
+
 /// One sheet symbol. `pages` is the page it opens at each path of its own sheet.
-fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &str, ss: &SheetSymbol, pages: &[(&str, u32)]) -> Node {
+pub(crate) fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, (name, file): (&str, &str), ss: &SheetSymbol, pages: &[(&str, u32)], fields: &[(String, String)]) -> Node {
     let (x, y) = pg.p(ss.at);
     let (w, h) = (mm(ss.size.x), mm(ss.size.y));
     let mut inst = node("project").str(project);
@@ -585,14 +621,12 @@ fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &st
         .child(node("uuid").str(&uuid(seed)))
         .child(prop("Sheetname", &crate::labels::escaped(name), x, y - 0.7, false))
         .child(prop("Sheetfile", file, x, y + h + 0.7, false));
+    for (name, value) in fields {
+        n = n.child(prop(name, value, x, y + h + 2.5, true));
+    }
     for e in &ss.entries {
         let (ex, ey) = pg.p(entry_point(ss, e));
-        let (ang, just) = match e.side {
-            Side::Left => (180.0, "left"),
-            Side::Right => (0.0, "right"),
-            Side::Top => (90.0, "right"),
-            Side::Bottom => (270.0, "left"),
-        };
+        let (ang, just) = pin_side(e.side);
         n = n.child(
             node("pin")
                 .str(&crate::labels::escaped(&e.name))
@@ -638,7 +672,7 @@ fn channel_slots(sheet: &Sheet, drawn: &Sheet) -> (HashMap<Id, Vec<Point>>, Vec<
 /// The sheet symbol drawn as item `id`: one KiCad sheet for each channel of a `Repeat`, the first
 /// where it is drawn. A net label on each entry joins the channels to what the drawn one is wired
 /// to: the bus member of its channel for `Repeat(SIG)`, one made-up name for an entry they share.
-fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<Node> {
+fn symbol_nodes(ctx: &mut Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<Node> {
     let plan = ctx.plan;
     let d = &plan.design;
     let first = w.uses[0].compiled;
@@ -654,8 +688,7 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
         // Each use of this sheet opens a copy of the child of its own.
         let page = |u: &Use| copies(d, u.compiled, id).get(m).and_then(|c| c.2).map_or(0, |c| plan.page[c]);
         let pages: Vec<(&str, u32)> = w.uses.iter().map(|u| (u.path.as_str(), page(u))).collect();
-        out.push(sheet_symbol_node(ctx.name, &w.pg, &seed, &name, &file, &placed, &pages));
-        let Some(r) = repeat else { continue };
+        out.push(sheet_symbol_node(ctx.name, &w.pg, &seed, (&name, &file), &placed, &pages, ctx.bridges.fields.get(&(w.si, id, m)).map_or(&[], Vec::as_slice)));
         for (e, pin) in ss.entries.iter().zip(&placed.entries) {
             let q = entry_point(&placed, pin);
             let (angle, away) = match e.side {
@@ -665,6 +698,16 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
                 Side::Bottom => (270.0, Point { x: 0, y: -1 }),
             };
             let seed = format!("{seed}/net/{}", e.name);
+            // A port is a global label in its sheet. Under another label of a sheet that is not the
+            // top one, KiCad no longer joins it to its namesakes unless its name is up here too.
+            if !local_labels
+                && let Some(child) = child
+                && let Some(port) = under_port(ctx, first, child, &e.name)
+                && ctx.plan.root_sheet != Some(w.si)
+            {
+                out.push(label_node(false, &port, w.pg.p(q), angle, &format!("{seed}/port")));
+            }
+            let Some(r) = repeat else { continue };
             if repeat_port(&e.name).is_some() {
                 // With no bus to take a member of, the channel's port is joined to nothing here.
                 if let Some(member) = repeat_net(&d.project.sheets[first], ss, e, r) {
@@ -687,6 +730,30 @@ fn symbol_nodes(ctx: &Ctx, w: &mut Writing, id: Id, local_labels: bool) -> Vec<N
     out
 }
 
+/// The name of the port in `child` of the entry `entry` of a symbol on sheet `si`, where that
+/// sheet's own labels call its net something else: noted in `ctx.under`.
+fn under_port(ctx: &mut Ctx, si: usize, child: usize, entry: &str) -> Option<String> {
+    let port = repeat_port(entry).unwrap_or(entry);
+    if coppercraft_connect::expand(port).len() > 1 {
+        return None;
+    }
+    let sheets = &ctx.plan.design.project.sheets;
+    let net = sheets[child].items.iter().find_map(|i| if let Kind::Port(p) = &i.kind { (p.name == port).then(|| ctx.nets.items.get(&(child, i.id)))? } else { None })?;
+    let above: BTreeSet<&String> = (sheets[si].items.iter())
+        .filter_map(|i| if let Kind::NetLabel(l) = &i.kind { (ctx.nets.items.get(&(si, i.id)) == Some(net) && l.text != port).then_some(&l.text) } else { None })
+        .collect();
+    if above.is_empty() {
+        return None;
+    }
+    let under = ctx.under.entry(net.clone()).or_default();
+    under.ports.insert(port.to_string());
+    if ctx.plan.root_sheet != Some(si) {
+        under.deep = true;
+        under.above.extend(above.into_iter().cloned());
+    }
+    Some(port.to_string())
+}
+
 /// A rendered sheet file and the symbols its `lib_symbols` carried.
 pub struct Rendered {
     pub text: String,
@@ -694,7 +761,7 @@ pub struct Rendered {
 
 fn header(uuid_s: &str, pg: &Page) -> Node {
     node("kicad_sch")
-        .child(node("version").int(20250114))
+        .child(node("version").int(20_260_306))
         .child(node("generator").str(GENERATOR))
         .child(node("generator_version").str(GENERATOR_VERSION))
         .child(node("uuid").str(uuid_s))
@@ -734,7 +801,7 @@ pub fn render_root(ctx: &mut Ctx) -> Rendered {
         let sh = &ctx.project.sheets[ci];
         let nm = if sh.name.is_empty() { format!("sheet{}", ci + 1) } else { sh.name.clone() };
         let symbol = SheetSymbol { at, size: Point { x: cw, y: ch }, ..Default::default() };
-        body = body.child(sheet_symbol_node(ctx.name, &pg, &format!("syn/{ci}"), &nm, &plan.sheets[ci].file, &symbol, &[(&root_path, plan.page[ci])]));
+        body = body.child(sheet_symbol_node(ctx.name, &pg, &format!("syn/{ci}"), (&nm, &plan.sheets[ci].file), &symbol, &[(&root_path, plan.page[ci])], &[]));
     }
     let node_ = finish(body, &[], ctx.symlib, ctx.nick, header(&plan.root_uuid, &pg));
     Rendered { text: node_.to_text() }
@@ -766,11 +833,7 @@ fn port_nodes(sheet: &Sheet, ii: usize, p: &coppercraft_model::sch::Port, pg: &P
                     .child(node("fields_autoplaced").atom("yes"))
                     .child(node("uuid").str(&uuid(&seed)))
                     .child(
-                        node("property")
-                            .str("Intersheetrefs")
-                            .str("${INTERSHEET_REFS}")
-                            .child(at_angle(x, y, 0.0))
-                            .child(effects(1.27, None, true)),
+                        prop("Intersheetrefs", "${INTERSHEET_REFS}", x, y, true),
                     ),
             );
         }
@@ -842,11 +905,29 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
     let mut body = node("_body");
     // Net Identifier Scope, as the netlist compiler reads it.
     let local_labels = hierarchical(ctx.project);
-    let scope = net_scope(ctx.project);
+    let scope = effective_scope(ctx.project);
     let global_ports = !local_labels || scope == NetScope::Flat;
     let (own, named): (_, Vec<_>) = (components(drawn), uses.iter().map(|u| components(&d.project.sheets[u.compiled])).collect());
     let room = LabelRoom::new(drawn);
-    let net_labels = if local_labels { HashMap::new() } else { labels::place(sheet, ctx.entangled, ctx.plain) };
+    let net_labels = if local_labels && scope != NetScope::Flat {
+        HashMap::new()
+    } else if scope == NetScope::Flat {
+        let globals = labels::flat_globals(&ctx.plan.design, ctx.nets);
+        let global = globals.get(&uses[0].compiled);
+        let (mut forced, mut local) = (HashMap::new(), HashSet::new());
+        for it in &sheet.items {
+            if let Kind::NetLabel(l) = &it.kind {
+                if global.is_some_and(|g| g.contains(&l.text)) {
+                    forced.insert(l.text.clone(), true);
+                } else {
+                    local.insert(l.text.clone());
+                }
+            }
+        }
+        labels::place(sheet, &forced, &local)
+    } else {
+        labels::place(sheet, ctx.entangled, ctx.plain)
+    };
     for (ii, it) in sheet.items.iter().enumerate() {
         let seed = format!("sch/{si}/{}", it.id.0);
         let stroke_n = stroke0();
@@ -909,7 +990,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             // of the design (see below).
             Kind::CompileMask { a, b } => body = body.children(shape_nodes(&Shape::Rect { a: *a, b: *b, width: 0, filled: false }, &pt, Some(&seed))),
             Kind::Blanket(_) | Kind::Image(_) => {}
-            // KiCad has no signal harness; the entries' wires and labels already carry the nets.
+            // KiCad has no signal harness: global labels at the entries join its nets (below).
             Kind::HarnessConnector(_) | Kind::SignalHarness { .. } => {}
         }
     }
@@ -923,6 +1004,9 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
             used.push(sym);
             body = body.child(n);
         }
+    }
+    for (k, (q, angle, text)) in ctx.bridges.labels.get(&si).into_iter().flatten().enumerate() {
+        body = body.child(label_node(false, text, pt(exact.snap(*q)), *angle, &format!("sch/{si}/bridge/{k}")));
     }
     for p in junctions_needed(sheet) {
         body = body.child(junction_node(pt(exact.snap(p)), &format!("sch/{si}/junction/{},{}", p.x, p.y)));

@@ -41,7 +41,7 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
         let path = if is_file { path } else { path.join(format!("{}-3D.step", p.name)) };
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-        let (_, list) = super::staged::export(&dir, &[], a.preview, |out| {
+        let (_, list, _) = super::staged::export(&dir, &[], a.preview, |out| {
             std::fs::write(out.join(&name), &step).map_err(|e| format!("could not write {}: {e}", path.display()))
         })?;
         let mut out = json!({"path": path, "bytes": step.len(), "solids": step.matches("MANIFOLD_SOLID_BREP(").count(), "variant": variant, "warnings": warnings, "dir": dir, "list": list});
@@ -68,7 +68,9 @@ mod tests {
         let x = std::fs::read_to_string(&path).unwrap();
         assert!(x.starts_with("ISO-10303-21;") && x.contains("MANIFOLD_SOLID_BREP('Board'"));
         for c in &s.project.boards[0].components {
-            assert!(x.contains(&format!("MANIFOLD_SOLID_BREP('{}'", c.designator)) || x.contains(&format!("MAPPED_ITEM('{}'", c.designator)), "{}", c.designator);
+            // A printed logo has no pads and no body.
+            let solid = c.footprint.items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_)));
+            assert_eq!(x.contains(&format!("MANIFOLD_SOLID_BREP('{}'", c.designator)) || x.contains(&format!("MAPPED_ITEM('{}'", c.designator)), solid, "{}", c.designator);
         }
         assert!(r["solids"].as_u64().unwrap() > 1);
         assert!(s.run("export.step", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));

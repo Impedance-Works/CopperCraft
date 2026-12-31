@@ -149,12 +149,12 @@ fn merge_header(o: Option<&String>, a: &str, b: &str) -> Option<String> {
     Some(winner.replacen(&format!("\"next_id\":{wn}"), &format!("\"next_id\":{}", na.max(nb)), 1))
 }
 
-/// Kinds that share one set of ids in a file: a union or a stripped pad names any of the first
+/// Kinds that share one set of ids in a file: a union, a tuning pattern or a stripped pad names any of the first
 /// lot by id alone. A new 3D model is left out, because a merge of the project file cannot tell
 /// the boards that use it: two with one id conflict, whichever side is preferred.
 fn ids_of(kind: &str) -> Option<u8> {
     match kind {
-        "item" | "component" | "array" | "room" | "union" | "table" | "shelved" => Some(0),
+        "item" | "component" | "array" | "room" | "union" | "tuning" | "table" | "shelved" => Some(0),
         "sheet" | "board" => Some(1),
         _ => None,
     }
@@ -219,7 +219,7 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
                 (Key::Pad(kind, fresh, pad), line)
             }
             Key::Id(kind, id) => {
-                if kind == "union" && !to.is_empty() {
+                if matches!(kind.as_str(), "union" | "tuning") && !to.is_empty() {
                     line = with_members(&line, |m| to.get(&(0, m)).copied());
                 }
                 // The line that says more of a keepout or a track has its id.
@@ -268,15 +268,21 @@ fn name_new_variant_parts(o: &[(Key, String)], a: &mut [(Key, String)], b: &mut 
     }
 }
 
-/// A union's line with new ids for its members; the same line when none of them has one.
+/// A union's or tuning pattern's line with new ids for its members; the same line when none of them has one.
 fn with_members(line: &str, to: impl Fn(u64) -> Option<u64>) -> String {
     let mut v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
     let mut any = false;
-    for m in v["union"]["members"].as_array_mut().into_iter().flatten() {
-        if let Some(new) = m.as_u64().and_then(&to) {
-            (*m, any) = (new.into(), true);
+    let mut follow = |of: &mut serde_json::Value| {
+        for m in of.get_mut("members").and_then(|m| m.as_array_mut()).into_iter().flatten() {
+            if let Some(new) = m.as_u64().and_then(&to) {
+                (*m, any) = (new.into(), true);
+            }
         }
+    };
+    if let Some(u) = v.get_mut("union") {
+        follow(u);
     }
+    v.get_mut("tuning").and_then(|t| t.get_mut("lanes")).and_then(|l| l.as_array_mut()).into_iter().flatten().for_each(&mut follow);
     if any { v.to_string() } else { line.to_string() }
 }
 

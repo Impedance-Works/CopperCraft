@@ -50,7 +50,7 @@ pub fn length_groups(board: &Board) -> Vec<LengthGroup> {
     }
     let cx = Ctx::flatten(board, &rules);
     let items = length::NetItems::of(board);
-    let pairs = diff_pairs(board);
+    let pairs = scoped_pairs(board);
     let mut out = cx
         .length_groups(board, &pairs, &items)
         .into_iter()
@@ -224,11 +224,20 @@ impl Run {
     }
 }
 
+/// How much of each of a pair's two tracks (positive, negative) runs further from the other than
+/// `max_gap` gives for the layer, nm: what the uncoupled length limit counts. Layers without a gap
+/// are left out.
+pub fn pair_apart(pos: &[coppercraft_model::Shared<Item>], neg: &[coppercraft_model::Shared<Item>], max_gap: &dyn Fn(Layer) -> Option<Coord>) -> [Coord; 2] {
+    let (p, n) = (item_runs(pos.iter().map(|i| &**i)), item_runs(neg.iter().map(|i| &**i)));
+    [(&p, &n), (&n, &p)].map(|(mine, other)| mine.iter().filter_map(|r| max_gap(r.layer).map(|g| r.len - r.coupled(other, g as f64).0)).sum::<f64>().round() as Coord)
+}
+
 fn runs(items: &length::NetItems, net: NetId) -> Vec<Run> {
+    item_runs(items.pieces(net).iter().copied())
+}
+
+fn item_runs<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<Run> {
     items
-        .pieces(net)
-        .iter()
-        .copied()
         .filter_map(|i| match &i.kind {
             pcb::Kind::Track { layer, a, b, width } => Some(Run { id: i.id, layer: *layer, a: *a, b: *b, arc: None, width: *width, len: ((b.x - a.x) as f64).hypot((b.y - a.y) as f64) }),
             pcb::Kind::Arc { layer, arc, width } => Some(Run { id: i.id, layer: *layer, a: arc.centre, b: arc.centre, arc: Some(*arc), width: *width, len: arc.radius as f64 * arc.sweep.abs().to_radians() }),
@@ -261,7 +270,7 @@ impl<'a> Ctx<'a> {
             self.out.retain(|v| v.kind != Kind::Width || !matches!(v.items[..], [ItemRef::Item(id)] if judged.contains(&id)));
         }
         if matched {
-            self.matched_lengths(board, &diff_pairs(board), &items);
+            self.matched_lengths(board, &scoped_pairs(board), &items);
         }
         if lengths {
             self.net_lengths(board, &items);
@@ -643,6 +652,31 @@ mod tests {
         assert_eq!(kinds(&b).len(), 3, "two widths and a gap: {:?}", check(&b));
     }
 
+    #[test]
+    fn matched_lengths_pairs_follow_defined_pairs() {
+        let mut r = Rule::new(RuleKind::MatchedLengths, "Skew", 1);
+        r.set_scope1("All");
+        r.set_values(&RuleValues::MatchedLengths(MatchedLengths { tolerance: Some(Length(mm(0.1))), within_pair: Some(true), ..Default::default() }));
+        let mut b = board(r);
+        b.nets.extend(["ETH_A", "ETH_B"].map(|n| Net { name: n.into() }));
+        b.pairs.push(pcb::DiffPair { name: "ETH".into(), positive: "ETH_A".into(), negative: "ETH_B".into() });
+        // USB_P and USB_N are named like a pair but 0.5 mm apart in length; ETH is even.
+        track(&mut b, 0, pt(mm(5.0), mm(2.0)), pt(mm(25.0), mm(2.0)), mm(0.2));
+        track(&mut b, 1, pt(mm(5.0), mm(3.0)), pt(mm(24.5), mm(3.0)), mm(0.2));
+        track(&mut b, 3, pt(mm(5.0), mm(8.0)), pt(mm(20.0), mm(8.0)), mm(0.2));
+        track(&mut b, 4, pt(mm(5.0), mm(9.0)), pt(mm(20.0), mm(9.0)), mm(0.2));
+        assert!(kinds(&b).is_empty(), "{:?}", check(&b));
+        let groups = length_groups(&b);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].pair.as_deref(), Some("ETH"));
+        // Without definitions, nets named like a pair are pairs again.
+        b.pairs.clear();
+        let v: Vec<_> = check(&b).into_iter().filter(|v| v.kind == Kind::MatchedLength).collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("pair USB: net USB_N") && v[0].message.contains("0.500 mm shorter"), "{}", v[0].message);
+        assert!(length_groups(&b).iter().any(|g| g.pair.as_deref() == Some("USB")));
+    }
+
     /// An Altium board whose batch DRC leaves the pair rules out.
     #[test]
     fn a_pair_rule_that_is_not_checked_keeps_its_tracks_and_reports_nothing() {
@@ -1006,7 +1040,7 @@ mod tests {
         }
         let rules = effective_rules(&b);
         let cx = Ctx::flatten(&b, &rules);
-        let pairs = diff_pairs(&b);
+        let pairs = scoped_pairs(&b);
         let ml_rules = of_kind(&rules, &RuleKind::MatchedLengths);
         let mut slow_groups: Vec<Group> = vec![];
         for n in 0..b.nets.len() {

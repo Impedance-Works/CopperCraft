@@ -620,6 +620,7 @@ fn in_files(path: &Path, autosave: &Path) -> bool {
     let mut saved = saved;
     for p in [&mut old, &mut saved] {
         p.altium = p.altium.take().map(|l| l.shared_from(dir));
+        p.kicad = p.kicad.take().map(|l| l.shared_from(dir));
     }
     (old.next_id, old.stamp, old.templates) = (saved.next_id, saved.stamp.clone(), saved.templates.clone());
     old == saved
@@ -874,7 +875,9 @@ mod tests {
                 if path.is_dir() {
                     stack.push(path);
                 } else {
-                    all.push((path.strip_prefix(dir).unwrap().to_path_buf(), std::fs::read(&path).unwrap()));
+                    // Windows lets nobody read the lock while it is held, but tells its size: it is empty.
+                    let held = path.file_name().unwrap() == LOCK && path.metadata().unwrap().len() == 0;
+                    all.push((path.strip_prefix(dir).unwrap().to_path_buf(), if held { vec![] } else { std::fs::read(&path).unwrap() }));
                 }
             }
         }

@@ -150,7 +150,7 @@ impl<'a> Rules<'a> {
     }
 
     /// The join at hole `c`.
-    fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Join {
+    pub(crate) fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Join {
         let (ours, (via, clear, connect)) = self.at(c, on);
         Self::by(ours, s, o, via, clear, connect)
     }
@@ -269,6 +269,50 @@ fn on_planes(board: &Board) -> BTreeMap<Id, Placed<'_>> {
     }).collect()
 }
 
+/// How far a plane's fill edge can stand from a hole's edge: its clearance, or the outside of a
+/// relief's air gap, over the board's rules and the pours on its planes.
+pub(crate) fn hole_reach(board: &Board) -> Coord {
+    fn widen(out: &mut Coord, j: Join) {
+        match j {
+            Join::Clear(clearance) => *out = (*out).max(clearance.max(0.0).ceil() as Coord),
+            Join::Relief { expansion, gap, .. } => *out = (*out).max((expansion + gap).max(0.0).ceil() as Coord),
+            Join::Direct => {}
+        }
+    }
+    let s = Settings::from_board(board);
+    let mut out = s.clearance;
+    widen(&mut out, join(None, None, 0.0, false));
+    widen(&mut out, join(None, None, 0.0, true));
+    for r in of_kind(&board.rules, &RuleKind::PlaneClearance) {
+        if let RuleValues::PlaneClearance(v) = r.values()
+            && let Some(l) = v.clearance
+        {
+            out = out.max(l.0);
+        }
+    }
+    for r in of_kind(&board.rules, &RuleKind::PlaneConnect) {
+        for via in [false, true] {
+            widen(&mut out, join(Some(r), None, 0.0, via));
+        }
+    }
+    for it in &board.items {
+        let Kind::Pour(p) = &it.kind else { continue };
+        if !matches!(p.layer, Layer::Plane(_)) && coppercraft_model::copper::plane(board, p.layer).is_none() {
+            continue;
+        }
+        if let Some(c) = p.settings.clearance {
+            out = out.max(c);
+        }
+        let clearance = p.settings.clearance.unwrap_or(s.clearance) as f64;
+        for (c, via) in [(p.settings.pads, false), (p.settings.vias, true)] {
+            if let Some(c) = c {
+                widen(&mut out, join(None, Some(c), clearance, via));
+            }
+        }
+    }
+    out
+}
+
 /// How far past its outline a split can change the plane round it: the gaps on both sides of the
 /// copper between, and the holes at its edge with what the plane keeps clear of them.
 fn reach(board: &Board, planes: &BTreeMap<Id, Placed>) -> Coord {
@@ -328,11 +372,12 @@ pub fn resplit(board: &mut Board, was: &Board) -> Result<Vec<Id>, Error> {
     if !far.is_empty() && only_pours_differ(board, was) {
         let s = Settings::from_board(was);
         let (cu, book) = (flat::flatten(was, s.tolerance.max(100)), Book::of(was));
+        let by_layer = Layered::of(&cu, &book.copper);
         // Its order number and hash may have moved on; all else is as it was.
         let same = |p: &Pour, q: &Pour| *q == Pour { order: q.order, poured: q.poured, ..p.clone() };
         far.retain(|id| {
             let Some((i, p)) = was.items.iter().enumerate().find_map(|(i, it)| if let Kind::Pour(p) = &it.kind && it.id == *id { Some((i, p)) } else { None }) else { return false };
-            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && stamp(&book, i, &p.fill, &s, &cu) == Some(p.poured)
+            board.items.iter().any(|it| it.id == *id && matches!(&it.kind, Kind::Pour(q) if same(p, q))) && stamp_in(&book, i, &p.fill, &s, &by_layer) == Some(p.poured)
         });
     } else {
         far.clear();

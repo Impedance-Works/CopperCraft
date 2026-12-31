@@ -176,6 +176,36 @@ impl Index {
     }
 }
 
+/// Every node in a grid, to join those near each other without trying every pair.
+struct Near<'n> {
+    nodes: &'n [Node],
+    layers: HashMap<usize, coppercraft_geom::RectGrid>,
+    /// Each node's place from left to right.
+    rank: Vec<usize>,
+}
+
+impl<'n> Near<'n> {
+    fn of(nodes: &'n [Node]) -> Near<'n> {
+        let mut by_x: Vec<usize> = (0..nodes.len()).collect();
+        by_x.sort_by_key(|&k| nodes[k].at.x);
+        let (mut layers, mut rank) = (HashMap::new(), vec![0; nodes.len()]);
+        for (place, k) in by_x.into_iter().enumerate() {
+            let n = &nodes[k];
+            rank[k] = place;
+            layers.entry(n.layer).or_insert_with(|| coppercraft_geom::RectGrid::new(Index::CELL)).insert(k, Rect::new(n.at, n.at));
+        }
+        Near { nodes, layers, rank }
+    }
+
+    /// The nodes of `layer` in `area`, from left to right.
+    fn within(&self, layer: usize, area: Rect) -> Vec<usize> {
+        let mut out = Index::near(&self.layers, layer, area);
+        out.retain(|&k| area.contains(self.nodes[k].at));
+        out.sort_unstable_by_key(|&k| self.rank[k]);
+        out
+    }
+}
+
 /// How long a join is, and how wide the copper it runs along.
 type Hop = (f64, f64);
 
@@ -294,7 +324,7 @@ impl<'a> Net<'a> {
 
     /// What each node is joined to, and how far away that is. Given the `pieces` found so far,
     /// copper that only overlaps joins two of them too.
-    fn joins(&self, by_x: &[usize], pieces: Option<&[usize]>) -> Vec<Vec<(usize, Hop)>> {
+    fn joins(&self, near: &Near, pieces: Option<&[usize]>) -> Vec<Vec<(usize, Hop)>> {
         let mut out = vec![vec![]; self.nodes.len()];
         let mut join = |a: usize, b: usize, d: Hop| {
             out[a].push((b, d));
@@ -307,20 +337,12 @@ impl<'a> Net<'a> {
         for &(a, b, d) in self.laps.iter().filter(|l| pieces.is_some_and(|p| p[l.0] != p[l.1])) {
             join(a, b, d);
         }
-        // The nodes from `lo` to `hi` across.
-        let within = |lo: f64, hi: f64| {
-            let first = by_x.partition_point(|&k| (self.nodes[k].at.x as f64) < lo);
-            by_x[first..].iter().copied().take_while(move |&k| self.nodes[k].at.x as f64 <= hi)
-        };
         for p in &self.paths {
-            let (a, b) = (&self.nodes[p.ends.0], &self.nodes[p.ends.1]);
-            let reach = p.half.max(MEET);
-            let (lo, hi) = match p.kind {
-                pcb::Kind::Arc { arc, .. } => (arc.centre.x - arc.radius, arc.centre.x + arc.radius),
-                _ => (a.at.x.min(b.at.x), a.at.x.max(b.at.x)),
-            };
+            let a = &self.nodes[p.ends.0];
+            // What lies on a path is no further from its box than it is wide.
+            let close = p.bbox().inflate(p.half.max(MEET).ceil() as Coord);
             let mut on = vec![(0.0, p.ends.0), (p.len, p.ends.1)];
-            for k in within(lo as f64 - reach, hi as f64 + reach).filter(|&k| self.nodes[k].layer == a.layer && k != p.ends.0 && k != p.ends.1) {
+            for k in near.within(a.layer, close).into_iter().filter(|&k| k != p.ends.0 && k != p.ends.1) {
                 if let Some((t, off)) = p.along(self.nodes[k].at) && joined(p.ends.0, k, off, p.half) {
                     on.push((t, k));
                 }
@@ -331,8 +353,10 @@ impl<'a> Net<'a> {
             }
         }
         let widest = self.nodes.iter().map(|n| n.reach).fold(MEET, f64::max);
+        let far = widest.ceil() as Coord;
         for (i, a) in self.nodes.iter().enumerate() {
-            for k in within(a.at.x as f64, a.at.x as f64 + widest).filter(|&k| k != i && self.nodes[k].layer == a.layer) {
+            let right = Rect::new(pt(a.at.x, a.at.y - far), pt(a.at.x + far, a.at.y + far));
+            for k in near.within(a.layer, right).into_iter().filter(|&k| k != i) {
                 let d = a.at.distance(self.nodes[k].at);
                 let reach = a.reach.max(self.nodes[k].reach);
                 if joined(i, k, d, reach) {
@@ -349,9 +373,8 @@ impl<'a> Net<'a> {
         if self.pads.len() < 2 {
             return None;
         }
-        let mut by_x: Vec<usize> = (0..self.nodes.len()).collect();
-        by_x.sort_by_key(|&k| self.nodes[k].at.x);
-        let joins = self.joins(&by_x, Some(&pieces(&self.joins(&by_x, None))));
+        let near = Near::of(&self.nodes);
+        let joins = self.joins(&near, Some(&pieces(&self.joins(&near, None))));
         let whole = pieces(&joins);
         if self.pads.iter().any(|&p| whole[p] != whole[self.pads[0]]) {
             return None;
@@ -360,10 +383,16 @@ impl<'a> Net<'a> {
         let mut left: HashSet<usize> = self.pads[1..].iter().copied().collect();
         let mut tree = vec![self.pads[0]];
         let mut way = vec![];
+        // Kept from pad to pad, as a big net has thousands of each: only what a search set is reset.
+        const UNSET: (f64, usize, f64) = (f64::INFINITY, usize::MAX, 0.0);
+        let mut best = vec![UNSET; self.nodes.len()];
+        let mut set = vec![];
+        let mut queue = BinaryHeap::new();
         while !left.is_empty() {
-            let mut best = vec![(f64::INFINITY, usize::MAX, 0.0); self.nodes.len()];
-            let mut queue = BinaryHeap::new();
+            set.drain(..).for_each(|k: usize| best[k] = UNSET);
+            queue.clear();
             for &t in &tree {
+                set.push(t);
                 best[t].0 = 0.0;
                 queue.push(Reverse((0, t)));
             }
@@ -380,6 +409,7 @@ impl<'a> Net<'a> {
                     let far = best[k].0 + step;
                     if far < best[to].0 {
                         best[to] = (far, k, width);
+                        set.push(to);
                         queue.push(Reverse((key(far), to)));
                     }
                 }
@@ -570,6 +600,92 @@ pub(crate) mod tests {
 
     fn steps(n: &Net<'_>) -> Vec<(Option<usize>, f64, f64)> {
         n.way().into_iter().map(|s| (s.layer, s.width, s.len)).collect()
+    }
+
+    /// [`Net::joins`] as it reads without the grid: every node against every path and node.
+    fn slow_joins(n: &Net<'_>, pieces: Option<&[usize]>) -> Vec<Vec<(usize, Hop)>> {
+        let mut by_x: Vec<usize> = (0..n.nodes.len()).collect();
+        by_x.sort_by_key(|&k| n.nodes[k].at.x);
+        let mut out = vec![vec![]; n.nodes.len()];
+        let mut join = |a: usize, b: usize, d: Hop| {
+            out[a].push((b, d));
+            out[b].push((a, d));
+        };
+        let joined = |a: usize, b: usize, d: f64, reach: f64| d <= MEET || d <= reach && pieces.is_some_and(|p| p[a] != p[b]);
+        for &(a, b, d) in &n.links {
+            join(a, b, d);
+        }
+        for &(a, b, d) in n.laps.iter().filter(|l| pieces.is_some_and(|p| p[l.0] != p[l.1])) {
+            join(a, b, d);
+        }
+        for p in &n.paths {
+            let mut on = vec![(0.0, p.ends.0), (p.len, p.ends.1)];
+            for &k in by_x.iter().filter(|&&k| n.nodes[k].layer == n.nodes[p.ends.0].layer && k != p.ends.0 && k != p.ends.1) {
+                if let Some((t, off)) = p.along(n.nodes[k].at) && joined(p.ends.0, k, off, p.half) {
+                    on.push((t, k));
+                }
+            }
+            on.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for w in on.windows(2) {
+                join(w[0].1, w[1].1, (w[1].0 - w[0].0, p.half * 2.0));
+            }
+        }
+        let widest = n.nodes.iter().map(|n| n.reach).fold(MEET, f64::max);
+        for (i, a) in n.nodes.iter().enumerate() {
+            for &k in by_x.iter().filter(|&&k| (a.at.x as f64..=a.at.x as f64 + widest).contains(&(n.nodes[k].at.x as f64)) && k != i && n.nodes[k].layer == a.layer) {
+                let d = a.at.distance(n.nodes[k].at);
+                let reach = a.reach.max(n.nodes[k].reach);
+                if joined(i, k, d, reach) {
+                    join(i, k, (d, reach * 2.0));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_grid_joins_what_trying_every_pair_joins_and_in_the_same_order() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut joined = 0;
+        for round in 0..300 {
+            // Spots on a coarse grid, a few microns off at times, so that much meets or nearly does.
+            let spread = 4 + next(40);
+            let spot = |next: &mut dyn FnMut(u64) -> u64| (next(spread) as f64 * 0.5 + next(3) as f64 * 0.004, next(spread) as f64 * 0.5);
+            let mut items = vec![];
+            for _ in 0..next(60) + 2 {
+                let (a, layer) = (spot(&mut next), next(2) as u8);
+                items.push(match next(8) {
+                    0 => pad(a.0, a.1, Layer::Copper(layer)),
+                    1 => pcb::Kind::Via(Via { at: pt(mm(a.0), mm(a.1)), diameter: mm(0.2 + next(20) as f64 * 0.1), hole: mm(0.1), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+                    2 => pcb::Kind::Arc { layer: Layer::Copper(layer), arc: coppercraft_geom::Arc { centre: pt(mm(a.0), mm(a.1)), radius: mm(0.5 + next(8) as f64 * 0.5), start: next(8) as f64 * 45.0, sweep: 90.0 }, width: mm(0.2) },
+                    _ => {
+                        let mut t = track(layer, a, spot(&mut next));
+                        if let pcb::Kind::Track { width, .. } = &mut t {
+                            *width = mm(0.1 + next(10) as f64 * 0.2);
+                        }
+                        t
+                    }
+                });
+            }
+            let mut b = board(items);
+            b.stack = two_layers();
+            let (copper, items) = (Copper::of(&b), NetItems::of(&b));
+            let n = Net::of(&b, N, &copper, &items);
+            let near = Near::of(&n.nodes);
+            let first = slow_joins(&n, None);
+            assert_eq!(n.joins(&near, None), first, "round {round}");
+            let parts = pieces(&first);
+            let second = slow_joins(&n, Some(&parts));
+            assert_eq!(n.joins(&near, Some(&parts)), second, "round {round}, overlaps too");
+            joined += second.iter().map(Vec::len).sum::<usize>();
+        }
+        assert!(joined > 1000, "the boards join something: {joined}");
     }
 
     const N: NetId = NetId(0);

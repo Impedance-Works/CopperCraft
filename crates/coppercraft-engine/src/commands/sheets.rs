@@ -866,7 +866,6 @@ cmd!(SCH_NET_NAMING, "sch.set_net_naming", "Net Naming Options", "Choose which o
     run: |s, v| {
         use coppercraft_connect::{HIGHER_PARAM, NUMBERS_PARAM, NetScope, POWER_PARAM, naming_option, net_scope};
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { sheet_numbers: Option<bool>, power_ports_first: Option<bool>, higher_level_first: Option<bool> }
         let a: A = params("sch.set_net_naming", v)?;
         let given = [(NUMBERS_PARAM, a.sheet_numbers), (POWER_PARAM, a.power_ports_first), (HIGHER_PARAM, a.higher_level_first)];

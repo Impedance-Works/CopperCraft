@@ -5,6 +5,8 @@
 //! MatchedLengths rules.
 
 use crate::index::{Field, Index, Key, Ob, Wall};
+use crate::pair_shape::along;
+use crate::shove::length;
 use crate::{Corner, search};
 use coppercraft_drc::Info;
 use coppercraft_drc::world::{Shape, World};
@@ -93,6 +95,18 @@ fn round10(c: Coord) -> Coord {
     (c + 5).div_euclid(10) * 10
 }
 
+/// The other net of the pair `net` is in, and the least gap its DiffPairsRouting rule allows
+/// between the two on copper layer `l`.
+pub(crate) fn least_gap(w: &World, board: &Board, net: NetId, l: usize) -> Option<(NetId, Coord)> {
+    let pair = coppercraft_model::pairs::scoped_pairs(board).into_iter().find(|p| p.pos == net || p.neg == net)?;
+    let info = w.info(board, ObjectKind::Track, Some(net), Some(l), None);
+    let rule = applicable(&w.rules, &RuleKind::DiffPairsRouting, &InPair { info: &info, pair: &pair.name }, None)?;
+    let RuleValues::DiffPairsRouting(d) = rule.values() else { return None };
+    let solved = coppercraft_model::impedance::asked(rule, &board.stack, &board.impedance).into_iter().find(|s| w.layers.get(l) == Some(&s.layer));
+    let gap = solved.and_then(|s| s.gap).or(d.gaps.min_gap.map(|x| x.0))?;
+    Some((if pair.pos == net { pair.neg } else { pair.pos }, gap))
+}
+
 /// The width, gap and length tolerance for a pair on a layer (default the top layer).
 pub fn pair_rules(board: &Board, pair: &Pair, layer: Option<Layer>) -> PairRules {
     let w = World::rules_only(board);
@@ -100,16 +114,16 @@ pub fn pair_rules(board: &Board, pair: &Pair, layer: Option<Layer>) -> PairRules
     rules_with(&w, board, pair, l)
 }
 
-fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
+pub(crate) fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
     let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
     let inn = w.info(board, ObjectKind::Track, Some(pair.neg), Some(l), None);
     let q = InPair { info: &ip, pair: &pair.name };
-    let lname: String = ip.layer().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let (mut width, mut gap, mut target, mut solved) = (None, None, None, false);
     if let Some(r) = applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None)
         && let RuleValues::DiffPairsRouting(d) = r.values()
     {
-        width = d.layers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lname)).and_then(|(_, x)| x.preferred.or(x.min)).map(|x| x.0);
+        // Rounding, and a preferred width the rule's own range leaves out, may not break the rule.
+        width = w.pair_widths(&d, l).and_then(|x| Some(round10(x.preferred.or(x.min)?.0).min(x.max.map_or(Coord::MAX, |m| m.0)).max(x.min.map_or(0, |m| m.0))));
         gap = d.gaps.preferred_gap.or(d.gaps.min_gap).map(|x| x.0);
         // A rule that names an impedance profile routes at the width and gap the profile solves
         // to on this layer. An unknown or unsolvable profile falls back to the rule's own values,
@@ -119,11 +133,11 @@ fn rules_with(w: &World, board: &Board, pair: &Pair, l: usize) -> PairRules {
             if let Some(&layer) = w.layers.get(l)
                 && let Some(s) = coppercraft_model::impedance::asked(r, &board.stack, &board.impedance).into_iter().find(|s| s.layer == layer)
             {
-                (width, gap, solved) = (Some(s.width), s.gap.or(gap), true);
+                (width, gap, solved) = (Some(round10(s.width)), s.gap.or(gap), true);
             }
         }
     }
-    let width = round10(width.or_else(|| w.width_on(&ip, l)).unwrap_or(mm(0.25)));
+    let width = width.or_else(|| w.width_on(&ip, l).map(round10)).unwrap_or(mm(0.25));
     let gap = round10(gap.unwrap_or(0)).max(w.clearance(&ip, &inn));
     // A "within each pair" MatchedLengths rule is the pair's skew limit; else the group rule's.
     let ml = coppercraft_model::rules::of_kind(&w.rules, &RuleKind::MatchedLengths);
@@ -169,7 +183,6 @@ pub(crate) fn limits(w: &World, board: &Board, pair: &Pair, l: usize) -> ((Coord
     let pr = rules_with(w, board, pair, l);
     let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
     let q = InPair { info: &ip, pair: &pair.name };
-    let lname: String = ip.layer().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let (mut wr, mut gr) = ((pr.width, pr.width), (pr.gap, pr.gap));
     // A solved impedance profile fixes the width; its gap is the least the pair may run at.
     if pr.solved {
@@ -178,7 +191,7 @@ pub(crate) fn limits(w: &World, board: &Board, pair: &Pair, l: usize) -> ((Coord
     if let Some(r) = applicable(&w.rules, &RuleKind::DiffPairsRouting, &q, None)
         && let RuleValues::DiffPairsRouting(d) = r.values()
     {
-        if let Some((_, x)) = d.layers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&lname)) {
+        if let Some(x) = w.pair_widths(&d, l) {
             wr = (x.min.map(|v| v.0).unwrap_or(wr.0).min(pr.width), x.max.map(|v| v.0).unwrap_or(wr.1).max(pr.width));
         }
         gr = (d.gaps.min_gap.map(|v| v.0).unwrap_or(gr.0).min(pr.gap), d.gaps.max_gap.map(|v| v.0).unwrap_or(gr.1).max(pr.gap));
@@ -192,6 +205,20 @@ fn max_gap_of(w: &World, q: &InPair) -> Option<Coord> {
         Some(RuleValues::DiffPairsRouting(d)) => d.gaps.max_gap.map(|v| v.0),
         _ => None,
     }
+}
+
+/// The impedance profile the pair's DiffPairsRouting rule names on copper layer `l`.
+pub(crate) fn profile_of<'a>(w: &World, board: &'a Board, pair: &Pair, l: usize) -> Option<&'a coppercraft_model::impedance::ImpedanceProfile> {
+    let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
+    let name = applicable(&w.rules, &RuleKind::DiffPairsRouting, &InPair { info: &ip, pair: &pair.name }, None)?.get("IMPEDANCEPROFILE")?;
+    board.impedance.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+}
+
+/// The widest gap at which DRC still counts the pair as running together on copper layer `l`.
+pub(crate) fn coupled_gap(w: &World, board: &Board, pair: &Pair, l: usize) -> Coord {
+    let rules = rules_with(w, board, pair, l);
+    let ip = w.info(board, ObjectKind::Track, Some(pair.pos), Some(l), None);
+    max_gap_of(w, &InPair { info: &ip, pair: &pair.name }).unwrap_or(rules.gap).max(rules.gap)
 }
 
 /// The DiffPairsRouting rule's MaxUncoupledLength for the pair on copper layer `l`: how far the
@@ -319,10 +346,6 @@ struct End {
     h: f64,
 }
 
-fn along(p: Point, d: (f64, f64), t: f64) -> Point {
-    pt(p.x + (d.0 * t).round() as Coord, p.y + (d.1 * t).round() as Coord)
-}
-
 fn end(f: &Field, p: &PadAt, n: &PadAt, run: f64, what: &str) -> Result<End, String> {
     let v = n.at - p.at;
     let l = v.length();
@@ -347,7 +370,7 @@ fn end(f: &Field, p: &PadAt, n: &PadAt, run: f64, what: &str) -> Result<End, Str
 }
 
 /// Offset a polyline sideways by `s` (positive: left), with mitred corners.
-fn offset(p: &[Point], s: f64) -> Vec<Point> {
+pub(crate) fn offset(p: &[Point], s: f64) -> Vec<Point> {
     let n = p.len();
     let left = |a: Point, b: Point| {
         let v = b - a;
@@ -394,10 +417,6 @@ fn meet(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     }
     let t = (c - a).cross(s) as f64 / den;
     Some(pt(a.x + (r.x as f64 * t).round() as Coord, a.y + (r.y as f64 * t).round() as Coord))
-}
-
-fn length(p: &[Point]) -> Coord {
-    p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>().round() as Coord
 }
 
 fn describe(ix: &Index, k: Key) -> String {
@@ -548,6 +567,6 @@ pub fn route_pair(board: &Board, pair: &Pair, a: &PairEnd, b: &PairEnd, opts: &P
             }
         }
     }
-    let (pl, nl) = (length(&pos), length(&negp));
+    let (pl, nl) = (length(&pos).round() as Coord, length(&negp).round() as Coord);
     Ok(PairRoute { pair: pair.clone(), layer, width, gap, tolerance: rules.tolerance, pos, neg: negp, pos_length: pl, neg_length: nl, mismatch: (pl - nl).abs() })
 }

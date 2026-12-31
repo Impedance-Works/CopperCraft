@@ -5,9 +5,14 @@ use super::{ItemRef, Violation, mm_str};
 use coppercraft_geom::Point;
 use coppercraft_model::pcb::{self, Board, Layer};
 
-fn layer(board: &Board, l: Layer) -> String {
+/// Whether `l` is numbered past the bottom of the board.
+fn beyond(board: &Board, l: Layer) -> bool {
+    matches!(l, Layer::Copper(n) if usize::from(n) >= board.stack.copper_count().max(2))
+}
+
+pub(crate) fn layer(board: &Board, l: Layer) -> String {
     match l {
-        Layer::Copper(n) if usize::from(n) >= board.stack.copper_count().max(2) => format!("Mid-Layer {n}"),
+        Layer::Copper(n) if beyond(board, l) => format!("Mid-Layer {n}"),
         l => l.title(board.stack.copper_count().max(2)),
     }
 }
@@ -23,7 +28,7 @@ fn net(board: &Board, n: Option<pcb::NetId>) -> String {
 /// One primitive in words; `owner` is the part when it sits in a footprint, whose layers are the
 /// other side's when the part is on the bottom.
 fn item(board: &Board, i: &pcb::Item, owner: Option<&pcb::Component>) -> String {
-    let layer = |b: &Board, l: Layer| layer(b, if owner.is_some_and(|c| c.bottom()) { l.other_side(board.flip()) } else { l });
+    let layer = |b: &Board, l: Layer| layer(b, if owner.is_some_and(|c| c.bottom()) && !beyond(b, l) { l.other_side(board.flip()) } else { l });
     let owner = owner.map(|c| c.designator.as_str());
     let at = |p: Point| if owner.is_some() { String::new() } else { format!(" {}", xy(p)) };
     let who = owner.map(|d| format!("{d} ")).unwrap_or_default();

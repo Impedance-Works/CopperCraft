@@ -20,6 +20,7 @@ impl InteractiveRoute {
             }
         }
         out.extend(self.vias.iter().map(|v| self.ix.world.via_hole(v.at, v.hole, &self.via_info, self.net)));
+        out.extend(self.pair_holes.iter().cloned());
         out
     }
 

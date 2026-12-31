@@ -53,20 +53,26 @@ impl Shell {
         true
     }
 
+    /// The layer of the track or pair under way.
+    fn routing_layer(&self) -> Option<Layer> {
+        self.live.as_ref().map(|l| l.route().layer()).or_else(|| self.live_pair.as_ref().map(|l| l.pair().layer()))
+    }
+
     /// The copper layer the paused track carries on on, and every one there is.
     pub(super) fn route_layers(&self) -> (Option<u8>, Vec<(u8, &'static str)>) {
         let board = self.be_board();
         let copper = |l: Layer| if let Layer::Copper(n) = l && board.is_none_or(|b| coppercraft_model::copper::plane(b, l).is_none()) { Some(n) } else { None };
-        let now = self.opts.paused_layer.or_else(|| copper(self.live.as_ref().map_or(self.layers[self.active_layer].id, |l| l.route().layer())));
+        let now = self.opts.paused_layer.or_else(|| copper(self.routing_layer().unwrap_or(self.layers[self.active_layer].id)));
         (now, self.layers.iter().filter_map(|l| Some((copper(l.id)?, l.name))).collect())
     }
 
     /// A layer picked in Properties: for a track under way it waits for the tool to carry on.
     pub(super) fn route_layer_picked(&mut self, n: u8) {
-        if self.live.is_none() {
+        let on = self.routing_layer();
+        if on.is_none() {
             self.active_layer = self.layers.iter().position(|l| l.id == Layer::Copper(n)).unwrap_or(self.active_layer);
         } else if self.opts.paused {
-            self.opts.paused_layer = self.live.as_ref().is_some_and(|l| l.route().layer() != Layer::Copper(n)).then_some(n);
+            self.opts.paused_layer = (on != Some(Layer::Copper(n))).then_some(n);
         } else {
             self.route_layer_to(|_| n);
         }

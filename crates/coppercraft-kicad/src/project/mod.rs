@@ -5,17 +5,17 @@ mod board;
 mod dimension;
 mod drawing_sheet;
 mod footprint;
-mod graphic;
-mod layers;
-mod nets;
+pub(crate) mod graphic;
+pub(crate) mod layers;
+pub(crate) mod nets;
 mod notes;
-mod outline;
+pub(crate) mod outline;
 mod own;
 mod pad;
-mod pattern;
+pub(crate) mod pattern;
 mod routing;
 mod picture;
-mod rules;
+pub(crate) mod rules;
 pub(crate) mod schematic;
 mod sheets;
 mod stack;
@@ -23,18 +23,25 @@ mod symbol;
 mod table;
 pub(crate) mod text;
 mod text_box;
+mod tuning;
 mod unused;
 mod variables;
 mod zone;
 
 use crate::sexpr::{Doc, Node};
 use crate::util::read_text;
+use coppercraft_model::altium_link::fingerprint;
 use coppercraft_model::geom::Point;
 use coppercraft_model::progress::go_on;
 use coppercraft_model::{Origin, Project};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The hash of each file of a KiCad project that an import read, by its path from the project's folder
+/// (its full path where it is outside). A save compares them, to see what was done in KiCad since.
+pub type Fingerprints = BTreeMap<String, String>;
 
 /// What an import made, and what to tell the user about it.
 #[derive(Debug, Default)]
@@ -46,7 +53,45 @@ pub struct Imported {
     pub info: Vec<String>,
     /// The folder of the KiCad project, which `${KIPRJMOD}` in the names of 3D models stands for.
     pub dir: PathBuf,
+    /// What the files were when they were read. Keep it for [`crate::save::save_into`].
+    pub read: Fingerprints,
+    /// The files of the KiCad project that were read, with their full paths.
+    pub(crate) files: Vec<PathBuf>,
+    /// KiCad's own names of the board's nets, by their place in its list.
+    pub(crate) net_names: Vec<String>,
+    /// The file each sheet of the project is from. Two sheets can be from one.
+    pub(crate) sheets: Vec<SheetText>,
 }
+
+impl Imported {
+    /// The file `path` of the project in `dir` was read, and has `text`.
+    fn note(&mut self, dir: &Path, path: &Path, text: &str) {
+        let (root, path) = (plain(dir), plain(path));
+        let name = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        self.read.insert(name, fingerprint(text.as_bytes()));
+    }
+}
+
+/// A sheet file as it was read.
+#[derive(Debug, Clone)]
+pub(crate) struct SheetText {
+    pub path: PathBuf,
+    pub text: Arc<str>,
+}
+
+/// Texts to read in the place of files on the disk: the board's, the settings', the custom rules', and
+/// those of sheets by full path.
+#[derive(Default)]
+pub(crate) struct Given<'a> {
+    pub board: Option<&'a str>,
+    pub settings: Option<&'a str>,
+    pub rules: Option<&'a str>,
+    pub sheets: HashMap<PathBuf, String>,
+}
+
+pub(crate) use board::VARIANT;
+pub(crate) use sheets::{SCHEMATIC, plain};
+pub(crate) use symbol::placement;
 
 /// Where each object came from: its KiCad file and uuid, and a number for each of the pieces it is here.
 struct Origins {
@@ -67,7 +112,7 @@ impl Origins {
 }
 
 /// A kind of KiCad file and the formats of it that are read.
-struct Format {
+pub(crate) struct Format {
     head: &'static str,
     what: &'static str,
     /// The format of KiCad 8, the first ones of 9 and 10, and the newest known.
@@ -79,16 +124,16 @@ struct Format {
 
 /// The KiCad that saved a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Age {
+pub(crate) enum Age {
     Of(u8),
     Newer(i64),
 }
 
-const BOARD: Format = Format { head: "kicad_pcb", what: "board", oldest: 20_240_108, nine: 20_240_300, ten: 20_241_230, newest: 20_260_206 };
+pub(crate) const BOARD: Format = Format { head: "kicad_pcb", what: "board", oldest: 20_240_108, nine: 20_240_300, ten: 20_241_230, newest: 20_260_206 };
 
 /// The board, project settings and rules files of the KiCad project that `path` names: its
 /// `.kicad_pro`, its `.kicad_pcb`, its top `.kicad_sch` or its folder.
-fn files(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+pub(crate) fn files(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let named = if path.is_dir() {
         let mut found: Vec<PathBuf> = std::fs::read_dir(path).map_err(|e| format!("{}: its folder could not be read ({e}); check that you can read it, or give the path of the project file", path.display()))?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "kicad_pro")).collect();
         found.sort();
@@ -112,7 +157,7 @@ fn files(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
 }
 
 /// The file at `p`, or None when there is none.
-fn read_if_there(p: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_if_there(p: &Path) -> Result<Option<String>, String> {
     if p.exists() { read_text(p).map(Some) } else { Ok(None) }
 }
 
@@ -134,14 +179,21 @@ fn tree(text: &str, file: &str, f: &Format) -> Result<(Node, Age), String> {
         return Err(format!("{file} is not a KiCad {}; open and save it in KiCad, or give the path of the right file", f.what));
     }
     let version = root.value("version").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    let age = match version {
-        v if v < f.oldest => return Err(format!("{file} was saved by KiCad 7 or older (format {version}); open it in KiCad 10, save it, and import it again")),
-        v if v > f.newest => Age::Newer(v),
-        v if v >= f.ten => Age::Of(10),
-        v if v >= f.nine => Age::Of(9),
-        _ => Age::Of(8),
-    };
-    Ok((root.to_node(), age))
+    if version < f.oldest {
+        return Err(format!("{file} was saved by KiCad 7 or older (format {version}); open it in KiCad 10, save it, and import it again"));
+    }
+    Ok((root.to_node(), f.age(version)))
+}
+
+impl Format {
+    pub fn age(&self, version: i64) -> Age {
+        match version {
+            v if v > self.newest => Age::Newer(v),
+            v if v >= self.ten => Age::Of(10),
+            v if v >= self.nine => Age::Of(9),
+            _ => Age::Of(8),
+        }
+    }
 }
 
 /// The top sheets of the project and their names: its own schematic, and with KiCad 10 any others it
@@ -181,7 +233,11 @@ fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
     }
     let path = dir.join(rest.replace('\\', "/"));
     let text = match read_if_there(&path) {
-        Ok(Some(text)) => text,
+        Ok(Some(text)) => {
+            out.files.push(path.clone());
+            out.note(dir, &path, &text);
+            text
+        }
         Ok(None) => {
             out.warnings.push(format!("the drawing sheet {raw} is not there, so the sheets keep CopperCraft's own; put the file there, or remove it from the project"));
             return;
@@ -225,10 +281,17 @@ fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
 /// Open the KiCad project at `path` (a `.kicad_pro`, `.kicad_pcb` or `.kicad_sch`, or a folder with
 /// one project).
 pub fn import_project(path: &Path) -> Result<Imported, String> {
+    import_with(path, Given::default())
+}
+
+/// [`import_project`], where the files in `given` have the text there.
+pub(crate) fn import_with(path: &Path, given: Given) -> Result<Imported, String> {
     let (pcb, pro, dru) = files(path)?;
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut out = Imported { project: Project::new(&name), ..Default::default() };
-    let settings = match read_if_there(&pro)? {
+    let dir = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let here = |p: &Path| dir.join(p.file_name().unwrap_or_default());
+    let settings = match given.settings.map_or_else(|| read_if_there(&pro), |t| Ok(Some(t.into())))? {
         Some(text) if text.trim().is_empty() => {
             return Err(format!("{} is damaged: the file is empty; restore it from a backup, or open and save the project in KiCad", pro.display()));
         }
@@ -244,6 +307,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
             if !finite_numbers(&settings) {
                 return Err(format!("{} is damaged: it has a number that is too large or not finite; restore it from a backup, or open and save the project in KiCad", pro.display()));
             }
+            out.note(&dir, &here(&pro), &text);
             settings
         }
         None => {
@@ -251,7 +315,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
             Value::Null
         }
     };
-    let dir = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    out.files = [&pcb, &pro, &dru].into_iter().filter(|p| p.is_file()).map(|p| here(p)).collect();
     let sheets = top_sheets(&dir, &name, &settings, &mut out.warnings);
     let own_sch = dir.join(format!("{name}.kicad_sch"));
     if !pcb.exists() && sheets.is_empty() {
@@ -266,13 +330,19 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if pcb.exists() {
         go_on(&format!("Reading {file}"), 0, 0)?;
-        let (root, age) = tree(&read_text(&pcb)?, &file, &BOARD)?;
+        let text = given.board.map_or_else(|| read_text(&pcb), |t| Ok(t.into()))?;
+        out.note(&dir, &here(&pcb), &text);
+        let (root, age) = tree(&text, &file, &BOARD)?;
+        drop(text);
         match age {
             Age::Of(10) => {}
             Age::Of(v) => out.info.push(format!("{file} is in the format of KiCad {v}")),
             Age::Newer(v) => out.warnings.push(format!("{file} was saved by a newer KiCad (format {v}) than this version knows ({}): check the board against KiCad's own", BOARD.newest)),
         }
-        let custom = read_if_there(&dru)?;
+        let custom = given.rules.map_or_else(|| read_if_there(&dru), |t| Ok(Some(t.into())))?;
+        if let Some(text) = &custom {
+            out.note(&dir, &here(&dru), text);
+        }
         board::import(&root, &board::Source { file: &file, name: &name, settings: &settings, rules: custom.as_deref() }, &mut out)?;
     } else {
         out.warnings.push(format!("there is no board {file}, so only the schematic was read, without the net classes and rules of {name}.kicad_pro"));
@@ -285,7 +355,11 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
         }
     } else {
         go_on("Reading the schematic", 0, 0)?;
-        schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
+        schematic::import(&dir, &name, &sheets, given.sheets, &settings, &mut out)?;
+        out.files.extend(out.sheets.iter().map(|s| s.path.clone()));
+        for s in out.sheets.clone() {
+            out.note(&dir, &s.path, &s.text);
+        }
     }
     drawing_sheet(&dir, &settings, &mut out);
     go_on("Reading the 3D models", 0, 0)?;

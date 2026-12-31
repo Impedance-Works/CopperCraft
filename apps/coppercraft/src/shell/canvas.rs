@@ -5,6 +5,16 @@ use super::*;
 impl Shell {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.drop_old_layer_notice();
+        if self.home.active {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(home_version_line()).size(12.5).color(solidcraft_theme::Tokens::get().file_dim));
+                if !self.notice.is_empty() {
+                    ui.separator();
+                    ui.monospace(&self.notice);
+                }
+            });
+            return;
+        }
         ui.horizontal(|ui| {
             let o = self.be_origin();
             match self.cursor_mils.map(|p| p - egui::vec2(o.x as f32, o.y as f32) / view::NM_PER_MIL) {
@@ -27,7 +37,7 @@ impl Shell {
                 && !self.st_is(self.active)
                 && !self.bom_is(self.active)
             {
-                if let Some((_, rats, _)) = &self.rats {
+                if let Some(rats) = self.rats.lines() {
                     ui.separator();
                     ui.monospace(format!("Unrouted: {}", rats.len()));
                 }
@@ -67,6 +77,7 @@ impl Shell {
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
+        self.glide_keep(ui.ctx());
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         focus::take_keyboard(&resp);
         // Net colours need the netlist (kept until the next edit). The boxes on unconnected net labels
@@ -90,7 +101,7 @@ impl Shell {
         }
         doc.drawn = Some((rect, free.unwrap_or(rect)));
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
-        let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
+        let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. } | tools::Tool::Pair)
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         doc.navigate(&resp, !over_panel && !layer_wheel);
         self.cursor_mils = resp.hover_pos().map(|hover| doc.to_world(rect, hover));
@@ -125,15 +136,19 @@ impl Shell {
                     } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, bi) {
                         // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
                         let board = &*board;
-                        let shown = self.pn.board_view(board);
-                        let key = board_key(self.flats.mark(self.session.edits), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
+                        let time = ui.input(|i| i.time);
+                        let (shown, moving) = glide::view(&mut self.glide, board, time, &self.pn);
+                        let key = board_key(glide::mark(self.flats.mark(self.session.edits), &moving), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                         let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
                         if ready.is_none() {
                             return board_open::notice(ui, rect, &board.name);
                         }
                         if ready == Some(true) {
                             let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
-                            sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                            if sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count()) {
+                                // Panels already drawn this frame named the layers as they were.
+                                ui.ctx().request_repaint();
+                            }
                             recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
                             self.layer_views.open(&mut self.layers, left, board);
                         }
@@ -144,6 +159,7 @@ impl Shell {
                             None => self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)),
                         };
                         view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
+                        moving.iter().for_each(|m| view::board(&p, &xf, m, &looks, self.layers[self.active_layer].id, None));
                         let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(bi)).map(|b| &**b);
                         if let Some(real) = self.session.project.boards.get(bi) {
                             blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);

@@ -320,7 +320,6 @@ cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or seve
     example: json!({"board": 0, "id": 50, "net": "GND", "remove_islands": false}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: Option<u64>, #[serde(default)] ids: Vec<u64>, name: Option<String>, net: Option<String>, layer: Option<LayerArg>, points: Option<Vec<P>>, order: Option<u32>, remove_islands: Option<bool>, #[serde(default)] settings: SettingsArg }
         let a: A = params("pcb.pour.set", v)?;
         let refill = s.refill_pours && a.order.is_none();
@@ -384,6 +383,15 @@ cmd!(PCB_POUR_REMOVE, "pcb.pour.remove", "Remove Pour", "Delete pour `id` and it
 /// Ids of pours whose fill is out of date, for pcb.drc.
 pub(crate) fn stale(s: &Session, board: usize) -> Vec<u64> {
     s.project.boards.get(board).map(|b| coppercraft_pour::stale(b).into_iter().map(|i| i.0).collect()).unwrap_or_default()
+}
+
+/// What a check of board `bi` must say when pours are out of date, `own` of them the board's and the
+/// rest on the boards its panel arrays embed: their old copper still counts as a connection.
+pub(crate) fn stale_note(project: &coppercraft_model::Project, bi: usize, own: usize) -> Option<String> {
+    let children: std::collections::BTreeSet<usize> = project.boards.get(bi).into_iter().flat_map(|b| &b.arrays).filter_map(|a| coppercraft_model::panel::child(project, a).ok()).map(|(i, _)| i).filter(|i| *i != bi).collect();
+    let n = own + children.iter().filter_map(|&i| project.boards.get(i)).map(|b| coppercraft_pour::stale(b).len()).sum::<usize>();
+    let (what, them) = if n == 1 { ("1 pour is".into(), "it") } else { (format!("{n} pours are"), "them") };
+    (n > 0).then(|| format!("{what} out of date: connections through {them} are not checked until Repour (T,G,A or pcb.pour.repour)"))
 }
 
 /// Board `bi` flattened for checks ([`coppercraft_model::panel::flatten`]), with each panel copy of a pour
@@ -796,6 +804,27 @@ mod tests {
         all.run("pcb.pour.repour", json!({"board": 0})).unwrap();
         assert!(fills(&all) == fills(s), "{why}: a full repour changes a fill");
         assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty(), "{why}");
+    }
+
+    /// The window counts the out-of-date pours itself, so its edits do not work them out for
+    /// their replies. A command about pours still says them, and so does a script anywhere.
+    #[test]
+    fn only_an_edit_whose_owner_watches_the_pours_leaves_them_unnamed() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "net": "GND", "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let pour = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": 0, "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]})).unwrap()["id"].clone();
+        s.refill_pours = false;
+        for (watches, named) in [(false, json!([pour])), (true, json!([]))] {
+            s.watches_pours = watches;
+            let r = s.run("pcb.place.via", json!({"board": 0, "net": "VCC", "at": ["20mm", "20mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+            assert_eq!(r["stale_pours"], named, "watches {watches}");
+            assert_eq!(coppercraft_pour::stale(&s.project.boards[0]).len(), 1);
+            assert_eq!(s.run("pcb.pour.set", json!({"board": 0, "id": pour, "order": 1})).unwrap()["stale_pours"], json!([pour]), "a command about pours");
+            s.undo();
+            s.undo();
+        }
     }
 
     /// A plane follows a split that is added, moved, reshaped or deleted, in the app as in a

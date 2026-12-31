@@ -160,6 +160,14 @@ fn project_font_round_trips() {
 }
 
 #[test]
+fn a_project_from_kicad_is_not_opened_by_a_version_that_would_drop_its_files() {
+    let header = |p: &Project| render(p, &Previous::default(), &[], &scratch("fromkicad"), false).unwrap().header;
+    let mut p = sample();
+    p.kicad = Some(crate::KicadLink::default());
+    assert!(header(&p).starts_with(r#"{"format":"ccprj 3","#), "{}", header(&p));
+}
+
+#[test]
 fn lines_are_one_per_object_and_canonical() {
     let r = render(&sample(), &Previous::default(), &[], &scratch("render"), false).unwrap();
     let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();
@@ -588,14 +596,14 @@ fn a_font_the_last_release_lacks_raises_the_format_number() {
         p.sheets[0].system_font.face = tt(family);
         p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
         let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
-        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains(BOARD_FORMAT)), (newest, newest), "{family}");
+        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains("ccpcb 4")), (newest, newest), "{family}");
         assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
     }
     // Words that look like the setting are only words.
     p.sheets[0].system_font = Default::default();
     p.sheets[0].name = "\"family\":\"Roboto\"".into();
     assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
-    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains(BOARD_FORMAT));
+    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains("ccpcb 4"));
 }
 
 #[test]
@@ -847,8 +855,39 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 5", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 5`") && e.contains("`ccpcb 4`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+}
+
+/// A pad stays in its class only when it is still the same pad: same item id and geometry. A
+/// deleted pad leaves, and a new pad that reuses its id in another place does not inherit it.
+#[test]
+fn pad_classes_follow_geometry_not_reused_item_ids() {
+    let pad = |name: &str, x: i64| pcb::Pad {
+        name: name.into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0),
+        shape: pcb::PadShape::Rect, size: pt(1_000_000, 1_000_000),
+        bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
+    };
+    let with_pads = |id: u64, d: &str, pads: Vec<(u64, pcb::Pad)>| -> crate::Shared<pcb::Component> {
+        let mut c = (*part(id, d)).clone();
+        c.footprint.items = pads.into_iter().map(|(id, p)| pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(p) }).collect();
+        c.into()
+    };
+    let before = pcb::Board {
+        components: vec![with_pads(1, "U1", vec![(1, pad("1", 0)), (2, pad("2", 2_000_000)), (3, pad("3", 4_000_000))])],
+        pad_classes: vec![pcb::PadClass { name: "Hot".into(), pads: vec!["U1-1".into(), "U1-2".into(), "U1-3".into()] }],
+        ..Default::default()
+    };
+    // 1 is renamed in place; 2 is deleted; 3's id is reused by a pad in another place.
+    let mut after = pcb::Board {
+        components: vec![with_pads(1, "U1", vec![(1, pad("A", 0)), (3, pad("C", 8_000_000))])],
+        pad_classes: before.pad_classes.clone(),
+        ..Default::default()
+    };
+    after.follow_components(&before);
+    assert_eq!(after.pad_classes[0].pads, ["U1-A"]);
+    assert_eq!(after.pad_classes_of("U1", "A"), ["Hot"]);
+    assert!(after.pad_classes_of("U1", "C").is_empty() && after.pad_classes_of("U1", "2").is_empty());
 }
 
 /// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).
@@ -1194,4 +1233,41 @@ fn via_protection_types_are_read_and_say_what_the_mask_needs() {
     let below = Sides { top: false, bottom: true };
     assert_eq!([P::IVb, P::Ia, P::V, P::VII].map(|p| p.openings(both)), [Sides::default(), below, both, both]);
     assert_eq!(P::VIa.openings(Sides { top: true, bottom: false }), Sides { top: true, bottom: false }, "the open side is kept");
+}
+
+/// A pattern's line: its settings, the run it replaced and the copper it owns.
+fn tuned_board() -> pcb::Board {
+    use crate::tuning::*;
+    let track = |id: u64, a, b| pcb::Item { id: Id(id), origin: None, net: Some(pcb::NetId(0)), kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b, width: 200_000 } }.into();
+    let settings = TuningSettings { size: TuningSize::Auto, amplitude: 800_000, space: 600_000, target: Some(12_000_000), target_from: TargetFrom::Rules, ..Default::default() };
+    pcb::Board {
+        id: Id(1),
+        nets: vec![pcb::Net { name: "CLK".into() }],
+        items: vec![track(3, pt(0, 0), pt(0, 800_000)), track(2, pt(0, 800_000), pt(800_000, 800_000)), track(4, pt(800_000, 800_000), pt(800_000, 0))],
+        tunings: vec![Tuning { id: Id(5), origin: None, settings, lanes: vec![Lane { base: vec![Straight { a: pt(0, 0), b: pt(800_000, 0), width: 200_000 }], members: vec![Id(3), Id(2), Id(4)] }] }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_tuning_pattern_is_one_line_and_saves_the_same_twice() {
+    let b = tuned_board();
+    let text = write_board(&b).unwrap();
+    assert_eq!(text.lines().filter(|l| l.starts_with(r#"{"tuning":{"id":5,"#)).count(), 1, "{text}");
+    let back = read_board(&text).unwrap();
+    assert_eq!(back.tunings, b.tunings);
+    assert_eq!(write_board(&back).unwrap(), text);
+    let project = Project { boards: vec![b.clone().into()], ..Project::new("P") };
+    assert_eq!(max_id(&project), 5);
+    // A board without patterns has nothing new in its file.
+    let plain = write_board(&pcb::Board { tunings: vec![], ..b }).unwrap();
+    assert_eq!((tag(&text).as_str(), tag(&plain).as_str(), plain.contains("tuning")), ("ccpcb 5", "ccpcb 1", false));
+}
+
+#[test]
+fn a_pattern_that_lost_copper_in_a_merge_opens_as_tracks() {
+    let text = write_board(&tuned_board()).unwrap();
+    let less: String = text.lines().filter(|l| !l.starts_with(r#"{"item":{"id":2,"#)).map(|l| format!("{l}\n")).collect();
+    let b = read_board(&less).unwrap();
+    assert_eq!((b.items.len(), b.tunings.len()), (2, 0));
 }

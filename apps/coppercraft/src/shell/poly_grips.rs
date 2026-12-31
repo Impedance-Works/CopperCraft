@@ -18,13 +18,13 @@ use serde_json::{Value, json};
 
 /// Starts the drag label of a held grip.
 const TAG: &str = "Q:";
-const LINE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
-const RIM: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
+pub(super) const LINE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
+pub(super) const RIM: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
 const WORDS: Color32 = Color32::from_rgb(0xC9, 0xCC, 0xD4);
 const LEVEL: Color32 = Color32::from_rgb(0xFF, 0x8F, 0xE0);
 /// An edge shorter than this on screen has no round grip, and a corner between two edges shorter
 /// than the second no square one: the short pieces of an arc would be nothing but grips.
-const EDGE_PX: f64 = 36.0;
+pub(super) const EDGE_PX: f64 = 36.0;
 const CORNER_PX: f64 = 14.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,12 +78,12 @@ fn edge(ring: &[Point], n: usize) -> (Point, Point) {
     (ring[n], ring[(n + 1) % ring.len()])
 }
 
-fn middle((a, b): (Point, Point)) -> Point {
+pub(super) fn middle((a, b): (Point, Point)) -> Point {
     pt((a.x + b.x) / 2, (a.y + b.y) / 2)
 }
 
 /// The point of segment `(a, b)` nearest `at`, and how far it is.
-fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
+pub(super) fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
     let ab = b - a;
     let len2 = ab.dot(ab);
     if len2 == 0 {
@@ -92,6 +92,11 @@ fn nearest_on_segment(at: Point, (a, b): (Point, Point)) -> (Point, f64) {
     let t = ((at - a).dot(ab) as f64 / len2 as f64).clamp(0.0, 1.0);
     let q = a + pt((ab.x as f64 * t).round() as Coord, (ab.y as f64 * t).round() as Coord);
     (q, q.distance(at))
+}
+
+/// How many nanometres `px` screen pixels span at the tolerance `tol` the grips are given.
+pub(super) fn px_len(px: f64, tol: Coord) -> f64 {
+    px / f64::from(PICK_PX) * tol as f64
 }
 
 /// The edge of `ring` nearest `at` within `tol`, and the point on it nearest `at`.
@@ -116,7 +121,7 @@ fn corner_grip(ring: &[Point], at: Point, tol: Coord) -> Option<usize> {
 /// The grips of `ring` that show when a click reaches `tol`, corners last so they are on top.
 fn grips(ring: &[Point], tol: Coord) -> Vec<(Grip, Point)> {
     let n = ring.len();
-    let long = |i: usize, px: f64| { let (a, b) = edge(ring, i); a.distance(b) >= px / f64::from(PICK_PX) * tol as f64 };
+    let long = |i: usize, px: f64| { let (a, b) = edge(ring, i); a.distance(b) >= px_len(px, tol) };
     let edges = (0..n).filter(|i| long(*i, EDGE_PX)).map(|i| (Grip::Edge(i), middle(edge(ring, i))));
     let corners = (0..n).filter(|i| long(*i, CORNER_PX) || long((i + n - 1) % n, CORNER_PX)).map(|i| (Grip::Corner(i), ring[i]));
     edges.chain(corners).collect()
@@ -194,6 +199,7 @@ impl Shell {
         };
         self.poly.held = Some(Held { board, id, grip, start, now: start, split, asked: None, refused: None, good: None, dropped: false });
         (self.drag, self.drag_view, self.opts.drag_refused, self.opts.drag_text) = (Some(start), None, None, Some(TAG.into()));
+        self.clear_drag_feedback();
         true
     }
 

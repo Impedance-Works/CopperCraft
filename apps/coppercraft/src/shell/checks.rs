@@ -57,15 +57,10 @@ pub(super) fn erc_target(project: &Project, violation: &serde_json::Value) -> Op
     })
 }
 
-/// The ratsnest of `b`, worked out again only when the board differs from the cached one. `before`
+/// The ratsnest of `b`, worked out again only where the board differs from the cached one. `before`
 /// is the board as it was at the start of the drag that `b` shows.
 pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: Option<&pcb::Board>) -> &'a [Rat] {
-    // Until something has moved, the drag shows the board the cached lines are of.
-    let before = before.filter(|old| *old != b);
-    if cache.as_ref().is_none_or(|c| c.2 != before.is_some() || c.0 != *b) {
-        *cache = Some((b.clone(), before.map_or_else(|| coppercraft_drc::ratsnest(b), |old| coppercraft_drc::ratsnest_in_drag(b, old)), before.is_some()));
-    }
-    &cache.as_ref().unwrap().1
+    cache.update(b, before)
 }
 
 /// Thin lines for the unrouted connections.
@@ -496,7 +491,11 @@ impl Shell {
         let count: usize = per_rule.values().sum();
         let stopped = (listed < count).then(|| format!("DRC stopped listing early: {listed}+ violation(s) ({count} found), showing {listed} of {count}. Board Options sets the limit; the report file lists all."));
         let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {} rules", per_rule.len(), checked.max(per_rule.len())) };
-        self.messages.note(Sev::Info, Kind::Drc, "", stopped.unwrap_or(text)).source = "Design Rule Check".into();
+        let mut text = stopped.unwrap_or(text);
+        if let Some(note) = v["stale_note"].as_str() {
+            text = format!("{text}. {note}");
+        }
+        self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
         for (class, n) in &per_rule {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
@@ -643,7 +642,7 @@ impl Shell {
     }
 
     /// Messages > right-click > Place No ERC: mark the violation's place, for one kind or every kind.
-    pub(super) fn place_no_erc(&mut self, sheet: Id, at: Point, violation: Option<String>) {
+    pub(super) fn place_no_erc(&mut self, sheet: Id, at: Point, violation: Option<&str>) {
         let Some(si) = self.session.project.sheets.iter().position(|s| s.id == sheet) else { return };
         self.engine("sch.place.no_erc", json!({"sheet": si, "at": [at.x, at.y], "violation": violation}));
     }
@@ -731,11 +730,13 @@ mod tests {
     fn a_drag_that_has_moved_nothing_keeps_the_ratsnest() {
         let mut s = Shell::new(&egui::Context::default(), None).session;
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
-        let id = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300})).unwrap()["id"].clone();
+        // Only the nets of what moved are worked out again, so the via is on the line's net.
+        s.project.boards[0].nets.push(pcb::Net { name: "A".into() });
+        let id = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300, "net": "A"})).unwrap()["id"].clone();
         let [still, moved] = [0, 700].map(|dx| s.preview("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": dx, "dy": 0})).unwrap().boards[0].clone());
         let b = &s.project.boards[0];
         // A line that is not on the board, to tell the cached lines from new ones.
-        let mut cache = Some(((**b).clone(), vec![Rat { net: pcb::NetId(1), a: Point::ZERO, b: Point::ZERO }], false));
+        let mut cache = coppercraft_drc::LiveRats::given(b, vec![Rat { net: pcb::NetId(0), a: Point::ZERO, b: Point::ZERO }]);
         assert_eq!(rats(&mut cache, &still, Some(b)).len(), 1);
         assert_eq!(rats(&mut cache, &moved, Some(b)).len(), 0);
     }
@@ -754,7 +755,7 @@ mod tests {
             shell.run_erc();
             let row = shell.messages.items.iter().find(|m| m.waive.as_ref().is_some_and(|w| w.0 == "unconnected_pin")).expect("a row that can be waived");
             let ((sheet, at), kind) = (row.sch.unwrap(), row.waive.clone().map(|w| w.0));
-            shell.place_no_erc(sheet, at, kind.filter(|_| specific));
+            shell.place_no_erc(sheet, at, kind.as_deref().filter(|_| specific));
             assert_eq!(unconnected(&mut shell), before - 1, "specific: {specific}");
         }
     }

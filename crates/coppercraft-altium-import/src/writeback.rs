@@ -55,6 +55,7 @@ mod settings;
 mod setup;
 mod shapes;
 mod stack_v8;
+mod tunings;
 mod fields;
 mod carry;
 mod pour_records;
@@ -578,7 +579,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
     // One of these joined to another has lost what the file says of it, or has it for longer.
-    if board.imported < crate::pcb::OWN_REV {
+    if board.imported < crate::TUNING_REV {
         let long = |i: &Item| if let Kind::Track { a, b, .. } = i.kind { a.distance(b) } else { 0.0 };
         let own: BTreeSet<_> = reference.own_settings.iter().map(|o| o.id).collect();
         let n = old.iter().filter(|(k, (i, _))| own.contains(&i.id) && cur.get(*k).is_none_or(|(now, _)| long(now) > long(i) + 1_000.0)).count();
@@ -590,6 +591,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     if let Some(w) = shapes::old_polygons(doc, board, &reference, file) {
         warn(report, w);
     }
+    let tuning_kept = tunings::drop_changed(board, &reference, doc, (&cur, &old), file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -826,7 +828,9 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let mut unflagged = unflagged;
     // Where each part is in the file now: `None` for a new one.
     let place = |c: &coppercraft_model::pcb::Component| parts::index(c, file).map(|i| (i as usize - lost.range(..i as u16).count(), swapped.contains(&(i as u16))));
-    unflagged.extend(add_new(board, known, doc, &cv, report, file, place));
+    let mut added_records = BTreeMap::new();
+    unflagged.extend(add_new(board, known, doc, &cv, (file, report), place, &mut added_records));
+    tunings::finish(board, doc, &tuning_kept, &added_records, file, report);
     warn_full_pads(board, &unflagged, unsure, file, report);
     if let Some(models) = original {
         new::bodies(board, models, |c| c.origin.is_none() || place(c).is_some_and(|(_, swapped)| swapped), doc, file, report);

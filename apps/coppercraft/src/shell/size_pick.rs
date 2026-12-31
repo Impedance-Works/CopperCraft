@@ -14,10 +14,11 @@ const WIDTHS_MIL: [f64; 13] = [4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 30.0,
 const VIAS_MM: [(f64, f64); 7] = [(0.4, 0.2), (0.45, 0.2), (0.5, 0.25), (0.6, 0.3), (0.8, 0.4), (1.0, 0.5), (1.2, 0.6)];
 const VIAS_MIL: [(f64, f64); 7] = [(16.0, 8.0), (18.0, 8.0), (20.0, 10.0), (24.0, 12.0), (32.0, 16.0), (40.0, 20.0), (50.0, 25.0)];
 
-/// A track width, or a via's diameter and hole.
+/// A track width, a pair's width and gap, or a via's diameter and hole.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub enum Size {
     Width(Coord),
+    Pair(Coord, Coord),
     Via(Coord, Coord),
 }
 
@@ -42,6 +43,7 @@ impl Size {
     pub(super) fn text(self, mm: bool) -> String {
         match self {
             Size::Width(w) => len_text(w, mm),
+            Size::Pair(w, g) => format!("{} / {}", len_text(w, mm), len_text(g, mm)),
             Size::Via(d, h) => via_text((d, h), mm),
         }
     }
@@ -50,7 +52,7 @@ impl Size {
     fn number(self, mm: bool) -> String {
         match self {
             Size::Width(w) => len_number(w, mm),
-            Size::Via(d, h) => format!("{} / {}", len_number(d, mm), len_number(h, mm)),
+            Size::Pair(d, h) | Size::Via(d, h) => format!("{} / {}", len_number(d, mm), len_number(h, mm)),
         }
     }
 }
@@ -70,10 +72,13 @@ fn rows(rule: [Option<Size>; 3], common: impl Iterator<Item = Size>, now: Size, 
 
 /// `rows` in mm and mil under a header, the unit in use first: the row clicked.
 pub(super) fn size_list(ui: &mut egui::Ui, rows: &[(Size, &'static str)], sel: Option<usize>, mm: bool) -> Option<usize> {
-    let via = matches!(rows.first(), Some((Size::Via(..), _)));
-    ui.weak(if via { "Choose Via Size (diameter / hole)" } else { "Choose Width" });
+    let (title, wide) = match rows.first() {
+        Some((Size::Via(..), _)) => ("Choose Via Size (diameter / hole)", 15),
+        Some((Size::Pair(..), _)) => ("Choose Width / Gap", 15),
+        _ => ("Choose Width", 8),
+    };
+    ui.weak(title);
     // Fixed-width text lines the columns up and keeps each row one click target.
-    let wide = if via { 15 } else { 8 };
     let line = |a: &str, b: &str, name: &str| egui::RichText::new(format!("{a:<wide$}{b:<wide$}{name}")).monospace();
     let unit = |mm| if mm { "mm" } else { "mil" };
     ui.add_enabled(false, egui::Button::selectable(false, line(unit(mm), unit(!mm), "")));
@@ -91,6 +96,19 @@ fn within(v: Coord, min: Option<Coord>, max: Option<Coord>) -> bool {
 }
 
 impl Shell {
+    /// Where the open list of the track or pair under way is kept.
+    fn picking(&mut self) -> Option<&mut Option<SizePick>> {
+        match (&mut self.live, &mut self.live_pair) {
+            (Some(l), _) => Some(&mut l.pick),
+            (_, Some(l)) => Some(&mut l.pick),
+            _ => None,
+        }
+    }
+
+    fn picked(&self) -> Option<&SizePick> {
+        self.live.as_ref().and_then(|l| l.pick.as_ref()).or_else(|| self.live_pair.as_ref().and_then(|l| l.pick.as_ref()))
+    }
+
     /// Shift+W (or, with `via`, Shift+V) while routing: open the list at the cursor.
     pub(super) fn size_pick_open(&mut self, via: bool) {
         let Some((now, rows)) = self.size_rows(via) else {
@@ -99,8 +117,9 @@ impl Shell {
             return;
         };
         let sel = rows.iter().position(|(s, _)| *s == now).unwrap_or(0);
-        if let Some(l) = &mut self.live {
-            l.pick = Some(SizePick { at: l.end(), rows, sel });
+        let end = self.live.as_ref().map(super::live_route::Live::end).or_else(|| self.live_pair.as_ref().map(|l| l.prop.end));
+        if let (Some(at), Some(pick)) = (end, self.picking()) {
+            *pick = Some(SizePick { at, rows, sel });
         }
     }
 
@@ -108,26 +127,32 @@ impl Shell {
     pub(super) fn size_rows(&self, via: bool) -> Option<(Size, Vec<(Size, &'static str)>)> {
         let unit = if self.units_mm { mm(1.0) as f64 } else { crate::view::NM_PER_MIL as f64 };
         let nm = |v: f64| (v * unit).round() as Coord;
-        let r = self.live.as_ref()?.route();
-        Some(if via {
-            let now = Size::Via(r.via().0, r.via().1);
-            let [min, pref, max] = r.via_limits();
+        if via {
+            let ((d, h), [min, pref, max]) = match (&self.live, &self.live_pair) {
+                (Some(l), _) => (l.route().via(), l.route().via_limits()),
+                (_, l) => l.as_ref().map(|l| (l.pair().via(), l.pair().via_limits()))?,
+            };
+            let now = Size::Via(d, h);
             let size = |(d, h): (Option<Coord>, Option<Coord>)| Some(Size::Via(d?, h?));
             let common = if self.units_mm { VIAS_MM } else { VIAS_MIL };
-            (now, rows([size(min), size(pref), size(max)], common.into_iter().map(|(d, h)| Size::Via(nm(d), nm(h))), now, |s| matches!(s, Size::Via(d, h) if within(d, min.0, max.0) && within(h, min.1, max.1))))
-        } else {
-            let now = Size::Width(r.width());
-            let [min, pref, max] = r.width_limits();
-            let common = if self.units_mm { WIDTHS_MM } else { WIDTHS_MIL };
-            (now, rows([min, pref, max].map(|w| w.map(Size::Width)), common.into_iter().map(|w| Size::Width(nm(w))), now, |s| matches!(s, Size::Width(w) if within(w, min, max))))
-        })
+            return Some((now, rows([size(min), size(pref), size(max)], common.into_iter().map(|(d, h)| Size::Via(nm(d), nm(h))), now, |s| matches!(s, Size::Via(d, h) if within(d, min.0, max.0) && within(h, min.1, max.1)))));
+        }
+        let common = if self.units_mm { WIDTHS_MM } else { WIDTHS_MIL };
+        if let Some(l) = &self.live_pair {
+            // The gap in use with other widths, and the two the rule gives.
+            let ((w, gap), [min, _, max], rule) = (l.pair().size(), l.pair().width_limits(), l.pair().rules());
+            let now = Size::Pair(w, gap);
+            let common = common.into_iter().map(|w| Size::Pair(nm(w), gap));
+            return Some((now, rows([None, Some(Size::Pair(rule.width, rule.gap)), None], common, now, |s| matches!(s, Size::Pair(w, _) if within(w, min, max)))));
+        }
+        let r = self.live.as_ref()?.route();
+        let now = Size::Width(r.width());
+        let [min, pref, max] = r.width_limits();
+        Some((now, rows([min, pref, max].map(|w| w.map(Size::Width)), common.into_iter().map(|w| Size::Width(nm(w))), now, |s| matches!(s, Size::Width(w) if within(w, min, max)))))
     }
 
     fn route_size_picked(&mut self, size: Size) {
-        let now = self.live.as_ref().map(|l| match size {
-            Size::Width(_) => Size::Width(l.route().width()),
-            Size::Via(..) => Size::Via(l.route().via().0, l.route().via().1),
-        });
+        let now = self.size_rows(matches!(size, Size::Via(..))).map(|(now, _)| now);
         if now.is_some_and(|now| now != size) {
             self.route_size(size);
         }
@@ -145,7 +170,7 @@ impl Shell {
 
     /// Carry on routing with row `i`, or None to keep the size.
     fn size_pick_done(&mut self, i: Option<usize>) {
-        let Some(p) = self.live.as_mut().and_then(|l| l.pick.take()) else { return };
+        let Some(p) = self.picking().and_then(Option::take) else { return };
         if let Some((size, _)) = i.and_then(|i| p.rows.get(i)) {
             self.route_size(*size);
         }
@@ -153,7 +178,11 @@ impl Shell {
 
     /// Carry on from the last click with `size`, and keep it for the next tracks.
     fn route_size(&mut self, size: Size) {
+        if self.live_pair.is_some() {
+            return self.pair_size(size);
+        }
         let stop = match size {
+            Size::Pair(..) => return,
             Size::Width(w) => {
                 self.opts.width = format!("{}mm", w as f64 / 1e6);
                 self.opts.width_set = true;
@@ -180,7 +209,7 @@ impl Shell {
 
     /// One key while the list is open; true when the list took it.
     pub(super) fn size_pick_key(&mut self, key: &str) -> bool {
-        let Some(p) = self.live.as_mut().and_then(|l| l.pick.as_mut()) else { return false };
+        let Some(p) = self.picking().and_then(Option::as_mut) else { return false };
         let n = p.rows.len();
         match key {
             "Up" | "ArrowUp" => p.sel = (p.sel + n - 1) % n,
@@ -197,7 +226,7 @@ impl Shell {
 
     /// While the list is open it has the keyboard: true when it took this frame's keys.
     pub(super) fn size_pick_keys(&mut self, ctx: &egui::Context) -> bool {
-        if self.live.as_ref().is_none_or(|l| l.pick.is_none()) {
+        if self.picked().is_none() {
             return false;
         }
         for name in super::via_pick::list_keys(ctx, &[]) {
@@ -209,7 +238,7 @@ impl Shell {
     /// Draw the list beside the end of the track.
     pub(super) fn size_pick_popup(&mut self, ctx: &egui::Context, xf: &crate::view::Xf) {
         let units = self.units_mm;
-        let Some(p) = self.live.as_ref().and_then(|l| l.pick.as_ref()) else { return };
+        let Some(p) = self.picked() else { return };
         let mut chosen = None;
         super::via_pick::list_popup(ctx, "size_pick", xf.p(p.at), 170.0, |ui| chosen = size_list(ui, &p.rows, Some(p.sel), units));
         if chosen.is_some() {
@@ -258,7 +287,7 @@ mod tests {
     }
 
     fn pick(s: &Shell) -> Option<&SizePick> {
-        s.live.as_ref().and_then(|l| l.pick.as_ref())
+        s.picked()
     }
 
     /// Move the selection to `want` with the arrow keys and press Enter.

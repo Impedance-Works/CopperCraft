@@ -36,7 +36,13 @@ fn design_unsaved(s: &Session, file: &Path) -> bool {
     s.dirty && !coppercraft_model::file::open(file).is_ok_and(|mut p| {
         coppercraft_connect::variants::load(&mut p);
         p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(file)));
-        p == s.project
+        // A file elsewhere is only named in the header.
+        let dir = file.parent().unwrap_or(Path::new(""));
+        let mut here = s.project.clone();
+        for p in [&mut p, &mut here] {
+            p.kicad = p.kicad.take().map(|l| l.shared_from(dir));
+        }
+        p == here
     })
 }
 
@@ -166,6 +172,10 @@ cmd!(VCS_OPEN, "vcs.open", "Open a Copy", "Open the project as it was at revisio
         // It is this project's, so its Altium files are too.
         let file = project_file(s)?;
         p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(&file)));
+        // Where the KiCad files are now; what they held goes with the revision.
+        if let (Some(then), Some(now)) = (&mut p.kicad, &s.project.kicad) {
+            (then.path, then.elsewhere) = (now.path.clone(), now.elsewhere);
+        }
         p.name = format!("{} at {}", p.name, a.rev.rsplit('/').next().unwrap_or(&a.rev));
         let (closed, name) = (super::close_parts(s), p.name.clone());
         s.replace(p, None);

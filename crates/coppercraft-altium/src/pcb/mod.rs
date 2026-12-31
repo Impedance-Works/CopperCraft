@@ -27,6 +27,7 @@ pub mod regions;
 pub mod stack;
 pub mod texts;
 pub mod tracks;
+pub mod unions;
 pub mod units;
 pub mod vias;
 pub mod wide;
@@ -48,6 +49,7 @@ pub use record::{Record, Records};
 pub use regions::{Region, Rigid, ShapeVertex, Vertex};
 pub use texts::Text;
 pub use tracks::Track;
+pub use unions::UnionNames;
 pub use units::{nm_to_units, units_to_nm};
 pub use vias::Via;
 pub use wide::WideString;
@@ -73,6 +75,7 @@ pub enum Data {
     Rules(Records<RuleRecord>),
     /// Every other text property stream (Board6, Components6, Nets6, Classes6, Polygons6, ...).
     Props(Records<PropRecord>),
+    UnionNames(UnionNames),
     /// Streams with no record structure we know (embedded fonts).
     Opaque(Vec<u8>),
 }
@@ -92,6 +95,7 @@ impl Data {
             "WideStrings6" => Data::WideStrings(Records::decode(bytes)),
             "Models" => Data::Models(Records::decode(bytes)),
             "Rules6" | "Dimensions6" => Data::Rules(Records::decode(bytes)),
+            "UnionNames" => UnionNames::decode(bytes).map_or_else(|| Data::Opaque(bytes.to_vec()), Data::UnionNames),
             "EmbeddedFonts6" => Data::Opaque(bytes.to_vec()),
             _ => Data::Props(Records::decode(bytes)),
         }
@@ -111,6 +115,7 @@ impl Data {
             Data::Models(r) => r.encode(),
             Data::Rules(r) => r.encode(),
             Data::Props(r) => r.encode(),
+            Data::UnionNames(n) => n.encode(),
             Data::Opaque(b) => b.clone(),
         }
     }
@@ -130,6 +135,8 @@ impl Data {
             Data::Models(r) => r.len(),
             Data::Rules(r) => r.len(),
             Data::Props(r) => r.len(),
+            // Its header says 1 however many names there are.
+            Data::UnionNames(_) => 1,
             Data::Opaque(_) => 0,
         }
     }
@@ -149,6 +156,7 @@ impl Data {
             Data::Models(r) => r.tail.len(),
             Data::Rules(r) => r.tail.len(),
             Data::Props(r) => r.tail.len(),
+            Data::UnionNames(_) => 0,
             Data::Opaque(b) => b.len(),
         }
     }
@@ -299,6 +307,26 @@ impl PcbDoc {
         classes, classes_mut, Props, PropRecord, "Classes6";
         polygons, polygons_mut, Props, PropRecord, "Polygons6";
         diff_pairs, diff_pairs_mut, Props, PropRecord, "DifferentialPairs6";
+        smart_unions, smart_unions_mut, Props, PropRecord, "SmartUnions";
+    }
+
+    /// The names of the unions, by union index.
+    pub fn union_names(&self) -> &[(u32, String)] {
+        match self.streams.get("UnionNames") {
+            Some(Data::UnionNames(n)) => &n.0,
+            _ => &[],
+        }
+    }
+
+    /// The same to change; None when the file has names in a form we do not know.
+    pub fn union_names_mut(&mut self) -> Option<&mut Vec<(u32, String)>> {
+        if !self.streams.contains_key("UnionNames") {
+            self.insert_stream("UnionNames", Data::UnionNames(UnionNames::default()));
+        }
+        match self.streams.get_mut("UnionNames") {
+            Some(Data::UnionNames(n)) => Some(&mut n.0),
+            _ => None,
+        }
     }
 
     /// The board properties record (Board6, first and only record).

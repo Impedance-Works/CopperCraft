@@ -23,6 +23,7 @@
 //! the Projects panel does. A project or board that opens in the
 //! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice
 //! instead, and `=task` waits for that but pictures the progress of the last step's command.
+//! `COPPERCRAFT_GLIDE=0.4` pictures the texts Tidy Silkscreen moves that many seconds on their way.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
 //! A `COPPERCRAFT_FPS` run plays the keys and steps first and does not time them, so they set up
@@ -616,8 +617,8 @@ impl Shell {
                 shot_deadline(), self.dev.frame, self.dev.raw.as_ref().map(|r| r.1), self.dev.clicks.len(), self.dev.clicks.first(), self.dev.held, self.dev.quiet
             );
         }
-        // A shot of the 3D view waits for its scene and models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !super::view3d::building() && !self.dev_opening(ctx)))
+        // A shot waits for the 3D scene and models and the pictures on Home, which arrive in the background.
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !super::view3d::building() && !self.home.loading() && !self.dev_opening(ctx)))
             && let Some(path) = self.dev.shot.take()
         {
             self.dev.shooting = true;

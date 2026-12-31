@@ -355,7 +355,7 @@ fn upper(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-faults")))]
 mod fault {
     pub fn at(_: &str, _: &std::path::Path) -> std::io::Result<()> {
         Ok(())
@@ -363,8 +363,8 @@ mod fault {
 }
 
 /// Where a test makes a save fail.
-#[cfg(test)]
-pub(super) mod fault {
+#[cfg(any(test, feature = "test-faults"))]
+pub mod fault {
     use std::cell::RefCell;
     use std::path::Path;
 

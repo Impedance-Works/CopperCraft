@@ -19,9 +19,35 @@
   <a href="CONTRIBUTING.md">Help out</a>
 </p>
 
+## Download
+
+Free, with no account and no licence key. Opens KiCad and Altium projects.
+
+| System | Download |
+|---|---|
+| **Windows**, 64-bit | **[Installer (.exe)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-windows-x64-Setup.exe)** |
+| **Mac**, Apple silicon and Intel | **[App (.zip)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-macos-universal.zip)** |
+| **Linux**, 64-bit Debian and Ubuntu | **[Package (.deb)](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-amd64.deb)** |
+| **Linux**, 64-bit Fedora, Arch and others | **[AppImage](https://github.com/Impedance-Works/CopperCraft/releases/latest/download/CopperCraft-linux-x86_64.AppImage)** |
+
+<details>
+<summary>If it does not open, or shows a warning</summary>
+
+The alpha is not signed with Microsoft or Apple yet.
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **Mac:** unzip it and move the app to Applications. If it is blocked, open **System Settings > Privacy & Security** and choose **Open Anyway**.
+- **AppImage:** first allow it to run: `chmod +x CopperCraft-linux-x86_64.AppImage`. It needs glibc 2.39, so a system from 2024 or later.
+
+Only download it from this page. The [release](../../releases/latest) has checksums.
+
+</details>
+
+Installed copies check for updates. We count those checks to know how many copies are in use each day, by system and version. We never store your address. To count a copy once, we keep a scrambled mark until the day ends, then delete it; our host's backups can hold it for up to 30 more days.
+
 > [!NOTE]
-> **CopperCraft is an open alpha.** Installers for Windows, Mac and Linux go on the [Releases page](../../releases), or you can [build it](#quick-start).
-> To hear about new versions, watch this repository: **Watch > Custom > Releases**.
+> **CopperCraft is an open alpha, so expect bugs.** Work on a copy of your project, and check the fab files before you order a board.
+> To hear about new versions: **Watch > Custom > Releases**.
 
 ## Built for big boards
 
@@ -52,7 +78,7 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 | | |
 |---|---|
 | **Import** | KiCad 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards and libraries |
-| **Export** | A KiCad 10 project. An Altium project, or supported edits back into an imported one |
+| **Export** | A KiCad 10 project, or edits back into the KiCad 10 files it came from. An Altium project, or supported edits back into an imported one |
 | **Fab files** | Gerber X2, Excellon drill, IPC-2581 |
 | **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable export set |
 
@@ -60,19 +86,7 @@ Exports go to a new folder, so your originals stay as they were.
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
-
-- **Mac:** first run `xcode-select --install`.
-- **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
-- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
-
-```sh
-git clone https://github.com/Impedance-Works/CopperCraft
-cd CopperCraft
-cargo run --release -p coppercraft
-```
-
-Open an example from the Home page, or start a project. Press the keys one after another:
+[Download it](#download), then open an example from the Home page, or start a project. Press the keys one after another:
 
 | Step | Menu | Keys |
 |---|---|---|
@@ -104,15 +118,31 @@ cargo build --release
 
 A script is a list of commands such as `{"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}}`. `coppercraft-cli commands --json` lists all of them, each with an example.
 
-To design with an agent, add the MCP server to Claude Code, using the full path to your build, and describe the board you want:
+To design with an agent, add the MCP server, which comes with the app, and describe the board you want. This finds Claude Code, Claude Desktop, Codex, Cursor, VS Code, Gemini CLI and opencode on your computer, shows what it will change and asks first:
 
 ```sh
-claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
+coppercraft-cli mcp setup
 ```
 
-The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
+On a Mac, use the full path: `/Applications/Coppercraft.app/Contents/MacOS/coppercraft-cli`. On Windows, use `coppercraft-cli.exe` in the folder you installed to. For another tool, `mcp setup --print` shows the settings to copy.
+
+The agent can run every command, and gets pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
 
 You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
+
+- **Mac:** first run `xcode-select --install`.
+- **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
+- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
+
+```sh
+git clone https://github.com/Impedance-Works/CopperCraft
+cd CopperCraft
+cargo run --release -p coppercraft
+```
 
 ## Files made for git
 
@@ -129,15 +159,23 @@ Design files are plain text with one object per line, so moving a part changes o
 
 ## Good to know
 
-This is alpha software. Check the fab files before you order a board.
-
 - Some edits to imported Altium projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
 - STEP export uses simple bodies for parts.
+
+## Show how you made it
+
+Designed a board in CopperCraft? Place the `CopperCraft-Logo-S` part on it (gold with an ENIG finish), and paste this into your project's README:
+
+<a href="https://coppercraft.app/?from=badge"><img src="images/designed-in.svg" alt="Designed in CopperCraft" height="48"></a>
+
+```html
+<a href="https://coppercraft.app/?from=badge"><img src="https://raw.githubusercontent.com/Impedance-Works/CopperCraft/main/images/designed-in.svg" alt="Designed in CopperCraft" height="48"></a>
+```
 
 ## Help build it
 
 - **Design a board.** Pick a [starter project](../../issues?q=is%3Aopen+label%3Astarter-project), and report every bug you meet. No code needed.
-- **Try a finished board** when the alpha opens, and tell us what broke.
+- **Try a finished board** of your own, and tell us what broke.
 - **Tell us what you need** in an [issue](../../issues/new/choose).
 - **Write some Rust.** Pick a [`help-wanted`](../../issues?q=is%3Aopen+label%3Ahelp-wanted) issue and claim it.
 
@@ -150,6 +188,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 |---|---|
 | `apps/coppercraft` | Desktop app |
 | `apps/coppercraft-cli` | Command line |
+| `coppercraft-ui` | Controls and looks the app's windows and panels share: popups, rows, icons |
 | `coppercraft-view` | Sheets and boards drawn with egui, and what is under the pointer |
 | `coppercraft-engine` | The session: every change is an undoable command |
 | `coppercraft-engine-core` | What a command is written against: the session, its history and the command type |
@@ -181,7 +220,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an 
 
 ## Licence
 
-CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence.
+CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence. A changed version also needs [its own name and logo](TRADEMARKS.md).
 
 ## Credits
 

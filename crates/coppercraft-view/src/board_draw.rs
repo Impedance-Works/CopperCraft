@@ -12,16 +12,19 @@ pub(super) fn primitives(b: &pcb::Board, special: bool) -> Vec<Prim> {
     // Drill and layer stack tables, drawn from the board as the Gerber plots them.
     out.extend(coppercraft_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
-        for i in &c.footprint.items {
-            let k = seen_kind(c, &i.kind, flip, special);
-            let net = match &k {
-                pcb::Kind::Pad(pad) => pad.net.or(i.net),
-                _ => i.net,
-            };
-            out.push((layer_of(&k), k, net));
-        }
+        out.extend(c.footprint.items.iter().map(|i| part_prim(c, i, flip, special)));
     }
     out
+}
+
+/// One primitive of a placed part's footprint.
+pub(super) fn part_prim(c: &pcb::Component, i: &pcb::Item, flip: Flip, special: bool) -> Prim {
+    let k = seen_kind(c, &i.kind, flip, special);
+    let net = match &k {
+        pcb::Kind::Pad(pad) => pad.net.or(i.net),
+        _ => i.net,
+    };
+    (layer_of(&k), k, net)
 }
 
 /// What each of [`primitives`] belongs to, in the same order.

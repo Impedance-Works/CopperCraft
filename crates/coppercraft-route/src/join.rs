@@ -5,6 +5,7 @@
 
 use crate::index::{Field, Index, Ob};
 use crate::pair::Pair;
+use crate::shove::length;
 use crate::{Corner, search};
 use coppercraft_geom::{Coord, Point, distance_to_segment, mm, pt};
 use coppercraft_model::Id;
@@ -100,10 +101,6 @@ fn joined(board: &Board, net: NetId, layer: Layer, p: &PadOn) -> bool {
     board.items.iter().any(|i| {
         i.net == Some(net) && matches!(i.kind, pcb::Kind::Track { layer: l, a, b, .. } if l == layer && (a.distance(p.at) <= p.reach || b.distance(p.at) <= p.reach))
     })
-}
-
-fn length(p: &[Point]) -> f64 {
-    p.windows(2).map(|w| w[0].distance(w[1])).sum()
 }
 
 /// Join every pad of the pair's nets on `des` that its tracks do not reach yet to the one they do.

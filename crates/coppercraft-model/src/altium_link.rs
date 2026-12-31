@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 mod place;
 pub use place::{Lost, document, document_names, free_name, outside, plain_symbols};
+pub(crate) use place::{full, local, name, read, shared};
 
 /// Where the originals are, and what they held at the import: export.altium patches them record by
 /// record, so a file that has changed since must not be patched.
@@ -30,6 +31,9 @@ pub struct AltiumLink {
     pub lost: Option<Lost>,
 }
 
+/// The folder of the same store that holds what saves into KiCad files replaced. It is not tidied.
+pub const KICAD_BACKUPS: &str = "kicad-backups";
+
 /// How many imports [`AltiumLink::keep`] keeps the files of, and how many bytes they may take
 /// together. A copy in use may pass both: see [`IN_USE`].
 pub const KEPT: usize = 10;
@@ -51,12 +55,17 @@ impl Differs {
     }
 }
 
-/// The hash of a file's contents. Git can write a text file (a .PrjPcb) with other line endings,
-/// which changes nothing in the design: a text is hashed with those Altium writes.
-fn hash(file: &Path) -> Option<String> {
-    let bytes = std::fs::read(file).ok()?;
+/// The hash of a file's contents.
+pub(crate) fn hash(file: &Path) -> Option<String> {
+    Some(fingerprint(&std::fs::read(file).ok()?))
+}
+
+/// The hash of the contents of a design file of another tool. Git can write a text file (a .PrjPcb)
+/// with other line endings, which changes nothing in the design: a text is hashed with those Altium
+/// writes.
+pub fn fingerprint(bytes: &[u8]) -> String {
     if bytes.contains(&0) || !bytes.contains(&b'\n') {
-        return Some(crate::file::sha256_hex(&bytes));
+        return crate::file::sha256_hex(bytes);
     }
     let mut text = Vec::with_capacity(bytes.len());
     for line in bytes.split_inclusive(|b| *b == b'\n') {
@@ -65,7 +74,7 @@ fn hash(file: &Path) -> Option<String> {
             None => text.extend_from_slice(line),
         }
     }
-    Some(crate::file::sha256_hex(&text))
+    crate::file::sha256_hex(&text)
 }
 
 /// What a folder and all in it take on the disk.
@@ -79,7 +88,7 @@ fn size(dir: &Path) -> u64 {
 
 /// Remove the copies in `store` used longest ago, down to [`KEPT`] and `bytes`, but none that is in use.
 fn tidy(store: &Path, bytes: u64, now: SystemTime) {
-    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
+    let mut all: Vec<_> = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|e| e.path().is_dir() && e.file_name() != KICAD_BACKUPS).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(now), e.path())).collect();
     all.sort();
     let mut total = 0;
     for (n, (used, dir)) in all.iter().rev().enumerate() {
@@ -108,7 +117,7 @@ fn slashed(p: &Path) -> String {
 }
 
 /// `p` in full, links followed as far as its folders exist.
-fn real(p: &Path) -> PathBuf {
+pub(crate) fn real(p: &Path) -> PathBuf {
     let full = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let mut rest: Vec<OsString> = vec![];
     let mut at = full.as_path();
@@ -169,10 +178,6 @@ impl AltiumLink {
             }
         }
         link
-    }
-
-    fn name(file: &Path) -> String {
-        file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// The same files, now at `source`.
@@ -269,9 +274,9 @@ impl AltiumLink {
     /// The document of the import that `source` is, when it is one rather than the imported file:
     /// the one of its name, and of its folders where two have that name.
     fn document(&self, source: &Path) -> Option<&String> {
-        let (name, main) = (Self::name(source), Self::name(&self.path));
+        let (file_name, main) = (name(source), name(&self.path));
         let alike = |f: &str| Path::new(f).components().rev().zip(source.components().rev()).take_while(|(a, b)| a == b).count();
-        self.files.keys().filter(|f| name != main && Self::name(Path::new(self.place(f))) == name).max_by_key(|f| alike(self.place(f)))
+        self.files.keys().filter(|f| file_name != main && name(Path::new(self.place(f))) == file_name).max_by_key(|f| alike(self.place(f)))
     }
 
     /// How the originals at `source` differ from what was imported: the imported file itself, here
@@ -287,8 +292,8 @@ impl AltiumLink {
             look(source, document.clone(), self.files.get(document));
             return out;
         }
-        let (name, main) = (Self::name(source), Self::name(&self.path));
-        look(source, name, self.files.get(&main));
+        let (file_name, main) = (name(source), name(&self.path));
+        look(source, file_name, self.files.get(&main));
         let dir = source.parent().unwrap_or(Path::new(""));
         for (f, was) in self.files.iter().filter(|(f, _)| **f != main) {
             look(&dir.join(self.place(f)), f.clone(), Some(was));

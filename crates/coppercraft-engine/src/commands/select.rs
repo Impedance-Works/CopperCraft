@@ -195,7 +195,6 @@ fn geos(s: &Session, doc: Doc) -> Vec<(Sel, Geo)> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct A {
     sheet: Option<usize>,
     board: Option<usize>,
@@ -388,11 +387,15 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
     let before = s.selection.len();
     if how == How::Toggle {
         for sel in &hit {
-            match s.selection.iter().position(|x| x == sel) {
-                Some(p) => {
-                    s.selection.remove(p);
+            let group = super::convert::group_of(s, *sel);
+            if s.selection.contains(sel) {
+                s.selection.retain(|x| !group.contains(x));
+            } else {
+                for x in group {
+                    if !s.selection.contains(&x) {
+                        s.selection.push(x);
+                    }
                 }
-                None => s.selection.push(*sel),
             }
         }
     } else if add {

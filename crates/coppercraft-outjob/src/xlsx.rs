@@ -88,7 +88,7 @@ mod tests {
     fn a_real_reader_opens_the_workbook_with_numbers_numeric_and_text_intact() {
         let ok = std::process::Command::new("python3").args(["-c", "import openpyxl"]).output().is_ok_and(|o| o.status.success());
         if !ok {
-            eprintln!("openpyxl not installed; skipping");
+            coppercraft_skips::skip("a_real_reader_opens_the_workbook_with_numbers_numeric_and_text_intact", "openpyxl");
             return;
         }
         let rows = vec![vec!["R1, R2".into(), "2".into(), "10k & <1%>".into()], vec!["C1".into(), "1".into(), String::new()]];

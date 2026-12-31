@@ -251,9 +251,9 @@ impl Shell {
     }
 
     /// Release: one `edit.select` with the result.
-    pub(super) fn box_end(&mut self, b: BoxSel, end: Point) {
-        let items = self.box_result(&b, end);
-        let texts = self.box_texts(&b, end, &items);
+    pub(super) fn box_end(&mut self, b: &BoxSel, end: Point) {
+        let items = self.box_result(b, end);
+        let texts = self.box_texts(b, end, &items);
         let _ = self.session.run("edit.select", json!({"items": items}));
         self.pick_texts(texts);
     }

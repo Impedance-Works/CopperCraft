@@ -18,7 +18,7 @@ const ALL_POLYGONS: &str = "All Polygons";
 
 /// The kinds of class a board holds any of. One imported before a kind was read has none of it,
 /// so what a scope asks of that kind is not known.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Classed {
     pub pairs: bool,
     pub pads: bool,
@@ -74,7 +74,7 @@ impl Nets {
 }
 
 /// What a scope expression sees of one board object.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Info {
     pub kind: ObjectKind,
     pub net: Option<String>,
@@ -154,7 +154,11 @@ impl Info {
             _ => {}
         }
         info.keepout = layer == Layer::KeepOut || matches!(item.kind, Kind::Region { kind: RegionKind::KeepOut, .. });
-        info.layer = copper.name(layer, comp.is_some_and(|c| Place::of(c).mirror()));
+        let mirror = comp.is_some_and(|c| Place::of(c).mirror());
+        info.layer = match layer {
+            Layer::TopOverlay | Layer::BottomOverlay => Some(if (layer == Layer::TopOverlay) != mirror { "Top Overlay" } else { "Bottom Overlay" }.into()),
+            _ => copper.name(layer, mirror),
+        };
         match comp {
             Some(c) => info.of(board, c, nets.part_classes.get(&c.designator.to_ascii_lowercase()).cloned().unwrap_or_default()),
             None => info,

@@ -12,7 +12,7 @@ type Outcome = Result<Value, Error>;
 /// Commands that can take more than about 0.2 s on a large board: the window never waits for these.
 const SLOW: &[&str] = &[
     "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.bom", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
-    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.add", "pcb.pour.repour", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.add_existing_to_project", "project.altium_changes", "project.reload_altium", "project.save", "project.save_as", "project.save_copy", "sch.erc", "sch.update_from_pcb", "vcs.commit", "vcs.pull", "vcs.push", "vcs.release",
+    "outjob.run", "pcb.designators.tidy", "pcb.drc", "pcb.drc.report", "pcb.pour.add", "pcb.pour.repour", "pcb.silk.tidy", "pcb.teardrops", "pcb.tools.polygon_pours.repour_modified", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "project.add_existing_to_project", "project.altium_changes", "project.reload_altium", "project.save", "project.save_as", "project.save_copy", "sch.erc", "sch.update_from_pcb", "vcs.commit", "vcs.pull", "vcs.push", "vcs.release",
 ];
 
 /// The session as it was when a job took its copy.
@@ -97,6 +97,8 @@ impl Shell {
                     let same = (here.project_replacement(), &here.path) == (seen.replacement, &seen.path);
                     if same && ["project.save", "project.save_as"].contains(&command.id) {
                         here.take_save(session);
+                    } else if same && command.id == "project.save_kicad" && result.is_ok() {
+                        here.take_kicad_save(session);
                     } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
                         && now.files == found.files && *now != found
@@ -174,7 +176,7 @@ impl Shell {
                     self.transfer_succeeded();
                 }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
+                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", v["summary"].as_str().map_or_else(|| short(&v), str::to_string));
                 m.source = title.to_string();
                 self.rebuild_docs();
                 if save || id == "pcb.pour.repour" {
@@ -193,7 +195,7 @@ impl Shell {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" | "pcb.silk.tidy" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }

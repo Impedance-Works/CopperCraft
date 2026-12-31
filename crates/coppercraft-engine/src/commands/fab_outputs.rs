@@ -46,7 +46,7 @@ fn out_dir(s: &Session, dir: Option<PathBuf>) -> PathBuf {
 fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercraft_outjob::Kind, preview: bool) -> Result<Value> {
     let mut job = OutJob::new(&project.name);
     job.containers.push(Container { name: name.into(), folder: String::new(), zip: false, outputs: vec![Output::new(name, kind)], extra: Default::default() });
-    let (report, list) = super::staged::export(&dir, &[], preview, |out| {
+    let (report, list, _) = super::staged::export(&dir, &[], preview, |out| {
         coppercraft_outjob::run_with(&job, project, board, out, None, &|_, _| None, &coppercraft_drc::open_nets).map_err(|e| e.to_string())
     })?;
     let files: Vec<PathBuf> = report.outputs.iter().flat_map(|o| o.files.iter().map(|f| dir.join(f))).collect();
@@ -68,6 +68,14 @@ cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill f
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }), a.preview)
     });
 
+/// Say first which sheets the project was opened without, in place of the warning that their parts were deleted.
+fn name_missing(s: &Session, r: &mut Value) {
+    if let Some(m) = super::eco::missing_sheets(s) {
+        let old = r["warnings"].as_array().into_iter().flatten().filter(|w| !w.as_str().is_some_and(|w| w.starts_with("Deleted from the schematic"))).cloned();
+        r["warnings"] = [json!(m)].into_iter().chain(old).collect();
+    }
+}
+
 cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y (the middle of its pad centres, as Altium writes them) from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Export Set templates. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
@@ -80,7 +88,9 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
             Some(u) => return Err(Error::Refused(format!("units `{u}` is not mm or mil"))),
         };
         let p = document_project(s);
-        one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)
+        let mut r = one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)?;
+        name_missing(s, &mut r);
+        Ok(r)
     });
 
 cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board. `list` gives each file written with its size and whether it replaces one in `dir`, and with `preview: true` nothing is written and `dir` is not made.", edits: false, effect: Files,
@@ -95,7 +105,9 @@ cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist
         if p.boards.is_empty() {
             p.boards.push(Default::default());
         }
-        one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)
+        let mut r = one(&p, a.board.min(p.boards.len() - 1), out_dir(s, a.dir), "Netlist", coppercraft_outjob::Kind::Netlist(Default::default()), a.preview)?;
+        name_missing(s, &mut r);
+        Ok(r)
     });
 
 /// A pad the fixture can probe: every pad of a test point part (designator TP1, TP2, ... or a

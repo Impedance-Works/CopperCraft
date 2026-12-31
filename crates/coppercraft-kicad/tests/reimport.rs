@@ -4,14 +4,12 @@ mod common;
 #[path = "common/raster.rs"]
 mod raster;
 
-use common::temp_dir;
+use common::{built, temp_dir};
 use coppercraft_kicad::project::import_project;
-use coppercraft_model::Project;
 use coppercraft_model::geom::Point;
 use coppercraft_model::pcb::{Board, Edge, Kind, NetId};
 use coppercraft_model::rules::RuleKind;
 use coppercraft_shapes::Place;
-use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 const EXAMPLES: [(&str, &str); 5] = [
@@ -21,19 +19,6 @@ const EXAMPLES: [(&str, &str); 5] = [
     ("usb-4layer", include_str!("../../../examples/usb-4layer/design.json")),
     ("usb-hub", include_str!("../../../examples/usb-hub/design.json")),
 ];
-
-fn built(name: &str, script: &str) -> Project {
-    let dir = temp_dir(name);
-    let mut steps: Vec<Value> = serde_json::from_str::<Vec<Value>>(script).unwrap();
-    steps.retain(|s| !matches!(s["command"].as_str(), Some("project.add_template" | "outjob.run")) && !s["command"].as_str().unwrap().starts_with("export."));
-    for s in steps.iter_mut().filter(|c| c["command"] == "project.save") {
-        s["params"]["path"] = json!(dir.join(format!("{name}.ccprj")));
-    }
-    let mut s = coppercraft_engine::session();
-    s.run_script(&Value::Array(steps)).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
-    s.project
-}
 
 /// Files hold a millionth of a millimetre, and what is turned is rounded again: a hundredth of a
 /// micron is let go.

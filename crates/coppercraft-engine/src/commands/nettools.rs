@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SELECT_NET_BY_LAYER, &NET_LENGTH_REPORT, &EQUALIZE_NET_LENGTHS, &PLACE_HIDDEN_ORIGIN]
 }
 
-fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
+pub(super) fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
     s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
@@ -171,7 +171,7 @@ cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A t
         Ok(json!({"board": a.board, "routed_nets": rows.len(), "nets": rows}))
     });
 
-cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. `amplitude`, `spacing` and `corners` (\"rounded\" by default, \"45\" or \"square\") are as there. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room.", edits: true,
+cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. `amplitude`, `spacing` and `corners` (\"rounded\" by default, \"45\" or \"mitered_lines\" for 45 degree lines, \"mitered_arcs\" or \"square\") are as there. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room.", edits: true,
     example: json!({"board": 0, "nets": ["D0", "D1", "D2"]}),
     run: |s, v| {
         #[derive(Deserialize)]

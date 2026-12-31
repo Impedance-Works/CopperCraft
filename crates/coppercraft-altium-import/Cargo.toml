@@ -20,8 +20,10 @@ thiserror.workspace = true
 
 [dev-dependencies]
 coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-engine = { path = "../coppercraft-engine" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-outjob = { path = "../coppercraft-outjob" }
+coppercraft-skips = { path = "../coppercraft-skips" }
 i_overlay = "9.3"
 
 [lints]

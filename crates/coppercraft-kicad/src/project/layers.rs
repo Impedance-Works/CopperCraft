@@ -32,6 +32,14 @@ pub(super) fn mechanical(name: &str) -> Option<u8> {
     MECHANICAL.iter().find(|(n, _)| *n == name).map(|(_, m)| *m).or_else(user)
 }
 
+/// The KiCad layer that is our mechanical layer `m`, or the one across the board when `flip`.
+pub(crate) fn drawing(m: u8, flip: bool) -> Option<String> {
+    let across = |m: u8| PAIRS.iter().find_map(|&(a, b)| if m == a { Some(b) } else if m == b { Some(a) } else { None }).unwrap_or(m);
+    let m = if flip { across(m) } else { m };
+    let user = || (25..=60).contains(&m).then(|| format!("User.{}", m - 15));
+    MECHANICAL.iter().find(|(_, n)| *n == m).map(|(n, _)| (*n).to_string()).or_else(user)
+}
+
 /// The copper layers a board file declares, top to bottom, whatever their numbers.
 pub(super) fn copper(root: &Node) -> Vec<String> {
     let Some(Node::List(table)) = root.find("layers") else { return vec![] };
@@ -87,6 +95,8 @@ mod tests {
         places.dedup();
         assert_eq!(places.len(), names.len());
         assert!(!places.contains(&9) && !places.contains(&10));
+        assert!(names.iter().all(|n| mechanical(n).and_then(|m| drawing(m, false)).as_ref() == Some(n)));
+        assert_eq!(drawing(13, true).as_deref(), Some("B.Fab"));
     }
 
     #[test]

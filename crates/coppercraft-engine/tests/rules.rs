@@ -470,3 +470,101 @@ fn impedance_rules_with_one_altium_id_are_told_apart() {
         assert!(said(&r).contains("run pcb.drc") && !said(&r).contains("again"), "{r}");
     }
 }
+
+/// A rule scoped to a pad class still checks the pad after the pad is renamed and its footprint
+/// updated, after undo puts the old pad name and class member back, and deleting the pad takes it
+/// out of both the class and the rule until undo brings it back.
+#[test]
+fn a_pad_class_rule_survives_a_renamed_pad_and_its_undo() {
+    let dir = std::env::temp_dir().join(format!("cc-pad-rule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+    s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+    let (pad_at, pad_size) = {
+        let b = &s.project.boards[0];
+        let c = &b.components[0];
+        c.footprint.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pad(p) if p.name == "1" => Some((c.placement.apply(p.at), p.size)),
+            _ => None,
+        }).unwrap()
+    };
+    let free = pt(pad_at.x, pad_at.y + pad_size.y / 2 + mm(0.3) + mm(0.25));
+    s.run("pcb.place.pad", json!({"board": 0, "at": [free.x, free.y], "size": [mm(0.5), mm(0.5)], "shape": "rect", "name": "TP1", "net": "B"})).unwrap();
+    s.run("rules.set", json!({"board": 0, "name": "HotGap", "kind": "Clearance", "scope1": "InPadClass('Hot')", "scope2": "All", "values": {"GAP": "0.4mm"}})).unwrap();
+    s.project.boards[0].pad_classes = vec![pcb::PadClass { name: "Hot".into(), pads: vec!["R1-1".into()] }];
+    let hot = |s: &mut Session| -> Vec<String> {
+        let r = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        r["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "clearance" && v["message"].as_str().unwrap().contains("Clearance (HotGap)")).map(|v| v["message"].as_str().unwrap().to_string()).collect()
+    };
+    let before = hot(&mut s);
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert!(before[0].contains("Pad R1-1"), "{before:?}");
+
+    let id = s.run("part.open", json!({"part": "RES-0603"})).unwrap()["part"].as_str().unwrap().to_string();
+    s.run("part.pad.set", json!({"part": id, "pad": "1", "name": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    let renamed = hot(&mut s);
+    assert_eq!(renamed.len(), 1, "{renamed:?}");
+    assert!(renamed[0].contains("Pad R1-A"), "{renamed:?}");
+
+    s.undo();
+    let back = hot(&mut s);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].contains("Pad R1-1"), "{back:?}");
+
+    s.redo();
+    s.run("part.pad.remove", json!({"part": id, "pad": "A"})).unwrap();
+    s.run("part.save", json!({"part": id})).unwrap();
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1"], "part": id})).unwrap();
+    assert!(s.project.boards[0].pad_classes[0].pads.is_empty(), "{:?}", s.project.boards[0].pad_classes[0].pads);
+    assert!(hot(&mut s).is_empty());
+    s.undo();
+    let back = hot(&mut s);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].contains("Pad R1-A"), "{back:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A net class scoped clearance on the top layer wins over a lower-priority top layer rule; a
+/// class rename follows the scope so the same rule still wins, and undo puts the old name back. A
+/// bottom-layer pair does not see either top-layer rule.
+#[test]
+fn a_class_rename_moves_rule_scopes_and_undo_puts_them_back() {
+    let mut s = session();
+    let ids: Vec<_> = (0..2).map(|_| s.project.new_id()).collect();
+    {
+        let b = &mut s.project.boards[0];
+        b.items.extend(ids.iter().enumerate().map(|(i, id)| {
+            let y = mm(3.0) + mm(0.5) * i as i64;
+            Item { id: *id, origin: None, net: Some(NetId(i as u32)), kind: pcb::Kind::Track { layer: Layer::Copper(1), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) } }
+        }).map(Into::into));
+    }
+    let top_power = s.run("rules.set", json!({"board": 0, "name": "TopPower", "kind": "Clearance", "scope1": "InNetClass('Power') and OnLayer('Top Layer')", "scope2": "All", "priority": 1, "values": {"GAP": "0.4mm"}})).unwrap();
+    assert_eq!(top_power["rule"]["priority"], 1);
+    let top_all = s.run("rules.set", json!({"board": 0, "name": "TopAll", "kind": "Clearance", "scope1": "OnLayer('Top Layer')", "scope2": "All", "priority": 2, "values": {"GAP": "0.9mm"}})).unwrap();
+    assert_eq!(top_all["rule"]["priority"], 2);
+
+    let before = clearances(&mut s);
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert!(before.iter().all(|m| m.starts_with("Clearance (TopPower) 0.4mm: ")), "{before:?}");
+
+    let renamed = s.run("pcb.class.set", json!({"board": 0, "name": "Power", "rename": "Supplies"})).unwrap();
+    assert_eq!(renamed["name"], "Supplies");
+    let after = clearances(&mut s);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().all(|m| m.starts_with("Clearance (TopPower) 0.4mm: ")), "{after:?}");
+    let scope = s.project.boards[0].rules.iter().find(|r| r.name() == "TopPower").unwrap().scope1().to_string();
+    assert_eq!(scope, "InNetClass('Supplies') and OnLayer('Top Layer')");
+
+    s.undo();
+    let back = clearances(&mut s);
+    assert_eq!(back.len(), 2, "{back:?}");
+    assert!(back.iter().all(|m| m.starts_with("Clearance (TopPower) 0.4mm: ")), "{back:?}");
+    let scope = s.project.boards[0].rules.iter().find(|r| r.name() == "TopPower").unwrap().scope1().to_string();
+    assert_eq!(scope, "InNetClass('Power') and OnLayer('Top Layer')");
+    assert_eq!(s.project.boards[0].classes[0].name, "Power");
+}

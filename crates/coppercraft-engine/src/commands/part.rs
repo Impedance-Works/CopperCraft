@@ -231,10 +231,8 @@ impl Stack {
             if c > 100 {
                 return Err(Error::Refused(format!("a {c}% corner is more than round: give `corner` from 0 (square) to 100 (fully round ends)")));
             }
-            if let Some(s) = shape {
-                if !matches!(pad_shape(s)?, pcb::PadShape::RoundRect(_)) {
-                    return Err(Error::Refused(format!("`corner` rounds a roundrect pad, not a {s} one: give `shape` \"roundrect\" or leave out `corner`")));
-                }
+            if let Some(s) = shape && !matches!(pad_shape(s)?, pcb::PadShape::RoundRect(_)) {
+                return Err(Error::Refused(format!("`corner` rounds a roundrect pad, not a {s} one: give `shape` \"roundrect\" or leave out `corner`")));
             }
             pad.shape = pcb::PadShape::RoundRect(c);
         }
@@ -320,7 +318,7 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
             return Err(Error::Refused(format!("a part `{id}` already exists; part.open it to edit it, or choose another id")));
         }
         let part = Part {
-            id: id.clone(),
+            id,
             mpn: a.mpn,
             prefix: a.prefix.unwrap_or_else(|| "U".into()),
             description: a.description,
@@ -367,6 +365,9 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             }
             if builtin {
                 s.copied_from.insert(id.clone(), part.id.clone());
+            } else if a.path.is_none() {
+                // The copy goes into the project's own library.
+                super::part_3d::whole_model_paths(s, &mut part, s.project_lib_path());
             }
             part.id = id;
         }
@@ -536,7 +537,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         #[derive(Deserialize)]
         struct A { part: String, path: Option<std::path::PathBuf>, #[serde(default)] allow_duplicate_mpn: bool }
         let a: A = params("part.save", v)?;
-        let part = open_part(s, &a.part)?.clone();
+        let mut part = open_part(s, &a.part)?.clone();
         if super::footprint::is_footprint(&part.id) {
             return super::footprint::save(s, &part.id, false);
         }
@@ -568,6 +569,13 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             elsewhere.extend(in_file.iter().cloned());
         }
         let pinned = super::libs::pinned_write_destination(s, &path)?;
+        // Going to a library in another folder, it takes its models along.
+        let mut leaves = super::part_fp::save_path(s, &part.id).and_then(|f| f.parent().map(std::path::Path::to_path_buf))
+            .filter(|dir| path.parent().is_none_or(|to| !coppercraft_engine_core::footprints::same_file(dir, to))).map(|dir| (dir, super::carry::Carry::new(s, &path)));
+        if let Some((dir, look)) = &mut leaves {
+            coppercraft_parts::whole_paths(dir, part.models_mut());
+            look.take(part.models_mut(), false);
+        }
         // Parts in the file that name the same footprint share it: they take this copy too.
         let mut shared = super::part_fp::sharing(&path, &part.id, &part.footprint.name);
         shared.retain(|q| q.footprint != part.footprint);
@@ -578,14 +586,24 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             q.verified = None;
             q.checked_against.clear();
         }
-        let left = super::footprint::write_part(&path, &part, &shared)?;
+        let (moved, left) = super::footprint::write_part(s, &path, &part, &shared)?;
+        if let Some((dir, mut look)) = leaves {
+            s.each_open_model(&part.id, |m| {
+                coppercraft_parts::whole_paths(&dir, [&mut *m]);
+                look.take([m], false);
+            });
+        }
         if pinned.is_some() || super::libs::is_added_file(s, &path) {
             // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
         } else {
-            s.add_project_part(part.clone());
-            let listed: Vec<_> = shared.iter().filter(|q| s.project_parts.contains(&q.id)).cloned().collect();
-            for q in listed {
+            let listed: Vec<_> = std::iter::once(&part).chain(shared.iter().filter(|q| s.project_parts.contains(&q.id))).cloned().collect();
+            for mut q in listed {
+                // From a library the project does not list, its models are elsewhere.
+                if let Some(dir) = path.parent().filter(|_| s.project_lib_path().is_some_and(|own| !coppercraft_engine_core::footprints::same_file(&own, &path))) {
+                    q.models_mut().for_each(|m| if let Some(now) = moved.paths.get(m) { m.clone_from(now) });
+                    coppercraft_parts::whole_paths(dir, q.models_mut());
+                }
                 s.add_project_part(q);
             }
             s.set_project_footprints(&path);
@@ -625,6 +643,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             open.verified = None;
             open.checked_against.clear();
         }
+        s.follow_models(moved);
         crate::autosave::parts_changed(s);
         Ok(out)
     });

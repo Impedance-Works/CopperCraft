@@ -69,6 +69,10 @@ fn selected(s: &Session, board: usize) -> HashSet<Id> {
     }).collect()
 }
 
+fn unselect(s: &mut Session, board: usize, gone: &[Id]) {
+    s.selection.retain(|x| !matches!(x, Sel::Board { board: b, id } if *b == board && gone.contains(&Id(*id))));
+}
+
 fn via_spec(b: &pcb::Board, n: pcb::NetId, d: Option<Len>, h: Option<Len>) -> Result<ViaSpec> {
     let pref = coppercraft_route::preferred_via(b, n);
     let v = ViaSpec { diameter: d.map_or(pref.diameter, |l| l.0), hole: h.map_or(pref.hole, |l| l.0) };
@@ -100,7 +104,6 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
     example: json!({"board": 0, "action": "add", "objects": ["vias", "tht", "smd"], "scope": "all", "length": 1.0, "width": 1.0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, action: Option<String>, objects: Option<Vec<String>>, scope: Option<String>, nets: Option<Vec<String>>, length: Option<f64>, width: Option<f64> }
         let a: A = params("pcb.teardrops", v)?;
         let add = match a.action.as_deref().unwrap_or("add").to_ascii_lowercase().as_str() {
@@ -147,6 +150,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
         let removed = before - b.items.len();
         if !add {
             let pours = repour(b, refill)?;
+            unselect(s, a.board, &old);
             return Ok(json!({"removed": removed, "repoured": pours.repoured, "stale_pours": pours.stale}));
         }
         let o = TeardropOptions { objects, nets, only, length: a.length.unwrap_or(1.0), width: a.width.unwrap_or(1.0) };
@@ -158,6 +162,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
         }
         let mut kept = ids;
         let (dropped, pours) = settle(b, &mut kept, refill)?;
+        unselect(s, a.board, &old);
         Ok(json!({"added": kept.len(), "removed": removed, "blocked": made.blocked + dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
 
@@ -177,7 +182,6 @@ cmd!(PCB_VIA_STITCH, "pcb.via_stitch", "Add Stitching to Net", "Fill a net's pou
     example: json!({"board": 0, "net": "GND", "grid": "2.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: String, grid: Option<Len>, diameter: Option<Len>, hole: Option<Len>, area: Option<[P; 2]>, pour: Option<u64> }
         let a: A = params("pcb.via_stitch", v)?;
         let b = board_mut(s, a.board)?;
@@ -199,7 +203,6 @@ cmd!(PCB_VIA_SHIELD, "pcb.via_shield", "Add Shielding", "Fence the tracks of `ne
     example: json!({"board": 0, "net": "GND", "nets": ["CLK"], "pitch": "1.5mm", "diameter": "0.6mm", "hole": "0.3mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: String, nets: Vec<String>, pitch: Option<Len>, diameter: Option<Len>, hole: Option<Len>, distance: Option<Len> }
         let a: A = params("pcb.via_shield", v)?;
         let b = board_mut(s, a.board)?;
@@ -221,7 +224,6 @@ cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "R
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, net: Option<String> }
         let a: A = params("pcb.via_stitch.remove", v)?;
         let refill = s.refill_pours;

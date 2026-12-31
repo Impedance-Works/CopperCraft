@@ -117,7 +117,7 @@ impl Shell {
         let here = Rect::new(raw, raw);
         let (at, guides) = match &self.tool {
             _ if corner.is_none() && reach == 0 => (on_grid, vec![]),
-            Tool::Paste { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) => (on_grid, vec![]),
+            Tool::Paste { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::Lasso { .. } | Tool::Pick { .. } | Tool::Tune(_) | Tool::Plan(_) | Tool::Pair => (on_grid, vec![]),
             // A part is lined up by its box, not by the pointer.
             Tool::PlacePart { part, rotation } => match self.session.library.get(part) {
                 Some(p) => {

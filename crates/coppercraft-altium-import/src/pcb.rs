@@ -439,9 +439,10 @@ pub(crate) fn damaged(file: &str, d: &PcbDoc) -> Option<crate::Error> {
 /// part's side ([`coppercraft_model::pcb::VIA_REV`]); 8 reads keepouts on copper layers;
 /// 9 reads solder mask openings ([`MASK_REV`]); 10: see [`NAMES_REV`]; 11: see [`PART_NAMES_REV`];
 /// 12: see [`SPLIT_REV`], [`HIGH_REV`] and [`TENT_REV`]; 13: see [`PADS_REV`]; 14: see [`ISLANDS_REV`];
-/// 15: see [`OWN_REV`].
-pub(crate) const BOARD_REV: u32 = OWN_REV;
-/// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file.
+/// 15: see [`OWN_REV`]; 16: see [`crate::TUNING_REV`].
+pub(crate) const BOARD_REV: u32 = crate::TUNING_REV;
+/// The [`BOARD_REV`] from which a board says which tracks have settings of their own in the file;
+/// those in a union from [`crate::TUNING_REV`].
 pub const OWN_REV: u32 = ISLANDS_REV + 1;
 /// The [`BOARD_REV`] from which a polygon has its smallest island, and one on no net its dead copper
 /// removed.
@@ -998,6 +999,9 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             put(&mut b, project, comp, crate::mask::OPENINGS, i, netid, kind);
         }
         warnings.extend(lost.map(|w| format!("{file}: {w}")));
+    }
+    if rev >= crate::TUNING_REV {
+        crate::tuning::read(d, &mut b, project, file, warnings);
     }
     (b, made)
 }

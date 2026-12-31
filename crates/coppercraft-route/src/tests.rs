@@ -272,7 +272,9 @@ fn ninety_degree_corners() {
     assert_clean(&b);
 }
 
-/// 200 tracks of other nets in a comb, too tight to pass between; every mode stays fast.
+/// 200 tracks of other nets in a comb, too tight to pass between; every mode replays the same
+/// moves with the same previews and commits with only unfinished-route DRC findings. Counted route
+/// work is bounded per move, so a busy CI cannot fail it and a search slowdown still does.
 #[test]
 fn move_to_is_fast_on_a_200_track_board() {
     let mut b = board();
@@ -282,20 +284,47 @@ fn move_to_is_fast_on_a_200_track_board() {
         let y0 = 1.0 + (i / 40) as f64 * 3.6;
         track(&mut b, 1 + (i % 2) as u32, &[p(x, y0), p(x, y0 + 3.0)]);
     }
-    for mode in [Mode::Walkaround, Mode::Shove, Mode::Stop] {
-        let mut r = route(&b, mode);
-        r.move_to(p(25.0, 30.0));
-        let t = std::time::Instant::now();
-        let n = 20;
-        for k in 0..n {
-            r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9));
+    let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
+    const N: u64 = 20;
+    for (mode, limit) in [(Mode::Walkaround, 35_000), (Mode::Shove, 48_000), (Mode::Stop, 130)] {
+        let replay = |timed: bool| {
+            let mut r = route(&b, mode);
+            let mut previews = vec![r.move_to(p(25.0, 30.0))];
+            WORK.with(|c| c.set(0));
+            let t = timed.then(std::time::Instant::now);
+            for k in 0..N {
+                previews.push(r.move_to(p(20.0 + k as f64 * 0.5, 12.0 + k as f64 * 0.9)));
+            }
+            let work = WORK.with(|c| c.get());
+            let each = t.map(|t| t.elapsed() / N as u32);
+            (r, previews, each, work)
+        };
+        let (r, previews, each, work) = replay(timing);
+        if let Some(each) = each {
+            eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
         }
-        let each = t.elapsed() / n;
-        let limit = if cfg!(debug_assertions) { 150 } else { 10 };
-        eprintln!("{mode:?} move_to on 200 tracks: {each:?}");
-        assert!(each.as_millis() < limit, "{mode:?} move_to took {each:?}");
-        let (b, _) = commit(&b, r);
-        assert!(coppercraft_drc::check(&b).iter().all(|v| unfinished(v)), "{mode:?}");
+        eprintln!("{mode:?} move_to on 200 tracks: {work} units of work, limit {}", limit * N);
+        assert!(work <= limit * N, "{mode:?} move_to on 200 tracks did {work} units of work, limit {}", limit * N);
+        for prop in &previews {
+            assert_eq!(prop.net, Some(NetId(0)), "{mode:?}: {prop:?}");
+            assert_eq!(prop.layer, Layer::Copper(0), "{mode:?}: {prop:?}");
+            assert!(prop.vias.is_empty(), "{mode:?}: {:?}", prop.vias);
+            for t in &prop.tracks {
+                let d = t.b - t.a;
+                assert!(d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs(), "{mode:?}: segment {:?} -> {:?} is not at 45 degrees", t.a, t.b);
+            }
+            for id in prop.moved.iter().flat_map(|m| m.ids()) {
+                assert!(b.items.iter().any(|i| i.id == id && i.net != Some(NetId(0))), "{mode:?}: moved {id:?} outside the other nets");
+            }
+        }
+        let (again, same_previews, _, same_work) = replay(false);
+        assert_eq!(previews, same_previews, "{mode:?} previews changed between identical runs");
+        assert_eq!(work, same_work, "{mode:?} counted work changed between identical runs");
+        let (out, c) = commit(&b, r);
+        let (_, same_c) = commit(&b, again);
+        assert_eq!(c, same_c, "{mode:?} committed changes changed between identical runs");
+        assert_45(&c);
+        assert!(coppercraft_drc::check(&out).iter().all(|v| unfinished(v)), "{mode:?}");
     }
 }
 
@@ -564,7 +593,7 @@ fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
         let id = Id(next_id(b));
         b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind }.into());
     };
-    for what in ["a pad under it", "an end off its centre", "an arc on it"] {
+    for what in ["a pad under it", "an end off its centre", "a fill under it", "an arc on it"] {
         let mut b = board();
         pad(&mut b, 1, p(15.0, 14.0), 1.0);
         via(&mut b, 1, p(15.0, 10.4));
@@ -573,6 +602,7 @@ fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
             // On the bottom, so only the via is in the head's way.
             "a pad under it" => bottom(&mut b, Kind::Pad(Pad { name: "1".into(), at: p(15.0, 10.5), angle: 0.0, layer: Layer::Copper(1), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) })),
             "an end off its centre" => bottom(&mut b, Kind::Track { layer: Layer::Copper(1), a: p(15.15, 10.5), b: p(18.0, 10.5), width: mm(0.25) }),
+            "a fill under it" => bottom(&mut b, Kind::Fill { layer: Layer::Copper(1), a: p(14.5, 10.2), b: p(18.0, 12.0), angle: 0.0 }),
             _ => bottom(&mut b, Kind::Arc { layer: Layer::Copper(1), arc: coppercraft_geom::Arc { centre: p(17.0, 10.4), radius: mm(2.0), start: 180.0, sweep: -90.0 }, width: mm(0.25) }),
         }
         let mut r = route(&b, Mode::Shove);
@@ -628,9 +658,8 @@ fn a_via_line_with_a_branch_at_its_middle_stays_put() {
 
 /// Six copper layers whose second, third and fifth are planes: as an import lists them, and as a
 /// board made here does, where a plane is a numbered copper layer of kind plane.
-fn planes(imported: bool) -> Board {
+pub(crate) fn planes(mut b: Board, imported: bool) -> Board {
     use pcb::{LayerStack, StackKind, StackLayer};
-    let mut b = board();
     let row = |i: u8| {
         let plane = [1, 2, 4].iter().position(|p| *p == i);
         let layer = if let (true, Some(k)) = (imported, plane) { Layer::Plane(k as u8) } else { Layer::Copper(i) };
@@ -645,7 +674,7 @@ fn planes(imported: bool) -> Board {
 #[test]
 fn a_route_never_goes_on_an_internal_plane() {
     for imported in [true, false] {
-        let b = planes(imported);
+        let b = planes(board(), imported);
         let mut r = route(&b, Mode::Walkaround);
         for (x, to) in [(8.0, 3), (12.0, 5), (16.0, 0)] {
             r.move_to(p(x, 10.0));

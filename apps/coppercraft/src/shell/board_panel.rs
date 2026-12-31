@@ -82,7 +82,7 @@ impl Shell {
             self.pn.board_facts = Some(Facts::of(b, key));
         }
         let f = self.pn.board_facts.as_mut()?;
-        if f.routed.is_none() && self.pn.show.rats && let Some((_, rats, _)) = self.rats.as_ref().filter(|r| !r.2 && r.0 == **b) {
+        if f.routed.is_none() && self.pn.show.rats && let Some(rats) = self.rats.lines_of(b) {
             f.count(rats);
         }
         Some(f)

@@ -9,16 +9,18 @@ use coppercraft_connect::channels::MAX_SHEETS;
 use coppercraft_model::altium_link::free_name;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-const SCHEMATIC: Format = Format { head: "kicad_sch", what: "schematic", oldest: 20_231_120, nine: 20_240_101, ten: 20_250_115, newest: 20_260_306 };
+pub(crate) const SCHEMATIC: Format = Format { head: "kicad_sch", what: "schematic", oldest: 20_231_120, nine: 20_240_101, ten: 20_250_115, newest: 20_260_306 };
 
 /// How many sheets may stand inside each other.
 const DEEPEST: usize = 100;
 
 pub(super) struct File {
-    path: PathBuf,
+    pub path: PathBuf,
     /// Its path from the project's folder, with `/` between folders. One outside it has only a name.
     pub name: String,
+    pub text: Arc<str>,
     pub root: Node,
 }
 
@@ -48,12 +50,12 @@ pub(super) struct Tree {
     pub uses: Vec<Use>,
     /// The file that a sheet symbol opens, by the file it is in and its uuid.
     pub below: HashMap<(usize, String), usize>,
-    /// The text of files that are not on the disk, by path.
+    /// The text of files that are not read from the disk, by path.
     given: HashMap<PathBuf, String>,
 }
 
 /// `path` without `.` and `..`, as far as it can be told without the disk.
-fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -123,15 +125,16 @@ impl Tree {
                 free_name(&name, &mut self.files.iter().map(|f| f.name.to_lowercase()).chain(here).collect())
             }
         };
-        let (root, age) = match self.given.get(&path) {
-            Some(text) => tree(text, &name, &SCHEMATIC)?,
-            None => tree(&read_text(&path)?, &name, &SCHEMATIC)?,
+        let text: Arc<str> = match self.given.get(&path) {
+            Some(text) => text.as_str().into(),
+            None => read_text(&path)?.into(),
         };
+        let (root, age) = tree(&text, &name, &SCHEMATIC)?;
         *ages.entry(age).or_default() += 1;
         let i = self.files.len();
         let symbols: Vec<(String, String, String)> = root.find_all("sheet").map(|s| (uuid(s), sheet_name(s).to_string(), sheet_field(s, "Sheetfile", "Sheet file").to_string())).collect();
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        self.files.push(File { path, name, root });
+        self.files.push(File { path, name, text, root });
         above.push(i);
         for (id, title, file) in symbols {
             let file = file.replace('\\', "/");
@@ -218,7 +221,7 @@ impl Tree {
                             *k += 1;
                             if taken.insert(candidate.to_lowercase()) { break candidate; }
                         };
-                        let file = File { path: src.path.clone(), name, root: src.root.clone() };
+                        let file = File { path: src.path.clone(), name, text: src.text.clone(), root: src.root.clone() };
                         self.files.push(file);
                         self.files.len() - 1
                     } else {

@@ -258,6 +258,31 @@ fn global_ports_keep_their_name_and_entries_stay_local() {
 }
 
 #[test]
+fn automatic_flat_protects_ordinary_ports_shared_across_sheets() {
+    // An empty symbol with no entries and ordinary ports: Automatic resolves to Flat.
+    let (mut s, id, child) = bare();
+    s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+    s.run("sch.place.port", json!({"sheet": child, "at": ["500mil", "2500mil"], "name": "IN", "io": "input"})).unwrap();
+    s.run("sch.place.port", json!({"sheet": 2, "at": ["500mil", "2500mil"], "name": "IN", "io": "input"})).unwrap();
+    let p = s.run("sch.design.sheet_sync.preview", json!({"sheet": 0, "id": id})).unwrap();
+    assert_eq!(p["rows"][0]["port"], "IN", "{p}");
+    assert_eq!(p["rows"][0]["shared"], json!(["port IN on Other"]), "{p}");
+    let err = s.run("sch.design.sheet_sync.apply", json!({"sheet": 0, "id": id, "actions": [{"action": "remove_port", "port": "IN"}]})).unwrap_err();
+    assert!(err.to_string().contains("port IN on Other"), "{err}");
+    assert_eq!(s.run("sch.design.sheet_sync.preview", json!({"sheet": 0, "id": id})).unwrap(), p);
+
+    // Explicit Hierarchical keeps ordinary ports local, but off sheet connectors still join.
+    s.run("sch.set_net_scope", json!({"scope": "Hierarchical"})).unwrap();
+    s.run("sch.place.port", json!({"sheet": child, "at": ["500mil", "1500mil"], "name": "OS", "io": "off_sheet"})).unwrap();
+    s.run("sch.place.port", json!({"sheet": 2, "at": ["500mil", "1500mil"], "name": "OS", "io": "off_sheet"})).unwrap();
+    let p = s.run("sch.design.sheet_sync.preview", json!({"sheet": 0, "id": id})).unwrap();
+    let row = |name: &str| p["rows"].as_array().unwrap().iter().find(|r| r["port"] == name).unwrap_or_else(|| panic!("no row {name} in {p}"));
+    assert!(row("IN").get("shared").is_none(), "{p}");
+    assert_eq!(row("OS")["shared"], json!(["port OS on Other"]), "{p}");
+    s.run("sch.design.sheet_sync.apply", json!({"sheet": 0, "id": id, "actions": [{"action": "remove_port", "port": "IN"}]})).unwrap();
+}
+
+#[test]
 fn a_new_port_never_joins_another_symbols_net_and_stays_on_the_sheet() {
     let (mut s, id, child) = bare();
     let other = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["6000mil", "3000mil"], "child_sheet": "Child"})).unwrap()["id"].as_u64().unwrap();

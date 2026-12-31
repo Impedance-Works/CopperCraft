@@ -15,7 +15,7 @@ pub enum Encoding {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RulLine {
     Rule {
-        rule: Rule,
+        rule: Box<Rule>,
         leading_pipe: bool,
         trailing_pipe: bool,
         /// `\r\n`, `\n`, `\r` or empty (last line without a newline).
@@ -104,14 +104,14 @@ impl RulFile {
 
     pub fn rules(&self) -> impl Iterator<Item = &Rule> {
         self.lines.iter().filter_map(|l| match l {
-            RulLine::Rule { rule, .. } => Some(rule),
+            RulLine::Rule { rule, .. } => Some(rule.as_ref()),
             RulLine::Other { .. } => None,
         })
     }
 
     pub fn rules_mut(&mut self) -> impl Iterator<Item = &mut Rule> {
         self.lines.iter_mut().filter_map(|l| match l {
-            RulLine::Rule { rule, .. } => Some(rule),
+            RulLine::Rule { rule, .. } => Some(rule.as_mut()),
             RulLine::Other { .. } => None,
         })
     }
@@ -123,7 +123,7 @@ impl RulFile {
         {
             *eol = "\r\n".to_string();
         }
-        self.lines.push(RulLine::Rule { rule, leading_pipe: true, trailing_pipe: false, eol: "\r\n".to_string() });
+        self.lines.push(RulLine::Rule { rule: Box::new(rule), leading_pipe: true, trailing_pipe: false, eol: "\r\n".to_string() });
     }
 
     pub fn from_rules(rules: impl IntoIterator<Item = Rule>) -> RulFile {
@@ -155,5 +155,5 @@ fn parse_line(line: &str, eol: &str) -> RulLine {
     if !pairs.iter().any(|(k, _)| k.eq_ignore_ascii_case("RULEKIND")) {
         return other();
     }
-    RulLine::Rule { rule: Rule::from_props(&pairs), leading_pipe, trailing_pipe, eol: eol.to_string() }
+    RulLine::Rule { rule: Box::new(Rule::from_props(&pairs)), leading_pipe, trailing_pipe, eol: eol.to_string() }
 }

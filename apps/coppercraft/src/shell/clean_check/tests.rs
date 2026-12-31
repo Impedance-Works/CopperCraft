@@ -153,3 +153,12 @@ fn the_popup_goes_with_time_a_key_or_a_click_and_stops_repainting() {
     frame(&mut s, 13.1, vec![]);
     assert!(!popup(&s));
 }
+
+#[test]
+fn an_out_of_date_pour_is_said_in_the_popup_and_messages() {
+    let mut s = shell();
+    let mut v = s.session.run("pcb.drc", json!({"board": 0})).unwrap();
+    v["stale_note"] = json!("1 pour is out of date");
+    s.drc_result(0, &v);
+    assert!(s.clean.take().is_some_and(|c| c.report.note == "1 pour is out of date"));
+}

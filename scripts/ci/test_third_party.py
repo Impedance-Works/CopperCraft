@@ -66,7 +66,7 @@ class ThirdParty(unittest.TestCase):
     def test_our_fonts_have_their_licences(self):
         ours = third_party.ROOT / "crates/coppercraft-shapes/fonts"
         self.assertEqual(sorted(name for name, _ in third_party.fonts([third_party.ROOT / "crates", third_party.ROOT / "apps"])),
-                         sorted({f"The {third_party.STYLE.sub('', p.stem)} font" for p in ours.glob("*.ttf")}))
+                         sorted({f"The {third_party.STYLE.sub('', p.stem)} font" for p in ours.glob("*.ttf")} | {"The Archivo font"}))
 
     def test_a_font_does_not_get_the_licence_of_one_whose_name_starts_the_same(self):
         self.package("fonts", {"Roboto-Regular.ttf": "", "Roboto-OFL.txt": "Sans", "RobotoSlab-Bold.ttf": "", "RobotoSlab-LICENSE.txt": "Slab"})

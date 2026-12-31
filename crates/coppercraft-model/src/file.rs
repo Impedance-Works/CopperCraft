@@ -51,6 +51,8 @@ pub use kept::{Entry, Keeps, guess_known, kept_files, keeps, listed_name, missin
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
 pub use missing::missing_pictures;
 pub use seen::{Known, Seen};
+#[cfg(feature = "test-faults")]
+pub use whole::fault;
 pub use whole::is_leftover;
 
 pub const PROJECT_EXT: &str = "ccprj";
@@ -58,9 +60,9 @@ pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
 /// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
 /// all it holds: see [`format`].
-pub const PROJECT_FORMAT: &str = "ccprj 2";
+pub const PROJECT_FORMAT: &str = "ccprj 3";
 pub const SHEET_FORMAT: &str = "ccsch 3";
-pub const BOARD_FORMAT: &str = "ccpcb 4";
+pub const BOARD_FORMAT: &str = "ccpcb 5";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -89,6 +91,8 @@ struct ProjectHeader {
     /// In the header, where a build that does not know it still opens the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     altium: Option<crate::AltiumLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kicad: Option<crate::KicadLink>,
     #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
     font: pcb::TextFont,
 }
@@ -104,6 +108,8 @@ struct ModelRef {
     id: Id,
     name: String,
     path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kicad: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +135,16 @@ struct LogoRef {
 pub const LOGO_FILE: &str = "logo.png";
 /// Where pictures placed on sheets are saved, next to the `.ccprj`.
 pub const IMAGE_DIR: &str = "images";
+
+/// The path of a 3D model's file from the `.ccprj`, as a save writes it.
+pub fn model_path(model: &Model) -> String {
+    format!("models/{}.step", model.sha256())
+}
+
+/// The path of a picture's file from the `.ccprj`, as a save writes it.
+pub fn image_path(hash: &str) -> String {
+    format!("{IMAGE_DIR}/{hash}.png")
+}
 
 pub(crate) fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -256,6 +272,7 @@ enum BoardLine {
     Array(pcb::EmbeddedBoard),
     Room(OldRoom),
     Union(pcb::Union),
+    Tuning(crate::tuning::Tuning),
     Stripped(pcb::Stripped),
     KeepoutKinds(pcb::KeepOutKinds),
     OwnSettings(pcb::OwnSettings),
@@ -373,6 +390,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for u in unions {
         doc.line("union", u)?;
     }
+    let mut tunings: Vec<&crate::tuning::Tuning> = board.tunings.iter().collect();
+    tunings.sort_by_key(|t| t.id);
+    for t in tunings {
+        doc.line("tuning", t)?;
+    }
     let mut stripped: Vec<&pcb::Stripped> = board.stripped.iter().collect();
     stripped.sort_by(|a, b| (a.id, &a.pad).cmp(&(b.id, &b.pad)));
     for x in stripped {
@@ -402,7 +424,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for p in &board.impedance {
         doc.line("impedance", p)?;
     }
-    Ok(format::for_fonts(doc.0, BOARD_FORMAT))
+    Ok(format::for_fonts(doc.0, format::of_board(board).max("ccpcb 4")))
 }
 
 /// A file name from a user's name: anything that is not a letter, digit, space, `-`, `_`, `.`,
@@ -561,7 +583,7 @@ struct Rendered {
 /// `local`: the files stay on this computer, so they may name its folders.
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
+    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), kicad: project.kicad.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -594,8 +616,8 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
         head.line("board", &r)?;
     }
     for m in &project.models {
-        let path = format!("models/{}.step", m.sha256());
-        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
+        let path = model_path(m);
+        head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone(), kicad: m.kicad.clone() })?;
         if m.missing() {
             missing.insert(path);
         } else {
@@ -620,7 +642,7 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, loc
     let used: std::collections::BTreeSet<&str> = project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
     for (hash, png) in project.images.iter() {
         if used.contains(hash.as_str()) {
-            files.insert(format!("{IMAGE_DIR}/{hash}.png"), png.clone());
+            files.insert(image_path(hash), png.clone());
         }
     }
     for l in keeps.images_with(files.keys().filter(|f| f.starts_with("images/") && f.ends_with(".png")).chain(lost.keys().filter(|f| *f != LOGO_FILE)).cloned()) {
@@ -739,6 +761,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Array(v) => b.arrays.push(v),
             BoardLine::Room(v) => old_rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
+            BoardLine::Tuning(v) => b.tunings.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
             BoardLine::OwnSettings(v) => b.own_settings.push(v),
@@ -758,6 +781,14 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             rule.set("COMMENT", format!("This room was called {} until rooms became rules: another rule has that name.", r.name));
         }
     }
+    // A merge can leave a pattern that is not the one its copper was drawn as, or without some of
+    // its copper: that copper is plain tracks.
+    if !b.tunings.is_empty() {
+        let items = b.items.iter().map(|i| (i.id, &**i)).collect();
+        let fit: Vec<bool> = b.tunings.iter().map(|t| t.fits(&items)).collect();
+        let mut fit = fit.into_iter();
+        b.tunings.retain(|_| fit.next() == Some(true));
+    }
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {
         let cu: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();
@@ -772,7 +803,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 /// Parse a `.ccprj` and the documents it lists, relative to its folder `dir`.
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
-    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
+    let mut p = Project { name: head.name, next_id: head.next_id, altium: head.altium.map(|l| l.read_in(dir)), kicad: head.kicad.map(|l| l.read_in(dir)), font: head.font, ..Default::default() };
     let mut listed = vec![];
     let mut were = BTreeSet::new();
     let (mut found, mut missing) = (0, vec![]);
@@ -809,7 +840,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 };
                 // The file is named by its content's hash, so a save need not hash it again.
                 let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| step.is_empty() || h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
+                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), kicad: m.kicad, ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => match missing::read_picture(read, dir, &l.path)? {
                 Some(png) => p.logo = png.into(),
@@ -956,7 +987,7 @@ pub fn canonical(text: &str) -> Result<String, Error> {
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
     let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
-        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tables.iter().map(|t| t.id)));
+        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tunings.iter().map(|t| t.id)).chain(b.tables.iter().map(|t| t.id)));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 
@@ -964,6 +995,11 @@ fn max_id(p: &Project) -> u64 {
 
 fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// The file beside the `.ccprj` at `header` that keeps its KiCad originals.
+pub fn kept_kicad_path(header: &Path) -> Option<PathBuf> {
+    has_ext(header, PROJECT_EXT).then(|| header.with_extension("cckicad"))
 }
 
 /// The `.ccprj` files directly inside a folder.
@@ -1002,6 +1038,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     whole::write_all(&[whole::Change::write(path.to_path_buf(), bytes)]).map(drop)
 }
 
+/// Write each of `files`, or take it away where it has no bytes, all of them or none: each is written under a temporary name first, so a
+/// full disk or a folder that is read-only is found before anything is replaced. An unchanged file
+/// is left alone, so its modification time stays put.
+pub fn write_all(files: &[(PathBuf, Option<Vec<u8>>)]) -> Result<(), Error> {
+    let changes: Vec<Change> = files.iter().map(|(path, bytes)| Change { path: path.clone(), bytes: bytes.as_deref(), was: None }).collect();
+    whole::write_all(&changes).map(drop)
+}
+
 fn dir_of(path: &Path) -> PathBuf {
     path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
 }
@@ -1031,13 +1075,13 @@ pub type Library<'a> = Option<(&'a Path, &'a str)>;
 
 /// [`save_own`], with the project's `library`: all of the files are written, or none.
 pub fn save_own_with(project: &Project, path: &Path, trash: Trash, library: Library) -> Result<Saved, Error> {
-    write_project(project, path, Over::Own(trash), library)
+    write_project(project, path, &Over::Own(trash), library)
 }
 
 /// [`save`] into a folder that only holds a copy of `project`, as an autosave is: what the project
 /// no longer has is removed from it for good.
 pub fn save_mirror(project: &Project, path: &Path) -> Result<PathBuf, Error> {
-    write_project(project, path, Over::Mirror, None).map(|s| s.file)
+    write_project(project, path, &Over::Mirror, None).map(|s| s.file)
 }
 
 /// [`save`] over a project that is not this one: its documents are removed, and none of its file names are taken over (sheets are matched by id, which two
@@ -1048,7 +1092,7 @@ pub fn save_replacing(project: &Project, path: &Path) -> Result<PathBuf, Error> 
 
 /// [`save_replacing`], with the project's `library`: all of the files are written, or none.
 pub fn save_replacing_with(project: &Project, path: &Path, library: Library) -> Result<Saved, Error> {
-    write_project(project, path, Over::Other, library)
+    write_project(project, path, &Over::Other, library)
 }
 
 /// What a save writes over.
@@ -1060,7 +1104,7 @@ enum Over<'a> {
     Other,
 }
 
-fn write_project(project: &Project, path: &Path, over: Over, library: Library) -> Result<Saved, Error> {
+fn write_project(project: &Project, path: &Path, over: &Over, library: Library) -> Result<Saved, Error> {
     let library = library.map(|(path, text)| Change::write(path.to_path_buf(), text.as_bytes()));
     let header = match target(project, path)? {
         Target::Lone(doc) => return Ok(Saved { file: save_lone(project, &doc, library)?, left: project.left.clone(), warnings: vec![] }),
@@ -1108,7 +1152,7 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
     let (left, more) = match over {
-        Over::Own(trash) => removed::settle(project, &header, &prev, &written, trash),
+        Over::Own(trash) => removed::settle(project, &header, &prev, &written, *trash),
         _ => Default::default(),
     };
     warnings.extend(more);

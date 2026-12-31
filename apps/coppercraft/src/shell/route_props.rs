@@ -6,6 +6,7 @@ use super::tools::Tool;
 use super::{Shell, prefs};
 use crate::view;
 use coppercraft_keymap::Context;
+use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb;
 use egui::{Align2, Color32, CursorIcon, FontId, Layout, Rect, Role as WidgetType, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
@@ -14,6 +15,7 @@ use solidcraft_theme::Tokens;
 enum Icon {
     Walk,
     Push,
+    Hug,
     Stop,
     Ignore,
     D45,
@@ -23,7 +25,7 @@ enum Icon {
     Any,
 }
 
-const MODE_TILES: [(&str, Icon); 4] = [("Around", Icon::Walk), ("Push", Icon::Push), ("Stop", Icon::Stop), ("Ignore", Icon::Ignore)];
+const MODE_TILES: [(&str, Icon); 5] = [("Around", Icon::Walk), ("Push", Icon::Push), ("Hug", Icon::Hug), ("Stop", Icon::Stop), ("Ignore", Icon::Ignore)];
 const CORNER_TILES: [(&str, Icon); 5] = [("45°", Icon::D45), ("45° arc", Icon::Arc45), ("90°", Icon::D90), ("90° arc", Icon::Arc90), ("Any", Icon::Any)];
 
 fn with_key(tip: &str, chord: Option<&str>) -> String {
@@ -140,6 +142,11 @@ fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, copper: Color32) {
             p.line_segment([at(31.0, 18.0), at(31.0, 25.0)], arrow);
             p.add(egui::Shape::line(vec![at(28.5, 22.5), at(31.0, 25.0), at(33.5, 22.5)], arrow));
         }
+        Icon::Hug => {
+            path(p, &[(4.0, 13.0), (9.0, 13.0), (14.0, 4.0), (22.0, 4.0), (27.0, 13.0), (40.0, 13.0)]);
+            dot(p, 18.0, 14.0);
+            dot(p, 34.0, 24.0);
+        }
         Icon::Stop => {
             path(p, &[(4.0, 15.0), (11.0, 15.0)]);
             for x in [30.0, 34.0, 38.0] {
@@ -180,8 +187,6 @@ impl Shell {
 
     fn route_size_props(&mut self, ui: &mut Ui) {
         let width_key = self.keys.shortcut("pcb.route.choose_width", Context::Pcb);
-        let via_key = self.keys.shortcut("pcb.route.choose_via_size", Context::Pcb);
-        let layer_key = self.keys.shortcut("pcb.layer.next_signal", Context::Pcb);
         let mm = self.units_mm;
         let sizes = self.size_rows(false);
         let mut typed = None;
@@ -207,8 +212,14 @@ impl Shell {
         if let Some(size) = picked {
             self.route_width_picked(size);
         }
+        self.route_via_props(ui, self.opts.route_via);
+        self.route_layer_props(ui, "The copper layer the track is on");
+    }
+
+    /// The via size of the track or pair under way, or the one `chosen` for the next.
+    pub(super) fn route_via_props(&mut self, ui: &mut Ui, chosen: Option<(Coord, Coord)>) {
+        let (via_key, mm) = (self.keys.shortcut("pcb.route.choose_via_size", Context::Pcb), self.units_mm);
         let via = self.size_rows(true);
-        let chosen_via = self.opts.route_via;
         let mut via_picked = None;
         rows::row(ui, "Via", &with_key("Via diameter and hole", via_key.as_deref()), |ui| {
             if let Some((now, list)) = &via {
@@ -218,7 +229,7 @@ impl Shell {
                         via_picked = Some(list[i].0);
                     }
                 });
-            } else if let Some(v) = chosen_via {
+            } else if let Some(v) = chosen {
                 ui.weak(super::size_pick::via_text(v, mm));
             } else {
                 ui.weak("Board rule");
@@ -227,11 +238,16 @@ impl Shell {
         if let Some(size) = via_picked {
             self.route_via_picked(size);
         }
+    }
+
+    /// The copper layer routed on.
+    pub(super) fn route_layer_props(&mut self, ui: &mut Ui, tip: &str) {
+        let layer_key = self.keys.shortcut("pcb.layer.next_signal", Context::Pcb);
         let (now, layers) = self.route_layers();
         let layer_name = layers.iter().find(|(n, _)| Some(*n) == now).map_or("", |(_, name)| *name);
         let copper = self.copper_count();
         let mut layer_picked = None;
-        rows::row(ui, "Layer", &with_key("The copper layer the track is on", layer_key.as_deref()), |ui| {
+        rows::row(ui, "Layer", &with_key(tip, layer_key.as_deref()), |ui| {
             rows::dropdown(ui, ui.available_width(), layer_name, |ui| {
                 for (n, name) in &layers {
                     let on = Some(*n) == now;
@@ -253,7 +269,8 @@ impl Shell {
         }
     }
 
-    fn route_style_props(&mut self, ui: &mut Ui) {
+    /// What happens at obstacles, and how corners are made.
+    pub(super) fn route_style_props(&mut self, ui: &mut Ui) {
         let mode_key = self.keys.shortcut("pcb.route.cycle_conflict_mode", Context::Pcb);
         let corner_key = self.keys.shortcut("edit.cycle_corner_mode", Context::Pcb);
         let space_key = self.keys.shortcut("edit.rotate", Context::Pcb);

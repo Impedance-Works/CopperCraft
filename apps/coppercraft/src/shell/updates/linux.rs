@@ -79,6 +79,9 @@ impl Shell {
     }
 
     pub(super) fn update_kind(&self) -> Kind {
+        if std::env::var_os("APPIMAGE").is_some() && std::env::var_os("APPDIR").is_some_and(|d| std::env::current_exe().is_ok_and(|e| e.starts_with(d))) {
+            return Kind::Never("The AppImage does not update itself. Download the new one from coppercraft.app and replace this file.");
+        }
         if Channel::built().is_none() || !apt::packaged() {
             return Kind::Never("This copy does not update itself. Install the CopperCraft package to get updates.");
         }

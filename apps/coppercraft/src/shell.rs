@@ -3,9 +3,10 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
-pub(crate) mod accent;
+pub(crate) use coppercraft_ui::accent;
 mod agents;
 mod altium_watch;
+mod kicad_watch;
 mod annotation;
 mod project_options;
 mod sheet_marks;
@@ -20,6 +21,7 @@ mod stack_doc;
 mod back_annotate;
 mod board_open;
 mod clean_check;
+mod kicad_saved;
 mod closing;
 mod board_panel;
 mod project_open;
@@ -35,6 +37,8 @@ mod key_toast;
 mod leaving;
 mod lining;
 mod poly_grips;
+mod tune_grips;
+mod tune_select;
 mod keys;
 mod msgs;
 mod msgs_panel;
@@ -43,12 +47,15 @@ mod outline;
 mod panels;
 mod part_wizard;
 mod recovery;
+mod ask_save;
 mod compare;
+mod convert;
 mod export_anyway;
 mod export_run;
 mod export_window;
 mod file_menu;
 mod control;
+mod glide;
 mod guide;
 mod storage;
 mod jump;
@@ -66,31 +73,41 @@ mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
 mod sheet_panel;
-mod prop_rows;
+use coppercraft_ui::prop_rows;
 mod props;
 mod route_props;
 mod tool_rows;
 mod soon;
+use coppercraft_ui::unbuilt;
+use coppercraft_ui::fonts;
+use coppercraft_ui::marks;
 #[cfg(test)]
 mod dead_buttons;
 #[cfg(test)]
 mod release_view;
 pub(crate) mod dialog;
-mod popout;
+use coppercraft_ui::popout;
+#[cfg(test)]
+mod popout_tests;
+pub(crate) use coppercraft_ui::popup;
 mod net_pick;
 mod panel_fields;
-mod panel_parts;
-mod panel_rows;
+use coppercraft_ui::panel_parts;
+use coppercraft_ui::panel_rows;
 mod part_rows;
 mod pause;
 mod plane_note;
 mod boardtools;
 mod pair_tools;
+mod live_pair;
+mod route_draw;
+mod pair_hud;
 mod tiles;
 mod layer_tabs;
 mod flat;
 mod pointer;
 mod tune_tool;
+mod tune_suggest;
 mod checks;
 mod smart_pdf;
 mod page_setup;
@@ -146,6 +163,7 @@ mod tool_bar;
 mod tools;
 mod turn;
 mod two_points;
+mod top_row;
 mod summary;
 mod outjob_doc;
 mod drc_doc;
@@ -327,7 +345,7 @@ fn default_layers() -> Vec<Layer> {
 
 /// Make the layer tabs `tabs`, keeping each layer's visibility and the current layer when it
 /// is still there. Names are interned: a session sees a few dozen at most.
-fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Layer, String)>, copper: usize) {
+fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Layer, String)>, copper: usize) -> bool {
     static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let mut intern = |s: String| match names.iter().find(|n| **n == s) {
@@ -343,10 +361,12 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
         .into_iter()
         .map(|(id, name)| Layer { name: intern(name), id, color: view::layer_color(id, copper), visible: layers.iter().find(|l| l.id == id).is_none_or(|l| l.visible) })
         .collect();
-    if new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color))) {
+    let changed = new.iter().map(|l| (l.id, l.name, l.color)).ne(layers.iter().map(|l| (l.id, l.name, l.color)));
+    if changed {
         *active = new.iter().position(|l| Some(l.id) == current).unwrap_or(0);
         *layers = new;
     }
+    changed
 }
 
 /// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
@@ -417,6 +437,8 @@ pub struct Shell {
     dock_requests: Vec<docking::Request>,
     tool: tools::Tool,
     opts: tools::Opts,
+    /// Opt-in suggestions preview for the tuning tool (shell/tune_suggest.rs).
+    tune_suggest: tune_suggest::State,
     /// The S box that finds and runs a tool, while it is open.
     tool_search: Option<tool_search::Search>,
     /// Where a select-tool drag began (nm).
@@ -443,9 +465,15 @@ pub struct Shell {
     check_reports: Vec<drc_doc::Report>,
     /// The popup of a check that found nothing.
     clean: Option<clean_check::Clean>,
+    /// The card that says what a save to KiCad files wrote.
+    kicad_saved: Option<kicad_saved::Card>,
+    /// Texts on their way to where Tidy Silkscreen put them.
+    glide: Option<glide::Glide>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
+    /// Net lengths worked out off the window's thread (shell/props/net_len.rs).
+    net_len: props::net_len::NetLen,
     bom: bom_doc::State,
     oj: outjob_doc::State,
     rp: replace_part::State,
@@ -460,6 +488,7 @@ pub struct Shell {
     bar: tool_bar::State,
     lining: lining::State,
     poly: poly_grips::State,
+    tune: tune_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
     two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
@@ -498,6 +527,8 @@ pub struct Shell {
     panel_dlg: panelize::PanelDlg,
     /// The interactive route in progress.
     live: Option<live_route::Live>,
+    /// The differential pair in progress.
+    live_pair: Option<live_pair::LivePair>,
     /// Autosave, crash recovery and the unsaved-changes prompt (shell/recovery.rs).
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
@@ -505,6 +536,7 @@ pub struct Shell {
     /// History: the project's history and its windows (shell/storage).
     store: storage::State,
     altium: altium_watch::State,
+    kicad: kicad_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
@@ -515,6 +547,10 @@ pub struct Shell {
     stopped: Option<export_anyway::Stopped>,
     /// The export window while it is open.
     export: Option<export_window::ExportWindow>,
+    /// The Convert to CopperCraft window, where the imported files are, and whether its offer was hidden.
+    convert: convert::State,
+    /// The Save window that asks where a project from KiCad files goes.
+    ask_save: ask_save::State,
     updates: updates::Updates,
     whats_new: whats_new::State,
     set_up: set_up::State,
@@ -541,6 +577,7 @@ impl Shell {
         #[cfg(test)] prefs::install_user_colors();
         ctx.add_plugin(view::budget::Guard::default());
         accent::set_dark(prefs::get().dark);
+        prefs::install_fonts(ctx);
         prefs::apply_theme(ctx);
         icons::install();
         kit_text::install();
@@ -548,7 +585,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.device_sheet_folders = prefs::device_sheet_folders(); s.altium_originals = originals(); s },
+            session: { let mut s = coppercraft_engine::session(); s.refill_pours = false; s.watches_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s.altium_originals = originals(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -574,6 +611,7 @@ impl Shell {
             dock_requests: vec![],
             tool: tools::Tool::Select,
             opts: tools::Opts::default(),
+            tune_suggest: Default::default(),
             tool_search: None,
             drag: None,
             drag_view: None,
@@ -583,7 +621,7 @@ impl Shell {
             sheet_cache: view::SheetCache::default(),
             tiles: tiles::Tiles::default(),
             windows: Default::default(),
-            rats: None,
+            rats: Default::default(),
             stale_pours: Default::default(),
             blocked: Default::default(),
             plane_note: None,
@@ -592,7 +630,10 @@ impl Shell {
             drc: None,
             check_reports: vec![],
             clean: None,
+            kicad_saved: None,
+            glide: None,
             pn: Default::default(),
+            net_len: Default::default(),
             bom: Default::default(),
             oj: Default::default(),
             rp: Default::default(),
@@ -606,6 +647,7 @@ impl Shell {
             bar: Default::default(),
             lining: Default::default(),
             poly: Default::default(),
+            tune: Default::default(),
             two: Default::default(),
             net_hl: None,
             hover_net: None,
@@ -627,15 +669,19 @@ impl Shell {
             align: Default::default(),
             panel_dlg: Default::default(),
             live: None,
+            live_pair: None,
             rec: Default::default(),
             cmp: Default::default(),
             store: Default::default(),
             altium: Default::default(),
+            kicad: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
             stopped: None,
             export: None,
+            convert: Default::default(),
+            ask_save: Default::default(),
             updates: Default::default(),
             whats_new: Default::default(),
             set_up: Default::default(),
@@ -889,7 +935,7 @@ impl Shell {
         let (keys, context, open) = (&self.keys, self.menu_set().context(), &self.open_panels[..]);
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
-                let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
+                let title = accel::job(&menu.label, menu.accel, &egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
                 ui.menu_button(title, |ui| show_entries(ui, &menu.children, &mut chosen, keys, context, open));
             }
         });
@@ -910,6 +956,7 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        self.tune_keep_left();
         if !self.doc_open() {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
             return;
@@ -957,7 +1004,7 @@ impl Shell {
             if changing {
                 self.sch_tool_props(ui);
             }
-            if !self.selection_props(ui) && schematic {
+            if !self.tune_select_props(ui) && !self.selection_props(ui) && schematic {
                 self.sheet_panel(ui);
             }
             return;
@@ -1085,10 +1132,10 @@ impl eframe::App for Shell {
             view::budget::set_largest(gpu.device.limits().max_buffer_size);
         }
         let ctx = ui.ctx().clone();
-        if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
-            if self.dev.frame == 0 && i < self.docs.len() {
-                self.active = i;
-            }
+        if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0))
+            && self.dev.frame == 0 && i < self.docs.len()
+        {
+            self.active = i;
         }
         // Messages pushed outside a command belong to the active document.
         self.messages.source.clear();
@@ -1171,6 +1218,8 @@ impl eframe::App for Shell {
         self.pick_place_window(&ctx);
         self.bom_export_window(&ctx);
         self.export_window(&ctx);
+        self.convert_window(&ctx);
+        self.ask_save_window(&ctx);
         self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
@@ -1193,6 +1242,8 @@ impl eframe::App for Shell {
         self.fpm_window(&ctx);
         self.view_windows(&ctx);
         self.altium_window(&ctx);
+        self.kicad_window(&ctx);
+        self.kicad_saved_card(&ctx, docking::bar_area(work));
         self.project_options_window(&ctx);
         self.sheet_marks_poll();
         self.windows_show(&ctx);

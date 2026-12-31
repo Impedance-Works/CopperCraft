@@ -198,6 +198,23 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
     assert!(meshes(&display, 0).iter().zip(meshes(&display_again, 0)).all(|(a, b)| Arc::ptr_eq(a, &b)));
 }
 
+/// A logo has no pads, so no body is made up over its art, unless the part gives a height.
+#[test]
+fn a_part_with_no_pads_gets_a_body_only_when_it_gives_a_height() {
+    let mut board = hub_parts();
+    let c = &mut board.components[0];
+    c.footprint.bodies.clear();
+    c.footprint.items.retain(|i| !matches!(i.kind, pcb::Kind::Pad(_)));
+    c.params.clear();
+    let has_body = |b: &pcb::Board| build(b, &NoModels).pieces.iter().any(|p| p.what == What::Body(0));
+    assert!(!has_body(&board));
+    // Altium writes a height of nought for a part with none.
+    for (name, value, body) in [(pcb::COMPONENT_HEIGHT, "0mil", false), (pcb::COMPONENT_HEIGHT, "3mm", true), ("Height", "3mm", true)] {
+        board.components[0].params = vec![coppercraft_model::Param { name: name.into(), value: value.into() }];
+        assert_eq!(has_body(&board), body, "{name} {value}");
+    }
+}
+
 /// A QFN's body is the 6 x 6 mm package its footprint name gives, not its courtyard, so the
 /// pad toes show beyond it on all four sides.
 #[test]
@@ -510,4 +527,51 @@ fn a_kicad_part_that_names_no_model_has_no_invented_body() {
     assert_eq!(shown(&board), 0);
     board.components[u1].footprint.bodies.push(pcb::Body { file: "gone.step".into(), ..pcb::Body::for_model(vec![], None) });
     assert!(shown(&board) > 0, "a model that is missing leaves a body in its place");
+}
+
+#[test]
+fn a_studio_picture_shows_the_board_its_tracks_and_its_chip() {
+    use crate::studio::{Shot, Studio, take};
+    let b = usb_board();
+    let scene = build(&b, &NoModels);
+    let small = |s: Shot| Shot { width: 240, height: 150, rays: 4, ..s };
+    let stage = take(&scene, &b, &small(Shot::STAGE)).unwrap();
+    let at = |p: &crate::studio::Picture, x: f32, y: f32| {
+        let i = ((y * p.height as f32) as usize * p.width + (x * p.width as f32) as usize) * 4;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+    };
+    let table = at(&stage, 0.05, 0.9);
+    assert!(table[3] == 255 && table[1] < 110, "a dark table reaches the corner: {table:?}");
+    let (x, y) = stage.chip;
+    assert!((0.29..0.95).contains(&x) && (0.1..0.7).contains(&y), "the chip is on the board: {x} {y}");
+    let lit = stage.tracks.iter().filter(|t| **t > 100).count();
+    assert!(lit > 20 && lit < stage.tracks.len() / 20, "{lit} pixels are tracks");
+    assert!(stage.tracks[..240 * 10].iter().all(|t| *t == 0), "no tracks on the table");
+
+    // One that was stopped goes on from any row, with the same picture.
+    let studio = Studio::new(&scene, &b).unwrap();
+    let tall = Shot { width: 160, height: 400, rays: 2, ..Shot::STAGE };
+    let rows = |first, until: f32| {
+        let (mut rows, last) = (vec![], std::sync::Mutex::new(0.0f32));
+        let whole = studio.take(&tall, first, &|k| {
+            let mut last = last.lock().unwrap();
+            *last = last.max(k);
+            k <= until
+        }, |s| {
+            rows.extend(s.rgba);
+            true
+        });
+        (rows, whole, last.into_inner().unwrap())
+    };
+    let (all, whole, last) = rows(0, 1.0);
+    assert!(whole && last == 1.0 && all.len() == 160 * 400 * 4);
+    assert!(rows(230, 1.0).0 == all[160 * 230 * 4..]);
+    let (some, whole, _) = rows(0, 0.8);
+    assert!(!whole && !some.is_empty() && all.starts_with(&some));
+
+    let card = take(&scene, &b, &small(Shot::CARD)).unwrap();
+    assert_eq!(at(&card, 0.01, 0.01)[3], 0, "clear around the board");
+    let green = at(&card, 0.42, 0.45);
+    assert!(green[3] == 255 && green[1] > green[0], "solid where the board is: {green:?}");
+    assert!(take(&assembled(vec![], vec![], 1.6, 0, 0, 0), &b, &Shot::CARD).is_none(), "nothing to show");
 }
