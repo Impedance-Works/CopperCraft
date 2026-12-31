@@ -251,6 +251,28 @@ fn a_blanket_is_picked_by_its_flag_and_inside() {
 }
 
 #[test]
+fn a_harness_connector_is_picked_by_its_box() {
+    let mil = 25_400;
+    let c = sch::HarnessConnector {
+        at: pt(1000 * mil, 2000 * mil), size: pt(1000 * mil, 600 * mil), type_name: "SPI".into(),
+        side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: 200 * mil }], exit: None,
+    };
+    let item = sch::Item { id: coppercraft_model::Id(9), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(c) };
+    let sheet = sheet_of(vec![item]);
+    let bounds = sheet_item_box(&sheet.items[0]);
+    assert_eq!(bounds, coppercraft_model::geom::Rect::new(pt(1000 * mil, 1400 * mil), pt(2000 * mil, 2000 * mil)));
+    assert_eq!(pick_sheet(&sheet, pt(1500 * mil, 1700 * mil), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.centre(), 0), Some(9));
+    assert_eq!(pick_sheet(&sheet, bounds.min - pt(mil, mil), 0), None);
+    // A signal harness at the exit is picked on its line, before the connector's box behind it.
+    let mut with_line = sheet.clone();
+    let line = sch::Kind::SignalHarness { points: vec![pt(2000 * mil, 1700 * mil), pt(3000 * mil, 1700 * mil)], name: String::new(), width: None };
+    with_line.items.push(sch::Item { id: coppercraft_model::Id(10), origin: None, style: Default::default(), kind: line }.into());
+    assert_eq!(pick_sheet(&with_line, pt(2100 * mil, 1700 * mil), 0), Some(10));
+    assert_eq!(pick_sheet(&with_line, pt(1500 * mil, 1700 * mil), 0), Some(9));
+}
+
+#[test]
 fn net_label_box_marks_the_connection_point() {
     let _held = NET_COLOURS.lock();
     let mil = 25_400;

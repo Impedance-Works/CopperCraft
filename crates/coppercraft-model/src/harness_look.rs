@@ -73,12 +73,18 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let wide = (longest * EM * full as f64 * 1.1) as Coord;
     // Room left for the brace beside the longest name; in a narrow connector the names shrink.
     let free = extent - NAME_IN - wide - UNIT / 2;
-    let (size, depth) = if free >= BRACE_MIN || wide == 0 {
-        (full, free.clamp(BRACE_MIN, BRACE_DEPTH))
+    let (size, depth, name_in) = if free >= BRACE_MIN || wide == 0 {
+        (full, free.clamp(BRACE_MIN, BRACE_DEPTH), NAME_IN)
     } else {
-        let room = (extent - NAME_IN - BRACE_MIN - UNIT / 2).max(UNIT);
-        ((full as f64 * room as f64 / wide as f64) as Coord, BRACE_MIN)
+        // Too little depth even for the usual offsets: pull them in with the brace and the text.
+        let depth = BRACE_MIN.min(extent.max(0));
+        let span = (extent - depth - UNIT / 2).max(0);
+        let name_in = NAME_IN.min(span / 3 * 2);
+        let room = span - name_in;
+        let size = ((full as f64 * room as f64 / wide as f64) as Coord).min(full);
+        (size, depth, name_in)
     };
+    let tick = TICK * name_in / NAME_IN;
 
     let exit = harness_exit_point(c);
     // Along the edge: to the right for top and bottom exits, down for left and right.
@@ -88,8 +94,8 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let out = from_start(exit);
     let k = depth / 2;
     let offsets = c.entries.iter().map(|e| e.offset);
-    let lo = offsets.clone().min().map_or(out, |v| v - TICK).min(out - 2 * k) - out;
-    let hi = offsets.max().map_or(out, |v| v + TICK).max(out + 2 * k) - out;
+    let lo = offsets.clone().min().map_or(out, |v| v - tick).min(out - 2 * k) - out;
+    let hi = offsets.max().map_or(out, |v| v + tick).max(out + 2 * k) - out;
     let p = |s: Coord, d: Coord| exit + step(along, s) + step(into, d);
     let mut brace = vec![p(lo, depth)];
     let curve = |b: &mut Vec<Point>, ctrl: (Coord, Coord), end: (Coord, Coord)| {
@@ -116,8 +122,8 @@ pub fn connector(c: &HarnessConnector, font: &Font) -> ConnectorLook {
     let (mut ticks, mut names) = (vec![], vec![]);
     for e in &c.entries {
         let at = harness_entry_point(c, e);
-        ticks.push([at, at + step(deeper, TICK)]);
-        names.push(LabelPlace { text: e.name.clone(), at: at + step(deeper, NAME_IN), anchor, size, angle, flipped: false });
+        ticks.push([at, at + step(deeper, tick)]);
+        names.push(LabelPlace { text: e.name.clone(), at: at + step(deeper, name_in), anchor, size, angle, flipped: false });
     }
 
     // The type name stands clear of the harness, on the exit side of the box, and small enough to
@@ -208,6 +214,69 @@ mod tests {
                     assert!(depth(n.at) - length >= brace, "{side:?} {width} mil: {}", e.name);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn names_stay_clear_in_shallow_connectors_and_small_fonts() {
+        for font in [Font::default(), Font { size: 25_400, ..Default::default() }] {
+            let full = font.height();
+            for width in [0, 1, 5, 20, 40, 80, 100, 150] {
+                for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+                    let c = connector_on(side, width);
+                    let look = connector(&c, &font);
+                    let (exit, into) = (harness_exit_point(&c), inward(side));
+                    let depth = |q: Point| (q.x - exit.x) * into.x + (q.y - exit.y) * into.y;
+                    let brace = look.brace.iter().fold(0, |m, q| m.max(depth(*q)));
+                    for (n, e) in look.names.iter().zip(&c.entries) {
+                        let length = (text_ems(&e.name) * EM * n.size as f64) as i64;
+                        let far = depth(n.at) - length;
+                        assert!(far >= brace && far >= 0, "{side:?} {width} mil, font {full}: {} at {far} and {brace}", e.name);
+                        assert!(n.size <= full, "{side:?} {width} mil, font {full}: text grew");
+                    }
+                    for tick in &look.ticks {
+                        assert!(depth(tick[1]) >= 0, "{side:?} {width} mil: tick past the exit");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_type_name_is_small_and_clear_of_the_box() {
+        for height in [0, 25_400, 10_000_000] {
+            let font = Font { size: height, ..Default::default() };
+            for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+                let mut c = connector_on(side, 700);
+                c.exit = Some(123_000);
+                let look = connector(&c, &font);
+                assert_eq!(look.title.size, font.height().min(TEXT_H), "{side:?} {height}");
+                let (top, bottom, t) = (c.at.y, c.at.y - c.size.y, &look.title);
+                match side {
+                    Side::Left => assert!(t.at.y > top && t.anchor == (0.0, 0.0), "{side:?}"),
+                    Side::Right => assert!(t.at.x == c.at.x + c.size.x && t.at.y > top && t.anchor == (1.0, 0.0), "{side:?}"),
+                    Side::Top => assert!(t.at.y > top && t.at.x < harness_exit_point(&c).x && t.anchor == (1.0, 0.0), "{side:?}"),
+                    Side::Bottom => assert!(t.at.y < bottom && t.at.x < harness_exit_point(&c).x && t.anchor == (1.0, 1.0), "{side:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marks_follow_the_entries_on_every_side() {
+        for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
+            let at = mil(0, 0);
+            let out = step(inward(side), -1);
+            let along = |m: Mark| match m {
+                Mark::Arrows(a) => a[0].iter().map(|q| (*q - at).dot(out)).collect::<Vec<_>>(),
+                Mark::Ring(..) => vec![],
+            };
+            let inside = along(mark(at, side, Flow::In));
+            assert!(inside.len() == 3 && inside[0] < inside[1] && inside[0] < inside[2], "{side:?}");
+            let outside = along(mark(at, side, Flow::Out));
+            assert!(outside.len() == 3 && outside[0] > outside[1] && outside[0] > outside[2], "{side:?}");
+            assert!(matches!(mark(at, side, Flow::Both), Mark::Arrows(a) if a.len() == 2), "{side:?}");
+            assert_eq!(mark(at, side, Flow::Unknown), Mark::Ring(at, UNIT * 18 / 10), "{side:?}");
         }
     }
 
