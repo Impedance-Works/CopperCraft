@@ -14,12 +14,12 @@
 [[release]]
 version = "0.2.5"
 date = "2026-12-31"
-title = "Your original Altium files are never written over"
+title = "Exporting a project keeps your original Altium files"
 
 [[release.item]]
-title = "Your original Altium files are never written over"
+title = "Exporting a project keeps your original Altium files"
 topic = "Boards you have or import"
-about = "Exporting to Altium never writes into the folders your original files are in, also when you start the export from a copy of them."
+about = "Exporting a project to Altium no longer writes into the folders it was imported from, also when you start the export from a copy of the files."
 
 [[release]]
 version = "0.2.4"
