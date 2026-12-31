@@ -13,7 +13,7 @@
 
 use super::Len;
 use super::nettools::board_ref;
-use super::tuning_apply::MAX_FIX_ALL_STEPS;
+use super::tuning_apply::{At, MAX_FIX_ALL_STEPS, checked};
 use super::tuning_drc::{FaultKey, faults, kind_name, new_faults};
 use crate::{Error, Result, Session};
 use coppercraft_drc::Violation;
@@ -410,8 +410,9 @@ struct Before {
 }
 
 /// Revalidate `suggestion` against the board as it is now, apply it with
-/// `pcb.route.tune_length` from the exact fresh range, and check the copper that resulted.
-pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result<Value> {
+/// `pcb.route.tune_length` from the exact fresh range, and check the copper that resulted. The
+/// rule checks are reported under `at` and stop when the person cancels.
+pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value, at: At) -> Result<Value> {
     let want = Want::parse(suggestion)?;
     let suggestion_value = s
         .run_within("pcb.tuning.suggest", json!({"board": board, "mode": "inter", "rule": want.rule.as_str()}))
@@ -453,7 +454,7 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
         } else {
             None
         };
-        let before = Before { pos, neg, tolerance, faults: faults(b) };
+        let before = Before { pos, neg, tolerance, faults: checked(at, "before", &fresh.net, || faults(b))? };
         (net_id, partner_id, before)
     };
     let snapshot = s.project.clone();
@@ -487,7 +488,7 @@ pub(super) fn apply(s: &mut Session, board: usize, suggestion: &Value) -> Result
             )));
         }
     };
-    let result = finish(s, board, &want, &fresh, &tuned_result, &before, net_id, partner_id);
+    let result = checked(at, "after", &fresh.net, || finish(s, board, &want, &fresh, &tuned_result, &before, net_id, partner_id)).and_then(|r| r);
     if result.is_err() {
         s.project = snapshot;
     }
@@ -631,7 +632,7 @@ fn fix_all_with_limit(s: &mut Session, board: usize, group: &str, max_edits: usi
             if !progress::report(&step, applied.len(), max_edits) {
                 return Err(Error::Refused("cancelled".into()));
             }
-            let done = apply(s, board, &suggestion)?;
+            let done = apply(s, board, &suggestion, (&step, applied.len(), max_edits))?;
             patterns.extend(done.get("patterns").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
             applied.push(done);
         }
@@ -1080,6 +1081,8 @@ mod tests {
         s
     }
 
+    const AT: At = ("test", 0, 1);
+
     #[test]
     fn stale_mismatched_suggestion_is_refused_without_changing_copper() {
         let (mut s, suggestion) = board_with_pair();
@@ -1089,38 +1092,38 @@ mod tests {
         let mut wrong = suggestion.clone();
         let next = wrong["target"].as_i64().unwrap() + 1;
         wrong["target"] = json!(next);
-        let e = apply(&mut s, 0, &wrong).unwrap_err().to_string();
+        let e = apply(&mut s, 0, &wrong, AT).unwrap_err().to_string();
         assert!(e.contains("stale") && e.contains("target") && e.contains("nothing was changed"), "{e}");
         assert_eq!(s.project, before);
 
         let mut wrong = suggestion.clone();
         wrong["range"] = json!([[0, 0], [1, 1]]);
-        let e = apply(&mut s, 0, &wrong).unwrap_err().to_string();
+        let e = apply(&mut s, 0, &wrong, AT).unwrap_err().to_string();
         assert!(e.contains("stale") && e.contains("range") && e.contains("nothing was changed"), "{e}");
         assert_eq!(s.project, before);
 
         let mut wrong = suggestion.clone();
         let next = wrong["amount"].as_i64().unwrap() + 1;
         wrong["amount"] = json!(next);
-        let e = apply(&mut s, 0, &wrong).unwrap_err().to_string();
+        let e = apply(&mut s, 0, &wrong, AT).unwrap_err().to_string();
         assert!(e.contains("stale") && e.contains("amount") && e.contains("nothing was changed"), "{e}");
         assert_eq!(s.project, before);
 
         let mut wrong = suggestion.clone();
         let next = wrong["track"].as_u64().unwrap() + 1;
         wrong["track"] = json!(next);
-        let e = apply(&mut s, 0, &wrong).unwrap_err().to_string();
+        let e = apply(&mut s, 0, &wrong, AT).unwrap_err().to_string();
         assert!(e.contains("stale") && e.contains("track") && e.contains("nothing was changed"), "{e}");
         assert_eq!(s.project, before);
 
         let mut wrong = suggestion.clone();
         wrong["rule"] = json!("Other");
-        let e = apply(&mut s, 0, &wrong).unwrap_err().to_string();
+        let e = apply(&mut s, 0, &wrong, AT).unwrap_err().to_string();
         assert!(e.contains("stale") && e.contains("Other") && e.contains("nothing was changed"), "{e}");
         assert_eq!(s.project, before);
         assert_eq!(s.edits, edits, "refused stale suggestions add no edits");
 
-        let ok = apply(&mut s, 0, &suggestion).unwrap();
+        let ok = apply(&mut s, 0, &suggestion, AT).unwrap();
         assert!(!ok["patterns"].as_array().unwrap().is_empty(), "{ok}");
     }
 
