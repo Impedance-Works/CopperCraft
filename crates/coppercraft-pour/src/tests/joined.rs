@@ -73,3 +73,26 @@ fn planes_and_layers_off_the_stack_are_not_judged() {
     let far = add_pour(&mut b, Layer::Copper(7), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
     assert!(!unjoined(&b).contains(&far), "a layer not in the stack is not judged");
 }
+
+#[test]
+fn a_pour_on_a_net_kept_only_on_its_item_is_still_judged() {
+    let mut b = plain();
+    let id = add_pour(&mut b, TOP, None, pt(0, 0), pt(mm(10.0), mm(10.0)));
+    b.items.iter_mut().find(|i| i.id == id).unwrap().net = Some(NetId(0));
+    assert_eq!(unjoined(&b), [id], "a pour with its net only on the item is still unjoined");
+    track(&mut b, TOP, Some(NetId(0)), pt(mm(4.0), mm(5.0)), pt(mm(5.0), mm(5.0)), mm(0.2));
+    assert!(unjoined(&b).is_empty(), "copper of the item's net inside the outline joins it");
+}
+
+#[test]
+fn keepouts_and_cutouts_of_the_net_do_not_join_a_pour() {
+    let mut b = plain();
+    let id = add_pour(&mut b, TOP, Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    for kind in [RegionKind::KeepOut, RegionKind::Cutout] {
+        let rid = next_id(&b);
+        b.items.push(Item { id: rid, origin: None, net: Some(NetId(0)), kind: Kind::Region { layer: TOP, polygon: square(2.0, 2.0, 8.0, 8.0), kind } }.into());
+    }
+    assert_eq!(unjoined(&b), [id], "a keep-out or cutout is not copper joining the pour");
+    track(&mut b, TOP, Some(NetId(0)), pt(mm(4.0), mm(5.0)), pt(mm(5.0), mm(5.0)), mm(0.2));
+    assert!(unjoined(&b).is_empty(), "copper of the net inside the outline still joins it");
+}
