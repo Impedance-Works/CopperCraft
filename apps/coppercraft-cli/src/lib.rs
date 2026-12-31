@@ -247,7 +247,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
             let text = lib.as_ref().map(|l| l.text());
             let library = lib.as_ref().map(|l| (l.path.as_path(), text.as_deref().unwrap_or_default()));
-            let trash = |_: &std::path::Path| Err("only a save of the open project deletes files".into());
+            let trash = |_: &std::path::Path| -> Result<(), String> { Err("only a save of the open project deletes files".into()) };
             let written = if to.is_file() {
                 coppercraft_model::file::save_replacing_with(&s.project, std::path::Path::new(out), library).map(|s| s.file)
             } else {

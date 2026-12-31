@@ -148,7 +148,7 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
             if let Some(stock) = stock_for(&body.file, &stock_there) {
                 body.file = stock;
-            } else if !stock_model(&body.file) && !body.file.starts_with("kicad-embed://") {
+            } else if !stock_model(&body.file) {
                 body.file = name(&body.file).to_string();
             }
         }
@@ -509,7 +509,7 @@ mod tests {
         let pad = |n: u8, x: f64, net: &str| format!("(pad \"{n}\" smd rect (at {x} 0) (size 0.5 0.5) (layers \"F.Cu\") (net \"{net}\") (uuid \"p{n}{x}{net}\"))");
         let board = format!(
             "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
-              {} {} {}) {} {} {}) {})",
+              {} {} {}) {} {} {}))",
             part("R1", "R_0402", 5, "/sR1"), pad(1, -0.5, "VIN"), pad(2, 0.5, "MID"),
             part("R2", "R_0603", 10, "/sR2"), pad(1, -0.8, "MID"), pad(2, 0.8, "VIN"),
         );
@@ -656,6 +656,7 @@ mod tests {
             let b = &s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().footprint.bodies[0];
             assert!(b.model.is_none(), "{d}");
         }
+        assert_eq!(s.project.boards[0].components.iter().find(|c| c.designator == "R4").unwrap().footprint.bodies[0].file, "missing.step");
         let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
         let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
         assert_eq!(missing.len(), 1, "{missing:?}");
