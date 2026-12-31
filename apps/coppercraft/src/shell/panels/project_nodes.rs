@@ -7,9 +7,9 @@ use super::project_libs::Lib;
 use super::project_marks::{Check, Checks, Entry, Git};
 use crate::shell::panel_rows::{Fold, Glyph};
 use crate::shell::DocKind;
-use coppercraft_model::Project;
-use coppercraft_model::file::{DocNames, Entry as Listed, listed_name};
-use std::collections::{HashMap, HashSet};
+use coppercraft_model::file::{self, DocNames, Entry as Listed, listed_name};
+use coppercraft_model::{Project, sch};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Rows listed in one group of a library; search finds the rest of a whole KiCad import.
@@ -198,7 +198,7 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
         (node.file, node.git) = (j.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), git(j));
     }
 
-    other_files(&mut t, f);
+    other_files(&mut t, p, f);
 
     for i in (0..t.0.len()).rev() {
         t.0[i].end = t.0[i].end.max(i + 1);
@@ -210,10 +210,16 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
 }
 
 /// The files in the project's folder that have no row of their own above, in their folders.
-fn other_files(t: &mut Tree, f: &Facts) {
+fn other_files(t: &mut Tree, p: &Project, f: &Facts) {
     let Some(dir) = f.dir else { return };
+    let there: HashSet<PathBuf> = f.folder.iter().filter(|e| !e.dir).map(|e| e.path.clone()).collect();
     let names = [&f.names.project].into_iter().chain(&f.names.sheets).chain(&f.names.boards).map(|n| dir.join(n));
-    let own: HashSet<PathBuf> = names.chain(f.jobs.iter().cloned()).chain(f.libs.iter().filter_map(|l| l.path.clone())).collect();
+    let mut own: HashSet<PathBuf> = names.chain(f.jobs.iter().cloned()).chain(f.libs.iter().filter_map(|l| l.path.clone())).collect();
+    let models = model_rows(p, dir, &there);
+    let pictures = picture_rows(p, dir, &there);
+    own.extend(models.iter().map(|(_, path)| path.clone()).chain(pictures.iter().map(|(_, path)| path.clone())));
+    asset_folder(t, "models", "3D Models", &dir.join("models"), models);
+    asset_folder(t, "pictures", "Pictures", &dir.join("images"), pictures);
     // A folder with nothing else in it is left out too.
     let shown: HashSet<&Path> = f.folder.iter().filter(|e| !e.dir && !own.contains(&e.path)).flat_map(|e| e.path.ancestors()).collect();
     if shown.is_empty() {
@@ -230,6 +236,74 @@ fn other_files(t: &mut Tree, f: &Facts) {
         if e.dir {
             above.push(t.0.len() - 1);
         }
+    }
+}
+
+/// Endings that a model's name from an import can carry; one without them keeps its dots.
+const MODEL_ENDS: [&str; 10] = ["step", "stp", "wrl", "stl", "igs", "iges", "3mf", "obj", "sat", "x_t"];
+
+/// The short content code shown for a file with no name.
+fn short_code(hash: &str) -> String {
+    hash.chars().take(8).collect()
+}
+
+/// The name a model is shown by: its own name without a folder or 3D file ending, else its content code.
+fn model_label(name: &str, hash: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    let stem = base.rsplit_once('.').filter(|(_, end)| MODEL_ENDS.contains(&end.to_lowercase().as_str())).map_or(base, |(stem, _)| stem).trim();
+    if stem.is_empty() { short_code(hash) } else { stem.to_string() }
+}
+
+/// The project's models that are on disk, sorted by name and numbered where names clash.
+fn model_rows(p: &Project, dir: &Path, there: &HashSet<PathBuf>) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = p.models.iter().filter_map(|m| {
+        let path = dir.join(file::model_path(m));
+        there.contains(&path).then(|| (model_label(&m.name, m.sha256()), path))
+    }).collect();
+    found.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    let all: HashSet<String> = found.iter().map(|(name, _)| name.to_lowercase()).collect();
+    let mut used = HashSet::new();
+    found
+        .into_iter()
+        .map(|(name, path)| {
+            let label = if used.insert(name.to_lowercase()) {
+                name
+            } else {
+                let mut n = 2;
+                loop {
+                    let code = format!("{name} {n}");
+                    if !all.contains(&code.to_lowercase()) && used.insert(code.to_lowercase()) {
+                        break code;
+                    }
+                    n += 1;
+                }
+            };
+            (label, path)
+        })
+        .collect()
+}
+
+/// The project's pictures that are on disk, by their short content code.
+fn picture_rows(p: &Project, dir: &Path, there: &HashSet<PathBuf>) -> Vec<(String, PathBuf)> {
+    let used: BTreeSet<&str> = p.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
+    used.into_iter()
+        .filter_map(|hash| {
+            let path = dir.join(file::image_path(hash));
+            there.contains(&path).then(|| (short_code(hash), path))
+        })
+        .collect()
+}
+
+/// A folder of used files, folded at the start, with the count at the right.
+fn asset_folder(t: &mut Tree, key: &str, title: &str, dir: &Path, rows: Vec<(String, PathBuf)>) {
+    if rows.is_empty() {
+        return;
+    }
+    let at = t.folder(0, What::Dir(dir.to_path_buf()), key, title);
+    (t.0[at].shut, t.0[at].note, t.0[at].file) = (true, rows.len().to_string(), dir.display().to_string());
+    for (label, path) in rows {
+        let node = t.add(Some(at), What::File(path.clone()), format!("file:{}", path.display()), Glyph::Job, label);
+        node.file = path.display().to_string();
     }
 }
 
