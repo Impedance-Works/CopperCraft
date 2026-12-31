@@ -35,6 +35,9 @@ def check(dist, tag, address):
             wrong.append(f"feed.xml names {name}, which is not in {dist}")
         elif str((dist / name).stat().st_size) != package.get("length"):
             wrong.append(f"feed.xml gives another size for {name}")
+        needs = (item.findtext(f"{SPARKLE}hardwareRequirements") or "").lower()
+        if name.endswith("-macos-arm64.zip") and "arm64" not in re.split(r"[\s,]+", needs):
+            wrong.append(f"feed.xml offers {name} to every Mac, and one with an Intel processor cannot start it")
         systems.append(package.get(f"{SPARKLE}os"))
         build = item.findtext(f"{SPARKLE}version")
         if int(build.split(".")[0]) < FIRST_BUILD:
