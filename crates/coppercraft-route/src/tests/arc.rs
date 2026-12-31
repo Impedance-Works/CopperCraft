@@ -112,6 +112,54 @@ fn goes_round_an_arc_that_keeps_copper_out() {
     goes_round(&b, Mode::Walkaround, "keepout arc");
 }
 
+/// Both modes go round a full circle of 1.5 mm and 4 mm radius with room on either side.
+#[test]
+fn goes_round_large_full_circles() {
+    for radius in [1.5, 4.0] {
+        for mode in [Mode::Walkaround, Mode::Shove] {
+            let mut b = board();
+            arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+            goes_round(&b, mode, &format!("full circle radius {radius}"));
+        }
+    }
+}
+
+/// Walls close the way round a circle, so both modes stop cleanly instead of squeezing past.
+#[test]
+fn stops_cleanly_when_a_large_arc_leaves_no_room() {
+    for radius in [1.5, 4.0] {
+        for mode in [Mode::Walkaround, Mode::Shove] {
+            let mut b = board();
+            arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+            for y in [10.0 - radius - 0.65, 10.0 + radius + 0.65] {
+                let id = Id(next_id(&b));
+                b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Fill { layer: Layer::Copper(0), a: p(0.5, y - 0.05), b: p(29.5, y + 0.05), angle: 0.0 } }.into());
+            }
+            let mut r = route(&b, mode);
+            let prop = r.move_to(p(25.0, 10.0));
+            assert!(!prop.reached && !prop.blocked.is_empty(), "radius {radius} {mode:?}: {prop:?}");
+            let (out, c) = commit(&b, r);
+            assert_45(&c);
+            assert_clear(&out);
+        }
+    }
+}
+
+/// A stretch's points are the chord ends themselves, so its hull hugs a long arc and leaves room beside it.
+#[test]
+fn walk_around_hulls_hug_long_arcs() {
+    for radius in [1.5, 4.0] {
+        let mut b = board();
+        arc(&mut b, p(15.0, 10.0), radius, 0.0, 360.0);
+        let ix = crate::index::Index::new(&b);
+        assert!(!ix.stretches.is_empty());
+        for q in ix.stretches.iter().flatten() {
+            let off = q.distance(p(15.0, 10.0)) - mm(radius) as f64;
+            assert!(off.abs() < 1000.0, "radius {radius}: point {q:?} is {off} nm off the arc");
+        }
+    }
+}
+
 /// Both walls of a channel are arcs: each arc's corners must not all fall inside the other.
 #[test]
 fn follows_a_curved_channel() {

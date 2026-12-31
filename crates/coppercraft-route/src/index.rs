@@ -61,9 +61,9 @@ pub(crate) struct Index {
     trees: Vec<RTree<Entry>>,
     /// The largest clearance any rule asks, to widen searches.
     pub max_gap: Coord,
-    /// The stretch of arc each chord of one belongs to, and the corners of the octagon round each.
+    /// The stretch of arc each chord of one belongs to, and the chord ends of each.
     arc_of: HashMap<usize, usize>,
-    stretches: Vec<Vec<Point>>,
+    pub(crate) stretches: Vec<Vec<Point>>,
     /// Obstacles looked at so far, and how many may be before the searches give up.
     pub used: Cell<usize>,
     limit: Cell<usize>,
@@ -186,7 +186,7 @@ impl Index {
 }
 
 /// An arc is many short chords. Corners taken from each would swamp the path search, so every run of
-/// chords that turns up to 22.5 degrees gets one octagon to walk round.
+/// chords that turns up to 22.5 degrees gets one hull to walk round, from the convex hull of its ends.
 fn stretches(obs: &[Ob], layers: usize) -> (HashMap<usize, usize>, Vec<Vec<Point>>) {
     const MAX_STEP: f64 = 20.0;
     // Half the octagon's 45 degrees: longer stretches lose narrow curved channels.
@@ -220,21 +220,8 @@ fn stretches(obs: &[Ob], layers: usize) -> (HashMap<usize, usize>, Vec<Vec<Point
         });
     }
     let of = runs.iter().enumerate().flat_map(|(n, run)| run.iter().map(move |&i| (i, n))).collect();
-    let corners = runs.iter().map(|run| bounding_octagon(run.iter().flat_map(|&i| obs[i].shape.segs.iter().flat_map(|&(a, b)| [a, b])))).collect();
+    let corners = runs.iter().map(|run| convex_hull(run.iter().flat_map(|&i| obs[i].shape.segs.iter().flat_map(|&(a, b)| [a, b])).collect())).collect();
     (of, corners)
-}
-
-/// The corners of the smallest octagon with 45 degree sides that holds the points.
-fn bounding_octagon(points: impl Iterator<Item = Point>) -> Vec<Point> {
-    // The furthest the points reach east, north-east, north, and so on round.
-    let mut far = [Coord::MIN; 8];
-    for p in points {
-        for (f, v) in far.iter_mut().zip([p.x, p.x + p.y, p.y, p.y - p.x, -p.x, -p.x - p.y, -p.y, p.x - p.y]) {
-            *f = (*f).max(v);
-        }
-    }
-    let [e, ne, n, nw, w, sw, s, se] = far;
-    vec![pt(e, ne - e), pt(ne - n, n), pt(n - nw, n), pt(-w, nw - w), pt(-w, w - sw), pt(s - sw, -s), pt(se - s, -s), pt(e, e - se)]
 }
 
 /// Something in the way: a board obstacle or one of our walls.
