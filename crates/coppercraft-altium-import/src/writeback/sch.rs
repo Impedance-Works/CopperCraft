@@ -435,10 +435,19 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component, left: &m
         left.push("added, deleted and renamed parameters");
         pairs.extend(b.params.iter().filter(altium_param).filter_map(|q| Some((a.params.iter().find(|p| p.name == q.name)?, q))));
     }
-    for (p, q) in pairs.into_iter().filter(|(p, q)| p.value != q.value) {
+    let value_changed = coppercraft_model::param(&a.params, "Value") != coppercraft_model::param(&b.params, "Value");
+    for (p, q) in pairs {
+        let now = if q.name.eq_ignore_ascii_case("Comment") && q.value.is_empty() {
+            coppercraft_model::param(&b.params, "Value").filter(|v| !v.is_empty()).map_or("", |_| "=Value")
+        } else {
+            q.value.as_str()
+        };
+        if p.value == now || p.value == q.value && !value_changed {
+            continue;
+        }
         let k = doc.children(i).find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)));
         left.extend(match k {
-            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", &q.value).err(),
+            Some(k) => put_text(&mut doc.objects_mut()[k], "TEXT", now).err(),
             None => Some("parameters the part does not store"),
         });
     }
@@ -840,6 +849,11 @@ fn add(doc: &mut SchDoc, old: &[Record], kids: &[Vec<usize>], refs: &[(usize, &I
         refs.iter().find(|(i, t)| pattern(&t.kind, it) && old[*i].is_text() && want.is_none_or(|w| old[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
     if let Kind::Component(c) = it {
+        // A part with a Value and no Comment of its own is written as on a new sheet, so its
+        // comment is there even when the parts this sheet has to copy have none.
+        if super::needs_comment(c) {
+            return Err(UNLIKE[0]);
+        }
         // The most alike, as its record also has what is not read, such as the library it is from.
         let differs = |set: bool, same: bool| (read || set) && !same;
         let (ti, tc) = refs

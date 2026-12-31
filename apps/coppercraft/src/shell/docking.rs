@@ -31,6 +31,8 @@ const DEFAULT_OPEN: [(&str, &str); 4] = [("projects", "left"), ("components", "r
 pub(super) enum Request {
     Toggle(String),
     Show(String),
+    /// Show a panel nobody asked for: it never covers Agents, where the person follows a conversation.
+    Offer(String),
     Reset,
     /// The tool that showed a panel ended: bring back the tab it covered.
     Restore,
@@ -531,6 +533,15 @@ impl Docking {
                     self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
                 }
             }
+            Request::Offer(panel) => {
+                let agents = instance("view.panel.agents").ok_or("bad panel id")?;
+                let front = self.front_of(&agents).as_ref() == Some(&agents);
+                self.handle(models, Request::Show(panel))?;
+                if front && self.front_of(&agents).as_ref() != Some(&agents) {
+                    self.restore = None;
+                    self.apply(models, vec![Mutation::Activate { instance: agents }]).map_err(err)?;
+                }
+            }
             Request::Restore => {
                 if let Some((shown, covered)) = self.restore.take() {
                     // Only while the panel the tool showed is still in front: not after a tab click.
@@ -622,6 +633,11 @@ impl Shell {
     /// Open a panel if it is closed and bring it to the front of its tabs.
     pub(super) fn dock_show(&mut self, panel: &str) {
         self.dock_requests.push(Request::Show(panel.to_string()));
+    }
+
+    /// The same for a panel nobody asked for, which leaves Agents in front.
+    pub(super) fn dock_offer(&mut self, panel: &str) {
+        self.dock_requests.push(Request::Offer(panel.to_string()));
     }
 
     pub(super) fn dock_reset(&mut self) {

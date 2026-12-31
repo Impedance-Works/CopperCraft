@@ -35,7 +35,6 @@ pub struct State {
 }
 
 /// A question before a command that cannot be taken back.
-#[derive(Clone)]
 pub(super) struct Confirm {
     pub title: &'static str,
     pub text: String,
@@ -47,6 +46,8 @@ pub(super) struct Confirm {
     pub reload: Option<PathBuf>,
     /// Another way on, beside the main one: its button, and the params for the same command.
     pub other: Option<(&'static str, Value)>,
+    /// Told whether the command went ahead, when the caller needs its answer.
+    pub then: Option<Box<dyn FnOnce(&mut Shell, bool) + 'static>>,
 }
 
 /// Something that replaces or ends the open project.
@@ -162,6 +163,7 @@ impl Shell {
                 run: ("project.save", json!({"path": path, "overwrite": true})),
                 reload: Some(path.to_path_buf()),
                 other: None,
+                then: None,
             });
         }
         let fate = fate.text();
@@ -173,6 +175,7 @@ impl Shell {
             run: ("project.save", json!({"path": path, "overwrite": true})),
             reload: Some(path.to_path_buf()),
             other: None,
+            then: None,
         });
     }
 
@@ -203,6 +206,7 @@ impl Shell {
                 run: ("export.altium", with("new_files")),
                 reload: None,
                 other: None,
+                then: None,
             });
         }
         // Damaged or missing copies: nothing has changed, and they are not offered again.
@@ -216,6 +220,7 @@ impl Shell {
                 run: ("export.altium", with("new_files")),
                 reload: None,
                 other: None,
+                then: None,
             });
         }
         self.confirm(Confirm {
@@ -225,6 +230,7 @@ impl Shell {
             run: ("export.altium", with("new_files")),
             reload: None,
             other,
+            then: None,
         });
     }
 
@@ -263,10 +269,12 @@ impl Shell {
         if go && save_first {
             self.oj_save_then();
         } else if go && !c.run.0.is_empty() {
-            if super::engine_run::slow(c.run.0) {
-                self.engine_start(c.run.0, c.run.1);
-            } else {
-                self.engine(c.run.0, c.run.1);
+            match c.then.take() {
+                Some(then) => self.engine_job(c.run.0, c.run.1, move |shell, saved| then(shell, saved.is_some())),
+                None if super::engine_run::slow(c.run.0) => self.engine_start(c.run.0, c.run.1),
+                None => {
+                    self.engine(c.run.0, c.run.1);
+                }
             }
         } else if !go {
             if save_first {
@@ -275,6 +283,9 @@ impl Shell {
             if let Some(path) = c.reload.filter(|_| reload) {
                 self.rec.reloading = Some(path.clone());
                 self.open_reporting(&path);
+            }
+            if let Some(then) = c.then.take() {
+                then(self, false);
             }
         }
     }

@@ -1,16 +1,13 @@
 //! Makes the big picture of a board: the flat bare board from straight above over the studio
-//! backdrop, with a soft shadow under it, and its tracks as light for Home to run along.
+//! backdrop, with a soft shadow behind it.
 
-use super::pictures::{Ended, colours, first_board, lit_file, put, stage_file};
-use coppercraft_model::geom::{Point, Rect};
-use coppercraft_model::pcb;
+use super::pictures::{Ended, OLD, beside, colours, first_board, put, stage_file};
 use coppercraft_render::bare::{self, Bare};
 use image::imageops::{self, FilterType, resize};
 use image::{GrayImage, Luma, Rgb, RgbImage};
 use std::path::Path;
 
-/// Take the flat picture of the board of the project at `path`, `wide` pixels across, and its
-/// tracks. On half the processor, so the rest of the computer stays quick.
+/// Take the flat picture of the board of the project at `path`, `wide` pixels across. On half the processor, so the rest of the computer stays quick.
 pub(super) fn make(dir: &Path, path: &Path, wide: usize) -> Option<Ended> {
     let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|n| format!("home-picture {n}")).build().ok()?;
@@ -24,11 +21,11 @@ pub(super) fn make(dir: &Path, path: &Path, wide: usize) -> Option<Ended> {
         let top = (height as f32 * 0.455 - bare.height as f32 / 2.0).round() as i64;
         let at = (left, top);
         let picture = compose(&bare, at, width, height);
-        let lit = tracks(&bare, at, width, height);
-        let (fx, fy) = chip(board);
-        let chip = ((left as f32 + fx * bare.width as f32) / width as f32, (top as f32 + fy * bare.height as f32) / height as f32);
-        if write(dir, path, &picture, &lit, chip).is_none() {
+        if put(&stage_file(dir, path), |f| picture.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90))).is_err() {
             return Some(Ended::Unsaved);
+        }
+        for end in OLD {
+            let _ = std::fs::remove_file(beside(dir, path, end));
         }
         Some(Ended::Done)
     })
@@ -54,24 +51,29 @@ fn tint(colours: [[u8; 3]; 3], weights: [f32; 3]) -> Rgb<u8> {
     Rgb([channel(0), channel(1), channel(2)])
 }
 
-/// Lay the board over the backdrop, with its shadow moved down and blurred under it.
+/// The board's shadow on the backdrop, moved down and blurred by these parts of the picture's width,
+/// and how dark it is: a wide soft one, and a small one that sets the board down.
+const SHADOWS: [(f32, f32, f32); 2] = [(0.02, 0.02, 0.78), (0.003, 0.003, 0.4)];
+
+/// Lay the board over the backdrop, with its shadow behind it.
 fn compose(bare: &Bare, (x0, y0): (i64, i64), width: u32, height: u32) -> RgbImage {
     let mut out = backdrop(width, height);
     let bw = bare.width as usize;
-    let dy = (width as f32 * 0.008).round() as i64;
-    let mut mask = GrayImage::new(width, height);
+    let mut shape = GrayImage::new(width, height);
     for (i, alpha) in bare.rgba.chunks_exact(4).map(|p| p[3]).enumerate() {
-        let (x, y) = (x0 + (i % bw) as i64, y0 + (i / bw) as i64 + dy);
+        let (x, y) = (x0 + (i % bw) as i64, y0 + (i / bw) as i64);
         if (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y) {
-            mask.put_pixel(x as u32, y as u32, Luma([alpha]));
+            shape.put_pixel(x as u32, y as u32, Luma([alpha]));
         }
     }
-    let small = resize(&mask, (width / 4).max(1), (height / 4).max(1), FilterType::Triangle);
-    let shadow = resize(&imageops::fast_blur(&small, 3.0), width, height, FilterType::Triangle);
-    for (x, y, p) in out.enumerate_pixels_mut() {
-        let k = 0.45 * f32::from(shadow.get_pixel(x, y).0[0]) / 255.0;
-        let dark = |v: u8| (f32::from(v) * (1.0 - k)).round() as u8;
-        *p = Rgb([dark(p[0]), dark(p[1]), dark(p[2])]);
+    let small = resize(&shape, (width / 4).max(1), (height / 4).max(1), FilterType::Triangle);
+    for (down, blur, strength) in SHADOWS {
+        let shadow = resize(&imageops::fast_blur(&small, blur * small.width() as f32), width, height, FilterType::Triangle);
+        let down = (width as f32 * down).round() as u32;
+        for (x, y, p) in out.enumerate_pixels_mut().filter(|(_, y, _)| *y >= down) {
+            let left = 1.0 - strength * f32::from(shadow.get_pixel(x, y - down).0[0]) / 255.0;
+            p.0 = p.0.map(|v| (f32::from(v) * left).round() as u8);
+        }
     }
     for (i, px) in bare.rgba.chunks_exact(4).enumerate() {
         let a = f32::from(px[3]) / 255.0;
@@ -83,56 +85,6 @@ fn compose(bare: &Bare, (x0, y0): (i64, i64), width: u32, height: u32) -> RgbIma
         }
     }
     out
-}
-
-/// The tracks of `bare` where it lies on the picture, as light.
-fn tracks(bare: &Bare, (x0, y0): (i64, i64), width: u32, height: u32) -> GrayImage {
-    let mut lit = GrayImage::new(width, height);
-    let bw = bare.width as usize;
-    for (i, &t) in bare.tracks.iter().enumerate() {
-        let (x, y) = (x0 + (i % bw) as i64, y0 + (i / bw) as i64);
-        if (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y) {
-            lit.put_pixel(x as u32, y as u32, Luma([t]));
-        }
-    }
-    lit
-}
-
-/// Where the light starts, as parts of the board's outline box from its top left: the middle of the
-/// largest top-side part whose designator starts with U, by the bounds of its pads, or the board's
-/// middle.
-fn chip(board: &pcb::Board) -> (f32, f32) {
-    let r = coppercraft_render::outline_extent(board);
-    let mut best: Option<(Point, i128)> = None;
-    for c in board.components.iter().filter(|c| !c.bottom() && c.designator.starts_with('U')) {
-        let mut pads = Rect::EMPTY;
-        for i in &c.footprint.items {
-            if let pcb::Kind::Pad(p) = &i.kind {
-                let at = c.placement.apply(p.at);
-                pads = pads.union(Rect::new(at, at).inflate(p.size.x.max(p.size.y) / 2));
-            }
-        }
-        if pads.is_empty() {
-            continue;
-        }
-        let area = i128::from(pads.width()) * i128::from(pads.height());
-        if best.is_none_or(|(_, most)| area > most) {
-            best = Some((pads.centre(), area));
-        }
-    }
-    let at = best.map_or(r.centre(), |(middle, _)| middle);
-    let part = |v: i64, lo: i64, hi: i64| if hi > lo { ((v - lo) as f32 / (hi - lo) as f32).clamp(0.0, 1.0) } else { 0.5 };
-    (part(at.x, r.min.x, r.max.x), 1.0 - part(at.y, r.min.y, r.max.y))
-}
-
-/// Write a big picture and its tracks, the picture last: it being there says the tracks are.
-fn write(dir: &Path, path: &Path, picture: &RgbImage, lit: &GrayImage, chip: (f32, f32)) -> Option<()> {
-    let (w, h) = picture.dimensions();
-    let small = w.min(super::stage::GLOW);
-    let mut lit = resize(lit, small, (h * small / w).max(1), FilterType::Triangle);
-    super::stage::note_chip(&mut lit, chip);
-    put(&lit_file(dir, path), |f| lit.write_with_encoder(image::codecs::png::PngEncoder::new(f))).ok()?;
-    put(&stage_file(dir, path), |f| picture.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(f, 90))).ok()
 }
 
 #[cfg(test)]
@@ -147,12 +99,15 @@ mod tests {
         assert_eq!(tint(colours, [0.0, 0.5, 0.5]), Rgb([55, 65, 75]));
     }
 
-    /// The tracks land where the board lies on the picture.
+    /// The shadow is darkest just under the board, soft and gone well away from it.
     #[test]
-    fn the_tracks_land_where_the_board_lies() {
-        let bare = Bare { width: 2, height: 1, rgba: vec![0; 8], tracks: vec![200, 0] };
-        let lit = tracks(&bare, (3, 2), 8, 5);
-        assert_eq!(lit.get_pixel(3, 2).0[0], 200);
-        assert_eq!(lit.get_pixel(4, 2).0[0], 0);
+    fn the_shadow_fades_away_from_the_board() {
+        let bare = Bare { width: 160, height: 80, rgba: [200, 0, 0, 255].repeat(160 * 80) };
+        let (picture, plain) = (compose(&bare, (120, 60), 400, 250), backdrop(400, 250));
+        let dark = |x, y| i32::from(plain.get_pixel(x, y).0[0]) - i32::from(picture.get_pixel(x, y).0[0]);
+        assert_eq!(picture.get_pixel(200, 100), &Rgb([200, 0, 0]));
+        let below = [141, 148, 156].map(|y| dark(200, y));
+        assert!(below.is_sorted_by(|a, b| a > b) && below[2] > 0, "{below:?}");
+        assert!(dark(200, 57) > 0 && dark(200, 57) < below[0] && dark(200, 220) == 0);
     }
 }

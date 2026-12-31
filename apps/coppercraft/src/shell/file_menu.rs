@@ -3,7 +3,7 @@
 //! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
 
 use super::dialog::{Part, Popup, Size, button};
-use super::recovery::After;
+use super::recovery::{After, Confirm};
 use super::{Shell, outline};
 use serde_json::json;
 use std::path::PathBuf;
@@ -136,12 +136,31 @@ impl Shell {
             then(self, false);
             return;
         }
-        self.engine_job("project.save_kicad", json!({}), move |shell, saved| {
-            match &saved {
-                Some(v) => shell.kicad_saved(v),
-                None => shell.not_saved(),
+        self.engine_job("project.save_kicad", json!({}), move |shell, saved| match saved {
+            Some(_) => then(shell, true),
+            None => {
+                let error = shell.messages.last().cloned().unwrap_or_default();
+                if error.contains("even_if_open: true") {
+                    shell.confirm(Confirm {
+                        title: "KiCad Files Are Open",
+                        // The way round for a command is the button here.
+                        text: error.replace(", or give even_if_open: true to write it anyway", "").replace(", or give even_if_open: true to write them anyway", ""),
+                        yes: "Save Anyway",
+                        run: ("project.save_kicad", json!({"even_if_open": true})),
+                        reload: None,
+                        then: Some(Box::new(move |shell, saved| {
+                            if !saved {
+                                shell.not_saved();
+                            }
+                            then(shell, saved);
+                        })),
+                        other: None,
+                    });
+                } else {
+                    shell.not_saved();
+                    then(shell, false);
+                }
             }
-            then(shell, saved.is_some());
         });
     }
 

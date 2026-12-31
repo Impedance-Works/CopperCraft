@@ -265,6 +265,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     mod again;
+    mod comments;
     mod copies;
     mod folders;
 
