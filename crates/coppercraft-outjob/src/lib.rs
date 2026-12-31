@@ -646,6 +646,20 @@ impl Kind {
             Kind::Unsupported { type_name } => type_name,
         }
     }
+
+    /// Every setting name this kind takes, including those a file leaves out at their default.
+    pub fn setting_names(&self) -> &'static [&'static str] {
+        match self {
+            Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_) => &["stem", "layers", "exclude", "mechanical", "absolute", "mask_expansion_mm", "paste_expansion_mm", "profile_width_mm"],
+            Kind::Bom(_) => &["columns", "group", "group_by", "sort", "include_not_fitted", "format", "file"],
+            Kind::PickAndPlace(_) => &["units", "columns", "file", "jlcpcb", "absolute"],
+            Kind::Netlist(_) => &["file", "format"],
+            Kind::FabNotes(_) => &["stem", "file"],
+            Kind::SchematicPdf(_) => &["include_hover_notes", "include_bookmarks", "paper", "orientation", "scale_mode", "scale_percent", "margin_mm", "colour_set"],
+            Kind::Unsupported { .. } => &["type_name"],
+            _ => &[],
+        }
+    }
 }
 
 impl Output {

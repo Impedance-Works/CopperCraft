@@ -13,7 +13,7 @@
  `outjob.setup {"kind": "gerber"}` (or `nc_drill`) finds the project's Gerber or NC Drill output, writing the project's default Export Set and adding the output when missing (so it writes files), and returns its `job`, `output` and current `settings` (the Gerber Setup and NC Drill Setup dialogs edit exactly these).
  Add an output with `outjob.output.add {"job": "JLCPCB.ccoutjob", "kind": "design_check"}` (kinds: gerber, nc_drill, gerber_job, fab_notes,
  fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it joins the
- container of its group, or a new one named after the group). drc_report, erc_report and design_check write HTML check reports when the job runs.
+ container of its group (or one named after it), or a new one). drc_report, erc_report and design_check write HTML check reports when the job runs.
  `outjob.output.delete`, `outjob.output.rename {"name": ...}` and `outjob.output.move {"by": -1}` edit the list; `outjob.undo {"job": ...}`
  and `outjob.redo` step through the edits of one job file.
  Each output writes into one container (a folder, or one zip): `outjob.output.link {"job": ..., "output": "Assembly/Assembly Drawing", "container": "Docs"}`

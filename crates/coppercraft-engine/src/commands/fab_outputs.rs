@@ -91,9 +91,10 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
+        let units = units(&a)?.unwrap_or(coppercraft_outjob::Units::Mm);
         super::needs::ready(s)?;
         let mut set = coppercraft_outjob::PnpSettings { absolute: a.absolute, ..Default::default() };
-        set.units = units(&a)?.unwrap_or(coppercraft_outjob::Units::Mm);
+        set.units = units;
         let p = document_project(s);
         let mut r = one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set), a.preview)?;
         name_missing(s, &mut r);

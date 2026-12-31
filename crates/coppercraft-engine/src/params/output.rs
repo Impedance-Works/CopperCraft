@@ -81,7 +81,7 @@ pub fn stated(id: &str) -> Option<&'static [Param]> {
             p("board", Kind::Whole, false, "Board index; default 0."),
             p("dir", Kind::Text, false, "Folder to write the outputs into; default the project's Project Outputs folder."),
             p("job", Kind::Text, false, "Export Set file to run; default the built-in one."),
-            p("only", Kind::Text, false, "Name of one container or output to run; default all."),
+            p("only", Kind::Text, false, "Name of one container or output to run; default all. A name the job has not got is refused, naming the ones it has."),
             p("export_anyway", Kind::Yes, false, "Write the outputs even when there are errors; default false."),
         ] }),
         "outjob.setup" => Some(const { &[
