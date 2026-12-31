@@ -609,7 +609,7 @@ fn a_text_width_round_trips_and_raises_the_board_number_only_when_set() {
     assert!(plain.starts_with(r#"{"format":"ccpcb 1","#) && !plain.contains("\"width\""), "{plain}");
     assert_eq!(board_text(&parse_board(&plain, "b").unwrap()).unwrap(), plain);
     let wide = board_text(&board(Some(2_000_000))).unwrap();
-    assert!(wide.starts_with(r#"{"format":"ccpcb 5","#) && wide.contains(r#""width":2000000"#), "{wide}");
+    assert!(wide.starts_with(r#"{"format":"ccpcb 6","#) && wide.contains(r#""width":2000000"#), "{wide}");
     assert_eq!(parse_board(&wide, "b").unwrap(), board(Some(2_000_000)));
     assert_eq!(board_text(&parse_board(&wide, "b").unwrap()).unwrap(), wide);
 }
@@ -883,8 +883,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 6", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 6`") && e.contains("`ccpcb 5`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 7", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 7`") && e.contains("`ccpcb 6`"), "{e}");
 }
 
 /// A pad stays in its class only when it is still the same pad: same item id and geometry. A

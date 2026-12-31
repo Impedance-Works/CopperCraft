@@ -345,7 +345,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
             t.height = h.0;
             t.stroke = default_stroke(h.0);
         }
-        if let Some(w) = a.width { t.width = (w.0 != t.height).then_some(w.0) }
+        t.width = a.width.map(|w| w.0).or(t.width).filter(|w| *w != t.height);
         if let Some(r) = a.rotation { t.angle = r.rem_euclid(360.0) }
         if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
             t.font = font_arg(&t.font, a.font.as_deref(), a.bold, a.italic)?;
@@ -604,6 +604,24 @@ mod tests {
         let pcb::Kind::Text(placed) = &item.kind else { panic!("expected board text") };
         assert!(placed.mirror);
         assert_eq!(placed.at, pt(mm(5.0) + italic, 0));
+    }
+
+    #[test]
+    fn a_height_that_reaches_the_width_drops_it() {
+        let mut s = board();
+        let id = s.run("pcb.place.text", json!({"at": [0, 0], "text": "A", "height": "1mm", "width": "2mm"})).unwrap()["id"].clone();
+        let width = |s: &Session| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id.as_u64().unwrap()).unwrap().kind {
+            pcb::Kind::Text(t) => t.width,
+            _ => panic!(),
+        };
+        s.run("pcb.set_text", json!({"id": id, "height": "3mm", "width": "3mm"})).unwrap();
+        assert_eq!(width(&s), None, "both given: the new height counts");
+        s.run("pcb.set_text", json!({"id": id, "width": "2mm"})).unwrap();
+        s.run("pcb.set_text", json!({"id": id, "height": "2mm"})).unwrap();
+        assert_eq!(width(&s), None);
+        s.run("pcb.set_text", json!({"id": id, "width": "1mm"})).unwrap();
+        s.run("pcb.text.set", json!({"items": [{"in": "board", "board": 0, "id": id}], "height": "1mm"})).unwrap();
+        assert_eq!(width(&s), None);
     }
 
     #[test]

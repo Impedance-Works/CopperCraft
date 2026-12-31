@@ -98,7 +98,7 @@ impl Change {
         if let Some(h) = self.height {
             (t.height, t.stroke) = (h.0, default_stroke(h.0));
         }
-        if let Some(w) = self.width { t.width = (w.0 != t.height).then_some(w.0) }
+        t.width = self.width.map(|w| w.0).or(t.width).filter(|w| *w != t.height);
         if let Some(w) = self.stroke { t.stroke = w.0 }
         if let Some(r) = self.rotation {
             t.angle = (if pl.mirror { pl.rotation - r } else { r - pl.rotation }).rem_euclid(360.0);
