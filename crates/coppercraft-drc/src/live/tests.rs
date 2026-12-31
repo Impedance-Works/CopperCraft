@@ -245,7 +245,7 @@ fn a_drag_preview_can_add_or_drop_parts_and_change_their_pads() {
     assert_eq!(live.built, 1);
     let second = &mut *now.components.iter_mut().find(|c| c.id == Id(20)).unwrap();
     second.footprint.items.push(track(90, 0, 6.0));
-    check(&mut live, &now, "a moving part gains a pad");
+    check(&mut live, &now, "a moving part gains a track");
     assert_eq!(live.built, 1);
     let first = (**before.components.iter().find(|c| c.id == Id(10)).unwrap()).clone();
     now.components.retain(|c| c.id != Id(10));
@@ -254,7 +254,7 @@ fn a_drag_preview_can_add_or_drop_parts_and_change_their_pads() {
     let mut back = first;
     back.placement.at = back.placement.at + pt(mm(2.0), 0);
     back.footprint.items.push(pad(91, 1, 2.0, 4.0));
-    now.components.push(back.into());
+    now.components.insert(0, back.into());
     check(&mut live, &now, "the part comes back with another pad");
     assert_eq!(live.built, 1);
     now.components.insert(0, make_part(40, vec![pad(41, 0, 16.0, 3.0)]).into());
@@ -263,6 +263,8 @@ fn a_drag_preview_can_add_or_drop_parts_and_change_their_pads() {
     now.components.retain(|c| c.id != Id(40));
     check(&mut live, &now, "the new part is gone");
     assert_eq!(live.built, 2);
+    now.components.rotate_left(1);
+    check(&mut live, &now, "the parts are in another order");
     let dropped = now;
     assert_eq!(live.update(&before, None), &ratsnest(&before)[..], "cancelled");
     assert_eq!(live.update(&dropped, None), &ratsnest(&dropped)[..], "dropped");
