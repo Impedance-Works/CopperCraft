@@ -652,3 +652,54 @@ fn a_new_part_of_a_repeated_sheet_can_change_on_both_sides() {
     assert!(net("R9A") && net("R9B") && of(&s, "R9B").placement.mirror);
     _ = std::fs::remove_dir_all(dir);
 }
+
+/// Dimensions are read from the Altium files and not written back: each edit of one is named, and
+/// no reload takes it away here.
+#[test]
+fn an_edit_of_a_dimension_is_named_and_kept() {
+    use coppercraft_model::pcb::Kind;
+    let (mut s, dir) = drawn("dimensions");
+    let place = |s: &mut Session, y: &str| {
+        run(s, "pcb.place.dimension", json!({"board": 0, "a": ["5mm", y], "b": ["25mm", y]}));
+    };
+    let ys = |s: &Session| {
+        let mut ys: Vec<i64> = s.project.boards[0].items.iter().filter_map(|i| if let Kind::Dimension(d) = &i.kind { Some(d.points[0].y / 1_000_000) } else { None }).collect();
+        ys.sort_unstable();
+        ys
+    };
+    for y in ["10mm", "20mm", "30mm"] {
+        place(&mut s, y);
+    }
+    imported(&mut s, &dir);
+    for (edit, was, now) in [("moved", "SCK", "ONE"), ("deleted", "ONE", "TWO"), ("new", "TWO", "THREE")] {
+        let mut s = opened(&dir);
+        assert_eq!(ys(&s), [10, 20, 30]);
+        let first = s.project.boards[0].items.iter().find(|i| matches!(&i.kind, Kind::Dimension(d) if d.points[0].y == 10_000_000)).unwrap().id;
+        let want = match edit {
+            "moved" => {
+                for i in s.project.boards[0].items.iter_mut().filter(|i| i.id == first) {
+                    if let Kind::Dimension(d) = &mut i.kind {
+                        d.points.iter_mut().for_each(|p| p.y = 12_000_000);
+                    }
+                }
+                vec![12, 20, 30]
+            }
+            "deleted" => {
+                s.project.boards[0].items.retain(|i| i.id != first);
+                vec![20, 30]
+            }
+            _ => {
+                place(&mut s, "35mm");
+                vec![10, 20, 30, 35]
+            }
+        };
+        let said = send(&mut s, &dir).to_lowercase();
+        assert!(said.contains("dimension"), "{edit}: {said}");
+        assert_eq!(ys(&opened(&dir)), [10, 20, 30], "{edit}");
+        super::rounds::in_altium(&dir, |d| super::rounds::relabel(d, was, now));
+        let r = run(&mut s, RELOAD, json!({"keep": true}));
+        assert_eq!(ys(&s), want, "{edit}: {r}");
+        assert!(super::rounds::labels(&s).contains(&now.into()));
+    }
+    _ = std::fs::remove_dir_all(dir);
+}
