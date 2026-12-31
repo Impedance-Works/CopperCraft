@@ -6,7 +6,7 @@
  a disabled output is skipped by outjob.run.
  The templates start with a Validation container (design rules, electrical rules, design check) and set
  `stop_on_validation_errors`: enabled checks run before generating other outputs, including when `only` selects a fabrication output or container. When a check fails, outjob.run writes the validation reports and names the failure.
- Run a single container with `"only": "Fabrication"` to skip validation.
+ Run a single container with `"only": "Fabrication"` to make only its files; the checks still run.
  Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
  (only the values to change; a wrong name is refused with the names that output has).
  `pcb.component_links {"board": 0}` lists how each board part is tied to a schematic part (linked, board only, schematic only); `pcb.component_link.set {"component": "R7", "schematic": "R2"}` ties a board part to a schematic part by unique id (omit `schematic` to unlink).
